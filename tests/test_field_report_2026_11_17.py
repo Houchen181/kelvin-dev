@@ -219,8 +219,11 @@ def test_under_redirection_guard_an_environment_named_past_uvs_link_starts(tmp_p
         if out.stdout.strip() == "unsupported":
             pytest.skip("this Windows has no RedirectionGuard (before Windows 10 22H2)")
         return out.stdout.strip()
-    refused = under_guard()   # Python 3.13's launcher says why; 3.9's only "No Python at ..."
-    assert not refused.startswith("0 ") and ("untrusted mount point" in refused or "No Python at" in refused), refused
+    # Python 3.13's launcher says why; 3.9's only "No Python at ..." (Windows 10), or on Windows 11 that it could not
+    # "create process using" the Python behind the link (exit 101)
+    refused = under_guard()
+    assert not refused.startswith("0 ") and any(
+        said in refused for said in ("untrusted mount point", "No Python at", "create process using")), refused
     assert envs.pin_python("drivers", tmp_path) == str(Path(sys.base_prefix))
     assert under_guard() == "0 started"
 
