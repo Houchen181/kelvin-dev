@@ -64,6 +64,7 @@ class Survey:
     usb: List[Dict[str, Any]] = field(default_factory=list)  # instrument-like USB devices
     gpib_adapters: Optional[int] = None
     gpib_boards: List[str] = field(default_factory=list)    # their names ("GPIB0"): each asked address by address
+    gpib_partly: List[str] = field(default_factory=list)    # boards asked only where VISA lists, in words (slow opens)
     prologix: List[str] = field(default_factory=list)       # Prologix adapters the scan asked behind, in words
     libraries: List[str] = field(default_factory=list)      # what makers' programs saw (PICam, LightField), in words
     problems: List[str] = field(default_factory=list)       # things to fix, each with what to do
@@ -93,6 +94,7 @@ class Survey:
             if swept:
                 cards.append("%s found on the bus address by address" % _count(swept, "instrument", "none"))
             out.append("GPIB adapters: " + ("; ".join(cards + self.prologix) or "none"))
+        out += self.gpib_partly
         return out + self.libraries + ["To fix: " + p for p in self.problems]
 
     def as_dict(self) -> Dict[str, Any]:

@@ -1996,10 +1996,15 @@ class LabRuntime:
                 gave_up.set()
                 raise AdapterError("%s stopped by a person%s" % (what, doing))
             if time.monotonic() - state["at"] > stall_s:
+                # what it says is only what is known: one call that never came back. Said as "hung in the VISA
+                # driver ... clear the bus" of a sweep that was merely slow (2026-12-08), an agent concluded a gate
+                # source held the bus and proposed device-clearing it, while every instrument answered at once
                 gave_up.set()
-                raise AdapterError("%s gave up: it hadn't moved on for %s%s, hung in the VISA driver (a GPIB adapter "
-                                   "that stopped answering?); clear the bus, or check the adapter" % (
-                                       what, _dur(stall_s), doing))
+                raise AdapterError("%s gave up: one call hadn't come back for %s%s. It is stuck in the driver (VISA's "
+                                   "or the port's), as with an adapter that stopped answering; that says nothing of "
+                                   "the instruments, which may be fine: check the adapter (unplug it and plug it back "
+                                   "in), and clear the bus only if the lab's instruments on it stopped answering too"
+                                   % (what, _dur(stall_s), doing))
         if "error" in out:
             raise out["error"]
         return out.get("value")
@@ -13504,8 +13509,10 @@ class LabRuntime:
                              % (name, serial, f.address, ic.address, name, f.address))
                     break
 
-    def scan(self) -> str:
-        """Which instruments are connected, matched to cards. Read-only: it only asks who they are."""
+    def scan(self, every_gpib_address: bool = False) -> str:
+        """Which instruments are connected, matched to cards. Read-only: it only asks who they are.
+        every_gpib_address: ask every address of each GPIB board, also where VISA lists instruments and an address
+        nobody is at is slow to open (such a board is otherwise asked only where VISA lists, and the answer says so)."""
         asked = self.gate.stop_generation
 
         def run() -> str:
@@ -13517,16 +13524,18 @@ class LabRuntime:
             try:   # on a thread of its own: a Stop, or a step that never comes back, never holds the lab (_aside)
                 found, looked = self._aside("the scan", lambda step: scan_survey(
                     self.lab.registry, in_lab=in_lab, network=self.scan_network, catalog=self.collection,
-                    progress=step), since=asked)
+                    progress=step, gpib_every=every_gpib_address), since=asked)
             except AdapterError as e:
                 return str(e)
             self._moved(found)
             self._remember_scan(found, looked)
+            partly = (["(scan_instruments with every_gpib_address=true asks every GPIB address; say first how long it "
+                       "takes)"] if looked.gpib_partly else [])
             if not found:
-                return "\n".join([reason(found, looked)] + looked.lines())
+                return "\n".join([reason(found, looked)] + looked.lines() + partly)
             lines = [f.line() for f in found]
             lines.append("To use one the person asked for: add_instrument (one with no card: draft_card first).")
-            return "\n".join(lines)
+            return "\n".join(lines + (looked.gpib_partly + partly if partly else []))
         return self._do("scanning for instruments", run)
 
     # ------------------------------------------------------------------ approval mode (people only)

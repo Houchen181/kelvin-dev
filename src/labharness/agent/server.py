@@ -167,7 +167,10 @@ You are connected to a physics lab through Kelvin.
   maker's documentation, software or a driver, look it up yourself: web_search, read_web_page (a page's text and its
   links, PDFs first), save_manual (keeps the PDF, with the instrument's address), then draft_card with manual; a
   driver on GitHub (one find_card lists, or one you found), or a driver file the person has, goes to draft_card as
-  driver. Never use the screen to search or to download.
+  driver. Never use the screen to search or to download. A scan that asked only the instruments VISA lists on a
+  GPIB board says so, with how long every address would take: when the person's instrument isn't among them, tell
+  them that time and scan again with every_gpib_address. A scan that gave up knows only that one driver call never
+  came back: check the lab's instruments (lab_status) before you suggest clearing a bus or an instrument.
 - A lab that already runs its instruments from its own scripts (Python, notebooks, MATLAB): survey_scripts on the
   folder the person names, or with no path on every one of the lab's scripts folders, reads how it works
   (addresses, connection settings, commands, the values used, the card that fits each instrument) without running
@@ -948,12 +951,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=READ, structured_output=False)
     @cancellable   # it may hold the lab a while: the chat's Stop or a cancel ends it
-    def scan_instruments() -> str:
+    def scan_instruments(every_gpib_address: bool = False) -> str:
         """Find instruments connected to this computer (GPIB, also behind a Prologix GPIB-USB adapter; USB, LAN,
         serial) and match them to cards. It only asks each instrument who it is; one that doesn't answer is named by
         its USB ID where Kelvin's cards or the instrument collection list it, else its maker by vendor ID, with the
-        collection's instruments it may be. add_instrument adds one the person asked for."""
-        return rt.scan()
+        collection's instruments it may be. add_instrument adds one the person asked for. every_gpib_address: ask
+        every address of each GPIB board even where opening an empty address is slow (the scan says when it asked
+        only the instruments VISA lists, and how long every address would take)."""
+        return rt.scan(every_gpib_address=every_gpib_address)
 
     @server.tool(annotations=READ, structured_output=False)
     @cancellable   # it may hold the lab a while: the chat's Stop or a cancel ends it

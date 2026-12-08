@@ -20,6 +20,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -671,6 +672,8 @@ NLISTENERS = -1073807265   # VISA: nothing listens at that GPIB address (the bus
 SWEEP_MS = 300             # how long an instrument that listens may take to answer *IDN? in a GPIB board's sweep
 HUNG_IN_A_ROW = 3          # addresses in a row that time out in a board's sweep: the bus is hung, not instruments
 HUNG_UNANSWERED = 5        # or this many, with nothing answering and nothing saying that nobody is there
+SLOW_OPEN_S = 2.0          # an address nobody is at that took this long to open (NI-VISA on a lab PC: 5 s each)...
+SLOW_IN_A_ROW = 2          # ...this many in a row, on a board VISA lists instruments on: the sweep stops there
 
 
 def hung_bus_text(board: str) -> str:
@@ -680,29 +683,51 @@ def hung_bus_text(board: str) -> str:
             "MAX, Reset), then scan again; Kelvin can clear the bus too (ask it to)" % board)
 
 
+def partly_swept_text(board: str, took_s: float, left: int) -> str:
+    """A GPIB board asked only where VISA lists instruments (gpib_listeners' `slow`), in words for the Lab panel."""
+    wait = left * took_s
+    return ("%s: Kelvin asked only the instruments VISA lists there. An address nobody is at took %.0f s to open on "
+            "it, so asking the other %d would take about %s: for an instrument VISA doesn't list, ask Kelvin to ask "
+            "every GPIB address, or run NI MAX's Scan for Instruments and scan again"
+            % (board, took_s, left, "%.0f s" % wait if wait < 90 else "%.0f minutes" % (wait / 60)))
+
+
 def gpib_listeners(rm: Any, board: str, skip: Iterable[str] = (), timeout_ms: int = SWEEP_MS,
-                   hung: Optional[List[str]] = None) -> List[Tuple[str, str]]:
+                   hung: Optional[List[str]] = None, progress: Optional[Callable[[str], None]] = None,
+                   listed: bool = False, slow: Optional[List[Tuple[str, float, int]]] = None) -> List[Tuple[str, str]]:
     """The instruments on a GPIB board ("GPIB0"), found as NI MAX's Scan for Instruments finds them: each address from
     1 to 30 asked *IDN? in turn. NI-VISA lists only those MAX's scan found, so a lab whose MAX never scanned saw none
-    (field test). Where nothing listens the bus says so at once and nothing is sent; one that listens but doesn't
-    answer in time is device-cleared (its query isn't left pending). skip: resources not to ask (the lab's own, which
-    may be busy, and those VISA listed, asked as usual). [(resource, its reply, "" for none)].
+    (field test). Where nothing listens the write says so at once and nothing is sent (opening such an address can
+    be slow, below); one that listens but doesn't answer in time is device-cleared (its query isn't left pending).
+    skip: resources not to ask (the lab's own, which may be busy, and those VISA listed, asked as usual).
+    progress(words): before each address, what it asks now ("asking GPIB0::7 who is there, 7 of 25"), so a scan's
+    watchdog waits on one address, not the whole sweep. [(resource, its reply, "" for none)].
+
+    Opening an address nobody is at can be slow: on a lab's PC (NI-VISA 23.5, GPIB-USB-HS+) each took 5 s, whatever
+    the timeout, before the write said nobody listens, and its 25 empty addresses took 2 minutes, which the scan took
+    for a hung adapter (2026-12-08). listed: VISA lists instruments on this board, so its listing works there;
+    SLOW_IN_A_ROW empty addresses in a row that each took SLOW_OPEN_S to open then end the sweep, with (board, how
+    long one took, how many addresses were not asked) in `slow`. Where VISA lists none (MAX never scanned) every
+    address is asked, however long it takes.
 
     A hung bus (an instrument holding its handshake) times out at every address: HUNG_IN_A_ROW in a row, or
     HUNG_UNANSWERED with nothing answering and nothing saying that nobody is there, end the sweep. The board goes into
     `hung`, and the addresses that timed out are left out: they were the bus, not instruments (a first start once
     reported 30 instruments that "did not answer", after 3.5 minutes of timeouts)."""
     skip = {str(s).upper() for s in skip}
+    pads = [pad for pad in range(1, 31) if ("%s::%d::INSTR" % (board, pad)).upper() not in skip]
     out: List[Tuple[str, str]] = []
-    row = timeouts = answered = nobody = 0
-    for pad in range(1, 31):
+    row = timeouts = answered = nobody = slow_row = 0
+    for i, pad in enumerate(pads):
         name = "%s::%d::INSTR" % (board, pad)
-        if name.upper() in skip:
-            continue
+        if progress is not None:
+            progress("asking %s::%d who is there, %d of %d" % (board, pad, i + 1, len(pads)))
+        began = time.monotonic()
         try:
             res = rm.open_resource(name)
         except Exception:
             continue
+        took = time.monotonic() - began
         try:
             res.timeout = timeout_ms
             try:
@@ -710,7 +735,13 @@ def gpib_listeners(rm: Any, board: str, skip: Iterable[str] = (), timeout_ms: in
             except Exception as e:
                 if getattr(e, "error_code", None) == NLISTENERS or "NLISTENERS" in str(e):
                     nobody, row = nobody + 1, 0
+                    slow_row = slow_row + 1 if took >= SLOW_OPEN_S else 0
+                    if listed and slow_row >= SLOW_IN_A_ROW and i + 1 < len(pads):
+                        if slow is not None:
+                            slow.append((board, took, len(pads) - i - 1))
+                        return out
                     continue   # nobody there
+                slow_row = 0
                 if not timed_out(e):
                     row = 0
                     continue
@@ -724,7 +755,7 @@ def gpib_listeners(rm: Any, board: str, skip: Iterable[str] = (), timeout_ms: in
                 # its power-on settings), nor any other card's identity query (UNKNOWN_GPIB)
                 reply = ""
             else:
-                answered, row = answered + 1, 0
+                answered, row, slow_row = answered + 1, 0, 0
             out.append((name, reply))
         finally:
             try:
@@ -834,15 +865,17 @@ def _look_behind(adapter: str, registry: CardRegistry, in_lab: Dict[str, str], c
 def scan_survey(registry: CardRegistry, rm: Any = None, in_lab: Optional[Dict[str, str]] = None,
                 timeout_ms: int = 800, network: bool = True, catalog: Any = None,
                 prologix_ports: Optional[Iterable[str]] = None, gpib_sweep: Optional[bool] = None,
-                progress: Optional[Callable[[str], None]] = None,
+                progress: Optional[Callable[[str], None]] = None, gpib_every: bool = False,
                 **survey_options: Any) -> Tuple[List[Found], Any]:
     """The scan, and what it looked through (survey.py): VISA, the local network, USB, serial ports and GPIB, each
     GPIB board asked address by address too (gpib_listeners), also behind Prologix adapters. prologix_ports: the
     serial ports that may be a GPIB-USB (prologix.usb_ports, when the VISA is a real one; tests give theirs).
     gpib_sweep: ask the GPIB boards address by address (by default with a real VISA). progress(what): as the scan
-    goes on, what it asks now, in words ("asking COM3 who it is, 4 of 9"): one port that takes long shows which.
-    A GPIB board found hung is said in what was looked through (its problems), and its addresses that timed out are
-    no instruments; Bluetooth serial ports are not asked."""
+    goes on, what it asks now, in words ("asking COM3 who it is, 4 of 9", "asking GPIB0::7 who is there, 7 of 25"):
+    one port or address that takes long shows which. A board VISA lists instruments on, where an address nobody is
+    at is slow to open, is asked only where VISA lists (gpib_listeners), said in looked.gpib_partly; gpib_every asks
+    every address all the same. A GPIB board found hung is said in what was looked through (its problems), and its
+    addresses that timed out are no instruments; Bluetooth serial ports are not asked."""
     from . import prologix
     from .adapters import resource_name
     from .survey import _is_pyvisa, survey
@@ -860,15 +893,19 @@ def scan_survey(registry: CardRegistry, rm: Any = None, in_lab: Optional[Dict[st
         for board in looked.gpib_boards:
             if BUSES.text(board):
                 continue   # a hung bus: nothing more is sent on it
-            if progress is not None:
-                progress("asking each address on %s who is there" % board)
+            # VISA lists instruments on this board, so its listing works there: slow empty addresses end the sweep
+            listed = not gpib_every and any(h == "VISA" and r.upper().startswith(board + "::")
+                                            for r, h in looked.via.items())
             stuck: List[str] = []
-            for name, reply in gpib_listeners(rm, board, set(resources) | set(in_lab), hung=stuck):
+            slow: List[Tuple[str, float, int]] = []
+            for name, reply in gpib_listeners(rm, board, set(resources) | set(in_lab), hung=stuck, progress=progress,
+                                              listed=listed, slow=slow):
                 swept[name] = reply
                 looked.add(name, GPIB_SWEPT)
                 resources.append(name)
             if stuck:   # said, with what to do; the monitor's own alarm and Clear the bus are for the lab's instruments
                 looked.problems.append(hung_bus_text(board))
+            looked.gpib_partly += [partly_swept_text(*s) for s in slow]
     usb = _usb_ids()
     bluetooth = _bluetooth_ports()
     out = []
