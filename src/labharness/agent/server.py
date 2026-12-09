@@ -14,7 +14,7 @@ import sys
 import threading
 import webbrowser
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 import anyio
 import anyio.to_thread
@@ -273,7 +273,10 @@ You are connected to a physics lab through Kelvin.
   checked against what exists before you act on it: take the one that matches, say so, and ask when several do or
   none does. When a call failed, never make the same call again unchanged unless something changed meanwhile or the
   person asks you to: say what failed and what would change it. What you found out the hard way (the name a thing is
-  saved under, a server's port) goes to the lab's memory (remember_shared), for the next chat.
+  saved under, a server's port) goes to the lab's memory (remember; over MCP, remember_shared), for the next chat.
+- When an instrument won't connect or stops answering, find the cause before you ask the person or try again:
+  diagnose it, check what it points to with the read-only tools, fix what you can with the tools that fix, then
+  confirm it works. Read-only checks need nobody and have no limit; what moves an output still goes through the gate.
 - Software fixes first: never suggest restarting Windows or unplugging a cable while a targeted fix exists (closing
   or ending a program, a tool that frees what it holds).
 - Reply to the user briefly: the result first, then the next step."""
@@ -376,6 +379,25 @@ def at_most(what: str, fn: Callable[[], str], seconds: Optional[float] = None) -
     return box["out"]
 
 
+def named_instrument(rt: LabRuntime, arguments: Any) -> Tuple[Any, str]:
+    """A call's instrument named loosely ("SMU" for smu, "lock-in" for lockin) taken for the lab's one it can only
+    mean (names.resolve: whatever the case, spaces and punctuation), and said: (its arguments, "(using the lab's smu
+    for 'SMU') "). An address, a name the lab has, or one it can't tell, is left as it is: the tool says what the lab
+    has."""
+    from ..names import resolve
+    from ..portholders import port_name
+    value = arguments.get("instrument") if isinstance(arguments, dict) else None
+    if not isinstance(value, str) or not value.strip() or "::" in value or "://" in value or port_name(value):
+        return arguments, ""
+    have = list(rt.lab.instruments)
+    if value in have:
+        return arguments, ""
+    found, _ = resolve(value.strip(), have)
+    if found is None:
+        return arguments, ""
+    return dict(arguments, instrument=found), "(using the lab's %s for %r) " % (found, value)
+
+
 def build_server(rt: LabRuntime) -> MCPServer:
     server = MCPServer("kelvin", instructions=INSTRUCTIONS + lab_memory_part(rt), version=__version__)
     plain_call = server.call_tool
@@ -385,8 +407,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
         names its viewer by a token only this process knows; any other client is an agent over MCP, no chat, which
         sees shared work only. The worker thread a tool runs in takes the viewer with its context."""
         with rt.viewing(rt.viewer_of(_viewer_token(context))):
+            arguments, said = named_instrument(rt, arguments)
             try:
-                return await plain_call(name, arguments, context)
+                result = await plain_call(name, arguments, context)
+                if said:   # which instrument it took the name for, said first
+                    first = next((c for c in getattr(result, "content", None) or [] if hasattr(c, "text")), None)
+                    if first is not None:
+                        first.text = said + first.text
+                return result
             except UnexpectedToolError as e:   # Kelvin's own refusals reach the model in its words, not as a crash
                 said = anticipated(e.__cause__)
                 if said is None:
@@ -918,6 +946,18 @@ def build_server(rt: LabRuntime) -> MCPServer:
         its package installed (install_for_instrument does this by itself), the instrument switched on or plugged in.
         Connecting changes nothing on it; it goes beside a run or the queue that doesn't use it, nor its GPIB bus."""
         return rt.reconnect_instrument(instrument)
+
+    @server.tool(annotations=READ, structured_output=False)
+    def diagnose(instrument: str) -> str:
+        """Why an instrument of the lab (its name) or an address doesn't work, layer by layer, reading only: Kelvin's
+        record of it (connected or why not, when it last answered, what it first didn't), the device (its serial port
+        in Windows' own list, its USB IDs plugged in, its host's port opening, its GPIB bus hung), who holds it (the
+        program with its port open, one that was ended and can't go, PICam's holders, the programs with VISA loaded),
+        the maker's program (running, its last failure in Windows' log), its state (a GPIB status byte by a serial
+        poll, which asks it nothing) and Kelvin's setup against what is there (a LightField experiment's saved name,
+        MultiPyVu's port). Call it first when a connection fails or an instrument stops answering, before you ask the
+        person or try again. It changes nothing."""
+        return at_most("the instrument's layers", lambda: rt.diagnose(instrument))
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable

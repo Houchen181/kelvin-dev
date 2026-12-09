@@ -526,6 +526,14 @@ DEFERRED_NAMES = {n for names in DEFERRED.values() for n in names}
 MAX_FOUND = 10
 # lookups that touch no instrument and change nothing: several in one step run side by side (look_at: a run's plots;
 # a camera's frame is read as any reading is)
+# A call that acts and failed, made again unchanged, is refused until something changed: another call that acts went
+# through, or the person wrote to try again or that they fixed something (field report 2026-12-09: the agent set
+# lightfield://experiment 7 four times over 21 minutes, and each crashed LightField's automation). Its failure by its
+# own first words; read-only lookups are never held back.
+FAILED_START = re.compile(r"^(?:not [a-z]+(?: [a-z]+)?:|could ?n[o\']t\b|declined:|no instrument |nothing to change|"
+                          r"\S+ (?:is still not connected|doesn't answer|still doesn't answer)\b)", re.I)
+RETRY_WORDS = re.compile(r"\b(again|retry|re-?try|re-?connect|redo|once more|try|go ahead|proceed|continue|resume|"
+                         r"fixed|closed|restarted|replugged|plugged|switched on|turned on|done)\b", re.I)
 LOOKUPS = {"find_runs", "describe_run", "get_run_data", "compute", "get_trace", "query_runs", "list_runs", "analyze_run",
            "recent_events", "calculate", "kelvin_help", "describe_instrument", "search_manual", "instrument_info",
            "lab_config", "card_guide", "card_text", "find_card", "experiment_guide", "look_at", "watches", "queue_show",
@@ -547,7 +555,7 @@ HOME_TOOLS = {"home_add", "home_update", "home_remove", "home_list"}
 # instead: LabRuntime._reading)
 READINGS = {"lab_status", "get_value", "health_check", "show_sequence"}
 # calls made again on purpose (a reading during a cool-down, a wait): never pointed out as repeated (_guard)
-POLLED = READINGS | {"wait", "queue_show", "recent_events", "watches", "activity"}
+POLLED = READINGS | {"wait", "queue_show", "recent_events", "watches", "activity", "diagnose"}
 # the queue, watches and stop: kept apart from the instruments, so they work from any chat while a scan runs
 BESIDE_THE_LAB = {"queue_add", "queue_edit", "queue_change", "queue_pause", "queue_save", "queue_load", "watch",
                   "unwatch", "stop_run"}
@@ -854,6 +862,8 @@ class ChatAgent:
         self.team: Optional[Any] = None   # the lab's team chat (teamchat.py), which team_chat reads (app.py)
         self._steer: Dict[str, List[str]] = {}   # what the person wrote while Kelvin worked, by chat, until read
         self._before_outside: Dict[str, int] = {}   # how many of those were waiting when the chat last read outside text
+        self._failed: Dict[str, Dict[str, Dict[str, Any]]] = {}   # calls that act and failed, by chat (_repeated)
+        self._moved: Dict[str, int] = {}   # changes since, by chat: a call that acted went through, a person's word
         self.waker = Waker(self)   # chats continued later (wake_me), when the time or the lab says
         self.notices = Notices(self)   # what the person did to the sequence or Home, for the chats it concerns
         self.know = Know(store)    # skills and recipes (skills.py)
@@ -1293,6 +1303,7 @@ class ChatAgent:
         if turn is None or turn.info.get("compare") or not str(text or "").strip():
             return False
         self._steer.setdefault(chat_id, []).append(str(text).strip())
+        self._heard(chat_id, text)
         return True
 
     async def _take_steer(self, chat: Dict[str, Any], emit: Emit) -> None:
@@ -1929,6 +1940,7 @@ class ChatAgent:
             self._sent(chat, message)
             if not wake:   # the person is writing: what the chat read before no longer pauses Kelvin's own approvals
                 chat.pop("outside", None)
+                self._heard(chat_id, text)
                 self._slash(chat, message)
             self.recall(chat, message)
             self._attach_review(chat, message)
@@ -2240,24 +2252,29 @@ class ChatAgent:
         opinion: Optional[Dict[str, Any]] = None
         kept: List[Dict[str, str]] = []
         documents: List[Dict[str, str]] = []
+        refused = self._repeated(chat, call)
         if self._stop:
             content, is_error = "not run: the user pressed stop", True
         else:
             await emit({"type": "tool_start", "id": call["id"], "name": call["name"], "input": call["input"]})
-            if call["name"] in DEFERRED_NAMES:   # called by its name before find_tools (or found by Claude's tool
-                self._load_tools(chat, context, [call["name"]])   # search): it is loaded now
-            with self.runtime.viewing(self.viewer_for(chat)):   # the runs and records this chat's model may see
-                work = asyncio.ensure_future(self._work(chat, provider, context, call, emit))
-            while not work.done():   # a stop ends the call at once, even one an instrument holds up
-                await asyncio.wait({work}, timeout=STOP_POLL_S)
-                if self._stop and not work.done():
-                    work.cancel()
-                    await asyncio.wait({work}, timeout=1.0)
-                    break
-            if work.done() and not work.cancelled():
-                content, is_error, opinion = work.result()
+            if refused:   # a call that failed, made again unchanged: nothing has changed since
+                content, is_error = refused, True
             else:
-                content, is_error = STOPPED_CALL, True
+                if call["name"] in DEFERRED_NAMES:   # called by its name before find_tools (or found by Claude's tool
+                    self._load_tools(chat, context, [call["name"]])   # search): it is loaded now
+                with self.runtime.viewing(self.viewer_for(chat)):   # the runs and records this chat's model may see
+                    work = asyncio.ensure_future(self._work(chat, provider, context, call, emit))
+                while not work.done():   # a stop ends the call at once, even one an instrument holds up
+                    await asyncio.wait({work}, timeout=STOP_POLL_S)
+                    if self._stop and not work.done():
+                        work.cancel()
+                        await asyncio.wait({work}, timeout=1.0)
+                        break
+                if work.done() and not work.cancelled():
+                    content, is_error, opinion = work.result()
+                else:
+                    content, is_error = STOPPED_CALL, True
+                self._outcome(chat, call, content, is_error)
             if chat.get("incognito"):   # no memory: not the lab's notes on an instrument a tool's answer ends with
                 content = without_lab_notes(content)
             kept = self._keep_pictures(chat["id"], call["id"])
@@ -2277,6 +2294,47 @@ class ChatAgent:
         if opinion:
             entry["review"] = opinion   # shown again when the chat is reopened
         return entry
+
+    @staticmethod
+    def _call_key(call: Dict[str, Any]) -> str:
+        try:
+            args = json.dumps(call.get("input"), sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            args = repr(call.get("input"))
+        return "%s %s" % (call.get("name"), args)
+
+    def _repeated(self, chat: Dict[str, Any], call: Dict[str, Any]) -> str:
+        """Why a call isn't made: one that acts, which failed with the same arguments, nothing having changed since
+        (FAILED_START); "" for any other."""
+        if call.get("name") in LOOKUPS or call.get("name") in POLLED:   # reads, and calls polled on purpose
+            return ""
+        failed = self._failed.get(chat["id"], {}).get(self._call_key(call))
+        if failed is None or failed["moved"] != self._moved.get(chat["id"], 0):
+            return ""
+        return ("not run again: %s failed with these same arguments at %s (%s), and nothing has changed since. Change "
+                "what failed (another name, address or setting), fix its cause first (look into it with the read-only "
+                "tools, then the one that fixes it), or ask the person: once they say to try again, it runs."
+                % (call.get("name"), time.strftime("%H:%M", time.localtime(failed["at"])), failed["said"]))
+
+    def _outcome(self, chat: Dict[str, Any], call: Dict[str, Any], content: str, is_error: bool) -> None:
+        """A call that acts, as it ended: one that failed kept (refused when made again unchanged: _repeated); one
+        that went through counts as a change, so what failed before may be made again. A Stop is neither."""
+        if call.get("name") in LOOKUPS or call.get("name") in POLLED or content == STOPPED_CALL:
+            return
+        text = str(content or "").strip()
+        failed = self._failed.setdefault(chat["id"], {})
+        key = self._call_key(call)
+        if is_error or FAILED_START.match(text) or refusal(text):
+            failed[key] = {"said": text.splitlines()[0][:200] if text else "no reason given", "at": time.time(),
+                           "moved": self._moved.get(chat["id"], 0)}
+        else:
+            failed.pop(key, None)
+            self._moved[chat["id"]] = self._moved.get(chat["id"], 0) + 1
+
+    def _heard(self, chat_id: str, text: str) -> None:
+        """A person's message: one that says to try again, or that something was fixed, is a change (_repeated)."""
+        if RETRY_WORDS.search(str(text or "")):
+            self._moved[chat_id] = self._moved.get(chat_id, 0) + 1
 
     async def _dispatch(self, chat: Dict[str, Any], provider: Provider, context: Dict[str, Any],
                         call: Dict[str, Any], emit: Emit) -> Tuple[str, bool, Optional[Dict[str, Any]]]:

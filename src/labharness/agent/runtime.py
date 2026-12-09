@@ -11321,6 +11321,13 @@ class LabRuntime:
         # reconnected after its server restarted, never waits out a 43-hour log of another instrument
         return self._do("connecting %s" % name, run, uses=[name], beside=([name], []))
 
+    def diagnose(self, target: str) -> str:
+        """Why an instrument of the lab (by its name) or an address doesn't work, layer by layer, only read
+        (diagnose.py): Kelvin's record, the device, who holds it, the maker's program and its last failure, its state,
+        Kelvin's setup against what is there."""
+        from .. import diagnose
+        return diagnose.report(self, target)
+
     def free_picam_locks(self, process: Any) -> str:
         """PICam's locks closed in a program that was ended but can't finish ending (princeton.free_locks), once a
         person says yes on a card that names the program and its locks: never Kelvin's own yes, nor auto mode's. While

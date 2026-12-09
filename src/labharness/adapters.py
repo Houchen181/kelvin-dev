@@ -1234,6 +1234,20 @@ class VisaBackend:
         finally:
             self.lock.release()
 
+    def status_byte(self) -> int:
+        """Its status byte by a serial poll alone (GPIB): asks it nothing to parse and changes nothing, for diagnose.
+        AdapterError when it doesn't come back; AttributeError where the session has no serial poll."""
+        if not self.lock.acquire(timeout=RESYNC_S):
+            raise AdapterError("%s is busy with an exchange" % self.name)
+        try:
+            stb = self.res.read_stb   # AttributeError: no serial poll here
+            try:
+                return int(stb())
+            except Exception as e:
+                raise AdapterError(str(e).splitlines()[0][:160] if str(e).strip() else type(e).__name__) from e
+        finally:
+            self.lock.release()
+
     def poll(self) -> int:
         """A selected device clear of this instrument alone, then its status byte by a serial poll: nothing it must
         parse, no query it must answer. For the one clear_bus leaves out (it stopped answering first), which a query

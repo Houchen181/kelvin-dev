@@ -16,7 +16,6 @@ experiment, and the readings frame (an image), spectrum (the frame's rows summed
 from __future__ import annotations
 
 import ctypes
-import difflib
 import logging
 import os
 import re
@@ -104,25 +103,12 @@ def saved_experiments(experiment: Any) -> Optional[List[str]]:
         return None
 
 
-def _plain(name: str) -> str:
-    return re.sub(r"[\W_]+", "", name).casefold()
-
-
 def resolve(wanted: str, saved: List[str]) -> Tuple[Optional[str], List[str]]:
-    """The saved experiment a name means: (its name as LightField saved it, []) when one matches, exactly, else
-    whatever the case, else whatever the case, spaces and punctuation ("experiment 7" is Experiment7); otherwise
-    (None, the ones it may be: several that match so, or the closest names), for the person to choose. A close name
-    alone is never taken (Experiment1 for Experiment7)."""
-    if wanted in saved:
-        return wanted, []
-    for same in (lambda s: s.casefold() == wanted.casefold(), lambda s: _plain(s) == _plain(wanted)):
-        hits = [s for s in saved if same(s)]
-        if len(hits) == 1:
-            return hits[0], []
-        if hits:
-            return None, hits
-    by = {s.casefold(): s for s in saved}
-    return None, [by[n] for n in difflib.get_close_matches(wanted.casefold(), list(by), n=5, cutoff=0.6)]
+    """The saved experiment a name means (names.resolve): exactly, else whatever the case, else whatever the case,
+    spaces and punctuation ("experiment 7" is Experiment7); otherwise (None, the ones it may be), for the person to
+    choose. A close name alone is never taken (Experiment1 for Experiment7)."""
+    from .names import resolve as matched
+    return matched(wanted, saved)
 
 
 def not_saved(name: str, wanted: str, near: List[str], saved: List[str]) -> str:
