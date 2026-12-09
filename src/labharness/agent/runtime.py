@@ -11333,7 +11333,8 @@ class LabRuntime:
         request = ApprovalRequest("Close PICam's locks in %s (process %d)?" % (found["name"], pid), [
             "%s (process %d%s; %s) was ended but can't finish ending: a call it made into a driver never returns, so "
             "Windows keeps it, and everything it holds, until it restarts. While it keeps PICam's locks, PICam can't "
-            "start in any program." % (found["name"], pid, ", LightField's add-in host" if found["addin"] else "",
+            "start in any program." % (found["name"], pid, ", Kelvin's own PICam helper" if found.get("ours") else
+                                       ", LightField's add-in host" if found["addin"] else "",
                                        found["path"] or "its file unknown"),
             "Kelvin closes its %d handle%s on PICam's named locks (the mutexes, shared memory and events PICam shares "
             "between programs): %s." % (len(locks), "" if len(locks) == 1 else "s", listed),
@@ -11343,13 +11344,17 @@ class LabRuntime:
             "Restarting Windows clears them too, but stops every program the lab has running."])
         if not self.gate.ask(request):   # a person's yes only: never Kelvin's own, nor auto mode's
             return "declined: PICam's locks stay in process %d%s" % (pid, asked_because(request))
-        try:
-            closed = princeton.free_locks(pid)
-        except ValueError as e:   # it went, or changed, while the person was asked
-            return "not done: %s" % e
+        closed = princeton.free_locks(pid, found)   # those the card showed, in that very process, still ended
         self.gate.log.write("picam_locks_closed", by="human (approved Kelvin's request)", process=pid,
                             program=found["name"], path=found["path"] or None, closed=[o["name"] for o in closed])
         if not closed:
+            try:   # what changed while the person was asked: it went (its locks with it), or another has the number
+                again = princeton.stuck_holder(pid)
+            except ValueError as e:
+                return "not done: %s" % e
+            if again.get("born") != found.get("born"):
+                return ("not done: process %d is another program now; the one the card named has gone, and its "
+                        "locks with it: connect the camera again" % pid)
             return ("none of PICam's locks in %s (process %d) could be closed: restarting Windows clears them"
                     % (found["name"], pid))
         left = len(locks) - len(closed)

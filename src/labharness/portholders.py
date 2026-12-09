@@ -762,24 +762,28 @@ def holding_mutex(names: Sequence[str], timeout: float = LOOK_S) -> Set[int]:
         return set()
 
 
-def close_named(pid: int, objects: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def close_named(pid: int, objects: Sequence[Dict[str, Any]], born: int = 0,
+                states: Sequence[str] = ("ending",)) -> List[Dict[str, Any]]:
     """Closes these named objects' handles (as named_objects gave them) in their process, each only while it is still
     of that kind and name there, with DuplicateHandle's DUPLICATE_CLOSE_SOURCE. An object whose last handle closes
     leaves the namespace, and the next program to open the name makes it afresh. Never a handle of another kind (a
-    File's, which may wait on a stuck driver), nor one renamed since. Only for a process that runs no more code (one
-    that was ended): a running one could reuse a handle between the check and the close. What was closed; never
-    raises."""
+    File's, which may wait on a stuck driver), nor one renamed since. The process is held open first, so its number
+    can't pass to another meanwhile, and closed in only while its state is one of states (process_state's: "ending",
+    one that runs no more code, so no handle of it changes between the check and the close) and, given born, it is
+    the process that started then (_born: the one a person was shown). What was closed; never raises."""
     if not WIN or not objects:
         return []
     closed: List[Dict[str, Any]] = []
     try:
         api = _api()
-        kinds = _kinds(api)
-        now = {h: kinds[t] for _, p, h, t in _entries(api) if p == pid and t in kinds}
-        proc = api.k32.OpenProcess(0x40, False, pid)   # PROCESS_DUP_HANDLE
+        proc = api.k32.OpenProcess(0x40 | 0x1000 | 0x100000, False, pid)   # DUP_HANDLE, QUERY_LIMITED, SYNCHRONIZE
         if not proc:
             return []
         try:
+            if _state_of(api, proc) not in states or (born and _born_of(api, proc) != born):
+                return []
+            kinds = _kinds(api)
+            now = {h: kinds[t] for _, p, h, t in _entries(api) if p == pid and t in kinds}   # while it is held
             for o in objects:
                 h = int(o.get("handle") or 0)
                 if o.get("kind") not in NAMED_KINDS or now.get(h) != o.get("kind"):
@@ -795,6 +799,16 @@ def close_named(pid: int, objects: Sequence[Dict[str, Any]]) -> List[Dict[str, A
     return closed
 
 
+def _state_of(api: Any, proc: Any) -> str:
+    """process_state's answer for a process held open (SYNCHRONIZE and PROCESS_QUERY_LIMITED_INFORMATION)."""
+    if api.k32.WaitForSingleObject(proc, 0) == 0:   # WAIT_OBJECT_0: it has gone, only its number held
+        return "gone"
+    code = api.wintypes.DWORD()
+    if not api.k32.GetExitCodeProcess(proc, api.ctypes.byref(code)):
+        return ""
+    return "running" if code.value == STILL_ACTIVE else "ending"
+
+
 def process_state(pid: int) -> str:
     """Whether a process still runs: "running"; "ending" when it was ended (its exit code is set) but can't go, a thread
     of it waiting in a driver that never returns: it runs no more code, and Windows keeps it, with every handle it
@@ -803,21 +817,23 @@ def process_state(pid: int) -> str:
         return ""
     try:
         api = _api()
-        k32 = api.k32
-        proc = k32.OpenProcess(0x1000 | 0x100000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        proc = api.k32.OpenProcess(0x1000 | 0x100000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
         if not proc:
             return "gone" if api.ctypes.get_last_error() == 87 else ""   # ERROR_INVALID_PARAMETER: no such process
         try:
-            if k32.WaitForSingleObject(proc, 0) == 0:   # WAIT_OBJECT_0: it has gone, only its number held
-                return "gone"
-            code = api.wintypes.DWORD()
-            if not k32.GetExitCodeProcess(proc, api.ctypes.byref(code)):
-                return ""
-            return "running" if code.value == STILL_ACTIVE else "ending"
+            return _state_of(api, proc)
         finally:
-            k32.CloseHandle(proc)
+            api.k32.CloseHandle(proc)
     except Exception:
         return ""
+
+
+def _born_of(api: Any, proc: Any) -> int:
+    """When a process held open started (Windows' FILETIME, as a number), 0 when Kelvin can't tell."""
+    times = [api.wintypes.FILETIME() for _ in range(4)]
+    if not api.k32.GetProcessTimes(proc, *[api.ctypes.byref(t) for t in times]):
+        return 0
+    return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
 
 
 def _born(api: Any, pid: int) -> int:
@@ -826,12 +842,19 @@ def _born(api: Any, pid: int) -> int:
     if not proc:
         return 0
     try:
-        times = [api.wintypes.FILETIME() for _ in range(4)]
-        if not api.k32.GetProcessTimes(proc, *[api.ctypes.byref(t) for t in times]):
-            return 0
-        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        return _born_of(api, proc)
     finally:
         api.k32.CloseHandle(proc)
+
+
+def born(pid: int) -> int:
+    """When a process started, as a number to tell it from a later one that gets its number (0: can't tell)."""
+    if not WIN:
+        return 0
+    try:
+        return _born(_api(), pid)
+    except Exception:
+        return 0
 
 
 def parent_of(pid: int) -> Tuple[int, str]:

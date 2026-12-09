@@ -25,6 +25,7 @@ from test_more_instruments import FakePicamDLL
 
 WIN = sys.platform == "win32"
 PYTHON = getattr(sys, "_base_executable", "") or sys.executable   # a venv's python.exe starts another
+PICAM_HOLDERS = princeton.picam_holders   # the fixture keeps it from looking at this computer's programs
 HOST = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\AddInProcess.exe"
 NAMES = ["PrincetonInstruments::Picam::LibraryInitializer::CrossLock",
          "PrincetonInstruments::Picam::LibraryInitializer::CrossMemory",
@@ -165,27 +166,38 @@ def stand_in(monkeypatch, states, locks=LOCKS, kelvins=()):
     monkeypatch.setattr(portholders, "named_objects", lambda pid, prefixes, timeout=4.0: list(locks)
                         if prefixes == princeton.PICAM_LOCKS else pytest.fail(prefixes))
     monkeypatch.setattr(portholders, "parent_of", lambda pid: (33540, "gone"))
+    monkeypatch.setattr(portholders, "born", lambda pid: 1000 + pid)   # when each started
     closed = []
-    monkeypatch.setattr(portholders, "close_named", lambda pid, objects: closed.append(pid) or list(objects))
+
+    def close(pid, objects, born=0, states=("ending",)):
+        closed.append(pid)
+        assert born == 1000 + pid and tuple(states) == ("ending",)   # that very process, still ended
+        return list(objects)
+    monkeypatch.setattr(portholders, "close_named", close)
     return closed
 
 
 def test_kelvin_frees_picams_locks_only_in_a_program_that_was_ended_and_cant_go(monkeypatch):
-    closed = stand_in(monkeypatch, {15660: "ending", 15661: "running", 15663: ""}, kelvins=(15662,))
+    closed = stand_in(monkeypatch, {15660: "ending", 15661: "running", 15662: "running", 15663: "", 15664: "ending"},
+                      kelvins=(15662, 15664))
     found = princeton.stuck_holder(15660)
     assert found["name"] == "AddInProcess.exe" and found["addin"] and found["host"] == "gone"
-    assert [o["name"] for o in found["locks"]] == NAMES
+    assert [o["name"] for o in found["locks"]] == NAMES and found["born"] == 16660 and not found["ours"]
     assert princeton.free_locks(15660) == LOCKS and closed == [15660]
     for pid, why in ((15661, "AddInProcess.exe (process 15661) is still running: close it, or end it in Task Manager "
                              "(Details, process 15661), then connect the camera again. Kelvin closes PICam's locks "
                              "only in a program that was ended and can't finish ending"),
-                     (15662, "process 15662 is Kelvin's own"),
+                     (15662, "process 15662 is Kelvin's own, and still running: switching the camera off and on in "
+                             "the Lab panel ends it and starts PICam afresh"),
                      (15663, "Kelvin can't tell whether process 15663 still runs"),
+                     (os.getpid(), "process %d is this Kelvin" % os.getpid()),
                      (999, "process 999 has gone, and its locks with it: connect the camera again")):
         with pytest.raises(ValueError) as refused:
             princeton.free_locks(pid)
         assert str(refused.value).startswith(why)
     assert closed == [15660]   # never in another
+    # Kelvin's own PICam helper, ended by Kelvin (a start that hung) but unable to go, keeps PICam's locks as well
+    assert princeton.stuck_holder(15664)["ours"] and princeton.free_locks(15664) == LOCKS and closed[-1] == 15664
     stand_in(monkeypatch, {15660: "ending"}, locks=[])
     with pytest.raises(ValueError) as none:
         princeton.free_locks(15660)
@@ -219,6 +231,61 @@ def test_free_picam_locks_asks_a_person_first_and_logs_what_it_closed(tmp_path, 
     [event] = [e for e in rt.gate.log.events() if e.get("type") == "picam_locks_closed"]
     assert event["by"] == "human (approved Kelvin's request)" and event["process"] == 15660
     assert event["closed"] == NAMES and event["path"] == HOST
+
+
+def test_what_changed_while_the_person_was_asked_is_said(tmp_path, monkeypatch):
+    """The card can wait minutes: the process may go meanwhile, or its number pass to another (close_named then
+    closes nothing: it checks the process it holds open is the one shown, still ended)."""
+    from labharness.agent.runtime import LabRuntime
+    from labharness.gate import ScriptedApprover
+    from labharness.homelab import empty_lab, lab_registry
+    states = {15660: "ending"}
+    stand_in(monkeypatch, states)
+    rt = LabRuntime(empty_lab(lab_registry(tmp_path)), ScriptedApprover([True, True]), tmp_path / "data")
+    rt.home = tmp_path
+
+    def meanwhile(change):
+        def close(pid, objects, born=0, states=("ending",)):
+            change()
+            return []
+        monkeypatch.setattr(portholders, "close_named", close)
+    meanwhile(lambda: states.update({15660: "gone"}))
+    assert rt.free_picam_locks(15660) == "not done: process 15660 has gone, and its locks with it: connect the " \
+                                         "camera again"
+    states[15660] = "ending"
+    meanwhile(lambda: monkeypatch.setattr(portholders, "born", lambda pid: 5))   # another program has the number
+    assert rt.free_picam_locks(15660).startswith("not done: process 15660 is another program now")
+
+
+def test_kelvins_own_helper_that_cant_go_is_named_and_its_running_helpers_never(monkeypatch):
+    """A PICam helper Kelvin ended (its start hung) that can't go keeps PICam's locks as LightField's host did; a
+    helper at work (a camera Kelvin has open) is Kelvin's own business, never PICam's holder."""
+    stand_in(monkeypatch, {4300: "running", 4301: "ending", 15660: "ending"}, kelvins=(4300, 4301))
+    monkeypatch.setattr(portholders, "loading", lambda names, timeout=4.0: {4300, 4301, os.getpid()})
+    monkeypatch.setattr(portholders, "holding_mutex", lambda names, timeout=4.0: {15660})
+    monkeypatch.setattr(portholders, "_who", lambda pid: {"pid": pid, "path": "", "name": {
+        4300: "Kelvin.exe", 4301: "Kelvin.exe", 15660: "AddInProcess.exe"}.get(pid, "python.exe")})
+    found = PICAM_HOLDERS()
+    assert [(h["pid"], h["ours"]) for h in found] == [(15660, False), (4301, True)]   # the host left behind first
+    monkeypatch.setattr(princeton, "picam_holders", lambda: [found[1]])
+    assert connect().endswith(
+        "PICam is held by Kelvin.exe (process 4301, Kelvin's own PICam helper). It was ended but can't finish "
+        "ending: a call it made into a driver never returns, so Windows keeps it, and the 14 PICam locks it holds, "
+        "until it restarts. Kelvin can close PICam's locks in it with your yes (in a chat: free_picam_locks, process "
+        "4301), then try again; restarting Windows clears them too")
+
+
+def test_lightfield_that_was_ended_is_never_also_said_to_be_running(monkeypatch):
+    monkeypatch.setattr(princeton, "holder", lambda: ("lightfield", []))   # psutil sees LightField.exe by its name
+    stuck = holding(addin=False, host="", name="LightField.exe", pid=500)
+    for found in ([stuck], [holding(), stuck]):
+        monkeypatch.setattr(princeton, "picam_holders", lambda found=found: found)
+        said = connect()
+        assert "It was ended but can't finish ending" in said and "running too" not in said, said
+    # LightField running without PICam loaded (holder() alone sees it), beside a host left behind: still said
+    monkeypatch.setattr(princeton, "picam_holders", lambda: [holding()])
+    assert connect().endswith("restarting Windows clears them too; LightField is running too: close it")
+
 
 
 def test_the_agent_has_the_tool_and_is_told_when_to_use_it():
@@ -316,8 +383,14 @@ def test_a_programs_named_objects_are_found_and_only_those_closed(stand_in_holde
 
     stale = [dict(found[0], name=found[0]["name"] + "-renamed")] + [dict(o, kind="Event") for o in found
                                                                     if o["kind"] == "Section"]
-    assert portholders.close_named(proc.pid, stale) == []   # a name or kind that doesn't match is left
-    assert portholders.close_named(proc.pid, found) == found
+    born = portholders.born(proc.pid)
+    assert born and portholders.born(os.getpid()) < born
+    assert portholders.close_named(proc.pid, found) == []   # it runs: by default only in a process that was ended
+    assert portholders.close_named(proc.pid, found, born=born + 1, states=("running",)) == []   # not the one shown
+    assert portholders.close_named(proc.pid, stale, born=born, states=("running",)) == []   # changed name or kind
+    assert all(exists(o["kind"], o["name"]) for o in found)
+    # (a test's own child runs: only here are its handles closed while it runs, which it doesn't touch meanwhile)
+    assert portholders.close_named(proc.pid, found, born=born, states=("running",)) == found
     assert not any(exists(o["kind"], o["name"]) for o in found)   # the names have left the namespace
     assert exists("Mutant", other)   # its other objects stay
     assert portholders.named_objects(proc.pid, (prefix,)) == []
