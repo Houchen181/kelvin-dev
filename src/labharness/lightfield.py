@@ -70,15 +70,9 @@ def note() -> str:
 
 
 def documents() -> str:
-    """This person's Documents folder as Windows has it (moved elsewhere, or to OneDrive, too), else ~/Documents."""
-    if sys.platform == "win32":
-        try:
-            buf = ctypes.create_unicode_buffer(1024)
-            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:   # CSIDL_PERSONAL
-                return buf.value
-        except Exception:
-            pass
-    return os.path.join(os.path.expanduser("~"), "Documents")
+    """This person's Documents folder as Windows has it (probe.documents)."""
+    from .probe import documents as theirs
+    return theirs()
 
 
 def experiments_folder() -> Optional[str]:

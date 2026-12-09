@@ -57,6 +57,8 @@ VENDORS: Dict[int, Tuple[str, Tuple[str, ...]]] = {
     0x0957: ("Keysight (Agilent)", ("keysight", "agilent", "hp")),     # usb.ids: Agilent Technologies, Inc.
     0x2A8D: ("Keysight", ("keysight", "agilent", "hp")),               # usb.ids: Keysight Technologies, Inc.
     0x0699: ("Tektronix", ("tektronix",)),                             # usb.ids: Tektronix, Inc.
+    # usb.ids (version 2026.11.25): Acton Research Corp., whose SpectraPro spectrographs Princeton Instruments makes
+    0x0647: ("Acton Research (Princeton Instruments)", ("acton", "princeton instruments", "spectrapro")),
     0x05E6: ("Keithley", ("keithley",)),                               # usb.ids: Keithley Instruments
     0x0AAD: ("Rohde & Schwarz", ("rohde & schwarz", "hameg")),         # usb.ids: Rohde & Schwarz GmbH & Co. KG
     0x3923: ("National Instruments", ("ni", "national instruments")),  # usb.ids: National Instruments Corp.

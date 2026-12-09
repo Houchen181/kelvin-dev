@@ -155,9 +155,9 @@ def waiting() -> List[Dict[str, Any]]:
 
 
 def named(found: Sequence[Dict[str, Any]]) -> str:
-    """Programs as people know them: "CoboltMonitor.exe (process 4242)", "Kelvin itself (process 812)"."""
-    return ", ".join("%s (process %d)" % ("Kelvin itself" if h.get("kelvin") else h.get("name") or "a program",
-                                          h["pid"]) for h in found)
+    """Programs as people know them: "CoboltMonitor.exe (process 4242)", "Kelvin itself (process 812)", and one that
+    was ended but can't go, as such (one)."""
+    return ", ".join(one(h) for h in found)
 
 
 def say(port: str, found: Sequence[Dict[str, Any]]) -> str:
@@ -340,7 +340,34 @@ def _who(pid: int) -> Dict[str, Any]:
         except Exception:
             pass
     name = re.split(r"[\\/]", path)[-1] if path else ""
-    return {"pid": pid, "name": name, "path": path, "kelvin": pid == os.getpid(), "likely": False}
+    out = {"pid": pid, "name": name, "path": path, "kelvin": pid == os.getpid(), "likely": False}
+    if WIN and pid != os.getpid() and process_state(pid) == "ending":   # it holds what it holds until Windows restarts
+        out.update(state="ending", started=born(pid), starter=parent_of(pid)[1])
+    return out
+
+
+def started_at(filetime: int) -> str:
+    """When a process started (_born's Windows FILETIME), as this computer's clock says it: "2026-11-29 20:52"."""
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(filetime / 1e7 - 11644473600)) if filetime else ""
+
+
+def stuck(h: Dict[str, Any]) -> str:
+    """For a holder that was ended but can't go: ", ended but can't finish ending: ...; started 2026-11-29 20:52, by a
+    program that has gone"; "" for any other (field report 2026-12-09: such a one held COM11 and PICam's locks, and
+    Kelvin named only its name)."""
+    if h.get("state") != "ending":
+        return ""
+    when = started_at(int(h.get("started") or 0))
+    return (", ended but can't finish ending: a call it made into a driver never returns, so it keeps what it holds%s"
+            % ("; started %s%s" % (when, ", by a program that has gone" if h.get("starter") == "gone" else "")
+               if when else ""))
+
+
+def one(h: Dict[str, Any]) -> str:
+    """A holder as people know it, "CoboltMonitor.exe (process 4242)", and one that was ended but can't go, as such:
+    "AddInProcess.exe (process 15660, ended but can't finish ending: ...)" (stuck)."""
+    return "%s (process %d%s)" % ("Kelvin itself" if h.get("kelvin") else h.get("name") or "a program", h["pid"],
+                                  stuck(h))
 
 
 # ------------------------------------------------------------------ Windows

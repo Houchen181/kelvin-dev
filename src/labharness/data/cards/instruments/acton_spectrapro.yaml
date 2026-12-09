@@ -15,6 +15,7 @@ identify:
   query: "MODEL"
   idn: "SP-?\\d-?\\d{2,3}"
   example: "MODEL SP-2558  ok"
+  usb: ["0647:0100"]   # usb.ids (2026.11.25): Acton Research Corp., ARC SpectraPro UV/VIS/IR Monochromator/Spectrograph
 connection: { baud_rate: 9600, data_bits: 8, stop_bits: 1, parity: none, write_termination: "\r", read_termination: "\r\n", timeout_ms: 30000, set_reply: "ok\\s*$" }
 
 parameters:

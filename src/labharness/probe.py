@@ -1199,17 +1199,118 @@ def usb_devices() -> List[Dict[str, Any]]:
 
 
 def serial_ports() -> List[Dict[str, Any]]:
-    """This computer's serial ports (pyserial's list), each with what it says of the device behind it: its description,
-    maker and product, the name it reports itself (interface: on Windows, its own USB product name, where the
-    description is often only its driver's, "USB Serial Device"), its USB ids and serial number."""
+    """This computer's serial ports (pyserial's list, and on Windows every other port its own list has: _serialcomm),
+    each with what it says of the device behind it: its description, maker and product, the name it reports itself
+    (interface: on Windows, its own USB product name, where the description is often only its driver's, "USB Serial
+    Device"), its USB ids and serial number."""
     try:
         from serial.tools import list_ports
+        found = [{"port": p.device, "description": p.description if p.description != "n/a" else "", "vid": p.vid,
+                  "pid": p.pid, "serial": p.serial_number or "", "maker": p.manufacturer or "",
+                  "product": p.product or "", "interface": getattr(p, "interface", None) or ""}
+                 for p in list_ports.comports()]
     except ImportError:
-        return []
-    return [{"port": p.device, "description": p.description if p.description != "n/a" else "", "vid": p.vid,
-             "pid": p.pid, "serial": p.serial_number or "", "maker": p.manufacturer or "", "product": p.product or "",
-             "interface": getattr(p, "interface", None) or ""}
-            for p in sorted(list_ports.comports(), key=lambda p: p.device)]
+        found = []
+    if WIN:   # the ports pyserial doesn't list: those of a maker's own device class (field report 2026-12-09)
+        listed = {str(p["port"]).upper() for p in found}
+        missing = {port: device for port, device in _serialcomm().items() if port not in listed}
+        if missing:
+            named = _enum_ports(set(missing))
+            for port, device in missing.items():
+                found.append(dict({"port": port, "description": "", "vid": None, "pid": None, "serial": "",
+                                   "maker": "", "product": "", "interface": ""}, **named.get(port, {}), device=device))
+    return sorted(found, key=lambda p: _port_order(str(p["port"])))
+
+
+def _port_order(port: str) -> Tuple[str, int]:
+    m = re.match(r"^(\D*)(\d+)$", port)
+    return (m.group(1).upper(), int(m.group(2))) if m else (port, 0)
+
+
+def _serialcomm() -> Dict[str, str]:
+    """{COM port: its device} from Windows' own list of the serial ports there now (HKLM\\HARDWARE\\DEVICEMAP\\
+    SERIALCOMM). It has every one: pyserial lists only those of the Ports device class, and a maker may register its
+    USB-serial device under a class of its own (a Princeton Instruments spectrograph controller's COM11, which Kelvin
+    neither listed nor asked who held, field report 2026-12-09). {} when there are none, or elsewhere."""
+    if not WIN:
+        return {}
+    import winreg
+    out: Dict[str, str] = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\SERIALCOMM") as key:
+            i = 0
+            while True:
+                try:
+                    device, port, _ = winreg.EnumValue(key, i)
+                except OSError:
+                    break
+                i += 1
+                if isinstance(port, str) and re.match(r"^COM\d+$", port.strip(), re.I):
+                    out[port.strip().upper()] = str(device)
+    except OSError:   # no serial port on this computer: the key isn't there
+        return {}
+    return out
+
+
+def _enum_ports(ports: "set[str]", seconds: float = 3.0) -> Dict[str, Dict[str, Any]]:
+    """What Windows' device list says of the device behind each of these COM ports: the device whose Device Parameters
+    name it as its PortName, with its USB IDs (from its instance path: FTDIBUS\\VID_0647+PID_0100+..., or
+    USB\\VID_..&PID_..), its name (FriendlyName, else DeviceDesc) and its maker (Mfg). Read from the registry, never
+    longer than seconds."""
+    import winreg
+    out: Dict[str, Dict[str, Any]] = {}
+    end = time.monotonic() + seconds
+
+    def subkeys(key: Any) -> List[str]:
+        names, i = [], 0
+        while True:
+            try:
+                names.append(winreg.EnumKey(key, i))
+            except OSError:
+                return names
+            i += 1
+
+    def under(parent: Any, path: str) -> List[str]:
+        try:
+            with winreg.OpenKey(parent, path) as key:
+                return subkeys(key)
+        except OSError:
+            return []
+
+    def value(key: Any, name: str) -> str:
+        try:
+            return str(winreg.QueryValueEx(key, name)[0])
+        except OSError:
+            return ""
+    try:
+        enum = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum")
+    except OSError:
+        return {}
+    with enum:
+        for bus in subkeys(enum):
+            for device in under(enum, bus):
+                for instance in under(enum, bus + "\\" + device):
+                    if time.monotonic() > end or len(out) == len(ports):
+                        return out
+                    path = "%s\\%s\\%s" % (bus, device, instance)
+                    try:
+                        with winreg.OpenKey(enum, path + "\\Device Parameters") as params:
+                            port = value(params, "PortName").strip().upper()
+                    except OSError:
+                        continue
+                    if port not in ports:
+                        continue
+                    try:
+                        with winreg.OpenKey(enum, path) as key:
+                            friendly, desc, maker = value(key, "FriendlyName"), value(key, "DeviceDesc"), value(key, "Mfg")
+                    except OSError:
+                        friendly = desc = maker = ""
+                    ids = re.search(r"VID_([0-9A-F]{4})[&+]PID_([0-9A-F]{4})", path, re.I)
+                    name = re.sub(r"\s*\(COM\d+\)\s*$", "", friendly or desc.split(";")[-1])
+                    out[port] = {"description": name.strip(), "maker": maker.split(";")[-1].strip(),
+                                 "vid": int(ids.group(1), 16) if ids else None,
+                                 "pid": int(ids.group(2), 16) if ids else None, "pnp": path}
+    return out
 
 
 def serial_device(port: str) -> Optional[Dict[str, Any]]:
@@ -1382,23 +1483,90 @@ def programs(query: str = "") -> List[Dict[str, str]]:
         found = windows_programs() if WIN else mac_programs()
     except Exception:
         return []
-    words = [w for w in re.split(r"\s+", query.lower().strip()) if w]
+    if WIN:
+        found += drivers_by_dll(found)
+    words = [_plain(w) for w in re.split(r"\s+", query.lower().strip()) if w]
 
     def hit(p: Dict[str, str]) -> bool:
-        text = ("%s %s" % (p["name"], p["publisher"])).lower()
+        text = _plain("%s %s" % (p["name"], p["publisher"]))
         if words:
             return all(w in text for w in words)
         return any(w in text for w in MAKER_WORDS)
     return sorted((p for p in found if hit(p)), key=lambda p: p["name"].lower())
 
 
+def _plain(text: str) -> str:
+    """A program's name as a person types it: lower case, trade marks dropped (NI-DAQ™mx is NI-DAQmx)."""
+    return re.sub(r"™|®|\(tm\)|\(r\)", "", text.lower())
+
+
+# makers' drivers that NI Package Manager installs without an entry in Windows' list of programs, found by the DLL each
+# puts in System32 (field report 2026-12-09: installed_software found nothing for "NI-DAQmx", "DAQ" or "NI-", and
+# nidaq://Dev2 worked)
+DRIVER_DLLS = (("NI-DAQmx", "National Instruments", "nicaiu.dll"),
+               ("NI-488.2", "National Instruments", "ni4882.dll"))
+
+
+def drivers_by_dll(listed: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """The DRIVER_DLLS on this computer that Windows' list of programs doesn't have, each as programs gives one, with
+    its DLL's version."""
+    system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    names = [_plain(p["name"]) for p in listed]
+    out = []
+    for name, maker, dll in DRIVER_DLLS:
+        path = os.path.join(system, dll)
+        if os.path.isfile(path) and not any(_plain(name) in n for n in names):
+            out.append({"name": name, "publisher": maker, "version": file_version(path), "location": path})
+    return out
+
+
+def file_version(path: str) -> str:
+    """A Windows file's own version (its version resource): "23.3.0.49155"; "" when it has none, or elsewhere."""
+    if not WIN:
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        lib = ctypes.WinDLL("version")
+        size = lib.GetFileVersionInfoSizeW(path, None)
+        if not size:
+            return ""
+        data = ctypes.create_string_buffer(size)
+        if not lib.GetFileVersionInfoW(path, 0, size, data):
+            return ""
+        block, length = ctypes.c_void_p(), wintypes.UINT()
+        if not lib.VerQueryValueW(data, "\\", ctypes.byref(block), ctypes.byref(length)) or not length.value:
+            return ""
+        info = ctypes.cast(block, ctypes.POINTER(wintypes.DWORD * 13)).contents   # VS_FIXEDFILEINFO
+        ms, ls = info[2], info[3]   # dwFileVersionMS, dwFileVersionLS
+        return "%d.%d.%d.%d" % (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+    except Exception:
+        return ""
+
+
+def documents() -> str:
+    """This person's Documents folder as Windows has it (moved elsewhere, or to OneDrive, too), else ~/Documents."""
+    if WIN:
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(1024)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:   # CSIDL_PERSONAL
+                return buf.value
+        except Exception:
+            pass
+    return os.path.join(os.path.expanduser("~"), "Documents")
+
+
 def search_roots() -> List[Path]:
-    """Where makers install their software, SDKs and examples (never a person's own folders)."""
+    """Where makers install their software, SDKs and examples, and last this person's Documents, where makers'
+    programs keep their work (LightField's saved experiments: field report 2026-12-09, where find_maker_files never saw
+    Experiment7.lfe)."""
     if WIN:
         env = os.environ
         names = [env.get("ProgramFiles"), env.get("ProgramFiles(x86)"), env.get("ProgramData"),
                  os.path.join(env.get("PUBLIC", r"C:\Users\Public"), "Documents"),
-                 os.path.join(env.get("LOCALAPPDATA", ""), "Programs") if env.get("LOCALAPPDATA") else None]
+                 os.path.join(env.get("LOCALAPPDATA", ""), "Programs") if env.get("LOCALAPPDATA") else None,
+                 documents()]
     elif sys.platform == "darwin":
         names = ["/Applications", "/Library/Frameworks", "/Library/Application Support", "/opt", "/usr/local"]
     else:

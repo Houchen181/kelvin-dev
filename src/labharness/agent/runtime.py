@@ -10929,8 +10929,9 @@ class LabRuntime:
         for p in ports:
             ours = lab_name(self.lab, p["port"])
             notes[p["port"]] = "; ".join(([("the lab's %s" % ours)] if ours else []) + (
-                ["open in " + ", ".join("%s, process %d" % ("Kelvin itself" if h["kelvin"] else h["name"] or "a program",
-                                                            h["pid"]) for h in held.get(p["port"]) or [])]
+                ["open in " + ", ".join("%s, process %d%s" % ("Kelvin itself" if h["kelvin"] else h["name"] or
+                                                              "a program", h["pid"], portholders.stuck(h))
+                                        for h in held.get(p["port"]) or [])]
                 if held.get(p["port"]) else []))
 
         def light(p: Dict[str, Any], more: List[Any]) -> List[str]:
@@ -11019,11 +11020,17 @@ class LabRuntime:
 
     def find_maker_files(self, query: str) -> str:
         """Files and folders named like the query in the makers' install folders (Program Files, ProgramData, Public
-        Documents; /Applications, /Library, /opt): a maker's examples, its SDK's Python package, its DLL."""
-        from .. import probe
-        hits = probe.find_files(query)
+        Documents; /Applications, /Library, /opt), Kelvin's own environments (a maker's package Kelvin installed: field
+        report 2026-12-09, where MultiPyVu wasn't found) and this person's Documents: a maker's examples, its SDK's
+        Python package, its DLL, a program's saved work."""
+        from .. import envs, probe
+        roots = probe.search_roots()
+        mine = envs.root(self.home) / "env"
+        if mine.is_dir():   # before Documents, the last: makers' own folders first
+            roots.insert(max(0, len(roots) - 1), mine)
+        hits = probe.find_files(query, roots=roots)
         if not hits:
-            return "nothing named like %r in %s" % (query, ", ".join(str(r) for r in probe.search_roots()))
+            return "nothing named like %r in %s" % (query, ", ".join(str(r) for r in roots))
         lines = ["%s (%s)" % h for h in hits]
         lines.append("read_examples reads a folder of examples; install_for_instrument with files installs an SDK's "
                      "Python package or keeps a DLL in an environment.")
@@ -12931,7 +12938,10 @@ class LabRuntime:
                     if wedged:   # the adapter's driver didn't return for one: each other would only wait as long
                         said.append("%s not tried: %s" % (n, wedged))
                         continue
-                    if n == first:   # set aside, as one that could not be connected: nothing more is sent to it
+                    if n == first:   # set aside, as one that could not be connected: no command or query is sent to
+                        # it, only a selected device clear and a serial poll, which ask it nothing to parse (a query to it
+                        # hung the bus again: field report 2026-12-08), and the card's way out of a loop is named
+                        polled = self._poll_left_out(n, inst, gen)
                         try:
                             inst.backend.close()
                         except Exception:
@@ -12939,7 +12949,7 @@ class LabRuntime:
                         inst.backend = Unavailable(n, "left out after %s hung: it stopped answering first (after %s);"
                                                       " reconnect it once it is checked" % (
                                                           bus_words(bus), inst.health.first_failed or "a command"))
-                        said.append("%s left out (it stopped answering first)" % n)
+                        said.append("%s left out (it stopped answering first)%s" % (n, polled))
                         continue
                     backend = inst.backend
                     resync = getattr(backend, "resync", None)
@@ -12976,6 +12986,40 @@ class LabRuntime:
             beside = self.held_by()
             return run()
         return self._do("clearing %s" % bus_words(bus), run, uses=list(on))
+
+    def _poll_left_out(self, name: str, inst: Any, gen: int) -> str:
+        """For the instrument clear_bus leaves out: a selected device clear and a serial poll of it alone (its backend's
+        poll), what its status byte says, and the card's own way out of a trigger loop it may be in (an action that
+        sends ABORt: the Keithley 2400's Stop continuous mode), which goes through the gate as any action does: words
+        to add to its "left out", "" when it has neither (not a VISA instrument)."""
+        from ..adapters import stoppable
+        poll = getattr(inst.backend, "poll", None)
+        words = ""
+        if poll is not None:
+            try:
+                with stoppable(lambda: self.gate.stop_generation != gen):
+                    stb = poll()
+                bits = [w for bit, w in ((4, "a reply waits to be read"), (5, "an event is set (an error?)"),
+                                         (2, "its error queue isn't empty"), (6, "it asks for service")) if stb >> bit & 1]
+                words = "; a selected device clear and a serial poll reached it (status byte %d%s)" % (
+                    stb, ": " + ", ".join(bits) if bits else "")
+            except AttributeError:
+                pass
+            except Exception as e:
+                words = "; even a selected device clear and a serial poll didn't reach it (%s)" % (
+                    str(e).splitlines()[0][:120] if str(e).strip() else type(e).__name__)
+        stop = next((key for key, a in (inst.card.actions or {}).items()
+                     if any(re.match(r"^\s*:?ABOR", str(c), re.I) for c in (a.send or []))), None)
+        if stop:
+            action = inst.card.actions[stop]
+            when = getattr(action, "drives_when", None)
+            words += ("; if it is stuck in a trigger loop (continuous measurement), its card's %s ends it: do_action %s "
+                      "%s%s, then reconnect_instrument %s" % (
+                          getattr(action, "label", "") or stop, name, stop,
+                          " (it can switch its %s off: a person decides while it is on)" % when if when else
+                          " (it drives the sample: a person decides)" if getattr(action, "drives", False) else "",
+                          name))
+        return words
 
     def close_instruments(self, within: float) -> List[str]:
         """Every instrument let go of as Kelvin quits (Lab.close), each on a thread of its own: the ones still closing

@@ -1234,6 +1234,23 @@ class VisaBackend:
         finally:
             self.lock.release()
 
+    def poll(self) -> int:
+        """A selected device clear of this instrument alone, then its status byte by a serial poll: nothing it must
+        parse, no query it must answer. For the one clear_bus leaves out (it stopped answering first), which a query
+        hung again on a lab's bus (2026-12-08: a Keithley 2400 in its trigger loop). Its status byte; AdapterError
+        when even these don't come back, AttributeError where the session has no such calls (not VISA's)."""
+        if not self.lock.acquire(timeout=RESYNC_S):
+            raise AdapterError("%s is still held by an exchange that hasn't ended since the clear" % self.name)
+        try:
+            clear, stb = self.res.clear, self.res.read_stb   # AttributeError: no such calls here
+            try:
+                clear()
+                return int(stb())
+            except Exception as e:
+                raise AdapterError(str(e).splitlines()[0][:160] if str(e).strip() else type(e).__name__) from e
+        finally:
+            self.lock.release()
+
     def write(self, command: str) -> None:
         self._bus_ok()
         with self.lock:
