@@ -54,6 +54,7 @@ def test_a_failed_call_made_again_unchanged_is_refused_until_the_person_says_to_
 
 
 def test_another_call_that_acts_going_through_is_a_change_and_reads_are_never_held_back(lab, folder, tmp_path):
+    pytest.importorskip("mcp")   # the portal's chat (web/agent.py) needs it: the core job has none
     from labharness.web.agent import STOPPED_CALL
     rt = kelvin(lab, folder, tmp_path)
     agent, _, _ = chat_agent(rt, tmp_path, [])
