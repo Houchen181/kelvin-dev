@@ -61,6 +61,13 @@ for package, dist, skip in PACKAGES:
 # sends its readings so; extensions built with pybind11 2.11 or older import numpy.core.multiarray). Nothing imports
 # them by name, so PyInstaller would leave them out, and the app would fail where Python from source doesn't.
 hiddenimports += collect_submodules("numpy.core", on_error="ignore")
+if sys.platform == "win32":
+    # pywin32's COM side, beside the pywintypes mcp brings: a maker's package in the drivers environment that imports
+    # win32com.client as it loads (MultiPyVu does) finds pythoncom313.dll in the app's pywin32_system32, matching the
+    # app's pywintypes. The frozen pywintypes looks for it only in the app's own folders, so the environment's pywin32
+    # couldn't load, and MultiPyVu called exit() (field report 2026-12-09)
+    hiddenimports += ["pythoncom", "win32com", "win32com.client", "win32com.client.dynamic",
+                      "win32com.client.gencache", "win32com.client.util", "win32com.server.util"]
 
 # Kelvin's own documentation, which kelvin_help searches (labharness/guide.py)
 datas += [(str(ROOT / "docs" / name), "labharness/data/docs") for name in

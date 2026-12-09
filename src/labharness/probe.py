@@ -42,7 +42,7 @@ PORTS: List[Tuple[int, str, str]] = [
     (4001, "open", "a serial device server (Moxa NPort): an RS-232 instrument behind it, TCPIP0::{host}::4001::SOCKET "
                    "(its speed and framing are set on the server)"),
     (4880, "open", "HiSLIP (SCPI over the network): TCPIP0::{host}::hislip0::INSTR"),
-    (5000, "open", "Red Pitaya's SCPI server, or Quantum Design's MultiPyVu server (qd://{host}:5000)"),
+    (5000, "open", "Red Pitaya's SCPI server, or a MultiPyVu server set to port 5000 (qd://{host}:5000)"),
     (5024, "banner", "SCPI over Telnet"),
     (5025, "idn", "SCPI over a socket: TCPIP0::{host}::5025::SOCKET"),
     (5555, "idn", "SCPI over a socket: TCPIP0::{host}::5555::SOCKET"),
@@ -57,6 +57,7 @@ PORTS: List[Tuple[int, str, str]] = [
                       "jsonrpc://{host}:9090; or Jupyter (PYNQ boards)"),
     (10001, "open", "a serial device server (Lantronix): an RS-232 instrument behind it, "
                     "TCPIP0::{host}::10001::SOCKET (its speed and framing are set on the server)"),
+    (27183, "open", "Quantum Design's MultiPyVu server, next to MultiVu (qd://{host})"),
 ]
 SOCKET_PORTS = {5025, 5555, 7020, 7777}
 # what a sweep of a whole network knocks on: ports only instruments and their gateways open, not the web, SSH or

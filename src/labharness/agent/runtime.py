@@ -1991,6 +1991,9 @@ class LabRuntime:
                 out["value"] = work(step)
             except _GaveUp:
                 pass
+            except SystemExit as e:   # a maker's package that tries to end the program as it loads: the scan fails
+                from ..adapters import ended_program
+                out["error"] = ended_program(what, e)
             except BaseException as e:   # the caller's to raise, if it still waits
                 out["error"] = e
             finally:

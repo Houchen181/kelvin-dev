@@ -25,6 +25,7 @@ from mcp.types import ToolAnnotations
 from .. import carddraft, datatools, expr, fitting, guide
 from ..homeboard import describe as describe_block
 from .._version import __version__
+from ..adapters import ended_program
 from ..catalog import MAX_ROWS as QUERY_ROWS, SCHEMA_TEXT
 from ..collection import Collection
 from ..gate import LAB_WORK, WEB as WEB_TEXT
@@ -383,6 +384,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
                 if said is None:
                     raise
                 raise ToolError("Error executing tool %s: %s" % (name, said)) from e.__cause__
+            except SystemExit as e:   # a maker's package that tried to end the program, past the drivers' own catch:
+                # only this call fails (field report 2026-12-09: MultiPyVu's exit() reached the server's event loop
+                # through a tool call, and stopped Kelvin's portal)
+                raise ToolError("Error executing tool %s: %s" % (name, ended_program(name, e))) from None
     server.call_tool = call_tool   # type: ignore[method-assign]
 
     def cancellable(fn: Callable[..., Any]) -> Callable[..., Awaitable[Any]]:

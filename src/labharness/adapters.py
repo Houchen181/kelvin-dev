@@ -63,6 +63,35 @@ class AdapterError(RuntimeError):
     pass
 
 
+def ended_program(who: str, e: BaseException) -> AdapterError:
+    """A maker's package that tried to end the program it runs in (exit(), sys.exit: SystemExit) as it loaded or
+    worked, said as an AdapterError: only what Kelvin was doing with it fails, and Kelvin goes on. Field report
+    2026-12-09: MultiPyVu calls exit() when pywin32's pythoncom won't load, and in a Try of its card that stopped
+    Kelvin's portal (the SystemExit reached the server's event loop)."""
+    code = getattr(e, "code", None)
+    words = (code.strip() if isinstance(code, str) and code.strip() else
+             "its exit code %s" % code if code not in (None, 0) else "no reason given")
+    return AdapterError("%s: %s stopped: %s (it tried to end the program it runs in; Kelvin stopped only this)"
+                        % (who, _package_in(e.__traceback__) or "a maker's package", words))
+
+
+def _package_in(tb: Any) -> str:
+    """The package whose code raised, from a traceback: from where it was raised outwards, past Python's own (exit()
+    is site's), the first frame in a site-packages folder ("MultiPyVu"); "" when Kelvin's own code comes first (what
+    a call went through on its way back, anyio's or mcp's, is never taken for it)."""
+    frames = []
+    while tb is not None:
+        frames.append(re.split(r"[\\/]", tb.tb_frame.f_code.co_filename or ""))
+        tb = tb.tb_next
+    for parts in reversed(frames):   # the innermost first
+        low = [part.lower() for part in parts]
+        if "site-packages" in low and low.index("site-packages") + 1 < len(parts):
+            return re.sub(r"\.py[cdw]?$", "", parts[low.index("site-packages") + 1])
+        if "labharness" in low or "tests" in low:
+            return ""
+    return ""
+
+
 class ErrorAnswer(AdapterError):
     """The instrument answered this request with an error of its own for it (a controller's error number, a JSON-RPC
     error): it is there and answering, so it is never taken for a lost instrument, whatever its words say ("sensor not
@@ -251,6 +280,8 @@ class Courier:
             _running.job = job
             try:
                 job.box["value"] = job.fn(*job.args, **job.kwargs)
+            except SystemExit as e:   # a maker's package that tries to end the program: only this call fails
+                job.box["error"] = ended_program(self.name, e)
             except BaseException as e:   # the caller's to raise, if it still waits
                 job.box["error"] = e
             finally:

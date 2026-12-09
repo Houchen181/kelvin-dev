@@ -224,6 +224,9 @@ def open_within(factory: Callable[[str, Card, str], Any], name: str, card: Card,
         try:
             backend = context.run(factory, name, card, address)
         except BaseException as e:   # the caller's to raise; nothing to close
+            if isinstance(e, SystemExit):   # a maker's package that tries to end the program as it loads (MultiPyVu)
+                from .adapters import ended_program
+                e = ended_program(name, e)
             with lock:
                 out["error"] = e
                 done.set()

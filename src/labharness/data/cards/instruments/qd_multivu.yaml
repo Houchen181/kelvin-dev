@@ -7,13 +7,13 @@ status: community
 manual: "Quantum Design MultiPyVu documentation (the MultiVu server and its Python client)"
 manual_url: "https://qdusa.com/siteDocs/appNotes/1070-220.pdf"
 notes:
-  - "Controlled through MultiPyVu (which Kelvin installs on this computer itself), with its server running on the MultiVu computer; address qd://<that computer>:5000"
+  - "Controlled through MultiPyVu (which Kelvin installs on this computer itself), with its server running on the MultiVu computer (python -m MultiPyVu there, with MultiVu open); address qd://<that computer>, or qd://<that computer>:<port> for a server set to a port other than MultiPyVu's own (27183)"
   - "MultiVu ramps temperature and field itself; Kelvin sets the rate, then the setpoint, and waits for the reading"
   - "To measure while it ramps (R(T) on a cool-down, a field sweep), sweep T_set or B_set with ramp: in a plan, e.g. {ramp: [{to: 2, rate: 10}], every: 10} (rate in K/min, or T/s for B_set)"
 requires: [MultiPyVu]
 identify:
   idn: "^Quantum Design,MultiVu"
-  example: "Quantum Design,MultiVu,192.168.1.20:5000"
+  example: "Quantum Design,MultiVu,192.168.1.20:27183"
 
 parameters:
   T:

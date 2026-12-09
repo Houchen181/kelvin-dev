@@ -202,7 +202,7 @@ instruments:
 def test_quantum_design_through_multivu(vendors, tmp_path):
     lab = build_lab(PPMS)
     client = Client.last
-    assert client.where == ("192.168.1.20", 5000) and client.calls == ["open"]
+    assert client.where == ("192.168.1.20", 27183) and client.calls == ["open"]   # MultiPyVu 3's own port
     assert lab.read("ppms", "T") == 300 and lab.read("ppms", "chamber") == "purged and sealed"
     client.oe = 25000.0
     assert lab.read("ppms", "B") == 2.5                                  # oersted to tesla

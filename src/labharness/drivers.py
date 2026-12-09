@@ -6,7 +6,7 @@ so the safety gate (limits, ramps, approvals, raw-command checks), the twins and
 like a SCPI instrument. The address names the driver:
     zhinst://dev3456                      Zurich Instruments (MFLI, MFIA, HF2LI, UHFLI...) through LabOne (zhinst-core)
     zhinst://dev3456?host=10.0.0.5&port=8004&interface=1GbE
-    qd://192.168.1.20:5000                Quantum Design PPMS, DynaCool, VersaLab, MPMS3 through MultiPyVu
+    qd://192.168.1.20                     Quantum Design PPMS, DynaCool, VersaLab, MPMS3 through MultiPyVu
     m2://10.0.0.8:9360                    M Squared lasers (SolsTiS...): JSON over TCP (m2.py)
     toptica://10.0.0.9                    TOPTICA DLC pro: its command line (decop.py)
     qick://10.0.0.50:8888/myqick          RFSoC boards running QICK, through its Pyro4 server (rfsoc.py)
@@ -41,7 +41,7 @@ import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import envs
-from .adapters import AdapterError, Courier, Hung, LinkLost, NoAnswer, looking, timed_out
+from .adapters import AdapterError, Courier, Hung, LinkLost, NoAnswer, ended_program, looking, timed_out
 from .cards import Card
 
 log = logging.getLogger("kelvin")
@@ -107,6 +107,20 @@ def ran_out(e: BaseException) -> bool:
         return True
     cause = getattr(e, "reason", None) or e.__cause__   # urllib wraps a timeout in a URLError's reason
     return cause is not None and cause is not e and isinstance(cause, BaseException) and ran_out(cause)
+
+
+MULTIPYVU_PORT = 27183   # the port MultiPyVu's server listens on, as its documentation gives it (MultiPyVu 3)
+
+
+def client_port(module: Any) -> int:
+    """The port MultiPyVu's Client connects to when given none: its own default (27183 in MultiPyVu 3), else
+    MULTIPYVU_PORT. Kelvin used 5000, where MultiPyVu 3's server isn't (field report 2026-12-09)."""
+    import inspect
+    try:
+        default = inspect.signature(module.Client).parameters["port"].default
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return MULTIPYVU_PORT
+    return default if isinstance(default, int) and 0 < default < 65536 else MULTIPYVU_PORT
 
 
 def link_failed(name: str, what: str, e: BaseException) -> AdapterError:
@@ -376,13 +390,13 @@ class MultiVu(DriverBackend):
         super().__init__(name, card, address)
         url = urllib.parse.urlparse(address)
         self.host = url.hostname or "localhost"
-        self.port = url.port or 5000
         if module is None:
             try:
                 import MultiPyVu as module   # type: ignore
             except ImportError as e:
                 raise AdapterError("%s needs Quantum Design's MultiPyVu (and its server running next to MultiVu): %s"
                                    % (name, envs.missing("MultiPyVu"))) from e
+        self.port = url.port or client_port(module)   # the address's, else MultiPyVu's own (27183 in MultiPyVu 3)
         self.module = module
         self.client: Any = None
         self._connect()
@@ -396,7 +410,9 @@ class MultiVu(DriverBackend):
             client = self.module.Client(host=self.host, port=self.port)
             client.open()
         except Exception as e:
-            raise link_failed(self.name, "could not reach the MultiPyVu server at %s:%d" % (self.host, self.port),
+            raise link_failed(self.name, "could not reach the MultiPyVu server at %s:%d: on the MultiVu computer, with "
+                                         "MultiVu open, start it (python -m MultiPyVu, then its button to start the "
+                                         "server), then connect again" % (self.host, self.port),
                               e) from e
         self.client = client
 
@@ -1044,6 +1060,9 @@ def _listed(key: str, words: str, fn: Callable[..., List[Tuple[str, str]]], *arg
     def run() -> None:
         try:
             out["found"] = list(fn(*args) or [])
+        except SystemExit as e:   # one that tries to end the program as it loads (MultiPyVu): said, the scan goes on
+            out["found"] = []
+            _UNLISTED.append(str(ended_program(words, e)))
         except Exception:   # a library that can't list is a library with nothing to list, as for the scan's others
             out["found"] = []
         finally:
