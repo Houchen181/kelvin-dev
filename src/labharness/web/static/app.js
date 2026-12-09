@@ -8151,7 +8151,10 @@
     const known = r.found.some((f) => f.card_id && !f.in_lab);
     const why = r.survey && r.survey.reason;
     const lines = (r.survey && r.survey.lines) || [];
-    $("lab-msg").textContent = known || why ? "" : "Nothing found.";
+    // a GPIB board asked only where VISA lists (its empty addresses slow to open) is said beside what was found too:
+    // an instrument VISA doesn't list may be missing from it
+    const partly = (r.survey && r.survey.gpib_partly) || [];
+    $("lab-msg").textContent = known ? partly.map((p) => p + ".").join(" ") : why ? "" : "Nothing found.";
     $("lab-survey-why").textContent = why || "";
     $("lab-survey-lines").replaceChildren(...lines.map((l) => h("li", {}, l)));
     $("lab-survey").hidden = known || !(why || lines.length);

@@ -217,3 +217,69 @@ def test_the_agent_hears_what_the_scan_left_and_how_to_ask_every_address(tmp_pat
     assert "scan_instruments with every_gpib_address=true asks every GPIB address" in out
     rt.scan(every_gpib_address=True)
     assert asked[-1]["gpib_every"] is True
+
+
+def test_the_first_start_says_a_board_was_asked_only_where_visa_lists(tmp_path, monkeypatch):
+    """The first start's set-up connects what the scan found and says, with its last words, a board asked only where
+    VISA lists: else a person whose instrument VISA doesn't list never hears why it isn't among them."""
+    pytest.importorskip("mcp")
+    from labharness.adapters import set_resource_manager
+    from labharness.agent.approval import WebApprover
+    from labharness.agent.runtime import LabRuntime
+    from labharness.autosetup import AutoSetup
+    from labharness.homelab import empty_lab
+    from labharness.survey import Survey
+    from test_hardware import Bus, Device
+    rt = LabRuntime(empty_lab(), WebApprover(timeout=5), tmp_path / "data")   # no instruments set up yet
+    rt.home, rt.scan_network = tmp_path, False
+    partly = discovery.partly_swept_text("GPIB0", 5.1, 23)
+
+    def scanned(registry, **options):
+        return ([discovery.Found("GPIB0::9::INSTR", SR830, "srs/sr830", "SR830", "lock-in", "identity reply")],
+                Survey(gpib_partly=[partly]))
+    monkeypatch.setattr(discovery, "scan_survey", scanned)
+    set_resource_manager(Bus({"GPIB0::9::INSTR": Device("srs/sr830", idn=SR830, name="sr830")}))
+    try:
+        status = AutoSetup(rt, {"manuals": "off"}, tmp_path, fetch=lambda url: pytest.fail("no manuals")).run()
+    finally:
+        set_resource_manager(None)
+    assert status["state"] == "done" and status["message"].startswith("1 instrument set up"), status
+    assert status["message"].endswith("; " + partly)
+    assert sorted(rt.lab.instruments) == ["lockin"]
+
+
+def test_the_lab_panels_scan_and_the_welcome_page_say_it_beside_what_they_found(tmp_path, monkeypatch):
+    """A person's own scan (Lab → Set up…, and the welcome page's) hid the scan's notes once it found an instrument to
+    add: a board asked only where VISA lists is shown beside what was found."""
+    pytest.importorskip("starlette")
+    pytest.importorskip("mcp")
+    from test_autosetup import runtime_for
+    from test_web import Scripted
+    from test_welcome_steps import _code, _function
+    from labharness.survey import Survey
+    from labharness.web.app import STATIC, create_app
+    from labharness.web.settings import Settings
+    from labharness.web.store import ChatStore
+    from starlette.testclient import TestClient
+    partly = discovery.partly_swept_text("GPIB0", 5.1, 23)
+
+    def scanned(registry, **options):
+        return ([discovery.Found("GPIB0::9::INSTR", SR830, "srs/sr830", "SR830", "lock-in", "identity reply")],
+                Survey(gpib_partly=[partly]))
+    monkeypatch.setattr(discovery, "scan_survey", scanned)
+    rt = runtime_for(tmp_path)
+    settings = Settings(tmp_path / "settings.json")
+    settings.update({"scan_network": "off"})
+    app = create_app(rt, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"],
+                     providers={"scripted": Scripted([])})
+    with TestClient(app) as client:
+        r = client.post("/api/instruments/scan", json={}, headers={"X-Kelvin-Token": settings.access_key}).json()
+    assert [f["card_id"] for f in r["found"]] == ["srs/sr830"] and r["survey"]["gpib_partly"] == [partly]
+
+    lab = _code(_function((STATIC / "app.js").read_text(encoding="utf-8"), "scanLab"))
+    assert "const partly = (r.survey && r.survey.gpib_partly) || [];" in lab
+    assert '$("lab-msg").textContent = known ? partly.map((p) => p + ".").join(" ")' in lab   # the notes box hides then
+    welcome = (STATIC / "welcome.js").read_text(encoding="utf-8")
+    assert "s.partly = (r.survey && r.survey.gpib_partly) || [];" in _code(_function(welcome, "scan"))
+    row = _code(_function(welcome, "scanBlock"))
+    assert 'value(n + ". " + s.partly.map((p) => p + ".").join(" "), "", null, true)' in row

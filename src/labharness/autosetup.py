@@ -265,6 +265,7 @@ class AutoSetup:
         manuals = self.settings.get("manuals") != "off"
         found_by_address: Dict[str, Dict[str, Any]] = {}
         self._missing: Dict[str, str] = {}   # what didn't connect, and why: said with the set-up's last words
+        partly: List[str] = []   # GPIB boards the scan asked only where VISA lists (slow opens): said with them too
         started = rt.lab   # a person's own lab coming in meanwhile is never replaced by the set-up's draft
         try:
             if rt.lab.connecting:   # Kelvin opened before connecting the person's lab, which can take minutes
@@ -283,6 +284,7 @@ class AutoSetup:
                 except Exception as e:   # no VISA library: nothing to set up
                     return self._done("Kelvin could not look for instruments: %s" % profiles._first_line(e), found=0)
                 looked = rt.last_survey or {}
+                partly = list(looked.get("gpib_partly") or [])
                 found_by_address = {f["address"]: f for f in found}
                 matched = [f for f in found if f.get("card_id") and not f.get("in_lab")]
                 unknown = [f for f in found if f.get("idn") and not f.get("card_id") and not f.get("in_lab")]
@@ -352,7 +354,7 @@ class AutoSetup:
             unconnected = {n: away[n] for n in self._missing if n in away}
             self._set("done", instruments=names, report=report, unreviewed=rt.lab.config.unreviewed(),
                       written=list(self._written), not_connected=sorted(unconnected),
-                      message="%d instrument%s set up%s%s%s%s%s" % (
+                      message="%d instrument%s set up%s%s%s%s%s%s" % (
                           len(names), "" if len(names) == 1 else "s",
                           "; not connected: " + "; ".join("%s (%s)" % (n, profiles._first_line(why))
                                                           for n, why in sorted(unconnected.items()))
@@ -361,7 +363,8 @@ class AutoSetup:
                           "; Kelvin wrote draft cards for %s: review them in Lab setup" % ", ".join(self._written)
                           if self._written else "",
                           "; manuals for %s" % ", ".join(fetched) if fetched else "",
-                          "; no manual yet for %s" % ", ".join(missing) if missing else ""))
+                          "; no manual yet for %s" % ", ".join(missing) if missing else "",
+                          "".join("; " + p for p in partly)))   # an instrument VISA doesn't list may not be among them
             return self.status
         except Exception as e:
             log.exception("Instrument setup failed")

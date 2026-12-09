@@ -27,7 +27,7 @@
     // ctl: the scan's or the add's own AbortController while it is under way; since: when the scan began; patient:
     // when the person last said Wait; timer: the redraw that asks again after LONG_MS
     scan: { phase: "idle", found: [], ticked: new Set(), added: new Set(), msg: "", full: "", ctl: null, since: 0,
-            patient: 0, timer: 0 },
+            patient: 0, timer: 0, partly: [] },
   };
 
   // ------------------------------------------------------------------ helpers
@@ -467,9 +467,11 @@
     else if (long) val = value("Still scanning… " + Math.floor((now - s.since) / 60000) + " min so far", "",
       "A port or a GPIB bus that doesn't answer can hold a scan up. Wait for it, or skip it: Lab, Set up… scans again " +
       "whenever you like");
-    else if (s.phase === "none") val = value("None found");
+    else if (s.phase === "none" || s.phase === "found") {   // a GPIB board asked only where VISA lists is said too
+      const n = s.phase === "none" ? "None found" : s.found.length + " found";
+      val = s.partly.length ? value(n + ". " + s.partly.map((p) => p + ".").join(" "), "", null, true) : value(n);
+    }
     else if (s.phase === "skipped") val = value("Skipped: Lab, Set up… scans whenever you like");
-    else if (s.phase === "found") val = value(s.found.length + " found");
     else if (s.phase === "added") val = value(s.added.size + " added", "ok");
     const ctl = [busy ? spinner() : null];
     if (long) {   // a minute on: wait on, or let it go (Kelvin's own scan finishes by itself)
@@ -509,7 +511,7 @@
     const s = W.scan;
     const ctl = new AbortController();
     Object.assign(s, { phase: "scanning", found: [], added: new Set(), msg: "", full: "", ctl, since: Date.now(),
-                       patient: 0 });
+                       patient: 0, partly: [] });
     W.busy += 1;
     footer();
     redraw("scan");
@@ -518,6 +520,7 @@
     try {
       const r = await K.api("/api/instruments/scan", { body: {}, signal: ctl.signal });
       s.found = Array.isArray(r.found) ? r.found : [];
+      s.partly = (r.survey && r.survey.gpib_partly) || [];   // boards asked only where VISA lists (slow empty opens)
       s.ticked = new Set(s.found.filter(canAdd).map((f) => f.address));
       s.phase = s.found.length ? "found" : "none";
     } catch (e) {   // 503: no VISA on this computer, so nothing to find
