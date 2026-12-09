@@ -17,6 +17,7 @@ def clean(tmp_path, monkeypatch):
     from labharness import princeton
     monkeypatch.setattr(frames, "FOLDER", tmp_path / "frames")
     monkeypatch.setattr(princeton, "holder", lambda: ("", []))   # who has a camera: not this computer's own programs
+    monkeypatch.setattr(princeton, "picam_holders", lambda: [])   # nor which has PICam loaded
     yield
     MODULES.clear()
 

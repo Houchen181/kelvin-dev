@@ -210,7 +210,11 @@ You are connected to a physics lab through Kelvin.
   Kinesis) or COM object gives a library card (library_api lists a package's, an assembly's or a COM object's
   functions). Cameras: uvc://<index> for a USB webcam or microscope camera, genicam://<serial> for an industrial one
   (card generic/usb-camera or generic/genicam-camera). A Teledyne Princeton Instruments camera, also one on GigE
-  (PyLoN, ProEM, SOPHIA), is found by PICam itself: scan_instruments lists it, not a network search. A multimeter's
+  (PyLoN, ProEM, SOPHIA), is found by PICam itself: scan_instruments lists it, not a network search. When PICam
+  can't start, its error names the program holding it, and what helps: one that still runs the person closes (or
+  ends in Task Manager); one that was ended but can't finish ending keeps PICam's locks until Windows restarts, and
+  free_picam_locks closes them after the person's yes, without a restart. Say only what the error and the lab's
+  record show: not when the camera last connected unless the record says so. A multimeter's
   buffer, a scope's single shot or an analyzer's sweep is a reading that arms, triggers and waits (*OPC?) before it
   fetches; named actions (trigger, arm, fire) are done with do_action, or at every point of a plan with trigger:.
 - What an instrument needs on this computer, Kelvin installs, never the app: install_for_instrument installs the
@@ -897,6 +901,17 @@ def build_server(rt: LabRuntime) -> MCPServer:
         its package installed (install_for_instrument does this by itself), the instrument switched on or plugged in.
         Connecting changes nothing on it; it goes beside a run or the queue that doesn't use it, nor its GPIB bus."""
         return rt.reconnect_instrument(instrument)
+
+    @server.tool(annotations=ACT, structured_output=False)
+    @cancellable
+    def free_picam_locks(process: int) -> str:
+        """When PICam can't start because a program that was ended can't finish ending (the camera's error names it:
+        LightField's add-in host, AddInProcess.exe, say, a thread of it stuck in a driver), close PICam's locks in it:
+        the named mutexes, shared memory and events PICam shares between programs, which it would keep until Windows
+        restarts. process: the number the error gave. Only the person approves it, on a card that names the program
+        and its locks. Kelvin closes nothing else in it (never its files or ports), and nothing in a program that
+        still runs: the person closes that one, or ends it in Task Manager. Then connect the camera again."""
+        return rt.free_picam_locks(process)
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable

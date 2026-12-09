@@ -11297,6 +11297,53 @@ class LabRuntime:
         # reconnected after its server restarted, never waits out a 43-hour log of another instrument
         return self._do("connecting %s" % name, run, uses=[name], beside=([name], []))
 
+    def free_picam_locks(self, process: Any) -> str:
+        """PICam's locks closed in a program that was ended but can't finish ending (princeton.free_locks), once a
+        person says yes on a card that names the program and its locks: never Kelvin's own yes, nor auto mode's. While
+        such a program keeps them, PICam can't start in any program (field report 2026-12-09: LightField's add-in host,
+        a thread of it stuck in a driver, which only a restart of Windows would have ended). Only its mutexes, shared
+        memory and events with PICam's names close; its files and ports stay until Windows restarts. A program that
+        still runs is refused: the person closes it, or ends it in Task Manager."""
+        from .. import princeton
+        try:
+            pid = int(str(process).strip())
+        except ValueError:
+            return "not done: process is the number of the program that holds PICam, as the camera's error gave it"
+        try:
+            found = princeton.stuck_holder(pid)
+        except ValueError as e:
+            return "not done: %s" % e
+        locks = found["locks"]
+        names = sorted({o["name"] for o in locks})
+        listed = ", ".join(names[:8]) + (" and %d more" % (len(names) - 8) if len(names) > 8 else "")
+        request = ApprovalRequest("Close PICam's locks in %s (process %d)?" % (found["name"], pid), [
+            "%s (process %d%s; %s) was ended but can't finish ending: a call it made into a driver never returns, so "
+            "Windows keeps it, and everything it holds, until it restarts. While it keeps PICam's locks, PICam can't "
+            "start in any program." % (found["name"], pid, ", LightField's add-in host" if found["addin"] else "",
+                                       found["path"] or "its file unknown"),
+            "Kelvin closes its %d handle%s on PICam's named locks (the mutexes, shared memory and events PICam shares "
+            "between programs): %s." % (len(locks), "" if len(locks) == 1 else "s", listed),
+            "Nothing else of it is touched: its files and ports (a spectrograph's COM port, say) stay as they are "
+            "until Windows restarts. It runs no more code, so closing them can't upset it, and the next program that "
+            "starts PICam makes them afresh.",
+            "Restarting Windows clears them too, but stops every program the lab has running."])
+        if not self.gate.ask(request):   # a person's yes only: never Kelvin's own, nor auto mode's
+            return "declined: PICam's locks stay in process %d%s" % (pid, asked_because(request))
+        try:
+            closed = princeton.free_locks(pid)
+        except ValueError as e:   # it went, or changed, while the person was asked
+            return "not done: %s" % e
+        self.gate.log.write("picam_locks_closed", by="human (approved Kelvin's request)", process=pid,
+                            program=found["name"], path=found["path"] or None, closed=[o["name"] for o in closed])
+        if not closed:
+            return ("none of PICam's locks in %s (process %d) could be closed: restarting Windows clears them"
+                    % (found["name"], pid))
+        left = len(locks) - len(closed)
+        kept = "; %d had changed meanwhile and were left" % left if left else ""
+        return ("closed %d of PICam's locks in %s (process %d)%s. PICam makes them afresh at its next start: connect "
+                "the camera again (reconnect_instrument, or add_instrument). The process stays listed, with its files "
+                "and ports, until Windows restarts." % (len(closed), found["name"], pid, kept))
+
     def _still_away(self, name: str, inst: Any) -> str:
         """What of an instrument that answers again is away from safe ("; away from safe: ..."), or "": a to-safe
         that couldn't reach it while it didn't answer (a Stop's, Bring to safe's) left it as it was, and its reconnect

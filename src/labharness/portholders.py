@@ -404,44 +404,66 @@ def _api() -> Any:
                       ("Module32FirstW", ModuleEntry), ("Module32NextW", ModuleEntry)):
         getattr(k32, fn).argtypes = [wintypes.HANDLE, ctypes.POINTER(entry)]
         getattr(k32, fn).restype = wintypes.BOOL
+    # a program's named objects (named_objects), and whether a process still runs (process_state)
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.CreateEventW.restype = wintypes.HANDLE
+    k32.CreateFileMappingW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                       wintypes.DWORD, wintypes.LPCWSTR]
+    k32.CreateFileMappingW.restype = wintypes.HANDLE
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.GetExitCodeProcess.restype = wintypes.BOOL
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k32.GetProcessTimes.restype = wintypes.BOOL
     _API = types.SimpleNamespace(ctypes=ctypes, wintypes=wintypes, nt=nt, k32=k32, IoStatus=IoStatus,
                                  DeviceInfo=DeviceInfo, ProcessEntry=ProcessEntry, ModuleEntry=ModuleEntry,
                                  invalid=ctypes.c_void_p(-1).value, ptr=ctypes.sizeof(ctypes.c_void_p))
     return _API
 
 
-def _file_handles(api: Any) -> List[Tuple[int, int, int]]:
-    """Every File handle open on this computer, as (process, handle, object), from NtQuerySystemInformation's extended
-    handle list (SystemExtendedHandleInformation, 64), its room grown until the list fits. The File type's number is
-    learned from a handle opened here for it, and left out with this look's own duplicates."""
+def _entries(api: Any) -> List[Tuple[int, int, int, int]]:
+    """Every handle open on this computer, as (object, process, handle, its type's number), from
+    NtQuerySystemInformation's extended handle list (SystemExtendedHandleInformation, 64), its room grown until the
+    list fits; [] when Windows doesn't give it. The object's address isn't relied on: a handle is known by its process
+    and value, and a type by a handle of that type opened here."""
     ctypes = api.ctypes
-    mine = api.k32.CreateFileW("NUL", 0x80000000, 0x3, None, 3, 0, None)   # GENERIC_READ, shared, OPEN_EXISTING
-    if not mine or mine == api.invalid:
-        return []
-    try:
-        size = 1 << 22
-        while True:
-            buf = ctypes.create_string_buffer(size)
-            need = ctypes.c_ulong()
-            status = api.nt.NtQuerySystemInformation(64, buf, size, ctypes.byref(need)) & 0xFFFFFFFF
-            if status == 0xC0000004 and size < 1 << 30:   # STATUS_INFO_LENGTH_MISMATCH: more handles than room
-                size = max(size * 2, need.value + (1 << 20))
-                continue
-            if status != 0:
-                return []
-            break
-    finally:
-        api.k32.CloseHandle(mine)
+    size = 1 << 22
+    while True:
+        buf = ctypes.create_string_buffer(size)
+        need = ctypes.c_ulong()
+        status = api.nt.NtQuerySystemInformation(64, buf, size, ctypes.byref(need)) & 0xFFFFFFFF
+        if status == 0xC0000004 and size < 1 << 30:   # STATUS_INFO_LENGTH_MISMATCH: more handles than room
+            size = max(size * 2, need.value + (1 << 20))
+            continue
+        if status != 0:
+            return []
+        break
     word = "Q" if api.ptr == 8 else "I"
     entry = struct.Struct("<%s%s%sIHHII" % (word, word, word))   # SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX
     count = min(struct.unpack_from("<" + word, buf, 0)[0], (size - 2 * api.ptr) // entry.size)
     raw = memoryview(buf)[2 * api.ptr:2 * api.ptr + count * entry.size]
+    return [(e[0], e[1], e[2], e[5]) for e in entry.iter_unpack(raw)]
+
+
+def _file_handles(api: Any) -> List[Tuple[int, int, int]]:
+    """Every File handle open on this computer, as (process, handle, object) (_entries). The File type's number is
+    learned from a handle opened here for it, and left out with this look's own duplicates."""
+    mine = api.k32.CreateFileW("NUL", 0x80000000, 0x3, None, 3, 0, None)   # GENERIC_READ, shared, OPEN_EXISTING
+    if not mine or mine == api.invalid:
+        return []
+    try:
+        rows = _entries(api)
+    finally:
+        api.k32.CloseHandle(mine)
     me = os.getpid()
-    kind = next((e[5] for e in entry.iter_unpack(raw) if e[1] == me and e[2] == mine), None)
+    kind = next((t for _, pid, h, t in rows if pid == me and h == mine), None)
     if kind is None:
         return []
     ours = set(_OURS) | {mine}
-    return [(e[1], e[2], e[0]) for e in entry.iter_unpack(raw) if e[5] == kind and not (e[1] == me and e[2] in ours)]
+    return [(pid, h, obj) for obj, pid, h, t in rows if t == kind and not (pid == me and h in ours)]
 
 
 def _windows(names: List[str], timeout: float) -> Dict[str, Set[int]]:
@@ -557,21 +579,314 @@ def _windows_modules(api: Any, pid: int) -> List[str]:
 
 
 def _windows_processes(api: Any) -> List[int]:
+    return list(_parents(api))
+
+
+def _parents(api: Any) -> Dict[int, int]:
+    """{each process running now: the process that started it} (Toolhelp32's snapshot; that one may have gone since)."""
     k32, ctypes = api.k32, api.ctypes
     snap = k32.CreateToolhelp32Snapshot(0x2, 0)   # TH32CS_SNAPPROCESS
     if not snap or snap == api.invalid:
-        return []
-    out = []
+        return {}
+    out: Dict[int, int] = {}
     try:
         entry = api.ProcessEntry()
         entry.dwSize = ctypes.sizeof(entry)
         ok = k32.Process32FirstW(snap, ctypes.byref(entry))
         while ok:
-            out.append(int(entry.th32ProcessID))
+            out[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
             ok = k32.Process32NextW(snap, ctypes.byref(entry))
     finally:
         k32.CloseHandle(snap)
     return out
+
+
+# ------------------------------------------------------------------ what a program holds by name (Windows)
+#
+# Field report 2026-12-09: PICam couldn't start in any program (error 4) because a dead LightField add-in host
+# (AddInProcess.exe, ended, but a thread of it stuck in a driver kept it from going) still held PICam's named mutexes,
+# shared memory and events. A process that was ended runs no more code, and Windows keeps its handles until it goes:
+# here, until Windows restarts. Closing those named handles in it (DuplicateHandle with DUPLICATE_CLOSE_SOURCE, no
+# administrator needed for one's own processes) lets the names go, and the next program makes them afresh.
+
+NAMED_KINDS = ("Mutant", "Section", "Event")   # a mutex, a file mapping, an event: what programs share by name
+STILL_ACTIVE = 259   # GetExitCodeProcess's code for a process nobody has ended
+
+
+_KINDS: Dict[int, str] = {}
+
+
+def _kinds(api: Any) -> Dict[int, str]:
+    """{type number: kind} for NAMED_KINDS (the numbers differ between Windows versions, not while it runs), learned
+    once from an object of each kind made here for it and closed after."""
+    if len(_KINDS) == len(NAMED_KINDS):
+        return dict(_KINDS)
+    k32 = api.k32
+    made: Dict[str, Any] = {}
+    try:
+        made["Mutant"] = k32.CreateMutexW(None, False, None)
+        made["Section"] = k32.CreateFileMappingW(api.invalid, None, 0x04, 0, 4096, None)   # PAGE_READWRITE, memory
+        made["Event"] = k32.CreateEventW(None, True, False, None)
+        mine = {h: kind for kind, h in made.items() if h}
+        me = os.getpid()
+        found = {t: mine[h] for _, pid, h, t in _entries(api) if pid == me and h in mine}
+    finally:
+        for h in made.values():
+            if h:
+                k32.CloseHandle(h)
+    if len(found) == len(NAMED_KINDS):
+        _KINDS.update(found)
+    return found
+
+
+def _short(name: str) -> str:
+    """A named object's name as programs give it: \\Sessions\\1\\BaseNamedObjects\\X is X."""
+    at = name.find("\\BaseNamedObjects\\")
+    return name[at + len("\\BaseNamedObjects\\"):] if at >= 0 else name
+
+
+def _dup(api: Any, proc: Any, handle: int) -> Any:
+    """A duplicate here of another process's handle (its same access), or None."""
+    dup = api.wintypes.HANDLE()
+    if not api.k32.DuplicateHandle(proc, handle, api.k32.GetCurrentProcess(), api.ctypes.byref(dup), 0, False, 0x2):
+        return None
+    return dup
+
+
+def _name_of(api: Any, proc: Any, handle: int) -> str:
+    """The name of the object behind another process's handle (a mutex's, an event's...), "" for none."""
+    dup = _dup(api, proc, handle)
+    if dup is None:
+        return ""
+    try:
+        return _short(_object_name(api, dup))
+    finally:
+        api.k32.CloseHandle(dup)
+
+
+def named_objects(pid: int, prefixes: Sequence[str], timeout: float = LOOK_S) -> List[Dict[str, Any]]:
+    """The mutexes, file mappings and events (NAMED_KINDS) a process of this Windows session holds whose names start
+    with one of prefixes ("PrincetonInstruments::Picam::"), each {handle, kind, name}; [] where Kelvin can't tell (not
+    Windows, Kelvin itself, another session's process, one it may not look into). Only handles of those kinds are
+    asked their names: a File handle's name can wait on its driver, for ever in a process stuck in one. Never raises."""
+    if not WIN or not prefixes:
+        return []
+    found: Set[Tuple[int, str, str]] = set()
+    try:
+        api = _api()
+        here = _session(api, os.getpid())
+        if pid in (0, 4, os.getpid()) or here is None or _session(api, pid) != here:
+            return []
+        kinds = _kinds(api)
+        rows = sorted((h, kinds[t]) for _, p, h, t in _entries(api) if p == pid and t in kinds)
+        proc = api.k32.OpenProcess(0x40, False, pid)   # PROCESS_DUP_HANDLE
+        if not proc:
+            return []
+        lock, done = threading.Lock(), []   # once the look has ended, a step left to itself asks nothing more
+
+        def step(row: Tuple[int, str], box: _Found) -> None:
+            with lock:
+                if done:
+                    return
+                dup = _dup(api, proc, row[0])
+            if dup is None:
+                return
+            try:
+                name = _short(_object_name(api, dup))
+            finally:
+                api.k32.CloseHandle(dup)
+            if name.startswith(tuple(prefixes)):
+                box.add((row[0], row[1], name))
+        try:
+            found = _walk(rows, step, set(), timeout, STEP_S)
+        finally:
+            with lock:
+                done.append(True)
+                api.k32.CloseHandle(proc)
+    except Exception:
+        return []
+    return [{"handle": h, "kind": kind, "name": name} for h, kind, name in sorted(found)]
+
+
+def holding_mutex(names: Sequence[str], timeout: float = LOOK_S) -> Set[int]:
+    """The processes of this Windows session (never Kelvin's own process) that hold a mutex with one of these exact
+    names ("PrincetonInstruments::Picam::LibraryInitializer::CrossLock": every program that has started PICam keeps
+    one), found by their handles, whether or not their loaded modules can be read. Empty where Kelvin can't tell;
+    never raises."""
+    if not WIN or not names:
+        return set()
+    wanted = set(names)
+    try:
+        api = _api()
+        me = os.getpid()
+        here = _session(api, me)
+        mutant = next((t for t, kind in _kinds(api).items() if kind == "Mutant"), None)
+        if here is None or mutant is None:
+            return set()
+        rows = [(p, h) for _, p, h, t in _entries(api) if t == mutant and p not in (0, 4, me)]
+        sessions: Dict[int, Optional[int]] = {}
+        opened: Dict[int, Any] = {}
+        lock, done = threading.Lock(), []
+
+        def step(row: Tuple[int, int], box: _Found) -> None:
+            pid, handle = row
+            with lock:
+                if done:
+                    return
+                if pid not in sessions:
+                    sessions[pid] = _session(api, pid)
+                if sessions[pid] != here:   # only this session's programs: never a service's (lsass)
+                    return
+                if pid not in opened:
+                    opened[pid] = api.k32.OpenProcess(0x40, False, pid) or 0   # PROCESS_DUP_HANDLE
+                if not opened[pid]:
+                    return
+                dup = _dup(api, opened[pid], handle)
+            if dup is None:
+                return
+            try:
+                name = _short(_object_name(api, dup))
+            finally:
+                api.k32.CloseHandle(dup)
+            if name in wanted:
+                box.add(pid)
+        try:
+            return set(_walk(rows, step, set(), timeout, STEP_S))
+        finally:
+            with lock:
+                done.append(True)
+                for proc in opened.values():
+                    if proc:
+                        api.k32.CloseHandle(proc)
+    except Exception:
+        return set()
+
+
+def close_named(pid: int, objects: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Closes these named objects' handles (as named_objects gave them) in their process, each only while it is still
+    of that kind and name there, with DuplicateHandle's DUPLICATE_CLOSE_SOURCE. An object whose last handle closes
+    leaves the namespace, and the next program to open the name makes it afresh. Never a handle of another kind (a
+    File's, which may wait on a stuck driver), nor one renamed since. Only for a process that runs no more code (one
+    that was ended): a running one could reuse a handle between the check and the close. What was closed; never
+    raises."""
+    if not WIN or not objects:
+        return []
+    closed: List[Dict[str, Any]] = []
+    try:
+        api = _api()
+        kinds = _kinds(api)
+        now = {h: kinds[t] for _, p, h, t in _entries(api) if p == pid and t in kinds}
+        proc = api.k32.OpenProcess(0x40, False, pid)   # PROCESS_DUP_HANDLE
+        if not proc:
+            return []
+        try:
+            for o in objects:
+                h = int(o.get("handle") or 0)
+                if o.get("kind") not in NAMED_KINDS or now.get(h) != o.get("kind"):
+                    continue
+                if not o.get("name") or _name_of(api, proc, h) != o.get("name"):
+                    continue
+                if api.k32.DuplicateHandle(proc, h, None, None, 0, False, 0x1):   # DUPLICATE_CLOSE_SOURCE: closed there
+                    closed.append(dict(o))
+        finally:
+            api.k32.CloseHandle(proc)
+    except Exception:
+        pass
+    return closed
+
+
+def process_state(pid: int) -> str:
+    """Whether a process still runs: "running"; "ending" when it was ended (its exit code is set) but can't go, a thread
+    of it waiting in a driver that never returns: it runs no more code, and Windows keeps it, with every handle it
+    holds, until it restarts; "gone"; "" when Kelvin can't tell (not Windows, one it may not look into)."""
+    if not WIN:
+        return ""
+    try:
+        api = _api()
+        k32 = api.k32
+        proc = k32.OpenProcess(0x1000 | 0x100000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        if not proc:
+            return "gone" if api.ctypes.get_last_error() == 87 else ""   # ERROR_INVALID_PARAMETER: no such process
+        try:
+            if k32.WaitForSingleObject(proc, 0) == 0:   # WAIT_OBJECT_0: it has gone, only its number held
+                return "gone"
+            code = api.wintypes.DWORD()
+            if not k32.GetExitCodeProcess(proc, api.ctypes.byref(code)):
+                return ""
+            return "running" if code.value == STILL_ACTIVE else "ending"
+        finally:
+            k32.CloseHandle(proc)
+    except Exception:
+        return ""
+
+
+def _born(api: Any, pid: int) -> int:
+    """When a process started (Windows' FILETIME, as a number), 0 when Kelvin can't tell."""
+    proc = api.k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not proc:
+        return 0
+    try:
+        times = [api.wintypes.FILETIME() for _ in range(4)]
+        if not api.k32.GetProcessTimes(proc, *[api.ctypes.byref(t) for t in times]):
+            return 0
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        api.k32.CloseHandle(proc)
+
+
+def parent_of(pid: int) -> Tuple[int, str]:
+    """The process that started this one, and whether it still runs: (its number, "running" or "gone"); (0, "") when
+    Kelvin can't tell. A number Windows has given to a newer process since is "gone", and so is a starter that was
+    ended but can't go."""
+    if not WIN:
+        return 0, ""
+    try:
+        api = _api()
+        table = _parents(api)
+        ppid = table.get(pid, 0)
+        if not ppid or ppid == pid:
+            return 0, ""
+        if ppid not in table:
+            return ppid, "gone"
+        born, its = _born(api, pid), _born(api, ppid)
+        if born and its and its > born:   # that number is a newer process's: the starter has gone
+            return ppid, "gone"
+        state = process_state(ppid)
+        return ppid, {"running": "running", "ending": "gone", "gone": "gone"}.get(state, "")
+    except Exception:
+        return 0, ""
+
+
+def descendants(pid: int) -> Set[int]:
+    """A process and every process it started that runs now, theirs too (Kelvin's helpers); {pid} elsewhere."""
+    out = {pid}
+    if not WIN:
+        return out
+    try:
+        api = _api()
+        table = _parents(api)
+    except Exception:
+        return out
+    grew = True
+    while grew:
+        grew = False
+        for child, parent in table.items():
+            if parent in out and child not in out and child not in (0, 4):
+                born, its = _born(api, child), _born(api, parent)
+                if born and its and born < its:   # older than that number's process: another's, the number reused
+                    continue
+                out.add(child)
+                grew = True
+    return out
+
+
+def loading(names: Sequence[str], timeout: float = LOOK_S) -> Set[int]:
+    """The processes of this session (never Kelvin's own process) that have one of these libraries loaded (their file
+    names, lower case: "picam.dll"); empty where Kelvin can't tell. Never raises."""
+    try:
+        return set(_loading(tuple(n.lower() for n in names), timeout))
+    except Exception:
+        return set()
 
 
 # ------------------------------------------------------------------ Linux

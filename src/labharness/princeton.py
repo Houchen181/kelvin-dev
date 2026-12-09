@@ -113,6 +113,13 @@ KELVIN_HOME = Path.home() / "Kelvin"   # app.json there names the Kelvin running
 # Kelvin's processes that can hold instruments: the app (its helpers are Kelvin.exe too), and from source the launchers
 # of its window, portal and MCP server (not the hub's, which holds none)
 KELVINS = {"kelvin.exe", "kelvin", "kelvin-app.exe", "kelvin-app", "kelvin-mcp.exe", "kelvin-mcp"}
+# PICam's objects shared between programs by name (mutexes, shared memory, events), as PICam 5.16 names them: a
+# program that was ended but can't go keeps them, and PICam can't start anywhere (field report 2026-12-09)
+PICAM_LOCKS = ("PrincetonInstruments::Picam::", "PrincetonInstruments::Pidi::")
+PICAM_MODULES = ("picam.dll",)
+# every program that has started PICam holds this one
+PICAM_STARTED = "PrincetonInstruments::Picam::LibraryInitializer::CrossLock"
+ADDIN_HOSTS = ("addinprocess.exe", "addinprocess32.exe")   # .NET's add-in host: LightField runs its cameras in one
 
 
 class CameraID(ctypes.Structure):
@@ -290,9 +297,109 @@ def holder() -> Tuple[str, List[int]]:
     return "", []
 
 
+def _windows() -> bool:
+    return sys.platform == "win32"
+
+
+def picam_holders() -> List[Dict[str, Any]]:
+    """The programs outside Kelvin that have PICam loaded (Picam.dll) or hold the lock its start takes (Windows), each
+    {pid, name, path, state, addin, host, locks}: state as portholders.process_state gives it (running; ending: ended
+    but unable to go); addin, an add-in host (AddInProcess.exe, as LightField runs its cameras in), with host, whether
+    the program that started it still runs; locks, PICam's named objects it holds (portholders.named_objects), looked
+    up for one that was ended or an add-in host left behind. One that was ended comes first, then one left behind. []
+    elsewhere, or for none.
+    Field report 2026-12-09: a LightField add-in host whose LightField had closed was ended but couldn't go, and kept
+    PICam's locks: PICam couldn't start anywhere (error 4), and Kelvin named nobody."""
+    if not _windows():
+        return []
+    from . import portholders
+    mine = portholders.descendants(os.getpid())   # Kelvin and its own helpers (a camera it has open)
+    out = []
+    # those with PICam loaded, and those holding the lock PICam's start takes (a process that was ended may not
+    # give its modules)
+    pids = portholders.loading(PICAM_MODULES) | portholders.holding_mutex([PICAM_STARTED])
+    for pid in sorted(pids - mine):
+        who = portholders._who(pid)
+        state = portholders.process_state(pid)
+        addin = str(who.get("name") or "").lower() in ADDIN_HOSTS
+        host = portholders.parent_of(pid)[1] if addin else ""
+        locks = portholders.named_objects(pid, PICAM_LOCKS) if state == "ending" or (addin and host == "gone") else []
+        out.append({"pid": pid, "name": who.get("name") or "a program", "path": who.get("path") or "",
+                    "state": state, "addin": addin, "host": host, "locks": locks})
+    return sorted(out, key=lambda h: (h["state"] != "ending", not (h["addin"] and h["host"] == "gone"), h["pid"]))
+
+
+def _held_by(held: str, h: Dict[str, Any]) -> str:
+    """What helps, for the program that holds PICam (picam_holders), in advice's form: ". PICam is held by ..." (held
+    "picam"), or " (that program...)" after "the camera is open in another program" (held "camera")."""
+    pid, name = h["pid"], h["name"]
+    again = "connect the camera again" if held == "camera" else "try again"
+    if h["state"] == "ending":
+        n = len(h.get("locks") or [])
+        inner = "process %d%s" % (pid, ", LightField's add-in host" if h.get("addin") else "")
+        text = ("It was ended but can't finish ending: a call it made into a driver never returns, so Windows keeps "
+                "it, and %s, until it restarts. %s" % (
+                    "the %d PICam lock%s it holds" % (n, "" if n == 1 else "s") if n else "PICam's locks",
+                    "Kelvin can close PICam's locks in it with your yes (in a chat: free_picam_locks, process %d), "
+                    "then %s; restarting Windows clears them too" % (pid, again) if n else
+                    "Restarting Windows clears them: Kelvin can't see them to close them"))
+        if held == "camera":
+            return " (%s, %s). %s" % (name, inner, text)
+        return ". PICam is held by %s (%s). %s" % (name, inner, text)
+    if h.get("addin") and h.get("host") == "gone":
+        who = "%s, process %d, the add-in host LightField runs its cameras in, left running after its LightField " \
+              "closed" % (name, pid)
+        todo = "end it in Task Manager (Details, process %d), then %s" % (pid, again)
+        return (" (%s): %s" % (who, todo) if held == "camera" else
+                ". PICam is held by %s (process %d), the add-in host LightField runs its cameras in, left running "
+                "after its LightField closed: %s" % (name, pid, todo))
+    if held == "camera":
+        return " (%s, process %d, has PICam loaded): close it, then %s" % (name, pid, again)
+    return ". PICam is loaded in %s (process %d): close it, then %s" % (name, pid, again)
+
+
+def stuck_holder(pid: int) -> Dict[str, Any]:
+    """The program Kelvin may close PICam's locks in (free_locks), as picam_holders gives one: outside Kelvin, ended
+    but unable to go (it runs no more code, so closing its handles can't upset it), and holding PICam's locks.
+    ValueError says why another isn't: one that still runs is closed by the person, or ended in Task Manager."""
+    if not _windows():
+        raise ValueError("PICam's locks are a Windows computer's, and this one isn't")
+    from . import portholders
+    if pid in portholders.descendants(os.getpid()):
+        raise ValueError("process %d is Kelvin's own: switching the camera off and on in the Lab panel starts PICam "
+                         "afresh" % pid)
+    who = portholders._who(pid)
+    name = who.get("name") or "a program"
+    state = portholders.process_state(pid)
+    if state == "gone":
+        raise ValueError("process %d has gone, and its locks with it: connect the camera again" % pid)
+    if state == "running":
+        raise ValueError("%s (process %d) is still running: close it, or end it in Task Manager (Details, process %d), "
+                         "then connect the camera again. Kelvin closes PICam's locks only in a program that was ended "
+                         "and can't finish ending" % (name, pid, pid))
+    if state != "ending":
+        raise ValueError("Kelvin can't tell whether process %d still runs (a program run as administrator, perhaps)"
+                         % pid)
+    locks = portholders.named_objects(pid, PICAM_LOCKS)
+    if not locks:
+        raise ValueError("%s (process %d) holds none of PICam's locks that Kelvin can see: restarting Windows clears "
+                         "what it holds" % (name, pid))
+    addin = name.lower() in ADDIN_HOSTS
+    return {"pid": pid, "name": name, "path": who.get("path") or "", "state": state, "addin": addin,
+            "host": portholders.parent_of(pid)[1] if addin else "", "locks": locks}
+
+
+def free_locks(pid: int) -> List[Dict[str, Any]]:
+    """PICam's locks closed in a program that was ended but can't finish ending (stuck_holder, checked again here):
+    only its mutexes, shared memory and events with PICam's names. Its other handles, its files and ports (a
+    spectrograph's COM port), stay until Windows restarts. What was closed; ValueError as stuck_holder's."""
+    from . import portholders
+    return portholders.close_named(pid, stuck_holder(pid)["locks"])
+
+
 def advice(held: str) -> str:
     """What helps when another program has the camera (held "camera") or may be holding PICam itself ("picam"), with
-    that program when Kelvin can tell (holder)."""
+    that program when Kelvin can tell: another Kelvin (holder), else the program with PICam loaded (picam_holders)."""
     kind, pids = holder()
     if kind == "kelvin":
         one = len(pids) == 1
@@ -305,7 +412,19 @@ def advice(held: str) -> str:
         return ". Another program may be holding PICam: %s; quit %s, then try again%s" % (
             "another Kelvin is running (process %s)" % listed if one else
             "other Kelvins are running (processes %s)" % listed, "it" if one else "them", tail)
-    if kind == "lightfield":
+    try:
+        found = picam_holders()
+    except Exception:   # a look is a help: never a failure of its own
+        found = []
+    def lightfields(h: Dict[str, Any]) -> bool:   # LightField itself, or its add-in host while it runs: closed by name
+        return h["state"] != "ending" and ("lightfield" in str(h["name"]).lower() or
+                                           (h["addin"] and h["host"] == "running"))
+    lightfield = kind == "lightfield" or any(lightfields(h) for h in found)
+    first = next((h for h in found if not lightfields(h)), None)
+    if first is not None:   # a program that was ended, an add-in host left behind, another with PICam loaded
+        also = "; LightField is running too: close it" if lightfield else ""
+        return _held_by(held, first) + also
+    if lightfield:
         if held == "camera":
             return (" (LightField): close LightField for Kelvin to use it through PICam, or use it through LightField "
                     "(Teledyne LightField, lightfield://<experiment>)")

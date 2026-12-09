@@ -68,6 +68,7 @@ finally:
 def clean(tmp_path, monkeypatch):
     monkeypatch.setattr(frames, "FOLDER", tmp_path / "frames")
     monkeypatch.setattr(princeton, "holder", lambda: ("", []))   # not this computer's own programs
+    monkeypatch.setattr(princeton, "picam_holders", lambda: [])   # nor which has PICam loaded
     monkeypatch.setattr(princeton, "_users", [0])   # cameras open: none, whatever a test before left
     yield
     MODULES.clear()
