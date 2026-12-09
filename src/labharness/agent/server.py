@@ -31,7 +31,7 @@ from ..gate import LAB_WORK, WEB as WEB_TEXT
 from ..labconfig import load_envelope
 from ..homelab import open_home_lab
 from .approval import ApprovalServer, WebApprover
-from .runtime import ClientCall, LabRuntime, Underway, Viewer
+from .runtime import ClientCall, LabRuntime, Underway, Unread, Viewer
 
 INSTRUCTIONS = """\
 You are connected to a physics lab through Kelvin.
@@ -283,7 +283,11 @@ def outside(rt: LabRuntime, source: str, text: str, web: bool = False, steers: b
     files, a script's printed output), which makes Kelvin ask a person for a while before what reaches outside the lab
     or outlasts the chat, never auto mode's own drives (gate.LAB_WORK, decided 2026-11-15), as the portal's chat does
     after the same tools (web/agent.py OUTSIDE_TOOLS: STEERING here); Kelvin's own reading of a script (check_script)
-    doesn't (a review of 2026-11-15: over MCP nothing a script printed ever stopped auto mode)."""
+    doesn't (a review of 2026-11-15: over MCP nothing a script printed ever stopped auto mode). A survey that read none
+    of the lab's files (runtime.Unread: no scripts folder yet, a folder that isn't there or holds nothing) is Kelvin's
+    own words, given as they are: neither marked nor noted, in the portal's chat either (field report 2026-12-09)."""
+    if isinstance(text, Unread):
+        return str(text)
     if web:
         if not rt.literature.enabled:
             return text

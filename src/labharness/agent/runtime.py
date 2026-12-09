@@ -124,6 +124,13 @@ SPECIALMEASURE_NEXT = (
     "(Import). Never run MATLAB, a setup script or a driver.")
 
 
+class Unread(str):
+    """A survey's words when it read none of the lab's files (no scripts folder yet, a folder that isn't there, one
+    with nothing in it to read): Kelvin's own, which the tools never mark as text from the lab's work (server.outside),
+    so a chat that surveyed nothing keeps auto mode's approvals. Field report 2026-12-09: survey_scripts said "not read:
+    this lab has no scripts folders yet", and the chat's next install waited for a person, as after the lab's scripts."""
+
+
 def _light(card: Any) -> bool:
     """A light source on the sample (a laser, a laser driver, an LED or lamp source)."""
     return card.kind in LIGHT or "laser" in card.kind
@@ -8480,12 +8487,14 @@ class LabRuntime:
         from ..adapters import resource_name
         where: Any = str(path or "").strip() or self.scripts_folders()
         if not where:
-            return ("not read: this lab has no scripts folders yet (a person adds them in Settings → Instruments → "
-                    "Your lab's scripts): survey the folder the person names")
+            return Unread("not read: this lab has no scripts folders yet (a person adds them in Settings → "
+                          "Instruments → Your lab's scripts): survey the folder the person names")
         try:
             found = lab_scripts.survey(where, self.script_cards(), own=self._kelvins())
         except (OSError, ValueError) as e:
-            return "not read: %s" % e
+            return Unread("not read: %s" % e)
+        if not (found.scripts or found.others or found.skipped):   # nothing in it: Kelvin's words only
+            return Unread(found.text())
         in_lab = {resource_name(ic.address): name for name, ic in self.lab.config.instruments.items()}
         here = ["%s (%s)" % (i.address, in_lab[resource_name(i.address)]) for i in found.instruments
                 if i.address and resource_name(i.address) in in_lab]
@@ -8630,7 +8639,10 @@ class LabRuntime:
         try:
             found = labview.survey(path, registry, own=self._kelvins())
         except (OSError, ValueError) as e:
-            return "not read: %s" % e
+            return Unread("not read: %s" % e)
+        if not (found.projects or found.vis or found.drivers or found.libraries or found.instruments or
+                found.skipped or found.max.get("files")):   # nothing in it, and no NI MAX here: Kelvin's words only
+            return Unread(found.text())
         view = found.view()
         self._in_lab(view["instruments"], found.instruments)
         self._name_found(view["instruments"])
@@ -8711,7 +8723,9 @@ class LabRuntime:
         try:
             found = specialmeasure.survey(path, self.script_cards(), own=self._kelvins())
         except (OSError, ValueError) as e:
-            return "not read: %s" % e
+            return Unread("not read: %s" % e)
+        if not (found.setups or found.scans or found.runs or found.drivers or found.skipped or found.unread):
+            return Unread(found.text())   # nothing in it: Kelvin's words only
         if found.setup is not None:   # the rack add_instrument names instruments by and proposes limits from
             self.sm_read = (found, None)
         return found.text() + "\n\n" + SPECIALMEASURE_NEXT
