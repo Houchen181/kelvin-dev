@@ -18,6 +18,8 @@ def clean(tmp_path, monkeypatch):
     monkeypatch.setattr(frames, "FOLDER", tmp_path / "frames")
     monkeypatch.setattr(princeton, "holder", lambda: ("", []))   # who has a camera: not this computer's own programs
     monkeypatch.setattr(princeton, "picam_holders", lambda: [])   # nor which has PICam loaded
+    from labharness import lightfield
+    monkeypatch.setattr(lightfield, "experiments_folder", lambda: None)   # nor this computer's LightField's experiments
     yield
     MODULES.clear()
 

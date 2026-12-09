@@ -100,8 +100,9 @@ def test_a_program_that_was_ended_but_keeps_picams_locks_is_named_with_how_to_fr
         "held by AddInProcess.exe (process 15660, LightField's add-in host). It was ended but can't finish ending: a "
         "call it made into a driver never returns, so Windows keeps it, and the 14 PICam locks it holds, until it "
         "restarts. Kelvin can close PICam's locks in it with your yes (in a chat: free_picam_locks, process 15660), "
-        "then try again; restarting Windows clears them too")
+        "then try again")
     assert "Task Manager" not in said   # it was ended already: ending it again does nothing
+    assert "Restarting Windows" not in said and "restarting" not in said   # software fixes first: no reboot advice
     monkeypatch.setattr(princeton, "picam_holders", lambda: [holding(locks=[])])   # none Kelvin can see
     assert connect().endswith("PICam's locks, until it restarts. Restarting Windows clears them: Kelvin can't see "
                               "them to close them")
@@ -123,7 +124,7 @@ def test_a_running_lightfield_is_still_closed_by_the_person(monkeypatch):
     # a host left behind by an earlier LightField comes first, the running one after it
     monkeypatch.setattr(princeton, "picam_holders", lambda: [holding(), holding(state="running", host="running",
                                                                                 pid=2222)])
-    assert connect().endswith("restarting Windows clears them too; LightField is running too: close it")
+    assert connect().endswith("process 15660), then try again; LightField is running too: close it")
     # LightField itself with PICam loaded: said once, as LightField
     monkeypatch.setattr(princeton, "picam_holders", lambda: [holding(state="running", addin=False, host="",
                                                                       name="LightField.exe", pid=3333)])
@@ -143,7 +144,7 @@ def test_a_camera_held_by_a_program_that_was_ended_says_so_too(monkeypatch):
         "(AddInProcess.exe, process 15660, LightField's add-in host). It was ended but can't finish ending: a call it "
         "made into a driver never returns, so Windows keeps it, and the 14 PICam locks it holds, until it restarts. "
         "Kelvin can close PICam's locks in it with your yes (in a chat: free_picam_locks, process 15660), then connect "
-        "the camera again; restarting Windows clears them too")
+        "the camera again")
     monkeypatch.setattr(princeton, "picam_holders", lambda: [holding(state="running")])
     assert connect(Held()).endswith(
         "is open in another program (AddInProcess.exe, process 15660, the add-in host LightField runs its cameras in, "
@@ -272,7 +273,7 @@ def test_kelvins_own_helper_that_cant_go_is_named_and_its_running_helpers_never(
         "PICam is held by Kelvin.exe (process 4301, Kelvin's own PICam helper). It was ended but can't finish "
         "ending: a call it made into a driver never returns, so Windows keeps it, and the 14 PICam locks it holds, "
         "until it restarts. Kelvin can close PICam's locks in it with your yes (in a chat: free_picam_locks, process "
-        "4301), then try again; restarting Windows clears them too")
+        "4301), then try again")
 
 
 def test_lightfield_that_was_ended_is_never_also_said_to_be_running(monkeypatch):
@@ -284,7 +285,7 @@ def test_lightfield_that_was_ended_is_never_also_said_to_be_running(monkeypatch)
         assert "It was ended but can't finish ending" in said and "running too" not in said, said
     # LightField running without PICam loaded (holder() alone sees it), beside a host left behind: still said
     monkeypatch.setattr(princeton, "picam_holders", lambda: [holding()])
-    assert connect().endswith("restarting Windows clears them too; LightField is running too: close it")
+    assert connect().endswith("process 15660), then try again; LightField is running too: close it")
 
 
 

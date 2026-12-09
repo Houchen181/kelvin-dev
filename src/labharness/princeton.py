@@ -346,7 +346,7 @@ def _held_by(held: str, h: Dict[str, Any]) -> str:
                 "it, and %s, until it restarts. %s" % (
                     "the %d PICam lock%s it holds" % (n, "" if n == 1 else "s") if n else "PICam's locks",
                     "Kelvin can close PICam's locks in it with your yes (in a chat: free_picam_locks, process %d), "
-                    "then %s; restarting Windows clears them too" % (pid, again) if n else
+                    "then %s" % (pid, again) if n else
                     "Restarting Windows clears them: Kelvin can't see them to close them"))
         if held == "camera":
             return " (%s, %s). %s" % (name, inner, text)

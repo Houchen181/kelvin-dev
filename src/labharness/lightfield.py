@@ -16,6 +16,7 @@ experiment, and the readings frame (an image), spectrum (the frame's rows summed
 from __future__ import annotations
 
 import ctypes
+import difflib
 import logging
 import os
 import re
@@ -25,7 +26,7 @@ import urllib.parse
 from types import SimpleNamespace
 from typing import Any, List, Optional, Tuple
 
-from . import envs
+from . import envs, makererrors
 from .adapters import AdapterError
 from .cameras import Camera
 from .cards import Card
@@ -39,6 +40,8 @@ MOVE_TIMEOUT_S = 120.0                # a grating turn, or a long move of the sp
 FRAME_S = 60.0
 CAPTURE_S = 120.0
 GRATING = re.compile(r"^\[([^,\]]*),\s*(\d+)\]")   # LightField's "[550nm,900][1][0]": blaze, grooves per mm
+# LightField's automation host, and LightField: what Windows' log names when they die (makererrors)
+PROGRAMS = ("AddInProcess.exe", "AddInProcess32.exe", "LightField.exe")
 STATUS = {"locked": "locked", "unlocked": "unlocked", "faulted": "faulted"}
 
 
@@ -64,6 +67,87 @@ def note() -> str:
     return ("LightField: installed (%s). Kelvin drives the camera and spectrograph through it, not through its "
             "window: add_instrument with address lightfield://<experiment saved in LightField> and card "
             "princeton/lightfield" % folder)
+
+
+def documents() -> str:
+    """This person's Documents folder as Windows has it (moved elsewhere, or to OneDrive, too), else ~/Documents."""
+    if sys.platform == "win32":
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:   # CSIDL_PERSONAL
+                return buf.value
+        except Exception:
+            pass
+    return os.path.join(os.path.expanduser("~"), "Documents")
+
+
+def experiments_folder() -> Optional[str]:
+    """Where LightField keeps its saved experiments: Experiments in its working folder, Documents\\LightField."""
+    folder = os.path.join(documents(), "LightField", "Experiments")
+    return folder if os.path.isdir(folder) else None
+
+
+def _bare(name: str) -> str:
+    base = re.split(r"[\\/]", name.strip())[-1]
+    return base[:-4] if base.lower().endswith(".lfe") else base
+
+
+def saved_experiments(experiment: Any) -> Optional[List[str]]:
+    """The experiments saved in LightField, by name: its automation's own list (GetSavedExperiments, where this
+    LightField has it), else the .lfe files in its Experiments folder; None when Kelvin can't tell."""
+    listing = getattr(experiment, "GetSavedExperiments", None)
+    if callable(listing):
+        try:
+            return sorted({_bare(str(n)) for n in listing() if str(n).strip()}, key=str.casefold)
+        except Exception:
+            pass
+    folder = experiments_folder()
+    if folder is None:
+        return None
+    try:
+        return sorted((f[:-4] for f in os.listdir(folder) if f.lower().endswith(".lfe")), key=str.casefold)
+    except OSError:
+        return None
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"[\W_]+", "", name).casefold()
+
+
+def resolve(wanted: str, saved: List[str]) -> Tuple[Optional[str], List[str]]:
+    """The saved experiment a name means: (its name as LightField saved it, []) when one matches, exactly, else
+    whatever the case, else whatever the case, spaces and punctuation ("experiment 7" is Experiment7); otherwise
+    (None, the ones it may be: several that match so, or the closest names), for the person to choose. A close name
+    alone is never taken (Experiment1 for Experiment7)."""
+    if wanted in saved:
+        return wanted, []
+    for same in (lambda s: s.casefold() == wanted.casefold(), lambda s: _plain(s) == _plain(wanted)):
+        hits = [s for s in saved if same(s)]
+        if len(hits) == 1:
+            return hits[0], []
+        if hits:
+            return None, hits
+    by = {s.casefold(): s for s in saved}
+    return None, [by[n] for n in difflib.get_close_matches(wanted.casefold(), list(by), n=5, cutoff=0.6)]
+
+
+def not_saved(name: str, wanted: str, near: List[str], saved: List[str]) -> str:
+    """A name LightField has no experiment for, in words, with what it has: Kelvin never asks LightField to load it."""
+    listed = ", ".join(saved[:20]) + (" and %d more" % (len(saved) - 20) if len(saved) > 20 else "")
+    return ("%s: LightField has no saved experiment %r%s%s. Kelvin didn't ask LightField to load it (LightField 6 stops "
+            "its automation on a name it doesn't have): use lightfield://<the name as saved>, or save the experiment "
+            "in LightField first" % (name, wanted, "; did you mean %s?" % " or ".join(near) if near else "",
+                                     " (saved: %s)" % listed if saved else " (none is saved yet)"))
+
+
+def died(name: str, doing: str, e: BaseException, since: float) -> str:
+    """A call into LightField that failed, in words: LightField's own last words from Windows' log when its
+    automation died meanwhile (the link ended), as they say what went wrong (makererrors)."""
+    text = "%s: LightField couldn't %s (%s)" % (name, doing, _first(e))
+    if makererrors.link_ended(e):
+        last = makererrors.said(PROGRAMS, since)
+        text += ("; LightField's automation stopped%s" % (": " + last if last else " (Windows' log names no error)"))
+    return text
 
 
 def load_lightfield() -> Any:
@@ -139,16 +223,28 @@ class LightFieldCamera(Camera):
             self.experiment = self.auto.LightFieldApplication.Experiment
         except Exception as e:
             raise AdapterError("%s: LightField didn't start (%s)" % (name, _first(e)))
-        if self.wanted:
+        if self.wanted:   # checked against what is saved first: LightField 6 stops its automation on a name it
+            # doesn't have (field report 2026-12-09: "experiment 7" for Experiment7.lfe, four times)
+            chosen, saved = self.wanted, saved_experiments(self.experiment)
+            if saved is not None:
+                found, near = resolve(self.wanted, saved)
+                if found is None:
+                    self.close()
+                    raise AdapterError(not_saved(name, self.wanted, near, saved))
+                if found != self.wanted:
+                    log.info("%s: LightField's experiment %r for %r", name, found, self.wanted)
+                chosen = found
+            began = time.time()
             try:
-                loaded = self.experiment.Load(self.wanted)
+                loaded = self.experiment.Load(chosen)
             except Exception as e:
                 self.close()
-                raise AdapterError("%s: LightField couldn't load the experiment %r (%s)" % (name, self.wanted, _first(e)))
+                raise AdapterError(died(name, "load the experiment %r" % chosen, e, began))
             if not loaded:
                 self.close()
-                raise AdapterError("%s: LightField has no saved experiment %r: save it in LightField first, or check "
-                                   "its name" % (name, self.wanted))
+                raise AdapterError(not_saved(name, chosen, [], saved or []) if saved is not None else
+                                   "%s: LightField has no saved experiment %r: save it in LightField first, or check "
+                                   "its name" % (name, chosen))
 
     # ------------------------------------------------------------------ LightField's settings
 

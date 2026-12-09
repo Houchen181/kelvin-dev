@@ -11343,8 +11343,7 @@ class LabRuntime:
             "between programs): %s." % (len(locks), "" if len(locks) == 1 else "s", listed),
             "Nothing else of it is touched: its files and ports (a spectrograph's COM port, say) stay as they are "
             "until Windows restarts. It runs no more code, so closing them can't upset it, and the next program that "
-            "starts PICam makes them afresh.",
-            "Restarting Windows clears them too, but stops every program the lab has running."])
+            "starts PICam makes them afresh."])
         if not self.gate.ask(request):   # a person's yes only: never Kelvin's own, nor auto mode's
             return "declined: PICam's locks stay in process %d%s" % (pid, asked_because(request))
         closed = princeton.free_locks(pid, found)   # those the card showed, in that very process, still ended
