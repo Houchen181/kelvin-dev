@@ -32,6 +32,8 @@ WizardStyle=modern
 CloseApplications=yes
 ; Kelvin holds this mutex while it runs, so installing or uninstalling waits until it is closed
 AppMutex=Kelvin-8C0F6E5A
+; a log of every install in %TEMP% (Kelvin's own updates keep theirs in its updates folder: /LOG=)
+SetupLogging=yes
 ; tag builds sign the installer and the uninstaller in it: release.yml passes /DSign and the sign tool "azure"
 #ifdef Sign
 SignTool=azure
@@ -66,6 +68,15 @@ function Relaunch: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
 end;
+
+[UninstallDelete]
+; copies the installer moved aside (held.iss) that nothing held any more by then
+Type: files; Name: "{app}\held-files.txt"
+Type: files; Name: "{app}\*.held-*"
+Type: files; Name: "{app}\_internal\*.held-*"
+
+; files a program that can't end still holds are moved aside before installing (its own [Code]: PrepareToInstall)
+#include "held.iss"
 
 [UninstallRun]
 ; Kelvin's own data go (settings, keys, chats, memory, lab config, cards, instrument folders); measurements stay

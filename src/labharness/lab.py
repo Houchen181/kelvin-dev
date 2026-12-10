@@ -997,6 +997,16 @@ class Lab:
             t = threading.Thread(target=_close_quietly, args=(inst,), name="kelvin-close-" + name, daemon=True)
             t.start()
             threads.append((name, t))
+        if quitting:   # set aside unclosed (switched off, or taken out of the lab), by a driver that closes as Kelvin
+            # quits (close_at_quit): closed too. Left to Kelvin's exit, LightField's host was ended with the camera
+            # open and got stuck in a driver (field report 2026-12-10)
+            aside = list(self._parked.items()) + [(str(getattr(b, "name", "") or "?"), b) for b in self._set_aside]
+            for name, backend in aside:
+                if getattr(backend, "close_at_quit", False):
+                    t = threading.Thread(target=_close_backend, args=(backend,), name="kelvin-close-" + name,
+                                         daemon=True)
+                    t.start()
+                    threads.append((name, t))
         end = time.monotonic() + within
         for _, t in threads:
             t.join(max(0.0, end - time.monotonic()))

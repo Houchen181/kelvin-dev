@@ -37,7 +37,9 @@ import math
 import re
 import socket
 import threading
+import time
 import urllib.parse
+import weakref
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import envs
@@ -143,9 +145,48 @@ def _fmt(v: Any) -> str:
     return "%.12g" % float(v)
 
 
+# connections whose closing takes long (a maker's program that closes as a person closes it: LightField), which Kelvin
+# quitting waits for (close_s): the open ones, and the closings under way {id: (name, until when)}
+_SLOW: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_CLOSING: Dict[int, Tuple[str, float]] = {}
+_CLOSED = threading.Condition()
+
+
+def slowest_close() -> float:
+    """How long, at most, the connections open now or closing now still take to close (their close_s); 0 for none."""
+    with _CLOSED:
+        now = time.monotonic()
+        waits = [float(getattr(b, "close_s", 0.0) or 0.0) for b in list(_SLOW)]
+        waits += [until - now for _, until in _CLOSING.values()]
+    return max([0.0] + waits)
+
+
+def closing_now() -> List[str]:
+    """The connections still closing that take long to (close_s), by instrument name."""
+    with _CLOSED:
+        return sorted(name for name, _ in _CLOSING.values())
+
+
+def wait_for_closes(most: float) -> List[str]:
+    """Waits while connections that take long to close are still closing: each until its own close_s from its start
+    is up, `most` seconds at most. Returns the ones still closing."""
+    end = time.monotonic() + max(0.0, most)
+    with _CLOSED:
+        while True:
+            now = time.monotonic()
+            due = [until for _, until in _CLOSING.values() if until > now]
+            if not due or now >= end:
+                return sorted(name for name, _ in _CLOSING.values())
+            _CLOSED.wait(min(end, max(due)) - now)
+
+
 class DriverBackend:
     """write(command) / query(command) / close(), like a VISA backend or a twin."""
     simulated = False
+    # how long closing this connection may take, beyond the lab's own wait for its instruments to close: a maker's
+    # program that closes as a person closes it (LightField). Kelvin quitting waits for it this long at most
+    # (wait_for_closes), as its exit would end it half closed
+    close_s = 0.0
     # why this connection has ended by itself (a call into the maker's driver that didn't return in time: bounded), or
     # "": once it has, nothing more is sent through it, and connecting the instrument again makes a fresh one
     # (lab.Lab.reconnect, and switching it off and on in the Lab panel)
@@ -162,6 +203,9 @@ class DriverBackend:
         self.address = address
         self.lock = threading.RLock()   # re-entrant, so a wait for it is one a person's Stop ends (Instrument._turn)
         self._courier: Optional[Courier] = None
+        if self.close_s:
+            with _CLOSED:
+                _SLOW.add(self)
 
     def _driver_call(self, what: str, fn: Callable[..., Any], *args: Any) -> Any:
         """fn(*args), a call into the maker's driver, on this connection's own thread (adapters.Courier): waited for
@@ -212,9 +256,21 @@ class DriverBackend:
         own = cls.__dict__.get("close")
         if own is not None and not getattr(own, "_ends_calls", False):
             def close(self: Any, *args: Any, **kw: Any) -> Any:
+                slow = float(getattr(self, "close_s", 0.0) or 0.0)   # one that takes long: Kelvin quitting waits
+                mine = False
+                if slow:
+                    with _CLOSED:
+                        if id(self) not in _CLOSING:
+                            _CLOSING[id(self)] = (str(getattr(self, "name", "") or "?"), time.monotonic() + slow)
+                            mine = True
                 try:
                     return own(self, *args, **kw)
                 finally:
+                    if mine:
+                        with _CLOSED:
+                            _CLOSING.pop(id(self), None)
+                            _SLOW.discard(self)
+                            _CLOSED.notify_all()
                     self._end_calls()
             close.__doc__, close.__name__, close._ends_calls = own.__doc__, own.__name__, True   # type: ignore
             cls.close = close   # type: ignore

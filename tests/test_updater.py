@@ -218,5 +218,6 @@ def test_the_install_helper_really_starts_the_installer(tmp_path):
             break
         time.sleep(0.5)
     assert kelvin.poll() is not None                                       # it waited for Kelvin to close
-    args = started.read_text(encoding="ascii", errors="replace").split()
-    assert args == ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"]
+    args = started.read_text(encoding="ascii", errors="replace").strip()   # its log kept in the updates folder
+    assert args == '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="%s" /RELAUNCH=1' % (
+        tmp_path / "updates" / "install-0.3.6.log")

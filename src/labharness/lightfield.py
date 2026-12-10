@@ -20,12 +20,13 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 from types import SimpleNamespace
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from . import envs, makererrors
+from . import cleanstart, envs, makererrors
 from .adapters import AdapterError
 from .cameras import Camera
 from .cards import Card
@@ -42,11 +43,85 @@ GRATING = re.compile(r"^\[([^,\]]*),\s*(\d+)\]")   # LightField's "[550nm,900][1
 # LightField's automation host, and LightField: what Windows' log names when they die (makererrors)
 PROGRAMS = ("AddInProcess.exe", "AddInProcess32.exe", "LightField.exe")
 STATUS = {"locked": "locked", "unlocked": "unlocked", "faulted": "faulted"}
+# LightField runs in a host process of its own that its automation starts from inside Kelvin's process
+# (AddInProcess.exe, .NET's): Kelvin tells its own by their being new when it starts LightField
+HOSTS = ("addinprocess.exe", "addinprocess32.exe")
+CLOSE_S = 90.0      # LightField closing (an acquisition stopped, Dispose, its host gone) is waited for this long at most
+STOP_S = 15.0       # an acquisition LightField runs is stopped first, and waited for this long at most
+ENDING_S = 10.0     # a host that was ended but hasn't gone after this long is stuck (a thread of it in a driver)
+START_WAIT_S = 20.0  # another LightField start of this Kelvin's that hasn't come back is waited for this long
+_STARTING = threading.Lock()   # one LightField start at a time: its host is the one that is new
+_CLOSES = threading.Condition()   # and none while one of this Kelvin's LightFields still closes (it has the camera)
+_CLOSING = [0]
 
 
 def _first(e: BaseException) -> str:
     text = str(e).strip()
     return text.splitlines()[0][:200] if text else type(e).__name__
+
+
+def _hosts() -> Dict[int, float]:
+    """LightField's hosts that this Kelvin started and that are there now: {process number: when it started}; {}
+    where Kelvin can't tell (not Windows, no psutil)."""
+    if sys.platform != "win32":
+        return {}
+    try:
+        import psutil
+        found: Dict[int, float] = {}
+        for child in psutil.Process(os.getpid()).children():
+            try:
+                if child.name().lower() in HOSTS:
+                    found[child.pid] = child.create_time()
+            except psutil.Error:
+                continue
+        return found
+    except Exception:
+        return {}
+
+
+def _host_state(pid: int, started: float) -> str:
+    """A LightField host's state: "gone"; "ending" (ended, but a thread of it is stuck in a driver: Windows keeps it,
+    with what it holds, until it restarts); "running"; "" when Kelvin can't tell."""
+    try:
+        import psutil
+    except ImportError:
+        return ""
+    try:
+        if abs(psutil.Process(pid).create_time() - started) > 1.0:
+            return "gone"   # that number is a newer process's
+    except psutil.NoSuchProcess:
+        return "gone"
+    except Exception:
+        return ""
+    from .portholders import process_state
+    return process_state(pid) or "running"
+
+
+def _wait_gone(hosts: Dict[int, float], until: float) -> Dict[int, str]:
+    """Waits until these hosts have gone, `until` (time.monotonic()) at the latest, and less for one that stays
+    "ending" (ENDING_S: it is stuck, and waiting doesn't help): {the ones still there: their state}."""
+    left = dict(hosts)
+    states: Dict[int, str] = {}
+    ending: Dict[int, float] = {}
+    while left:
+        now = time.monotonic()
+        for pid in list(left):
+            state = _host_state(pid, left[pid])
+            if state == "gone":
+                left.pop(pid)
+                continue
+            states[pid] = state
+            if state == "ending":
+                ending.setdefault(pid, now)
+        stuck = all(pid in ending and now - ending[pid] >= ENDING_S for pid in left)
+        if not left or now >= until or stuck:
+            break
+        time.sleep(STEP_S)
+    return {pid: states.get(pid, "") for pid in left}
+
+
+def _numbers(hosts: Dict[int, float]) -> str:
+    return ", ".join(str(pid) for pid in sorted(hosts))
 
 
 def root() -> Optional[str]:
@@ -188,8 +263,17 @@ def _to_numpy(data: Any, np: Any) -> Any:
 
 
 class LightFieldCamera(Camera):
+    # Kelvin quitting closes LightField, as a person would, and waits for it (close_s): left open, LightField's host was
+    # ended with Kelvin's process, the camera open, and stayed stuck in a driver holding PICam's locks, the
+    # spectrograph's COM port and two of Kelvin's own files (field reports 2026-11-29 and 2026-12-09)
+    close_at_quit = True
+    close_s = CLOSE_S
+
     def __init__(self, name: str, card: Card, address: str, module: Any = None):
         super().__init__(name, card, address)
+        self.auto: Any = None
+        self.hosts: Dict[int, float] = {}   # the LightField host this connection started: {process number: its start}
+        self._closing = threading.Lock()
         url = urllib.parse.urlparse(address)
         self.wanted = urllib.parse.unquote((url.netloc or url.path).strip("/"))
         query = dict(urllib.parse.parse_qsl(url.query))
@@ -198,10 +282,11 @@ class LightFieldCamera(Camera):
         self.region: Optional[Tuple[int, int, int]] = None   # the last frame's columns: x, width, binning
         self._warned = False
         log.info("%s: starting LightField%s", name, " (%s)" % self.wanted if self.wanted else "")
+        self._start(visible)
         try:
-            self.auto = self.api.Automation(visible, self.api.no_arguments())
             self.experiment = self.auto.LightFieldApplication.Experiment
         except Exception as e:
+            self.close()
             raise AdapterError("%s: LightField didn't start (%s)" % (name, _first(e)))
         if self.wanted:   # checked against what is saved first: LightField 6 stops its automation on a name it
             # doesn't have (field report 2026-12-09: "experiment 7" for Experiment7.lfe, four times)
@@ -225,6 +310,33 @@ class LightFieldCamera(Camera):
                 raise AdapterError(not_saved(name, chosen, [], saved or []) if saved is not None else
                                    "%s: LightField has no saved experiment %r: save it in LightField first, or check "
                                    "its name" % (name, chosen))
+
+    def _start(self, visible: bool) -> None:
+        """LightField started through its automation, its host (the process LightField runs in) noted, and started
+        without Kelvin's own DLL folder or PATH (cleanstart): with them, it ran on Kelvin's copy of Windows' C runtime,
+        and a host stuck in a driver kept Kelvin's files mapped, so Kelvin's update couldn't install (2026-12-10)."""
+        if not _STARTING.acquire(timeout=START_WAIT_S):
+            raise AdapterError("%s: LightField is still starting for an earlier try to connect it, which hasn't come "
+                               "back after %d s: is a LightField window waiting for an answer (\"LightField has "
+                               "stopped working\")? Answer it in LightField, then connect again" % (
+                                   self.name, round(START_WAIT_S)))
+        try:
+            with _CLOSES:   # a LightField of this Kelvin's still closing (changed, connected again) has the camera
+                if not _CLOSES.wait_for(lambda: _CLOSING[0] == 0, timeout=CLOSE_S):
+                    log.warning("%s: another LightField of Kelvin's is still closing; starting this one anyway",
+                                self.name)
+            before = _hosts()
+            try:
+                with cleanstart.started_clean(lambda: bool(set(_hosts()) - set(before)), "LightField's host"):
+                    self.auto = self.api.Automation(visible, self.api.no_arguments())
+            except Exception as e:
+                raise AdapterError("%s: LightField didn't start (%s)" % (self.name, _first(e)))
+            finally:
+                self.hosts = {pid: t for pid, t in _hosts().items() if pid not in before}
+        finally:
+            _STARTING.release()
+        log.info("%s: LightField started (%s)", self.name, "its host: process %s" % _numbers(self.hosts)
+                 if self.hosts else "its host process isn't known")
 
     # ------------------------------------------------------------------ LightField's settings
 
@@ -432,10 +544,64 @@ class LightFieldCamera(Camera):
         return "Teledyne Princeton Instruments,LightField,%s" % (self.get_setting("experiment") or "experiment")
 
     def close(self) -> None:
-        auto = getattr(self, "auto", None)
-        if auto is not None:
-            try:
-                auto.Dispose()   # closes the LightField that Kelvin started
-            except Exception:
-                pass
-            self.auto = None
+        """LightField closed as a person closes it, each step logged, CLOSE_S at most: an acquisition it runs stopped,
+        no question asked (a question nobody answers would keep it open), Dispose (LightField closes, and lets go of
+        the camera and the spectrograph), then its host waited for until it has gone. Kelvin quitting waits for this
+        (close_s): left to Kelvin's exit, the host was ended with the camera open and got stuck in a driver."""
+        lock = getattr(self, "_closing", None) or threading.Lock()
+        with lock:
+            auto, self.auto = getattr(self, "auto", None), None
+        if auto is None:
+            return
+        with _CLOSES:
+            _CLOSING[0] += 1
+        try:
+            self._close(auto)
+        finally:
+            with _CLOSES:
+                _CLOSING[0] -= 1
+                _CLOSES.notify_all()
+
+    def _close(self, auto: Any) -> None:
+        began = time.monotonic()
+        hosts = dict(getattr(self, "hosts", None) or {})
+        log.info("%s: closing LightField%s", self.name, " (its host: process %s)" % _numbers(hosts) if hosts else "")
+        self._stop()
+        try:
+            auto.LightFieldApplication.UserInteractionManager.SuppressUserInteraction = True
+        except Exception as e:
+            log.info("%s: LightField's questions couldn't be switched off (%s)", self.name, _first(e))
+        try:
+            auto.Dispose()   # closes the LightField that Kelvin started, and with it the camera
+            log.info("%s: LightField's automation closed it (%.1f s)", self.name, time.monotonic() - began)
+        except Exception as e:
+            log.warning("%s: LightField's automation couldn't close it (%s)", self.name, _first(e))
+        if not hosts:
+            return
+        left = _wait_gone(hosts, began + CLOSE_S)
+        if not left:
+            log.info("%s: LightField's host has gone (%.1f s)", self.name, time.monotonic() - began)
+        for pid, state in left.items():
+            if state == "ending":
+                log.warning("%s: LightField's host (process %d) was ended but can't go: a thread of it is stuck in a "
+                            "driver, and it may still hold PICam's locks and the spectrograph's port "
+                            "(free_picam_locks frees PICam's)", self.name, pid)
+            else:
+                log.warning("%s: LightField's host (process %d) is still there after %d s", self.name, pid,
+                            round(time.monotonic() - began))
+
+    def _stop(self) -> None:
+        """An acquisition LightField runs (Run or Acquire in its window, or a capture Kelvin let go of) stopped before
+        LightField closes, STOP_S at most."""
+        if not self._running():
+            return
+        try:
+            self.experiment.Stop()
+        except Exception as e:
+            log.warning("%s: LightField was acquiring and didn't stop (%s)", self.name, _first(e))
+            return
+        end = time.monotonic() + STOP_S
+        while self._running() and time.monotonic() < end:
+            time.sleep(STEP_S)
+        log.info("%s: LightField was acquiring; %s", self.name,
+                 "still is after %d s" % round(STOP_S) if self._running() else "stopped")

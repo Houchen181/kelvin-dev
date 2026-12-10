@@ -14,6 +14,12 @@
   copy that is there and never adds a second one. It runs after Kelvin closes: when the person quits (automatic
   updates), with Restart to update, or at the next start if Kelvin was not closed properly. Never while a plan,
   the queue, a chat or Claude's computer work is running (the portal checks).
+- An install that didn't take is said, with why (the installer's exit code and its log, install-X.Y.Z.json and
+  install-X.Y.Z.log in the updates folder), and
+  tried again when Kelvin next closes, MAX_TRIES times in all; Restart to update always tries. (Field report
+  2026-12-10: 0.3.57 never installed, silently, and was never tried again: a stuck program held Kelvin's files.)
+  The installer moves aside a file of Kelvin's that a program which can't end still has open or mapped (kelvin.iss);
+  Kelvin deletes those copies once nothing holds them, and names the programs that still do (free_held).
 - macOS: Kelvin says that a new version is out and links to it.
 
 Settings (the computer's): updates = auto (download, install on close; the default), ask (say it is there, install
@@ -50,6 +56,21 @@ PUBLISHER = "CN=Richen Xiong, O=Richen Xiong, L=Cambridge, S=MA, C=US"
 LIMITED = ("GitHub limits how often one address may ask it without signing in (60 times an hour), and this one is "
            "over that for now (an address a campus network shares reaches it soon): Kelvin looks again later, or sign "
            "in the GitHub CLI (gh) here to look now")
+MAX_TRIES = 3   # automatic tries of one version's install (each when Kelvin closes); Restart to update always tries
+# what the installer's exit code says (Inno Setup's "Setup Exit Codes")
+EXIT_CODES = {
+    1: "the installer couldn't start",
+    2: "the installer stopped before installing (was Kelvin still running?)",
+    3: "the installer failed as it got ready to install",
+    4: "the installer failed while installing",
+    5: "the installer stopped while installing: a file it had to replace was in use or couldn't be written",
+    7: "the installer found it couldn't install now",
+    8: "the installer found it couldn't install before Windows restarts",
+}
+# the lines of the installer's log that say what went wrong
+TELLING = re.compile(r"error|fail|could not|couldn't|unable|in use|abort|cancel|rolling back|defaulting to|"
+                     r"using (?:one of )?our files:|moved aside", re.I)
+HELD_LIST = "held-files.txt"   # in Kelvin's folder: the files the installer moved aside (kelvin.iss)
 
 
 class UpdateError(Exception):
@@ -151,6 +172,141 @@ def _flags() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def _ps(text: Any) -> str:
+    """A PowerShell string literal (single quotes: nothing in it is expanded)."""
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def tries(p: Dict[str, Any]) -> int:
+    """How many times this downloaded update was tried (a pending.json from before tries were counted: once)."""
+    try:
+        return max(int(p.get("tries") or 0), 1 if p.get("tried") else 0)
+    except (TypeError, ValueError):
+        return 1 if p.get("tried") else 0
+
+
+def log_lines(path: Path, most: int = 5) -> List[str]:
+    """The lines of an installer's log that say what went wrong (TELLING), without their times: the ones naming the
+    programs that used Kelvin's files first, then the last others, `most` in all."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    named, others = [], []
+    for line in text.splitlines():
+        line = re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?\s+", "", line.strip())
+        if line and TELLING.search(line):
+            (named if re.search(r"using (?:one of )?our files:", line, re.I) else others).append(line[:160])
+    named = list(dict.fromkeys(named))[:2]
+    room = max(0, most - len(named))
+    return named + (others[len(others) - room:] if room else [])
+
+
+def users_of(path: Path) -> List[int]:
+    """The processes that have this file open or mapped (Windows' FileProcessIdsUsingFile, what its Restart Manager
+    asks); [] when none, or where Kelvin can't tell."""
+    if not sys.platform.startswith("win"):
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class IoStatus(ctypes.Structure):
+            _fields_ = [("Status", ctypes.c_void_p), ("Information", ctypes.c_size_t)]
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        nt = ctypes.WinDLL("ntdll")
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        nt.NtQueryInformationFile.argtypes = [wintypes.HANDLE, ctypes.POINTER(IoStatus), ctypes.c_void_p,
+                                              ctypes.c_ulong, ctypes.c_int]
+        nt.NtQueryInformationFile.restype = ctypes.c_long
+        # FILE_READ_ATTRIBUTES, every sharing, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder too)
+        handle = k32.CreateFileW(str(path), 0x80, 0x7, None, 3, 0x02000000, None)
+        if not handle or handle == ctypes.c_void_p(-1).value:
+            return []
+        try:
+            size = 4096
+            for _ in range(5):
+                buf = ctypes.create_string_buffer(size)
+                status = nt.NtQueryInformationFile(handle, ctypes.byref(IoStatus()), buf, size, 47)
+                status &= 0xFFFFFFFF
+                if status in (0xC0000004, 0x80000005):   # too small: STATUS_INFO_LENGTH_MISMATCH, BUFFER_OVERFLOW
+                    size *= 4
+                    continue
+                if status != 0:
+                    return []
+                count = ctypes.c_ulong.from_buffer(buf, 0).value
+                ids = (ctypes.c_size_t * count).from_buffer(buf, ctypes.sizeof(ctypes.c_void_p))
+                return sorted(int(x) for x in ids)
+            return []
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return []
+
+
+def _who(pid: int) -> str:
+    """A process in words: its program's name and number, and "ended but stuck" for one that can't go."""
+    try:
+        from .portholders import _who as found
+        who = found(pid)   # its program's name as Windows gives it (psutil or not), and whether it is stuck ending
+        name, state = str(who.get("name") or ""), str(who.get("state") or "")
+    except Exception:
+        name, state = "", ""
+    return "%s (process %d%s)" % (name or "a program", pid, ", ended but stuck in a driver" if state == "ending" else "")
+
+
+def free_held(folder: Optional[Path]) -> Tuple[List[str], List[str]]:
+    """The copies of Kelvin's files the installer moved aside (HELD_LIST, kelvin.iss) because a program still had them
+    open or mapped, and copies moved aside by hand (*.held-*, in Kelvin's folder and its _internal): deleted where
+    nothing holds them any more. Returns (deleted, still held: each with the programs that hold it)."""
+    if folder is None or not folder.is_dir():
+        return [], []
+    listed = folder / HELD_LIST
+    files: List[Path] = []
+    try:   # each relative to Kelvin's folder, as the installer writes them (or a full path, as Kelvin keeps them)
+        files = [folder / line.strip().lstrip("﻿") for line in
+                 listed.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip().lstrip("﻿")]
+    except OSError:
+        pass
+    for where in (folder, folder / "_internal"):
+        try:
+            files += [f for f in where.glob("*.held-*") if f.is_file()]
+        except OSError:
+            pass
+    deleted, held, keep = [], [], []
+    for f in dict.fromkeys(files):   # each once, in order
+        try:
+            if not f.resolve().is_relative_to(folder.resolve()):   # only Kelvin's own folder's
+                continue
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not f.exists():
+            continue
+        try:
+            f.unlink()
+            deleted.append(str(f))
+        except OSError:
+            users = [p for p in users_of(f) if p != os.getpid()]
+            held.append("%s (held by %s)" % (f.name, ", ".join(_who(p) for p in users) if users else "a program"))
+            keep.append(str(f))
+    try:
+        if keep:
+            listed.write_text("".join(k + "\n" for k in keep), encoding="utf-8")
+        elif listed.exists():
+            listed.unlink()
+    except OSError:
+        pass
+    if deleted:
+        log.info("update: deleted %d file(s) the installer had moved aside, which nothing holds any more",
+                 len(deleted))
+    if held:
+        log.warning("update: still held, so not deleted yet: %s", "; ".join(held))
+    return deleted, held
+
+
 class Updater:
     def __init__(self, home: Any, current: str = __version__, chan: Optional[str] = None,
                  plat: Optional[str] = None, gh: Optional[List[str]] = None,
@@ -169,6 +325,7 @@ class Updater:
         self.state: Dict[str, Any] = {"state": "idle", "current": current, "channel": self.channel}
         self.found: Optional[Dict[str, Any]] = None
         self.via = "web"
+        self.failure = ""   # why the downloaded update didn't install when it was last tried (failed), shown with it
 
     # ------------------------------------------------------------------ asking GitHub
 
@@ -217,6 +374,8 @@ class Updater:
 
     def _set(self, **state: Any) -> None:
         self.state = dict({"current": self.current, "channel": self.channel}, **state)
+        if self.failure and state.get("state") in ("ready", "available"):
+            self.state["failed"] = self.failure
 
     def check(self) -> Dict[str, Any]:
         self._set(state="checking")
@@ -278,6 +437,7 @@ class Updater:
                                                            "sha256": got, "tag": found["tag"]}), encoding="utf-8")
         self._set(state="ready", latest=found["version"], url=found["url"], notes=found["notes"],
                   can_install=self.platform == "win32")
+        self.failure = ""   # a new download: an earlier one's failure is not its
         log.info("update: Kelvin %s downloaded and checked; it installs when Kelvin closes", found["version"])
         return self.state
 
@@ -314,14 +474,57 @@ class Updater:
         return ""
 
     def mark_tried(self, p: Dict[str, Any]) -> None:
-        p = dict(p, tried=time.time())
+        p = dict(p, tried=time.time(), tries=tries(p) + 1)
         (self.dir / "pending.json").write_text(json.dumps(p), encoding="utf-8")
 
+    def may_try(self, p: Dict[str, Any]) -> bool:
+        """Whether Kelvin closing may try this install again by itself (MAX_TRIES in all)."""
+        return tries(p) < MAX_TRIES
+
+    def failed(self, p: Dict[str, Any]) -> str:
+        """A downloaded update that was tried and didn't take (this Kelvin is still older): why, in words (the
+        installer's exit code and log), said in the log and in the update's state. "" when it wasn't tried."""
+        if not p.get("tried"):
+            return ""
+        why = self.why_not(p["version"])
+        n = tries(p)
+        text = "Kelvin %s didn't install when Kelvin closed%s: %s" % (
+            p["version"], "" if n <= 1 else " (%d tries)" % n, why)
+        text += ("; Kelvin tries again when it closes" if n < MAX_TRIES else
+                 "; Restart to update tries again, or close Kelvin and run %s" % p.get("path", "the installer"))
+        log.warning("update: %s", text)
+        self.failure = text
+        if self.state.get("state") in ("idle", "ready", "available"):   # it is downloaded and checked: ready
+            self._set(**dict({k: v for k, v in self.state.items() if k not in ("current", "channel", "failed")},
+                             state="ready", latest=p["version"], can_install=self.platform == "win32"))
+        return text
+
+    def why_not(self, ver: str) -> str:
+        """What the installer of this version said as it ended: its exit code (install-X.Y.Z.json, written by the
+        helper that ran it) and the telling lines of its log (install-X.Y.Z.log)."""
+        said = []
+        try:
+            done = json.loads((self.dir / ("install-%s.json" % ver)).read_text(encoding="utf-8-sig"))
+            code = int(done.get("code"))
+            if code != 0:
+                said.append(EXIT_CODES.get(code, "the installer ended with code %d" % code))
+            if done.get("error"):
+                said.append(str(done["error"])[:200])
+        except (OSError, ValueError, TypeError, AttributeError):
+            said.append("the installer left no word of how it ended")
+        lines = log_lines(self.dir / ("install-%s.log" % ver))
+        if lines:
+            said.append("its log: " + " / ".join(lines))
+        return "; ".join(said)
+
     def clean(self) -> None:
-        """After an update: the installers of this or older versions go."""
+        """After an update: the installers of this or older versions go, and so do their logs, but this version's."""
         try:
             for f in self.dir.glob("Kelvin-Setup-*.exe"):
                 if version(f.name) <= version(self.current):
+                    f.unlink()
+            for f in list(self.dir.glob("install-*.log")) + list(self.dir.glob("install-*.json")):
+                if version(f.name) < version(self.current):
                     f.unlink()
             p = json.loads((self.dir / "pending.json").read_text(encoding="utf-8"))
             if version(p.get("version")) <= version(self.current):
@@ -340,17 +543,37 @@ class Updater:
                     pass
             return self.state
 
-    def install(self, wait_pid: int, relaunch: bool, spawn: Optional[Callable[[List[str]], Any]] = None) -> List[str]:
-        """Run the checked installer once Kelvin (wait_pid) has closed: silently, into the installed folder, then
-        start Kelvin again if asked. Returns the command it started."""
+    def install(self, wait_pid: int, relaunch: bool, spawn: Optional[Callable[[List[str]], Any]] = None,
+                app: Optional[str] = "") -> List[str]:
+        """Run the checked installer once Kelvin (wait_pid) has closed: silently, into the installed folder, its log
+        kept (install-X.Y.Z.log) and how it ended (install-X.Y.Z.json: its exit code), then start Kelvin again if
+        asked: the installer does that when it installed, the helper when it didn't (app: Kelvin.exe, this one when
+        Kelvin is the packaged app; None: not). Returns the command it started."""
         p = self.pending()
         if p is None or self.platform != "win32":
             raise UpdateError("no checked update is ready to install")
         self.mark_tried(p)
-        setup = str(p["path"]).replace("'", "''")
-        script = ("Wait-Process -Id %d -Timeout 900 -ErrorAction SilentlyContinue; "
-                  "Start-Process -FilePath '%s' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'%s"
-                  % (int(wait_pid), setup, ",'/RELAUNCH=1'" if relaunch else ""))
+        ver = str(p["version"])
+        logfile, result = self.dir / ("install-%s.log" % ver), self.dir / ("install-%s.json" % ver)
+        for f in (logfile, result):   # this try's, not an earlier one's
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        if app == "":
+            app = sys.executable if getattr(sys, "frozen", False) else None
+        args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", '/LOG="%s"' % logfile] + \
+            (["/RELAUNCH=1"] if relaunch else [])
+        again = ("if ($code -ne 0) { Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList %s }"
+                 % _ps('"%s"' % app)) if relaunch and app else ""
+        # the installer's exit code is read through a handle kept from its start ($p.Handle), as PowerShell 5 gives
+        # none otherwise
+        script = ("Wait-Process -Id %d -Timeout 900 -ErrorAction SilentlyContinue; $code = -1; $err = ''; "
+                  "try { $p = Start-Process -FilePath %s -ArgumentList %s -PassThru; $null = $p.Handle; "
+                  "$p.WaitForExit(); $code = $p.ExitCode } catch { $code = -2; $err = $_.Exception.Message }; "
+                  "@{ version = %s; code = $code; error = $err; at = (Get-Date).ToString('o') } | ConvertTo-Json "
+                  "-Compress | Set-Content -LiteralPath %s -Encoding UTF8; %s"
+                  % (int(wait_pid), _ps(p["path"]), ",".join(_ps(a) for a in args), _ps(ver), _ps(result), again))
         cmd = ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script]
         if spawn is not None:
             spawn(cmd)

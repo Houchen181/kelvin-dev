@@ -486,11 +486,7 @@ def _run(args: argparse.Namespace, home: Path) -> int:
     if getattr(sys, "frozen", False) and not args.self_test:   # an installed Kelvin keeps itself up to date
         from .updater import Updater
         updater = Updater(home)
-        updater.clean()
-        ready = updater.pending()
-        if ready and settings.updates == "auto" and not ready.get("tried") and sys.platform.startswith("win"):
-            log.info("installing Kelvin %s, then starting again", ready["version"])   # not closed properly last time
-            updater.install(os.getpid(), relaunch=True)
+        if _update_at_start(updater, settings.updates):
             return 0
 
     port = args.port or _free_port()
@@ -545,22 +541,18 @@ def _run(args: argparse.Namespace, home: Path) -> int:
             _window(url, agent, runtime, home, closer, shower)
         return 0
     finally:
+        slow = _slowest_close()   # a maker's program that closes as a person closes it (LightField) is waited for
         if _faults is not None and not args.self_test:   # past the deadline: where it is stuck, then it quits anyway
-            faulthandler.dump_traceback_later(QUIT_DEADLINE_S, exit=True, file=_faults)
+            faulthandler.dump_traceback_later(QUIT_DEADLINE_S + slow, exit=True, file=_faults)
         log.info("Kelvin is quitting")
         try:   # another start now waits for this one to let go of the instruments instead of bringing it forward
             lock.write_text(json.dumps({"port": port, "pid": os.getpid(), "closing": True}), encoding="utf-8")
         except OSError:
             pass
         _stop_server(server, thread, runtime)   # its portal stops, and with it the agent, the watches, the instruments
-        if updater is not None and settings.updates == "auto" and updater.state.get("state") != "installing":
-            ready = updater.pending()   # automatic updates install when Kelvin closes
-            if ready and not ready.get("tried") and sys.platform.startswith("win"):
-                try:
-                    updater.install(os.getpid(), relaunch=False)
-                    log.info("Kelvin %s installs now that Kelvin has closed", ready["version"])
-                except Exception:
-                    log.exception("could not start the update")
+        _wait_for_closes(slow)
+        if updater is not None:
+            _update_at_quit(updater, settings.updates)
         try:
             if json.loads(lock.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 lock.unlink()
@@ -576,6 +568,80 @@ def _server(app: Any, port: int) -> Any:
     import uvicorn
     return uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, log_level="warning",
                                          timeout_graceful_shutdown=QUIT_REQUESTS_S))
+
+
+def _update_at_start(updater: Any, mode: str) -> bool:
+    """As an installed Kelvin starts: the installers of this or older versions go, and so do the copies of Kelvin's
+    files the installer moved aside that nothing holds any more. A downloaded update that was tried and didn't take
+    says why (the log, and the update bar); one never tried (Kelvin wasn't closed properly) is installed now, Kelvin
+    starting again after it: True, and this start ends here."""
+    updater.clean()
+    from .cleanstart import app_folder
+    from .updater import free_held
+    folder = app_folder()
+    try:
+        free_held(Path(folder) if folder else None)
+    except Exception:
+        log.exception("could not look at the files the installer moved aside")
+    ready = updater.pending()
+    if not ready:
+        return False
+    if ready.get("tried"):   # tried, and this Kelvin is still older: it didn't take
+        updater.failed(ready)
+        return False
+    if mode == "auto" and sys.platform.startswith("win"):
+        log.info("installing Kelvin %s, then starting again", ready["version"])   # not closed properly last time
+        updater.install(os.getpid(), relaunch=True)
+        return True
+    return False
+
+
+def _update_at_quit(updater: Any, mode: str) -> None:
+    """Automatic updates install when Kelvin closes; one that didn't take is tried again, MAX_TRIES times in all."""
+    if mode != "auto" or updater.state.get("state") == "installing" or not sys.platform.startswith("win"):
+        return
+    from .updater import tries
+    ready = updater.pending()
+    if not ready or not updater.may_try(ready):
+        return
+    try:
+        updater.install(os.getpid(), relaunch=False)
+        log.info("Kelvin %s installs now that Kelvin has closed%s", ready["version"],
+                 " (try %d)" % (tries(ready) + 1) if ready.get("tried") else "")
+    except Exception:
+        log.exception("could not start the update")
+
+
+def _slowest_close() -> float:
+    """How long the instruments' slowest closing may take (drivers.close_s: LightField closing as a person closes it),
+    0 for none: Kelvin quitting waits that much longer at most."""
+    try:
+        from .drivers import slowest_close
+        return slowest_close()
+    except Exception:
+        return 0.0
+
+
+def _wait_for_closes(most: float) -> None:
+    """Kelvin's exit waits while an instrument that takes long to close is still closing (LightField: an acquisition
+    stopped, LightField closed, its host gone), `most` seconds at most. Ended half closed by Kelvin's exit, LightField's
+    host got stuck in a camera driver, and the camera and Kelvin's update with it (field report 2026-12-10)."""
+    if most <= 0:
+        return
+    try:
+        from .drivers import closing_now, wait_for_closes
+        waiting = closing_now()
+        if not waiting:
+            return
+        log.info("waiting for %s to close (%d s at most)", ", ".join(waiting), round(most))
+        left = wait_for_closes(most)
+    except Exception:
+        log.exception("could not wait for the instruments to close")
+        return
+    if left:
+        log.warning("still closing as Kelvin quits: %s", ", ".join(left))
+    else:
+        log.info("%s closed", ", ".join(waiting))
 
 
 def _stop_server(server: Any, thread: threading.Thread, runtime: Any) -> None:

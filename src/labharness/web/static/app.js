@@ -9349,7 +9349,8 @@
       case "unsupported": return "Runs from source: update it with git.";
       case "checking": return "Looking for a newer Kelvin…";
       case "downloading": return "Downloading Kelvin " + u.latest + "…";
-      case "ready": return "Kelvin " + u.latest + " is ready" + (u.mode === "auto" ? "; it installs when you close Kelvin." : ".");
+      case "ready": if (u.failed) return u.failed + ".";   // it was tried and didn't take: why, and what next
+        return "Kelvin " + u.latest + " is ready" + (u.mode === "auto" ? "; it installs when you close Kelvin." : ".");
       case "available": return "Kelvin " + u.latest + " is out" + (u.can_install ? "." : "; download it from GitHub.");
       case "installing": return "Installing Kelvin " + u.latest + "; Kelvin starts again when it is done.";
       case "up_to_date": return "Kelvin " + u.current + " is the newest.";
@@ -9368,7 +9369,7 @@
       $("update-go").hidden = true; $("update-notes").hidden = true;
       return;
     }
-    bar.classList.remove("warn");
+    bar.classList.toggle("warn", !!u.failed && u.state === "ready");
     const show = ["ready", "available", "installing"].includes(u.state) && u.mode !== "off";
     bar.hidden = !show;
     if (!show) return;
