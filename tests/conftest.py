@@ -28,6 +28,16 @@ def no_hung_bus():
 
 
 @pytest.fixture(autouse=True)
+def kelvin_not_quitting():
+    """Kelvin's "quitting" (drivers.begin_quit, which its real quit sets once, for good) is one test's own: a test that
+    ran Kelvin's quit never makes another's LightField close itself again as it starts."""
+    yield
+    from labharness import drivers
+    if hasattr(drivers, "_QUITTING"):
+        drivers._QUITTING.clear()
+
+
+@pytest.fixture(autouse=True)
 def no_real_hub(monkeypatch):
     """Tests never reach the real Kelvin hub: one that needs a hub names its own. Nor models.dev: a test hub's
     catalog (hub/catalog.py) reads a list of its own, or none."""

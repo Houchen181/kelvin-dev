@@ -545,7 +545,8 @@ def _run(args: argparse.Namespace, home: Path) -> int:
             _window(url, agent, runtime, home, closer, shower)
         return 0
     finally:
-        _begin_quit()   # a slow connection still opening (LightField starting) closes again as it opens
+        if not args.self_test:   # (the self-test connects no instrument)
+            _begin_quit()   # a slow connection still opening (LightField starting) closes again as it opens
         slow = _slowest_close()   # a maker's program that closes as a person closes it (LightField) is waited for
         if _faults is not None and not args.self_test:   # past the deadline: where it is stuck, then it quits anyway
             faulthandler.dump_traceback_later(QUIT_DEADLINE_S + slow, exit=True, file=_faults)
