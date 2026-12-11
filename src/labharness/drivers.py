@@ -146,25 +146,58 @@ def _fmt(v: Any) -> str:
 
 
 # connections whose closing takes long (a maker's program that closes as a person closes it: LightField), which Kelvin
-# quitting waits for (close_s): the open ones, and the closings under way {id: (name, until when)}
+# quitting waits for (close_s): the open ones, and the closings, and openings, under way {key: (name, until when)}
 _SLOW: "weakref.WeakSet[Any]" = weakref.WeakSet()
-_CLOSING: Dict[int, Tuple[str, float]] = {}
+_CLOSING: Dict[Any, Tuple[str, float]] = {}
 _CLOSED = threading.Condition()
+MOST_QUIT_S = 180.0   # Kelvin's exit waits this long at most for them, together
+_QUITTING = threading.Event()   # Kelvin has begun to quit: a slow connection that opens now closes again at once
+
+
+def begin_quit() -> None:
+    """Kelvin quits: from now on a connection that finishes opening closes again, unused (quitting)."""
+    _QUITTING.set()
+
+
+def quitting() -> bool:
+    return _QUITTING.is_set()
 
 
 def slowest_close() -> float:
-    """How long, at most, the connections open now or closing now still take to close (their close_s); 0 for none."""
+    """How long, at most, the connections open now, closing now or opening now still take to close (their close_s,
+    and the openings' and closings' own time), MOST_QUIT_S at most; 0 for none."""
     with _CLOSED:
         now = time.monotonic()
         waits = [float(getattr(b, "close_s", 0.0) or 0.0) for b in list(_SLOW)]
         waits += [until - now for _, until in _CLOSING.values()]
-    return max([0.0] + waits)
+    return min(MOST_QUIT_S, max([0.0] + waits))
 
 
 def closing_now() -> List[str]:
-    """The connections still closing that take long to (close_s), by instrument name."""
+    """The connections still closing, or opening, that take long to close (close_s), by instrument name."""
     with _CLOSED:
         return sorted(name for name, _ in _CLOSING.values())
+
+
+class opening:
+    """`with drivers.opening(name, seconds):` around a slow connection's opening (LightField starting): Kelvin's exit
+    waits for it as for a closing (wait_for_closes), as an exit in the middle of it ended LightField's host half
+    started (a review of 2026-12-11). The opening checks quitting() at its end and closes itself again."""
+
+    def __init__(self, name: str, seconds: float):
+        self.key = ("opening", object())
+        self.entry = (str(name or "?"), time.monotonic() + max(0.0, float(seconds)))
+
+    def __enter__(self) -> "opening":
+        with _CLOSED:
+            _CLOSING[self.key] = self.entry
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        with _CLOSED:
+            _CLOSING.pop(self.key, None)
+            _CLOSED.notify_all()
+        return False
 
 
 def wait_for_closes(most: float) -> List[str]:

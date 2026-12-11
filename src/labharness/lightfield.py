@@ -26,7 +26,7 @@ import urllib.parse
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import cleanstart, envs, makererrors
+from . import cleanstart, drivers, envs, makererrors
 from .adapters import AdapterError
 from .cameras import Camera
 from .cards import Card
@@ -50,6 +50,7 @@ CLOSE_S = 90.0      # LightField closing (an acquisition stopped, Dispose, its h
 STOP_S = 15.0       # an acquisition LightField runs is stopped first, and waited for this long at most
 ENDING_S = 10.0     # a host that was ended but hasn't gone after this long is stuck (a thread of it in a driver)
 START_WAIT_S = 20.0  # another LightField start of this Kelvin's that hasn't come back is waited for this long
+START_S = 330.0     # LightField's start is waited for this long at most (the lab's own wait is drivers.OPEN_S's 300 s)
 _STARTING = threading.Lock()   # one LightField start at a time: its host is the one that is new
 _CLOSES = threading.Condition()   # and none while one of this Kelvin's LightFields still closes (it has the camera)
 _CLOSING = [0]
@@ -122,6 +123,11 @@ def _wait_gone(hosts: Dict[int, float], until: float) -> Dict[int, str]:
 
 def _numbers(hosts: Dict[int, float]) -> str:
     return ", ".join(str(pid) for pid in sorted(hosts))
+
+
+def _new_hosts(before: Dict[int, float]) -> Dict[int, float]:
+    """The hosts there now that weren't before, by number and start (a number Windows gave anew is a new host)."""
+    return {pid: t for pid, t in _hosts().items() if before.get(pid) != t}
 
 
 def root() -> Optional[str]:
@@ -282,6 +288,16 @@ class LightFieldCamera(Camera):
         self.region: Optional[Tuple[int, int, int]] = None   # the last frame's columns: x, width, binning
         self._warned = False
         log.info("%s: starting LightField%s", name, " (%s)" % self.wanted if self.wanted else "")
+        # Kelvin's exit waits for this opening as for a closing (drivers.opening): an exit in the middle of it ended
+        # LightField's host half started; one that ends after Kelvin began to quit closes LightField again at once
+        with drivers.opening(name, START_S):
+            self._open(visible)
+            if drivers.quitting():
+                self.close()
+                raise AdapterError("%s: Kelvin is quitting: LightField, which had just started, was closed again" % name)
+
+    def _open(self, visible: bool) -> None:
+        name = self.name
         self._start(visible)
         try:
             self.experiment = self.auto.LightFieldApplication.Experiment
@@ -315,24 +331,24 @@ class LightFieldCamera(Camera):
         """LightField started through its automation, its host (the process LightField runs in) noted, and started
         without Kelvin's own DLL folder or PATH (cleanstart): with them, it ran on Kelvin's copy of Windows' C runtime,
         and a host stuck in a driver kept Kelvin's files mapped, so Kelvin's update couldn't install (2026-12-10)."""
+        with _CLOSES:   # a LightField of this Kelvin's still closing (changed, connected again) has the camera
+            if not _CLOSES.wait_for(lambda: _CLOSING[0] == 0, timeout=CLOSE_S):
+                log.warning("%s: another LightField of Kelvin's is still closing; starting this one anyway",
+                            self.name)
         if not _STARTING.acquire(timeout=START_WAIT_S):
             raise AdapterError("%s: LightField is still starting for an earlier try to connect it, which hasn't come "
                                "back after %d s: is a LightField window waiting for an answer (\"LightField has "
                                "stopped working\")? Answer it in LightField, then connect again" % (
                                    self.name, round(START_WAIT_S)))
         try:
-            with _CLOSES:   # a LightField of this Kelvin's still closing (changed, connected again) has the camera
-                if not _CLOSES.wait_for(lambda: _CLOSING[0] == 0, timeout=CLOSE_S):
-                    log.warning("%s: another LightField of Kelvin's is still closing; starting this one anyway",
-                                self.name)
             before = _hosts()
             try:
-                with cleanstart.started_clean(lambda: bool(set(_hosts()) - set(before)), "LightField's host"):
+                with cleanstart.started_clean(lambda: bool(_new_hosts(before)), "LightField's host"):
                     self.auto = self.api.Automation(visible, self.api.no_arguments())
             except Exception as e:
                 raise AdapterError("%s: LightField didn't start (%s)" % (self.name, _first(e)))
             finally:
-                self.hosts = {pid: t for pid, t in _hosts().items() if pid not in before}
+                self.hosts = _new_hosts(before)
         finally:
             _STARTING.release()
         log.info("%s: LightField started (%s)", self.name, "its host: process %s" % _numbers(self.hosts)
@@ -567,10 +583,14 @@ class LightFieldCamera(Camera):
         hosts = dict(getattr(self, "hosts", None) or {})
         log.info("%s: closing LightField%s", self.name, " (its host: process %s)" % _numbers(hosts) if hosts else "")
         self._stop()
-        try:
-            auto.LightFieldApplication.UserInteractionManager.SuppressUserInteraction = True
-        except Exception as e:
-            log.info("%s: LightField's questions couldn't be switched off (%s)", self.name, _first(e))
+        if drivers.quitting():   # as Kelvin quits, a question nobody answers would keep LightField open until Kelvin's
+            # exit ends its host half closed; otherwise a question LightField asks (save the experiment?) is the
+            # person's, in its window, and Kelvin waits for their answer
+            try:
+                auto.LightFieldApplication.UserInteractionManager.SuppressUserInteraction = True
+                log.info("%s: LightField asks nothing as Kelvin quits", self.name)
+            except Exception as e:
+                log.info("%s: LightField's questions couldn't be switched off (%s)", self.name, _first(e))
         try:
             auto.Dispose()   # closes the LightField that Kelvin started, and with it the camera
             log.info("%s: LightField's automation closed it (%.1f s)", self.name, time.monotonic() - began)

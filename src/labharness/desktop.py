@@ -26,6 +26,7 @@ from typing import Any, List, Optional
 HOME = Path.home() / "Kelvin"
 log = logging.getLogger("kelvin")
 START_WAIT_S = 30.0   # how long a second Kelvin waits for the first to show its portal, or to finish closing
+CLOSING_MOST_S = 300.0   # and longer for one that says its closing takes longer (app.json's "until"), at most this
 CLOSE_WAIT_S = 20.0   # how long Kelvin waits for its portal to stop (and its instruments to close) as it quits
 QUIT_REQUESTS_S = 3.0   # how long, as it quits, the portal waits for the requests it is still answering
 QUIT_DEADLINE_S = 40.0   # and then for everything: past it, where it is stuck goes to faults.log and it quits anyway
@@ -399,6 +400,9 @@ def _one_kelvin(mutex: Any, lock: Path, key: str) -> bool:
                 _show(port, key, lock)
                 return False
             return True
+        # one that is closing is waited for as long as it says its closing may take (LightField closing as a person
+        # closes it): ended meanwhile, it would leave the camera half closed (a review of 2026-12-11)
+        deadline = max(deadline, time.monotonic() + _closing_left(lock))
         if time.monotonic() > deadline:
             break
     from .others import other_kelvins
@@ -541,12 +545,15 @@ def _run(args: argparse.Namespace, home: Path) -> int:
             _window(url, agent, runtime, home, closer, shower)
         return 0
     finally:
+        _begin_quit()   # a slow connection still opening (LightField starting) closes again as it opens
         slow = _slowest_close()   # a maker's program that closes as a person closes it (LightField) is waited for
         if _faults is not None and not args.self_test:   # past the deadline: where it is stuck, then it quits anyway
             faulthandler.dump_traceback_later(QUIT_DEADLINE_S + slow, exit=True, file=_faults)
         log.info("Kelvin is quitting")
-        try:   # another start now waits for this one to let go of the instruments instead of bringing it forward
-            lock.write_text(json.dumps({"port": port, "pid": os.getpid(), "closing": True}), encoding="utf-8")
+        try:   # another start now waits for this one to let go of the instruments instead of bringing it forward, as
+            # long as this one's closing may take (until): ended meanwhile, it would leave a camera half closed
+            lock.write_text(json.dumps({"port": port, "pid": os.getpid(), "closing": True,
+                                        "until": time.time() + QUIT_DEADLINE_S + slow}), encoding="utf-8")
         except OSError:
             pass
         _stop_server(server, thread, runtime)   # its portal stops, and with it the agent, the watches, the instruments
@@ -587,7 +594,7 @@ def _update_at_start(updater: Any, mode: str) -> bool:
     if not ready:
         return False
     if ready.get("tried"):   # tried, and this Kelvin is still older: it didn't take
-        updater.failed(ready)
+        updater.failed(ready, mode)
         return False
     if mode == "auto" and sys.platform.startswith("win"):
         log.info("installing Kelvin %s, then starting again", ready["version"])   # not closed properly last time
@@ -610,6 +617,29 @@ def _update_at_quit(updater: Any, mode: str) -> None:
                  " (try %d)" % (tries(ready) + 1) if ready.get("tried") else "")
     except Exception:
         log.exception("could not start the update")
+
+
+def _begin_quit() -> None:
+    try:
+        from .drivers import begin_quit
+        begin_quit()
+    except Exception:
+        pass
+
+
+def _closing_left(lock: Path) -> float:
+    """How long a Kelvin that is closing (its app.json says so) may still take, by its own word ("until"), while it
+    runs: 0 for none, CLOSING_MOST_S at most."""
+    try:
+        state = json.loads(lock.read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or not state.get("closing"):
+            return 0.0
+        pid = state.get("pid")
+        if not isinstance(pid, int) or not _alive(pid):
+            return 0.0
+        return max(0.0, min(CLOSING_MOST_S, float(state.get("until") or 0) - time.time()))
+    except Exception:
+        return 0.0
 
 
 def _slowest_close() -> float:

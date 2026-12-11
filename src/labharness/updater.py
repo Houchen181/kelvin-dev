@@ -57,6 +57,7 @@ LIMITED = ("GitHub limits how often one address may ask it without signing in (6
            "over that for now (an address a campus network shares reaches it soon): Kelvin looks again later, or sign "
            "in the GitHub CLI (gh) here to look now")
 MAX_TRIES = 3   # automatic tries of one version's install (each when Kelvin closes); Restart to update always tries
+HELPERS_S = 20  # Kelvin's own helper processes, still ending after it, are waited for this long before installing
 # what the installer's exit code says (Inno Setup's "Setup Exit Codes")
 EXIT_CODES = {
     1: "the installer couldn't start",
@@ -81,9 +82,8 @@ def signature(path: Path) -> Tuple[str, str]:
     """A file's Authenticode signature as Windows judges it, asked of PowerShell's Get-AuthenticodeSignature (as
     release.yml checks its builds): (its status, "Valid" only for an intact signature by a trusted certificate; the
     signer's subject, "" for none). Raises when PowerShell can't be asked or its answer read."""
-    script = ("$s = Get-AuthenticodeSignature -LiteralPath '%s'; @{status = [string]$s.Status; "
-              "subject = [string]$s.SignerCertificate.Subject} | ConvertTo-Json -Compress"
-              % str(path).replace("'", "''"))
+    script = ("$s = Get-AuthenticodeSignature -LiteralPath %s; @{status = [string]$s.Status; "
+              "subject = [string]$s.SignerCertificate.Subject} | ConvertTo-Json -Compress" % _ps(path))
     p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
                        encoding="utf-8", errors="replace", timeout=120, creationflags=_flags())
     found = json.loads(p.stdout)
@@ -172,9 +172,14 @@ def _flags() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+# the quotes that end a PowerShell single-quoted string: the ASCII one, and the typographic ones (a folder named
+# D’Angelo broke the update helper: a review of 2026-12-11)
+_QUOTES = "'‘’‚‛"
+
+
 def _ps(text: Any) -> str:
-    """A PowerShell string literal (single quotes: nothing in it is expanded)."""
-    return "'" + str(text).replace("'", "''") + "'"
+    """A PowerShell string literal (single quotes: nothing in it is expanded), each of its quotes doubled."""
+    return "'" + "".join(c + c if c in _QUOTES else c for c in str(text)) + "'"
 
 
 def tries(p: Dict[str, Any]) -> int:
@@ -278,6 +283,8 @@ def free_held(folder: Optional[Path]) -> Tuple[List[str], List[str]]:
             pass
     deleted, held, keep = [], [], []
     for f in dict.fromkeys(files):   # each once, in order
+        if ".held-" not in f.name.lower():   # only a copy moved aside, never a file of Kelvin's a listed line names
+            continue
         try:
             if not f.resolve().is_relative_to(folder.resolve()):   # only Kelvin's own folder's
                 continue
@@ -382,8 +389,14 @@ class Updater:
         try:
             found = pick(self.releases(), self.channel, self.current, self.platform)
         except Exception as e:   # whatever goes wrong, the check reports it and the next one runs
-            self._set(state="error", error=str(e) or type(e).__name__, checked=time.time())
-            log.warning("update check failed: %s", self.state["error"])
+            why = str(e) or type(e).__name__
+            ready = self.pending()
+            if ready:   # an update downloaded and checked before: still ready, and still says why it didn't take
+                self._set(state="ready", latest=ready["version"], can_install=self.platform == "win32",
+                          check_error=why, checked=time.time())
+            else:
+                self._set(state="error", error=why, checked=time.time())
+            log.warning("update check failed: %s", why)
             return self.state
         self.found = found
         if found is None:
@@ -435,9 +448,9 @@ class Updater:
             raise UpdateError(self.state["error"])
         (self.dir / "pending.json").write_text(json.dumps({"version": found["version"], "path": str(path),
                                                            "sha256": got, "tag": found["tag"]}), encoding="utf-8")
+        self.failure = ""   # a new download: an earlier one's failure is not its
         self._set(state="ready", latest=found["version"], url=found["url"], notes=found["notes"],
                   can_install=self.platform == "win32")
-        self.failure = ""   # a new download: an earlier one's failure is not its
         log.info("update: Kelvin %s downloaded and checked; it installs when Kelvin closes", found["version"])
         return self.state
 
@@ -481,16 +494,17 @@ class Updater:
         """Whether Kelvin closing may try this install again by itself (MAX_TRIES in all)."""
         return tries(p) < MAX_TRIES
 
-    def failed(self, p: Dict[str, Any]) -> str:
+    def failed(self, p: Dict[str, Any], mode: str = "auto") -> str:
         """A downloaded update that was tried and didn't take (this Kelvin is still older): why, in words (the
-        installer's exit code and log), said in the log and in the update's state. "" when it wasn't tried."""
+        installer's exit code and log), said in the log and in the update's state, with what happens next as the
+        update setting says (mode: automatic updates try again as Kelvin closes). "" when it wasn't tried."""
         if not p.get("tried"):
             return ""
         why = self.why_not(p["version"])
         n = tries(p)
         text = "Kelvin %s didn't install when Kelvin closed%s: %s" % (
             p["version"], "" if n <= 1 else " (%d tries)" % n, why)
-        text += ("; Kelvin tries again when it closes" if n < MAX_TRIES else
+        text += ("; Kelvin tries again when it closes" if n < MAX_TRIES and mode == "auto" else
                  "; Restart to update tries again, or close Kelvin and run %s" % p.get("path", "the installer"))
         log.warning("update: %s", text)
         self.failure = text
@@ -566,14 +580,21 @@ class Updater:
             (["/RELAUNCH=1"] if relaunch else [])
         again = ("if ($code -ne 0) { Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList %s }"
                  % _ps('"%s"' % app)) if relaunch and app else ""
+        # Kelvin's own helpers (its PICam helper, Kelvin.exe --bridge) end soon after it: waited for, HELPERS_S at
+        # most, so that the installer moves aside only what a program that can't end still holds (kelvin.iss)
+        helpers = ("$dir = %s; $until = (Get-Date).AddSeconds(%d); while ((Get-Process -ErrorAction SilentlyContinue "
+                   "| Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }) "
+                   "-and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }; "
+                   % (_ps(os.path.dirname(app) + os.sep), HELPERS_S)) if app else ""
         # the installer's exit code is read through a handle kept from its start ($p.Handle), as PowerShell 5 gives
         # none otherwise
-        script = ("Wait-Process -Id %d -Timeout 900 -ErrorAction SilentlyContinue; $code = -1; $err = ''; "
+        script = ("Wait-Process -Id %d -Timeout 900 -ErrorAction SilentlyContinue; %s$code = -1; $err = ''; "
                   "try { $p = Start-Process -FilePath %s -ArgumentList %s -PassThru; $null = $p.Handle; "
                   "$p.WaitForExit(); $code = $p.ExitCode } catch { $code = -2; $err = $_.Exception.Message }; "
                   "@{ version = %s; code = $code; error = $err; at = (Get-Date).ToString('o') } | ConvertTo-Json "
                   "-Compress | Set-Content -LiteralPath %s -Encoding UTF8; %s"
-                  % (int(wait_pid), _ps(p["path"]), ",".join(_ps(a) for a in args), _ps(ver), _ps(result), again))
+                  % (int(wait_pid), helpers, _ps(p["path"]), ",".join(_ps(a) for a in args), _ps(ver), _ps(result),
+                     again))
         cmd = ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script]
         if spawn is not None:
             spawn(cmd)

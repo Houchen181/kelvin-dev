@@ -13042,8 +13042,10 @@ class LabRuntime:
             return [STILL_CLOSING]
         try:
             if self._closed is None:
+                from ..drivers import closing_now
                 stuck = self.lab.close(within=within, quitting=True)
-                if not stuck:
+                slow = set(closing_now())   # LightField closing as a person closes it: no VISA session of its own
+                if not [n for n in stuck if n not in slow]:
                     from ..adapters import close_resource_manager
                     close_resource_manager()
                 self._closed = stuck
@@ -13519,11 +13521,20 @@ class LabRuntime:
         kept = []
         connecting = set(new.connecting)
         for name, inst in new.instruments.items():
-            was = old.instruments.get((renamed or {}).get(name, name))
-            if name not in connecting or was is None or not was.enabled or was.simulated:
+            oldname = (renamed or {}).get(name, name)
+            was = old.instruments.get(oldname)
+            if was is None or was.simulated:
                 continue
             a, b = was.config, inst.config
             if (a.address, a.card, a.connection, a.vars) != (b.address, b.card, b.connection, b.vars):
+                continue
+            if not was.enabled:   # switched off in both, its connection set aside unclosed (a LightField whose window
+                # a person uses): set aside in the new lab too, where switching it on takes it back, never closed by
+                # the old lab's closing nor opened a second time (a review of 2026-12-11)
+                if not inst.enabled and was.unavailable is None and inst.unavailable is None and oldname in old._parked:
+                    new._parked[name] = old._parked.pop(oldname)
+                continue
+            if name not in connecting:
                 continue
             inst.backend, was.backend = was.backend, Unavailable(name, "moved to %s" % new.config.name)
             inst._last = dict(was._last)

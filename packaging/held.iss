@@ -13,6 +13,7 @@ const
   KelvinGenericWrite = $40000000;
   KelvinOpenExisting = 3;
   KelvinDirectory = $10;
+  KelvinReparsePoint = $400;
 
 function KelvinCreateFile(lpFileName: String; dwDesiredAccess, dwShareMode, lpSecurityAttributes,
   dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile: Cardinal): Integer;
@@ -42,7 +43,9 @@ var
   FindRec: TFindRec;
   Name, Path, Held: String;
   Err: Integer;
+  Listed: TArrayOfString;
 begin
+  SetArrayLength(Listed, 1);
   if not FindFirst(AddBackslash(Root) + Rel + '*', FindRec) then
     exit;
   try
@@ -50,9 +53,11 @@ begin
       Name := FindRec.Name;
       if (Name <> '.') and (Name <> '..') then begin
         Path := AddBackslash(Root) + Rel + Name;
-        if (FindRec.Attributes and KelvinDirectory) <> 0 then
-          KelvinMoveAside(Root, Rel + Name + '\', Stamp, Moved)
-        else if (Pos('.held-', Lowercase(Name)) = 0) and (CompareText(Rel + Name, 'held-files.txt') <> 0) and
+        if (FindRec.Attributes and KelvinDirectory) <> 0 then begin
+          // never into a junction or a folder's link: it leads out of {app}, or back into it for ever
+          if (FindRec.Attributes and KelvinReparsePoint) = 0 then
+            KelvinMoveAside(Root, Rel + Name + '\', Stamp, Moved);
+        end else if (Pos('.held-', Lowercase(Name)) = 0) and (CompareText(Rel + Name, 'held-files.txt') <> 0) and
                 KelvinInUse(Path, Err) then begin
           Held := Path + '.held-' + Stamp;
           if not RenameFile(Path, Held) then
@@ -65,7 +70,8 @@ begin
           end else begin
             Log(Format('Kelvin: moved aside %s, in use (Windows error %d): a program that can''t end may still have it', [
               Path, Err]));
-            SaveStringToFile(AddBackslash(Root) + 'held-files.txt', Rel + Name + '.held-' + Stamp + #13#10, True);
+            Listed[0] := Rel + Name + '.held-' + Stamp;   // as UTF-8, whatever this Windows's code page
+            SaveStringsToUTF8File(AddBackslash(Root) + 'held-files.txt', Listed, True);
             Moved := Moved + 1;
           end;
         end;

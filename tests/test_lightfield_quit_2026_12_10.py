@@ -72,12 +72,13 @@ class Closing(FakeLightField):
         return Automation()
 
 
-def test_kelvin_quitting_closes_lightfield_its_acquisition_stopped_and_nothing_asked(caplog):
+def test_kelvin_quitting_closes_lightfield_its_acquisition_stopped_and_nothing_asked(caplog, not_quitting):
     """0.3.56 skipped LightField as it quit (only drivers marked close_at_quit were closed): Kelvin's exit ended its
     host with the camera open."""
     lf = MODULES["lightfield"] = Closing()
     lab = build_lab(LAB)
     lf.experiment.IsRunning = True                                         # Run, pressed in LightField's window
+    drivers.begin_quit()                                                   # Kelvin quits (desktop._begin_quit)
     with caplog.at_level(logging.INFO, logger="kelvin"):
         assert lab.close(within=10.0, quitting=True) == []
     assert lf.steps == ["stop", "dispose, nothing asked"]
@@ -419,12 +420,20 @@ def test_the_installer_moves_aside_a_file_a_program_still_holds_and_installs(tmp
         "DefaultDirName={localappdata}\\KelvinHeldTestNeverUsed", "PrivilegesRequired=lowest", "Uninstallable=no",
         "CreateUninstallRegKey=no", "DisableDirPage=yes", "DisableProgramGroupPage=yes", "CloseApplications=yes",
         "OutputDir=" + str(out), "OutputBaseFilename=held-test",
+        "#if VER >= EncodeVer(6,7,0)", "RedirectionGuard=no", "#endif",   # as kelvin.iss has it
         "[Files]",
         'Source: "%s\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs' % payload,
         '#include "%s"' % (ROOT / "packaging" / "held.iss"), ""]), encoding="utf-8")
     built = subprocess.run([str(_iscc()), "/Q", str(iss)], capture_output=True, text=True, timeout=300)
     assert built.returncode == 0, built.stdout + built.stderr
     keeper = _holder(target / "_internal" / "VCRUNTIME140_1.dll", how="map")   # a program still has it mapped
+    outside = tmp_path / "outside"                         # a junction in Kelvin's folder to a folder outside it,
+    outside.mkdir()                                        # where a program holds a file: never followed (held.iss
+    # skips reparse points; the Inno Setup 6.7 here doesn't follow this one either, so this guards, not proves, it)
+    shutil.copy(dll, outside / "theirs.dll")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(target / "_internal" / "link"), str(outside)],
+                   capture_output=True, check=True)
+    theirs = _holder(outside / "theirs.dll", how="map")
     try:
         log = tmp_path / "setup.log"
         r = subprocess.run([str(out / "held-test.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
@@ -433,12 +442,187 @@ def test_the_installer_moves_aside_a_file_a_program_still_holds_and_installs(tmp
         assert r.returncode == 0, text
         assert (target / "Kelvin.txt").read_text(encoding="utf-8") == "new"                  # installed
         assert "Kelvin: moved aside" in text and "RestartManager found no applications" in text
-        [listed] = (target / "held-files.txt").read_text(encoding="utf-8").split()
+        [listed] = (target / "held-files.txt").read_text(encoding="utf-8-sig").split()   # UTF-8, whatever the code page
         assert listed.startswith("_internal\\VCRUNTIME140_1.dll.held-") and (target / listed).exists()
         deleted, still = updater.free_held(target)                         # Kelvin starts: still held, named
         assert deleted == [] and "(process %d" % keeper.pid in still[0]
+        assert sorted(f.name for f in outside.iterdir()) == ["theirs.dll"]   # outside Kelvin's folder: untouched
     finally:
-        keeper.kill()
-        keeper.wait()
+        for p in (keeper, theirs):
+            p.kill()
+            p.wait()
     deleted, still = updater.free_held(target)                             # it has gone: the copy goes
     assert len(deleted) == 1 and still == [] and not (target / "held-files.txt").exists()
+
+
+# ------------------------------------------------------------------ the review of 2026-12-11
+
+@pytest.fixture
+def not_quitting(monkeypatch):
+    """Kelvin's quitting flag of the test's own (drivers.begin_quit sets it once, for good)."""
+    flag = threading.Event()
+    monkeypatch.setattr(drivers, "_QUITTING", flag)
+    return flag
+
+
+def test_a_kelvin_that_is_closing_is_waited_for_as_long_as_it_says(tmp_path):
+    lock = tmp_path / "app.json"
+    lock.write_text(json.dumps({"port": 1, "pid": os.getpid(), "closing": True, "until": time.time() + 100}))
+    assert 95 < desktop._closing_left(lock) <= 100                       # its own word, while it runs
+    lock.write_text(json.dumps({"port": 1, "pid": os.getpid(), "closing": True, "until": time.time() + 1e6}))
+    assert desktop._closing_left(lock) == desktop.CLOSING_MOST_S         # never for ever
+    lock.write_text(json.dumps({"port": 1, "pid": os.getpid(), "closing": False, "until": time.time() + 100}))
+    assert desktop._closing_left(lock) == 0
+    lock.write_text("not json")
+    assert desktop._closing_left(lock) == 0
+
+
+class Starting(Closing):
+    """LightField's automation that takes its time to start."""
+
+    def __init__(self):
+        super().__init__()
+        self.go = threading.Event()
+
+    def Automation(self, visible, arguments):
+        self.go.wait(20)
+        return super().Automation(visible, arguments)
+
+
+def test_kelvin_quitting_waits_for_a_lightfield_still_starting_and_closes_it_again(not_quitting):
+    """A review of 2026-12-11: during a start the lab holds only a placeholder, so its closing closed nothing, and
+    Kelvin's exit ended LightField's host half started."""
+    from labharness.adapters import AdapterError
+    from labharness import builtin_registry
+    lf = Starting()
+    card = builtin_registry().get("princeton/lightfield")
+    failed = []
+
+    def connect():
+        try:
+            lightfield.LightFieldCamera("spec", card, "lightfield://PL spectra", module=lf)
+        except AdapterError as e:
+            failed.append(str(e))
+    t = threading.Thread(target=connect)
+    t.start()
+    time.sleep(0.2)
+    assert "spec" in drivers.closing_now()                               # its opening counts
+    drivers.begin_quit()
+    threading.Timer(0.3, lf.go.set).start()                              # it starts after Kelvin began to quit
+    assert drivers.wait_for_closes(10.0) == []                           # waited for, opening and closing again
+    t.join(5)
+    assert failed and "Kelvin is quitting" in failed[0] and lf.steps == ["dispose, nothing asked"]
+
+
+def test_lightfield_asks_its_questions_except_as_kelvin_quits(not_quitting):
+    lf = MODULES["lightfield"] = Closing()
+    lab = build_lab(LAB)
+    lab.instruments["spec"].backend.close()                              # switched off, removed, changed: a person's
+    assert lf.steps == ["dispose"]                                       # question is theirs to answer
+    lf = MODULES["lightfield"] = Closing()
+    lab = build_lab(LAB)
+    drivers.begin_quit()
+    lab.close(within=10.0, quitting=True)
+    assert lf.steps == ["dispose, nothing asked"]                        # as Kelvin quits: none waits
+
+
+def test_a_switched_off_lightfield_moves_to_the_new_lab_or_is_closed_with_the_old_one(not_quitting):
+    from labharness.agent.runtime import LabRuntime
+    lf = MODULES["lightfield"] = Closing()
+    old = build_lab(LAB)
+    old.switch("spec", False)                                            # its window stays, for a person
+    new = build_lab(LAB, switched_off=lambda lab: {"spec"})              # the lab config saved: the lab changes
+    LabRuntime._carry_over(old, new)
+    assert "spec" in new._parked and "spec" not in old._parked           # set aside in the new lab, unclosed
+    old.close(within=5.0)
+    assert not lf.disposed
+    new.switch("spec", True)
+    assert lf.started == [True] and not lf.disposed                      # taken back: no second LightField
+    lf = MODULES["lightfield"] = Closing()
+    gone = build_lab(LAB)
+    gone.switch("spec", False)
+    gone.close(within=5.0)                                               # a lab let go of: closed with it
+    assert lf.disposed
+
+
+def test_visa_is_closed_as_kelvin_quits_while_lightfield_still_closes(tmp_path, monkeypatch, not_quitting):
+    from labharness import adapters
+    from labharness.agent.runtime import LabRuntime
+    from labharness.gate import ScriptedApprover
+    lf = MODULES["lightfield"] = Closing()
+    rt = LabRuntime(build_lab(LAB), ScriptedApprover([]), tmp_path / "data")
+    gate = threading.Event()
+    rt.lab.instruments["spec"].backend.auto.Dispose = lambda: gate.wait(10)   # LightField takes its time
+    closed = []
+    monkeypatch.setattr(adapters, "close_resource_manager", lambda: closed.append(True))
+    assert rt.close_instruments(0.5) == ["spec"] and closed == [True]   # not left to Python's exit
+    gate.set()
+
+
+def test_an_update_downloaded_after_one_that_failed_carries_none_of_its_failure(tmp_path):
+    u = ready_update(tmp_path)
+    u.mark_tried(u.pending())
+    u.failed(u.pending())
+    assert u.state["failed"]
+    files = {updater.api("stable"): json.dumps([{"tag_name": "v0.3.7", "prerelease": False, "draft": False,
+                                                 "html_url": "https://x/v0.3.7", "body": "",
+                                                 "assets": [{"name": "Kelvin-Setup-0.3.7.exe",
+                                                             "digest": "sha256:" + __import__("hashlib").sha256(
+                                                                 b"MZ seven").hexdigest(),
+                                                             "browser_download_url": "https://dl/7"}]}]).encode(),
+             "https://dl/7": b"MZ seven"}
+    u._fetch = fetcher(files)
+    u.check()
+    state = u.download()
+    assert state["state"] == "ready" and state["latest"] == "0.3.7" and "failed" not in state
+
+
+def test_a_check_that_fails_keeps_a_downloaded_update_in_view(tmp_path):
+    u = ready_update(tmp_path)
+    u.mark_tried(u.pending())
+    u.failed(u.pending(), "auto")
+    u._fetch = lambda url: (_ for _ in ()).throw(OSError("no network"))
+    state = u.check()
+    assert state["state"] == "ready" and state["failed"].startswith("Kelvin 0.3.6 didn't install")
+    assert "no network" in state["check_error"]
+
+
+def test_a_failed_update_says_what_comes_next_as_the_update_setting_says(tmp_path):
+    u = ready_update(tmp_path)
+    u.mark_tried(u.pending())
+    assert u.failed(u.pending(), "auto").endswith("Kelvin tries again when it closes")
+    assert "Restart to update tries again" in u.failed(u.pending(), "ask")          # it doesn't by itself there
+
+
+def test_every_quote_powershell_ends_a_string_at_is_doubled():
+    assert updater._ps("D’Angelo's ‘x‚‛") == \
+        "'D’’Angelo''s ‘‘x‚‚‛‛'"
+
+
+@pytest.mark.skipif(not WINDOWS, reason="PowerShell's own parser")
+def test_a_path_with_a_typographic_apostrophe_reaches_powershell_whole(tmp_path):
+    odd = tmp_path / "D’Angelo"
+    odd.mkdir()
+    (odd / "x.txt").write_text("found", encoding="utf-8")
+    p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "Get-Content -LiteralPath %s" % updater._ps(odd / "x.txt")], capture_output=True, text=True,
+                       timeout=120)
+    assert p.stdout.strip() == "found", p.stderr
+
+
+def test_only_a_copy_moved_aside_is_deleted_whatever_the_list_says(tmp_path):
+    app = tmp_path / "Kelvin"
+    (app / "_internal").mkdir(parents=True)
+    module = app / "_internal" / "x.pyd"
+    module.write_bytes(b"a module of Kelvin's")
+    (app / "held-files.txt").write_text("_internal\\x.pyd\n_internal/x.pyd\n", encoding="utf-8")   # a torn line
+    deleted, held = updater.free_held(app)
+    assert deleted == [] and module.exists()
+
+
+def test_the_update_helper_waits_for_kelvins_own_helpers_first(tmp_path):
+    u = ready_update(tmp_path)
+    script = u.install(1, relaunch=False, spawn=lambda c: None, app=str(tmp_path / "Kelvin" / "Kelvin.exe"))[-1]
+    assert "Get-Process" in script and str(tmp_path / "Kelvin") in script and "AddSeconds(%d)" % updater.HELPERS_S \
+        in script
+    assert script.index("Get-Process") < script.index("Start-Process -FilePath")

@@ -979,15 +979,36 @@ class Lab:
             twin.instruments[name]._last = dict(inst._last)
         return twin
 
+    def _let_go_aside(self) -> List[Tuple[str, Any]]:
+        """The connections set aside unclosed whose driver closes as Kelvin lets go of the lab (close_at_quit), taken
+        from where they were set aside, to be closed: [(instrument name, connection)]."""
+        out = []
+        with self._swap:
+            for name, backend in list(self._parked.items()):
+                if getattr(backend, "close_at_quit", False):
+                    out.append((name, self._parked.pop(name)))
+            for backend in list(self._set_aside):
+                if getattr(backend, "close_at_quit", False):
+                    self._set_aside.remove(backend)
+                    out.append((str(getattr(backend, "name", "") or "?"), backend))
+        return out
+
     def close(self, within: Optional[float] = 30.0, quitting: bool = False) -> List[str]:
         """Every connection closed (a camera's, a maker's program's: they hold the instrument for other programs until
         then). Connections set aside when their instrument was switched off stay as they are: closing could send.
         within: seconds for all of them together, each closed on a thread of its own, so one that hangs (a camera
         library that never returns, a GPIB bus that doesn't answer) never keeps Kelvin from quitting. Returns the
-        instruments still closing when the time was up."""
+        instruments still closing when the time was up.
+        Those set aside unclosed (switched off, or taken out of the lab) by a driver that closes as Kelvin lets go of
+        the lab (close_at_quit: LightField, PICam's camera) are closed too, whether Kelvin quits or the lab changes:
+        left to Kelvin's exit, LightField's host was ended with the camera open and got stuck in a driver (field report
+        2026-12-10), and a lab changed under one lost it, still open (a review of 2026-12-11)."""
+        aside = self._let_go_aside()
         if within is None:   # as asked: each in turn, as long as it takes (a test's own lab)
             for inst in self.instruments.values():
                 inst.close()
+            for _, backend in aside:
+                _close_backend(backend)
             return []
         threads = []
         for name, inst in self.instruments.items():
@@ -997,16 +1018,10 @@ class Lab:
             t = threading.Thread(target=_close_quietly, args=(inst,), name="kelvin-close-" + name, daemon=True)
             t.start()
             threads.append((name, t))
-        if quitting:   # set aside unclosed (switched off, or taken out of the lab), by a driver that closes as Kelvin
-            # quits (close_at_quit): closed too. Left to Kelvin's exit, LightField's host was ended with the camera
-            # open and got stuck in a driver (field report 2026-12-10)
-            aside = list(self._parked.items()) + [(str(getattr(b, "name", "") or "?"), b) for b in self._set_aside]
-            for name, backend in aside:
-                if getattr(backend, "close_at_quit", False):
-                    t = threading.Thread(target=_close_backend, args=(backend,), name="kelvin-close-" + name,
-                                         daemon=True)
-                    t.start()
-                    threads.append((name, t))
+        for name, backend in aside:
+            t = threading.Thread(target=_close_backend, args=(backend,), name="kelvin-close-" + name, daemon=True)
+            t.start()
+            threads.append((name, t))
         end = time.monotonic() + within
         for _, t in threads:
             t.join(max(0.0, end - time.monotonic()))
