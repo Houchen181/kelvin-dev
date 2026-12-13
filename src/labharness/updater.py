@@ -324,8 +324,10 @@ class Updater:
         self.channel = chan or channel()
         self.repo = REPOS.get(self.channel, REPOS["stable"])
         self.platform = plat or platform_key()
-        found = shutil.which("gh")
-        self.gh: List[str] = gh if gh is not None else ([found] if found else [])
+        if gh is None:   # the GitHub CLI signed in here, looked for only when none is given
+            found = shutil.which("gh")
+            gh = [found] if found else []
+        self.gh: List[str] = gh
         self._fetch = fetch or self._urlopen
         self._verify = verify or signature   # an installer's (status, signer): signature() asks Windows
         self.lock = threading.Lock()

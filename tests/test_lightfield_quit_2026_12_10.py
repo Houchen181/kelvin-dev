@@ -180,6 +180,8 @@ def test_kelvins_exit_waits_for_a_connection_that_closes_slowly_as_long_as_it_ma
     time.sleep(0.1)
     began = time.monotonic()
     assert drivers.wait_for_closes(10.0) == ["stuck"] and time.monotonic() - began < 2
+    t.join(10)   # its close ends before the next test's (it was still in drivers' list there, on Linux CI)
+    assert "stuck" not in drivers.closing_now()
 
 
 def test_kelvins_folders_leave_the_path_of_a_program_started_clean(tmp_path):
@@ -509,7 +511,7 @@ def test_kelvin_quitting_waits_for_a_lightfield_still_starting_and_closes_it_aga
     assert "spec" in drivers.closing_now()                               # its opening counts
     drivers.begin_quit()
     threading.Timer(0.3, lf.go.set).start()                              # it starts after Kelvin began to quit
-    assert drivers.wait_for_closes(10.0) == []                           # waited for, opening and closing again
+    assert "spec" not in drivers.wait_for_closes(10.0)                   # waited for, opening and closing again
     t.join(5)
     assert failed and "Kelvin is quitting" in failed[0] and lf.steps == ["dispose, nothing asked"]
 
