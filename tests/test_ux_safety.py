@@ -105,6 +105,76 @@ def test_an_on_abort_alone_away_from_safe_still_shows_the_queues_card(tmp_path):
     assert "its on_abort sets smu.V 2 V" in str(rt.gate.approver.requests[0])
 
 
+HELD = """plan: iv_held
+setup: { smu.output: on }
+sweep: { smu.V: {from: 0, to: 1, step: 0.5} }
+measure: [smu.I]
+on_abort: { magnet.B: 0.5, smu.V: 0 }"""
+
+
+def test_the_queue_grants_nothing_its_card_does_not_show(tmp_path):
+    """on_abort {magnet.B: 0.5}, which the lab holds on a stop (engine._on_abort never runs it): the card left it out,
+    as it should, yet the queue granted magnet.B 500 mT, so an item added later, or any change meanwhile, went ahead
+    "(queue approval)" with no card."""
+    rt = runtime(tmp_path / "both", [True])
+    for text in (PUSH, HELD):
+        rt.queue_add(text)
+    got = rt._queue_approve(rt.queue.waiting(), "human", "the queue did not start")
+    assert got["ok"], got
+    card = str(rt.gate.approver.requests[0])
+    assert "magnet.B" not in card and "magnet.B" not in got["grants"], card
+    assert all(key + ":" in card for key in got["grants"]), (sorted(got["grants"]), card)
+    assert got["grants"]["smu.V"].covers(8)                           # PUSH's on_abort, which its card says
+    rt = runtime(tmp_path / "held", [True, False, False])
+    rt.queue_add(HELD)
+    alone = rt._queue_approve(rt.queue.waiting(), "human", "the queue did not start")
+    assert sorted(alone["grants"]) == ["smu.V", "smu.output"], alone["grants"]
+    rt.queue_add("plan: field\nsetup: { magnet.B: 0.5 }\ntime: { every: 0.1, points: 2 }\nmeasure: [smu.I]")
+    with rt.gate.standing(alone["grants"]):
+        later = rt._queue_approve([i for i in rt.queue.waiting() if i.name == "field"], "human",
+                                  "the queue paused before them", again=True)
+        assert later["ok"] is False and "declined" in later["said"]   # its own card, declined
+        assert rt.gate.set("magnet", "B", 0.5).action == "declined"     # a change meanwhile asks, as ever
+    assert rt.lab.read("magnet", "B") == 0 and len(rt.gate.approver.requests) == 3
+
+
+IV = """plan: iv
+setup: { smu.output: on }
+sweep: { smu.V: {from: 0, to: 1, step: 0.5} }
+measure: [smu.I]"""
+
+MW = """plan: mw
+setup: { mw.output: on }
+sweep: { mw.power: {from: -40, to: -30, step: 5} }
+measure: [counter.signal]"""
+
+
+def test_the_queues_card_shows_when_a_later_items_instrument_does_not_answer(tmp_path):
+    """queue_start raised InstrumentLost ("mw … doesn't answer") from the second look at its whole path, where the
+    card once said "mw.power: now ?", as a later scan its instruments would refuse now is said with the start."""
+    rt = runtime(tmp_path, [False])
+    rt.queue_add(IV)
+    rt.queue_add(MW)
+
+    def broken(*a, **k):
+        raise TimeoutError("mw does not answer")
+    rt.lab.instruments["mw"].backend.query = broken
+    out = rt.queue_start()
+    assert out.startswith("declined: the queue did not start"), out
+    [card] = rt.gate.approver.requests
+    assert "mw.output: now ?, plan uses on" in str(card) and "mw.power: now ?, plan uses -40 … -30 dBm" in str(card)
+
+
+def test_copies_of_one_plan_in_the_queue_say_its_on_abort_once(tmp_path):
+    rt = runtime(tmp_path, [False])
+    for _ in range(3):
+        rt.queue_add(PUSH)
+    rt.queue_start()
+    lines = [i for i in rt.gate.approver.requests[0].items if "on_abort" in i]
+    assert lines == ["If push fails or a guard trips, its on_abort sets smu.output on and smu.V 8 V, away from safe "
+                     "(this approval covers it; never after a Stop) (×3)"], lines
+
+
 def test_auto_mode_counts_what_a_plans_on_abort_sets(lab, make_engine):
     """Auto mode approved a 0 … 3 V sweep whose on_abort set 10 V and 2 T ("smu.V stays in its auto range"), while the
     queue's card for the same plan said auto mode doesn't cover it. Now both judge the on_abort's values."""
@@ -221,11 +291,34 @@ def test_a_raw_chain_with_a_part_beyond_the_limits_sends_nothing(lab, make_gate)
     assert "outside" in r.message and lab.read("smu", "output") is False and not approver.requests
 
 
-def test_a_raw_chain_that_passes_its_checks_still_goes_part_by_part(lab, make_gate):
-    gate, approver = make_gate([True, True])
+def test_a_raw_chain_whose_parts_each_ask_is_one_card_and_goes_whole_on_its_yes(lab, make_gate):
+    """'OUTP ON;SOUR:VOLT 3' showed one card per part, the first saying nothing of 3 V; a yes then a no left the
+    output on, and the reply ended "declined"."""
+    gate, approver = make_gate([True])
     r = gate.raw("smu", "OUTP ON;:SOUR:VOLT 1")
     assert r.ok, r.message
-    assert lab.read("smu", "V") == 1 and lab.read("smu", "output") is True and len(approver.requests) == 2
+    assert lab.read("smu", "V") == 1 and lab.read("smu", "output") is True
+    [card] = approver.requests
+    assert card.title == "Send this chain to smu?", card.title
+    assert card.items[0] == "'OUTP ON;:SOUR:VOLT 1': its 2 parts go in order on this one yes; declined, nothing of " \
+                            "it is sent"
+    assert card.items[1].startswith("'OUTP ON': smu.output off → on") and \
+        card.items[2].startswith("'SOUR:VOLT 1': smu.V 0 V → 1 V"), card.items
+    assert "(approved on its chain's card)" in r.message
+
+
+def test_a_raw_chain_declined_on_its_card_sends_nothing(lab, make_gate):
+    gate, approver = make_gate([False])
+    r = gate.raw("smu", "OUTP ON;SOUR:VOLT 3")
+    assert r.action == "declined" and r.message == "declined: nothing of 'OUTP ON;SOUR:VOLT 3' was sent", r.message
+    assert lab.read("smu", "output") is False and lab.read("smu", "V") == 0 and len(approver.requests) == 1
+
+
+def test_a_raw_chain_with_one_part_that_asks_still_asks_for_that_part(lab, make_gate):
+    gate, approver = make_gate([True])
+    r = gate.raw("smu", "*CLS;OUTP ON")
+    assert r.ok and lab.read("smu", "output") is True, r.message
+    assert [c.title for c in approver.requests] == ["Approve drive change on smu?"]
 
 
 # ------------------------------------------------------------------- S5. a reset under Hands on the sample
@@ -240,6 +333,32 @@ def test_a_reset_under_hands_on_the_sample_never_moves_a_held_field(tmp_path):
     r = rt.gate.raw("magnet", "*RST")
     assert r.action == "refused" and "Sam has hands on the sample" in r.message, r.message
     assert rt.lab.read("magnet", "B") == 0.5 and rt.lab.read("magnet", "rate") == 0.5
+    rt.hands_off("Sam")
+
+
+def test_a_reset_under_hands_on_the_sample_never_takes_a_source_away_from_safe(tmp_path):
+    """Under the lock smu.compliance_I is at its safe 1 nA; a raw *RST was sent, and set it back to 100 µA."""
+    rt = runtime(tmp_path)
+    rt.hands_on("Sam")
+    assert rt.lab.read("smu", "compliance_I") == 1e-9
+    r = rt.gate.raw("smu", "*RST")
+    assert r.action == "refused" and "so every drive of smu stays at safe, and a reset could set one away" in r.message
+    assert rt.lab.read("smu", "compliance_I") == 1e-9
+    r = rt.gate.raw("smu", "*CLS;*RST")                                 # in a chain too: nothing of it goes
+    assert r.action == "refused" and "nothing of '*CLS;*RST' was sent" in r.message, r.message
+    assert rt.gate.raw("lockin", "*RST").action == "refused"
+    rt.hands_off("Sam")
+    assert rt.gate.raw("smu", "*RST").ok                                # unlocked: as before
+
+
+def test_an_instrument_with_no_drives_still_resets_under_hands_on_the_sample(tmp_path):
+    """The photon counter's *RST was refused "so counter stays as it is, and a reset would move it": it has no drives,
+    and Kelvin reads and measures under the lock."""
+    rt = runtime(tmp_path)
+    rt.hands_on("Sam")
+    assert not rt.lab.instruments["counter"].card.drives
+    r = rt.gate.raw("counter", "*RST")
+    assert r.ok and r.action == "sent", r.message
     rt.hands_off("Sam")
 
 
@@ -284,6 +403,18 @@ def test_a_card_says_it_asks_because_the_change_leaves_the_project_envelope(lab,
     assert "outside the project envelope (vna.power -90 … -10 dBm, project demo), so a person approves it" in card.items
 
 
+def test_an_auto_approved_change_outside_the_envelope_never_says_a_person_approves_it(lab, make_gate):
+    """Auto mode approved lockin.amplitude 200 mV (outside the envelope's 0 … 100 mV, inside auto mode's 20%), and its
+    record read "outside the project envelope (…), so a person approves it"."""
+    gate, approver = make_gate([])
+    gate.auto = True
+    r = gate.set("lockin", "amplitude", 0.2)
+    assert r.ok and "(auto-approved)" in r.message, r.message
+    [event] = [e for e in gate.log.events() if e.get("answer") == "auto-approved"]
+    assert "outside the project envelope (lockin.amplitude 0 … 100 mV, project demo)" in event["request"]
+    assert "so a person approves it" not in event["request"], event["request"]
+
+
 # ------------------------------------------------------------------- S9. the unlock says what stays at safe
 
 def test_the_unlock_says_what_hands_on_the_sample_set_to_safe_and_left_there(tmp_path):
@@ -296,6 +427,51 @@ def test_the_unlock_says_what_hands_on_the_sample_set_to_safe_and_left_there(tmp
     assert said.startswith("still at the safe values Hands on the sample set"), said
     assert "smu.compliance_I 1 nA (was 100 µA)" in said and "vna.power -90 dBm (was -30 dBm)" in said
     assert "smu.output off (was on)" in said and rt.lab.read("smu", "compliance_I") == 1e-9
+
+
+def test_the_unlock_after_a_restart_still_says_what_hands_on_the_sample_set_to_safe(tmp_path):
+    """The lock outlasts a restart; what it set to safe didn't (settings kept only who and since), and the unlock
+    then said nothing of smu.compliance_I left at 1 nA."""
+    pytest.importorskip("starlette")
+    from labharness.web.settings import Settings
+    rt = runtime(tmp_path, [True, True])
+    rt.hands_saved = Settings(tmp_path / "settings.json").set_hands_on
+    assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 1.0).ok
+    rt.hands_on("Jordan")
+    rt.save_hands()                                                   # as the portal does with the lock's answer
+    again = runtime(tmp_path / "restarted")                            # Kelvin started again, the lock with it
+    again.keep_hands(Settings(tmp_path / "settings.json").hands_on())
+    assert again.lab.hands_on and again.hands["by"] == "Jordan"
+    [said, *_] = again.hands_off("Jordan") + [""]
+    assert "smu.compliance_I 1 nA (was 100 µA)" in said and "smu.output off (was on)" in said, said
+
+
+def test_hands_on_finished_in_the_background_keeps_what_it_set_to_safe_with_the_lock(tmp_path, monkeypatch):
+    """When the stopped work takes long, what reaches the sample goes to safe later, in the background: the portal
+    had kept the lock before that, so what it set to safe was never kept for an unlock after a restart."""
+    import json
+    from labharness.agent import runtime as rtmod
+    monkeypatch.setattr(rtmod, "HANDS_WAIT_S", 0.2)
+    rt = runtime(tmp_path, [True, True])
+    assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 1.0).ok
+    kept = []
+    rt.hands_saved = lambda hands: kept.append(json.loads(json.dumps(hands)) if hands else None)
+    held, release = threading.Event(), threading.Event()
+
+    def work():   # work that has the lab a while yet
+        with rt.lock:
+            held.set()
+            release.wait(10)
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    assert held.wait(5)
+    assert rt.hands_on("Jordan")[0].startswith("Kelvin stopped")
+    rt.save_hands()                                                   # the portal's, with the lock's answer
+    assert kept and not kept[-1].get("changed")
+    release.set()
+    t.join(5)
+    assert wait_until(lambda: kept and (kept[-1] or {}).get("changed"), 15), kept
+    assert any(c[0] == "smu.compliance_I" and c[2] == 1e-9 for c in kept[-1]["changed"]), kept[-1]
 
 
 # ------------------------------------------------------------------- S13. a set point's card with its heater off
@@ -328,8 +504,34 @@ def test_a_card_says_which_value_sets_a_lab_watch_off_and_how_many_come_before_i
     assert engine.run(plan).status == "declined"
     [card] = approver.requests
     line = next(i for i in card.items if "the lab watch on tc.T_sample" in i)
-    assert line == "tc.setpoint: at 24.5 K (value 2 of 21, so 1 comes before it; the watch's range is the lab " \
+    assert line == "tc.setpoint: at 24.5 K (point 2 of 21, so 1 comes before it; the watch's range is the lab " \
                    "config's), the lab watch on tc.T_sample (above 20 K) stops the run", line
+
+
+def test_where_a_watch_stops_a_sweep_is_counted_in_its_points_not_its_setup_or_after(lab, make_engine):
+    """The card said "value 3 of 23, so 2 come before it" for a sweep whose watch stops it at its 2nd point of 21: its
+    setup's 10 K and its after's 2 K were counted with the points."""
+    engine, gate, approver = make_engine([False, False])
+    plan = dict(plan="R_of_T", setup={"tc.heater_range": "low", "tc.setpoint": 10},
+                sweep={"tc.setpoint": {"values": [10 + 14.5 * k for k in range(21)]}}, measure=["lockin.X"],
+                after={"tc.setpoint": 2})
+    assert engine.run(plan).status == "declined"
+    line = next(i for i in approver.requests[0].items if "the lab watch on tc.T_sample" in i)
+    assert line.startswith("tc.setpoint: at 24.5 K (point 2 of 21, so 1 comes before it; the watch's range"), line
+    plan["setup"]["tc.setpoint"] = 25                                  # its setup sets it off before any point
+    assert engine.run(plan).status == "declined"
+    line = next(i for i in approver.requests[1].items if "the lab watch on tc.T_sample" in i)
+    assert line.startswith("tc.setpoint: at 25 K (as it sets up, before its first point; the watch's range"), line
+
+
+def test_a_queues_card_counts_a_watch_in_the_points_of_the_scan_it_stops(tmp_path):
+    rt = runtime(tmp_path, [False])
+    rt.queue_add("plan: R_of_T\nsetup: { tc.heater_range: low, tc.setpoint: 10 }\n"
+                 "sweep: { tc.setpoint: {from: 10, to: 300, step: 14.5} }\nmeasure: [lockin.X]\n"
+                 "after: { tc.setpoint: 2 }")
+    rt.queue_start()
+    text = str(rt.gate.approver.requests[0])
+    assert "at 24.5 K (R_of_T's point 2 of 21, so 1 comes before it;" in text, text
 
 
 # ------------------------------------------------------------------- S19. the cards' wording

@@ -4684,9 +4684,21 @@ class LabRuntime:
                 "protection_lines": protection.summary(m.get("protection") or {}, self.lab), "protection_lost": lost}
 
     def keep_hands(self, hands: Optional[Dict[str, Any]]) -> None:
-        """At start: a hands-on lock that was on when Kelvin closed is on again."""
+        """At start: a hands-on lock that was on when Kelvin closed is on again, with what it set to safe (changed),
+        which its unlock says."""
         self.hands = hands or None
         self.lab.hands_on = self.hands
+
+    hands_saved: Any = None   # keeps the lock across restarts (settings.set_hands_on); set by the app
+    _hands_io = threading.Lock()
+
+    def save_hands(self) -> None:
+        """The hands-on lock kept as it is now, with what it set to safe, for after a restart: read and kept under one
+        lock, so an unlock's save is never overtaken by an older look at the lock (the background's, below)."""
+        if self.hands_saved is None:
+            return
+        with self._hands_io:
+            self.hands_saved(self.hands)
 
     # ------------------------------------------------------------------ hands on the sample
 
@@ -4716,6 +4728,10 @@ class LabRuntime:
                 if self.hands is not hands:   # a person unlocked, or locked again, meanwhile
                     return
                 lines = self._hands_to_safe(by, beside=bool(beside))
+                try:   # what it set to safe, kept with the lock: the portal kept the lock before this was known, and
+                    self.save_hands()   # after a restart the unlock said nothing of a compliance left at 1 nA
+                except Exception:
+                    logging.getLogger("kelvin").exception("the hands-on lock could not be kept")
                 if beside:   # never gone ahead beside without a word: what it reached, and what is still on, said
                     left = self.left_on(look=True)
                     self.notifier("alarm", "Hands on: the stopped work hadn't ended", "%s; what reaches the sample "
@@ -5672,7 +5688,10 @@ class LabRuntime:
     def _queue_drives(self, items: List[Item], aborts: bool = True) -> Dict[str, List[Any]]:
         """Every value the items set on drives, for the queue's approval. aborts: with what plans' on_abort set (after a
         failure or a guard trip, in the night too), for its grants and refusals; without, for its card's ranges, which
-        say those on a line of their own (forecast._on_abort): "plan uses 0 … 8 V" once hid an on_abort's 8 V."""
+        say those on a line of their own (forecast._on_abort): "plan uses 0 … 8 V" once hid an on_abort's 8 V. Only
+        what that line says: a step on a drive the lab holds on a stop never runs (engine._on_abort), and one at safe
+        moves nothing away from it; granted all the same, a held magnet.B 500 mT was the queue's, on no card, for an
+        item added later and any other change meanwhile."""
         from ..forecast import action_of   # an on_abort action is the card's, not a drive's value
         out: Dict[str, List[Any]] = {}
         for item in items:
@@ -5685,7 +5704,17 @@ class LabRuntime:
                 plan = self._plan(item.text)
                 values = self.engine.drive_values(plan)
                 for s in plan.on_abort or [] if aborts else []:   # after a failure, which nobody approves in the night
-                    if action_of(self.lab, s.instr, s.param) is None and self.lab.resolve(s.key)[1].is_drive:
+                    if action_of(self.lab, s.instr, s.param) is not None or \
+                            self.lab.config.safe_actions.get(s.key) == "hold":
+                        continue
+                    spec = self.lab.resolve(s.key)[1]
+                    if not spec.is_drive:
+                        continue
+                    try:
+                        at_safe = spec.distance(spec.coerce(s.value)) == 0
+                    except ValueError:   # refused by the queue's checks
+                        at_safe = False
+                    if not at_safe:
                         values.setdefault(s.key, []).append(s.value)
             else:
                 values = {}
