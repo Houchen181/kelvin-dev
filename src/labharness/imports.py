@@ -691,11 +691,27 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
 
 
 def _date_then_clock(dates: Sequence[Any], clocks: Sequence[Any]) -> bool:
-    """Whether a column of dates without a time of day is followed by one of times of day."""
+    """Whether a column of dates without a time of day is followed by one of times of day: each before 24:00 (1 to 12
+    with AM or PM), never back within a day by more than daylight saving's hour. An elapsed time past a day, or each
+    row's duration, is a column of its own: joined, it was counted on top of the date."""
     d = next((c.strip() for c in dates if isinstance(c, str) and c.strip()), "")
-    t = next((c.strip() for c in clocks if isinstance(c, str) and c.strip()), "")
     m = _YMD.match(d) or _DMY.match(d)
-    return m is not None and m.group(4 if m.re is _YMD else 5) is None and time_kind(t) == "hms"
+    if m is None or m.group(4 if m.re is _YMD else 5) is not None:
+        return False
+    last: Tuple[Any, float] = (None, 0.0)
+    clocked = False
+    for day, c in zip(dates, clocks):
+        t = _HMS.match(c.strip()) if isinstance(c, str) else None
+        if t is None:
+            continue
+        h, mi, s, ampm = t.groups()
+        if not (1 <= int(h) <= 12 if ampm else int(h) < 24) or int(mi) > 59 or int((s or "0")[:2]) > 60:
+            return False
+        day, at = day.strip() if isinstance(day, str) else day, _clock(h, mi, s, ampm)
+        if day == last[0] and at < last[1] - 3600:
+            return False
+        last, clocked = (day, at), True
+    return clocked
 
 
 def _blocks(values: List[float]) -> bool:

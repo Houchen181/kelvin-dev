@@ -276,3 +276,23 @@ def test_a_lock_ins_x_named_with_its_unit_is_no_x_axis():
     assert tdms._table(Path("f.tdms"), [("Group", chans)], np).x_key == "field"
     chans = [Channel("R", np.ones(3)), Channel("X", np.arange(3.0), {"unit_string": "V"})]   # named X: the axis
     assert tdms._table(Path("s.tdms"), [("Group", chans)], np).x_key == "x"
+
+
+def test_a_date_beside_an_elapsed_time_past_a_day_is_not_one_time(tmp_path):
+    """Date,Elapsed with 24:00:00 and 36:00:00 on the second day: joined as one time, the elapsed time was counted on
+    top of the date (172800 s) and its column was gone. A clock joins its date only as a time of day (under 24 h, or
+    1 to 12 with AM/PM) that never runs back within a day."""
+    p = tmp_path / "el.csv"
+    p.write_text("Date,Elapsed,V (V)\n2026-03-15,00:00:00,1\n2026-03-15,12:00:00,2\n2026-03-16,24:00:00,3\n"
+                 "2026-03-16,36:00:00,4\n")
+    t = imports.read(p)
+    assert (t.x_key, t.x) == ("date", [0.0, 0.0, DAY, DAY])
+    assert t.columns["el.elapsed"] == ("s", [0.0, 43200.0, 86400.0, 129600.0])
+    spans = tmp_path / "spans.csv"   # each row's duration, not a clock: back within a day
+    spans.write_text("Date,Duration,V (V)\n2026-03-15,05:00:00,1\n2026-03-15,02:30:00,2\n2026-03-15,04:10:00,3\n")
+    t = imports.read(spans)
+    assert t.x == [0.0, 0.0, 0.0] and "spans.duration" in t.columns
+    ampm = tmp_path / "ampm.csv"   # a 12-hour clock is one
+    ampm.write_text("Date,Time,V (V)\n2026-03-15,11:59:30 PM,1\n2026-03-16,12:00:30 AM,2\n")
+    t = imports.read(ampm)
+    assert t.x == [0.0, 60.0] and list(t.columns) == ["ampm.v"]
