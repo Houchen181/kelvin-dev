@@ -403,6 +403,10 @@ def quantity_of(key: str, unit: str) -> str:
     if unit == "nm" and not any(w in name for w in ("wave", "lambda", "wl")):
         return "position"
     q = QUANTITY_BY_UNIT.get(unit or "")
+    if not q and unit:   # a prefixed unit, or one spelled out: kOhm and kΩ are a resistance, mA a current
+        from . import units
+        parts = units.split(units._name(unit))
+        q = QUANTITY_BY_UNIT.get(parts[1]) if parts else ""
     if q:
         return q
     for word, q in (("temp", "temperature"), ("field", "magnetic_field"), ("freq", "frequency"),

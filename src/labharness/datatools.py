@@ -434,7 +434,7 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     real = [c for c in drawn if c.style != "fit"]
     for c, color in zip(real, plotting.colors_for(len(real))):
         c.color = color
-    if len(set(u for u in units_y if u)) > 1:
+    if len(set(plotting.spelled(u) for u in units_y if u)) > 1:   # Ohm and Ω are one unit
         notes.append("the curves are in different units (%s) on one axis" % ", ".join(sorted(set(u for u in units_y
                                                                                                 if u))))
     heat = None
