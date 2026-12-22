@@ -465,8 +465,8 @@ def test_a_stopped_run_calls_its_drives_safe_only_when_each_was_read_at_safe(lab
     gate, request, report = run(lab, folder, tmp_path, "unplugged.py", during=(0.4, unplug))
     assert report.status != "done", report.message
     assert "at safe" not in report.message, report.message
-    assert report.message.endswith("RuntimeError: the script failed; smu.V couldn't be read, so Kelvin can't say "
-                                   "where it ended"), report.message
+    assert report.message.endswith("RuntimeError: the script failed; smu.V (held, as the lab says) couldn't be read, "
+                                   "so Kelvin can't say where it ended"), report.message
 
 
 # ------------------------------------------------------------------ QS8: queue_add's reply, queue_edit's note

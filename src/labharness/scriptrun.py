@@ -4024,7 +4024,8 @@ class ScriptRun:
             except Exception:
                 now, spec = None, None
             if now is None or spec is None:
-                unread.append(key)
+                unread.append(key + (" (held, as the lab says)" if self.lab.config.safe_actions.get(key) == "hold"
+                                     else ""))
                 continue
             if spec.distance(now) <= 0:
                 safe.append("%s %s" % (key, spec.show(now)))
