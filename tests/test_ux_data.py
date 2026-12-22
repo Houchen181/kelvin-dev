@@ -233,6 +233,34 @@ def test_an_imported_log_is_found_and_reported_by_when_it_was_measured(rt, tmp_p
     assert rt._collector().run(old, []).when == "Mar 14 2009, 23:40"
 
 
+def test_a_run_imported_before_runs_kept_measured_at_is_dated_by_its_note(rt, tmp_path, monkeypatch):
+    """Okafor's logs, imported before runs kept measured_at, were still found and reported by the import's date:
+    find_runs until 2020 found nothing, describe_run had no measured_at and the report said Measured Dec 22 2026. The
+    first date was in the import's note ("date and time, as seconds from 2009-03-14 23:40:00"): the catalog, the card
+    and the reports read it from there, x's first."""
+    from labharness import imports, rundata
+    real = imports.table_from_rows
+
+    def undated(*args, **kwargs):   # as the importer was: the date only in its note
+        table = real(*args, **kwargs)
+        table.started = None
+        return table
+    monkeypatch.setattr(imports, "table_from_rows", undated)
+    old = imported(rt, tmp_path, "collab_2009_film_B7_RT.csv", OHM_LOG)
+    assert "measured_at" not in rundata.meta(rt._run_dir(old))
+    found = rt.find_runs(until="2020-01-01")
+    assert old in found and "measured 2009-03-14 23:40, imported " in found, found
+    assert "measured_at: '2009-03-14T23:40:00.000'" in rt.describe_run(old)
+    assert rt._collector().run(old, []).when == "Mar 14 2009, 23:40"
+    note = "a.csv: %s, as seconds from %s"
+    meta = {"imported": ["a.csv"], "warnings": ["a.csv: text column left out: c",
+                                                note % ("stamp", "2021-03-09 23:45:00"),
+                                                note % ("date", "2019-03-02 23:52:00+01:00")]}
+    assert rundata.measured_at(meta, "date") == "2019-03-02T23:52:00.000+01:00"   # x's own, before another column's
+    assert rundata.measured_at(meta) == "2021-03-09T23:45:00.000"
+    assert rundata.measured_at(dict(meta, imported=None)) == ""   # a run Kelvin measured: when it started
+
+
 # ------------------------------------------------------------------ D11: an import's notes
 
 def test_an_imports_notes_are_said_once_and_a_text_columns_odd_rows_by_place(rt, tmp_path):

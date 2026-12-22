@@ -269,7 +269,8 @@ class Catalog:
             return 0
         run_id = folder.name
         stats = _h5_stats(folder) if h5 else rundata.column_stats(rec.rows)
-        card = rundata.card(folder) if h5 else rundata.make_card(rec, stats)
+        # an import kept before runs kept measured_at: dated by its note, as the catalog reads every run once more
+        card = rundata.dated(rundata.card(folder), meta) if h5 else rundata.make_card(rec, stats)
         info = rundata.column_info(rec.columns)
         swept = [a["key"] for a in rec.columns.get("axes") or []]
         measured = [m["key"] for m in rec.columns.get("measures") or []]
@@ -284,7 +285,7 @@ class Catalog:
             ",".join(measured), (rec.analysis or {}).get("assessment"), meta.get("reason"),
             json.dumps(card, ensure_ascii=False), stamp, json.dumps(marks, ensure_ascii=False) if marks else None,
             meta.get("uuid"), rundata.sealed(folder), runnotes.flag_of(notes) or None,
-            ",".join(runnotes.tags_of(notes)) or None, meta.get("measured_at")))
+            ",".join(runnotes.tags_of(notes)) or None, rundata.measured_at(meta, swept[-1] if swept else "") or None))
         up = {n.get("id") for n in runnotes.standing(notes)}
         for n in notes:
             con.execute("INSERT INTO notes VALUES (?,?,?,?,?,?,?,?,?,?)", (

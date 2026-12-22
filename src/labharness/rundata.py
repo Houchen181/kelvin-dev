@@ -456,6 +456,44 @@ def column_stats(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
+# an import's note of its file's first date and time ("log.csv: date and time, as seconds from 2009-03-14 23:50:00")
+_FILE_DATED = re.compile(r": (\w+)(?: and \w+)?, as seconds from "
+                         r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?)")
+
+
+def measured_at(meta: Dict[str, Any], x: str = "") -> str:
+    """When an imported run was measured, as its file says: its measured_at, or for a run imported before runs kept
+    one, the first date and time its import's note gives ("timestamp, as seconds from 2021-03-09 23:45:00"), its x's
+    (x: the key it runs on) before any other column's. "" for a run Kelvin measured, and an import with no dates."""
+    if meta.get("measured_at"):
+        return str(meta["measured_at"])
+    if not meta.get("imported"):
+        return ""
+    found = [m for m in (_FILE_DATED.search(str(w)) for w in meta.get("warnings") or []) if m]
+    own = x[2:] if x.startswith("x_") else x   # an x named t or i keeps its numbers as x_t, x_i
+    m = next((m for m in found if m.group(1) in (x, own)), found[0] if found else None)
+    try:
+        return datetime.fromisoformat(m.group(2)).isoformat(timespec="milliseconds") if m else ""
+    except ValueError:
+        return ""
+
+
+def dated(card: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, Any]:
+    """A run's card with an import's measured_at after its started, kept before runs kept one (measured_at)."""
+    if card.get("measured_at"):
+        return card
+    when = measured_at(meta, ((card.get("swept") or [{}])[-1] or {}).get("key") or "")
+    if not when:
+        return card
+    out: Dict[str, Any] = {}
+    for k, v in card.items():
+        out[k] = v
+        if k == "started":
+            out["measured_at"] = when
+    out.setdefault("measured_at", when)
+    return out
+
+
 def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The run in a few lines, for an AI to read before it asks for any data: what was swept and measured (with
     units and ranges), the conditions held, the fitted results with uncertainties, the assessment and the issues."""
@@ -488,7 +526,8 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
     done, planned = meta.get("points", len(rec.rows)), meta.get("planned_points")
     card = {"run": meta.get("run_id"), "plan": meta.get("plan"), "status": meta.get("status"),
             "points": "%s of %s" % (done, planned) if planned else done,
-            "started": meta.get("started"), "measured_at": meta.get("measured_at"),   # an import's, from its file
+            "started": meta.get("started"),
+            "measured_at": measured_at(meta, swept[-1]["key"] if swept else ""),   # an import's, from its file
             "duration_s": meta.get("duration_s"),
             "device": meta.get("device_name"), "project": meta.get("project_name"),
             "lab": meta.get("lab"), "simulated": meta.get("simulated"),

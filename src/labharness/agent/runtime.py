@@ -4166,8 +4166,8 @@ class LabRuntime:
         assessment and issues), the plan as it ran and its files."""
         try:
             d = self._run_dir(run_id)
-            card = rundata.card(d)
-            plan_text = rundata.load(d, with_rows=False).plan_text
+            rec = rundata.load(d, with_rows=False)
+            card, plan_text = rundata.dated(rundata.card(d), rec.meta), rec.plan_text   # an older import: its date too
         except (KeyError, OSError, ValueError) as e:
             return "cannot read %s: %s" % (run_id, e.args[0] if e.args else e)
         lines = [yaml.safe_dump(card, sort_keys=False, allow_unicode=True, width=110).rstrip()]
