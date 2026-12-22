@@ -17,8 +17,10 @@ pytest.importorskip("mcp")
 from starlette.testclient import TestClient  # noqa: E402
 
 from labharness.hub import llm  # noqa: E402
+from labharness.web import hubsync  # noqa: E402
+from labharness.web.store import ChatStore  # noqa: E402
 from test_hub_web import csrf, make, register  # noqa: E402
-from test_hubsync import chat, portal, sign_in, the_hub  # noqa: E402
+from test_hubsync import chat, portal, sign_in, the_hub, through  # noqa: E402
 
 PC = {"id": "urn:uuid:lab-pc", "name": "Lab PC", "platform": "win32", "version": "0.3.58"}
 ADA = {"email": "ada@example.org", "password": "correct horse"}
@@ -284,3 +286,51 @@ def test_strangers_wrong_sign_ins_never_hold_off_the_persons_own_password_checks
     hold(client)
     r = client.post("/api/password", headers=bearer, json={"old": "correct horse", "new": "a newer horse"})
     assert r.status_code == 200, r.json()
+
+
+# ------------------------------------------------------------------ review 3: a computer that took everything back
+
+def test_a_computer_that_took_everything_back_never_takes_back_its_persons_later_work(tmp_path, monkeypatch):
+    """Ada's laptop shared once, was switched off and took it all back. The lab PC shares later. When the laptop's
+    hub address or installation id changes, the laptop, still switched off, takes nothing of the lab PC's: it holds
+    nothing of its own there. Shared again and switched off again, it takes back everything, as before."""
+    hub, browser = the_hub(tmp_path, monkeypatch)
+
+    def token(inst):
+        return browser.post("/api/signin", json=dict(ADA, installation=inst)).json()["access_token"]
+
+    where = {"url": "https://hub.test", "id": "urn:uuid:laptop"}
+    where["token"] = token(dict(PC, id=where["id"], name="Laptop"))
+    store = ChatStore(tmp_path / "laptop" / "chats")
+    chat(store, "Notes from home")
+    settings = {"hub_share": "on"}
+    laptop = hubsync.HubLink(settings, store, lambda: tmp_path / "laptop" / "data",
+                             lambda: (where["url"], where["token"], ADA["email"] + "|" + where["id"]),
+                             http=through(browser))
+    laptop.use(tmp_path / "laptop" / "person")
+    assert laptop.sync_once()["sent"]["chats"] == 1
+    settings["hub_share"] = "off"
+    laptop.refresh()
+    assert laptop.sync_once()["ok"] and hub.on_hub(1)["chats"] == 0
+
+    pc = portal(tmp_path / "lab-pc", monkeypatch, browser)
+    sign_in(pc)
+    chat(pc.store, "Gate sweep on D1")
+    assert pc.link.sync_once()["sent"]["chats"] == 1
+
+    where["url"] = "https://hub.new.example"                       # the same hub at a new address
+    laptop.refresh()
+    assert laptop.status()["taking_back"] is False
+    assert laptop.sync_once() is None and hub.on_hub(1)["chats"] == 1
+    where["id"] = "urn:uuid:laptop-again"                           # its ~/Kelvin/settings.json made again
+    where["token"] = token(dict(PC, id=where["id"], name="Laptop"))
+    laptop.refresh()
+    assert laptop.status()["taking_back"] is False
+    assert laptop.sync_once() is None and hub.on_hub(1)["chats"] == 1
+
+    settings["hub_share"] = "on"
+    laptop.refresh()
+    assert laptop.sync_once()["sent"]["chats"] == 1 and hub.on_hub(1)["chats"] == 2
+    settings["hub_share"] = "off"
+    laptop.refresh()
+    assert laptop.sync_once()["ok"] and hub.on_hub(1)["chats"] == 0   # switched off after sharing: everything

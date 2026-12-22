@@ -16,9 +16,9 @@ projects with their chats and runs, incognito chats and the runs they started, a
 and Claude Code sign-ins.
 
 Switched off, Kelvin takes back from the hub what it shared there, then sends nothing; a Kelvin that never shared
-for the person takes nothing back (what the hub holds came from their other Kelvins). Switched on again, it shares
-everything once more. Before Kelvin 0.3.51 it was on unless switched off, which kept nothing in the settings: for a
-person who never chose, Kelvin now takes back what it shared then, the same way.
+for the person, or took everything back since, takes nothing back (what the hub holds came from their other Kelvins).
+Switched on again, it shares everything once more. Before Kelvin 0.3.51 it was on unless switched off, which kept
+nothing in the settings: for a person who never chose, Kelvin now takes back what it shared then, the same way.
 
 What was sent is remembered per person in hub-sync.json (ids and fingerprints, never content), with the hub account
 and computer it went to: only what changed goes again, also after the next sign-in, which brings a new token."""
@@ -188,7 +188,8 @@ def load_state(folder: Optional[Path], url: str) -> Dict[str, Any]:
         data = {}
     sent = data.get("sent") if isinstance(data.get("sent"), dict) else {}
     # Kelvin shared for this person from here before, under any hub address (an older Kelvin's file says so by what
-    # it remembers sending): only then does switching off take back what it can't name (_held)
+    # it remembers sending), and hasn't taken everything back since (_send): only then does switching off take back
+    # what it can't name (_held)
     shared = bool(data.get("shared")) or any(sent.values())
     if data.get("hub") != url:   # another hub: nothing of this person is there yet
         data, sent = {"hub": url}, {}
@@ -376,7 +377,8 @@ class HubLink:
         """Switched off, with nothing Kelvin remembers sending from here: does the hub still hold the person's work?
         It does when Kelvin shared it under the hub's earlier address or an earlier id of this computer. Asked once
         for each sign-in, hub and choice: an older hub, which can't say, is asked again at the next sign-in or start.
-        A Kelvin that never shared for the person asks nothing: what the hub holds came from their other Kelvins."""
+        A Kelvin that never shared for the person, or took everything back since, asks nothing: what the hub holds
+        came from their other Kelvins."""
         if not state.get("shared"):
             return False
         here = connection_of(snap["place"])
@@ -501,4 +503,7 @@ class HubLink:
             done = client.push(removed={"everything": True}, version=__version__)
             last["removed"] += int(done.get("removed") or 0)
             state["asked"] = connection_of(snap["place"])
+            # nothing of its own there now: under a new address or id it takes nothing back of what the person's
+            # other Kelvins share since (_held), until it shares again
+            state.pop("shared", None)
             save_state(snap["folder"], state)

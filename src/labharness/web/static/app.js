@@ -4645,7 +4645,7 @@
     const held = [n(there.chats, "chat", "chats"), n(there.runs, "run record", "run records")].filter(Boolean).join(" and ");
     if (!st.sharing) {
       if (st.syncing) return "Taking back what Kelvin shared…";
-      return st.taking_back ? "Taking back what Kelvin shared: " + (held || "a few items") + " still on the hub." : "Nothing of yours from this computer is on the hub.";
+      return st.taking_back ? "Taking back what Kelvin shared: " + (held || "a few items") + " still on the hub." : "Nothing this Kelvin shared is on the hub.";
     }
     if (st.syncing) return "Sharing now…";
     if (st.waiting) return st.waiting;
