@@ -4743,7 +4743,11 @@ class LabRuntime:
                     (held if protection.holds_position(inst.card) else kept).append(name)
             # side by side: one held by a hung call never keeps another's output on (gate.to_safe_many). The lab's
             # hold is for stops: an excitation it holds once stayed on under a person's hands, and went unsaid
-            lines += [r.message for r in self.gate.to_safe_many(sample, hold=False)]
+            done = self.gate.to_safe_many(sample, hold=False)
+            lines += [r.message for r in done]
+        if self.hands is not None:   # what it set to safe stays there after the unlock, which says so (hands_off)
+            self.hands["changed"] = [[r.target, r.before, r.value] for r in done
+                                     if r.ok and r.action == "set" and r.before is not None]
         lines = lines or ["everything that reaches the sample was already at safe"]
         if kept:
             lines.append("kept as they are (they don't touch the sample): %s" % ", ".join(kept))
@@ -4766,11 +4770,22 @@ class LabRuntime:
         an owner's PIN set, only with it (PermissionError). Two flags: no lab lock, so it never waits behind a run (the
         caps wait for Kelvin to be idle, as always)."""
         self.owner_check(pin)
+        changed = (self.hands or {}).get("changed") or []
         self.hands = None
         self.lab.hands_on = None
         self.gate.log.write("hands_off", by=by)
         self.audit_event("Hands on the sample unlocked", by)
-        return self._write_caps(by)
+        # what the lock set to safe stays there: a compliance at 1 nA went on to the next scans' cards unsaid
+        stays = []
+        for key, before, value in changed:
+            try:
+                spec = self.lab.resolve(key)[1]
+                stays.append("%s %s (was %s)" % (key, spec.show(value), spec.show(before)))
+            except (KeyError, ValueError):
+                continue
+        said = ["still at the safe values Hands on the sample set (set again what the next measurement needs): %s"
+                % ", ".join(stays)] if stays else []
+        return said + self._write_caps(by)
 
     # ------------------------------------------------------------------ governance: roles, config history, the owner
 

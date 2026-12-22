@@ -282,3 +282,17 @@ def test_a_card_says_it_asks_because_the_change_leaves_the_project_envelope(lab,
     assert gate.set("vna", "power", -5).action == "declined"
     [card] = approver.requests
     assert "outside the project envelope (vna.power -90 … -10 dBm, project demo), so a person approves it" in card.items
+
+
+# ------------------------------------------------------------------- S9. the unlock says what stays at safe
+
+def test_the_unlock_says_what_hands_on_the_sample_set_to_safe_and_left_there(tmp_path):
+    """Jordan's lock took smu.compliance_I from 100 µA to 1 nA and vna.power to -90 dBm; after the unlock both stayed
+    (as intended: nothing is restored) and the next cards said "stops if |smu.I| > 1e-09 A" with nothing to say why."""
+    rt = runtime(tmp_path, [True, True])
+    assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 1.0).ok
+    rt.hands_on("Jordan")
+    [said, *_] = rt.hands_off("Jordan") + [""]
+    assert said.startswith("still at the safe values Hands on the sample set"), said
+    assert "smu.compliance_I 1 nA (was 100 µA)" in said and "vna.power -90 dBm (was -30 dBm)" in said
+    assert "smu.output off (was on)" in said and rt.lab.read("smu", "compliance_I") == 1e-9
