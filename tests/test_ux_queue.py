@@ -120,6 +120,50 @@ def test_run_script_in_the_background_keeps_its_drives(lab, folder, tmp_path):
     assert "the script uses 0 … 2 V" in asked[0], asked
 
 
+HIDDEN = """
+from kelvin import lab, action
+
+@action("scan", main=True)
+def scan():
+    for v in [0.0, 0.5, 1.0]:
+        lab.set("smu.V", v)
+    setter = getattr(lab, "".join(["s", "e", "t"]))   # a call Kelvin's read of the code can't follow
+    setter("smu.V", float(str(int("0x8", 16))))
+    lab.set("smu.V", 0)
+"""
+
+
+@pytest.mark.parametrize("given", ["[-10, 10]", "[0, 1]"])
+def test_a_queued_approved_experiment_with_drives_runs_within_the_queue_cards_ranges(lab, folder, tmp_path, given):
+    """The review's case: an approved experiment queued with drives {smu.V: [-10, 10]} got a queue card that said
+    'plan uses 0 … 1 V' (the read of its code), then its run was granted -10 … 10 V 'with the queue', and its 8 V set
+    ran with no card. The queue's card asks for the range its run is granted, and says the drives given; a value
+    beyond them still asks a person as the script sets it."""
+    from labharness import expstore
+    from test_lab_experiments import keep_as
+    rt = script_runtime(lab, folder, tmp_path, timeout=30)
+    rt.experiments = expstore.Store(tmp_path / "experiments")
+    keep_as(rt, HIDDEN, "hidden")
+    assert rt.queue_add("script: hidden\ndrives: {smu.V: %s}" % given).startswith("added")
+    asked, done = cards(rt)
+    try:
+        assert rt.queue_start().startswith("queue started")
+        wait_until(lambda: rt.queue.state != "running", 60)
+    finally:
+        done.set()
+    queue_card, later = asked[0], asked[1:]
+    shown = "-10 … 10 V" if given == "[-10, 10]" else "0 … 1 V"
+    assert "smu.V: now 0 V, plan uses %s" % shown in queue_card, queue_card
+    assert "#1 hidden: the lab's experiment hidden, version 1, approved: this approval covers it, as it covers a " \
+           "scan; with the drives given, smu.V %s, which this card's ranges include; more asks again" % shown \
+           in queue_card, queue_card
+    if given == "[0, 1]":   # 8 V is beyond the range given and approved: asked as it is set
+        assert later and "smu.V 1 V → 8 V" in later[0], asked
+    else:                   # within what the person approved on the queue's card
+        assert not later, asked
+    assert [i.status for i in rt.queue.items] == ["done"], [(i.name, i.message) for i in rt.queue.items]
+
+
 # ------------------------------------------------------------------ QS3: a script's recorded columns keep their units
 
 IV = """

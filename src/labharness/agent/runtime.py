@@ -5763,9 +5763,11 @@ class LabRuntime:
         unnamed = "#%d (an item of unshared work)" % n
         return unnamed + (": %s" % str(text).replace(item.name, "it") if text is not None else "")
 
-    def _drives_given(self, item: Item) -> str:
+    def _drives_given(self, item: Item, covered: bool = False) -> str:
         """A script item's drives (scanqueue.ScriptItem.drives), as its own card will ask for them: "; its card asks
-        for smu.V 0 … 3 V (drives given), and more asks again"; "" when it gives none."""
+        for smu.V 0 … 3 V (drives given), and more asks again"; "" when it gives none. covered: an approved experiment
+        the queue's approval covers, whose drives are among this card's ranges: "; with the drives given, smu.V
+        -10 … 10 V, which this card's ranges include; more asks again"."""
         from .. import scriptrun
         try:
             declared = scriptrun.declared_drives(self.lab, load_script_item(item.text).drives)
@@ -5773,7 +5775,11 @@ class LabRuntime:
             return ""
         shown = ["%s %s" % (key, Allowed.of(self._spec(key), values).show(self._spec(key)))
                  for key, values in declared.items()]
-        return "; its card asks for %s (drives given), and more asks again" % ", ".join(shown) if shown else ""
+        if not shown:
+            return ""
+        if covered:
+            return "; with the drives given, %s, which this card's ranges include; more asks again" % ", ".join(shown)
+        return "; its card asks for %s (drives given), and more asks again" % ", ".join(shown)
 
     def _queue_interlocks(self, items: List[Item]) -> List[str]:
         """Where the queue would break an interlock, item after item, each from where the one before leaves the lab
@@ -6013,7 +6019,8 @@ class LabRuntime:
                     c = self._covered_item(i)
                     scripts.append(self._item_line(n, i, (
                         "the lab's experiment %s, version %d, approved: this approval covers it, as it covers a "
-                        "scan%s" % (c[1].name, c[1].number, ", rehearsed with the queue" if self.gate.auto else ""))
+                        "scan%s%s" % (c[1].name, c[1].number, ", rehearsed with the queue" if self.gate.auto else "",
+                                      self._drives_given(i, covered=True)))
                         if c else "a script: it asks you itself when it starts, as it can't be rehearsed%s%s" % (
                             ", unless it is one of Kelvin's own and auto mode covers it then, fenced, as it covers "
                             "run_script's" if self.gate.auto else "", self._drives_given(i))))
@@ -9118,7 +9125,9 @@ class LabRuntime:
     def _covered_item(self, item: Item) -> Optional[Tuple[Any, Any]]:
         """A queued script item the queue's approval covers, as it covers a scan: an approved version of one of the
         lab's experiments that runs nothing past the gate (prepared, and that version). None for anything else,
-        which asks a person as it starts."""
+        which asks a person as it starts. Prepared with the item's drives, as _queue_script prepares it to run: the
+        queue's card asks for the ranges its run is granted (an item's drives wider than the read of its code once ran
+        8 V on a card that said 0 … 1 V)."""
         from .. import scriptrun
         if item.kind != "script":
             return None
@@ -9127,7 +9136,8 @@ class LabRuntime:
             kept = self._kept_version(spec.path)
             if kept is None or not kept.approved:
                 return None
-            prep = self._prepare_script(spec.path, spec.params, spec.args, python=spec.python, action=spec.action)
+            prep = self._prepare_script(spec.path, spec.params, spec.args, spec.drives, python=spec.python,
+                                        action=spec.action)
         except (scriptrun.ScriptError, PlanError, KeyError, OSError, ValueError):
             return None
         if prep.found.libraries or prep.found.unknown or prep.found.actions:
