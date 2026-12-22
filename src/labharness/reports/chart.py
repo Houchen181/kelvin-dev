@@ -4,6 +4,7 @@ Each writer draws the same Geometry with its own primitives, so a plot looks the
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -234,18 +235,36 @@ def matching(chart: Chart, tables: List[Table]) -> Optional[Table]:
     return t
 
 
+# how telling a curve is, as the analysis ranks it to lead its assessment (analysis.py); a read-back's tracking and
+# a curve of no shape lead nothing
+LEADS = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3, "dark spot": 3, "relaxation": 2,
+         "quadratic": 2, "linear": 1, "structured map": 1}
+_TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the accepted fit)?$")
+
+
 def picks(tables: Sequence[Table]) -> List[Tuple[str, str, str]]:
     """A run's key numbers as (value, name, quantity), the main ones first: each fitted quantity's first result (a
     centre, a slope), then their others; a steady signal gives its mean, one with no signal above its noise nothing.
-    Only the run's own fits, one curve each."""
+    Only the run's own fits, one curve each: an accepted fit's first, then the most telling curve's (as the
+    assessment leads); never a read-back's tracking of its set value, nor a lock-in's Y beside its X (Tomás's '-0.222
+    fT largest difference from the set value' and Mei's lockin.Y centre led reports: 2026-12-22). A parabola's
+    change across the sweep leads its vertex (+108 % at 2 T, not the 9.691 µV minimum: Adeyemi)."""
+    def kind(t: Table) -> Tuple[str, str, bool]:
+        m = _TITLE.match(t.title)
+        return (m.group("y"), m.group("kind"), bool(m.group("accepted"))) if m else \
+            (t.title.split(" (")[0], "", False)
+    own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"]
+           and not t.title.startswith(("Kept fit", "Other fits")) and kind(t)[1] not in ("flat", "tracking", "none")]
+    ys = {kind(t)[0] for t in own}
+    own = [t for t in own if not (kind(t)[0].endswith(".Y") and kind(t)[0][:-1] + "X" in ys)]   # X leads Y
+    own.sort(key=lambda t: (not kind(t)[2], -LEADS.get(kind(t)[1], 0)))   # stable: the analysis' order otherwise
     firsts: List[Tuple[str, str, str]] = []
     rest: List[Tuple[str, str, str]] = []
-    for t in tables:
-        if [h.lower() for h in t.header[:2]] != ["quantity", "value"] or t.title.startswith(("Kept fit", "Other fits")) \
-                or "(flat)" in t.title:
-            continue
+    for t in own:
         quantity = t.title.split(" vs ")[0].split(" (")[0].strip()
         rows = [r for r in t.rows if len(r) > 1 and r[1] not in ("", "-")]
+        if kind(t)[1] == "quadratic":
+            rows.sort(key=lambda r: not str(r[0]).startswith("change at "))
         main = [r for r in rows if r[0] not in SECONDARY] or [r for r in rows if r[0] == "mean"]
         if main:
             firsts.append((main[0][1], main[0][0], quantity))

@@ -268,3 +268,26 @@ def test_a_length_asked_names_the_runs_it_left_without_a_slide_or_plot(rt):
     assert "(3 runs, 4 slides)" in deck and "no slide" not in deck, deck
     one = rt.make_report(ids, pages=1)
     assert "(3 runs, 1 page" in one and "1 pages" not in one, one
+
+
+# ------------------------------------------------------------------ R-head: what a report leads with
+
+def test_a_reports_key_numbers_lead_with_the_telling_curve_never_a_read_back_or_the_quadrature():
+    """Tomás's gate map led with '-0.222 fT largest difference from the set value, magnet.B_actual'; Mei's with
+    '1.502 V center, lockin.Y'; Adeyemi's magnetoresistance with its vertex, '9.691 ± 0.003 µV minimum', while
+    +108 % at 2 T was only in the text."""
+    from labharness.reports.chart import Table, picks
+    q = ["Quantity", "Value"]
+    tracking = Table(q, [["largest difference from the set value", "-0.222 fT"], ["mean difference", "0 T"]],
+                     "magnet.B_actual vs magnet.B (tracking)")
+    mr = Table(q, [["minimum", "9.691 ± 0.003 µV"], ["at magnet.B", "0.4 ± 0.6 mT"], ["curvature", "2.6 µV/T²"],
+                   ["change at magnet.B = 2 T", "+108 %"]], "lockin.X vs magnet.B (quadratic)")
+    assert picks([tracking, mr])[0] == ("+108 %", "change at magnet.B = 2 T", "lockin.X")
+    assert all(q != "magnet.B_actual" for _, _, q in picks([tracking, mr]))
+    x = Table(q, [["center", "1.500 V"], ["FWHM", "1.600 V"]], "lockin.X vs smu.V (peak)")
+    y = Table(q, [["center", "1.502 V"]], "lockin.Y vs smu.V (peak)")
+    line = Table(q, [["slope", "2 pA/V"]], "smu.I vs smu.V (linear)")
+    assert [p[:3] for p in picks([line, y, x])][:3] == [("1.500 V", "center", "lockin.X"), ("2 pA/V", "slope", "smu.I"),
+                                                        ("1.600 V", "FWHM", "lockin.X")]
+    accepted = Table(q, [["slope", "3 pA/V"]], "smu.I vs smu.V (linear), the accepted fit")
+    assert picks([x, accepted])[0] == ("3 pA/V", "slope", "smu.I")
