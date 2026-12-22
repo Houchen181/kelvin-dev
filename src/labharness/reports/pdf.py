@@ -15,8 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .chart import (Chart, Table, _finite, _thin, axis_label, matching, picks, plot_title, scale_of, tick_labels,
-                    ticks)
+from .chart import (Chart, Table, _finite, _thin, axis_label, clipped, matching, picks, plot_title, scale_of,
+                    tick_labels, ticks)
 from .model import Report, RunPart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
@@ -526,7 +526,8 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     y = base + 29
     c.line(left, y, right, y, GRID, 0.58)
     x, cy = left, y + 11.6
-    for how, color, hollow, words in entries:
+    for how, color, hollow, words in entries:   # a name wider than the plot cut short, never into what is beside
+        words = clipped(words, right - left - 21.7, lambda t: measure(t, KEY, SERIF))
         need = 21.7 + measure(words, KEY, SERIF)
         if x + need > right + 2 and x > left:
             x, cy = left, cy + 13

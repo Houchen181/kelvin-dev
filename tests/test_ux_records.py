@@ -330,3 +330,21 @@ def test_a_runs_report_shows_the_instruments_it_used_and_a_computed_run_says_so_
     from test_reports import pdf_strings
     words = " ".join(pdf_strings(rt.reports_dir / made[0]["name"]))
     assert "computed by run_python, not measured" in words and "Virtual Lab, computed" not in words, words
+
+
+# ------------------------------------------------------------------ R16b: legends
+
+def test_a_legends_long_name_is_cut_to_its_plot_and_clear_of_the_top_tick():
+    """Kenji: the legend's '(delay_scan_1.lockin_x_v + … delay_scan_3…' ran into the 'irf 510 ± 30 fs' row beside
+    the plot; Adeyemi: a slide's legend sat on the top y tick."""
+    from labharness.reports.chart import Chart, Series, layout
+    from labharness.reports.pdf import measure
+    name = "(delay_scan_1.lockin_x_v + delay_scan_2.lockin_x_v + delay_scan_3.lockin_x_v) / 3"
+    chart = Chart("signal", "t", "ps", "V", [Series(name, [0, 1, 2], [0, 1, 0]), Series("fit", [0, 1, 2], [0, 1, 0],
+                                                                                        fit=True)])
+    geo = layout(chart, 200, 150, lambda t, size: measure(t, size), 8.0)
+    words = [n for n, _, _, _ in geo.legend]
+    assert words[0].endswith("…") and measure(words[0], 8.0 * 0.95) <= 200, words
+    last_row = max(y for _, _, _, (_, y) in geo.legend)
+    top_tick = min(y for y, _ in geo.y_ticks)
+    assert top_tick - 8.0 * 0.7 > last_row + 8.0 * 0.7, (top_tick, last_row)   # the tick's label clears the legend
