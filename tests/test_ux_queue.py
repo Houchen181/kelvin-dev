@@ -402,6 +402,50 @@ def test_a_declined_drive_records_what_was_asked_and_the_end_says_where_the_driv
     assert report.message.endswith("its drives ended at safe: smu.output off, smu.V 0 V"), report.message
 
 
+HELD = """
+import time
+from kelvin import lab
+
+def main():
+    lab.set("smu.V", 1.0)
+    time.sleep(WAIT)
+    raise RuntimeError("the script failed")
+
+main()
+"""
+
+
+def test_a_stopped_run_calls_its_drives_safe_only_when_each_was_read_at_safe(lab, folder, tmp_path):
+    """The review's case: smu.V held by the lab's safe_actions, set to 1 V by a script that then failed, its source no
+    longer answering: the summary said 'its drives ended at safe: ' with nothing after it, safety claimed of a drive
+    held at 1 V whose state Kelvin couldn't read. A held drive is named where it holds, one that couldn't be read is
+    named so, and 'at safe' is said only of drives read at safe."""
+    from test_script_runs import run
+    lab.config.safe_actions["smu.V"] = "hold"
+    write(folder, "held.py", "WAIT = 0.0\n" + HELD)
+    gate, request, report = run(lab, folder, tmp_path, "held.py")
+    assert report.status != "done", report.message
+    assert report.message.endswith("RuntimeError: the script failed; smu.V held at 1 V, as the lab says "
+                                   "(safe_actions: hold)"), report.message
+    inst = lab.instruments["smu"]
+    real, gone = inst.read, {"on": False}
+
+    def read(param, *a, **k):
+        if gone["on"] and param == "V":
+            raise TimeoutError("smu stopped answering")
+        return real(param, *a, **k)
+
+    def unplug(job):
+        gone["on"] = True
+    inst.read = read
+    write(folder, "unplugged.py", "WAIT = 1.0\n" + HELD)
+    gate, request, report = run(lab, folder, tmp_path, "unplugged.py", during=(0.4, unplug))
+    assert report.status != "done", report.message
+    assert "at safe" not in report.message, report.message
+    assert report.message.endswith("RuntimeError: the script failed; smu.V couldn't be read, so Kelvin can't say "
+                                   "where it ended"), report.message
+
+
 # ------------------------------------------------------------------ QS8: queue_add's reply, queue_edit's note
 
 def queue_runtime(tmp_path, answers=()):

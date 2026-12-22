@@ -46,7 +46,7 @@ import contextlib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import experiment, prologix
 from . import scripts as lab_scripts
@@ -3974,9 +3974,8 @@ class ScriptRun:
             if cleanup:
                 report.message += "; then " + "; ".join(cleanup)
             elif self.touched:   # its own clean-up (its finally) brought them back already: where they ended
-                left = self._left_on()
-                report.message += "; its drives ended %s" % ("away from safe: " + ", ".join(left) if left else
-                                                             "at safe: " + ", ".join(self._now(self.touched)))
+                ended = self._ended()
+                report.message += "; " + ended if ended else ""
         return report
 
     def _back_to_safe(self) -> List[str]:
@@ -4007,18 +4006,42 @@ class ScriptRun:
                     out.append("could not bring %s to safe: %s" % (instr, e))
         return out
 
-    def _now(self, keys: Iterable[str]) -> List[str]:
-        """These drives as they are now, in words ("smu.V 0 V"), as the gate last saw them."""
-        out = []
-        for key in keys:
+    def _ended(self) -> str:
+        """Where the drives it touched ended, in words, for a stopped run Kelvin had nothing to bring back to safe:
+        "its drives ended at safe: smu.output off, smu.V 0 V" only when each was read and is at safe; else those away
+        from safe, those the lab holds where they are (safe_actions: hold), and those that couldn't be read, each
+        named. A drive Kelvin couldn't read is never called safe ("ended at safe: " once said so of a held smu.V at
+        1 V whose instrument had stopped answering)."""
+        safe: List[str] = []
+        away: List[str] = []
+        held: List[str] = []
+        unread: List[str] = []
+        for key in self.touched:
             try:
                 inst, spec = self.lab.resolve(key)
                 now = self.gate._current(inst, spec)
             except Exception:
+                now, spec = None, None
+            if now is None or spec is None:
+                unread.append(key)
                 continue
-            if now is not None:
-                out.append("%s %s" % (key, spec.show(now)))
-        return out
+            if spec.distance(now) <= 0:
+                safe.append("%s %s" % (key, spec.show(now)))
+            elif self.lab.config.safe_actions.get(key) == "hold":
+                held.append("%s held at %s" % (key, spec.show(now)))
+            else:
+                away.append("%s %s" % (key, spec.show(now)))
+        if not (away or held or unread):
+            return "its drives ended at safe: " + ", ".join(safe) if safe else ""
+        parts = ["its drives ended away from safe: " + ", ".join(away)] if away else []
+        if held:
+            parts.append(", ".join(held) + ", as the lab says (safe_actions: hold)")
+        if unread:
+            parts.append("%s couldn't be read, so Kelvin can't say where %s ended" % (
+                " and ".join(unread), "it" if len(unread) == 1 else "they"))
+        if safe:
+            parts.append("at safe: " + ", ".join(safe))
+        return "; ".join(parts)
 
     def _left_on(self) -> List[str]:
         out = []
