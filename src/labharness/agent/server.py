@@ -1226,9 +1226,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def queue_edit(item: str, text: str) -> str:
-        """Replace a waiting or finished queue item (by its number or id) with new plan, step or script text."""
-        return rt.queue_edit(item, text)
+    def queue_edit(item: str, text: str, note: Optional[str] = None) -> str:
+        """Replace a waiting or finished queue item (by its number or id) with new plan, step or script text.
+        note: its new note ("" takes it out); left out, the item keeps its note."""
+        return rt.queue_edit(item, text, note=note)
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable

@@ -5273,7 +5273,8 @@ class LabRuntime:
         if problems:
             return "not added: " + "; ".join(problems[:5])
         item = self._queue_put(text, position, note, by, then_pause)
-        return "added %s %s as #%d\n%s" % (item.kind, item.name, self.queue.items.index(item) + 1, self._queue_text())
+        return "added %s %s as #%d of %d" % (item.kind, item.name, self.queue.items.index(item) + 1,
+                                             len(self.queue.items))   # the whole queue: queue_show
 
     def _queue_put(self, text: str, position: Optional[int], note: str, by: str, then_pause: bool = False,
                    library: Optional[str] = None, marks: Optional[Dict[str, Any]] = None) -> Item:
@@ -5341,11 +5342,13 @@ class LabRuntime:
             out["unshared"] = True
         return out
 
-    def queue_edit(self, ref: Any, text: str, by: str = "agent") -> str:
+    def queue_edit(self, ref: Any, text: str, by: str = "agent", note: Optional[str] = None) -> str:
         """A waiting or finished item's new text, checked first. A step restoring the settings another item ran with
         is never edited (ScanQueue.edit): for the agent's tool and the Queue pane alike, whatever the new text. An
         item of unshared work the viewer may not see is never rewritten (it would run as that work, filed as it is);
-        one a model rewrites after text from outside the lab carries that, as one it queues does (Item.outside)."""
+        one a model rewrites after text from outside the lab carries that, as one it queues does (Item.outside).
+        note: its new note ("" takes it out); None keeps it, and the answer says so when the text changed under it
+        (a step edited from 12 K to 9.5 K kept "go to 12 K")."""
         try:
             found = self.queue.find(ref)
             unseen = self._unseen_item(found)
@@ -5361,7 +5364,11 @@ class LabRuntime:
             run = self._version_marks(text)
             read = None if by == "human" else self.attribution.get("outside") or self._outside_read()
             with self.queue.lock:
+                before = found.text
                 item = self.queue.edit(ref, text)
+                if note is not None:
+                    item.note = str(note).strip()
+                    self.queue.save()
                 if read and not item.outside:   # a model's new text, after it read text from outside the lab
                     item.outside = read
                     self.queue.save()
@@ -5375,7 +5382,9 @@ class LabRuntime:
         except (PlanError, KeyError, ValueError) as e:
             return "not changed: %s" % (e.args[0] if e.args else e)
         self.gate.log.write("queue_edit", by=by, item=item.id, name=item.name)
-        return "changed %s\n%s" % (item.name, self._queue_text())
+        kept = "; its note stays %r (note= changes it)" % item.note \
+            if note is None and item.note and item.text != before else ""
+        return "changed %s%s\n%s" % (item.name, kept, self._queue_text())
 
     def _unseen_item(self, item: Item) -> Optional[str]:
         """Why the viewer of this thread doesn't change this item's text: it is unshared work the viewer may not see

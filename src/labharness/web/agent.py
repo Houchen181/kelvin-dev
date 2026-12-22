@@ -2425,7 +2425,8 @@ class ChatAgent:
                 text = rt.queue_load(str(args.get("name") or ""))
                 return text, not text.startswith("added")
             if name == "queue_edit":
-                text = rt.queue_edit(str(args.get("item") or ""), str(args.get("text") or ""))
+                text = rt.queue_edit(str(args.get("item") or ""), str(args.get("text") or ""),
+                                     note=None if args.get("note") is None else str(args["note"]))
                 return text, text.startswith("not changed")
             try:
                 position = int(args["position"]) if args.get("position") not in (None, "") else None

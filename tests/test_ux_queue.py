@@ -283,3 +283,37 @@ def test_a_declined_drive_records_what_was_asked_and_the_end_says_where_the_driv
     assert "declined: smu.V stays 500 mV" in report.message
     assert report.message.endswith("its drives ended at safe: smu.output off, smu.V 0 V"), report.message
 
+
+# ------------------------------------------------------------------ QS8: queue_add's reply, queue_edit's note
+
+def queue_runtime(tmp_path, answers=()):
+    pytest.importorskip("mcp")
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    return LabRuntime(build_virtual_lab(seed=1), ScriptedApprover(list(answers)), tmp_path / "data", None)
+
+
+def step(field):
+    return "step: B = %s T\nset: { magnet.B: %s }" % (field, field)
+
+
+def test_queue_add_says_where_the_item_went_not_the_whole_queue(tmp_path):
+    """Tomás's case: every queue_add answered with the whole queue, twelve items of it by the end."""
+    rt = queue_runtime(tmp_path)
+    assert rt.queue_add(step(0.5)) == "added step B = 0.5 T as #1 of 1"
+    assert rt.queue_add(step(1)) == "added step B = 1 T as #2 of 2"
+    assert rt.queue_add(step(0.2), position=1) == "added step B = 0.2 T as #1 of 3"
+    assert "2. [waiting] step B = 0.5 T" in rt.queue_show()                 # the whole queue: queue_show
+
+
+def test_queue_edit_takes_a_note_and_says_when_the_item_kept_its_own(tmp_path):
+    """Tomás's case: queue_edit of items 9 and 10 to 9.5 K left '9. [waiting] step T = 9.5 K (go to 12 K)'."""
+    rt = queue_runtime(tmp_path)
+    rt.queue_add(step(1), note="go to 1 T")
+    said = rt.queue_edit(1, step(0.5))
+    assert said.startswith("changed B = 0.5 T; its note stays 'go to 1 T' (note= changes it)"), said
+    said = rt.queue_edit(1, step(0.5), note="go to 0.5 T")
+    assert said.startswith("changed B = 0.5 T\n") and "1. [waiting] step B = 0.5 T (go to 0.5 T)" in said, said
+    assert rt.queue_edit(1, step(0.5), note="").startswith("changed B = 0.5 T\n") and rt.queue.items[0].note == ""
+
