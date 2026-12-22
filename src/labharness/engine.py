@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import expr, frames, pulses, techniques
 from ._version import __version__
-from .analysis import analyze_run
+from .analysis import analyze_run, dark
 from .cards import num
 from .chain import derived_readings
 from .conditions import typed
@@ -1584,8 +1584,12 @@ class RunEngine:
             analysis = None
             points = [r for r in rec.rows if not r.get("stabilizing")]   # not the ones logged while it waited
             if self.analyze and points:
-                try:   # with how it measured (protocol, guards) and the device's measurement chain (readings in ohms)
+                try:   # with how it measured (protocol, guards), what it knew kept the sample dark as it started (an
+                    # output off, the chain's excitation at 0) and the device's measurement chain (readings in ohms)
                     known = {k: rec.meta[k] for k in ("protocol", "guards") if k in rec.meta}
+                    unlit = dark(gate, cols["axes"], rec.meta.get("setup"), start, rec.meta.get("chain"))
+                    if unlit:
+                        known["dark"] = unlit
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])
                     analysis = analyze_run(points, cols["axes"], cols["measures"], dict(meta, **known), derive=derive)
                     rec.set_analysis(analysis)

@@ -163,3 +163,27 @@ def test_an_imported_log_gets_no_advice_for_a_sweep_it_never_was():
         a = analyze_run(rows, axes, [{"key": key, "unit": unit, "kind": "scalar"}], {"status": "done", "points": 60})
         assert a["series"][0]["kind"] in ("relaxation", "linear"), a["assessment"]
         assert "imported" in a["next"] and "sweep" not in a["next"] and "extend" not in a["next"], a["next"]
+
+# ------------------------------------------------------------------ A7: no signal, and Kelvin knew why
+
+
+@pytest.fixture
+def rt(tmp_path):
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    return LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 50), tmp_path / "data")
+
+
+def test_no_signal_says_the_output_was_off_or_the_excitation_at_zero(rt):
+    """Jordan's card said 'smu.output is off ... smu.V won't reach the sample', and the run's next step was 'No signal:
+    raise the excitation or averaging, or check the wiring'; Mei's chain named lockin.amplitude, at 0 V, the same."""
+    out = rt.run("plan: iv\nsweep: {smu.V: {from: 0, to: 1, points: 11}}\nmeasure: [smu.I]")
+    assert "next: No signal: smu.output was off, so smu.V never reached the sample" in out, out
+    run_id = rt.pick_runs(last=1)[-1]
+    assert "next: No signal: smu.output was off" in rt.analyze(run_id)   # and when analysed again
+    rt.measurement_chain("setup", {"excitation": {"source": "lockin.amplitude", "form": "rms", "series_resistor": 1e7},
+                                   "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}})
+    out = rt.run("plan: dirac\nsetup: {smu.output: on}\nsweep: {smu.V: {from: -1, to: 1, points: 21}}\n"
+                 "measure: [lockin.X]\nafter: {smu.V: 0}")
+    assert "the excitation lockin.amplitude was 0 V" in out and "check the wiring" not in out, out

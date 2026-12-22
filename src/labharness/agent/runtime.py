@@ -3031,7 +3031,7 @@ class LabRuntime:
                 accept: bool = False, by: str = "agent") -> str:
         """Re-analyse a recorded run, optionally one column and/or with a chosen fit model. accept: keep these fits
         as the run's (in run.h5), and its scan report shows them."""
-        from ..analysis import MODELS, analyze_run
+        from ..analysis import MODELS, analyze_run, dark
         from ..chain import derived_readings
         if model and model not in MODELS and model not in ("linear", "quadratic"):
             return "unknown model %r (choose: linear, quadratic, %s)" % (model, ", ".join(MODELS))
@@ -3044,7 +3044,9 @@ class LabRuntime:
         if column and column not in [m["key"] for m in cols["measures"]]:
             return "unknown column %r (have: %s)" % (column, ", ".join(m["key"] for m in cols["measures"]))
         derive = derived_readings(meta.get("chain"), meta.get("setup"), rec.snapshots.get("start"), cols["measures"])
-        a = analyze_run(rows, cols["axes"], cols["measures"], meta, force=model, only=column, derive=derive)
+        unlit = dark(self.gate, cols["axes"], meta.get("setup"), rec.snapshots.get("start"), meta.get("chain"))
+        a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
+                        only=column, derive=derive)
         lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a)
         if accept:
             lines.append(self._accept_fit(run_id, rec.analysis or {}, a, model, by))

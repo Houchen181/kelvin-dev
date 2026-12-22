@@ -1543,6 +1543,38 @@ def _ratios(rows: List[Dict[str, Any]], measures: List[Dict[str, str]]) -> Dict[
     return out
 
 
+def dark(gate: Any, axes: Sequence[Dict[str, str]], setup: Any, start: Any, chain: Any) -> List[str]:
+    """What kept the sample from being driven, as the run started: a swept level whose switch was off and that the
+    plan's setup didn't switch on (its card said "won't reach the sample"), and the measurement chain's excitation at
+    0. In words, for a run without signal ("No signal: smu.output was off, so smu.V never reached the sample", not
+    "check the wiring"). gate: for the lab's cards; setup and start: the run's (chain.setting_in_run)."""
+    from .chain import setting_in_run
+    plan = {"setup": setup if isinstance(setup, dict) else {}}
+    start = start if isinstance(start, dict) else {}
+    out: List[str] = []
+    for a in axes:
+        try:
+            inst, spec = gate.lab.resolve(a["key"])
+            switch = gate._switch_of(inst, spec)
+        except Exception:   # a loop that is no instrument's (a variable, time) or a card this lab no longer has
+            continue
+        if switch is None:
+            continue
+        key = "%s.%s" % (inst.name, switch.name)
+        state = setting_in_run(key, plan, start)
+        if state is not None and switch.distance(state) == 0:
+            out.append("%s was %s, so %s never reached the sample" % (key, switch.show(state), a["key"]))
+    source = ((chain.get("excitation") or {}).get("source") or "") if isinstance(chain, dict) else ""
+    value = setting_in_run(source, plan, start) if source else None
+    if _number(value) and value == 0:
+        try:
+            shown = gate.lab.resolve(source)[1].show(0)
+        except Exception:
+            shown = "0"
+        out.append("the excitation %s was %s" % (source, shown))
+    return out
+
+
 def _spread(n: int, most: int) -> List[int]:
     """Up to `most` indices spread evenly over n, the first and the last among them."""
     if n <= most:
@@ -1643,7 +1675,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                 derive: Optional[Dict[str, Tuple[float, str, str, str]]] = None) -> Dict[str, Any]:
     """axes/measures: [{key, unit, kind}] in plan order (kind 'scalar' or 'trace' for measures). readbacks: each set
     point's read-back reading, where the cards say. meta: the run's, with what it measured with where it says: the
-    pulse protocol a generator played (protocol) and the readings that guarded its drives (guards). derive: the
+    pulse protocol a generator played (protocol), the readings that guarded its drives (guards) and what kept the
+    sample from being driven as it started (dark: analysis.dark). derive: the
     readings its measurement chain makes the sample's resistance ({key: (factor, name, unit, how)},
     chain.derived_readings). Returns {series: [...], quality: [...], issues: [...], assessment, next}."""
     meta = meta or {}
@@ -1943,11 +1976,16 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         if kind in ("peak", "dip", "linear", "relaxation", "quadratic", "oscillation", "step"):
             return "Compare the curves at each %s value (plot_runs with group: outer): no one fit follows them all." \
                 % outer
+    unlit = "; ".join(meta.get("dark") or [])   # what kept the sample from being driven, known as it started
     if kind == "steady":
         if primary["x"] == "time":
             return "Stable: go ahead with the measurement."
+        if unlit:
+            return "No dependence on %s: %s." % (primary["x"], unlit)
         return "No dependence on %s within the noise: widen its range, or check that it reaches the sample." % primary["x"]
     if kind == "flat":
+        if unlit:
+            return "No signal: %s." % unlit
         return "No signal: raise the excitation or averaging, or check the wiring, before sweeping again."
     if kind in ("peak", "dip"):
         if protocol in ("cw", "pulsed_odmr"):
