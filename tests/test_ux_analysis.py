@@ -411,3 +411,34 @@ def test_not_significant_says_the_threshold_it_is_above():
                     x_unit="s")
     said = next(w for w in r["warnings"] if w.startswith("not significant"))
     assert "above Kelvin's 1-in-1000 threshold" in said, said
+
+# ------------------------------------------------------------------ A9, A22a: what a trend and a slope say
+
+
+def test_a_dependence_that_peaks_inside_the_outer_loop_is_said_to_peak_not_rise_between_its_ends():
+    """'From smu.V = -4 V to 4 V, the lockin.X quadratic curvature rises by ... (+347%)', but the per-gate fits peaked
+    at +2 V (1.87e-5 V/T²) and dropped at +4 V (2.4e-6)."""
+    rng = np.random.default_rng(11)
+    bend = {-4.0: 0.4, -2.0: 0.8, 0.0: 1.6, 2.0: 4.0, 4.0: 1.8}   # MR's curvature in 1/T², per gate voltage
+    rows = [{"i": i, "smu.V": v, "magnet.B": b, "lockin.X": 5e-6 * (1 + k * b * b) + rng.normal(0, 3e-9)}
+            for i, (v, k, b) in enumerate((v, k, b) for v, k in bend.items() for b in np.linspace(-2, 2, 21))]
+    a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"},
+                           {"key": "magnet.B", "unit": "T", "kind": "instrument"}],
+                    [{"key": "lockin.X", "unit": "V", "kind": "scalar"}], {"status": "done", "points": len(rows)})
+    assert all(s["kind"] == "quadratic" for s in a["series"]), [s["kind"] for s in a["series"]]
+    (trend,) = a["trends"]
+    assert "curvature peaks at smu.V = 2 V" in trend and "curvature rises by" not in trend, trend
+
+
+def test_a_slope_between_two_unitless_columns_has_no_unit():
+    """A script's run (record(V=v, I=i_meas)): 'I [linear]: slope (9.82 ± 0.67)e-13 1/1'."""
+    rng = np.random.default_rng(12)
+    rows = [{"i": i, "V": v, "I": 1e-12 * v + rng.normal(0, 3e-14)} for i, v in enumerate(np.linspace(0, 2, 21))]
+    a = analyze_run(rows, [{"key": "V", "unit": "", "kind": "instrument"}],
+                    [{"key": "I", "unit": "", "kind": "scalar"}], {"status": "done", "points": 21})
+    (s,) = a["series"]
+    assert s["kind"] == "linear" and "1/1" not in s["summary"], s["summary"]
+    slope = next(r for r in s["results"] if r["name"] == "slope")
+    assert slope["unit"] == "" and not slope["value"].endswith(" "), slope
+    flat = analyze_curve(list(range(30)), [1.0 + 0.001 * ((-1) ** k) for k in range(30)], "V", "I")
+    assert all("1/1" not in r["value"] for r in flat["results"]), flat["results"]

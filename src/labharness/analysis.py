@@ -117,6 +117,11 @@ def noise_estimate(ys: Sequence[float]) -> float:
     return _mad_sigma(y[2:] - 2 * y[1:-1] + y[:-2]) / math.sqrt(6)
 
 
+def _per(y_unit: str, x_unit: str, power: str = "") -> str:
+    """A unit per a unit (V/T, counts/s, V/T²); none for two numbers without one (a script's I against V: "1/1")."""
+    return "%s/%s%s" % (y_unit or "1", x_unit or "1", power) if y_unit or x_unit else ""
+
+
 def _db(unit: str) -> bool:
     return (unit or "").strip() in DB_UNITS
 
@@ -579,8 +584,8 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         res("noise (rms)", noise, None, y_unit)
         if lin:
             res("drift (slope)", lin["values"][1], lin["errors"][1], "")
-            out["results"][-1]["value"] += " %s/%s" % (y_unit or "1", x_unit or "1")
-            out["results"][-1]["unit"] = "%s/%s" % (y_unit or "1", x_unit or "1")
+            out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + _per(y_unit, x_unit)).strip()
+            out["results"][-1]["unit"] = _per(y_unit, x_unit)
         return out
 
     if force is None and (span == 0 or (sigma > 0 and span < 5 * sigma)):
@@ -748,7 +753,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         if expect == "oscillation" and osc and osc["errors"][1] > 0 and osc["values"][1] >= 3 * osc["errors"][1] \
                 and osc["values"][2] * reach >= 1 and _turns(osc, sigma) >= 2:   # what the protocol looks for
             return "a possible oscillation at %s (%.1fσ): average longer to tell" % (
-                _fmt_pm(osc["values"][2], osc["errors"][2], "Hz" if timed else "1/" + (x_unit or "1")),
+                _fmt_pm(osc["values"][2], osc["errors"][2], "Hz" if timed else _per("", x_unit)),
                 osc["values"][1] / osc["errors"][1])
         if f is None or z < 4:
             return ""
@@ -940,11 +945,11 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     v, e = chosen["values"], chosen["errors"]
     if chosen["model"] == "linear":
         out["kind"] = "linear"
-        slope_unit = "%s/%s" % (y_unit or "1", x_unit or "1")
-        out["summary"] = "%s is linear in %s: slope %s %s (R² %.4f)" % (
-            y_name, x_name, _fmt_pm(v[1], e[1], ""), slope_unit, chosen["r2"])
+        slope_unit = _per(y_unit, x_unit)
+        out["summary"] = "%s is linear in %s: slope %s (R² %.4f)" % (
+            y_name, x_name, (_fmt_pm(v[1], e[1], "") + " " + slope_unit).strip(), chosen["r2"])
         res("slope", v[1], e[1], "")
-        out["results"][-1]["value"] += " " + slope_unit
+        out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + slope_unit).strip()
         out["results"][-1]["unit"] = slope_unit
         res("intercept", v[0], e[0], y_unit)
         out["params"] = {"slope": [v[1], e[1], slope_unit], "intercept": [v[0], e[0], y_unit]}
@@ -1009,7 +1014,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         b, a, fr, ph, tau = v
         eb, ea, ef, eph, etau = e
         out["kind"] = "oscillation"
-        per = "Hz" if timed else "1/" + (x_unit or "1")
+        per = "Hz" if timed else _per("", x_unit)
         decays = 2 * etau < tau < 5 * reach   # a decay the points pin down
         out["summary"] = "%s oscillates with %s at %s (period %s)" % (
             y_name, x_name, _fmt_pm(fr, ef, per), si(1 / fr, x_unit))
@@ -1219,9 +1224,9 @@ def _bend(out: Dict[str, Any], res: Callable[..., None], q: Dict[str, Any], xs: 
         y_lo, y_hi = float(ys[0]), float(ys[-1])
         out["summary"] = "%s %s with %s from %s to %s, curving (quadratic fit, R² %.4f)" % (
             y_name, "rises" if y_hi > y_lo else "falls", x_name, si(y_lo, y_unit), si(y_hi, y_unit), q["r2"])
-    curvature = "%s/%s²" % (y_unit or "1", x_unit or "1")
+    curvature = _per(y_unit, x_unit, "²")
     res("curvature", k, ek, "")
-    out["results"][-1]["value"] += " " + curvature
+    out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + curvature).strip()
     out["results"][-1]["unit"] = curvature
     if relative:
         res("change at %s = %s" % (x_name, si(far, x_unit)), 100 * (at_far - yv) / yv, None, "%")
@@ -1666,6 +1671,25 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
         def moved(s: Dict[str, Any]) -> bool:
             d, de = change(s)
             return abs(d) > 4 * de and abs(d) > scale
+
+        def beyond(s: Dict[str, Any], sign: float) -> bool:
+            """Past the values at both ends, by more than both errors: a turn inside the loop (a curvature that peaks
+            at +2 V and falls by +4 V is no "rise from -4 V to 4 V")."""
+            v, e, _ = s["params"][name]
+            return all(sign * (v - t["params"][name][0]) > max(4 * math.hypot(e, t["params"][name][1]), scale)
+                       for t in (first, last))
+        inner = tracked[1:-1]
+        turn = next(((s, word) for s, sign, word in (
+            (max(inner, key=lambda s: s["params"][name][0], default=None), 1.0, "peaks"),
+            (min(inner, key=lambda s: s["params"][name][0], default=None), -1.0, "dips"))
+            if s is not None and beyond(s, sign)), None)
+        if turn is not None:
+            s, word = turn
+            if name in ("minimum", "maximum"):   # never "minimum peaks at"
+                word = "is highest" if word == "peaks" else "is lowest"
+            moves.append("%s %s at %s (%s)" % (name, word, s["group"], _fmt_pm(s["params"][name][0],
+                                                                             s["params"][name][1], unit)))
+            continue
         if moved(last):
             d, de = change(last)
             text = "shifts by %s" % _fmt_pm(d, de, unit) if name == "center" else \
