@@ -1218,7 +1218,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         """Add to the scan queue (it does not start it): a plan (YAML, as for run_plan), a step between scans, e.g.
         "step: cool to 2 K\nset: {tc.T_set: 2}\nstabilize: {read: tc.T, within: 0.02, for: 120, timeout: 7200}\n
         wait: 600", or one of the lab's own scripts as run_script runs it, e.g. "script: sweep.py\nparams: {VMAX:
-        2}\nargs: [--fast]" (version: <run id> runs that run's script.py as it ran then). A script asks a person
+        2}\nargs: [--fast]" (version: <run id> runs that run's script.py as it ran then; drives: {smu.V: [0, 3]} as
+        run_script's). A script asks a person
         itself as it starts; the queue's one approval covers its plans and steps. position: 1 = first; default
         last. note: a line kept with the run."""
         return rt.queue_add(item, position, note)

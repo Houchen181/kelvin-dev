@@ -7,6 +7,8 @@ import pytest
 from test_experiments import approve_everything, wait_until
 from test_script_runs import _python, folder, lab, script_runtime, write  # noqa: F401 (fixtures)
 
+from labharness.scanqueue import load_script_item
+
 HOLDS = """
 import time
 from kelvin import lab, live, record
@@ -44,3 +46,78 @@ def test_a_reading_while_a_script_runs_says_what_the_script_set(lab, folder, tmp
         wait_until(lambda: rt.queue.state != "running", 60)
     finally:
         person.set()
+
+
+# ------------------------------------------------------------------ QS2: a queued script item narrows its drives
+
+OPEN = """
+from kelvin import lab
+
+VMAX = 2.0   # V: the top of the sweep
+
+def main():
+    up = [VMAX * i / 4 for i in range(5)]
+    for v in up:
+        lab.set("smu.V", v)
+    lab.set("smu.V", 0)
+
+main()
+"""
+
+
+def cards(rt, answer=True):
+    """A person who answers every card, keeping each (its title and lines), until the test ends (the event)."""
+    import threading
+    asked, done = [], threading.Event()
+
+    def run():
+        while not done.is_set():
+            e = rt.approver.wait_for_pending(timeout=0.3)
+            if e:
+                asked.append(e["title"] + "\n" + "\n".join(e["items"]))
+                rt.approver.answer(e["id"], answer)
+    threading.Thread(target=run, daemon=True).start()
+    return asked, done
+
+
+def test_a_queued_script_item_takes_drives_as_run_script_does(lab, folder, tmp_path):
+    """Alex's case: queue_edit with drives: {smu.V: [0, 3]} was 'unknown keys drives', and the overnight card asked
+    for all of -15 … 15 V. Its drives are checked as it is queued, said on the queue's card, asked for on its own card,
+    and a value beyond them asks again as the script sets it."""
+    write(folder, "open.py", OPEN)
+    rt = script_runtime(lab, folder, tmp_path, timeout=30)
+    assert rt.queue_add("script: open.py\ndrives: {smu.V: [0, 30]}").startswith(
+        "not added: drives: smu.V 30 V is outside the limits [-10, 10]")
+    assert rt.queue_add("script: open.py\ndrives: {nope.V: [0, 1]}").startswith("not added: drives:")
+    assert rt.queue_add("script: open.py\ndrives: [0, 1]").startswith("not added: drives: a mapping")
+    assert rt.queue_add("step: output on\nset: {smu.output: on}").startswith("added")
+    assert rt.queue_add("script: open.py\nparams: {VMAX: 4}").startswith("added")
+    said = rt.queue_edit(2, "script: open.py\nparams: {VMAX: 4}\ndrives: {smu.V: [0, 3]}")
+    assert said.startswith("changed open.py"), said
+    asked, done = cards(rt)
+    try:
+        assert rt.queue_start().startswith("queue started")
+        wait_until(lambda: rt.queue.state != "running", 60)
+    finally:
+        done.set()
+    queue_card, own, again = asked[0], asked[1], asked[2:]
+    assert "#2 open.py: a script: it asks you itself when it starts, as it can't be rehearsed; its card asks for " \
+           "smu.V 0 … 3 V (drives given), and more asks again" in queue_card, queue_card
+    assert "smu.V: now 0 V, the script uses 0 … 3 V" in own and "anywhere within its limits" not in own, own
+    assert again and "4 V" in again[0], asked                                 # beyond them: asked again, as it came
+    assert [i.status for i in rt.queue.items] == ["done", "done"], [(i.name, i.message) for i in rt.queue.items]
+
+
+def test_run_script_in_the_background_keeps_its_drives(lab, folder, tmp_path):
+    write(folder, "open.py", OPEN)
+    rt = script_runtime(lab, folder, tmp_path, timeout=30)
+    asked, done = cards(rt)
+    try:
+        said = rt.run_script("open.py", drives={"smu.V": [0, 2]}, background=True)
+        assert not said.startswith("script not run"), said
+        wait_until(lambda: rt.queue.state != "running", 60)
+    finally:
+        done.set()
+    assert load_script_item(rt.queue.items[-1].text).drives == {"smu.V": [0, 2]}
+    assert "the script uses 0 … 2 V" in asked[0], asked
+

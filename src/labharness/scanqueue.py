@@ -14,6 +14,7 @@ or one of the lab's own scripts, run as run_script runs it (scriptrun.py), with 
     params: { VMAX: 2 }
     args: [--fast]
     version: 20261031-101500-sweep.py   # optional: that run's script.py, as it ran then
+    drives: { smu.V: [0, 3] }   # optional: a drive's range it works out as it runs, as run_script's drives
 
 Items can be added at any position, moved, edited or removed while the queue runs; only the item that is running
 is fixed. A person approves the whole queue once, before it starts: every drive range its scans and steps use. A
@@ -51,7 +52,7 @@ from .yamlio import _Dumper as _YamlDumper
 
 STATES = ("waiting", "running", "done", "failed", "stopped", "skipped")
 STEP_KEYS = {"step", "set", "stabilize", "wait", "note"}
-SCRIPT_KEYS = {"script", "params", "args", "python", "version", "note", "action"}
+SCRIPT_KEYS = {"script", "params", "args", "python", "version", "note", "action", "drives"}
 KINDS = {"plan": "scan", "step": "step", "script": "script"}   # each kind of item, in words
 MAX_WAIT = 7 * 24 * 3600.0
 MAX_NAME = 80        # a sequence's name, as a person gives it
@@ -155,6 +156,9 @@ class ScriptItem:
     version: Optional[str] = None   # a run whose script.py runs, as it ran then; None: the file as it is
     note: str = ""
     action: str = ""              # an experiment's action to run (experiment.py); "": the one marked main
+    # a drive's range the agent gives, as run_script's drives ({"smu.V": [0, 3]}): its card asks for that, not every
+    # value within its limits, and a value beyond it asks again as the script sets it
+    drives: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -196,10 +200,14 @@ def load_script_item(source: Any) -> ScriptItem:
     if not isinstance(action, str):
         errors.append("action: the name of one of the experiment's actions")
         action = ""
+    drives = data.get("drives") or {}
+    if not isinstance(drives, dict) or not all(isinstance(k, str) for k in drives):
+        errors.append("drives: a mapping of instrument.parameter: [low, high], as run_script takes it")
+        drives = {}
     if errors:
         raise PlanError(errors)
     return ScriptItem(path.strip(), dict(params), [str(a) for a in args], python.strip(), version,
-                      str(data.get("note") or ""), action.strip())
+                      str(data.get("note") or ""), action.strip(), dict(drives))
 
 
 @dataclass

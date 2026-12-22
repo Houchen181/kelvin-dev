@@ -5225,13 +5225,23 @@ class LabRuntime:
         kind, _ = parse_item(text)
         if kind == "plan":
             return RunEngine(_ReadingGate(self)).validate(self._plan(text))
-        if kind == "script":   # found, readable as Python, its values its own; the rest is checked as it starts
-            from .. import scriptrun
+        if kind == "script":   # found, readable as Python, its values its own, its drives' ranges within their
+            from .. import scriptrun   # limits; the rest is checked as it starts
             try:
-                self._script_text(load_script_item(text))
+                spec = load_script_item(text)
+                self._script_text(spec)
+                declared = scriptrun.declared_drives(self.lab, spec.drives)
             except (scriptrun.ScriptError, KeyError, OSError) as e:
                 return [e.args[0] if e.args else str(e)]
-            return []
+            errors = []
+            for key, values in declared.items():
+                inst, pspec = self.lab.resolve(key)
+                lim = inst.limits(pspec.name)
+                beyond = [v for v in values if pspec.numeric and lim and not lim[0] <= v <= lim[1]]
+                if beyond:
+                    errors.append("drives: %s %s is outside the limits [%s, %s]" % (
+                        key, pspec.show(beyond[0]), num(lim[0]), num(lim[1])))
+            return errors
         step, errors = load_step(text), []
         for instr, param, value in step.sets:
             try:
@@ -5744,6 +5754,18 @@ class LabRuntime:
         unnamed = "#%d (an item of unshared work)" % n
         return unnamed + (": %s" % str(text).replace(item.name, "it") if text is not None else "")
 
+    def _drives_given(self, item: Item) -> str:
+        """A script item's drives (scanqueue.ScriptItem.drives), as its own card will ask for them: "; its card asks
+        for smu.V 0 … 3 V (drives given), and more asks again"; "" when it gives none."""
+        from .. import scriptrun
+        try:
+            declared = scriptrun.declared_drives(self.lab, load_script_item(item.text).drives)
+        except (scriptrun.ScriptError, PlanError):
+            return ""
+        shown = ["%s %s" % (key, Allowed.of(self._spec(key), values).show(self._spec(key)))
+                 for key, values in declared.items()]
+        return "; its card asks for %s (drives given), and more asks again" % ", ".join(shown) if shown else ""
+
     def _queue_interlocks(self, items: List[Item]) -> List[str]:
         """Where the queue would break an interlock, item after item, each from where the one before leaves the lab
         (engine.interlock_problems): a warm-up step before a field sweep once got a card with no word of it."""
@@ -5983,9 +6005,9 @@ class LabRuntime:
                     scripts.append(self._item_line(n, i, (
                         "the lab's experiment %s, version %d, approved: this approval covers it, as it covers a "
                         "scan%s" % (c[1].name, c[1].number, ", rehearsed with the queue" if self.gate.auto else ""))
-                        if c else "a script: it asks you itself when it starts, as it can't be rehearsed%s" % (
+                        if c else "a script: it asks you itself when it starts, as it can't be rehearsed%s%s" % (
                             ", unless it is one of Kelvin's own and auto mode covers it then, fenced, as it covers "
-                            "run_script's" if self.gate.auto else "")))
+                            "run_script's" if self.gate.auto else "", self._drives_given(i))))
             pause = ["The queue pauses after %s" % self._item_line(len(items), items[-1])] \
                 if items[-1].then_pause else []
             first = ["These were added to the queue, or changed, after it was approved: it waits for your answer "
@@ -6438,8 +6460,8 @@ class LabRuntime:
         q = self.queue
         try:
             spec = load_script_item(item.text)
-            prep = self._prepare_script(spec.path, spec.params, spec.args, version=spec.version, python=spec.python,
-                                        action=spec.action)
+            prep = self._prepare_script(spec.path, spec.params, spec.args, spec.drives, version=spec.version,
+                                        python=spec.python, action=spec.action)
         except (scriptrun.ScriptError, PlanError, KeyError, OSError) as e:
             message = "script not run: %s" % (e.args[0] if e.args else e)
             q.mark(item, "failed", message[:300])
@@ -9922,9 +9944,6 @@ class LabRuntime:
         if dry_run:
             return REHEARSAL % "run_script" + "\n" + self.rehearse_script(prep)
         if background:
-            if drives:
-                return ("script not run: drives can't go with background (a queued script's ranges are read from it); "
-                        "run it without background to give them")
             item: Dict[str, Any] = {"script": path}   # a module's as "-m nvpulse", which the queue's item runs so too
             if prep.action:
                 item["action"] = prep.action
@@ -9934,6 +9953,8 @@ class LabRuntime:
                 item["args"] = [str(a) for a in args]
             if python:
                 item["python"] = str(python)
+            if drives:
+                item["drives"] = dict(drives)
             try:
                 said = self.queue_run_now([yaml.safe_dump(item, sort_keys=False, allow_unicode=True)],
                                           by="agent")["message"]
