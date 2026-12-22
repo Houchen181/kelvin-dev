@@ -255,3 +255,32 @@ def test_a_computer_the_person_sent_away_waits_out_the_hold_on_her_email(tmp_pat
     hub.set_disabled(1, True)                                       # the owner's Disable ends every sign-in
     hub.set_disabled(1, False)
     assert client.post("/api/signin", json=dict(new, installation=PC)).status_code == 429
+
+
+# ------------------------------------------------------------------ review 2: the account page's own limit
+
+def test_strangers_wrong_sign_ins_never_hold_off_the_persons_own_password_checks(tmp_path):
+    """A stranger's wrong passwords for Ada's email on the hub's sign-in page hold off that page, never Change password
+    and Delete account on her account page, nor her Kelvin's Change password: those count her own sessions' tries."""
+    def hold(client):
+        stranger = TestClient(client.app, client=("198.51.100.77", 4000))
+        for _ in range(10):
+            stranger.post("/signin", data={"email": ADA["email"], "password": "a guess"})
+        assert "Too many tries" in stranger.post("/signin", data=ADA).text   # the sign-in page waits, as before
+
+    hub, client = make(tmp_path, sharing=False)
+    register(client)
+    hold(client)
+    token = csrf(client.get("/account"))
+    r = client.post("/account/password", data={"csrf": token, "old": "correct horse", "new": "a newer horse"},
+                    follow_redirects=False)
+    assert r.status_code == 303, r.text
+    r = client.post("/account/delete", data={"csrf": token, "password": "a newer horse", "sure": "yes"})
+    assert r.status_code == 200 and "Your account is deleted" in r.text
+
+    hub, client = make(tmp_path / "kelvin", sharing=False)          # Kelvin's Change password (it signs out browsers)
+    bearer = {"Authorization": "Bearer " + client.post("/api/register", json=dict(
+        ADA, name="Ada", consent=True, installation=PC)).json()["access_token"]}
+    hold(client)
+    r = client.post("/api/password", headers=bearer, json={"old": "correct horse", "new": "a newer horse"})
+    assert r.status_code == 200, r.json()

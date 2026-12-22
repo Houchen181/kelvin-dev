@@ -273,7 +273,8 @@ Kelvin accepts a hub address on the internet only with https.
 
   | What | Limit |
   |---|---|
-  | Signing in on the hub's pages, the password on the connect page, and the current password for **Change password** and **Delete account** on the account page | 10 failures in 15 minutes, per email and per address (the account page's, per email) |
+  | Signing in on the hub's pages, and the password on the connect page | 10 failures in 15 minutes, per email and per address |
+  | The current password for **Change password** and **Delete account** on the account page, and for `POST /api/password` | 10 failures in 15 minutes per account, apart from signing in: strangers' wrong passwords for the email never hold them off. A reset by mail lifts it |
   | Signing in to Kelvin (`/api/signin`) | 10 failures in 15 minutes, per email and computer (its installation id) and per address, so strangers elsewhere can't lock a person out of their own computer; past 30 failures an hour for an email, only computers the account is signed in on, or signed in on in the last 30 days (signed out since), still try: not one the person disconnected since, nor one signed in on before a password change, a reset or the owner's **Disable**. A reset by mail lifts that hold |
   | New accounts | 20 an hour per address |
   | Reset mails | 20 an hour per address |
