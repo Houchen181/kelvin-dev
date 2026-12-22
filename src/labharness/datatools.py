@@ -383,6 +383,26 @@ def _onto(src: Source, fitted: str, shown: str, axis: str, name: str) -> Tuple[f
         name, axis, fitted, shown, fitted))
 
 
+def _before_steps(steps: Sequence[Any]) -> Optional[Tuple[float, float]]:
+    """What the Analysis pane's steps did to the values a fit was kept on, where they only cropped, binned, smoothed or
+    scaled them: (k, c), the fitted values being k * the column's + c (a scale to µV: 1e6, 0). None after any other
+    step (a derivative, a background taken off, normalized): the fitted values are no map of the column's."""
+    k, c = 1.0, 0.0
+    for s in steps:
+        op = str(s.get("op") or "").strip().lower() if isinstance(s, dict) else ""
+        if op in ("crop", "bin", "smooth"):
+            continue
+        if op != "scale":
+            return None
+        try:
+            factor = 1.0 if s.get("factor") in (None, "") else float(s["factor"])
+            offset = float(s.get("offset") or 0.0)
+        except (TypeError, ValueError):
+            return None
+        k, c = k * factor, c * factor + offset
+    return (k, c) if k and math.isfinite(k) and math.isfinite(c) else None
+
+
 def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str = "", x_label: str = "",
               y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
               x_range: Optional[Sequence[Any]] = None, y_range: Optional[Sequence[Any]] = None,
@@ -480,9 +500,18 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
                 with np.errstate(divide="ignore", invalid="ignore"):
                     fy = (20 if f.get("model") == "resonator" else 10) * np.log10(np.asarray(fy, dtype=float))
             fitted = f.get("spec") if isinstance(f.get("spec"), dict) else {}   # drawn as the curve scales its x and y
-            kx, cx = _onto(src, str(fitted.get("x") or ""), xn, "x", f["name"])
-            ky, cy = _onto(src, str(fitted.get("y") or ""), yn, "y", f["name"])
-            fx, fy = np.asarray(fx, dtype=float) * kx + cx, np.asarray(fy, dtype=float) * ky + cy
+            fx, fy = np.asarray(fx, dtype=float), np.asarray(fy, dtype=float)
+            steps = fitted.get("steps") if isinstance(fitted.get("steps"), list) else []
+            undo = _before_steps(steps)   # fitted in the Analysis pane after its steps: their scale undone first
+            if undo is None:
+                notes.append("%s was fitted after the Analysis pane's steps (%s): drawn as fitted, on the values they "
+                             "made, not mapped onto %s" % (f["name"], ", ".join(
+                                 str(st.get("op")) for st in steps if isinstance(st, dict)), yn))
+            else:
+                fy = (fy - undo[1]) / undo[0]
+                kx, cx = _onto(src, str(fitted.get("x") or ""), xn, "x", f["name"])
+                ky, cy = _onto(src, str(fitted.get("y") or ""), yn, "y", f["name"])
+                fx, fy = fx * kx + cx, fy * ky + cy
             model = "" if f.get("model") in (None, "", "expression") else " %s" % f["model"]   # its curve's, by name
             drawn.append(plotting.Curve(np.asarray(fx) * xfactor, np.asarray(fy) * factor, "%s%s fit (%s%s)" % (
                 named, model, f["name"], ", failed" if f.get("failed") else ""), FIT, "fit"))

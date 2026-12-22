@@ -70,6 +70,24 @@ def test_a_kept_fit_is_drawn_as_its_curve_scales_x_and_y(rt, drawn):
     with pytest.raises(datatools.ToolError, match=r"peak was fitted on y = lockin\.X, not lockin\.X \*\* 2"):
         datatools.plot_runs(rt, [{"run": run, "y": "lockin.X ** 2", "fit": "peak"}])
 
+
+def test_a_fit_kept_after_the_analysis_panes_scale_is_drawn_at_its_curves_scale(rt, drawn):
+    """Review: a fit kept in the Analysis pane after a scale step (to µV) was scaled again onto lockin.X * 1e6, 10^6
+    times too large; after a step that is no scale (a derivative) it was refused as fitted on lockin.X."""
+    from labharness import workbench
+    run = ran(rt, GATE)
+    spec = {"runs": [run], "x": "smu.V", "y": "lockin.X", "steps": [{"op": "crop", "lo": 0.2},
+                                                                    {"op": "scale", "factor": 1e6, "unit": "µV"}],
+            "fit": {"model": "lorentzian"}}
+    workbench.keep(rt, spec, name="peak_uV")
+    for y, unit in (("lockin.X * 1e6", "µV"), ("lockin.X", "µV"), ("lockin.X", "")):
+        datatools.plot_runs(rt, [{"run": run, "y": y, "unit": unit, "fit": "peak_uV"}])
+        data, fit = drawn[-1].panels[0].curves
+        assert np.nanmax(fit.ys) == pytest.approx(np.nanmax(data.ys), rel=0.1), (y, unit)
+    workbench.keep(rt, dict(spec, steps=[{"op": "deriv"}], fit={"model": "line"}), name="slope")
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X", "fit": "slope"}])
+    assert "slope was fitted after the Analysis pane's steps (deriv): drawn as fitted" in text
+
 # ------------------------------------------------------------------ F2: a unit given to an expression
 
 
