@@ -133,7 +133,7 @@ More instruments with a library of their own:
 |---|---|---|---|
 | National Instruments DAQ (USB-600x, USB-62xx, PCIe/PXIe-63xx, cDAQ) | `nidaq://Dev1?terminal=rse` | NI-DAQmx (NI's installer), and `nidaqmx`, which Kelvin installs | `ni/daqmx` |
 | Teledyne Princeton Instruments camera (PyLoN, PIXIS, ProEM, BLAZE, KURO, SOPHIA) | `picam://<serial>` | PICam, or LightField which installs it | `princeton/picam` |
-| The same cameras with their spectrograph (IsoPlane, SpectraPro, HRS), through LightField | `lightfield://<experiment>` | LightField, with its license | `princeton/lightfield` (Kelvin's lab status says so when LightField is installed and not in the lab yet: Kelvin drives it, never its window) |
+| The same cameras with their spectrograph (IsoPlane, SpectraPro, HRS), through LightField | `lightfield://<experiment>` | LightField, with its license | `princeton/lightfield` (Kelvin's lab status says so once to each chat when LightField is installed and not in the lab yet: Kelvin drives it, never its window) |
 | Princeton Instruments (Acton) SpectraPro monochromator | `serial://COM4` | nothing (text commands) | `princeton/spectrapro` |
 | Hinds Instruments PEM-200 photoelastic modulator controller | `serial://COM6` (its USB COM port) | nothing (text commands) | `hinds/pem200` |
 | Andor Shamrock / Kymera spectrograph | `shamrock://0` | Andor Solis or the Andor SDK | `andor/shamrock` |
@@ -246,7 +246,7 @@ Kelvin builds the pulse sequences for spin experiments itself, checks them, and 
 | `pulsed_odmr` | the resonance with a π pulse (`t_pi`), narrower than CW |
 | `rabi` | a microwave pulse of length `tau`: the oscillation gives the π time |
 | `ramsey` | π/2, free evolution `tau`, π/2: T2* and detuning |
-| `hahn_echo` | π/2, π, π/2 with `tau` on each side: T2 |
+| `hahn_echo` | π/2, π, π/2 with `tau/2` on each side of the π (`tau` the whole free evolution): T2 |
 | `t1` | dark time `tau` after initialization: T1 |
 
 Each sequence has three channels: the laser (through the AOM), the microwave (a switch, or the source's pulse-modulation input) and the counter's gate, with a signal and a reference window. Before anything plays, Kelvin checks the timing against the generator's resolution, looks for overlapping windows, keeps each counter window inside a laser pulse as the light reaches the sample (after the AOM's lag; a window that runs past the pulse would count in the dark), and keeps the microwave duty cycle below `max_mw_duty` (0.5 by default) so the sample doesn't heat, saying it in as many digits as tell the two apart (50.1%, not 50%, over a 50% limit). Starting a sequence (`running`) counts as a drive, so a person approves it.

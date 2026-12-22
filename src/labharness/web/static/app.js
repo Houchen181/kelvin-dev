@@ -1956,6 +1956,7 @@
     $("close-runs").addEventListener("click", () => toggleRuns(false));
     $("open-scan").addEventListener("click", () => showView("scan"));
     $("open-schedule").addEventListener("click", () => showView("schedule"));
+    $("scan-wait-lab").addEventListener("click", () => paneShow("labpanel"));
     $("runs-seg").addEventListener("keydown", runsSegKeys);
     $("scans-filter").addEventListener("input", renderScans);
     $("scans-import").addEventListener("click", importScript);
@@ -2307,6 +2308,12 @@
       ...(m.protection_missing || []).map((k) => h("li", { class: "bad" }, k + " is not in this lab")));
   }
   function showHands(hands) {
+    // what a Run was refused for the lock is old once the lock changes (it stayed up after Unlock until the next Run)
+    if (!!hands !== !!PROT.hands) {
+      for (const id of ["ed-msg", "queue-msg"]) {
+        if (/hands on the sample/i.test($(id).textContent)) { $(id).textContent = ""; $(id).classList.remove("bad"); }
+      }
+    }
     PROT.hands = hands || null;
     $("hands-banner").hidden = !hands;
     $("hands-locked").hidden = !hands;
@@ -2317,13 +2324,21 @@
     $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + (who && who !== "portal" ? " from " + who : "")
       + ". Drives stay at safe until you unlock.";
   }
+  // Kelvin's lines with each instrument.parameter as the Lab panel names it ("smu.compliance_I 100 µA → 1 nA" is
+  // "smu Compliance 100 µA → 1 nA"): a toast read "Locked. Smu.compliance_I …", a key capitalised
+  function asInPanel(text) {
+    const names = new Map();
+    for (const i of PANEL.instruments || []) {
+      for (const p of [...(i.drives || []), ...(i.settings || []), ...(i.readings || [])]) names.set(i.name + "." + p.name, i.name + " " + p.label);
+    }
+    return String(text).replace(/\b[A-Za-z_][\w-]*\.[A-Za-z_]\w*\b/g, (k) => names.get(k) || k);
+  }
   async function handsOn() {   // at once, also while Kelvin works: it stops that work (no dialog on the stop path)
     $("hands-on").disabled = true;
     try {
       const r = await api("/api/hands", { body: { on: true } });
       showHands(r.hands_on);
-      const said = r.lines.join("; ");
-      toast("Locked. " + said.charAt(0).toUpperCase() + said.slice(1));
+      toast("Locked: drives stay at safe until you unlock; " + asInPanel(r.lines.join("; ")));
     } catch (e) { toast(e.message); }
     finally { $("hands-on").disabled = false; }
     pollState();
@@ -2339,7 +2354,7 @@
   }
   async function bringToSafe() {   // a person's press is the approval: every instrument to its declared safe values
     $("lab-safe").disabled = true;   // no dialog: a browser can suppress one, and this only ever moves toward safe
-    try { const r = await api("/api/safe", { body: {} }); toast(r.lines.join("; ")); }
+    try { const r = await api("/api/safe", { body: {} }); toast(asInPanel(r.lines.join("; "))); }
     catch (e) { toast(e.message); }
     finally { $("lab-safe").disabled = false; }
     pollState();
@@ -2357,7 +2372,7 @@
       showHands(r.hands_on);
       MOUNT.key = "x";
       showMounted(r.mounted);
-      toast("Unlocked." + (r.lines.length ? " " + r.lines.join("; ") : ""));
+      toast("Unlocked." + (r.lines.length ? " " + asInPanel(r.lines.join("; ")) : ""));
     } catch (e) {
       $("hands-msg").textContent = e.message;
       $("hands-unlock").disabled = false;
@@ -5086,7 +5101,7 @@
     const head = inst.readings.find((r) => r.name === inst.headline);
     const [hv, hu] = head ? splitValue(head.value) : ["", ""];
     const state = inst.state === "unavailable" ? "not connected" : inst.enabled === false ? "disconnected from Kelvin"
-      : inst.state === "error" ? "not responding" : inst.state === "active" ? inst.active + " active" : "safe";
+      : inst.state === "error" ? "not responding" : inst.state === "active" ? inst.active + " away from safe" : "safe";
     return { hv, hu, tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
   }
   // everything else a row draws: it is drawn again only when this changes, so a press on it is not lost to a redraw
@@ -5247,8 +5262,10 @@
     const errors = all.filter((i) => i.state === "error").length;
     const off = all.filter((i) => i.state === "off").length;
     const unconnected = all.filter((i) => i.state === "unavailable").length;
-    $("inst-summary").textContent = all.length + " · " + active + " active" + (errors ? " · " + errors + " not responding" : "")
+    // "away from safe", not "active": "10 · 0 active" read as none connected beside Home's 10 / 10 instruments
+    $("inst-summary").textContent = all.length + " · " + active + " away from safe" + (errors ? " · " + errors + " not responding" : "")
       + (unconnected ? " · " + unconnected + " not connected" : "") + (off ? " · " + off + " off" : "");
+    $("inst-summary").title = $("inst-summary").textContent;   // whole, where the head cuts it short
     $("seg-active").textContent = "Active" + (active + errors ? " (" + (active + errors) + ")" : "");
     segMark($("inst-seg"), PANEL.activeOnly ? "active" : "all");
     // a pointer down on the list: nothing in it is replaced until it is let go (holdInstruments), or its click is lost
@@ -5452,6 +5469,7 @@
       const badge = $("lab-badge");
       badge.textContent = String(s.pending.length);
       badge.hidden = !s.pending.length;
+      scanWaits(s.pending.filter((p) => PANEL.loose.has(p.id)));
       // a request no conversation shows: the Lab panel to the screen, even in full screen; there already, its head rings
       if (fresh) Kelvin.paneShow("labpanel");
     });
@@ -6027,6 +6045,14 @@
     RUNS.view = "scan";
     if (RUNS.open) showView("scan"); else toggleRuns(true);
     seqSight(message);
+  }
+  // a run, a script or the queue whose card waits in the Lab panel (no chat shows it): the Scan says so, with the way
+  // there. It said only "queue started" while the scan's own card waited. The cards: "Run plan x: …", "Run the queue: 1
+  // scan, ~3 s", "Run script x?", a kept experiment's "Run iv-scan, version 2?"; never "Run a command on … over SSH?"
+  function scanWaits(pending) {
+    const run = (pending || []).find((p) => /^Run (plan |script |the queue\b|\S+, version \d)/.test(String(p.title || "")));
+    $("scan-wait").hidden = !run;
+    $("scan-wait-text").textContent = run ? "Waiting for your approval in the Lab panel: " + run.title : "";
   }
   function toggleSeq(open, message) {   // the Sequence shown (true), the pane closed if it shows it (false), or either
     const shown = RUNS.open && RUNS.view === "schedule";
@@ -7556,6 +7582,9 @@
   // a change: the buttons now, the check a moment after typing stops (each newer one replaces the one before: the one
   // asked before it is dropped, here and by Kelvin)
   function edChanged(redraw) {
+    // a choice made: what the check said is about the scan as it was until it answers again (a Setup row switched from
+    // Voltage to Output still said V needs a number)
+    if (redraw && ED.check) ED.check = Object.assign({}, ED.check, { problems: [] });
     if (redraw) edRedraw();
     edSay("");   // what the last Save or Run said is about the scan as it was
     edButtons();
@@ -7584,10 +7613,35 @@
     ED.check = c;
     renderEdCheck();
   }
+  // a value not given yet is Python's None to Kelvin ("setup: output needs on/off, got None"): never shown, in the
+  // check's lines or in what Run, Add to sequence or Save were refused for ("not added: setup: …, got None")
+  function edPlain(text) {
+    return String(text == null ? "" : text).replace(/, got None\b/g, "");
+  }
   // which loop a problem is about (load_plan's sweep.<key>: …, the gate's sweep: <key> …, the editor's loop n: …)
   function loopOf(problem, loops) {
     return loops.findIndex((l, i) => l.key && (problem.includes("sweep." + l.key + ":") || problem.includes("sweep." + l.key + ".")
       || problem.startsWith("sweep: " + l.key + " ") || problem.startsWith(l.key + " is stepped")) || problem.startsWith("loop " + (i + 1) + ":"));
+  }
+  // the boxes of a range its loop's problems are about: those a problem names (sweep.smu.V.to: …), else, for "needs
+  // from, to and a nonzero step or points", each of from, to and its step or points that holds no number (1V typed in
+  // to: no box was marked)
+  const ED_BOX = { from: "-from", to: "-to", step: "-step", points: "-pts" };
+  function edBadBoxes(loop, problems) {
+    if (!loop || loop.mode !== "range" || !problems.length) return [];
+    const named = Object.keys(ED_BOX).filter((k) => problems.some((t) => t.startsWith("sweep." + loop.key + "." + k + ":")));
+    if (named.length || !problems.some((t) => t.includes("needs from, to and a nonzero step or points"))) return named;
+    return ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => !edNum(loop[k]) || (k === "step" && !loop[k])
+      || (k === "points" && loop[k] < (loop.log ? 2 : 1)));
+  }
+  // what a marked box needs, in place of "needs from, to and a nonzero step or points": from, to and step a number in the
+  // loop's unit, a step not 0 (0 is a number: "a number (not “0”)" said otherwise), points a count (no unit), at least 1
+  // (2 for a log sweep)
+  function edBoxSays(loop, k, unit) {
+    const v = loop[k], given = !(v == null || v === ""), not = given ? " (not “" + v + "”)" : "";
+    if (k === "step" && v === 0) return "step: not 0";
+    if (k === "points") return "points: " + (edNum(v) ? (loop.log ? "2 or more for a log sweep" : "1 or more") : "a number" + not);
+    return k + ": a number" + (unit ? " in " + unit : "") + not;
   }
   function renderEdCheck() {
     const c = ED.check || {}, loops = Array.isArray(ED.parts.loops) ? ED.parts.loops : [];
@@ -7596,7 +7650,8 @@
     // each bit whole ("~5.8 min" never split): a narrow footer breaks only after the dot
     $("ed-status").textContent = bits.map((b) => b.replace(/ /g, "\u00a0")).join(" · ");
     const mine = new Map(), rest = [];
-    for (const problem of c.problems || []) {
+    for (const said of c.problems || []) {
+      const problem = edPlain(said);
       const at = loopOf(problem, loops);
       const card = at >= 0 ? String(at) : /^time[:.]/.test(problem) && $("ed-loops").querySelector('[data-i="time"]') ? "time" : null;
       if (card === null) { rest.push(problem); continue; }
@@ -7607,9 +7662,17 @@
     const lines = (list) => list.map((t) => h("li", t === "Choose what it changes." ? { class: "ed-todo" } : {}, t));
     $("ed-problems").replaceChildren(...lines(rest));
     for (const li of $("ed-loops").children) {   // each card's own, and its points (a ramp's: the check's estimate)
-      const list = li.querySelector(".ed-loop-problems");
-      if (list) list.replaceChildren(...lines(mine.get(li.dataset.i) || []));
-      const count = li.querySelector(".ed-count"), loop = loops[li.dataset.i];
+      const list = li.querySelector(".ed-loop-problems"), loop = loops[li.dataset.i];
+      let said = mine.get(li.dataset.i) || [];
+      const bad = li.dataset.i === "time" ? [] : edBadBoxes(loop, said), unit = bad.length ? ED.unitOf.get(loop.key) || "" : "";
+      for (const [k, end] of Object.entries(ED_BOX)) {   // each box it is about, marked
+        const box = li.querySelector('[data-f="l' + li.dataset.i + end + '"]');
+        if (box && bad.includes(k)) box.setAttribute("aria-invalid", "true"); else if (box) box.removeAttribute("aria-invalid");
+      }
+      if (bad.length) said = said.map((t) => (!t.includes("needs from, to and a nonzero step or points") ? t
+        : bad.map((k) => edBoxSays(loop, k, unit)).join("; ")));
+      if (list) list.replaceChildren(...lines(said));
+      const count = li.querySelector(".ed-count");
       if (count && loop && li.dataset.i !== "time") count.textContent = loopCount(loop);
     }
     $("ed-plan-text").textContent = c.text || "";
@@ -7625,7 +7688,7 @@
     $("ed-revert").disabled = busy || !dirty;
   }
   function edSay(text, bad) {
-    $("ed-msg").textContent = text;
+    $("ed-msg").textContent = edPlain(text);
     $("ed-msg").classList.toggle("bad", !!bad);
   }
   // the scan the editor now edits: the entry it was saved as (the one it came from stays in the library; a queue item

@@ -481,8 +481,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
     def kelvin_help(question: str) -> str:
         """How Kelvin itself works and where things are in its portal, from Kelvin's own documentation: where a
         person approves, changes an instrument's limits, marks an instrument Kelvin added or a draft card reviewed,
-        protects a device, sets up instruments, queues runs, keeps skills; what auto mode allows. Look it up before
-        telling a person where to click."""
+        protects a device, sets up instruments, queues runs, keeps skills; what auto mode allows; quick starts (a first
+        gate sweep with a lock-in, the lab's own scripts, a lab set up by its PI). Look it up before telling a person
+        where to click."""
         return guide.search(question)
 
     @server.tool(annotations=READ, structured_output=False)
@@ -1202,7 +1203,12 @@ def build_server(rt: LabRuntime) -> MCPServer:
         repeat: n / time: {every: s, for: s, until/while} (innermost time series) / settle: s /
         measure: [instr.param] / until: "abs(smu.I) > 1e-6 or tc.T > 300" (the sweep ends once true, checked after
         each point; while: the opposite) / retry: {times: n, wait: s} (a reading that fails is taken again; the gap
-        is marked in gap_s) / after: {instr.param: value} / on_abort: {...} /
+        is marked in gap_s) / after: {instr.param: value} / on_abort: {instr.param: value} (after a stop or a
+        failure, once every drive the plan touched is back at safe; after a person's Stop it moves nothing away from
+        safe) /
+        a sweep key without a dot is a variable of the plan's own, and sets: {instr.param: "expression"} works settings
+        out from the variables and swept settings at each point, e.g. a delay in ps on a stage in mm: sweep: {delay_ps:
+        {from: -2, to: 50, step: 0.5}}, sets: {stage.position: "10 + delay_ps/6.6713"} /
         technique: {instr.technique: {its parameters}}: a card's hardware-timed technique (describe_instrument lists
         them: cyclic voltammetry, a scope's burst), run by the instrument at every point, its buffer kept as traces
         (instr.technique.quantity, with its x); sweep: {instr.technique.param: ...} steps one of its parameters"""

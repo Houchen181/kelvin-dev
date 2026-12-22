@@ -60,6 +60,17 @@ def test_a_queued_plans_on_abort_moves_nothing_away_from_safe_after_a_persons_st
     assert len(rt.gate.approver.requests) == 1
 
 
+def test_a_plans_own_on_abort_moves_nothing_away_from_safe_after_a_persons_stop(tmp_path):
+    """The same plan run by itself, on its own card's yes: validate_plan's format says a Stop leaves on_abort nothing
+    to raise, so neither may the plan's own approval."""
+    rt = runtime(tmp_path, [True])                                   # the plan's card; any other card fails the test
+    stop_at_point(rt.engine, rt.gate, 2, lambda: rt.stop("human (portal)", report=False))
+    said = rt.run(PUSH)
+    assert "stop" in said, said
+    assert rt.lab.read("smu", "V") == 0 and rt.lab.read("smu", "output") is False, said
+    assert len(rt.gate.approver.requests) == 1
+
+
 # ------------------------------------------------------------------- S2. the cards say what on_abort sets, apart
 
 def test_a_plans_card_says_what_its_on_abort_sets_on_a_line_of_its_own(lab, make_engine):

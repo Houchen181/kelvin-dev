@@ -2,6 +2,16 @@
 
 Every command Kelvin sends goes through one safety gate, whoever asks for it: Kelvin, another agent, or a person in Kelvin's portal. A person's own shell in the Terminal runs past it, as any terminal on the computer does ([below](#the-terminals-shells)).
 
+**For the lab's PI:** who may do what is set here ([a walk-through](quickstart.md#setting-up-a-lab-as-its-pi)).
+
+| Setting | Where | What it decides |
+|---|---|---|
+| **Lab owner's PIN** | Settings → **Instruments** | Until one is set, anyone at this computer can widen limits, turn on auto mode and unlock **Hands on the sample** ([below](#the-lab-owners-pin)) |
+| **Lab roles** | Beside the PIN | Owner, operator or trainee; an operator or the owner confirms a trainee's yes ([below](#lab-roles)) |
+| Limits | **Lab** → **Set up…** → **Limits…**; **Protect this device…** | The lab's and each device's; nothing passes them ([below](#protecting-the-sample)) |
+| Auto mode | Under the message box | Off at every start; once a PIN is set, only with it ([below](#auto-mode)) |
+| **Lab config history…**, **Where my notifications go** | Settings → **Instruments** | Every change, with who made it; each widening one sent to the owner ([below](#the-lab-configs-history)) |
+
 ## The rules
 
 Every command passes through the `SafetyGate`, both direct commands (`get`, `set`, `raw`) and the steps of a plan.
@@ -151,7 +161,7 @@ instruments:
 
 ### The lab owner's PIN
 
-Everyone at the computer is equal, unless the lab sets an owner's PIN (Settings → **Instruments** → **Lab owner's PIN**, 4 to 12 digits; changing or removing it takes it). Once it is set, what widens Kelvin's reach over the instruments asks for it: widening an instrument's limits or taking one out, saving the lab config (its interlocks and watches), marking limits or a card reviewed, saving a card with a wider limit, safe value or rate than the card it replaces (Kelvin's own, for the lab's version of one), saving a reviewed card with other commands, or deleting a reviewed card, rolling any of these back to a version that widens ([below](#the-lab-configs-history)), turning on auto mode (also on the approval page), unlocking **Hands on the sample**, and lifting or changing a device's protection, including taking a protected device out. Narrowing never does: tightening a limit (**Limits…**), going back to asking, **Hands on the sample**, Stop, **Bring to safe**, protecting a device, a card back to draft. Five wrong tries lock it for five minutes. Kelvin keeps a salted hash of it in `~/Kelvin/owner.json`; no agent tool reaches any of this. On top of the PIN, the owner can give people roles.
+Everyone at the computer is equal, unless the lab sets an owner's PIN (Settings → **Instruments** → **Lab owner's PIN**, 4 to 12 digits; changing or removing it takes it). Once it is set, what widens Kelvin's reach over the instruments asks for it: widening an instrument's limits or taking one out, saving the lab config (its interlocks and watches), marking limits or a card reviewed, saving a card with a wider limit, safe value or rate than the card it replaces (Kelvin's own, for the lab's version of one), saving a reviewed card with other commands, or deleting a reviewed card, rolling any of these back to a version that widens ([below](#the-lab-configs-history)), turning on auto mode (also on the approval page), unlocking **Hands on the sample**, and lifting or changing a device's protection, including taking a protected device out. Narrowing never does: tightening a limit (**Limits…**), going back to asking, **Hands on the sample**, Stop, **Bring to safe**, protecting a device, a card back to draft. Five wrong tries lock it for five minutes. Kelvin keeps a salted hash of it in `~/Kelvin/owner.json`; no agent tool reaches any of this. While none is set, `lab_status` says so; with roles, it names them. On top of the PIN, the owner can give people roles.
 
 ### Lab roles
 

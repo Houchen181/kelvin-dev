@@ -2160,6 +2160,16 @@ class LabRuntime:
             if self.gate.auto:
                 lines.append("approvals: auto mode (a person turned it on): low-risk drive changes and runs go ahead "
                              "without asking; the rest still wait for a human")
+            try:   # who may widen the lab: a PI asked lab_status, and nothing said that nothing guards it
+                if self.owner is not None and not self.owner.is_set:
+                    lines.append("no lab owner's PIN: anyone at this computer can widen limits, turn on auto mode or "
+                                 "unlock Hands on the sample (Settings → Instruments → Lab owner's PIN sets one)")
+                elif self.roles is not None and self.roles.on:
+                    lines.append("lab roles: %s; anyone else is a trainee, whose yes an operator or the owner confirms"
+                                 % (", ".join("%s %s" % kv for kv in sorted(self.roles.all().items()))
+                                    or "none given now"))
+            except Exception:   # never a reason the look at the lab fails
+                pass
             lines += self.monitor.lines()   # alarms on, and those that cleared before anyone said Got it
             after = "AFTER THE STOP" if (self.incident or {}).get("kind") == "stop" else "AFTER KELVIN RESTARTED"
             lines += ["%s (the person sees this in the portal until they dismiss it): %s" % (after, line)
@@ -2187,7 +2197,11 @@ class LabRuntime:
         return run()
 
     def _programs_here(self) -> List[str]:
-        """Makers' programs on this computer that Kelvin drives as instruments, not yet in the lab."""
+        """Makers' programs on this computer that Kelvin drives as instruments, not yet in the lab: told once to each
+        chat (agent session), as the lab's notes are; every lab_status ended with it, in a graphene lab's too
+        (installed_software lists it always). The chat is the one asking (its viewer): in the portal lab_status is a
+        reading, never under its chat's name (attribution), so keyed on that the first chat to ask heard it for all,
+        or the chat holding the lab for another."""
         from .. import lightfield
         try:
             folder = lightfield.root() if sys.platform == "win32" else None
@@ -2196,6 +2210,11 @@ class LabRuntime:
         if folder is None or any(ic.address.startswith("lightfield://")
                                  for ic in self.lab.config.instruments.values()):
             return []
+        chat = getattr(self.viewer, "chat", None) or (self.attribution or {}).get("chat")
+        told = self._lab_told.setdefault(chat, set())
+        if ("program", "lightfield") in told:
+            return []
+        told.add(("program", "lightfield"))
         return ["LightField is installed here (%s): Kelvin drives its camera and spectrograph as an instrument, not "
                 "through its window: add_instrument with address lightfield:// (or lightfield://<experiment>) and "
                 "card princeton/lightfield" % folder]
