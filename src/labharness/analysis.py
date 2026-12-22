@@ -36,7 +36,7 @@ import math
 import re
 import time
 import warnings
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .cards import si, si_parts, trace_x
 
@@ -1669,6 +1669,36 @@ def dark(gate: Any, axes: Sequence[Dict[str, str]], setup: Any, start: Any, chai
         except Exception:
             shown = "0"
         out.append("the excitation %s was %s" % (source, shown))
+    return out
+
+
+def guard_columns(gate: Any, driven: Iterable[str], read: Dict[str, Sequence[Any]], rows: List[Dict[str, Any]],
+                  measures: Sequence[Dict[str, str]]) -> List[str]:
+    """A lab script's columns that are readings guarding what it drove (a gate's leakage: lab.set("smu.V", v);
+    record(V=v, I=lab.get("smu.I"))): one named after the guard, or one whose numbers are those the script read from
+    it. A script names its own columns, so its run never knew its I was the leakage that guards V, and was told to
+    "extend the range" (as analyze_run's guards). driven: the drives it set; read: each guard's readings, as read."""
+    keys: Set[str] = set()
+    for key in driven:
+        try:
+            inst, spec = gate.lab.resolve(key)
+            keys.update(g.key for g in inst.guards(spec.name))
+        except Exception:   # a card this lab no longer has
+            continue
+    if not keys:
+        return []
+
+    def tag(v: Any) -> float:   # the same number, written to a file and read back
+        return float("%.12g" % v)
+    seen = [{tag(v) for v in read.get(k) or () if _number(v)} for k in keys]
+    out = []
+    for m in measures:
+        if m.get("kind", "scalar") != "scalar":
+            continue
+        values = [tag(r[m["key"]]) for r in rows if _number(r.get(m["key"]))]
+        if m["key"] in keys or (len(values) >= 3 and any(s and sum(v in s for v in values) >= 0.8 * len(values)
+                                                         for s in seen)):
+            out.append(m["key"])
     return out
 
 

@@ -6,6 +6,7 @@ wiring"; a guarded leakage lost the headline to a flat thermometer; a Rabi was a
 themselves with a unit-dependent chi²; and a counter window past the end of its laser pulse passed the checks."""
 import math
 import re
+from pathlib import Path
 
 import pytest
 
@@ -172,6 +173,57 @@ def test_a_leakage_that_guards_the_sweep_is_never_told_to_extend_the_range():
     a = analyze_run(leakage_rows(), GATE, LEAK, {"status": "done", "points": 31, "guards": ["smu.I"]})
     assert a["assessment"].startswith("smu.I is linear in smu.V")
     assert "extend" not in a["next"] and "guards smu.V" in a["next"], a["next"]
+
+
+GUARDED_SCRIPT = """
+from kelvin import lab, record
+lab.set("smu.output", True)
+for k in range(11):
+    lab.set("smu.V", 0.3 * k)
+    record(V=0.3 * k, I=lab.get("smu.I"))
+lab.set("smu.V", 0)
+lab.set("smu.output", False)
+"""
+
+
+def test_a_scripts_leakage_column_is_known_as_the_guard_it_is(tmp_path):
+    """Alex's iv_sweep.py (lab.set("smu.V", v); record(V=v, I=lab.get("smu.I")), smu.I guarding smu.V): 'next: The
+    response is linear; extend the range to look for where it stops being linear.' A script names its own columns, so
+    its run never knew I was the gate's leakage."""
+    from test_script_runs import LAB, _python, write
+
+    from labharness import rundata, scriptrun
+    from labharness.analysis import guard_columns
+    from labharness.clock import SimClock
+    from labharness.eventlog import EventLog, RunStore
+    from labharness.gate import SafetyGate, ScriptedApprover
+    from labharness.homelab import builtin_registry
+    from labharness.lab import Lab
+    from labharness.labconfig import load_lab_config
+    from labharness.sim.twin import World, sim_backend_factory
+    guarded = LAB.replace("    rates: { V: 10 }\n",
+                          "    rates: { V: 10 }\n    guards:\n      V: [{ read: I, max_abs: 1 }]\n")
+    registry = builtin_registry()
+    clock = SimClock()
+    world = World(clock, 0)
+    lab = Lab(load_lab_config(guarded, registry), registry, sim_backend_factory(world), clock, world)
+    folder = tmp_path / "scripts"
+    folder.mkdir()
+    write(folder, "iv_sweep.py", GUARDED_SCRIPT)
+    gate = SafetyGate(lab, ScriptedApprover([True]), EventLog(None, lab.clock))
+    prep = scriptrun.prepare(lab, "iv_sweep.py", [folder], choose_python=_python)
+    request, grants, problems = scriptrun.approval(gate, prep)
+    assert not problems and gate.ask(request)
+    report = scriptrun.ScriptRun(gate, prep, RunStore(tmp_path / "runs"), grants, set(prep.found.unknown)).execute()
+    assert report.status == "done", report.message
+    assert rundata.load(Path(report.path)).meta.get("guards") == ["I"]   # kept: a re-analysis knows it too
+    if report.analysis["series"][0]["kind"] == "linear":
+        assert report.analysis["next"].startswith("I, the reading that guards V, is linear"), report.analysis["next"]
+    assert "extend the range" not in report.analysis["next"], report.analysis["next"]
+    rows = [{"V": 0.1 * k, "I": 1e-12 * k, "T": 4.2} for k in range(5)]   # its numbers are the ones read from smu.I
+    measures = [{"key": "I", "unit": "", "kind": "scalar"}, {"key": "T", "unit": "", "kind": "scalar"}]
+    assert guard_columns(gate, ["smu.V"], {"smu.I": [r["I"] for r in rows]}, rows, measures) == ["I"]
+    assert guard_columns(gate, ["laser.power"], {"smu.I": [r["I"] for r in rows]}, rows, measures) == []
 
 
 def test_an_imported_log_gets_no_advice_for_a_sweep_it_never_was():

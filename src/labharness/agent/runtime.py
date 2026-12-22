@@ -3053,6 +3053,11 @@ class LabRuntime:
         if column and column not in [m["key"] for m in cols["measures"]]:
             return "unknown column %r (have: %s)" % (column, ", ".join(m["key"] for m in cols["measures"]))
         derive = derived_readings(meta.get("chain"), meta.get("setup"), rec.snapshots.get("start"), cols["measures"])
+        commands = self._run_dir(run_id) / "commands.jsonl"   # a lab script's: what it set and read
+        if not meta.get("guards") and commands.is_file():
+            guarded = self._script_guards(commands, rows, cols["measures"])
+            if guarded:   # a lab script's run of before it kept them: its columns that guard what it drove
+                meta = dict(meta, guards=guarded)
         unlit = dark(self.gate, cols["axes"] + cols.get("set", []), meta.get("setup"), rec.snapshots.get("start"),
                      meta.get("chain"))
         a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
@@ -3061,6 +3066,30 @@ class LabRuntime:
         if accept:
             lines.append(self._accept_fit(run_id, rec.analysis or {}, a, model, by))
         return "\n".join(lines)
+
+    def _script_guards(self, path: Path, rows: List[Dict[str, Any]], measures: List[Dict[str, str]]) -> List[str]:
+        """A lab script's columns that guard what it drove, from its commands.jsonl (what it set, and what it read
+        from the lab's guard readings): analysis.guard_columns, for a script's run recorded before its run kept
+        them."""
+        from ..analysis import guard_columns
+        driven: Dict[str, None] = {}
+        read: Dict[str, List[Any]] = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(e, dict) or not e.get("ok") or not isinstance(e.get("key"), str):
+                        continue
+                    if e.get("action") in ("set", "no-change"):
+                        driven[e["key"]] = None
+                    elif e.get("action") == "read":
+                        read.setdefault(e["key"], []).append(e.get("value"))
+        except OSError:
+            return []
+        return guard_columns(self.gate, driven, read, rows, measures)
 
     def _accept_fit(self, run_id: str, kept: Dict[str, Any], new: Dict[str, Any], model: Optional[str],
                     by: str) -> str:
