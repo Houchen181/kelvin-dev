@@ -199,6 +199,7 @@ def export(rt: Any, runs: Optional[List[str]] = None, day: str = "", last: int =
             raise ValueError("day must be YYYY-MM-DD, today or yesterday")
     # only the runs, and the lab record, that whoever asks may see: unshared work of another project or chat is left
     # out (LabRuntime.viewing), and the record says how many runs
+    last = max(0, int(last or 0))   # 0 or less: not given (the latest run)
     ids, left = rt.picked(runs, day, last) if (runs or day or last) else rt.picked(last=1)
     if not ids and not day:
         raise KeyError("no runs yet" if not left else "no runs here: %d of unshared work (another project's or chat's) "

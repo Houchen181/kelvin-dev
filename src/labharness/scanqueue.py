@@ -772,18 +772,20 @@ def saved_queues(folder: Path) -> List[str]:
 
 
 def save_named(folder: Path, name: str, items: List[Item]) -> Path:
-    """A queue kept for later, as YAML: the items' texts, separated by ---."""
+    """A queue kept for later, as YAML: the items' texts, separated by ---, each with its note and its mark of text
+    from outside the lab (Item.outside), which it keeps when it is loaded again."""
     if not SAVED_NAME.match(name or ""):
         raise ValueError("name it with letters, digits, spaces, . _ -")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (name.strip() + ".yaml")
-    body = "\n---\n".join(("# note: %s\n" % i.note if i.note else "") + i.text.strip() for i in items)
+    body = "\n---\n".join(("# note: %s\n" % i.note if i.note else "") + (
+        "# outside: %s\n" % " ".join(i.outside.split()) if i.outside else "") + i.text.strip() for i in items)
     path.write_text(body + "\n", encoding="utf-8")
     return path
 
 
-def load_named(folder: Path, name: str) -> List[Tuple[str, str]]:
-    """[(text, note)] of a saved queue."""
+def load_named(folder: Path, name: str) -> List[Tuple[str, str, Optional[str]]]:
+    """[(text, note, outside)] of a saved queue."""
     path = folder / (str(name).strip() + ".yaml")
     if path.parent.resolve() != folder.resolve() or not path.exists():
         raise KeyError("no saved queue %r (have: %s)" % (name, ", ".join(saved_queues(folder)) or "none"))
@@ -792,9 +794,12 @@ def load_named(folder: Path, name: str) -> List[Tuple[str, str]]:
         part = part.strip()
         if not part:
             continue
-        note = ""
+        note, outside = "", None
         if part.startswith("# note: "):
             first, _, part = part.partition("\n")
             note = first[len("# note: "):]
-        out.append((part, note))
+        if part.startswith("# outside: "):
+            first, _, part = part.partition("\n")
+            outside = first[len("# outside: "):].strip() or None
+        out.append((part, note, outside))
     return out

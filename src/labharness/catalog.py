@@ -45,7 +45,8 @@ CREATE INDEX IF NOT EXISTS conditions_key ON conditions (key);
 CREATE INDEX IF NOT EXISTS results_run ON results (run_id);
 """
 SCHEMA_TEXT = """runs: one row per finished run. run_id, plan (its name), status (done, aborted, interrupted),
-  started and finished (ISO local time, e.g. 2026-10-24T15:30:12.123), duration_s, points, planned_points,
+  started and finished (ISO local time, e.g. 2026-10-24T15:30:12.123: compare with datetime('now', 'localtime',
+  '-1 hour') or date('now', 'localtime'), never a bare 'now', which is UTC), duration_s, points, planned_points,
   project and project_name, device and device_name (the sample), lab, simulated (1 for a lab of simulated instruments),
   operator, user, swept and measured (comma-separated column keys), assessment (the automatic analysis' verdict),
   reason (why it stopped early), card (the run's card as JSON: json_extract(card, '$.held') and so on), marks
@@ -388,6 +389,25 @@ class Catalog:
                 finally:
                     con.close()
         return self._mended(found)
+
+    def tally(self, since: str, skip: Iterable[str] = ()) -> Tuple[List[Tuple[Any, ...]], List[Tuple[Any, ...]]]:
+        """Every run started since then (as find's since, a time already as the catalog keeps it), counted by sample
+        and how it ended: [(device_name, status, n)]; and the flagged ones among them, newest first: [(flag, run_id)],
+        at most MAX_ROWS. skip: runs left out (unshared work the asker may not see)."""
+        where = "started >= ? AND run_id NOT IN (SELECT value FROM json_each(?))"
+        args = [since, json.dumps(sorted(skip))]
+
+        def counted() -> Tuple[List[Tuple[Any, ...]], List[Tuple[Any, ...]]]:
+            with _lock:
+                con = self._connect()
+                try:
+                    return (con.execute("SELECT device_name, status, count(*) FROM runs WHERE %s GROUP BY "
+                                        "device_name, status" % where, args).fetchall(),
+                            con.execute("SELECT flag, run_id FROM runs WHERE %s AND coalesce(flag, '') != '' ORDER BY "
+                                        "started DESC LIMIT ?" % where, args + [MAX_ROWS]).fetchall())
+                finally:
+                    con.close()
+        return self._mended(counted)
 
     def count(self) -> int:
         def counted() -> int:

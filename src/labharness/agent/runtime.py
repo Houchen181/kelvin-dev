@@ -783,6 +783,9 @@ class Viewer:
 _VIEWER: "contextvars.ContextVar[Optional[Viewer]]" = contextvars.ContextVar("kelvin_viewer", default=None)
 
 
+UNSHARED_ITEM = "an item of unshared work"   # a queue item a viewer may not see, in what is said of it
+
+
 def unshared_runs(n: int) -> str:
     return "%d run%s of unshared work (another project's or chat's)" % (n, "" if n == 1 else "s")
 
@@ -2193,7 +2196,9 @@ class LabRuntime:
             kept = self._kept(name) if held else {}
             parts = []
             for pname, v in values.items():
-                spec = card.params[pname]
+                spec = card.params.get(pname)
+                if spec is None:   # read under the card it had before (reconnected, changed, or added again)
+                    continue
                 if isinstance(v, str) and v.startswith("ERROR"):
                     parts.append("%s ERROR" % pname)
                     continue
@@ -3162,7 +3167,7 @@ class LabRuntime:
 
     def list_runs(self, limit: int = 10) -> str:
         lines = []
-        runs, hidden = self._runs_seen(limit)
+        runs, hidden = self._runs_seen(int(limit) if int(limit or 0) > 0 else 10)   # 0 or less: as if not given
         for r in runs:
             if r["status"] in ("unfinished", "running"):
                 lines.append("%s: %s" % (r["run_id"], r["status"]))
@@ -3848,7 +3853,10 @@ class LabRuntime:
                 found.append((hits, str(when or ""), "[%s] %s" % (kind, line)))
         if not want or "runs" in want:
             try:
-                for r in self._fresh_catalog().find(limit=200, skip=self._hidden_runs(), text=words[0]):
+                cat, hidden = self._fresh_catalog(), self._hidden_runs()
+                rows = {r["run_id"]: r for w in dict.fromkeys(words)   # a run any word finds, as for the rest
+                        for r in cat.find(limit=200, skip=hidden, text=w)}
+                for r in rows.values():
                     consider("runs", r.get("started"), "%s: %s, %s%s" % (
                         r["run_id"], r.get("plan"), r.get("status"), ", flagged " + r["flag"] if r.get("flag") else ""),
                         " ".join(str(r.get(k) or "") for k in ("run_id", "plan", "device_name", "project_name",
@@ -3912,23 +3920,22 @@ class LabRuntime:
             start = _catalog._time(since or "7d", False)
         except ValueError as e:
             return "not a time: %s" % e
-        try:
-            rows = [r for r in self._fresh_catalog().find(limit=200, skip=self._hidden_runs(), since=start[:19])]
+        try:   # every run counted, not the newest 200 a search answers with (a busy queue makes more in a day)
+            counts, flagged = self._fresh_catalog().tally(start, skip=self._hidden_runs())
         except Exception as e:
             return "the catalog can't be read now: %s" % e
         lines = ["since %s:" % start[:16].replace("T", " ")]
-        by_sample: Dict[str, List[Dict[str, Any]]] = {}
-        for r in rows:
-            by_sample.setdefault(r.get("device_name") or "no sample", []).append(r)
-        for sample, rs in sorted(by_sample.items()):
-            ended = {}
-            for r in rs:
-                ended[r.get("status")] = ended.get(r.get("status"), 0) + 1
-            lines.append("- %s: %d run%s (%s)" % (sample, len(rs), "" if len(rs) == 1 else "s",
+        by_sample: Dict[str, Dict[str, int]] = {}
+        for sample, status, n in counts:
+            ended = by_sample.setdefault(sample or "no sample", {})
+            ended[status] = ended.get(status, 0) + n
+        for sample, ended in sorted(by_sample.items()):
+            total = sum(ended.values())
+            lines.append("- %s: %d run%s (%s)" % (sample, total, "" if total == 1 else "s",
                                                    ", ".join("%d %s" % (n, s) for s, n in sorted(ended.items()))))
-        flagged = [r for r in rows if r.get("flag")]
         if flagged:
-            lines.append("- flagged: " + "; ".join("%s [run:%s]" % (r["flag"], r["run_id"]) for r in flagged[:12]))
+            lines.append("- flagged: " + "; ".join("%s [run:%s]" % (flag, run) for flag, run in flagged[:12]) + (
+                "; %d more" % (len(flagged) - 12) if len(flagged) > 12 else ""))
         events = [e for e in self.seen_events(self.gate.log.events()) if str(e.get("wall", "")) >= start]
         checks = [e for e in events if e.get("type") == "procedure_step"]
         for e in checks[-8:]:
@@ -5322,9 +5329,14 @@ class LabRuntime:
 
     def queue_edit(self, ref: Any, text: str, by: str = "agent") -> str:
         """A waiting or finished item's new text, checked first. A step restoring the settings another item ran with
-        is never edited (ScanQueue.edit): for the agent's tool and the Queue pane alike, whatever the new text."""
+        is never edited (ScanQueue.edit): for the agent's tool and the Queue pane alike, whatever the new text. An
+        item of unshared work the viewer may not see is never rewritten (it would run as that work, filed as it is);
+        one a model rewrites after text from outside the lab carries that, as one it queues does (Item.outside)."""
         try:
             found = self.queue.find(ref)
+            unseen = self._unseen_item(found)
+            if unseen:
+                return unseen
             if found.restores:
                 return "not changed: %s restores the settings another item ran with, so it isn't edited: remove it " \
                        "and its item, then use Run again" % found.name
@@ -5333,8 +5345,12 @@ class LabRuntime:
             if problems:
                 return "not changed: " + "; ".join(problems[:5])
             run = self._version_marks(text)
+            read = None if by == "human" else self.attribution.get("outside") or self._outside_read()
             with self.queue.lock:
                 item = self.queue.edit(ref, text)
+                if read and not item.outside:   # a model's new text, after it read text from outside the lab
+                    item.outside = read
+                    self.queue.save()
                 if run:   # a script's version now: its run's marks as well, as queue_add files it
                     whose = self._with_marks(dict(item.whose(), legacy=item.legacy), run)
                     for k in ("project", "chat", "folder", "rules"):
@@ -5346,6 +5362,14 @@ class LabRuntime:
             return "not changed: %s" % (e.args[0] if e.args else e)
         self.gate.log.write("queue_edit", by=by, item=item.id, name=item.name)
         return "changed %s\n%s" % (item.name, self._queue_text())
+
+    def _unseen_item(self, item: Item) -> Optional[str]:
+        """Why the viewer of this thread doesn't change this item's text: it is unshared work the viewer may not see
+        (another project's or chat's), which would then run as that work, filed as it is; None when it may."""
+        if self.may_see(item.whose()):
+            return None
+        return ("not changed: #%d is an item of unshared work (another project's or chat's), changed only from its "
+                "own chats or the Sequence pane" % (self.queue.items.index(item) + 1))
 
     def queue_fields(self, ref: Any) -> Dict[str, Any]:
         """An item as written, read as its mapping, for a person on this computer: the Runs panel's step row shows a
@@ -5431,13 +5455,14 @@ class LabRuntime:
                 except ValueError as e:
                     return "not changed: %s" % e
         self.gate.log.write("queue_skip", by=by, item=item.id, name=item.name, running=running or None)
+        name = item.name if self.may_see(item.whose()) else UNSHARED_ITEM   # never named outside its work
         if not running:
-            return "skipped %s" % item.name
+            return "skipped %s" % name
         still = self.still_after_stop()   # a skip ends a wait on an instrument within a moment: said as it is
         if still:
             return ("skipping %s: it hasn't ended yet, it waits for %s; it ends as soon as that does, and the queue "
-                    "goes on" % (item.name, still))
-        return "skipping %s: it ends now, and the queue goes on" % item.name
+                    "goes on" % (name, still))
+        return "skipping %s: it ends now, and the queue goes on" % name
 
     def queue_duplicate(self, ref: Any, by: str = "agent") -> str:
         """A copy of an item right after it, waiting: the same text and note, filed as it is (whose work it is)."""
@@ -5447,7 +5472,8 @@ class LabRuntime:
             return "not changed: %s" % (e.args[0] if e.args else e)
         self.gate.log.write("queue_duplicate", by=by, item=copy.id, name=copy.name,
                             position=self.queue.items.index(copy) + 1)
-        return "duplicated %s as #%d" % (copy.name, self.queue.items.index(copy) + 1)
+        return "duplicated %s as #%d" % (copy.name if self.may_see(copy.whose()) else UNSHARED_ITEM,
+                                         self.queue.items.index(copy) + 1)
 
     def queue_params(self, ref: Any, params: Optional[Dict[str, Any]] = None, wait: Any = None,
                      sets: Optional[Dict[str, Any]] = None, by: str = "agent") -> str:
@@ -5461,6 +5487,9 @@ class LabRuntime:
             item = self.queue.find(ref)
         except KeyError as e:
             return "not changed: %s" % e.args[0]
+        unseen = self._unseen_item(item)
+        if unseen:
+            return unseen
         if item.status == "running":
             return "not changed: %s is running; its values can change after it finishes" % item.name
         if params is not None and not (isinstance(params, dict) and all(isinstance(k, str) for k in params)):
@@ -5586,11 +5615,18 @@ class LabRuntime:
         fit a saved queue's name."""
         from ..scanqueue import saved_name
         name = str(name or "").strip() or saved_name(self.queue.name)
+        items = self.queue.waiting() or list(self.queue.items)
+        cache: Dict[Any, Any] = {}
+        seen = [i for i in items if self.may_see(i.whose(), cache)]   # a saved queue is everyone's to load
+        left = len(items) - len(seen)
+        if left and not seen:
+            return "not saved: every item is unshared work (another project's or chat's)"
         try:
-            path = save_named(self.data_dir / "queues", name, self.queue.waiting() or list(self.queue.items))
+            path = save_named(self.data_dir / "queues", name, seen)
         except (ValueError, OSError) as e:
             return "not saved: %s" % e
-        return "saved the queue as %s" % path.name
+        return "saved the queue as %s%s" % (path.name, " (%d item%s of unshared work left out)" % (
+            left, "" if left == 1 else "s") if left else "")
 
     def queue_load(self, name: str, by: str = "agent") -> str:
         """A saved queue's items, added at the end, each checked; into an empty queue it takes the saved name too."""
@@ -5600,8 +5636,12 @@ class LabRuntime:
             return e.args[0]
         empty = not self.queue.items
         added, problems = 0, []
-        for text, note in entries:
-            out = self.queue_add(text, None, note, by)
+        for text, note, outside in entries:
+            if outside:   # queued after text from outside the lab, when it was saved: it still is (Item.outside)
+                with self.attributed(dict(self.attribution, outside=self.attribution.get("outside") or outside)):
+                    out = self.queue_add(text, None, note, by)
+            else:
+                out = self.queue_add(text, None, note, by)
             if out.startswith("not added"):
                 problems.append(out)
             else:
@@ -7436,7 +7476,13 @@ class LabRuntime:
         store = Chains(self.data_dir)
         dev_id, dev_name = (None, None) if device.strip().lower() == "setup" else self._chain_device(device)
         whose = dev_name or "the setup"
+        # every later run of the device carries it, and its analysis turns voltages into resistance with it: a record
+        # that outlasts the chat, kept or forgotten by the AI after text that could steer it only as a person says
         if remove:
+            found = store.get(dev_id, dev_name, fallback=False)
+            if found is not None and self._record_ok("Forget the measurement chain of %s?" % whose,
+                                                     lines(found["chain"])):
+                return "declined: the person kept the measurement chain of %s" % whose
             gone = store.remove(dev_id, dev_name)
             if gone:
                 self.gate.log.write("chain", by=by, device=dev_name, removed=True)
@@ -7448,6 +7494,9 @@ class LabRuntime:
                 return "not recorded: %s" % e
             unknown = [k for k in [kept.get("excitation", {}).get("source")] + list(kept.get("readings") or {})
                        if k and self._spec(k) is None]
+            refused = self._record_ok("Keep this measurement chain for %s?" % whose, lines(kept))
+            if refused:
+                return refused
             store.put(kept, dev_id, dev_name, by)
             self.gate.log.write("chain", by=by, device=dev_name, chain=kept)
             return "\n".join(["recorded the measurement chain of %s; every run of it from now on carries it:" % whose]
@@ -12189,7 +12238,8 @@ class LabRuntime:
         return self.picked(runs, day, last)[0]
 
     def picked(self, runs: Optional[List[str]] = None, day: str = "", last: int = 0) -> Tuple[List[str], int]:
-        """pick_runs, and how many runs of unshared work a day's or the latest left out."""
+        """pick_runs, and how many runs of unshared work a day's or the latest left out. last 0 or less: not given."""
+        last = max(0, int(last or 0))
         if _VIEWER.get() is None:
             return pick_runs(self.runs, runs, day, last), 0
         if runs:
@@ -12517,6 +12567,7 @@ class LabRuntime:
                     project: Optional[str] = None, pages: int = 0) -> str:
         """The make_report tool's answer. kind runs (default): the runs chosen, or today's, or else the latest.
         kind project: the project's master report, rewritten now; device: that sample's report; scan: a run's own."""
+        last = max(0, int(last or 0))   # 0 or less: not given (today's, or else the latest)
         if kind in ("project", "device"):
             if fmt not in ("pdf", "pptx", "both"):
                 return "no report: format must be pdf, pptx or both"

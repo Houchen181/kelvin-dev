@@ -2387,7 +2387,7 @@ class ChatAgent:
                                                             args))
         if name == "analyze":
             return _without_opinion(await self._analyze(args, emit))
-        if name in QUEUE_FILED or name == "stop_run":
+        if name in QUEUE_FILED or name in ("stop_run", "queue_edit"):
             if not isinstance(args, dict):
                 return "the arguments were not valid JSON; send the call again", True, None
             return _without_opinion(await asyncio.to_thread(self._beside_the_lab, chat, name, args))
@@ -2410,7 +2410,8 @@ class ChatAgent:
     def _beside_the_lab(self, chat: Dict[str, Any], name: str, args: Dict[str, Any]) -> Tuple[str, bool]:
         """queue_add and queue_load, filed under this chat (its project, folder, incognito) as its runs are, though
         they go beside another chat's call that changes the lab, whose chat the lab's own attribution names
-        meanwhile; stop_run, said to be this chat's in the record."""
+        meanwhile; queue_edit, with what this chat read (an item stays filed as it was); stop_run, said to be this
+        chat's in the record."""
         rt = self.runtime
         if name == "stop_run":
             return rt.stop_work(str(args.get("reason") or ""), by="agent (in “%s”)" % chat.get("title", "a chat")), False
@@ -2420,6 +2421,9 @@ class ChatAgent:
             if name == "queue_load":
                 text = rt.queue_load(str(args.get("name") or ""))
                 return text, not text.startswith("added")
+            if name == "queue_edit":
+                text = rt.queue_edit(str(args.get("item") or ""), str(args.get("text") or ""))
+                return text, text.startswith("not changed")
             try:
                 position = int(args["position"]) if args.get("position") not in (None, "") else None
             except (TypeError, ValueError):
