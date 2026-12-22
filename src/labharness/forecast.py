@@ -884,7 +884,10 @@ class Forecast:
         return missing + self.retries + self.unknown
 
     def _uncounted(self) -> List[str]:
-        missing = self.not_counted()
+        counts: Dict[str, int] = {}   # each once, counted: a queue's card once listed one stabilize six times
+        for m in self.not_counted():
+            counts[m] = counts.get(m, 0) + 1
+        missing = ["%s (×%d)" % (m, n) if n > 1 else m for m, n in counts.items()]
         if not missing:
             return []
         return ["Not in %s: %s" % ("the ~" + _dur(self.seconds) if self.seconds >= 1 else "its time", "; ".join(missing))]

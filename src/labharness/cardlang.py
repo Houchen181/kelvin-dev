@@ -93,6 +93,10 @@ _ZH_PARTS = _rules([
     (r"(\|\S+\| > [^(]+?) \(now (.+?)\)", "{1}（当前 {2}）"),
     # a level whose output is off, and what a set point sets off (gate.trips)
     (_K + r" is (.+?), so " + _K + r" won't reach the sample", "{1} 为 {2}，所以 {3} 不会作用到样品上"),
+    (_K + r" is (.+?), so nothing brings (\w+) \((.+?)\) to (.+?): Kelvin sets " + _K + r" back to where (\w+) is at "
+     r"once \(switch " + _K + r" on first, or set both in one plan's setup\)",
+     "{1} 为 {2}，所以没有什么能把 {3}（{4}）带到 {5}：Kelvin 会立即把 {6} 设回 {7} 现在的值（先打开 {8}，或在同一个计划的"
+     "准备步骤中同时设置两者）"),
     (_K + r": (at .+)", "{1}：{t2}"),
     (r"at (.+?), " + _K + r"'s guard \((.+)\) fails while " + _K + r" is (.+)",
      "在 {1} 时，{2} 的保护（{3}）不再满足，而 {4} 为 {t5}"),

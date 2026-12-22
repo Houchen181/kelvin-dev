@@ -668,6 +668,8 @@ class SafetyGate:
             g = self._guard_text(inst, spec)
             if g:
                 bits.append(g)
+            if spec.is_drive:   # the lab config's rules on it, which once had to be read in the lab config itself
+                bits += self._rules_of(inst, spec)
             if spec.set_cmd is None:
                 bits.append("read-only")
             if spec.get_before:
@@ -680,6 +682,33 @@ class SafetyGate:
             from .techniques import describe as techniques_of
             lines += techniques_of(card)
         return "\n".join(lines)
+
+    def _rules_of(self, inst: Instrument, spec: ParamSpec) -> List[str]:
+        """What the lab config says of a drive, for describe: its interlocks, the lab watches that send it to safe,
+        whether a stop holds it, and what auto mode may do with it. Nothing is read."""
+        key = "%s.%s" % (inst.name, spec.name)
+        config = self.lab.config
+        out = ["interlock: needs %s" % lock.require.text for lock in config.interlocks if lock.drive == key]
+        for w in config.watches:
+            for instr, param, safe in w["then"]:
+                if "%s.%s" % (instr, param) == key:
+                    try:
+                        rspec = self.lab.resolve(w["read"])[1]
+                    except KeyError:
+                        continue
+                    edge = ("above %s" % rspec.show(w["above"]) if w.get("above") is not None else
+                            "below %s" % rspec.show(w["below"]) if w.get("below") is not None else "out of range")
+                    out.append("a lab watch sets it %s when %s is %s%s%s" % (
+                        spec.show(safe), w["read"], edge, " for %s" % _dur(w["for"]) if w.get("for") else "",
+                        " and stops the run" if w.get("stop_run") else ""))
+        if config.safe_actions.get(key) == "hold":
+            out.append("held where it is on a stop (safe_actions)")
+        rule = inst.config.auto.get(spec.name, inst.config.auto.get("*"))
+        if rule == "never":
+            out.append("auto: never")
+        elif isinstance(rule, Allowed):
+            out.append("auto: %s" % rule.show(spec))
+        return out
 
     def status(self) -> Dict[str, Dict[str, Any]]:
         return self.lab.snapshot()
@@ -1008,6 +1037,10 @@ class SafetyGate:
         def shown(inst: Instrument, spec: ParamSpec, current: Any, values: List[Any], why: str = "") -> List[str]:
             key = "%s.%s" % (inst.name, spec.name)
             uses = Allowed.of(spec, values).show(spec)
+            on = [v for v in values if spec.distance(v) > 0] if spec.is_drive and spec.type == "bool" else []
+            if on and spec.distance(values[-1]) == 0:   # a switch on, then off: not "off, on, toward its safe value"
+                uses, why = "%s for the run, %s at the end" % (spec.show(on[0]), spec.show(values[-1])), \
+                    "" if why == "toward its safe value" else why
             bits = ["%s: now %s, %s uses %s%s" % (key, spec.show(current), noun, uses, ", " + why if why else "")]
             if spec.ramp == "gate":
                 bits.append("ramp %s %s/s" % (num(inst.rate(spec.name)), spec.unit))
@@ -1203,14 +1236,15 @@ class SafetyGate:
                 # after the Stop, and a queued one ramped a gate to 8 V "(queue approval)"
                 stopped = self.stopped_since_work()
                 how = None if stopped else self._covered(inst, spec, target, envelope=not unsure)
-                dark = self._dark(inst, spec, target) if direct or how is None else ""
+                dark = self._dark(inst, spec, target, wait) if direct or how is None else ""
                 tripped, acts = self.trips(key, [target], stops="this change" if wait else "") \
                     if direct or how is None else ([], False)
                 applies, applied_trips = self._applies(inst, spec, target)
                 tripped = tripped + [t for t in applied_trips if t not in tripped]
-                if how is None:   # the move (and whether it reaches the sample), what it sets off, what it undoes
+                if how is None:   # the move (and whether it reaches the sample), what it sets off, what it undoes;
+                    # an output's own line says what it applies already (_describe_move): one "it applies" a card
                     move = "; ".join([self._describe_move(inst, spec, current, target)] + ([dark] if dark else [])
-                                     + ([applies] if applies else []))
+                                     + ([applies] if applies and not spec.enables else []))
                     title, why = self._asking(inst, undo)   # its interlock, read now: a card once said nothing of
                     # T_sample < 10 with the sample at 9.99 K, and the change was refused once it was answered
                     request = ApprovalRequest(title, why + [move] + self._interlock_text(key)
@@ -1274,19 +1308,35 @@ class SafetyGate:
             return "", []
         bits: List[str] = []
         trips: List[str] = []
-        for dep in self._applied_by(inst, spec):
-            dep_name = dep.name
+        deps, via = self._applied_by(inst, spec), None
+        if not deps and spec.applies_when and spec.type in ("bool", "enum"):   # a shutter: what the switch it works
+            # with applies passes through it (a shutter's card once didn't say that 20 mW would reach the sample)
+            switch = inst.card.params.get(spec.applies_when)
             try:
-                level = self._current(inst, dep)
+                state = self._current(inst, switch) if switch is not None else None
+            except Exception:
+                state = None
+            if state is not None and switch.distance(state) > 0:
+                deps, via = [d for d in self._applied_by(inst, switch) if d.name != spec.name], switch
+        asked = self._asked or {}
+        for dep in deps:
+            key = "%s.%s" % (inst.name, dep.name)
+            if dep.name in spec.enables and key not in asked:
+                continue   # parked at its safe value first (_move), as the card's own line says (forecast.applies)
+            try:
+                level = asked[key] if dep.name in spec.enables else self._current(inst, dep)
             except Exception:
                 level = None
             if level is None or dep.distance(level) == 0:
                 continue
-            bits.append("%s.%s %s" % (inst.name, dep_name, dep.show(level)))
+            bits.append("%s %s" % (key, dep.show(level)))
             try:
-                trips += self.trips("%s.%s" % (inst.name, dep_name), [level])[0]
+                trips += self.trips(key, [level])[0]
             except Exception:
                 pass
+        if via is not None:
+            return ("%s.%s is %s, so %s reach%s the sample" % (inst.name, via.name, via.show(state), ", ".join(bits),
+                                                              "es" if len(bits) == 1 else "") if bits else ""), trips
         return ("it applies %s" % ", ".join(bits) if bits else ""), trips
 
     def _changed_while_asked(self, inst: Instrument, spec: ParamSpec, key: str, current: Any,
@@ -1346,9 +1396,12 @@ class SafetyGate:
         why = {"vendor": "the instrument's own range, from its card %s; the lab config sets none tighter" % inst.card.id,
                "lab": "a person changes them with Limits… in Lab → Set up…"}.get(
                    src, "the protection a person set for the mounted device")
+        unit = " " + spec.unit if spec.unit else ""
+        shown = spec.show(target)
+        if shown != num(target) + unit:   # in the limits' unit too: "-750 µm is outside [0, 300] mm" read as inside
+            shown += " (%s%s)" % (num(target), unit)
         return "%s.%s %s is outside %s limits [%s, %s]%s (%s)" % (
-            inst.name, spec.name, spec.show(target), inst.limits_where(spec.name),
-            num(lim[0]), num(lim[1]), " " + spec.unit if spec.unit else "", why)
+            inst.name, spec.name, shown, inst.limits_where(spec.name), num(lim[0]), num(lim[1]), unit, why)
 
     def _range_problem(self, inst: Instrument, owner: ParamSpec, spec: ParamSpec, target: Any) -> Optional[str]:
         """A source's range (or its autorange) changes only while the source's level is at safe: a range change
@@ -1678,12 +1731,18 @@ class SafetyGate:
             if w["read"] not in feeds:
                 continue
             rspec = self.lab.resolve(w["read"])[1]
+            # the first value of the run's that sets it off, and how many come before it: an R(T) card from 10 to
+            # 300 K said the watch stopped the run "at 300 K", where it would stop after its first point
             if w.get("above") is not None and max(nums) >= w["above"]:
-                at, edge = max(nums), "above %s" % rspec.show(w["above"])
+                at, edge = next(v for v in nums if v >= w["above"]), "above %s" % rspec.show(w["above"])
             elif w.get("below") is not None and min(nums) <= w["below"]:
-                at, edge = min(nums), "below %s" % rspec.show(w["below"])
+                at, edge = next(v for v in nums if v <= w["below"]), "below %s" % rspec.show(w["below"])
             else:
                 continue
+            before = nums.index(at)
+            where = "" if len(nums) < 2 else " (%s; the watch's range is the lab config's)" % (
+                "the first of its %d values" % len(nums) if not before else "value %d of %d, so %d come%s before it"
+                % (before + 1, len(nums), before, "s" if before == 1 else ""))
             offs = []
             for instr, param, safe in w["then"]:
                 dkey = "%s.%s" % (instr, param)
@@ -1691,8 +1750,8 @@ class SafetyGate:
                     offs.append("%s %s" % (dkey, self.lab.resolve(dkey)[1].show(safe)))
             stopping = ["stops " + stops] if stops and w["stop_run"] else []
             does = (["sets " + ", ".join(offs)] if offs else []) + stopping
-            lines.append("at %s, the lab watch on %s (%s) %s" % (rspec.show(at), w["read"], edge,
-                                                                 " and ".join(does) if does else "raises an alarm"))
+            lines.append("at %s%s, the lab watch on %s (%s) %s" % (rspec.show(at), where, w["read"], edge,
+                                                                   " and ".join(does) if does else "raises an alarm"))
             acts = acts or bool(does)
         return lines, acts
 
@@ -1700,7 +1759,12 @@ class SafetyGate:
         """Its guards, each once (a lab's and a mounted device's alike); now: with each reading as it is now, for a
         card (a laser ramp was approved with the sample already past its guard)."""
         parts: List[str] = []
+        tightest: Dict[str, float] = {}   # a lab's and a mounted device's guard on one reading: only the tighter trips
         for g in inst.guards(spec.name):
+            tightest[g.key] = min(tightest.get(g.key, math.inf), g.max_abs)
+        for g in inst.guards(spec.name):
+            if g.max_abs > tightest[g.key]:
+                continue
             gspec = self.lab.instruments[g.instr].spec(g.param)
             text = "|%s| > %s%s" % (g.key, num(g.max_abs), " " + gspec.unit if gspec.unit else "")
             if text in parts or any(p.startswith(text + " (") for p in parts):
@@ -1731,9 +1795,11 @@ class SafetyGate:
                         % (inst.name, spec.name, g.key, gspec.show(g.max_abs), gspec.show(abs(val))))
         return None
 
-    def _dark(self, inst: Instrument, spec: ParamSpec, target: Any) -> str:
+    def _dark(self, inst: Instrument, spec: ParamSpec, target: Any, wait: bool = False) -> str:
         """A level set away from safe while the switch that applies it is off: it doesn't reach the sample (a gate set
-        to 5 V with its output off was then read as if at 5 V). "" otherwise."""
+        to 5 V with its output off was then read as if at 5 V). "" otherwise. wait: the change waits for its reading,
+        so a set point whose heater is off is set back at once (_wait): its card says so, before the yes (a set point
+        approved at 2 K was set back to 1.6 K, the card having said only that it wouldn't reach the sample)."""
         switch = self._switch_of(inst, spec)
         if switch is None or spec.distance(target) == 0:
             return ""
@@ -1743,6 +1809,15 @@ class SafetyGate:
             return ""
         if state is None or switch.distance(state) > 0:
             return ""
+        if wait and spec.ramp == "instrument" and spec.readback and spec.numeric and switch.name == spec.applies_when:
+            try:
+                there = inst.spec(spec.readback).show(inst.read(spec.readback))
+            except Exception:
+                there = "?"
+            return ("%s.%s is %s, so nothing brings %s (%s) to %s: Kelvin sets %s.%s back to where %s is at once "
+                    "(switch %s.%s on first, or set both in one plan's setup)" % (
+                        inst.name, switch.name, switch.show(state), spec.readback, there, spec.show(target), inst.name,
+                        spec.name, spec.readback, inst.name, switch.name))
         return "%s.%s is %s, so %s.%s won't reach the sample" % (inst.name, switch.name, switch.show(state), inst.name,
                                                                  spec.name)
 

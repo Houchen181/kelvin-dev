@@ -296,3 +296,115 @@ def test_the_unlock_says_what_hands_on_the_sample_set_to_safe_and_left_there(tmp
     assert said.startswith("still at the safe values Hands on the sample set"), said
     assert "smu.compliance_I 1 nA (was 100 µA)" in said and "vna.power -90 dBm (was -30 dBm)" in said
     assert "smu.output off (was on)" in said and rt.lab.read("smu", "compliance_I") == 1e-9
+
+
+# ------------------------------------------------------------------- S13. a set point's card with its heater off
+
+def test_a_set_points_card_says_it_is_set_back_while_its_heater_is_off(lab, make_gate):
+    """Tomás approved tc.setpoint 2 K with the heater off; it was set back to 1.6 K, and the card had said only that
+    it wouldn't reach the sample. The card says it is set back at once, and what to do instead."""
+    gate, approver = make_gate([True])
+    r = gate.set("tc", "setpoint", 2.0)
+    assert not r.ok and "set back to" in r.message
+    [card] = approver.requests
+    assert "tc.heater_range is off, so nothing brings T_sample (1.6" in card.items[0], card.items
+    assert "Kelvin sets tc.setpoint back to where T_sample is at once (switch tc.heater_range on first" in card.items[0]
+
+
+def test_a_levels_card_with_its_output_off_still_says_it_wont_reach_the_sample(lab, make_gate):
+    gate, approver = make_gate([True])
+    assert gate.set("smu", "V", 1.0).ok
+    assert "smu.output is off, so smu.V won't reach the sample" in approver.requests[0].items[0]
+
+
+# ------------------------------------------------------------------- S18. where a lab watch stops a sweep
+
+def test_a_card_says_which_value_sets_a_lab_watch_off_and_how_many_come_before_it(lab, make_engine):
+    """Okafor's R(T) card from 10 to 300 K said "at 300 K, the lab watch on tc.T_sample (above 20 K) stops the run":
+    it would stop after its first point, and the card gave no hint where the watch is set."""
+    engine, gate, approver = make_engine([False])
+    plan = dict(plan="R_of_T", setup={"tc.heater_range": "low"},
+                sweep={"tc.setpoint": {"values": [10 + 14.5 * k for k in range(21)]}}, measure=["lockin.X"])
+    assert engine.run(plan).status == "declined"
+    [card] = approver.requests
+    line = next(i for i in card.items if "the lab watch on tc.T_sample" in i)
+    assert line == "tc.setpoint: at 24.5 K (value 2 of 21, so 1 comes before it; the watch's range is the lab " \
+                   "config's), the lab watch on tc.T_sample (above 20 K) stops the run", line
+
+
+# ------------------------------------------------------------------- S19. the cards' wording
+
+def test_a_switch_the_run_turns_on_then_off_is_said_so(lab, make_engine):
+    """Mei's card: "smu.output: now on, plan uses off, on, toward its safe value"."""
+    engine, gate, approver = make_engine([False])
+    plan = dict(plan="iv", setup={"smu.output": "on"}, sweep={"smu.V": {"values": [0, 1]}}, measure=["smu.I"],
+                after={"smu.V": 0, "smu.output": "off"})
+    assert engine.run(plan).status == "declined"
+    text = str(approver.requests[0])
+    assert "smu.output: now off, plan uses on for the run, off at the end" in text, text
+
+
+def test_only_the_tighter_of_two_guards_on_one_reading_is_shown(lab, make_gate):
+    """Mei's card: "stops if |smu.I| > 1e-09 A … or |smu.I| > 2e-09 A" (the lab's guard and the device's)."""
+    from labharness.labconfig import Guard
+    gate, approver = make_gate([False])
+    lab.instruments["smu"].device_guards = {"V": [Guard("smu", "I", 2e-9)]}
+    text = gate._guard_text(lab.instruments["smu"], lab.instruments["smu"].spec("V"))
+    assert text == "stops if |smu.I| > 1e-09 A", text
+
+
+def test_a_line_the_duration_leaves_out_is_said_once_with_how_often(lab, make_engine):
+    """Tomás's queue card listed "tc.T_sample's stabilize (counted at its 2.0 min, up to 60.0 min)" six times."""
+    from labharness.forecast import Forecast
+    engine, gate, approver = make_engine([])
+    forecast = Forecast(engine, "the queue")
+    forecast.waits += ["tc.T_sample's stabilize (counted at its 2.0 min, up to 60.0 min)"] * 6
+    assert forecast._uncounted() == ["Not in its time: tc.T_sample's stabilize (counted at its 2.0 min, up to 60.0 "
+                                     "min) (×6)"]
+
+
+def test_a_limit_refusal_gives_the_value_in_the_limits_unit_too(lab, make_gate):
+    """Kenji: "-750 µm is outside [0, 300] mm" read as a value inside them."""
+    gate, approver = make_gate([])
+    r = gate.set("lockin", "amplitude", 1.5)
+    assert "lockin.amplitude 1.5 V is outside" in r.message                  # one unit: as before
+    lab.config.instruments["smu"].limits["compliance_I"] = (1e-9, 1e-4)
+    r = gate.set("smu", "compliance_I", 1e-3)
+    assert "smu.compliance_I 1 mA (0.001 A) is outside the lab config's limits [1e-09, 0.0001] A" in r.message, r.message
+
+
+# ------------------------------------------------------------------- S11. one "it applies", and what a shutter lets through
+
+def test_an_emission_cards_says_what_it_applies_once(lab, make_gate):
+    """Lindqvist's card: "it applies laser.power at 0 mW (its safe value, set first) and laser.shutter at open (as it is
+    now); it applies laser.power 2 mW, laser.shutter open", and then the power was 0 mW."""
+    gate, approver = make_gate([True, True, True])
+    assert gate.set("laser", "power", 2).ok and gate.set("laser", "shutter", True).ok
+    assert gate.set("laser", "emission", True).ok and lab.read("laser", "power") == 0
+    [line] = approver.requests[-1].items
+    assert line.count("it applies") == 1 and "laser.power 2 mW" not in line, line
+    assert "it applies laser.power at 0 mW (its safe value, set first)" in line
+
+
+def test_a_shutters_card_says_what_reaches_the_sample_through_it(lab, make_gate):
+    """Kenji: the shutter-open card didn't say 20 mW would reach the sample."""
+    gate, approver = make_gate([False])
+    lab.instruments["laser"].backend.state.update(emission=True, power=20.0, shutter=False)
+    assert gate.set("laser", "shutter", True).action == "declined"
+    assert approver.requests[-1].items[0] == \
+        "laser.shutter closed → open; laser.emission is on, so laser.power 20 mW reaches the sample"
+
+
+# ------------------------------------------------------------------- S16. describe_instrument says the lab's rules
+
+def test_describe_instrument_says_the_lab_configs_rules_on_each_drive(lab, make_gate):
+    """Sam and Tomás read lab_config to learn of the magnet's interlock, its hold on a stop and the laser's watch."""
+    gate, _ = make_gate([])
+    magnet = gate.describe("magnet")
+    line = next(l for l in magnet.splitlines() if l.strip().startswith("B "))
+    assert "interlock: needs tc.T_sample < 10" in line and "held where it is on a stop (safe_actions)" in line, line
+    laser = gate.describe("laser")
+    line = next(l for l in laser.splitlines() if l.strip().startswith("emission "))
+    assert "a lab watch sets it off when tc.T_sample is above 20 K for 10 s" in line and "auto: never" in line, line
+    smu = next(l for l in gate.describe("smu").splitlines() if l.strip().startswith("V "))
+    assert "auto: -5 … 5 V" in smu, smu
