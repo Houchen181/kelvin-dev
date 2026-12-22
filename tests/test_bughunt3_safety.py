@@ -58,3 +58,52 @@ def test_the_envelope_covers_no_compliance_past_it_in_nanoamps(lab, make_gate):
     assert gate.set("smu", "compliance_I", 1e-9).ok
     r = gate.set("smu", "compliance_I", 1.99e-9)
     assert r.action == "declined" and len(approver.requests) == 1
+
+
+# ------------------------------------------------------------------- 2. nothing goes up after a person's Stop
+
+ON_ABORT_UP = {"plan": "gate_sweep", "setup": {"smu.output": "on"}, "sweep": {"smu.V": {"values": [0.5, 1, 1.5, 2]}},
+               "measure": ["smu.I"], "on_abort": {"smu.output": "on", "smu.V": 3}}
+
+
+def test_auto_mode_never_raises_a_stopped_plans_on_abort_after_a_persons_stop(lab, make_engine):
+    """A plan's on_abort that switched the output on and set 3 V ran, auto-approved, right after a person pressed Stop:
+    the card it would have shown is declined (gate.ask), and auto mode stands in for no more than a person's yes."""
+    engine, gate, approver = make_engine([])                             # any card shown fails the test
+    gate.auto = True
+    stop_at_point(engine, gate, 2)
+    with gate.work_since(gate.stop_generation):                          # as the runtime runs a call of the lab
+        report = engine.run(ON_ABORT_UP)
+    assert report.status == "aborted"
+    assert lab.read("smu", "V") == 0 and lab.read("smu", "output") is False
+    assert "auto-approved" not in report.message.split("stop requested")[1]
+    assert "declined: smu.output stays off" in report.message and not approver.requests
+
+
+def test_the_envelope_never_raises_a_stopped_plans_on_abort_after_a_persons_stop(lab, make_engine):
+    engine, gate, approver = make_engine([])
+    plan = {"plan": "excite", "setup": {"lockin.amplitude": 0.05}, "time": {"every": 1, "points": 4},
+            "measure": ["lockin.X"], "on_abort": {"lockin.amplitude": 0.1}}   # inside the project envelope
+    stop_at_point(engine, gate, 2)
+    with gate.work_since(gate.stop_generation):
+        report = engine.run(plan)
+    assert report.status == "aborted" and lab.read("lockin", "amplitude") == 0
+    assert "(envelope)" not in report.message and not approver.requests
+
+
+def test_a_stopped_plans_on_abort_still_goes_up_in_auto_mode_after_a_failure(lab, make_engine, monkeypatch):
+    """No Stop came (the run failed): auto mode covers its on_abort as it covers any change in its auto range."""
+    engine, gate, approver = make_engine([])
+    gate.auto = True
+    lockin, taken = lab.instruments["lockin"].backend, []
+
+    def measure_X():
+        taken.append(1)
+        if len(taken) > 2:
+            raise RuntimeError("the lock-in's reply was garbled")
+        return 0.0
+    monkeypatch.setattr(lockin, "measure_X", measure_X, raising=False)
+    with gate.work_since(gate.stop_generation):
+        report = engine.run(dict(ON_ABORT_UP, measure=["smu.I", "lockin.X"]))
+    assert report.status == "aborted" and "garbled" in report.message
+    assert lab.read("smu", "V") == 3 and lab.read("smu", "output") is True and not approver.requests

@@ -130,6 +130,7 @@ In auto mode, a drive change, a run or a queue goes ahead without asking when al
 - The lab config doesn't exclude the instrument.
 - Kelvin is sure about the instrument: its card has been reviewed, and if Kelvin added it to the lab, its limits have been reviewed too (see "When Kelvin isn't sure, it asks" above).
 - The chat hasn't read text from outside the lab (the web, a file in its folder, the team chat) since you last wrote in it; text from the lab's own work (a script's output, the lab's scripts) doesn't stop auto mode's drives and runs ([below](#text-from-outside-the-lab)).
+- No person pressed Stop since the work began. After a Stop, a move away from safe the work still makes (a stopped plan's `on_abort`) is declined, as the card it would show is; the project envelope doesn't cover it either.
 
 What drives nothing (trying a card, adding an instrument at an address, installs, skills and recipes, saved files) doesn't wait for you in either mode ([above](#the-rules)).
 

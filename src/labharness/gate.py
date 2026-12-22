@@ -1155,7 +1155,10 @@ class SafetyGate:
                 if problem:
                     return self._done(Result(False, "refused", key, value=target, message="refused: " + problem), "set", by)
                 unsure = self.unsure(inst)
-                how = self._covered(inst, spec, target, envelope=not unsure)
+                # after a person's Stop (work_since) neither the envelope nor auto mode stands in for their yes: a
+                # stopped plan's on_abort once switched an output on and set 3 V, auto-approved, right after the Stop
+                stopped = self.stopped_since_work()
+                how = self._covered(inst, spec, target, envelope=not unsure and not stopped)
                 dark = self._dark(inst, spec, target) if direct or how is None else ""
                 tripped, acts = self.trips(key, [target], stops="this change" if wait else "") \
                     if direct or how is None else ([], False)
@@ -1169,7 +1172,7 @@ class SafetyGate:
                     pulses.illustrate(request, inst, {spec.name: target})   # a generator's timing, if it starts one
                     if unsure:
                         request.items.append("Kelvin isn't sure about %s: %s" % (inst.name, unsure))
-                    if not self.auto:
+                    if not self.auto or stopped:   # ask() declines it, unshown
                         ok, why = False, ""
                     elif unsure:
                         ok, why = False, "nothing on %s is automatic until a person reviews it: %s" % (
