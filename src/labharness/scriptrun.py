@@ -2669,9 +2669,9 @@ class ScriptRun:
         self.first: Dict[str, str] = {}      # each setting's value in the first row it is in
         self.changed: Dict[str, None] = {}   # the settings a later row has another value of: the run's axes
         self.units: Dict[str, str] = {}      # each column's unit: its card's, or the one an experiment names
-        # what an experiment set and read through the gate since its last record(): a column it records one of these
-        # values in takes that key's unit, unless it named one (columns)
-        self.point: Dict[str, Any] = {}
+        # an experiment's column that took the unit of the reading or setting it records (_take_unit), unless it named
+        # one (columns): that unit, or "" once two rows said two units
+        self.taken: Dict[str, str] = {}
         self.rows: List[Dict[str, Any]] = []
         # an experiment's rows are its own (kelvin's record), never Kelvin's from its settings and readings
         self.explicit = prep.found.experiment
@@ -2809,8 +2809,6 @@ class ScriptRun:
     def _seen(self, key: str, value: Any, how: str) -> None:
         """A value the script set or read through the gate, as Kelvin's latest of it: a reading from elsewhere while
         the run has the instrument says that (get_value, lab_status), not the value from before the run."""
-        if self.explicit and _number(value):
-            self.point[key] = value
         if self.rec is not None and isinstance(value, (int, float, str, bool)):
             self._emit(event="value", run_id=self.rec_id, key=key, value=value, how=how)
 
@@ -3182,6 +3180,7 @@ class ScriptRun:
             raise _Refuse("record takes columns: record(V=v, I=i)", stop=False)
         n = len(self.rows)
         row: Dict[str, Any] = {"i": n, "t": round(time.monotonic() - self.t0, 6)}
+        sources = msg.get("sources") if isinstance(msg.get("sources"), dict) else {}
         for key, value in given.items():
             key = str(key)
             if key in ("i", "t"):
@@ -3200,12 +3199,9 @@ class ScriptRun:
                 row[key], kind = value, "trace"
             else:
                 row[key], kind = value, "text" if isinstance(value, str) else "scalar"
-                if key not in self.units and _number(value):   # the unit of the reading or setting it records
-                    found = {self._unit(k) for k, v in self.point.items() if v == value}
-                    if len(found) == 1 and "" not in found:   # none, or two that differ: not yet (a later row)
-                        self.units[key] = found.pop()
+                if _number(value):
+                    self._take_unit(key, sources.get(key))
             self.kinds.setdefault(key, kind)
-        self.point = {}
         if self.rec is not None:
             if self.record_trouble is not None:
                 raise _Refuse("not recorded: %s" % self.record_trouble, stop=True)
@@ -3235,12 +3231,30 @@ class ScriptRun:
         np.save(made, np.asarray(value, dtype=float))
         return frames.keep(made, folder, key, n)
 
+    def _take_unit(self, column: str, source: Any) -> None:
+        """A recorded column's unit: the card's unit of the reading or setting whose very value it records (the
+        experiment's kelvin.record says which: lab.get's and lab.set's numbers, by the object, never by an equal value,
+        so an index beside a sweep from 0 V is never in volts); kept while later rows agree, none once two rows say
+        two units. A unit the experiment named (columns) stands."""
+        if column in self.units and column not in self.taken:   # named by the experiment
+            return
+        unit = self._unit(source) if isinstance(source, str) else ""
+        if not unit:
+            return
+        had = self.taken.get(column)
+        if had is None:
+            self.taken[column] = self.units[column] = unit
+        elif had != unit:
+            self.taken[column] = self.units[column] = ""
+
     def _columns_named(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         axes, units = msg.get("axes"), msg.get("units")
         if axes is not None:
             self.axes = [str(a) for a in axes]
         if isinstance(units, dict):
             self.units.update((str(k), str(v)) for k, v in units.items())
+            for k in units:   # its own word stands over a unit taken from a reading
+                self.taken.pop(str(k), None)
         return {}
 
     # ---------------------------------------------------------------- kelvin.lab: instruments by name

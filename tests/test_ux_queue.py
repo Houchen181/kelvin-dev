@@ -197,6 +197,34 @@ def test_a_recorded_column_takes_the_unit_of_the_reading_or_setting_it_records(l
     assert {c["key"]: c["unit"] for c in report.columns["measures"]}["I"] == "nA"   # its own word stands
 
 
+INDEXED = """
+from kelvin import lab, record
+
+def main():
+    lab.set("smu.output", "on")
+    for rep in range(2):
+        for k, v in enumerate([0.0, 1.0, 2.0, 3.0]):
+            lab.set("smu.V", v)
+            i = lab.get("smu.I")
+            record(n=k, step=float(k), V=v, I=i, I_nA=i * 1e9, rep=rep)
+    lab.set("smu.V", 0)
+
+main()
+"""
+
+
+def test_an_index_beside_a_sweep_from_0_is_never_given_the_drives_unit(lab, folder, tmp_path):
+    """The review's case: record(n=k, V=v) with k from enumerate and a sweep from 0 V: n = 0 equalled smu.V = 0.0 in the
+    first row, so n took 'V' for the whole run and, as the first column, became the axis, a point counter in volts. A
+    column takes a unit only when it is the very number lab.get or lab.set gave, never one only equal to it."""
+    from test_script_runs import run
+    write(folder, "indexed.py", INDEXED)
+    gate, request, report = run(lab, folder, tmp_path, "indexed.py")
+    assert report.status == "done", report.message
+    units = {c["key"]: c["unit"] for c in report.columns["axes"] + report.columns["measures"]}
+    assert units == {"n": "", "step": "", "V": "V", "I": "A", "I_nA": "", "rep": ""}, report.columns
+
+
 # ------------------------------------------------------------------ QS4: a run is credited to whoever started the queue
 
 SWEEP = """plan: my_first_IV
