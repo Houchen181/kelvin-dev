@@ -778,8 +778,17 @@ class Settings:
         return h if isinstance(h, dict) and h.get("since") else None
 
     def set_hands_on(self, hands: Optional[Dict[str, Any]]) -> None:
+        """The lock as it is, with what it set to safe (changed: [key, before, value] each), which the unlock says
+        after a restart too (a restart once lost it: smu.compliance_I at 1 nA went unsaid)."""
         if hands:
-            self._lab["hands_on"] = {"by": str(hands.get("by") or ""), "since": str(hands.get("since") or "")}
+            kept: Dict[str, Any] = {"by": str(hands.get("by") or ""), "since": str(hands.get("since") or "")}
+            plain = (str, int, float, bool, type(None))
+            changed = [[str(c[0]), c[1], c[2]] for c in hands.get("changed") or []
+                       if isinstance(c, (list, tuple)) and len(c) == 3 and isinstance(c[1], plain)
+                       and isinstance(c[2], plain)]
+            if changed:
+                kept["changed"] = changed
+            self._lab["hands_on"] = kept
         else:
             self._lab.pop("hands_on", None)
         self._save()

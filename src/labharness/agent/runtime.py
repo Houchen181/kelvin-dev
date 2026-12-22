@@ -4684,9 +4684,21 @@ class LabRuntime:
                 "protection_lines": protection.summary(m.get("protection") or {}, self.lab), "protection_lost": lost}
 
     def keep_hands(self, hands: Optional[Dict[str, Any]]) -> None:
-        """At start: a hands-on lock that was on when Kelvin closed is on again."""
+        """At start: a hands-on lock that was on when Kelvin closed is on again, with what it set to safe (changed),
+        which its unlock says."""
         self.hands = hands or None
         self.lab.hands_on = self.hands
+
+    hands_saved: Any = None   # keeps the lock across restarts (settings.set_hands_on); set by the app
+    _hands_io = threading.Lock()
+
+    def save_hands(self) -> None:
+        """The hands-on lock kept as it is now, with what it set to safe, for after a restart: read and kept under one
+        lock, so an unlock's save is never overtaken by an older look at the lock (the background's, below)."""
+        if self.hands_saved is None:
+            return
+        with self._hands_io:
+            self.hands_saved(self.hands)
 
     # ------------------------------------------------------------------ hands on the sample
 
@@ -4716,6 +4728,10 @@ class LabRuntime:
                 if self.hands is not hands:   # a person unlocked, or locked again, meanwhile
                     return
                 lines = self._hands_to_safe(by, beside=bool(beside))
+                try:   # what it set to safe, kept with the lock: the portal kept the lock before this was known, and
+                    self.save_hands()   # after a restart the unlock said nothing of a compliance left at 1 nA
+                except Exception:
+                    logging.getLogger("kelvin").exception("the hands-on lock could not be kept")
                 if beside:   # never gone ahead beside without a word: what it reached, and what is still on, said
                     left = self.left_on(look=True)
                     self.notifier("alarm", "Hands on: the stopped work hadn't ended", "%s; what reaches the sample "
@@ -4743,7 +4759,11 @@ class LabRuntime:
                     (held if protection.holds_position(inst.card) else kept).append(name)
             # side by side: one held by a hung call never keeps another's output on (gate.to_safe_many). The lab's
             # hold is for stops: an excitation it holds once stayed on under a person's hands, and went unsaid
-            lines += [r.message for r in self.gate.to_safe_many(sample, hold=False)]
+            done = self.gate.to_safe_many(sample, hold=False)
+            lines += [r.message for r in done]
+        if self.hands is not None:   # what it set to safe stays there after the unlock, which says so (hands_off)
+            self.hands["changed"] = [[r.target, r.before, r.value] for r in done
+                                     if r.ok and r.action == "set" and r.before is not None]
         lines = lines or ["everything that reaches the sample was already at safe"]
         if kept:
             lines.append("kept as they are (they don't touch the sample): %s" % ", ".join(kept))
@@ -4766,11 +4786,22 @@ class LabRuntime:
         an owner's PIN set, only with it (PermissionError). Two flags: no lab lock, so it never waits behind a run (the
         caps wait for Kelvin to be idle, as always)."""
         self.owner_check(pin)
+        changed = (self.hands or {}).get("changed") or []
         self.hands = None
         self.lab.hands_on = None
         self.gate.log.write("hands_off", by=by)
         self.audit_event("Hands on the sample unlocked", by)
-        return self._write_caps(by)
+        # what the lock set to safe stays there: a compliance at 1 nA went on to the next scans' cards unsaid
+        stays = []
+        for key, before, value in changed:
+            try:
+                spec = self.lab.resolve(key)[1]
+                stays.append("%s %s (was %s)" % (key, spec.show(value), spec.show(before)))
+            except (KeyError, ValueError):
+                continue
+        said = ["still at the safe values Hands on the sample set (set again what the next measurement needs): %s"
+                % ", ".join(stays)] if stays else []
+        return said + self._write_caps(by)
 
     # ------------------------------------------------------------------ governance: roles, config history, the owner
 
@@ -5654,7 +5685,13 @@ class LabRuntime:
                 pass
         return "\n".join(["added %d items from %s" % (added, name)] + problems + [self._queue_text()])
 
-    def _queue_drives(self, items: List[Item]) -> Dict[str, List[Any]]:
+    def _queue_drives(self, items: List[Item], aborts: bool = True) -> Dict[str, List[Any]]:
+        """Every value the items set on drives, for the queue's approval. aborts: with what plans' on_abort set (after a
+        failure or a guard trip, in the night too), for its grants and refusals; without, for its card's ranges, which
+        say those on a line of their own (forecast._on_abort): "plan uses 0 … 8 V" once hid an on_abort's 8 V. Only
+        what that line says: a step on a drive the lab holds on a stop never runs (engine._on_abort), and one at safe
+        moves nothing away from it; granted all the same, a held magnet.B 500 mT was the queue's, on no card, for an
+        item added later and any other change meanwhile."""
         from ..forecast import action_of   # an on_abort action is the card's, not a drive's value
         out: Dict[str, List[Any]] = {}
         for item in items:
@@ -5666,8 +5703,18 @@ class LabRuntime:
             if item.kind == "plan":
                 plan = self._plan(item.text)
                 values = self.engine.drive_values(plan)
-                for s in plan.on_abort or []:   # what it sets after a stop, which in the night nobody is there to approve
-                    if action_of(self.lab, s.instr, s.param) is None and self.lab.resolve(s.key)[1].is_drive:
+                for s in plan.on_abort or [] if aborts else []:   # after a failure, which nobody approves in the night
+                    if action_of(self.lab, s.instr, s.param) is not None or \
+                            self.lab.config.safe_actions.get(s.key) == "hold":
+                        continue
+                    spec = self.lab.resolve(s.key)[1]
+                    if not spec.is_drive:
+                        continue
+                    try:
+                        at_safe = spec.distance(spec.coerce(s.value)) == 0
+                    except ValueError:   # refused by the queue's checks
+                        at_safe = False
+                    if not at_safe:
                         values.setdefault(s.key, []).append(s.value)
             else:
                 values = {}
@@ -5676,8 +5723,13 @@ class LabRuntime:
                     spec = self.lab.resolve(key)[1]
                     if spec.is_drive:
                         values.setdefault(key, []).append(spec.coerce(value))
-            for key, vals in values.items():
-                out.setdefault(key, []).extend(vals)
+            for key, vals in values.items():   # as the run checks them (engine.validate converts a plan's values): a
+                spec = self.lab.resolve(key)[1]   # scan's smu.output: 'on' was granted as the word, and asked again
+                for v in vals:
+                    try:
+                        out.setdefault(key, []).append(spec.coerce(v))
+                    except ValueError:   # refused by the queue's checks
+                        out.setdefault(key, []).append(v)
         return out
 
     def _queue_forecast(self, items: List[Item]) -> Any:
@@ -5961,16 +6013,20 @@ class LabRuntime:
         starting = forecast.driving_actions()     # a waveform its scans start: on this card, approved with it
         running, technique_lines = self._queue_techniques(items)   # a technique its scans run: likewise
         # over the queue's whole path: every value an item sets away from safe, wherever the drive is now, so
-        # nothing asks again in the night (an item that switches an output off made the next one ask)
-        lines, grants, refusals = self.gate.plan_approval(self._queue_drives(items), forecast=forecast,
-                                                          asking=bool(starting or running), whole_path=True,
+        # nothing asks again in the night (an item that switches an output off made the next one ask); what an
+        # on_abort sets too, which the card says on a line of its own, not in the run's ranges
+        _, every, refused = self.gate.plan_approval(self._queue_drives(items), whole_path=True,
+                                                    later=self._queue_later(items))
+        lines, grants, refusals = self.gate.plan_approval(self._queue_drives(items, aborts=False), forecast=forecast,
+                                                          asking=bool(starting or running or every), whole_path=True,
                                                           later=self._queue_later(items))
-        refusals += self._queue_interlocks(items)
+        grants.update(every)
+        refusals += [r for r in refused if r not in refusals] + self._queue_interlocks(items)
         if refusals:
             return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8]))}
         duration = forecast.seconds or None
         title = "Run the queue: %s%s" % (self._queue_counts(items), forecast.duration())
-        if lines or starting or running:
+        if lines or starting or running or every:   # an on_abort's alone, too: never granted unshown
             going_on = ["If an item fails, the queue goes on to the next (on a failure: continue); a stop, a "
                         "guard trip or an interlock still pauses it"] if self.queue.on_error == "continue" else []
             scripts = []
@@ -13421,6 +13477,7 @@ class LabRuntime:
     def incident_view(self) -> Optional[Dict[str, Any]]:
         """The card after a restart (or a person's Stop) as the viewer of this thread may read it (/api/state, phones
         through the Kelvin hub, the record): runs and queue items of unshared work it may not see go unnamed."""
+        lines = self.incident_lines()   # first: a Stop's notice with nothing left on goes by itself
         i = self.incident
         if not i:
             return None
@@ -13428,7 +13485,7 @@ class LabRuntime:
         return dict({k: v for k, v in i.items() if k != "marks"},
                     runs=["a run of unshared work" if r in runs else r for r in i.get("runs") or []],
                     queue=["an item of unshared work" if k in items else n for k, n in enumerate(i.get("queue") or [])],
-                    lines=self.incident_lines())
+                    lines=lines)
 
     def incident_lines(self) -> List[str]:
         """The restart's card in words (lab_status, notices); or, after a person's Stop, what it left on. Unshared work
@@ -13436,9 +13493,13 @@ class LabRuntime:
         i = self.incident
         if not i:
             return []
-        if i.get("kind") == "stop":
-            return ["still on: %s" % ", ".join(i["on"])] + (["put to safe: %s" % "; ".join(i["safe"])]
-                                                           if i["safe"] else [])
+        if i.get("kind") == "stop":   # what is on now: one set to safe since (by hand, Hands on) drops out
+            on = self._still_on(i["on"])
+            if not on and not i["safe"]:
+                self.incident = None   # nothing it left on is on any more: the notice goes by itself
+                return []
+            return (["still on: %s" % ", ".join(on)] if on else []) + (["put to safe: %s" % "; ".join(i["safe"])]
+                                                                       if i["safe"] else [])
 
         def named(names: List[str], unseen: int, what: str) -> str:
             return ", ".join(names + (["%d %s%s of unshared work" % (unseen, what, "" if unseen == 1 else "s")]
@@ -13467,6 +13528,41 @@ class LabRuntime:
         if i["watches"].get("dropped"):
             lines.append("watches not back: %s" % "; ".join(i["watches"]["dropped"]))
         return lines
+
+    def _still_on(self, entries: List[str]) -> List[str]:
+        """What a Stop's notice said was on (left_on's words), as the latest readings Kelvin has say it is now (a
+        look, a set, lab_status's refresh; nothing is asked): one back at safe since, or whose switch is off, drops out,
+        and one that moved is said where it is now (a notice once said magnet.B -1 T above "magnet: B 0 T"). An entry
+        Kelvin can't place or hasn't read stays as it was said."""
+        def latest(inst: Any, param: str) -> Any:
+            spec = inst.card.params.get(param)
+            if spec is None:
+                return None
+            if spec.get_cmd is None:
+                return inst._last.get(param)
+            got = inst.seen(param, math.inf)
+            return got[0] if got is not None else None
+        out = []
+        for entry in entries:
+            m = re.match(r"(\w+)\.(\w+) ", entry)
+            inst = self.lab.instruments.get(m.group(1)) if m else None
+            spec = inst.card.params.get(m.group(2)) if inst is not None else None
+            v = latest(inst, spec.name) if spec is not None and spec.is_drive else None
+            if v is None:
+                out.append(entry)
+                continue
+            there = latest(inst, spec.readback) if spec.readback and spec.ramp == "instrument" else None
+            switch = self.gate._switch_of(inst, spec)
+            state = latest(inst, switch.name) if switch is not None else None
+            if (spec.distance(v) == 0 and not reading_away(spec, there)) or \
+                    (state is not None and switch.distance(state) == 0):
+                continue
+            head = "%s.%s %s" % (inst.name, spec.name, spec.show(v))
+            if not (entry == head or entry.startswith(head + " (")):   # moved since: as it is now
+                entry = head + (" (%s %s)" % (spec.readback, inst.spec(spec.readback).show(there))
+                                if there is not None else "")
+            out.append(entry)
+        return out
 
     def incident_safe(self, by: str = "human") -> List[str]:
         """A person's answer to the restart's card: the outputs still on go to safe (as at Hands on: temperature,

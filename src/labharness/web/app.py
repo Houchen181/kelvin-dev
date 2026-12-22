@@ -494,6 +494,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     envs.cleanup()               # environments removed while their files were in use
     envs.attach(envs.DRIVERS)    # the built-in drivers import their makers' packages from there
     runtime.keep_hands(settings.hands_on())               # a hands-on lock stays on across restarts
+    runtime.hands_saved = settings.set_hands_on           # with what it set to safe, once that is done
     runtime.owner = OwnerPin(home)                        # the lab owner's PIN, when one is set
     runtime.roles = LabRoles(home)                        # the lab's roles on top of it, if the owner gave any
     runtime.accounts = accounts                           # an operator confirms a trainee's yes with their password
@@ -1943,7 +1944,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 lines += await own_thread(runtime.hands_off, by, body.get("pin"))
             except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin)
                 return JSONResponse({"error": str(e), "pin": True}, status_code=403)
-        settings.set_hands_on(runtime.hands)
+        runtime.save_hands()
         return JSONResponse({"hands_on": runtime.hands, "lines": lines, "mounted": runtime.mounted_view()})
 
     async def summary_view(request: Request) -> Response:

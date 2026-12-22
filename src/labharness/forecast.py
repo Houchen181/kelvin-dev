@@ -210,6 +210,15 @@ class Forecast:
         self._asked: Dict[str, Any] = {}        # the levels the plan being walked has set (a switch puts them back)
         self._untimed: Dict[str, None] = {}     # keys moved at a rate Kelvin can't tell, in order: not in the time
         self._on_stop: Dict[str, List[Any]] = {}   # the settings plans' on_abort make after a stop (a queue covers them)
+        # the drives plans' on_abort set away from safe after a failure or a guard trip (never after a Stop), and each
+        # plan's in words: a line of their own on the card, never folded into the run's ranges
+        self.aborts: Dict[str, List[Any]] = {}
+        self._abort_words: List[Tuple[str, List[str]]] = []
+        # each drive the walk sets, as the first plan (or step) that sets it does: (that plan's name, what its setup
+        # sets it to, the values its one loop takes its points at), None when not such a sweep. Where a lab watch
+        # stops the run is counted in those points (gate.trips): an R(T) card counted its setup's and after's values
+        # with them ("value 3 of 23" for its 2nd point of 21), and a queue's every item's
+        self.points: Dict[str, Optional[Tuple[str, List[Any], List[Any]]]] = {}
         self._rates: Dict[str, List[Tuple[str, str]]] = {}   # each instrument-ramped key's rates: (shown, from where)
         self._name = "the plan"                 # the plan being walked
         # how long readings and steps take in this lab (timing.py): a twin's lab is paced at the real lab's
@@ -418,6 +427,10 @@ class Forecast:
         self._asked = {}
         self._name = getattr(plan, "name", "") or "the plan"
         try:
+            self._points(plan)
+        except Exception:   # a count the card goes without
+            pass
+        try:
             self._walk(plan)
         except Exception as e:   # the card still shows what the gate found; the time is the walk's so far
             self.unknown.append("the rest of %s (%s)" % (self._name,
@@ -426,6 +439,21 @@ class Forecast:
                          for key in getattr(plan, "source", None) or {} if key not in PLAN_KEYS]
         self._asked = {}
         return self
+
+    def _points(self, plan: Any) -> None:
+        """The points of this plan's one loop, for each drive it sweeps there that no plan or step before it sets
+        (self.points)."""
+        axes = list(getattr(plan, "axes", None) or [])
+        swept = plan.swept_settings() if hasattr(plan, "swept_settings") else []
+        for key in self.engine.drive_values(plan):
+            if key in self.points:   # an earlier item sets it first: the count would be that item's
+                continue
+            sweeps = [list(vs) for k, vs in swept if k == key]
+            if len(axes) == 1 and len(sweeps) == 1 and plan.points == len(sweeps[0]):   # a plan's card: "its"
+                self.points[key] = ("the plan" if self.who == "the plan" else self._name,
+                                    [s.value for s in plan.setup if s.key == key], sweeps[0])
+            else:
+                self.points[key] = None
 
     def _walk(self, plan: Any) -> None:
         swept = [k for k, _ in plan.swept_settings()] if hasattr(plan, "swept_settings") else \
@@ -491,7 +519,9 @@ class Forecast:
     def _after_a_stop(self, plan: Any) -> None:
         """The settings a plan's on_abort makes after a stop (its drives are a queue's whole path already): kept apart
         from the run's own values, for a queue's card (settings(every=True)), so a stop in the night doesn't ask about
-        a draft card's setting in its clean-up. Nothing is walked: a stop is not the run's path."""
+        a draft card's setting in its clean-up. Its drives away from safe (not one the lab holds on a stop), for a
+        line of their own (_on_abort). Nothing is walked: a stop is not the run's path."""
+        away = []
         for step in getattr(plan, "on_abort", None) or []:
             if action_of(self.lab, step.instr, step.param) is not None:
                 continue
@@ -503,6 +533,11 @@ class Forecast:
             if not spec.is_drive:
                 self.start(step.key)
                 self._on_stop.setdefault(step.key, []).append(value)
+            elif spec.distance(value) > 0 and self.lab.config.safe_actions.get(step.key) != "hold":
+                self.aborts.setdefault(step.key, []).append(value)
+                away.append("%s %s" % (step.key, spec.show(value)))
+        if away:
+            self._abort_words.append((self._name, away))
 
     def _unknown_axis(self, axis: Any) -> None:
         """A kind of sweep this walk doesn't know: the drive it names is shown with its values, its time unknown."""
@@ -691,6 +726,7 @@ class Forecast:
         """A queue step between scans: its settings in order, its stabilize (counted at its least) and its wait."""
         for instr, param, _ in sets:
             self._note("%s.%s" % (instr, param))
+            self.points.setdefault("%s.%s" % (instr, param), None)   # set before a later scan's points
         for instr, param, value in sets:
             self._step(instr, param, value, "setup")
         if stabilize is not None:
@@ -800,7 +836,7 @@ class Forecast:
         and what is back at safe when it ends, what its duration doesn't count, and what may end it sooner. A card is
         never lost to them."""
         lines: List[str] = []
-        for part in (self._dark, self._end, self._uncounted, self._sooner):
+        for part in (self._dark, self._end, self._on_abort, self._uncounted, self._sooner):
             try:
                 lines += part()
             except Exception:
@@ -847,6 +883,20 @@ class Forecast:
                 ends.append("%sit runs %s.%s (%s)" % ("then " if ends else "", instr, name, label))
         return ["At the end " + "; ".join(ends)] if ends else []
 
+    def _on_abort(self) -> List[str]:
+        """What a plan's on_abort sets away from safe once it fails or a guard trips, a line for each plan: a plan's card
+        once left it out, and a queue's folded it into the run's ranges ("plan uses 0 … 8 V" for a 0 … 3 V sweep).
+        After a Stop it never moves anything away from safe (gate._set). A queue's approval covers it in the night; a
+        plan's doesn't, so it is a change of its own then."""
+        plan = self.who == "the plan"
+        counts: Dict[str, int] = {}   # each once, counted: a queue of one plan three times said it three times
+        for name, away in self._abort_words:
+            line = "If %s fails or a guard trips, its on_abort sets %s, away from safe (%s; never after a Stop)" % (
+                "it" if plan else name, _and(away),
+                "a change of its own then: this approval doesn't cover it" if plan else "this approval covers it")
+            counts[line] = counts.get(line, 0) + 1
+        return ["%s (×%d)" % (line, n) if n > 1 else line for line, n in counts.items()]
+
     def not_counted(self) -> List[str]:
         """What the duration leaves out: a ramp at a rate Kelvin can't read (or from where it can't read), stabilize
         waits beyond their least, readings that take their own time, readings taken again after a fault, and parts of
@@ -862,7 +912,10 @@ class Forecast:
         return missing + self.retries + self.unknown
 
     def _uncounted(self) -> List[str]:
-        missing = self.not_counted()
+        counts: Dict[str, int] = {}   # each once, counted: a queue's card once listed one stabilize six times
+        for m in self.not_counted():
+            counts[m] = counts.get(m, 0) + 1
+        missing = ["%s (×%d)" % (m, n) if n > 1 else m for m, n in counts.items()]
         if not missing:
             return []
         return ["Not in %s: %s" % ("the ~" + _dur(self.seconds) if self.seconds >= 1 else "its time", "; ".join(missing))]

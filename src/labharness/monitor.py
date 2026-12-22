@@ -741,13 +741,26 @@ class Monitor:
         w.alarm = a.id
         actions = []
         if w.stop_run:   # the run says what stopped it, not "stop requested", as if a person had
+            stopped = self._stopped_words()
             self.gate.request_abort("a watch (%s)" % text)
-            actions.append("stopped the running plan")
+            actions.append(stopped)
         # only ever toward safe (lab-config watches name safe values), each on a thread of its own (_to_safe)
         started = [self._to_safe(a, "%s.%s" % (instr, param), lambda i=instr, p=param: self._cut(i, p))
                    for instr, param, safe in w.then]
         self._actions(a, actions, started, keep=a.count > 1)
         self._tell(a, "; ".join(a.actions) or (w.note or "Kelvin is watching it."), watch=w.id)
+
+    def _stopped_words(self) -> str:
+        """What a watch's or an interlock's stop ends, in words, asked before it goes out: "stopped the running plan"
+        while work has the lab (a run, a queue item, a ramp) or Kelvin can't tell (no in_use), else that nothing was
+        running (an alarm with the lab at rest once said it had stopped the running plan)."""
+        if self.in_use is None or getattr(self.gate, "_asked", None) is not None:
+            return "stopped the running plan"
+        try:
+            working = any(self.in_use(name) for name in list(self.lab.instruments))
+        except Exception:
+            working = True
+        return "stopped the running plan" if working else "nothing was running to stop"
 
     def _cut(self, instr: str, param: str) -> List[Tuple[bool, str]]:
         """A watch's action: the drive to safe, and its switch off too (gate.cut): V = 0 does nothing on a source in
@@ -925,9 +938,10 @@ class Monitor:
                      else spec.show(there if _number(there) else at) + (" (set to %s)" % spec.show(at) if moving else ""))
             text = "Interlock: %s is at %s, which needs %s%s" % (lock.drive, shown, lock.require.text, broken)
             a = self._broken[i] = self._new("interlock", lock.drive, text, source="interlock %d" % i)
+            stopped = self._stopped_words()
             self.gate.request_abort("the interlock on %s (it needs %s%s)" % (lock.drive, lock.require.text, broken))
             started = self._to_safe(a, lock.drive, lambda d=lock.drive: self._abort_to_safe(d))
-            self._actions(a, ["stopped the running plan"], [started])
+            self._actions(a, [stopped], [started])
             self._tell(a, "; ".join(a.actions), interlock=lock.drive)
 
     def _check_setpoints(self, now: float) -> None:
