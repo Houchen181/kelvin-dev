@@ -904,7 +904,8 @@ class SafetyGate:
     def ask(self, request: ApprovalRequest) -> bool:
         since = getattr(self._work, "since", None)
         if since is not None and self.stop_generation != since:   # a Stop came while it was prepared: never shown
-            request.note = request.note or "a person pressed Stop while it was being asked"
+            request.note = request.note or "%s while it was being asked" % (   # a watch's or an interlock's stop
+                "it was " + self.stop_words() if self.stop_reason else "a person pressed Stop")   # is never a person's
             self.log.write("ask", by=self._who(), request=str(request), answer="declined", note=request.note)
             return False
         answer = bool(self.approver.approve(request))
@@ -1189,7 +1190,7 @@ class SafetyGate:
                     if ok:
                         self.auto_approve(request, [why])
                         how = "auto-approved"
-                    elif self.auto:
+                    elif self.auto and not stopped:
                         request.items.append("Auto mode does not cover this: " + why)
                 if how is None:
                     if not self.ask(request):

@@ -80,6 +80,27 @@ def test_auto_mode_never_raises_a_stopped_plans_on_abort_after_a_persons_stop(la
     assert "declined: smu.output stays off" in report.message and not approver.requests
 
 
+def test_a_watchs_stop_declines_the_on_abort_and_says_the_watch_not_a_person(lab, make_engine):
+    """Any stop since the work began declines its on_abort's move up, and says what stopped it: a lab watch's stop was
+    once recorded as "a person pressed Stop", and auto mode's empty reason went into the request."""
+    engine, gate, approver = make_engine([])
+    gate.auto = True
+
+    def progress(event):
+        if event.get("event") == "point" and event.get("done") == 2:
+            gate.request_abort("a watch (tc.T_sample above 5 K)")
+    engine.progress = progress
+    with gate.work_since(gate.stop_generation):
+        report = engine.run(ON_ABORT_UP)
+    assert report.status == "aborted" and lab.read("smu", "V") == 0 and lab.read("smu", "output") is False
+    assert "declined: smu.output stays off (it was stopped by a watch (tc.T_sample above 5 K) while it was being " \
+           "asked)" in report.message
+    assert "a person pressed Stop" not in report.message and not approver.requests
+    asked = [e for e in gate.log.events() if e.get("type") == "ask" and e.get("answer") == "declined"]
+    assert len(asked) == 2 and all("watch" in e["note"] for e in asked)   # the output and the 3 V
+    assert not any("Auto mode does not cover this" in e["request"] for e in asked)   # no reason, then none said
+
+
 def test_the_envelope_never_raises_a_stopped_plans_on_abort_after_a_persons_stop(lab, make_engine):
     engine, gate, approver = make_engine([])
     plan = {"plan": "excite", "setup": {"lockin.amplitude": 0.05}, "time": {"every": 1, "points": 4},
