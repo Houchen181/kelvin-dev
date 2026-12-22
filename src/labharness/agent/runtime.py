@@ -3547,7 +3547,9 @@ class LabRuntime:
             return "not kept: %s" % e
         self.gate.log.write("sample", by="agent" if self._actor_now() else "human", sample=s["name"], device=dev_id,
                             changed={k: v[1] for k, v in changed.items()} or None, new=not there or None)
-        return "kept: %s" % describe(s, book.lineage(s["name"]), book.children(s["name"]))
+        away = self._not_mounted(dev_id, name) if str(fields.get("state") or "").strip().lower() == "mounted" else ""
+        return "kept: %s%s" % (describe(s, book.lineage(s["name"]), book.children(s["name"])),
+                               "\nnote: its state is a note; " + away if away else "")
 
     def add_sample_picture(self, sample: str, data: bytes, ext: str, caption: str = "", source: str = "",
                            device_id: Optional[str] = None) -> str:
@@ -7493,7 +7495,7 @@ class LabRuntime:
             return ("removed the measurement chain of %s" % whose) if gone else "%s has no chain of its own" % whose
         if chain not in (None, "", {}):
             try:
-                kept = parse(chain)
+                kept = parse(chain, self._unit_of)
             except ChainError as e:
                 return "not recorded: %s" % e
             unknown = [k for k in [kept.get("excitation", {}).get("source")] + list(kept.get("readings") or {})
@@ -7503,7 +7505,9 @@ class LabRuntime:
                 return refused
             store.put(kept, dev_id, dev_name, by)
             self.gate.log.write("chain", by=by, device=dev_name, chain=kept)
-            return "\n".join(["recorded the measurement chain of %s; every run of it from now on carries it:" % whose]
+            away = self._not_mounted(dev_id, dev_name)
+            return "\n".join(["recorded the measurement chain of %s; %s:" % (
+                whose, "its runs carry it; " + away if away else "every run of it from now on carries it")]
                              + ["  " + line for line in lines(kept)]
                              + (["note: %s %s not in this lab now" % (", ".join(unknown), "is" if len(unknown) == 1
                                                                        else "are")] if unknown else []))
@@ -7515,6 +7519,17 @@ class LabRuntime:
             whose, " (the setup's: it has none of its own)" if found["of"] == "setup" and dev_name else "",
             found.get("by") or "?", found.get("at") or "?")
         return "\n".join([head] + ["  " + line for line in lines(found["chain"])])
+
+    def _not_mounted(self, dev_id: Optional[str], dev_name: Optional[str]) -> str:
+        """Said of a device a person names that isn't the sample in the setup ("" when it is, or none is named): runs
+        go under the mounted one, and what is kept for this one reaches its runs only once it is mounted (a chain
+        recorded for B7, unmounted, and the next run had none)."""
+        m = self.mounted or {}
+        if not dev_name or (m.get("device") == dev_id if dev_id else   # as Chains finds a run's chain
+                            dev_name.strip().lower() == str(m.get("device_name") or "").strip().lower()):
+            return ""
+        return ("%s is not mounted: runs go under it once it is (the Lab panel's Sample), or when a plan names it "
+                "(device: %s)" % (dev_name, dev_name))
 
     def _stamp_chain(self, meta: Dict[str, Any]) -> None:
         """A run carries the measurement chain of its device (or the setup's) as it was when it ran."""

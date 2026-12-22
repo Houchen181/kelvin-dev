@@ -1739,7 +1739,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         """A device's measurement chain: what sits between the instruments and the sample. Without chain: read it.
         With chain: record it, as the person said (never assume a convention): {excitation: {source:
         iac.amplitude, form: peak|rms|peak-to-peak|dc (how that instrument states it: a 6221's AC amplitude is its
-        peak, a lock-in's sine out is rms), series_resistor: ohms (a voltage through a resistor; leave out for a
+        peak, a lock-in's sine out is rms; a source in dBm or W is a power, with no form to say, and its
+        attenuation_dB before the sample), series_resistor: ohms (a voltage through a resistor; leave out for a
         current source)}, readings: {li_xx.X: {gain: 100, name: R_xx}}, notes: wiring, filters, reference}. Every
         run of the device carries it from then on; reports plot the named readings as resistance (V / gain /
         I_rms). device: its name (default the mounted one); "setup" for the setup's own, which a device without one

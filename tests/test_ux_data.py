@@ -140,6 +140,50 @@ def test_an_argument_a_tool_doesnt_take_is_said_and_nothing_is_done(rt):
     assert not described[0] and "[bad]" not in described[1]   # the flag wasn't kept without its comment
 
 
+# ------------------------------------------------------------------ D5: a chain for a device that isn't mounted
+
+CHAIN = {"excitation": {"source": "lockin.amplitude", "form": "rms", "series_resistor": 10e6},
+         "readings": {"lockin.X": {"gain": 100, "name": "R_xx"}}}
+
+
+def test_a_chain_recorded_for_a_device_not_mounted_says_so(rt):
+    """measurement_chain for B7 said "every run of it from now on carries it" with nothing mounted, and the next run
+    had no chain; update_sample state mounted changed no mount either."""
+    out = rt.measurement_chain("B7", CHAIN)
+    assert out.startswith("recorded the measurement chain of B7; its runs carry it; B7 is not mounted: runs go under "
+                          "it once it is (the Lab panel's Sample), or when a plan names it (device: B7):"), out
+    said = rt.update_sample("B7", state="mounted")
+    assert said.startswith("kept: ") and "note: its state is a note; B7 is not mounted" in said, said
+    rt.mount(None, {"id": "b7", "name": "B7"})
+    assert "every run of it from now on carries it" in rt.measurement_chain(chain=CHAIN)
+    assert "not mounted" not in rt.update_sample(state="mounted")
+    assert "every run of it from now on carries it" in rt.measurement_chain("setup", CHAIN)
+
+
+# ------------------------------------------------------------------ D6: a power in dBm in a measurement chain
+
+def test_a_chains_excitation_in_dbm_is_a_power_not_asked_as_peak_or_rms(rt):
+    """measurement_chain {excitation: {source: vna.power, attenuation_dB: 70}} was "say whether vna.power is rms,
+    peak, peak-to-peak or dc": a power has no such form. Its attenuation is kept as written; a current is never
+    worked out from it, nor a voltage's attenuation taken silently."""
+    from labharness.chain import excitation_current
+    out = rt.measurement_chain("setup", {"excitation": {"source": "vna.power", "attenuation_dB": 70}})
+    assert out.startswith("recorded the measurement chain of the setup"), out
+    assert "excitation: vna.power, a power, attenuated by 70 dB before the sample" in out
+    kept = rt.measurement_chain("setup")
+    assert "a power, attenuated by 70 dB" in kept
+    from labharness.chain import Chains
+    chain = Chains(rt.data_dir).get(None, None)["chain"]
+    assert chain["excitation"] == {"source": "vna.power", "form": "power", "attenuation_dB": 70.0}
+    assert excitation_current(chain, lambda k: -20.0) is None
+    said = rt.measurement_chain("setup", {"excitation": {"source": "lockin.amplitude"}})
+    assert said.startswith("not recorded: say whether lockin.amplitude is rms, peak"), said   # a voltage still asks
+    said = rt.measurement_chain("setup", {"excitation": {"source": "lockin.amplitude", "form": "rms",
+                                                         "attenuation_dB": 20}})
+    assert said == "not recorded: attenuation_dB goes with a power (a source in dBm or W); say a voltage's " \
+                   "attenuator in notes"
+
+
 # ------------------------------------------------------------------ D2: 'last' for every run tool
 
 def test_every_tool_that_reads_a_run_takes_last(rt):

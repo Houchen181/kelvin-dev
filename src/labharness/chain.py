@@ -7,7 +7,8 @@ where a person wanted R. Nothing in a run said which.
 
     excitation:                 # what drives the current through the sample
       source: iac.amplitude     # the setting that gives it (an instrument parameter)
-      form: peak                # how that instrument states it: rms, peak, peak-to-peak or dc
+      form: peak                # how that instrument states it: rms, peak, peak-to-peak or dc (a source in
+                                # dBm or W is a power: form power, and its attenuation_dB before the sample)
       series_resistor: 10e6     # ohms, when a voltage drives the current through a resistor (a lock-in's sine out);
                                 # left out for a current source
     readings:                   # what sits between the sample and each instrument reading
@@ -30,7 +31,14 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 FORMS = {"rms": 1.0, "peak": 1 / math.sqrt(2), "peak-to-peak": 1 / (2 * math.sqrt(2)), "dc": 1.0}
+POWER = "power"   # a source in dBm or W (a VNA's, a microwave source's): a power, with no peak or rms to say
 SETUP = "setup"   # the chain of the setup itself, for runs on no device
+
+
+def _a_power(unit: str) -> bool:
+    from .units import _name, split
+    parts = split(_name(unit)) if unit else None
+    return unit in ("dBm", "dBW") or bool(parts and parts[1] == "W")
 
 
 class ChainError(ValueError):
@@ -49,9 +57,10 @@ def _number(v: Any, what: str) -> float:
     return x
 
 
-def parse(data: Any) -> Dict[str, Any]:
+def parse(data: Any, unit_of: Optional[Callable[[str], str]] = None) -> Dict[str, Any]:
     """A chain, checked: a mapping (or its YAML or JSON text) as in the module's docstring. ChainError says what is
-    wrong."""
+    wrong. unit_of(key): a setting's unit, so an excitation in dBm or W is a power (form: power), never asked as peak
+    or rms; its attenuation_dB before the sample is kept with it, as written."""
     if isinstance(data, str):
         import yaml
         try:
@@ -69,15 +78,23 @@ def parse(data: Any) -> Dict[str, Any]:
         if not isinstance(exc, dict) or not isinstance(exc.get("source"), str) or "." not in exc["source"]:
             raise ChainError("excitation needs source: the instrument setting that gives it, e.g. iac.amplitude")
         form = str(exc.get("form") or "").strip().lower().replace(" ", "-")
-        if form not in FORMS:
+        if not form and unit_of is not None and _a_power(unit_of(exc["source"].strip()) or ""):
+            form = POWER
+        if form not in FORMS and form != POWER:
             raise ChainError("say whether %s is rms, peak, peak-to-peak or dc (form): the instrument's manual says; "
                              "a 6221's AC amplitude is its peak, a lock-in's sine output is rms" % exc["source"])
         out["excitation"] = {"source": exc["source"].strip(), "form": form}
         if exc.get("series_resistor") not in (None, ""):
             out["excitation"]["series_resistor"] = _number(exc["series_resistor"], "series_resistor (ohms)")
-        extra = sorted(set(exc) - {"source", "form", "series_resistor"})
+        if exc.get("attenuation_dB") not in (None, ""):
+            if form != POWER:   # a current worked out past it would be wrong: a voltage's attenuator goes in notes
+                raise ChainError("attenuation_dB goes with a power (a source in dBm or W); say a voltage's "
+                                 "attenuator in notes")
+            out["excitation"]["attenuation_dB"] = _number(exc["attenuation_dB"], "attenuation_dB")
+        extra = sorted(set(exc) - {"source", "form", "series_resistor", "attenuation_dB"})
         if extra:
-            raise ChainError("unknown excitation entry %s (it has source, form, series_resistor)" % ", ".join(extra))
+            raise ChainError("unknown excitation entry %s (it has source, form, series_resistor, attenuation_dB)"
+                             % ", ".join(extra))
     readings = data.get("readings") or {}
     if not isinstance(readings, dict):
         raise ChainError("readings maps each instrument reading (li_xx.X) to its gain and name")
@@ -116,7 +133,7 @@ def excitation_current(chain: Dict[str, Any], value_of: Callable[[str], Any]) ->
     no excitation or its value isn't known (value_of(key) gives the setting's value, None when unknown). A dc current
     keeps its sign (-1 µA through 1 kΩ reads -1 mV: R is +1 kΩ); an ac amplitude has none."""
     exc = (chain or {}).get("excitation")
-    if not exc:
+    if not exc or exc["form"] == POWER:   # a power drives no current Kelvin can tell
         return None
     v = value_of(exc["source"])
     if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v == 0:
@@ -184,7 +201,10 @@ def lines(chain: Dict[str, Any], current: Optional[Tuple[float, str]] = None) ->
     """The chain in words, one line each."""
     out = []
     exc = (chain or {}).get("excitation")
-    if exc:
+    if exc and exc["form"] == POWER:
+        out.append("excitation: %s, a power%s" % (exc["source"], ", attenuated by %s dB before the sample" % _g(
+            exc["attenuation_dB"]) if exc.get("attenuation_dB") else ""))
+    elif exc:
         out.append("excitation: %s, stated as %s%s%s" % (
             exc["source"], exc["form"], ", through a %s series resistor" % _si(exc["series_resistor"], "Ω")
             if exc.get("series_resistor") else " (a current source)", "; in this run: " + current[1] if current else ""))
