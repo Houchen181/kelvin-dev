@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -97,19 +98,53 @@ def passages() -> List[Tuple[str, str]]:
     return out
 
 
+def _stem(word: str) -> str:
+    """A word without its ending, so "sweeps" and "sweeping" find "sweep", "measured" "measure"."""
+    for end in ("ing", "es", "ed", "s"):
+        if word.endswith(end) and len(word) - len(end) >= 4 and not word.endswith("ss"):
+            word = word[:-len(end)]
+            break
+    return word[:-1] if word.endswith("e") and len(word) >= 5 else word
+
+
+HEADING = 2   # a word in a passage's headings counts as this many in its text
+
+
+def _words(text: str) -> Counter:
+    return Counter(_stem(w) for w in _WORD.findall(text.lower()))
+
+
 def _best(question: str, limit: int, found: List[Tuple[str, str]]) -> List[int]:
-    """The passages (by index) that bear on the question, best first."""
-    words = sorted({w for w in _WORD.findall(str(question or "").lower()) if len(w) > 1 and w not in _STOP})
+    """The passages (by index) that bear on the question, best first: BM25, a word in a passage's headings counting
+    twice. Summing each word's weight wherever it appears put the longest passages first, whatever they were about
+    (a field report's lock-in and gate question got the card template)."""
+    asked = sorted({_stem(w) for w in _WORD.findall(str(question or "").lower()) if len(w) > 1 and w not in _STOP})
+    bodies = [_words(text) for _, text in found]
+    heads = [_words(where) for where, _ in found]
+    sizes = [sum(b.values()) + sum(h.values()) for b, h in zip(bodies, heads)]
+    mean = sum(sizes) / max(1, len(sizes))
+    sizes = [max(s, mean / 2) for s in sizes]   # a one-line bullet under a heading that matches isn't the answer
+    vocab = set().union(*bodies, *heads)
+    like = {w: [t for t in vocab if t == w or len(w) >= 5 and t.startswith(w)] for w in asked}   # "measure" too
+    tfs = [{w: sum(b[t] for t in like[w]) + HEADING * sum(h[t] for t in like[w]) for w in asked}
+           for b, h in zip(bodies, heads)]
     n = len(found)
-    texts = [(where + "\n" + text).lower() for where, text in found]
-    df = {w: sum(1 for t in texts if w in t) for w in words}
+    idf = {w: math.log(1 + (n - df + 0.5) / (df + 0.5)) for w, df in
+           ((w, sum(1 for tf in tfs if tf[w])) for w in asked)}
     scored = []
-    for i, (t, (where, _)) in enumerate(zip(texts, found)):
-        score = sum(math.log(1 + n / (1 + df[w])) * (2.0 if w in where.lower() else 1.0) for w in words if w in t)
+    for i, (tf, size, (where, _)) in enumerate(zip(tfs, sizes, found)):
+        score = sum(idf[w] * tf[w] * 2.2 / (tf[w] + 1.2 * (0.25 + 0.75 * size / mean)) for w in asked if tf[w])
         score *= 1.3 if where.startswith("the portal's map") else 1.0   # the map is where things are
         if score > 0:
             scored.append((score, i))
     return [i for _, i in sorted(scored, key=lambda s: (-s[0], s[1]))[:max(1, min(8, int(limit)))]]
+
+
+# a question about the lab as it is now: lab_status has the answer, the documentation only how it works
+_NOW = re.compile(r"\b(right now|currently|at the moment|at present)\b|^\s*(is|are)\b[^?]*\b(on|off|running|locked|"
+                  r"mounted|set)\b", re.I)
+NOW = ("lab_status says how the lab is now (auto mode, Hands on the sample, alarms, what is on); Kelvin's "
+       "documentation, below, says how it works.")
 
 
 def search(question: str, limit: int = 4) -> str:
@@ -120,10 +155,11 @@ def search(question: str, limit: int = 4) -> str:
     if not found:
         return "Kelvin's documentation is not on this computer"
     best = _best(question, limit, found)
+    now = [NOW] if _NOW.search(str(question)) else []
     if not best:
-        return "nothing in Kelvin's documentation about %r" % question
-    return "\n\n".join("[%s]\n%s" % (found[i][0], found[i][1] if len(found[i][1]) <= MAX_PASSAGE else
-                                     found[i][1][:MAX_PASSAGE] + " …") for i in best)
+        return "\n\n".join(now + ["nothing in Kelvin's documentation about %r" % question])
+    return "\n\n".join(now + ["[%s]\n%s" % (found[i][0], found[i][1] if len(found[i][1]) <= MAX_PASSAGE else
+                                            found[i][1][:MAX_PASSAGE] + " …") for i in best])
 
 
 # ------------------------------------------------------------------ Help in the portal: the same pages, for people
