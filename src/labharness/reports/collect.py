@@ -11,7 +11,7 @@ import yaml
 
 from ..cards import ParamSpec, num, si, trace_x
 from . import numbers
-from .chart import PALETTE, Chart, Series, Table
+from .chart import FIT, PALETTE, Chart, Series, Table
 from .model import Report, RunPart
 
 MAX_CHARTS = 5
@@ -92,6 +92,27 @@ def _fit_words(s: Dict[str, Any]) -> str:
     if _numbers(chi2):
         bits.append("reduced chi-squared %s" % num(chi2))
     return ", ".join(bits[:1]) + (" (%s)" % "; ".join(bits[1:]) if len(bits) > 1 else "")
+
+
+def _legs(rows: List[Dict[str, Any]], key: str, name: str) -> List[Tuple[str, List[Optional[Dict[str, Any]]]]]:
+    """A there-and-back sweep's points as its way up and its way down (along key), a curve each: the turn's point
+    ends one leg and starts the next, and the legs one way (each repeat's) are kept apart by a gap (None)."""
+    legs: List[List[Any]] = []   # [way, rows]
+    for prev, r in zip(rows, rows[1:]):
+        a, b = prev.get(key), r.get(key)
+        way = ("up" if b > a else "down" if b < a else "") if _numbers(a) and _numbers(b) else ""
+        if legs and way in ("", legs[-1][0]):
+            legs[-1][1].append(r)
+        elif legs and not legs[-1][0]:   # the first steps went nowhere: they belong to the first way
+            legs[-1][0] = way
+            legs[-1][1].append(r)
+        else:
+            legs.append([way, [prev, r]])
+    ways: Dict[str, List[Optional[Dict[str, Any]]]] = {}
+    for way, leg in legs:
+        got = ways.setdefault(way or name, [])
+        got += ([None] if got else []) + leg
+    return list(ways.items()) or [(name, list(rows))]
 
 
 def _unread(v: Any) -> bool:
@@ -237,7 +258,8 @@ class Collector:
     def _charts(self, rows: List[Dict[str, Any]], cols: Optional[Dict[str, List[Dict[str, str]]]],
                 plan: Dict[str, Any], analysis: Dict[str, Any],
                 derive: Optional[Dict[str, Tuple[float, str, str, str]]] = None) -> List[Chart]:
-        """Each measured column against the innermost axis (one line per outer value, with its fit), and each trace.
+        """Each measured column against the innermost axis (one line per outer value, with its fit; without one, a
+        line per repeat, or a there-and-back sweep's way up and way down), and each trace.
         derive: readings to plot as the sample's resistance, from the measurement chain (in ohms, not volts)."""
         derive = derive or {}
         if not rows:
@@ -246,19 +268,25 @@ class Collector:
             axes = [{"key": k, "unit": ""} for k in (plan.get("sweep") or {})]
             measures = [{"key": str(m), "unit": "", "kind": "trace" if isinstance(rows[-1].get(str(m)), list)
                          else "scalar"} for m in plan.get("measure") or []]
+            repeat = "repeat" if plan.get("repeat") else None
         else:
             axes = [a for a in cols["axes"] if a.get("kind") != "repeat"]
             measures = cols["measures"]
+            repeat = next((a["key"] for a in cols["axes"] if a.get("kind") == "repeat"), None)
         fits = [s for s in analysis.get("series") or [] if s.get("fit") and s["fit"].get("x")]
         charts: List[Chart] = []
         if axes and len(rows) > 1:
             xa = axes[-1]
             outer = axes[0] if len(axes) > 1 else None
+            swept = (plan.get("sweep") or {}).get(xa["key"])
+            back = not outer and isinstance(swept, dict) and bool(swept.get("back"))   # its way up and way down
+            passes = list(dict.fromkeys(r.get(repeat) for r in rows)) if repeat and not (outer or back) else []
+            each = 1 < len(passes) <= MAX_GROUPS   # a line per repeat (more: one line, broken at each new start)
             for m in [m for m in measures if m.get("kind") not in ("trace", "image")   # frames are files
                       and any(_numbers(r.get(m["key"])) for r in rows)]:
                 groups: Dict[Any, List[Dict[str, Any]]] = {}
                 for r in rows:
-                    groups.setdefault(r.get(outer["key"]) if outer else None, []).append(r)
+                    groups.setdefault(r.get(outer["key"]) if outer else r.get(repeat) if each else None, []).append(r)
                 series: List[Series] = []
                 model = ""
                 factor, title, y_unit, how = derive.get(m["key"]) or (1.0, m["key"], m.get("unit", ""), "")
@@ -272,15 +300,21 @@ class Collector:
                         return ys
                     return [y * factor * (at_start / o if source and _numbers(at_start) and _numbers(o) and o else 1)
                             if _numbers(y) else y for y, o in zip(ys, own)]
-                for k, (gval, grows) in enumerate(list(groups.items())[:MAX_GROUPS]):
+                shown = list(groups.items())[:MAX_GROUPS]
+                for k, (gval, grows) in enumerate(shown):
                     if outer:   # the same label the analysis gives this group
                         name = "%s = %s" % (outer["key"], si(gval, outer.get("unit", "")) if _numbers(gval) else gval)
+                    elif each:
+                        name = "repeat %s" % (num(gval) if _numbers(gval) else gval)
                     else:
                         name = title
-                    color = PALETTE[k % len(PALETTE)] if outer else ""
-                    series.append(Series(name, [r.get(xa["key"]) for r in grows],
-                                         scaled([r.get(m["key"]) for r in grows], [r.get(source) for r in grows]),
-                                         color=color))
+                    color = PALETTE[k % len(PALETTE)] if outer or each else ""
+                    for leg, lrows in (_legs(grows, xa["key"], name) if back else [(name, grows)]):
+                        series.append(Series(leg, [r.get(xa["key"]) if r else None for r in lrows],
+                                             scaled([r.get(m["key"]) if r else None for r in lrows],
+                                                    [r.get(source) if r else None for r in lrows]), color=color))
+                    if not outer and k < len(shown) - 1:
+                        continue   # the run's one fit, after all its lines
                     fit = next((f for f in fits if f["y"] == m["key"]
                                 and (f.get("group") == name if outer else not f.get("group"))), None)
                     if fit:
@@ -288,7 +322,8 @@ class Collector:
                         xs = fit["fit"]["x"]
                         own = (xs if source == xa["key"] else
                                [gval] * len(xs) if outer and source == outer["key"] else [None] * len(xs))
-                        series.append(Series("fit", xs, scaled(fit["fit"]["y"], own), fit=True, color=color))
+                        series.append(Series("fit", xs, scaled(fit["fit"]["y"], own), fit=True,
+                                             color=color if outer else FIT if each or back else ""))
                 caption = ("Dashed: %s fit%s to %s." % (model, "s" if outer and len(groups) > 1 else "", m["key"])
                            if model else "")
                 if how:   # a derived quantity says how it was worked out

@@ -14,7 +14,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .reports.chart import AXIS, GRID, INK, MUTED, PALETTE, Chart, layout, scale_of, tick_labels, ticks
+from .reports.chart import AXIS, GRID, INK, MUTED, PALETTE, Chart, layout, scale_of, tick_labels, ticks, ticks_inside
 
 SS = 3                  # drawn at three times the size, then averaged down
 MAX_SIDE = 1024         # a frame's longest side in the picture
@@ -297,7 +297,7 @@ def charts_caption(charts: Sequence[Chart]) -> str:
         xs = [x for s in ch.series if not s.fit for x in s.xs]
         ys = [y for s in ch.series if not s.fit for y in s.ys]
         (x0, x1), (y0, y1) = _range(xs), _range(ys)
-        points = max((len(s.xs) for s in ch.series if not s.fit), default=0)
+        points = max((sum(1 for x in s.xs if x is not None) for s in ch.series if not s.fit), default=0)   # not gaps
         text = "%s%s%s vs %s%s" % (where, ch.title, " (%s)" % ch.y_unit if ch.y_unit else "", ch.x_key,
                                    " (%s)" % ch.x_unit if ch.x_unit else "")
         if x0 is not None and y0 is not None:
@@ -411,10 +411,15 @@ def map_png(title: str, outs: Sequence[float], ins: Sequence[float], z: Any, x_k
     c.text(left + pw / 2, top + ph + f * 3.2, "%s%s" % (x_key, " (%s)" % xs_unit if xs_unit else ""), f, MUTED,
            align="center")
     c.text(8, top - f * 0.6, "%s%s" % (y_key, " (%s)" % ys_unit if ys_unit else ""), f, MUTED)
-    bx = left + pw + 28   # the color scale, with its ends labeled
+    bx = left + pw + 28   # the color scale, with ticks along it (its ends where it has no two)
     c.image(bx, top, 22, ph, colormap(np.linspace(1, 0, 256))[:, None, :].repeat(4, axis=1))
-    c.text(bx + 30, top + f * 0.8, "%.4g" % _snap(hi / zf, lo / zf), f, MUTED)
-    c.text(bx + 30, top + ph, "%.4g" % _snap(lo / zf, hi / zf), f, MUTED)
+    zt = ticks_inside(lo, hi) if hi > lo else []
+    marks = list(zip(zt, tick_labels(zt, zf))) if len(zt) > 1 else \
+        [(hi, "%.4g" % _snap(hi / zf, lo / zf)), (lo, "%.4g" % _snap(lo / zf, hi / zf))][:2 if hi > lo else 1]
+    for v, label in marks:
+        y = top + ph - (v - lo) / span * ph
+        c.line([(bx + 22, y), (bx + 27, y)], AXIS, 1.0)
+        c.text(bx + 30, y + f * 0.4, label, f, MUTED)
     return c.png()
 
 

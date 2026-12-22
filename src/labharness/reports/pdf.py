@@ -4,19 +4,21 @@ The look is the one the user chose on 2026-11-15 (option 14 of the PDF styles, a
 tw93/Kami, MIT): parchment paper, one ink-blue accent, Times throughout with no bold and no italic. First the finding
 and its key numbers, then each plot with its result and its numbers under it, then what's next; the record
 (conditions, approvals, plans, the lab log) after that. Text uses the PDF standard fonts (Times, Courier, and Symbol
-for Ω; Helvetica for the plots Kelvin exports), so nothing has to be embedded or installed; plots are vector lines.
+for Greek letters; Helvetica for the plots Kelvin exports), so nothing has to be embedded or installed; superscripts
+WinAnsi lacks (m⁻²) are drawn smaller and raised; plots are vector lines.
 No third-party package is needed, so reports work in every Kelvin install."""
 from __future__ import annotations
 
 import re
+import unicodedata
 import zlib
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .chart import (Chart, Table, _finite, _thin, axis_label, matching, picks, plot_title, scale_of, tick_labels,
-                    ticks)
+from .chart import (FIT, PALETTE, Chart, Table, _finite, _thin, axis_label, flybacks, matching, picks,
+                    plot_title, scale_of, tick_labels, ticks)
 from .model import Report, RunPart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
@@ -55,14 +57,34 @@ FONTS = {"regular": ("F1", "Helvetica", _HELV), "bold": ("F2", "Helvetica-Bold",
          "mono": ("F3", "Courier", None), "italic": ("F4", "Helvetica-Oblique", _HELV),
          "serif": ("F5", "Times-Roman", _TIMES)}
 SERIF = "serif"
-SYMBOL = "F6"            # the Symbol font: Ω in Times text (WinAnsi has none; Symbol's Omega is its W, 768 wide)
-OMEGA = "\u03a9\u2126"
-# What the standard fonts cannot show, spelled out.
+SYMBOL = "F6"            # the Symbol font: Greek letters in text (WinAnsi has none), each by its Latin key
+# Greek letters in the Symbol font: its key and width (1/1000 em, Adobe's metrics); Ω (and the ohm sign) is its W.
+# μ stays WinAnsi's micro sign, as units write it.
+GREEK = dict(zip("ΑΒΧΔΕΦΓΗΙΚΛΜΝΟΠΘΡΣΤΥΩΞΨΖαβχδεφγηικλνοπθρστυωξψζςϑϕϖ\u2126",
+                 zip("ABCDEFGHIKLMNOPQRSTUWXYZabcdefghiklnopqrstuwxyzVJjvW",
+                     [722, 667, 722, 612, 611, 763, 603, 722, 333, 722, 686, 889, 722, 722, 768, 741, 556, 592, 611,
+                      690, 768, 645, 795, 611, 631, 549, 549, 494, 439, 521, 411, 603, 329, 549, 549, 521, 549, 549,
+                      521, 549, 603, 439, 576, 686, 493, 686, 494, 439, 631, 603, 713, 768])))
+RAISED = "\u2070\u2074\u2075\u2076\u2077\u2078\u2079\u207b\u207a"   # superscripts WinAnsi lacks (it has ¹²³)
+SMALL, RISE = 0.65, 0.28   # drawn as their digit or sign, this much smaller and raised this far (ems)
+_PLAIN = dict(zip("\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207b\u207a", "0123456789-+"))
+_POWER = re.compile("[%s]+" % "".join(_PLAIN))   # a superscript's run: 10⁻¹², m⁻²
+# What the standard fonts cannot show, spelled out (in Courier; elsewhere Greek is Symbol's, superscripts raised).
 _SPELL = {"\u03a9": "Ohm", "\u2126": "Ohm", "\u2192": "->", "\u2190": "<-", "\u2194": "<->", "\u2248": "~",
           "\u2264": "<=", "\u2265": ">=", "\u221a": "sqrt", "\u221e": "inf", "\u0394": "Delta ", "\u03b1": "alpha",
           "\u03b2": "beta", "\u03b3": "gamma", "\u03b4": "delta", "\u03b8": "theta", "\u03bb": "lambda",
           "\u03bc": "\u00b5", "\u03c0": "pi", "\u03c3": "sigma", "\u03c4": "tau", "\u03c6": "phi", "\u03c9": "omega",
           "\u2212": "-", "\u2009": " ", "\u202f": " ", "\u00a0": " ", "\u2011": "-", "\u2713": "ok", "\u2717": "x"}
+
+
+def _named(ch: str) -> str:
+    """A Greek letter by its name: epsilon, Epsilon (ς sigma, ϑ theta)."""
+    words = unicodedata.name(ch).split()   # GREEK SMALL LETTER EPSILON, GREEK THETA SYMBOL
+    name = (words[-2] if words[-1] == "SYMBOL" else words[-1]).lower().replace("lamda", "lambda")   # Unicode's
+    return name.capitalize() if "CAPITAL" in words else name
+
+
+_SPELL.update({ch: _named(ch) for ch in GREEK if ch not in _SPELL})   # every Greek letter, in Courier: never '?'
 
 # Kami's colours (references/tokens.json): parchment paper, warm greys, one ink-blue accent.
 PAPER, IVORY, CODE_BG = "f5f4ed", "faf9f5", "f0eee6"
@@ -70,7 +92,7 @@ BRAND, TAG_BG = "1b365d", "e4ecf5"
 NEAR_BLACK, DARK_WARM, CHARCOAL, OLIVE, STONE = "141413", "3d3d3a", "4d4c48", "504e49", "6b6a64"
 LIGHT_STONE, BORDER, LINE, GRID = "b8b7b0", "e8e6dc", "d8d5c8", "e8e7e1"
 ALERT = "8b4513"         # Kami's warning brown: a stopped run
-SERIES = [BRAND, OLIVE, STONE, LIGHT_STONE, ALERT, CHARCOAL]   # Kami's order, then two warm darks for more curves
+SERIES = [BRAND] + PALETTE[1:]   # the accent, then the data palette's colors: overlaid curves told apart, never grays
 INK, MUTED = NEAR_BLACK, STONE
 
 PAGE_W, PAGE_H = 612.0, 792.0      # US Letter, points
@@ -83,19 +105,27 @@ GAP = 18.0                         # between the two columns, and between blocks
 COL = (WIDTH - GAP) / 2
 
 
+def _caret(m: "re.Match[str]") -> str:
+    run = m.group()
+    return "^" + "".join(_PLAIN[c] for c in run) if any(c in RAISED for c in run) else run   # m² stays: WinAnsi's
+
+
 def encode(text: str) -> bytes:
-    return "".join(_SPELL.get(c, c) for c in str(text)).encode("cp1252", "replace")
+    """The text in WinAnsi, what it lacks spelled out, as Courier and a PDF's metadata show it (no other font there,
+    nothing raised): a Greek letter by name, a power WinAnsi has no superscript for after a caret (10^4, m^-2;
+    never 104). Times' and Helvetica's text goes through _parts, which draws both as they are."""
+    return "".join(_SPELL.get(c, c) for c in _POWER.sub(_caret, str(text))).encode("cp1252", "replace")
 
 
 def unshown(report: Report) -> str:
-    """The characters of a report's text that the standard fonts can't show (Chinese, Cyrillic, most Greek, emoji):
-    the PDF prints each as "?", where the PowerPoint keeps it."""
+    """The characters of a report's text that the standard fonts can't show (Chinese, Cyrillic, emoji): the PDF
+    prints each as "?", where the PowerPoint keeps it."""
     lost: Dict[str, None] = {}
 
     def walk(v: object) -> None:
         if isinstance(v, str):
             for c in v:
-                if ord(c) > 126 and c not in lost and c not in _SPELL and c not in OMEGA:
+                if ord(c) > 126 and c not in lost and c not in _SPELL and c not in GREEK and c not in RAISED:
                     try:
                         c.encode("cp1252")
                     except UnicodeEncodeError:
@@ -110,11 +140,12 @@ def unshown(report: Report) -> str:
     return "".join(lost)
 
 
-def _units(text: str, font: str) -> int:
+def _units(text: str, font: str) -> float:
     """The text's advance width in 1/1000 em."""
-    if font == SERIF and any(o in text for o in OMEGA):   # each Ω is Symbol's Omega
-        rest = "".join(ch for ch in text if ch not in OMEGA)
-        return (len(text) - len(rest)) * 768 + _units(rest, font)
+    if font != "mono" and any(ch in GREEK or ch in RAISED for ch in text):   # Symbol's Greek; small superscripts
+        rest = "".join(ch for ch in text if ch not in GREEK and ch not in RAISED)
+        return (sum(GREEK[ch][1] for ch in text if ch in GREEK) + _units(rest, font)
+                + SMALL * sum(_units(_PLAIN[ch], font) for ch in text if ch in RAISED))
     widths = FONTS[font][2]
     if widths is None:
         return len(encode(text)) * 600
@@ -130,7 +161,8 @@ def measure(text: str, size: float, font: str = "regular", spacing: float = 0.0)
     text = str(text)
     width = _units(text, font) * size / 1000
     if spacing:
-        width += spacing * sum(1 if font == SERIF and ch in OMEGA else len(encode(ch)) for ch in text)
+        width += spacing * sum(1 if font != "mono" and (ch in GREEK or ch in RAISED) else len(encode(ch))
+                               for ch in text)
     return width
 
 
@@ -148,13 +180,24 @@ def _n(v: float) -> str:
     return s.rstrip("0").rstrip(".") if "." in s else s
 
 
-def _parts(text: str, font: str) -> List[Tuple[str, bytes]]:
-    """The text as (font resource, bytes) runs: in Times text each Ω is Symbol's Omega."""
+def _parts(text: str, font: str) -> List[Tuple[str, bytes, bool]]:
+    """The text as runs of (font resource, bytes, raised): each Greek letter Symbol's, the superscripts WinAnsi lacks
+    raised (m⁻², 10⁻⁶); in Courier both spelled out."""
     code = FONTS[font][0]
-    if font != SERIF or not any(o in text for o in OMEGA):
-        return [(code, encode(text))]
-    return [(SYMBOL, b"W") if piece in OMEGA else (code, encode(piece))
-            for piece in re.split("([%s])" % OMEGA, text) if piece]
+    if font == "mono" or not any(ch in GREEK or ch in RAISED for ch in text):
+        return [(code, encode(text), False)]
+    return [(SYMBOL, GREEK[piece][0].encode(), False) if piece in GREEK else
+            (code, "".join(_PLAIN[c] for c in piece).encode(), True) if piece[0] in RAISED else
+            (code, encode(piece), False)
+            for piece in re.split("([%s]|[%s]+)" % ("".join(GREEK), RAISED), text) if piece]
+
+
+def _show(code: str, data: bytes, raised: bool, size: float) -> bytes:
+    """One run of text in its font; a raised one smaller, its baseline lifted (Ts) and put back after it."""
+    if raised:
+        return b"/%s %s Tf %s Ts (%s) Tj 0 Ts" % (code.encode(), _n(size * SMALL).encode(), _n(size * RISE).encode(),
+                                                 _esc(data))
+    return b"/%s %s Tf (%s) Tj" % (code.encode(), _n(size).encode(), _esc(data))
 
 
 class Canvas:
@@ -180,14 +223,11 @@ class Canvas:
                 y += shift
             else:
                 x -= shift
-        runs = _parts(s, font)
-        size_b = _n(size).encode()
         where = ("0 1 -1 0 %s %s Tm" if up else "%s %s Td") % (_n(x), _n(self._y(y)))
-        more = b"".join(b" /%s %s Tf (" % (code.encode(), size_b) + _esc(data) + b") Tj" for code, data in runs[1:])
-        self.ops.append(b"BT /%s %s Tf %s rg %s%s (" % (runs[0][0].encode(), size_b, _rgb(color).encode(),
-                                                         b"%s Tc " % _n(spacing).encode() if spacing else b"",
-                                                         where.encode())
-                        + _esc(runs[0][1]) + b") Tj" + more + (b" 0 Tc" if spacing else b"") + b" ET")
+        self.ops.append(b"BT %s rg %s%s " % (_rgb(color).encode(), b"%s Tc " % _n(spacing).encode() if spacing else b"",
+                                             where.encode())
+                        + b" ".join(_show(code, data, raised, size) for code, data, raised in _parts(s, font))
+                        + (b" 0 Tc" if spacing else b"") + b" ET")
 
     def line(self, x1: float, y1: float, x2: float, y2: float, color: str = INK, width: float = 0.75,
              dash: object = False, cap: int = 0) -> None:
@@ -432,8 +472,10 @@ def caption_of(chart: Chart) -> str:
 def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PLOT_H) -> float:
     """A plot in Kami's chart style at (x0, y0), w wide; returns its height. Light grid lines at the ticks (the
     upright ones dashed), a dark base line, the y axis's caption up the left side, the legend in a row under a hairline.
-    The first curve is the accent, its markers filled and ringed in the paper; the others olive and stone, hollow. A
-    curve with a fit shows its points without a line, the fit dashed over them."""
+    The first curve is the accent, its markers filled and ringed in the paper; the others in the data palette's colors
+    (orange, green, yellow...), hollow. A curve with a fit shows its points without a line, the fit dashed over them;
+    a fit in the dark fit color is the run's one fit over all its curves (its repeats, its way up and down): dashed
+    dark, every curve keeps its line."""
     data = [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)]) for s in chart.series]
     xs = [p[0] for _, pts in data for p in pts if p]
     ys = [p[1] for _, pts in data for p in pts if p]
@@ -476,7 +518,7 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     segs: List[List[List[Tuple[float, float]]]] = []
     for _, pts in data:
         runs, current = [], []
-        for p in _thin(pts):
+        for p in _thin(flybacks(pts)):
             if p is None:
                 if current:
                     runs.append(current)
@@ -488,14 +530,17 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
         segs.append(runs)
     curves = [i for i, (s, _) in enumerate(data) if not s.fit]
     owner: Dict[int, int] = {}            # a fit: the curve it was fitted to (the one before it)
+    over: List[int] = []                  # a fit of no one curve: the run's, over its repeats or its way up and down
     last = None
     for i, (s, _) in enumerate(data):
         if not s.fit:
             last = i
+        elif s.color == FIT:
+            over.append(i)
         elif last is not None:
             owner[i] = last
     fitted = set(owner.values())
-    style = {i: (SERIES[k % len(SERIES)], k % len(SERIES) not in (0, 4)) for k, i in enumerate(curves)}
+    style = {i: (SERIES[k % len(SERIES)], k % len(SERIES) != 0) for k, i in enumerate(curves)}
     count = {i: sum(len(r) for r in segs[i]) for i in curves}
     for i in curves:                       # lines first, markers over them, fits over everything
         color, hollow = style[i]
@@ -512,15 +557,20 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     for i, o in owner.items():
         for run in segs[i]:
             c.polyline(run, NEAR_BLACK if single else style[o][0], 0.65, dash=(2.9, 2.2))
+    for i in over:
+        for run in segs[i]:
+            c.polyline(run, NEAR_BLACK, 0.65, dash=(2.9, 2.2))
 
     entries: List[Tuple[str, str, bool, str]] = []   # how its sample is drawn, colour, hollow, words
-    if len(curves) > 1 or owner:
+    if len(curves) > 1 or owner or over:
         for i in curves:
             color, hollow = style[i]
             how = "marker" if i in fitted and count[i] <= 250 else "line+marker" if count[i] <= 60 else "line"
             entries.append((how, color, hollow, data[i][0].name))
-        if owner:
-            entries.append(("dash", NEAR_BLACK if single else STONE, False, _fit_name(chart) if single else "fits"))
+        if owner or over:
+            one = len(owner) + len(over) == 1
+            entries.append(("dash", NEAR_BLACK if single or not owner else STONE, False,
+                            _fit_name(chart) if one else "fits"))
     if not entries:
         return base + 25 - y0
     y = base + 29
