@@ -3030,7 +3030,8 @@ class LabRuntime:
             shown = shown[:5] + [lead]
         for s in shown:
             label = s["y"] + (" (" + s["group"] + ")" if s.get("group") else "")
-            lines.append("%s [%s]: %s" % (label, s["kind"], "; ".join("%s %s" % (r["name"], r["value"]) for r in s["results"][:5])))
+            lines.append("%s [%s]: %s" % (label, s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
+                                                                     for r in s["results"][:5])))
         if len(told) > len(shown):
             lines.append("… and %d more rows (query_runs lists each row's results)" % (len(told) - len(shown)))
         return lines

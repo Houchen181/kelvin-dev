@@ -2013,8 +2013,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return "Fix the cause of the stop, then rerun the remaining range."
     kind = primary["kind"]
     if kind == "no fit":
-        return "The %s model doesn't describe these data: analyze_run without a model chooses the shape they show, or " \
-               "average more where the noise hides it." % primary["fit"]["model"]
+        return "The %s model doesn't describe these data: analyze_run without a model chooses the shape they " \
+               "show, or average more where the noise hides it." % primary["fit"]["model"]
     if kind in ("spot", "spots", "dark spot"):
         return "Center a finer map, or a line scan, on the spot to resolve its shape."
     if kind == "structured map":

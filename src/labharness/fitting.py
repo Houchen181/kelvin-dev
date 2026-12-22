@@ -685,7 +685,8 @@ def _quadratic() -> Model:
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
         if not v["c"]:
             return []
-        return [("vertex", -v["b"] / (2 * v["c"]), xu), ("level at the vertex", v["a"] - v["b"] ** 2 / (4 * v["c"]), yu),
+        return [("vertex", -v["b"] / (2 * v["c"]), xu),
+                ("level at the vertex", v["a"] - v["b"] ** 2 / (4 * v["c"]), yu),
                 ("curvature", v["c"], _per(yu, xu + "²" if xu else ""))]
     return Model("quadratic", ("a", "b", "c"), f, "a + b·x + c·x²", guess,
                  lambda xu, yu: {"a": yu, "b": _per(yu, xu), "c": _per(yu, xu + "²" if xu else "")},
@@ -926,8 +927,9 @@ def _whh_hc2() -> Model:
 
 
 MODELS: Dict[str, Callable[[], Model]] = {
-    "linear": _linear, "quadratic": _quadratic, "lorentzian": _lorentzian, "gaussian": _gaussian, "double_lorentzian": _double_lorentzian,
-    "exponential": _exponential, "stretched_exponential": _stretched, "biexponential": _biexponential,
+    "linear": _linear, "quadratic": _quadratic, "lorentzian": _lorentzian, "gaussian": _gaussian,
+    "double_lorentzian": _double_lorentzian, "exponential": _exponential, "stretched_exponential": _stretched,
+    "biexponential": _biexponential,
     "exp_irf": _exp_irf, "biexp_irf": _biexp_irf, "damped_cosine": _damped_cosine, "resonator": _resonator,
     "graphene": _graphene, "hall": _hall, "gl_hc2": _gl_hc2, "whh_hc2": _whh_hc2}
 ALIASES = {"oscillation": "damped_cosine", "rabi": "damped_cosine", "ramsey": "damped_cosine", "notch": "resonator",
@@ -1418,8 +1420,8 @@ def fit_text(result: Dict[str, Any], what: str = "") -> List[str]:
         how = "chi² %.4g for %d degrees of freedom (reduced %.3g), weighted by the sigma given" % (
             result["chi2"], result["dof"], result["chi2_red"])
     else:   # without sigma, chi² is in the data's units squared and judges nothing (a kΩ column's "reduced 2.9e-07")
-        how = "residuals %s rms, unweighted (errors from the scatter, which sets the reduced chi² to 1: give sigma to " \
-              "test the fit)" % fmt(math.sqrt(result["chi2"] / max(1, result["n"])), None, result.get("y_unit") or "")
+        how = "residuals %s rms, unweighted (errors from the scatter, which sets the reduced chi² to 1: give sigma " \
+              "to test the fit)" % fmt(math.sqrt(result["chi2"] / max(1, result["n"])), None, result.get("y_unit") or "")
     lines.append("%s%s fit (%s) to %d points: %s; R² %.5f" % (
         what + ": " if what else "", result["model"], result["formula"], result["n"], how, result["r2"]))
     if result.get("x_start"):

@@ -312,7 +312,8 @@ def test_an_unweighted_fit_gives_its_residuals_in_the_datas_unit_not_a_unit_depe
         assert "rms, unweighted" in lines[unit], lines[unit]
     assert "residuals 5" in lines["Ω"] and " mΩ rms" in lines["Ω"], lines["Ω"]   # 0.5 Ω, as the data's own unit
     weighted = fitting.fit(model, t, kohm, sigma=5e-4, start={"R0": 3, "T0": 40}, y_unit="kΩ")
-    assert "(reduced " in fitting.fit_text(weighted)[0] and "weighted by the sigma given" in fitting.fit_text(weighted)[0]
+    head = fitting.fit_text(weighted)[0]
+    assert "(reduced " in head and "weighted by the sigma given" in head
 
 # ------------------------------------------------------------------ NV1, NV2: what a sequence's checks say
 
@@ -342,7 +343,8 @@ def test_a_counter_window_past_the_end_of_its_laser_pulse_fails_the_checks():
     for protocol in pulses.PROTOCOLS:   # every protocol's windows lie in its light, wherever a late AOM is started
         for delays in (None, {"laser": 500e-9, "gate": 20e-9}, {"laser": 4.5e-7}):   # (a lag that wraps it round)
             for tau in (2e-7, 1e-6):
-                assert pulses.check(pulses.build(protocol, {"tau": tau, "t_pi": 1e-7}, delays)) == [], (protocol, delays)
+                seq = pulses.build(protocol, {"tau": tau, "t_pi": 1e-7}, delays)
+                assert pulses.check(seq) == [], (protocol, delays)
     good = pulses.parse(XY4 % "t_laser - t_gate").build(times)
     assert "note:" not in pulses.describe(good)
     lit = pulses.parse(XY4.replace("  - mw: t_pi / 2\n  - laser: t_laser", "  - mw: t_pi / 2\n    laser: t_laser")
