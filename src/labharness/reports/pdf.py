@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .chart import (FIT, PALETTE, Chart, Table, _finite, _thin, axis_label, flybacks, matching, picks,
+from .chart import (FIT, PALETTE, Chart, Table, _finite, _thin, axis_label, clipped, flybacks, matching, picks,
                     plot_title, scale_of, tick_labels, ticks)
 from .model import Report, RunPart
 
@@ -576,7 +576,8 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     y = base + 29
     c.line(left, y, right, y, GRID, 0.58)
     x, cy = left, y + 11.6
-    for how, color, hollow, words in entries:
+    for how, color, hollow, words in entries:   # a name wider than the plot cut short, never into what is beside
+        words = clipped(words, right - left - 21.7, lambda t: measure(t, KEY, SERIF))
         need = 21.7 + measure(words, KEY, SERIF)
         if x + need > right + 2 and x > left:
             x, cy = left, cy + 13
@@ -1052,7 +1053,7 @@ def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
     """The report's key numbers: each run's main result first (its first fitted value, or a steady level), then its
     others; a value its measurement's runs share, once ("center, gate_sweep ×3"). Values that differ between
     runs of one measurement are left to the tables."""
-    found = [(r, picks(r.results)) for r in runs]
+    found = [(r, picks(r.results, r.guards)) for r in runs]
     values: Dict[Tuple[str, str, str], List[str]] = {}
     for r, ps in found:
         for v, name, quantity in ps:
@@ -1074,7 +1075,7 @@ def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
 def _key_result(run: RunPart) -> str:
     if run.status != "done":
         return run.status + (": " + run.reason if run.reason else "")
-    found = picks(run.results)
+    found = picks(run.results, run.guards)
     if found:
         return "%s %s" % (found[0][1], found[0][0])
     return run.assessment.split(". ")[0].rstrip(".") if run.assessment else ""
@@ -1100,8 +1101,8 @@ def _sentences(text: str, n: int) -> str:
 
 def _run(flow: Flow, run: RunPart, number: int, detail: int) -> None:
     """A run's results: what it found, each plot with its numbers, its issues. detail: as _layout's."""
-    sub = "  ·  ".join(b for b in (run.device, run.when + (" (%s)" % run.duration if run.duration else ""),
-                                   "%s points" % run.points) if b)
+    sub = "  ·  ".join(b for b in (run.device, run.badge, run.when + (" (%s)" % run.duration if run.duration
+                                                                      else ""), "%s points" % run.points) if b)
     flow.h2("%d. %s" % (number, run.plan), sub, keep=160)
     if run.reason and run.status != "done":
         flow.callout("Stopped.", [run.reason])
@@ -1132,11 +1133,18 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
         rows.append(("Left changed", "; ".join(run.changes)))
     if run.unread:
         rows.append(("Not read at the end", "; ".join(run.unread)))
+    if run.elsewhere():   # on while it ran though its table leaves the instrument out (a pump laser)
+        rows.append(("Also not at safe", "; ".join(run.elsewhere())))
+    if run.protection:
+        rows.append(("Device protection", "; ".join(run.protection)))
     rows.append(("Started by", run.operator))
     flow.kv(rows)
-    if run.conditions and detail < 2:
-        flow.table(Table(["Instrument", "At the start (* = drive away from safe)"], [list(c) for c in run.conditions]),
-                   title=False)
+    if run.conditions and detail < 2:   # the instruments it used or left changed; run.h5 keeps every one's
+        mine = [list(c) for c in run.conditions if not run.used or c[0] in run.used]
+        others = len(run.conditions) - len(mine)
+        if others:
+            mine.append(["%d other%s" % (others, "" if others == 1 else "s"), "in run.h5 (/conditions/start)"])
+        flow.table(Table(["Instrument", "At the start (* = drive away from safe)"], mine), title=False)
     if run.events:
         flow.label("Approvals and alarms")
         flow.kv(run.events if detail < 2 else run.events[:6], 8.5, 64)
@@ -1160,8 +1168,8 @@ def _layout(report: Report, detail: int, pages: int) -> Flow:
     flow.header("Report", report.title, "  ·  ".join(b for b in (report.subtitle, ", ".join(devices[:6])) if b),
                 [report.lab, _span(report.runs)], "Simulated data" if report.simulated else "")
     if detail:
-        flow.note("Shortened to %d page%s, as asked: each run's own report (report.pdf in its folder) and its data "
-                  "(run.h5) have the rest." % (pages, "" if pages == 1 else "s"))
+        flow.note("Shortened to fit %d page%s, as asked: each run's own report (report.pdf in its folder) and its "
+                  "data (run.h5) have the rest." % (pages, "" if pages == 1 else "s"))
         flow.space(6)
     if unshown(report):   # said, not left to a reader to puzzle over "??" in a plan's name
         flow.note("Some of this report's text is in characters the PDF's fonts can't show: they print as \"?\". The "
@@ -1178,12 +1186,8 @@ def _layout(report: Report, detail: int, pages: int) -> Flow:
         flow.h2("Runs", report.subtitle, keep=60)
         flow.table(Table(["#", "Run", "Device", "Measured", "Points", "Key result"], rows), title=False)
     if detail == 4:   # the brief: the first plot of each measurement (two), each with its result and numbers
-        firsts: Dict[str, RunPart] = {}
-        for r in report.runs:
-            if r.charts and r.plan not in firsts:
-                firsts[r.plan] = r
         flow.cards([card_for(r.charts[0], list(r.results), "", sub=", ".join(b for b in (r.plan, r.device) if b))
-                    for r in list(firsts.values())[:2]])
+                    for r in _brief(report)])
     elif detail < 4:
         for i, run in enumerate(report.runs, 1):
             _run(flow, run, i, detail)
@@ -1219,12 +1223,24 @@ def _layout(report: Report, detail: int, pages: int) -> Flow:
     return flow
 
 
+def _brief(report: Report) -> List[RunPart]:
+    """The runs the brief (detail 4) plots: the first of each measurement, two."""
+    firsts: Dict[str, RunPart] = {}
+    for r in report.runs:
+        if r.charts and r.plan not in firsts:
+            firsts[r.plan] = r
+    return list(firsts.values())[:2]
+
+
 def write_pdf(report: Report, path: Path, pages: int = 0) -> int:
     """Write the report; returns the number of pages. pages: at most this many, as asked ("a one-page summary"):
-    it leaves out detail, least needed first, until it fits (F2 l10, F3 P8: "one page" came out at 5 to 22)."""
+    it leaves out detail, least needed first, until it fits (F2 l10, F3 P8: "one page" came out at 5 to 22);
+    report.left_out names the runs it left without a plot."""
     flow = _layout(report, 0, pages)
     detail = 0
     while pages and len(flow.pages) > pages and detail < DETAILS - 1:
         detail += 1
         flow = _layout(report, detail, pages)
+    shown = report.runs if detail < 4 else _brief(report) if detail == 4 else []
+    report.left_out = [r.plan for r in report.runs if r.charts and r not in shown]
     return flow.finish(path, report.subtitle)

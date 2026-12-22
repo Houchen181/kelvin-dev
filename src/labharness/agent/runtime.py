@@ -34,7 +34,7 @@ from .. import frames, pulses
 from ..cards import ParamSpec, num, plot_points, thin, trace_x
 from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
-from ..gate import ApprovalRequest, Approver, SafetyGate, _dur, asked_because, reading_away
+from ..gate import DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, asked_because, card_said, reading_away
 from ..instrument import briefly, ended_by
 from ..lab import Lab
 from ..lablock import HELD, LabLock
@@ -52,6 +52,7 @@ from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, load_named, load_sc
                          save_named, saved_queues)
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
 from ..reports.pdf import unshown
+from ..reports.pptx import every_run
 from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES
 from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
@@ -240,14 +241,27 @@ def tail_events(path: Path, n: int) -> List[Dict[str, Any]]:
     return out
 
 
-def event_line(e: Dict[str, Any]) -> str:
+DIGEST_RUNS = 5   # a sample's runs the digest cites, its latest; the rest counted
+# what the digest says bore on safety and approvals: auto mode, refusals, stops, hands on, Bring to safe, alarms,
+# protection; and a command refused (an interlock, a limit) or declined, which is a "command" like any other
+DIGEST_SAFETY = {"approval_mode", "run_refused", "run_declined", "stop", "hands_on", "hands_off", "bring_to_safe",
+                 "alarm", "trip", "protection", "mount", "unmount", "incident", "idle_off", "queue_declined"}
+DIGEST_COMMANDS = ("refused", "declined")
+
+
+def event_line(e: Dict[str, Any], sample: bool = False) -> str:
+    """An event in one line. sample: a mount's or a protection's names its sample (only where the reader may see the
+    sample's project: LabRuntime.sample_event_line), else it says only "mount"."""
     t = str(e.get("wall", ""))[11:19]
     kind = e.get("type")
     if kind in ("command", "trip"):
         text = e.get("message", "")
-    elif kind == "ask":
-        lines = str(e.get("request", "")).splitlines()
-        what = lines[1].strip(" -") if len(lines) > 1 else (lines[0] if lines else "")
+    elif kind == "ask":   # a run's card by its title (Run plan x: 41 points, ~20.8 min), a drive change by its
+        title, item = card_said(e.get("request"))   # change, another by its title and what it asked (gate.card_said)
+        if DRIVE_CHANGE in title and item:   # "Undo: " stays
+            what = title[:title.index(DRIVE_CHANGE)] + item
+        else:
+            what = "%s %s" % (title, item) if item else title
         note = str(e.get("note") or "")
         said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer"), " (%s)" % note if note
                                                                            else "")
@@ -325,6 +339,16 @@ def event_line(e: Dict[str, Any]) -> str:
     elif kind == "chain":
         text = "measurement chain of %s %s" % (e.get("device") or "the setup", "removed" if e.get("removed")
                                                else "recorded")
+    elif kind == "hands_on":
+        text = "Hands on the sample: %s" % "; ".join(e.get("steps") or [])
+    elif kind == "hands_off":
+        text = "Hands on the sample unlocked"
+    elif kind in ("mount", "unmount", "protection") and sample:   # which sample, and what protects it
+        text = "%s %s%s%s" % ({"mount": "mounted", "unmount": "took out", "protection": "changed the protection "
+                                                                                       "of"}[kind],
+                              e.get("device") or "a sample", " (%s)" % e["project"] if e.get("project") else "",
+                              ": " + ("; ".join(e["protection"]) if e.get("protection") else "none")
+                              if kind != "unmount" else "")
     elif kind == "lab_memory":
         from ..labmemory import who
         tied = "; " + ", ".join(e["instruments"]) if e.get("instruments") else ""
@@ -1344,6 +1368,16 @@ class LabRuntime:
             out.setdefault(str(live["run_id"]), (str(live.get("plan") or ""), started, "9999"))
         return out
 
+    def sample_event_line(self, e: Dict[str, Any]) -> str:
+        """event_line, a mount's or a protection's naming its sample and protection where the viewer of this thread
+        may see the sample's project (the event keeps its project's name): never a confidential sample elsewhere."""
+        if e.get("type") not in ("mount", "unmount", "protection") or not e.get("device"):
+            return event_line(e)
+        cache: Dict[Any, Any] = {}
+        named = [p for p in self.project_ids() if (self._info(p, cache).get("name") or "General") ==
+                 (e.get("project") or "General")]
+        return event_line(e, sample=bool(named) and all(self.may_see({"project": p}, cache) for p in named))
+
     def seen_events(self, events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The lab record's events that the viewer of this thread may see (all of them, without one): not what
         unshared work it may not see wrote (whose), nor its runs' starts and ends, their approvals and their plans'
@@ -1715,7 +1749,8 @@ class LabRuntime:
             return "%s (point %d%s%s)%s" % (
                 "the running %s %s" % ("script" if live.get("script") else "plan", live.get("plan")) if seen
                 else "a running scan of unshared work", live.get("done") or 0,
-                " of %d" % live["total"] if live.get("total") else "", ", ~%s left" % _dur(eta) if eta else "",
+                " of %s%d" % ("about " if (live.get("done") or 0) > live["total"] else "", live["total"])
+                if live.get("total") else "", ", ~%s left" % _dur(eta) if eta else "",
                 " in the queue" if self.queue.state in ("running", "pausing") else "")
         pending = getattr(self.approver, "pending_list", lambda: [])()
         if pending:
@@ -3976,16 +4011,21 @@ class LabRuntime:
                                                        if len(found) > len(best) else "")] + [f[2] for f in best])
 
     def digest(self, since: str = "7d") -> str:
-        """What the record shows over a stretch, written by code (no model): runs by sample and how they ended, the
-        runs flagged, procedure steps and their checks, deviations, steps by hand, and entries signed or still
-        drafts; each run cited. since: 7d, 2026-11-01, yesterday..."""
+        """What the record shows over a stretch, written by code (no model): runs by sample and how they ended, each
+        cited with its key result (the latest DIGEST_RUNS of a sample's), the runs flagged, what bore on safety and
+        approvals (auto mode, refusals, stops, hands on, Bring to safe, alarms, protection), procedure steps and
+        their checks, deviations, steps by hand, and entries signed or still drafts. Adeyemi's week once said '2
+        runs (2 done)' and nothing of her refusal, auto mode or Bring to safe (2026-12-22). since: 7d, 2026-11-01,
+        yesterday..."""
         from .. import catalog as _catalog, notebook
         try:
             start = _catalog._time(since or "7d", False)
         except ValueError as e:
             return "not a time: %s" % e
         try:   # every run counted, not the newest 200 a search answers with (a busy queue makes more in a day)
-            counts, flagged = self._fresh_catalog().tally(start, skip=self._hidden_runs())
+            cat, hidden = self._fresh_catalog(), self._hidden_runs()
+            counts, flagged = cat.tally(start, skip=hidden)
+            newest = cat.find(since=start, limit=_catalog.MAX_ROWS, skip=hidden)
         except Exception as e:
             return "the catalog can't be read now: %s" % e
         lines = ["since %s:" % start[:16].replace("T", " ")]
@@ -3997,10 +4037,26 @@ class LabRuntime:
             total = sum(ended.values())
             lines.append("- %s: %d run%s (%s)" % (sample, total, "" if total == 1 else "s",
                                                    ", ".join("%d %s" % (n, s) for s, n in sorted(ended.items()))))
+            mine = [r for r in newest if (r.get("device_name") or "no sample") == sample][:DIGEST_RUNS]
+            for r in reversed(mine):   # oldest first, each with what it found
+                found = self._cited_result(r)
+                lines.append("  [run:%s] %s, %s%s" % (r["run_id"], r.get("plan"), r.get("status"),
+                                                      ": " + found[:120] if found else ""))
+            if total > len(mine):
+                lines.append("  … %d more (find_runs since %s lists them)" % (total - len(mine), since or "7d"))
         if flagged:
             lines.append("- flagged: " + "; ".join("%s [run:%s]" % (flag, run) for flag, run in flagged[:12]) + (
                 "; %d more" % (len(flagged) - 12) if len(flagged) > 12 else ""))
         events = [e for e in self.seen_events(self.gate.log.events()) if str(e.get("wall", "")) >= start]
+        safety = [e for e in events if (e.get("type") in DIGEST_SAFETY or e.get("type") == "command" and
+                                        e.get("action") in DIGEST_COMMANDS)
+                  and not (e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
+        if safety:
+            lines.append("- safety and approvals:")
+            lines += ["  %s %s" % (str(e.get("wall", ""))[5:10], self.sample_event_line(e)[:200])
+                      for e in safety[-12:]]
+            if len(safety) > 12:
+                lines.append("  … %d before these (activity lists them)" % (len(safety) - 12))
         checks = [e for e in events if e.get("type") == "procedure_step"]
         for e in checks[-8:]:
             lines.append("- %s v%s, step %s: %s%s [run:%s]" % (
@@ -4022,6 +4078,26 @@ class LabRuntime:
         if len(lines) == 1:
             lines.append("- nothing recorded")
         return "\n".join(lines)
+
+    def _cited_result(self, r: Dict[str, Any]) -> str:
+        """A run's key result as its reports pick it: the first of chart.picks over its result tables (a parabola's
+        change across the sweep, never its vertex; never a read-back's tracking or a guard's reading), rounded as
+        reports write it; else its assessment's first clause, rounded alike. The digest once cited each run by its
+        card's first result, unrounded: 'minimum 9.6908 ± 0.0032 µV' (Adeyemi, review 2026-12-22)."""
+        from ..reports import numbers
+        from ..reports.chart import picks
+        analysis: Dict[str, Any] = {}
+        try:
+            rec = rundata.load(self._run_dir(r["run_id"]), with_rows=False)
+            analysis = rec.analysis or {}
+            top = picks(self._collector()._results(analysis), [str(g) for g in rec.meta.get("guards") or [] if g])
+        except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
+            top = []
+        if top:
+            value, name, quantity = top[0]
+            return "%s %s, %s" % (value, name, quantity)
+        said = str(analysis.get("assessment") or r.get("assessment") or "").split(". ")[0]
+        return numbers.prose(said, [x for s in analysis.get("series") or [] for x in s.get("results") or []])
 
     def verify_records(self, since: str = "", runs: str = "") -> str:
         """Verify (integrity.py): the lab's record, chain by chain (this person's record, the lab's instrument log,
@@ -4166,6 +4242,20 @@ class LabRuntime:
         return "\n".join(lines)
 
     @staticmethod
+    def _path(a: Dict[str, Any], g: Callable[[Any], str], arrow: str = " → ") -> str:
+        """Where a swept setting went: 0→3, or there and back, 0→3→0 (once 'from 0 to 0': Alex, 2026-12-22), and
+        through both signs, 0→-3…3→0: the card keeps its extremes, not which came first (a loop 0 → 3 → -3 → 0
+        still said 0→0: review, 2026-12-22)."""
+        start, end, lo, hi = a.get("from", "?"), a.get("to", "?"), a.get("min"), a.get("max")
+        if start == end:
+            beyond = [v for v in (lo, hi) if v is not None and v != start]
+            if len(beyond) == 1:
+                return arrow.join(g(v) for v in (start, beyond[0], end))
+            if len(beyond) == 2 and beyond[0] != beyond[1]:
+                return arrow.join((g(start), "%s…%s" % (g(lo), g(hi)), g(end)))
+        return arrow.join(g(v) for v in (start, end))
+
+    @staticmethod
     def _run_lines(r: Dict[str, Any]) -> List[str]:
         card = r.get("card") or {}
         g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
@@ -4180,7 +4270,7 @@ class LabRuntime:
         about += ["#" + t for t in str(r.get("tags") or "").split(",") if t]
         lines = ["%s: %s, %s, %s points (%s)" % (r["run_id"], r.get("plan"), r.get("status"),
                                                  card.get("points", r.get("points")), ", ".join(a for a in about if a))]
-        swept = ["%s %s→%s %s" % (a["key"], g(a.get("from", "?")), g(a.get("to", "?")), a.get("unit", ""))
+        swept = ["%s %s %s" % (a["key"], LabRuntime._path(a, g, "→"), a.get("unit", ""))
                  for a in card.get("swept") or []]
         measured = ["%s [%s%s]" % (m["key"], m.get("unit") or "-", ", trace" if m.get("kind") == "trace" else
                                    ", image" if m.get("kind") == "image" else "") for m in card.get("measured") or []]
@@ -4226,6 +4316,11 @@ class LabRuntime:
             card, plan_text = rundata.dated(rundata.card(d), rec.meta), rec.plan_text   # an older import: its date too
         except (KeyError, OSError, ValueError) as e:
             return "cannot read %s: %s" % (run_id, e.args[0] if e.args else e)
+        g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
+        for a in card.get("swept") or []:   # there and back: 0 → 3 → 0 V, never "from 0 to 0" alone
+            path = self._path(a, g)
+            if path.count("→") == 2:
+                a["path"] = ("%s %s" % (path, a.get("unit", ""))).strip()
         lines = [yaml.safe_dump(card, sort_keys=False, allow_unicode=True, width=110).rstrip()]
         if plan_text.strip():
             lines += ["plan as run:", "  " + plan_text.strip().replace("\n", "\n  ")]
@@ -4705,6 +4800,15 @@ class LabRuntime:
             dev = next((d for d in self.project_info(meta.get("project")).get("devices") or []
                         if d.get("id") == meta.get("device")), {})
         extra = dev.get("protection") or {}
+        # kept with the run, in words: the protection that held it (run_provenance, its reports, the ELN)
+        held = protection.combine(self.sample_held().get("protection") or {}, extra) if extra else \
+            self.sample_held().get("protection") or {}
+        try:
+            meta["protection"] = protection.summary(held, self.lab) if held else []
+        except Exception:   # words about it never stop a run
+            meta["protection"] = []
+        if not meta["protection"]:
+            meta.pop("protection")
         if not extra:
             try:
                 yield []
@@ -12430,7 +12534,9 @@ class LabRuntime:
                 return None
 
         metas = [self._run_meta(r) for r in run_ids]
-        labs = sorted({m["lab"] for m in metas if m.get("lab")})
+        # a run run_python computed says so on itself, never in the report's lab line (Priya, 2026-12-22)
+        labs = sorted({m["lab"] for m in metas if m.get("lab") and m["lab"] != COMPUTED}) or \
+            sorted({m["lab"] for m in metas if m.get("lab")})
         lab_name = ", ".join(labs) if labs else self.lab.config.name
         simulated = all(m.get("simulated", True) for m in metas) if labs else \
             all(i.simulated for i in self.lab.instruments.values())
@@ -12449,7 +12555,8 @@ class LabRuntime:
             except ValueError:
                 shown = path.name
             out.append({"name": shown, "path": str(path), "size": path.stat().st_size, "format": f,
-                        "pages" if f == "pdf" else "slides": n})
+                        "pages" if f == "pdf" else "slides": n, "left_out": list(report.left_out),
+                        "every_run": every_run(len(report.runs))})   # slides that give each run one
             lost = unshown(report) if f == "pdf" else ""
             if lost:   # printed as "?" in the PDF: the answer says so too
                 out[-1]["unshown"] = lost
@@ -12616,11 +12723,17 @@ class LabRuntime:
             for name in sorted({d.device_name for d in ds if d.device_name and d.device_name.lower() not in known}):
                 devices.append({"id": None, "name": name, "material": "", "description": ""})   # named only in plans
             if "device" in self.report_kinds:
+                from ..samples import SampleBook
+                samples = SampleBook(self.data_dir).all()
                 for dev in devices:
                     mine = [d for d in ds if (dev.get("id") and d.device == dev["id"]) or
                             (d.device_name and d.device_name.lower() == dev["name"].lower())]
                     if dev.get("retired") and not mine:
                         continue
+                    kept = self._project_sample(samples, dev, pid)   # what update_sample says, where the
+                    for k in ("description", "material"):            # project's settings say nothing (Mei)
+                        if not dev.get(k) and kept.get(k):
+                            dev[k] = kept[k]
                     latest = {}
                     for plan in {d.plan for d in mine}:
                         done = [d for d in mine if d.plan == plan and d.ok]
@@ -12653,6 +12766,22 @@ class LabRuntime:
             report_kinds.write_index_csv(folder / "index.csv", ds)
             written[folder.name] = files + ["index.csv"]
         return written
+
+    @staticmethod
+    def _project_sample(samples: Dict[str, Dict[str, Any]], dev: Dict[str, Any],
+                        pid: Optional[str]) -> Dict[str, Any]:
+        """The sample record (samples.py) of a project's device, for its device report: by the device's id, else by
+        its name (the project's own first), and only a record of this project's or of none. A General device named D1
+        once printed another project's confidential D1 description, which matched by name in any project (review,
+        2026-12-22)."""
+        def ours(s: Any) -> bool:
+            return isinstance(s, dict) and s.get("project") in (None, pid)
+        by_id = samples.get(dev["id"]) if dev.get("id") else None
+        if by_id is not None:
+            return by_id if ours(by_id) else {}
+        wanted = " ".join(str(dev.get("name") or "").split()).lower()
+        named = [s for s in samples.values() if ours(s) and str(s.get("name", "")).lower() == wanted]
+        return next((s for s in named if s.get("project") == pid), named[0] if named else {})
 
     @staticmethod
     def _mounts(events: List[Dict[str, Any]], device: str) -> List[Tuple[str, str]]:
@@ -12766,10 +12895,23 @@ class LabRuntime:
             files = self.report(ids, title, summary, fmt, notes, by, references, pages=max(0, int(pages or 0)))
         except (ValueError, OSError) as e:
             return "no report: %s" % e
-        lines = ["report: %s (%d run%s, %s)%s" % (f["name"], len(ids), "" if len(ids) == 1 else "s",
-                                                  "%d pages" % f["pages"] if "pages" in f else "%d slides" % f["slides"],
-                                                  "; its fonts can't show %s, printed as ?: the .pptx shows them (fmt: "
-                                                  "both)" % f["unshown"][:20] if f.get("unshown") else "")
+        def counted(n: int, what: str) -> str:
+            return "%d %s%s" % (n, what, "" if n == 1 else "s")
+
+        def missing(f: Dict[str, Any]) -> str:   # what the length asked left out, never silently (Adeyemi, Okafor)
+            gone = list(dict.fromkeys(f.get("left_out") or []))
+            if not gone:
+                return ""
+            return "; %s %s no %s here (%s)" % (
+                ", ".join(gone[:6]) + (" and %d more" % (len(gone) - 6) if len(gone) > 6 else ""),
+                "has" if len(gone) == 1 else "have", "plot" if "pages" in f else "slide",
+                "each run's own report has it; more pages give them room" if "pages" in f else
+                "pages: %d gives every run a slide" % f["every_run"])
+        lines = ["report: %s (%s, %s)%s%s" % (f["name"], counted(len(ids), "run"),
+                                              counted(f["pages"], "page") if "pages" in f else
+                                              counted(f["slides"], "slide"), missing(f),
+                                              "; its fonts can't show %s, printed as ?: the .pptx shows them (fmt: "
+                                              "both)" % f["unshown"][:20] if f.get("unshown") else "")
                  for f in files]
         if left:   # unshared work of another project or chat is never mixed in
             lines.append("left out: %s" % unshared_runs(left))

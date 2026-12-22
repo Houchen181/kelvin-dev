@@ -3,9 +3,15 @@
 
 A number matches a record's value when it rounds to it as written ("1.5 K" matches 1.4999), in the unit's SI prefix too
 ("50 mV" matches 0.05 V), and in the same unit when the record says its own ("50 mV" never matches 50 V; a record's
-value without a unit matches any). Both ends of a range ("1.5-9.9 kOhm") and an uncertainty ("4.2 ± 0.1 K") are
-checked. Dates, times, run ids, citations and list numbers are not checked, nor are a record's own bookkeeping
-fields (an event's line number matched any invented whole number: audit 0.3.52, D5)."""
+value without a unit matches any, in SI; as written only a number of an expression on named columns: "10 mm" matches a
+fit's "(stage_position_mm - 10) * 6.6713", never a count of 10 points). Both ends of a range ("1.5-9.9 kOhm", "2 mm-4
+mm") and an uncertainty ("4.2 ± 0.1 K") are checked. Compound units are read whole ("59100 cm²/(V·s)" is
+5.91 m²/(V·s), never 59100 cm), a fit's "units" beside its "values" and "errors", and femto too ("513 fs"). A value
+matches by its rounding alone, with no floor: 0.004 ps once matched any 0 the records held (Kenji and Mei, 2026-12-22).
+A whole number's trailing zeros are its rounding after three figures (59100 is 591 hundreds) and in an uncertainty
+(± 900), and a value written with an uncertainty rounds where it does (1500 ± 300 K matches 1523 K), as reports write
+them (reports/numbers.py). Dates, times, run ids, citations and list numbers are not checked, nor are a record's own
+bookkeeping fields (an event's line number matched any invented whole number: audit 0.3.52, D5)."""
 from __future__ import annotations
 
 import json
@@ -13,17 +19,34 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9}
+PREFIX = {"f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9}
 UNITS = ("V", "A", "K", "T", "Hz", "W", "s", "Ω", "Ohm", "ohm", "F", "H", "m", "eV", "dB", "dBm", "rad", "deg", "Pa",
          "bar", "mbar", "Torr", "S", "G", "Oe")
 SAME_UNIT = {"Ω": "Ohm", "ohm": "Ohm", "°": "deg"}
 _NUM = r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
-_UNIT = r"([a-zA-Zµμ°Ω%]*)"
+# a unit, compound too: cm²/(V·s), cm⁻², F/m2, cm2/Vs, m^-3 (a bare power only on a length: 5 V-3 V is no V⁻³, nor
+# 1 kOhm-3 kOhm Ohm⁻³; and never a range's next end: 2 mm-4 mm is no mm⁻⁴)
+_SYM = r"[a-zA-Zµμ°Ω%]+"
+_LENGTH = r"(?:(?<=[^a-zA-Zµμ°Ω%][fpnuµμcmkMG]m)|(?<=[^a-zA-Zµμ°Ω%]m))"   # just after m, cm, mm, µm, nm...
+_BARE_POW = r"-?[1-4](?!\d|[.,]\d|\s*[fpnuµμcmkMG]?m(?![a-zA-Zµμ°Ω%]))"
+_POW = r"(?:\^[-−]?\d|[⁻]?[¹²³⁴⁰]+|%s%s)" % (_LENGTH, _BARE_POW)
+_FACTOR = _SYM + _POW + "?"
+_UNIT_BODY = r"%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:[·⋅*]%s)*\)|%s(?:[·⋅*]%s)*))?" % ((_FACTOR,) * 6)
+_UNIT = r"((?:%s)?)" % _UNIT_BODY
+_SUP = str.maketrans("⁻¹²³⁴⁰−", "-12340-")
 NUMBER = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")(?:\s*[×x]\s*10\^?([-+−]?\d+))?"
                     r"(?:\s*(±|\+/-)\s*(" + _NUM + r"))?\s*" + _UNIT)
 # a range, its unit after its second end: the number after the hyphen was never looked at, and the first was checked
 # without its unit
 RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|\.\.)\s*(" + _NUM + r")\s*" + _UNIT)
+# a range with its unit at each end: "2 mm-4 mm", "1 kOhm-3 kOhm" (read as mm⁻⁴ and Ohm⁻³, the second end unread)
+SPAN = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(" + _UNIT_BODY + r")\s*(?:-|–|—|\.\.)\s*(" + _NUM +
+                  r")\s*" + _UNIT)
+# an arithmetic expression on named columns, a fit's x or y ("(stage_position_mm - 10) * 6.6713"): its numbers are in
+# its columns' units, which it doesn't write, so a number written in a unit may match one of them as written ("10 mm",
+# "6.6713 ps"). A record's other bare numbers never do: a count of points matched "201 µeV" (review, 2026-12-22)
+_TOKEN = re.compile(r"\s*(?:(?P<num>\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)|(?P<name>[A-Za-z_][\w.]*)|(?P<op>\*\*|[-+*/^])|"
+                    r"(?P<open>\()|(?P<close>\))|(?P<comma>,))")
 # not numbers: citations, run ids, dates, times, list numbers, and ids of hex digits (a run's uuid, a seal's SHA-256),
 # which read as numbers otherwise: a uuid's 2123e834-… as 2123e834, or its 3abcdef0-… as 3
 SKIP = re.compile(r"\[[^\]]*\]|\b\d{8}-\d{6}[\w.-]*|\b\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?|"
@@ -39,23 +62,70 @@ def _float(text: str) -> float:
     return float(text.replace("−", "-"))
 
 
-def unit_of(unit: str) -> Tuple[bool, float, Optional[str]]:
-    """(known, SI scale, the unit without its prefix) of a unit as written: "mV" is (True, 1e-3, "V")."""
+def _simple(unit: str) -> Tuple[bool, float, Optional[str]]:
     if unit in UNITS or unit in ("%", "°", "°C"):
         return True, 1.0, SAME_UNIT.get(unit, unit)
     if len(unit) > 1 and unit[0] in PREFIX and unit[1:] in UNITS:
         return True, PREFIX[unit[0]], SAME_UNIT.get(unit[1:], unit[1:])
+    if unit == "cm":
+        return True, 1e-2, "m"
     return False, 1.0, None
 
 
-def _step(raw: str) -> float:
-    """Half the last digit written: what rounds to it."""
+def _factors(text: str, power: int, dims: Dict[str, int]) -> Optional[float]:
+    """The SI scale of a product of units ("V·s", "cm²", "Vs"), each power added to dims; None: not all known."""
+    scale = 1.0
+    for part in re.split(r"[·⋅*]", text.strip("()")):
+        m = re.fullmatch(r"(%s)(%s)?" % (_SYM, _POW.replace(_LENGTH, "")), part)
+        if not m:
+            return None
+        sym, p = m.group(1), int((m.group(2) or "1").translate(_SUP).lstrip("^")) * power
+        known, s, base = _simple(sym)
+        if not known:   # units side by side: Vs is V·s
+            split = next((i for i in range(1, len(sym)) if _simple(sym[:i])[0] and _simple(sym[i:])[0]), 0)
+            if not split or p != power:
+                return None
+            for u in (sym[:split], sym[split:]):
+                _, s1, b = _simple(u)
+                scale *= s1 ** p
+                dims[str(b)] = dims.get(str(b), 0) + p
+            continue
+        scale *= s ** p
+        dims[str(base)] = dims.get(str(base), 0) + p
+    return scale
+
+
+def unit_of(unit: str) -> Tuple[bool, float, Optional[str]]:
+    """(known, SI scale, the unit without its prefix) of a unit as written: "mV" is (True, 1e-3, "V"), "cm²/(V·s)"
+    (True, 1e-4, "V-1.m2.s-1"). A compound unit not all known is its first unit's, as before it was read whole."""
+    simple = _simple(unit)
+    if simple[0] or not unit or not re.search(r"[/·⋅*^⁻¹²³⁴⁰\d]", unit):
+        return simple
+    dims: Dict[str, int] = {}
+    top, _, bottom = unit.partition("/")
+    scale = _factors(top, 1, dims)
+    under = _factors(bottom, -1, dims) if bottom else 1.0
+    if scale is None or under is None:
+        return _simple(re.match(_SYM, unit).group(0) if re.match(_SYM, unit) else "")
+    dims = {k: v for k, v in dims.items() if v}
+    if len(dims) == 1 and list(dims.values()) == [1]:
+        return True, scale * under, list(dims)[0]
+    return True, scale * under, ".".join("%s%d" % kv for kv in sorted(dims.items()))
+
+
+def _step(raw: str, figures: int = 3) -> float:
+    """Half the last digit written: what rounds to it. A whole number's trailing zeros after figures significant
+    ones are its rounding (59100 is 591 hundreds; figures 1: an uncertainty's, ± 900)."""
     low = raw.lower()
     if "e" in low:
         mant, power = low.split("e")
         decimals = len(mant.split(".")[1]) if "." in mant else 0
         return 0.5 * 10.0 ** (int(power) - decimals)
-    return 0.5 * 10.0 ** (-(len(raw.split(".")[1]) if "." in raw else 0))
+    if "." not in raw:
+        digits = raw.lstrip("+-−").lstrip("0")
+        zeros = len(digits) - len(digits.rstrip("0"))
+        return 0.5 * 10.0 ** zeros if zeros and len(digits) - zeros >= figures else 0.5
+    return 0.5 * 10.0 ** (-len(raw.split(".")[1]))
 
 
 def numbers_in(text: str, counts: bool = True) -> List[Found]:
@@ -65,9 +135,9 @@ def numbers_in(text: str, counts: bool = True) -> List[Found]:
     out: List[Found] = []
     clean = SKIP.sub(lambda m: " " * len(m.group(0)), str(text or ""))
 
-    def add(written: str, raw: str, exp: Optional[str], unit: str) -> None:
-        try:
-            v, step = _float(raw), _step(raw)
+    def add(written: str, raw: str, exp: Optional[str], unit: str, err: str = "") -> None:
+        try:   # an uncertainty rounds at one figure; a value written with one, where it does
+            v, step = _float(raw), max(_step(raw, 1 if written.startswith("±") else 3), _step(err, 1) if err else 0)
             if exp:
                 v *= 10.0 ** int(exp.replace("−", "-"))
                 step *= 10.0 ** int(exp.replace("−", "-"))
@@ -86,11 +156,21 @@ def numbers_in(text: str, counts: bool = True) -> List[Found]:
         add(("%s %s" % (a, unit)).strip(), a, None, unit)
         add(("%s %s" % (b, unit)).strip(), b, None, unit)
         return " " * len(m.group(0))
+
+    def spans(m: "re.Match[str]") -> str:   # each end in its own unit, of one kind: 2 mm-4 mm, 1 kOhm-3 kOhm
+        a, first, b, unit = m.group(1), m.group(2), m.group(3), m.group(4) or ""
+        one, other = unit_of(first), unit_of(unit)
+        if not (one[0] and other[0] and one[2] == other[2]):   # 3e10 cm-2 s-1, 2 mm-3 points: read one by one
+            return m.group(0)
+        add("%s %s" % (a, first), a, None, first)
+        add(("%s %s" % (b, unit)).strip(), b, None, unit)
+        return " " * len(m.group(0))
+    clean = SPAN.sub(spans, clean)
     clean = RANGE.sub(ranges, clean)
     for m in NUMBER.finditer(clean):
         raw, exp, pm, err, unit = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5) or ""
         if pm and err:
-            add(("%s %s" % (m.group(0)[:m.start(3) - m.start(0)].strip(), unit)).strip(), raw, exp, unit)
+            add(("%s %s" % (m.group(0)[:m.start(3) - m.start(0)].strip(), unit)).strip(), raw, exp, unit, err)
             add(("± %s %s" % (err, unit)).strip(), err, exp, unit)
         else:
             add(m.group(0).strip(), raw, exp, unit)
@@ -104,8 +184,9 @@ def without_bookkeeping(record: Any) -> Any:
 
 def values_in(record: Any) -> List[Tuple[float, Optional[str]]]:
     """Every number a record holds, with its unit when the record says it (a dict's "unit" for the numbers beside
-    it, a unit written after a number in text; None: not said): in its fields, and written in its text (a plan's, a
-    step's). A number in a prefixed unit is held in SI ({"value": 50, "unit": "mV"} holds 0.05 V)."""
+    it, a fit's "units" for its "values" and "errors", a unit written after a number in text; None: not said): in its
+    fields, and written in its text (a plan's, a step's). A number in a prefixed unit is held in SI ({"value": 50,
+    "unit": "mV"} holds 0.05 V; a fit's tau 12.449 in "ps" holds 1.2449e-11 s)."""
     out: List[Tuple[float, Optional[str]]] = []
 
     def walk(v: Any, unit: Tuple[bool, float, Optional[str]] = (False, 1.0, None)) -> None:
@@ -120,8 +201,58 @@ def values_in(record: Any) -> List[Tuple[float, Optional[str]]]:
         elif isinstance(v, dict):
             said = v.get("unit")
             here = unit_of(said) if isinstance(said, str) and said else (False, 1.0, None)
+            units = v.get("units")
+            paired = [k for k in ("values", "errors") if isinstance(units, list) and isinstance(v.get(k), list)
+                      and len(v[k]) == len(units)]
+            for k in paired:
+                for x, u in zip(v[k], units):
+                    walk(x, unit_of(u) if isinstance(u, str) and u else (False, 1.0, None))
+            for k, x in v.items():
+                if k not in paired:
+                    walk(x, here if here[0] else (False, 1.0, None))
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+    walk(record)
+    return out
+
+
+def _expression(text: str) -> List[float]:
+    """The numbers of an arithmetic expression on named columns (_TOKEN), [] for text that is none: prose ("all 201
+    points recorded", two words side by side), a plan's YAML, a lone number, a unit ("cm-2", "1/s": no column)."""
+    text = text.strip()
+    if not text or len(text) > 2000:
+        return []
+    nums: List[float] = []
+    names = ops = pos = 0
+    last = ""   # what came before: num, name, op, open, close, comma
+    while pos < len(text):
+        m = _TOKEN.match(text, pos)
+        if m is None or m.end() == pos:
+            return []
+        pos, kind = m.end(), m.lastgroup or ""
+        if kind in ("num", "name") and last in ("num", "name", "close") or \
+                kind == "open" and last in ("num", "close"):   # side by side: words, not an expression
+            return []
+        if kind == "num":
+            nums.append(float(m.group("num")))
+        names += kind == "name" and not unit_of(m.group("name"))[0]   # a column, not a unit
+        ops += kind == "op"
+        last = kind
+    return nums if names and ops else []
+
+
+def expression_numbers(record: Any) -> List[float]:
+    """The numbers of every arithmetic expression a record holds in its text: a fit's x and y, a computed column's
+    formula. Only these match a number written in a unit as written ("10 mm" a fit's "(stage_position_mm - 10)")."""
+    out: List[float] = []
+
+    def walk(v: Any) -> None:
+        if isinstance(v, str):
+            out.extend(_expression(v))
+        elif isinstance(v, dict):
             for x in v.values():
-                walk(x, here if here[0] else (False, 1.0, None))
+                walk(x)
         elif isinstance(v, (list, tuple)):
             for x in v:
                 walk(x)
@@ -131,20 +262,27 @@ def values_in(record: Any) -> List[Tuple[float, Optional[str]]]:
 
 def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     """{"checked": how many numbers, "found": [as written], "missing": [as written: no cited record holds it]}."""
+    records = list(records)
     units: Dict[float, Set[Optional[str]]] = {}
-    for x, base in values_in(list(records)):
+    for x, base in values_in(records):
         units.setdefault(x, set()).add(base)
     values = sorted(units)
+    written_as = sorted(set(expression_numbers(records)))
     found: List[str] = []
     missing: List[str] = []
     for written, v, scale, step, base in numbers_in(text):
         target = v * scale
-        tol = abs(step * scale) + 1e-12 * max(1.0, abs(target))
+        tol = abs(step * scale) * (1 + 1e-9)   # its rounding alone: a floor let 0.004 ps match any 0
 
         def fits(x: float) -> bool:   # a value the record holds in no unit, or in this one
             return base is None or None in units[x] or base in units[x]
-        ok = any(abs(x - target) <= tol and fits(x) for x in _near(values, target, tol)) or \
-            any(abs(abs(x) - abs(target)) <= tol and fits(x) for x in _near(values, -target, tol))   # a sign in words
+
+        def near(xs: List[float], at: float, within: float) -> bool:   # a sign in words too
+            return any(abs(abs(x) - abs(at)) <= within and fits(x) for x in _near(xs, at, within) +
+                       _near(xs, -at, within))
+        within = abs(step) * (1 + 1e-9)   # as written: an expression's number, in its columns' unsaid units
+        ok = near(values, target, tol) or (scale != 1.0 and any(
+            abs(abs(x) - abs(v)) <= within for x in _near(written_as, v, within) + _near(written_as, -v, within)))
         (found if ok else missing).append(written)
     return {"checked": len(found) + len(missing), "found": found, "missing": missing}
 

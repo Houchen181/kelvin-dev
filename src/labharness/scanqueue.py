@@ -690,8 +690,9 @@ class ScanQueue:
             if i.status == "done":
                 done.append(label + (" (%d points, run %s)" % (got[0], i.run_id) if got else ""))
             elif got and got[0]:
-                partial.append("%s, %d of %d points kept (run %s): %s" % (label, got[0], got[1], i.run_id,
-                                                                         _why(i.message)))
+                partial.append("%s, %s points kept (run %s): %s" % (   # 16 points, never 16 of 0 (a script's)
+                    label, "%d of %s%d" % (got[0], "about " if got[0] > got[1] else "", got[1]) if got[1] > 0
+                    else got[0], i.run_id, _why(i.message)))
             else:
                 empty.append("%s: %s" % (label, _why(i.message) or i.status))
         if done:

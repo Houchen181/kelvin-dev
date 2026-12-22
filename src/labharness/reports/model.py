@@ -18,6 +18,11 @@ class RunPart:
     operator: str
     reason: str = ""
     device: str = ""                  # the sample measured, if one was mounted
+    project: str = ""                 # its project ("General" outside every project)
+    protection: List[str] = field(default_factory=list)   # the device protection in force while it ran, in words
+    notes: List[str] = field(default_factory=list)        # the notes on it that stand (runnotes.line)
+    badge: str = ""                   # what it is besides a measurement ("computed by run_python, not measured")
+    used: List[str] = field(default_factory=list)         # the instruments its plan names or it left changed
     plan_text: str = ""
     sweep: List[str] = field(default_factory=list)       # "smu.V: 0 ... 4 V, step 0.2 V"
     setup: List[str] = field(default_factory=list)       # "lockin.amplitude 50 mV"
@@ -33,6 +38,13 @@ class RunPart:
     changes: List[str] = field(default_factory=list)                  # drives that ended somewhere else
     unread: List[str] = field(default_factory=list)                   # drives the end couldn't read: where, unknown
     events: List[Tuple[str, str]] = field(default_factory=list)       # time, approvals, trips, alarms
+    guards: List[str] = field(default_factory=list)   # the readings it guarded on (a gate's leakage), never its result
+
+    def elsewhere(self) -> List[str]:
+        """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also
+        not at safe', as a scan's one-pager says them. Kenji's pump laser, on at 20 mW, was counted among '8 others
+        in run.h5' beside 'No signal: raise the excitation' (review, 2026-12-22)."""
+        return [a for a in self.away if self.used and a.split(".")[0] not in self.used]
 
 
 @dataclass
@@ -48,6 +60,7 @@ class Report:
     notes: List[Tuple[str, str]] = field(default_factory=list)   # project notes: kind, text
     references: List[str] = field(default_factory=list)          # the project's reading list, formatted
     folder: str = ""
+    left_out: List[str] = field(default_factory=list)   # runs the length asked left without a plot or slide (plans)
 
     @property
     def run_lines(self) -> List[str]:

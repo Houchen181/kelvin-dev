@@ -74,6 +74,8 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
         "simulated", True) else "real", meta.get("labharness") or "?"))
     if meta.get("held"):
         out.append("held while it measured: " + "; ".join("%s %s" % kv for kv in meta["held"].items()))
+    if meta.get("protection"):
+        out.append("device protection while it measured: " + "; ".join(str(x) for x in meta["protection"]))
 
     kept = meta.get("chain") if isinstance(meta.get("chain"), dict) else None
     out.append("")
@@ -133,28 +135,46 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     return "\n".join(out)
 
 
-def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> List[str]:
-    """The run's own approval (just before it started), its queue's (when it was a queue item), and every ask,
-    answer, stop, trip and alarm while it ran, each with who."""
-    from .agent.runtime import event_line
-    t0, t1 = str(meta.get("started") or ""), str(meta.get("finished") or "9999")
+def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
+              ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """(the run's own card, its queue's), each None when there is none: its own a plan's card or a script's, asked in
+    the 15 minutes before it started, and for a queue item only one the queue asked after the queue's yes; its
+    queue's, the last before it started. Its provenance and its reports credit these alike: a queued run's report
+    once credited the card of a direct run of the same plan, before the queue (Sam, review 2026-12-22)."""
+    t0 = str(meta.get("started") or "")
     if not t0:
-        return []
-    name = str(meta.get("plan") or plan.get("plan") or "")
+        return None, None
     try:
         before = (datetime.fromisoformat(t0) - timedelta(minutes=15)).isoformat()
     except ValueError:
         before = t0
-    out: List[Tuple[str, str]] = []
+    queued = isinstance(meta.get("queue"), dict)
+    queue = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
+             and str(e.get("request", "")).startswith("Run the queue")] if queued else []
+    titles = ("Run plan %s:" % name,) + (("Run script %s?" % name,) if meta.get("script") else ())
     own = [e for e in events if e.get("type") == "ask" and before <= str(e.get("wall", "")) <= t0
-           and str(e.get("request", "")).startswith("Run plan %s:" % name)]
-    if own:
-        out.append((own[-1]["wall"], "its approval: " + _ask(own[-1])))
-    if isinstance(meta.get("queue"), dict):
-        queue = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
-                 and str(e.get("request", "")).startswith("Run the queue")]
-        if queue:
-            out.append((queue[-1]["wall"], "the queue's approval, which covered it: " + _ask(queue[-1])))
+           and str(e.get("request", "")).startswith(titles)   # a queue item's, asked by the queue after its yes
+           and (not queued or "queue" in str(e.get("by") or "") and (not queue or e["wall"] >= queue[-1]["wall"]))]
+    return (own[-1] if own else None), (queue[-1] if queue else None)
+
+
+def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> List[str]:
+    """The run's own approval (just before it started: a plan's card, or a script's), its queue's (when it was a
+    queue item), saying which one covered it (run_cards), and every ask, answer, stop, trip and alarm while it ran,
+    each with who. A queued script asks its own card, which covered it: the queue's was once credited (Alex,
+    2026-12-22)."""
+    from .agent.runtime import event_line
+    t0, t1 = str(meta.get("started") or ""), str(meta.get("finished") or "9999")
+    if not t0:
+        return []
+    own, queue = run_cards(meta, str(meta.get("plan") or plan.get("plan") or ""), events)
+    out: List[Tuple[str, str]] = []
+    if own is not None:
+        out.append((own["wall"], "%s: %s" % ("its own card, which covered it" if queue else "its approval",
+                                             _ask(own))))
+    if queue is not None:
+        out.append((queue["wall"], "the queue's approval, which %s: %s" % (
+            "started it" if own else "covered it", _ask(queue))))
     for e in events:
         wall = str(e.get("wall", ""))
         if not (t0 <= wall <= t1) or e.get("type") not in RUN_EVENTS:
@@ -238,7 +258,8 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     signed-in person, where they answered, or Kelvin's AI, a queue or a plan. who: only events whose actor matches
     (a name, agent, human, phone...); kinds: groups (approvals, stops, runs, settings, alarms, lab, people,
     computer) or event types, comma-separated. hidden(event): unshared work the reader may not see, left out and
-    counted."""
+    counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
+    kinds asks for settings: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22)."""
     from .agent.runtime import event_line
     now = now or datetime.now()
     t0 = when(since, now) or now - timedelta(hours=24)
@@ -267,16 +288,18 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         t0.strftime("%Y-%m-%d %H:%M"), t1.strftime("%Y-%m-%d %H:%M"), ", by %s" % who if needle else "",
         ", %s" % kinds if wanted else "", len(picked), "" if len(picked) == 1 else "s")
     limit = max(1, min(int(limit or 60), 400))
-    shown = picked[-limit:]
+    groups = _steps_together(picked) if not wanted & {"command"} else [[e] for e in picked]
+    shown = groups[-limit:]
     lines = [head]
     if left:
         lines.append("(%d event%s of unshared work (another project's or chat's) not shown here)"
                      % (left, "" if left == 1 else "s"))
-    if len(picked) > len(shown):
+    if len(groups) > len(shown):
         lines.append("(the %d before these are left out: narrow since/until, who or kinds to see them)"
-                     % (len(picked) - len(shown)))
+                     % sum(len(g) for g in groups[:len(groups) - len(shown)]))
     day = ""
-    for e in shown:
+    for group in shown:
+        e = group[0]
         wall = str(e.get("wall", ""))
         if wall[:10] != day:
             day = wall[:10]
@@ -285,8 +308,40 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         if e.get("type") == "ask":   # what was asked (its title), the answer and who asked
             text = text[:8] + " " + _ask(e)
         elif e.get("type") == "command" and e.get("by"):   # who sent it: Kelvin's AI, a plan, a person's Bring to safe
-            text = "%s %s: %s" % (text[:8], e["by"], text[9:])
+            text = "%s %s: %s" % (text[:8], e["by"], _steps_line(group) if len(group) > 1 else text[9:])
         lines.append("  %s %s%s" % (text[:8], _who(e) if e.get("type") != "answer" else "", text[9:]))
     if not picked:
         lines.append("nothing recorded then%s" % (" that matches" if needle or wanted else ""))
     return "\n".join(lines)
+
+
+_STEP = re.compile(r"^(\S+) (.+?) → (.+?)(?:, [^,(]*)?( \([^)]*\))?$")
+
+
+def _steps_together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """The events, a plan's steps of one drive in a row (a ramp's, a sweep's: set by the same plan, each from where
+    the one before ended, the same way and for the same reason) as one group, each other event alone."""
+    def way(e: Dict[str, Any]) -> Any:
+        a, b = e.get("before"), e.get("value")
+        return (b > a) - (b < a) if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)) \
+            else None
+    out: List[List[Dict[str, Any]]] = []
+    for e in events:
+        last = out[-1][-1] if out else None
+        step, before = _STEP.match(str(e.get("message") or "")), _STEP.match(str((last or {}).get("message") or ""))
+        if last is not None and step and before and e.get("type") == last.get("type") == "command" and \
+                e.get("action") == last.get("action") == "set" and e.get("target") == last.get("target") and \
+                e.get("by") == last.get("by") and str(e.get("by") or "").startswith("plan:") and \
+                e.get("before") == last.get("value") and way(e) == way(last) is not None and \
+                step.group(4) == before.group(4):
+            out[-1].append(e)
+        else:
+            out.append([e])
+    return out
+
+
+def _steps_line(group: Sequence[Dict[str, Any]]) -> str:
+    """A run of steps in one line: magnet.B 0 T → 2 T in 20 steps (plan approval)."""
+    first, last = _STEP.match(str(group[0].get("message"))), _STEP.match(str(group[-1].get("message")))
+    return "%s %s → %s in %d steps%s" % (first.group(1), first.group(2), last.group(3), len(group),
+                                         last.group(4) or "")

@@ -3,7 +3,8 @@
     <data folder>/eln/<name>/
         <name>.md      the record: what ran, when and who approved it, the conditions at its start and each
                        instrument's calibration then, what it set and swept and measured, the results with their fits,
-                       the assessment and its issues, what it left on, and the plan; a day's adds the day's lab record
+                       the assessment and its issues, what it left on, and the plan, its device and project, the
+                       device's protection while it ran and the notes on it; a day's adds the day's lab record
         figures/       each run's plots as PNG, linked from the Markdown
 
 Written by code from what Kelvin keeps (the run folders and the lab record, as reports gather them), never through a
@@ -83,8 +84,11 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
     out += _table(["", ""], [r for r in (
         ("When", part.when), ("Duration", part.duration), ("Points", part.points), ("Status", part.status),
         ("Why it stopped", part.reason if part.status != "done" else ""), ("Operator", part.operator),
+        ("Project", part.project), ("Device", part.device), ("Device protection", "; ".join(part.protection)),
         ("Lab", meta.get("lab") or ""), ("Instruments", "simulated" if meta.get("simulated") else ""),
         ("Run folder", meta.get("folder") or "")) if r[1]])
+    if part.notes:   # how people judged it afterwards: flags, tags, comments (annotate)
+        out += ["", "%s# Notes on the run" % h, ""] + ["- %s" % n for n in part.notes]
     did = [("Set first", part.setup), ("Swept", part.sweep), ("Measured", part.measured)]
     if any(v for _, v in did):
         out += ["", "%s# What it did" % h, ""]
@@ -244,7 +248,7 @@ def export(rt: Any, runs: Optional[List[str]] = None, day: str = "", last: int =
     for part in report.runs:
         used = [n for n, _ in part.conditions]   # the instruments its start snapshot read
         calibration[part.run_id] = _calibration_lines(home, used, metas.get(part.run_id, {}).get("started", ""))
-    log = _day_log(events, day, event_line) if day else []
+    log = _day_log(events, day, getattr(rt, "sample_event_line", event_line)) if day else []
     text = markdown(report, figures, metas, calibration, log, exported_by=getattr(rt, "user", None) or by, left=left)
     path = folder / (name + ".md")
     tmp = path.with_suffix(".md.tmp")

@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import yaml
 
 from ..cards import ParamSpec, num, si, trace_x
+from ..gate import card_said
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table
 from .model import Report, RunPart
@@ -55,13 +56,50 @@ def _duration(seconds: Any) -> str:
 
 
 def _fit_value(value: Any, err: Any, unit: str) -> str:
-    """A kept fit's value as reports show it (numbers.py); a carrier type (electrons, holes) is a word."""
+    """A kept fit's value as reports show it (numbers.py), its ± kept (numbers.KEPT); a carrier type (electrons,
+    holes) is a word."""
     from .. import fitting
-    return fitting.fmt(value, err, unit) if unit in ("electrons", "holes") else numbers.shown(value, err, unit)
+    return fitting.fmt(value, err, unit) if unit in ("electrons", "holes") else \
+        numbers.shown(value, err, unit, figures=numbers.KEPT)
+
+
+def _goodness(f: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """How well a fit fits, as reports say it: a weighted fit's reduced chi-squared; an unweighted one's residual
+    rms in y's unit, as its chi-squared is only the data's scale (5.7e-13 in V: Kenji, 2026-12-22)."""
+    chi2 = f.get("chi2_red", f.get("chi2r"))
+    if f.get("weighted") is not None and not f.get("weighted"):
+        total, n = f.get("chi2"), f.get("n")
+        if _numbers(total) and _numbers(n) and n > 0 and total >= 0:
+            return "residual rms", numbers.shown((total / n) ** 0.5, None, str(f.get("y_unit") or ""))
+        return None
+    return ("reduced chi-squared", num(chi2)) if _numbers(chi2) else None
+
+
+def _param_units(f: Dict[str, Any]) -> List[str]:
+    """A kept fit's parameters' units; an expression's, where its form fixes them (units.model_units: R0/(1+x/T0)
+    has R0 in y's unit and T0 in x's), as the fit kept none."""
+    given = [str(u or "") for u in f.get("units") or []]
+    params = [str(p) for p in f.get("params") or []]
+    given += [""] * (len(params) - len(given))
+    if all(given) or f.get("model") != "expression":
+        return given
+    from .. import units
+    spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
+    found = units.model_units(str(f.get("formula") or spec.get("model") or ""), params, f.get("x_unit") or None,
+                              f.get("y_unit") or None)
+    return [u or found.get(p, "") for p, u in zip(params, given)]
 
 
 def _numbers(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def points_text(done: Any, planned: Any) -> str:
+    """A run's points as records say them: 63 of 63; 361 of about 360, a ramp past its estimate; 16, a total never
+    known (a script's): '361 of 360' and '16 of 0' read as errors (Tomás, Alex, 2026-12-22)."""
+    if not _numbers(planned) or planned <= 0:
+        return str(done)
+    return "%s of %s%s" % (done, "about " if _numbers(done) and done > planned else "", planned)
 
 
 def _stamp(by: Any, account: Any, when: Any) -> str:
@@ -88,9 +126,9 @@ def _fit_words(s: Dict[str, Any]) -> str:
     if isinstance(window, (list, tuple)) and len(window) == 2:
         bits.append("window %s to %s" % (num(window[0]), num(window[1])) if all(map(_numbers, window)) else
                     "window %s" % (window,))
-    chi2 = fit.get("chi2_red", fit.get("chi2r"))
-    if _numbers(chi2):
-        bits.append("reduced chi-squared %s" % num(chi2))
+    good = _goodness(fit)
+    if good:
+        bits.append("%s %s" % good)
     return ", ".join(bits[:1]) + (" (%s)" % "; ".join(bits[1:]) if len(bits) > 1 else "")
 
 
@@ -164,8 +202,9 @@ class Collector:
         return num(value) if _numbers(value) else str(value)
 
     def _line(self, e: Dict[str, Any]) -> Tuple[str, str]:
-        if e.get("type") == "ask":   # the request's first line says what was asked; its note, who answered and when
-            first = str(e.get("request", "")).splitlines()[0] if e.get("request") else ""
+        if e.get("type") == "ask":   # its title, and what it asked where the title says no more (a drive change's
+            title, item = card_said(e.get("request"))   # change, a raw command): its note, who answered and when
+            first = title + (" " + item.split(";")[0] if item else "")
             note = str(e.get("note") or "")
             said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (
                 e.get("answer", "asked"), " (%s)" % note if note else "")
@@ -192,13 +231,17 @@ class Collector:
         part = RunPart(run_id=run_id, plan=str(plan.get("plan") or meta.get("plan") or run_id.split("-", 2)[-1]),
                        status=status, when=_when(dated or meta.get("started"), None if dated else meta.get("finished")),
                        duration=_duration(meta.get("duration_s")),
-                       points="%s of %s" % (meta.get("points", len(rows)), meta.get("planned_points", len(rows))),
+                       points=points_text(meta.get("points", len(rows)), meta.get("planned_points", len(rows))),
                        operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
                        plan_text=plan_text)
         part.assessment = numbers.prose(str(analysis.get("assessment") or ""), [   # rounded as reports show
             r for s in analysis.get("series") or [] for r in s.get("results") or []])
         part.next = str(analysis.get("next") or "")
         part.device = str(meta.get("device_name") or "")
+        part.project = str(meta.get("project_name") or "")
+        part.protection = [str(x) for x in meta.get("protection") or [] if x]
+        from .. import runnotes
+        part.notes = [runnotes.line(n) for n in runnotes.standing(runnotes.read(d))]
         part.issues = [str(i) for i in analysis.get("issues") or []]
         part.setup = ["%s %s" % (k, self._show(k, v)) for k, v in (plan.get("setup") or {}).items()]
         part.sweep = self._sweep_lines(plan)
@@ -216,14 +259,23 @@ class Collector:
         part.found = self._found(start, plan)
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
+        part.guards = [str(g) for g in meta.get("guards") or [] if g]   # never its key numbers (picks)
+        if isinstance(meta.get("computed"), dict):   # on the run, never the whole report (Priya)
+            part.badge = "computed by %s, not measured" % (meta["computed"].get("by") or "code")
+        if plan_text.strip():   # a report shows these instruments' states; run.h5 keeps every one's (Tomás)
+            part.used = [name for name, _ in part.conditions if re.search(r"(?<![\w.])%s\." % re.escape(name),
+                                                                         plan_text)
+                         or any(c.startswith(name + ".") for c in part.changes)]
         t0, t1 = meta.get("started"), meta.get("finished")
         if t0:
             part.events = [self._line(e) for e in events if e.get("type") in RUN_EVENT_TYPES
                            and t0 <= str(e.get("wall", "")) <= (t1 or "9999")]
-            asked = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
-                     and "Run plan %s" % part.plan in str(e.get("request", ""))]
-            if asked and self._line(asked[-1]) not in part.events:   # its approval, just before (or as) it starts
-                part.events.insert(0, self._line(asked[-1]))
+            from ..provenance import run_cards   # its own card and its queue's, as its provenance credits them
+            own, queue = run_cards(meta, part.plan, events)
+            if own is not None and self._line(own) not in part.events:   # just before (or as) it starts
+                part.events.insert(0, self._line(own))
+            if queue is not None and self._line(queue) not in part.events:   # a queue item's
+                part.events.insert(0, self._line(queue))
         return part
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:
@@ -367,16 +419,24 @@ class Collector:
                                     ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
                                     + (", the accepted fit" if s.get("accepted") else "")))
                 continue
+            # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
+            # blank for the rows whose fit gave it at -2 T (2026-12-22)
+            def column(name: str) -> str:
+                return re.sub(r"= -(?=\d)", "= ", name)
             names: List[str] = []
             for s in series:
                 for r in s["results"]:
-                    if r["name"] not in names:
+                    if column(r["name"]) not in [column(n) for n in names]:
                         names.append(r["name"])
             names = names[:4]
             rows = []
             for s in series[:MAX_GROUPS]:
-                values = {r["name"]: numbers.result(r) for r in s["results"]}
-                rows.append([s.get("group") or ""] + [values.get(n, "") for n in names])
+                values = {column(r["name"]): (numbers.result(r) + ("" if r["name"] in names else " (%s)" % (
+                    r["name"].split(" ", 2)[-1] if r["name"].startswith("change at ") else r["name"])))
+                    for r in s["results"]}
+                rows.append([s.get("group") or ""] + [values.get(column(n), "—") for n in names])
+            if len(series) > MAX_GROUPS:   # said, never cut silently (Priya)
+                rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
             first = series[0]
             tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", ""))))
         return tables
@@ -415,7 +475,7 @@ class Collector:
         name, model = str(f.get("name") or "fit"), str(f.get("model") or "model")
         x_key, y_key = str(spec.get("x") or "x"), str(spec.get("y") or name)
         who = "kept " + _stamp(f.get("by"), f.get("account"), f.get("stored"))
-        chi2 = f.get("chi2_red")
+        good = _goodness(f)
         failed = str(f.get("failed") or "")
         title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
         xs, ys = fitting.kept_points(f)
@@ -424,16 +484,16 @@ class Collector:
                       [Series(y_key, xs, ys), Series("fit", fx, fy, fit=True)],
                       "%sDashed: the %s fit “%s”, %s%s." % (
                           "Failed (%s): its numbers are no result. " % failed if failed else "", model, name, who,
-                          "; reduced chi-squared %s" % num(chi2) if _numbers(chi2) else ""))
+                          "; %s %s" % good if good else ""))
         held = set(f.get("held") or [])
         rows = [["failed", failed]] if failed else []
         rows += [[str(p), _fit_value(v, e, u or "") + (" (held)" if p in held else "")]
                  for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [],
-                                       f.get("units") or [])]
+                                       _param_units(f))]
         rows += [[str(d.get("name")), _fit_value(d.get("value"), d.get("error"), d.get("unit") or "")]
                  for d in f.get("derived") or [] if isinstance(d, dict)]
-        if _numbers(chi2):
-            rows.append(["reduced chi-squared", num(chi2)])
+        if good:
+            rows.append(list(good))
         window = ["where %s" % spec["where"]] if spec.get("where") else []
         if isinstance(spec.get("x_range"), list):   # [low, high], either end open
             lo, hi = (list(spec["x_range"]) + [None, None])[:2]

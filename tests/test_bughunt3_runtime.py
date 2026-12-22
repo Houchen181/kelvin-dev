@@ -263,7 +263,9 @@ def test_digest_counts_every_run_not_the_newest_200(runtime):
     _rows(rt, 301, flagged=(0, 1))   # the two oldest flagged
     said = rt.digest("today")
     assert "- no sample: 301 runs (301 done)" in said, said
-    assert said.count("[run:") == 2 and "000000-tiny" in said and "000001-tiny" in said
+    flagged = next(line for line in said.splitlines() if line.startswith("- flagged: "))
+    assert flagged.count("[run:") == 2 and "000000-tiny" in flagged and "000001-tiny" in flagged
+    assert said.count("[run:") == 2 + 5 and "  … 296 more" in said   # the sample's latest 5 cited (ux, R4)
 
 
 def test_search_records_finds_a_run_named_by_any_word(runtime):

@@ -18,6 +18,7 @@ import yaml
 from ..cards import num
 from . import numbers
 from .chart import Chart, Series, Table, picks
+from .collect import points_text
 from .document import Document, Section
 from .model import RunPart
 
@@ -153,7 +154,7 @@ def digest(run_dir: Path) -> Optional[Digest]:
     return Digest(run_id=run_dir.name, plan=str(plan.get("plan") or meta.get("plan") or run_dir.name.split("-", 2)[-1]),
                   status=str(meta.get("status") or "unfinished"), started=str(meta.get("started") or ""),
                   finished=str(meta.get("finished") or ""),
-                  points="%s of %s" % (meta.get("points", "?"), meta.get("planned_points", "?")),
+                  points=points_text(meta.get("points", "?"), meta.get("planned_points")),
                   operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
                   project=meta.get("project"), project_name=str(meta.get("project_name") or "General"),
                   device=meta.get("device"), device_name=str(meta.get("device_name") or ""),
@@ -321,7 +322,8 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
                     "  ·  ".join(bits), _now(), lab, simulated, [], [result, conditions, events], compact=True,
                     note=note, measured=part.when + (" (%s)" % part.duration if part.duration else ""),
                     source=source, byline="  ·  ".join(bits[:1] + bits[2:]),   # when: in the header's corner
-                    metrics=[(v, "%s, %s" % (name, quantity)) for v, name, quantity in picks(part.results)[:6]])
+                    metrics=[(v, "%s, %s" % (name, quantity))
+                             for v, name, quantity in picks(part.results, part.guards)[:6]])
 
 
 # ------------------------------------------------------------------ the device report

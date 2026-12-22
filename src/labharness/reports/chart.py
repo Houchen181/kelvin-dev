@@ -4,6 +4,7 @@ Each writer draws the same Geometry with its own primitives, so a plot looks the
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -159,6 +160,17 @@ def _thin(points: List[Optional[Point]]) -> List[Optional[Point]]:
     return out
 
 
+def clipped(text: str, width: float, measure: Callable[[str], float]) -> str:
+    """text cut to width with an ellipsis: a legend's long name ran into the table beside its plot (Kenji)."""
+    if measure(text) <= width:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:   # the longest start that fits with its ellipsis
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if measure(text[:mid] + "…") <= width else (lo, mid - 1)
+    return text[:lo].rstrip() + "…"
+
+
 def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], float], font: float = 8.0) -> Geometry:
     """Place everything inside a w x h frame whose top-left corner is (0, 0)."""
     data = [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)]) for s in chart.series]
@@ -198,7 +210,7 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
         for s, color in zip(chart.series, colors):
             if s.fit and multi:
                 continue   # one "fit" entry is enough when every curve has its own
-            name = s.name if not s.fit else "fit"
+            name = clipped(s.name if not s.fit else "fit", w - sample - font * 1.9, lambda t: measure(t, font * 0.95))
             need = sample + font * 0.5 + measure(name, font * 0.95) + font * 1.4
             if x + need > w and x > 0:
                 x, y = 0.0, y + font * 1.4
@@ -210,7 +222,7 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             if x + need > w and x > 0:
                 x, y = 0.0, y + font * 1.4
             legend.append((name, MUTED, True, (x, y + font * 0.55)))
-        top = y + font * 1.6
+        top = y + font * 2.3   # the top tick's label clear of the legend's last row (Adeyemi's slide: on it)
     left = max(measure(t, font) for t in y_labels) + font * 0.8
     right = font * 0.8 + measure(x_labels[-1], font) / 2 if x_labels else font
     bottom = font * 3.4
@@ -270,18 +282,40 @@ def matching(chart: Chart, tables: List[Table]) -> Optional[Table]:
     return t
 
 
-def picks(tables: Sequence[Table]) -> List[Tuple[str, str, str]]:
+# how telling a curve is, as the analysis ranks it to lead its assessment (analysis.py); a read-back's tracking and
+# a curve of no shape lead nothing
+LEADS = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3, "dark spot": 3, "relaxation": 2,
+         "quadratic": 2, "linear": 1, "structured map": 1}
+_TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the accepted fit)?$")
+
+
+def picks(tables: Sequence[Table], guards: Sequence[str] = ()) -> List[Tuple[str, str, str]]:
     """A run's key numbers as (value, name, quantity), the main ones first: each fitted quantity's first result (a
     centre, a slope), then their others; a steady signal gives its mean, one with no signal above its noise nothing.
-    Only the run's own fits, one curve each."""
+    Only the run's own fits, one curve each: an accepted fit's first, then the most telling curve's (as the
+    assessment leads); never a read-back's tracking of its set value, nor a lock-in's Y beside its X (Tomás's '-0.222
+    fT largest difference from the set value' and Mei's lockin.Y centre led reports: 2026-12-22). A parabola's
+    change across the sweep leads its vertex (+108 % at 2 T, not the 9.691 µV minimum: Adeyemi). guards: the readings
+    the run guarded on (meta "guards": a gate's leakage), left out unless nothing else has results (Mei's smu.I slope
+    came second, after the Dirac peak's centre: review, 2026-12-22)."""
+    def kind(t: Table) -> Tuple[str, str, bool]:
+        m = _TITLE.match(t.title)
+        return (m.group("y"), m.group("kind"), bool(m.group("accepted"))) if m else \
+            (t.title.split(" (")[0], "", False)
+    own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"]
+           and not t.title.startswith(("Kept fit", "Other fits")) and kind(t)[1] not in ("flat", "tracking", "none")]
+    ys = {kind(t)[0] for t in own}
+    own = [t for t in own if not (kind(t)[0].endswith(".Y") and kind(t)[0][:-1] + "X" in ys)]   # X leads Y
+    unguarded = [t for t in own if kind(t)[0] not in guards]
+    own = unguarded or own   # a leakage test's own result is its guard's
+    own.sort(key=lambda t: (not kind(t)[2], -LEADS.get(kind(t)[1], 0)))   # stable: the analysis' order otherwise
     firsts: List[Tuple[str, str, str]] = []
     rest: List[Tuple[str, str, str]] = []
-    for t in tables:
-        if [h.lower() for h in t.header[:2]] != ["quantity", "value"] or t.title.startswith(("Kept fit", "Other fits")) \
-                or "(flat)" in t.title:
-            continue
+    for t in own:
         quantity = t.title.split(" vs ")[0].split(" (")[0].strip()
         rows = [r for r in t.rows if len(r) > 1 and r[1] not in ("", "-")]
+        if kind(t)[1] == "quadratic":
+            rows.sort(key=lambda r: not str(r[0]).startswith("change at "))
         main = [r for r in rows if r[0] not in SECONDARY] or [r for r in rows if r[0] == "mean"]
         if main:
             firsts.append((main[0][1], main[0][0], quantity))
