@@ -671,6 +671,26 @@ def _linear() -> Model:
     return Model("linear", ("a", "b"), f, "a + b·x", guess, lambda xu, yu: {"a": yu, "b": _per(yu, xu)},
                  "a straight line", derived=derived)
 
+def _quadratic() -> Model:
+    """A parabola (a magnetoresistance against field, a level's curvature): the automatic analysis's quadratic, with
+    where it turns, the level there and its curvature."""
+    def f(x: Any, p: Dict[str, Any]) -> Any:
+        return p["a"] + p["b"] * x + p["c"] * x * x
+
+    def guess(x: Any, y: Any) -> Dict[str, float]:
+        np = _np()
+        c, b, a = np.polyfit(x, y, 2) if x.size > 2 and np.ptp(x) > 0 else (0.0, 0.0, float(y.mean()))
+        return {"a": float(a), "b": float(b), "c": float(c)}
+
+    def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
+        if not v["c"]:
+            return []
+        return [("vertex", -v["b"] / (2 * v["c"]), xu), ("level at the vertex", v["a"] - v["b"] ** 2 / (4 * v["c"]), yu),
+                ("curvature", v["c"], _per(yu, xu + "²" if xu else ""))]
+    return Model("quadratic", ("a", "b", "c"), f, "a + b·x + c·x²", guess,
+                 lambda xu, yu: {"a": yu, "b": _per(yu, xu), "c": _per(yu, xu + "²" if xu else "")},
+                 "a parabola: its vertex, the level there and its curvature", derived=derived)
+
 # ------------------------------------------------------------------ a resonator's notch, with its cable delay
 
 
@@ -906,12 +926,13 @@ def _whh_hc2() -> Model:
 
 
 MODELS: Dict[str, Callable[[], Model]] = {
-    "linear": _linear, "lorentzian": _lorentzian, "gaussian": _gaussian, "double_lorentzian": _double_lorentzian,
+    "linear": _linear, "quadratic": _quadratic, "lorentzian": _lorentzian, "gaussian": _gaussian, "double_lorentzian": _double_lorentzian,
     "exponential": _exponential, "stretched_exponential": _stretched, "biexponential": _biexponential,
     "exp_irf": _exp_irf, "biexp_irf": _biexp_irf, "damped_cosine": _damped_cosine, "resonator": _resonator,
     "graphene": _graphene, "hall": _hall, "gl_hc2": _gl_hc2, "whh_hc2": _whh_hc2}
 ALIASES = {"oscillation": "damped_cosine", "rabi": "damped_cosine", "ramsey": "damped_cosine", "notch": "resonator",
-           "circle": "resonator", "decay": "exponential", "line": "linear", "graphene_rn": "graphene",
+           "circle": "resonator", "decay": "exponential", "line": "linear", "parabola": "quadratic",
+           "graphene_rn": "graphene",
            "ginzburg_landau": "gl_hc2", "whh": "whh_hc2", "gl": "gl_hc2"}
 
 
@@ -1173,8 +1194,8 @@ def _significance(np: Any, out: Dict[str, Any], model: Model, x: Any, y: Any, si
         trials = max(1.0, out["n"] / 2.0)
     out["p_flat"] = p = min(1.0, f_sf(f, k - k0, m - k) * trials)
     if p > SIGNIFICANT:
-        out["warnings"].insert(0, "not significant: a flat line fits these points about as well (p = %.2g): the "
-                                  "parameters describe noise" % p)
+        out["warnings"].insert(0, "not significant: a flat line fits these points about as well (p = %.2g, above "
+                                  "Kelvin's 1-in-1000 threshold): the parameters describe noise" % p)
 
 
 def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:

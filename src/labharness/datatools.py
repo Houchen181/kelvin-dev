@@ -247,6 +247,9 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
             notes.append("%s in %s fitted as linear power 10^(dB/10): its widths are linewidths (a fit on dB values "
                          "gives a width of the dB curve, not a linewidth)" % (yn, yu))
             yu = ""
+    elif re.fullmatch(r"[A-Za-z_]\w*", model) and model not in columns:   # a name, not an expression in x
+        raise ToolError("no model %r; models: %s, or an expression in x such as a*exp(-x/tau) + c" % (
+            model, ", ".join(fitting.MODELS)))
     else:
         try:
             m = fitting.expression_model(model, [c for c in columns if c not in (xn,)], xn)

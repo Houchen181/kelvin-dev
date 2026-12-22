@@ -381,3 +381,33 @@ def test_a_settle_shorter_than_five_lock_in_time_constants_is_told(settle, lags)
                                   "lags the step before it"), said
         r = engine.run(plan)
         assert r.status == "done" and any("lockin.tc" in i for i in r.analysis["issues"]), r.analysis["issues"]
+
+# ------------------------------------------------------------------ A14, A15: fit_run's models and words
+
+
+def test_fit_run_knows_quadratic_and_says_no_model_for_a_name_it_doesnt_know():
+    """fit_run model 'quadratic' (the automatic analysis's word): 'not fitted: the model must use x (the x values),
+    e.g. a*exp(-x/tau) + c'."""
+    from labharness import datatools
+    from labharness.datatools import ToolError
+    b = np.linspace(-2, 2, 41)
+    y = (14.5e-6 * (1 + 0.2 * (b - 0.1) ** 2) + np.random.default_rng(10).normal(0, 2e-9, b.size)).tolist()
+    for name in ("quadratic", "parabola"):
+        _, text = datatools.fit_run(None, "", name, x_values=b.tolist(), y_values=y, x_unit="T", y_unit="V")
+        assert "quadratic fit (a + b·x + c·x²)" in text and "FAILED" not in text, text
+        vertex = next(ln for ln in text.splitlines() if ln.strip().startswith("vertex ="))
+        assert "vertex = 99.9" in vertex and vertex.endswith(" mT"), vertex   # 0.1 T
+        assert any(ln.strip().startswith("curvature =") and "V/T²" in ln for ln in text.splitlines()), text
+    with pytest.raises(ToolError) as e:
+        datatools.fit_run(None, "", "quadratc", x_values=b.tolist(), y_values=y)
+    assert str(e.value).startswith("no model 'quadratc'; models: linear, quadratic, lorentzian"), str(e.value)
+
+
+def test_not_significant_says_the_threshold_it_is_above():
+    """'not significant: a flat line fits these points about as well (p = 0.0013)': read as significant, since the
+    threshold (1 in 1000) went unsaid."""
+    t = np.linspace(0, 4e-7, 41)
+    r = fitting.fit(fitting.MODELS["damped_cosine"](), t, 1 + np.random.default_rng(3).normal(0, 0.01, t.size),
+                    x_unit="s")
+    said = next(w for w in r["warnings"] if w.startswith("not significant"))
+    assert "above Kelvin's 1-in-1000 threshold" in said, said

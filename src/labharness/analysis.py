@@ -798,7 +798,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             trials(v[3]) if m == "step" else 1.0
         p = _p_flat(dict(f, r2=r2_shown(f)), n, look)
         if p > 1e-3:
-            return "a flat line fits these points about as well (p = %.2g)" % p
+            return "a flat line fits these points about as well (p = %.2g, above Kelvin's 1-in-1000 threshold)" % p
         if r2_shown(f) < 0.5:
             return "it tells only %.0f%% of the curve (R² %.3f)" % (max(0.0, 100 * r2_shown(f)), r2_shown(f))
         return ""
