@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS runs (
   run_id TEXT PRIMARY KEY, plan TEXT, status TEXT, started TEXT, finished TEXT, duration_s REAL,
   points INTEGER, planned_points INTEGER, project TEXT, project_name TEXT, device TEXT, device_name TEXT,
   lab TEXT, simulated INTEGER, operator TEXT, user TEXT, swept TEXT, measured TEXT, assessment TEXT, reason TEXT,
-  card TEXT, mtime REAL, marks TEXT, uuid TEXT, sha256 TEXT, flag TEXT, tags TEXT);
+  card TEXT, mtime REAL, marks TEXT, uuid TEXT, sha256 TEXT, flag TEXT, tags TEXT, measured_at TEXT);
 CREATE TABLE IF NOT EXISTS columns (
   run_id TEXT, key TEXT, role TEXT, quantity TEXT, unit TEXT, kind TEXT,
   n INTEGER, min REAL, max REAL, mean REAL, first REAL, last REAL, PRIMARY KEY (run_id, key));
@@ -53,7 +53,9 @@ SCHEMA_TEXT = """runs: one row per finished run. run_id, plan (its name), status
   reason (why it stopped early), card (the run's card as JSON: json_extract(card, '$.held') and so on), marks
   (whose work it is, as JSON: the chat that started it, and incognito, unshared, rules, confidential), uuid (the
   run's own id, kept in its file wherever the file goes), sha256 (run.h5's seal: its SHA-256 as it was kept; empty for
-  a run not sealed yet), flag (bad, check or key, as its notes stand; empty: none) and tags (comma-separated).
+  a run not sealed yet), flag (bad, check or key, as its notes stand; empty: none), tags (comma-separated) and
+  measured_at (an imported run's: when its file says it was measured, as started is written; started is when it was
+  imported).
 notes: the notes people and Kelvin kept on runs (annotate). run_id, id, at, by (agent or human), account, flag,
   tags (comma-separated), text, corrects (the note it corrects), standing (1 unless a later note corrects it).
 columns: one row per column of each run. run_id, key (instrument.parameter, or i and t), role (axis, measured,
@@ -184,8 +186,9 @@ class Catalog:
             con.executescript(SCHEMA)
             self.synced = 0.0
         have = [r[1] for r in con.execute("PRAGMA table_info(runs)")]
-        added = [c for c in ("marks", "uuid", "sha256", "flag", "tags") if c not in have]   # from before runs kept
-        for c in added:   # whose they are, their seals and notes: each run is read again at the next look
+        # from before runs kept them: whose they are, their seals, notes and an import's date
+        added = [c for c in ("marks", "uuid", "sha256", "flag", "tags", "measured_at") if c not in have]
+        for c in added:   # each run is read again at the next look
             con.execute("ALTER TABLE runs ADD COLUMN %s TEXT" % c)
         if added:
             con.execute("UPDATE runs SET mtime = NULL")
@@ -273,7 +276,7 @@ class Catalog:
         self._drop(con, run_id)
         marks = {k: meta[k] for k in MARKS if meta.get(k)}
         notes = runnotes.read(folder)
-        con.execute("INSERT INTO runs VALUES (%s)" % ",".join("?" * 27), (
+        con.execute("INSERT INTO runs VALUES (%s)" % ",".join("?" * 28), (
             run_id, meta.get("plan"), meta.get("status"), meta.get("started"), meta.get("finished"),
             _num(meta.get("duration_s")), meta.get("points"), meta.get("planned_points"), meta.get("project"),
             meta.get("project_name"), meta.get("device"), meta.get("device_name"), meta.get("lab"),
@@ -281,7 +284,7 @@ class Catalog:
             ",".join(measured), (rec.analysis or {}).get("assessment"), meta.get("reason"),
             json.dumps(card, ensure_ascii=False), stamp, json.dumps(marks, ensure_ascii=False) if marks else None,
             meta.get("uuid"), rundata.sealed(folder), runnotes.flag_of(notes) or None,
-            ",".join(runnotes.tags_of(notes)) or None))
+            ",".join(runnotes.tags_of(notes)) or None, meta.get("measured_at")))
         up = {n.get("id") for n in runnotes.standing(notes)}
         for n in notes:
             con.execute("INSERT INTO notes VALUES (?,?,?,?,?,?,?,?,?,?)", (
@@ -319,9 +322,9 @@ class Catalog:
              since: str = "", until: str = "", quantity: str = "", limit: int = 20,
              skip: Iterable[str] = (), flag: str = "", tag: str = "") -> List[Dict[str, Any]]:
         """Runs matching every filter given, newest first. since/until: dates or times (2026-10-24, 2026-10-24 15:00,
-        today, 2h: _time; inclusive; ValueError when one isn't a time); quantity: a swept or measured quantity
-        (temperature) or column (smu.V, or smu for any of its columns). skip: runs left out (unshared work the
-        asker may not see)."""
+        today, 2h: _time; inclusive; ValueError when one isn't a time), of when it was measured (an import's file's
+        date); quantity: a swept or measured quantity (temperature) or column (smu.V, or smu for any of its columns).
+        skip: runs left out (unshared work the asker may not see)."""
         since, until = _time(since, False) if since else "", _time(until, True) if until else ""
         where: List[str] = []
         args: List[Any] = []
@@ -336,11 +339,11 @@ class Catalog:
         if status:
             where.append("status = ?")
             args.append(status)
-        if since:
-            where.append("started >= ?")
+        if since:   # an imported run: when its file says it was measured
+            where.append("coalesce(measured_at, started) >= ?")
             args.append(since)
         if until:   # the whole of that day (or minute...)
-            where.append("substr(started, 1, %d) <= ?" % len(until))
+            where.append("substr(coalesce(measured_at, started), 1, %d) <= ?" % len(until))
             args.append(until)
         if text:   # a run's notes too (annotate)
             where.append("(plan LIKE ? OR assessment LIKE ? OR device_name LIKE ? OR project_name LIKE ? "

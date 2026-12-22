@@ -215,6 +215,49 @@ def test_a_chains_named_reading_is_a_column_of_the_run(rt):
     assert rt.look(run_id, column="lockin.Y")[1] == "%s measured lockin.X, smu.I, not lockin.Y" % run_id
 
 
+# ------------------------------------------------------------------ D7: an imported run dated by its file
+
+def test_an_imported_log_is_found_and_reported_by_when_it_was_measured(rt, tmp_path):
+    """The 2009 file's run "started" at its import, the date only in a note: find_runs until 2020 found nothing, and
+    the report's runs table said "Measured Dec 22 2026". Its id and started stay the import's (the newest run is the
+    one just imported); measured_at is the file's first date and time."""
+    old = imported(rt, tmp_path, "collab_2009_film_B7_RT.csv", OHM_LOG)
+    us = imported(rt, tmp_path, "US_partner_log_B7.csv", US_LOG)
+    assert rt.pick_runs(last=1) == [us]
+    assert "measured_at: '2009-03-14T23:40:00.000'" in rt.describe_run(old)
+    found = rt.find_runs(until="2020-01-01")
+    assert old in found and us not in found, found
+    assert "measured 2009-03-14 23:40, imported " in found
+    found = rt.find_runs(since="2021-03-01", until="2021-03-31")
+    assert us in found and old not in found, found
+    assert rt._collector().run(old, []).when == "Mar 14 2009, 23:40"
+
+
+# ------------------------------------------------------------------ D11: an import's notes
+
+def test_an_imports_notes_are_said_once_and_a_text_columns_odd_rows_by_place(rt, tmp_path):
+    """describe_run listed each of an import's notes twice (its warnings, and its analysis' issues, which carry
+    them); a status column with one warning among its OKs was only "text column left out: status" (its words still
+    never reach the model: the rows are said by place); stage_position_mm and lockin_X_V had no unit."""
+    us = imported(rt, tmp_path, "US_partner_log_B7.csv", US_LOG)
+    card = rt.describe_run(us)
+    issues = card.split("\nissues:")[1].split("\nfile:")[0]
+    assert issues.count("text column left out: status") == 1 and issues.count("as seconds from") == 1, card
+    assert "US_partner_log_B7.csv: 1 of 12 rows of status holds other text than the rest: data row 8 (read it in " \
+           "the file)" in card
+    assert "WARN" not in card and "He level" not in card
+    out = rt.import_data(str(tmp_path / "US_partner_log_B7.csv"))
+    assert "WARN" not in out and "data row 8" in out
+    (tmp_path / "delay_scan_1.csv").write_text("stage_position_mm,lockin_X_V\n9.000,3.0e-07\n9.050,7.4e-07\n"
+                                               "9.100,1.1e-06\n9.150,1.4e-06\n", encoding="utf-8")
+    from labharness import imports
+    t = imports.read(tmp_path / "delay_scan_1.csv")
+    assert (t.x_key, t.x_unit) == ("stage_position", "mm") and t.columns["delay_scan_1.lockin_x"][0] == "V"
+    for header, unit in [("Vg_min", ""), ("photon_counts", ""), ("R_A", ""), ("B_T", "T"), ("time_sec", "s"),
+                         ("R_kOhm", "kOhm")]:   # a name's own last word stays the name's
+        assert imports.split_unit(header)[1] == unit, header
+
+
 # ------------------------------------------------------------------ D2: 'last' for every run tool
 
 def test_every_tool_that_reads_a_run_takes_last(rt):

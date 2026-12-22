@@ -167,7 +167,8 @@ class Collector:
             plan = {}
         status = meta.get("status") or "unfinished"
         part = RunPart(run_id=run_id, plan=str(plan.get("plan") or meta.get("plan") or run_id.split("-", 2)[-1]),
-                       status=status, when=_when(meta.get("started"), meta.get("finished")),
+                       status=status, when=_when(meta.get("measured_at") or meta.get("started"),
+                                                 None if meta.get("measured_at") else meta.get("finished")),
                        duration=_duration(meta.get("duration_s")),
                        points="%s of %s" % (meta.get("points", len(rows)), meta.get("planned_points", len(rows))),
                        operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),

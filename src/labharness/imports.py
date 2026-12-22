@@ -59,6 +59,7 @@ class Table:
     # whether Kelvin's automatic fits suit it: they are made for its sweeps, and mislead on a voltammogram, an
     # impedance spectrum, a cycler's record or a stack of frames (fit_run fits those with a model a person chooses)
     fits: bool = True
+    started: Optional[datetime] = None   # when it was measured: the first date and time of its x (or a column of them)
 
 
 def key_of(text: Any, fallback: str) -> str:
@@ -94,6 +95,9 @@ _SAME = {"sec": "s", "secs": "s", "seconds": "s", "ohm": "Ohm", "ohms": "Ohm", "
 _UNIT_TEXT = re.compile(r"^[A-Za-zµ°%Ω²³·.\-/^*0-9]{1,12}$")
 # a unit after the column's name, as BioLogic writes them ("Ewe/V", "Q charge/discharge/mA.h"), longest first
 _SLASHED = sorted(UNITS, key=len, reverse=True)
+# or after an _, as a script's header writes it (stage_position_mm, lockin_X_V): an SI unit only, so a name's last
+# word (Vg_min, photon_counts) stays the name's
+_UNDERSCORED = re.compile(r"^(.+?)_+([A-Za-zµΩ]{1,4})$")
 
 
 def unit_of(text: Any) -> str:
@@ -114,6 +118,11 @@ def split_unit(title: Any) -> Tuple[str, str]:
     for u in _SLASHED:
         if title.endswith("/" + u) and len(title) > len(u) + 1:
             return title[:-len(u) - 1].strip(), unit_of(u)
+    tail = _UNDERSCORED.match(title) if m is None else None
+    if tail and (len(tail.group(2)) > 1 or tail.group(2) in "VKsTW"):   # a single A, C or G is more often a name's
+        from .units import _name, split
+        if tail.group(2) in UNITS and split(_name(unit_of(tail.group(2)))) is not None:
+            return tail.group(1), unit_of(tail.group(2))
     return (m.group(1).strip() if m else title), ""
 
 
@@ -681,6 +690,10 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
     if words:
         table.notes.append("%s: text column%s left out: %s" % (filename, "" if len(words) == 1 else "s",
                                                                ", ".join(words)))
+        table.notes += ["%s: %s" % (filename, odd) for odd in (_odd_rows(keys[k], cells[k]) for k in range(width)
+                                                               if kinds[k] == "w") if odd]
+    dated = [first for k, (first, _) in sorted(starts.items(), key=lambda kv: kv[0] != choice) if k in kept and first]
+    table.started = dated[0] if dated else None
     for k, (first, how) in starts.items():
         if k in kept:
             table.notes.append("%s: %s, as seconds from %s%s" % (
@@ -688,6 +701,20 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
                 first.isoformat(sep=" ", timespec="seconds") if first else "its first time",
                 "; read month first, a guess: nothing in the file tells day from month" if how == "dmy?" else ""))
     return table
+
+
+def _odd_rows(key: str, cells: Sequence[Any]) -> str:
+    """Where a text column left out holds something other than its usual value (a status column's one warning among
+    its OKs, a log's few comments), by data row, never by its words (a file's words don't reach the model): "" when
+    its rows are all alike, or are mostly different (names)."""
+    values = ["" if c is None else str(c).strip() for c in cells]
+    usual = Counter(values).most_common(1)[0][0] if values else ""
+    odd = [i + 1 for i, v in enumerate(values) if v and v != usual]
+    if not odd or len(odd) > max(3, len(values) // 10):
+        return ""
+    return "%d of %d rows of %s %s other text than the rest: data row%s %s (read %s in the file)" % (
+        len(odd), len(values), key, "holds" if len(odd) == 1 else "hold", "" if len(odd) == 1 else "s",
+        ", ".join(map(str, odd)), "it" if len(odd) == 1 else "them")
 
 
 def _date_then_clock(dates: Sequence[Any], clocks: Sequence[Any]) -> bool:
@@ -964,7 +991,7 @@ def merge(tables: List[Table]) -> Table:
     if len(tables) > 1 and framed is not None:
         raise DataError("%s holds camera frames: import it on its own" % framed.name)
     out = Table(first.name, first.x_key, first.x_unit, list(first.x), dict(first.columns), list(first.notes),
-                first.outer, first.frames, all(t.fits for t in tables))
+                first.outer, first.frames, all(t.fits for t in tables), first.started)
     for t in tables[1:]:
         if len(t.x) != len(out.x) or any(abs(a - b) > 1e-6 * max(1.0, abs(a)) for a, b in zip(t.x, out.x)):
             raise DataError("%s's x values differ from %s's: import them one at a time (or export them on the "

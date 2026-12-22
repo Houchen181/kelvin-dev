@@ -488,12 +488,13 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
     done, planned = meta.get("points", len(rec.rows)), meta.get("planned_points")
     card = {"run": meta.get("run_id"), "plan": meta.get("plan"), "status": meta.get("status"),
             "points": "%s of %s" % (done, planned) if planned else done,
-            "started": meta.get("started"), "duration_s": meta.get("duration_s"),
+            "started": meta.get("started"), "measured_at": meta.get("measured_at"),   # an import's, from its file
+            "duration_s": meta.get("duration_s"),
             "device": meta.get("device_name"), "project": meta.get("project_name"),
             "lab": meta.get("lab"), "simulated": meta.get("simulated"),
             "swept": swept, "measured": measured, "held": meta.get("held") or {},
             "results": results[:12], "assessment": a.get("assessment") or "",
-            "issues": (a.get("issues") or [])[:8] + list(meta.get("warnings") or [])[:4],
+            "issues": list(dict.fromkeys((a.get("issues") or [])[:8] + list(meta.get("warnings") or [])[:4])),
             "reason": meta.get("reason"), "file": RUN_FILE}
     return {k: v for k, v in card.items() if v not in (None, "", [], {})}
 

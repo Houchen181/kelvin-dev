@@ -4111,7 +4111,9 @@ class LabRuntime:
     def _run_lines(r: Dict[str, Any]) -> List[str]:
         card = r.get("card") or {}
         g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
-        about = [(r.get("started") or "")[:16].replace("T", " ")]
+        about = [(r.get("started") or "")[:16].replace("T", " ")] if not r.get("measured_at") else [
+            "measured %s, imported %s" % tuple((r.get(k) or "")[:16].replace("T", " ") for k in ("measured_at",
+                                                                                                 "started"))]
         about += ["device " + r["device_name"]] if r.get("device_name") else []
         about += ["project " + r["project_name"]] if r.get("project_name") else []
         about += ["simulated"] if r.get("simulated") else []
@@ -4334,6 +4336,10 @@ class LabRuntime:
             rows.append(row)
         meta = dict(status="done", reason=None, points=len(rows), planned_points=len(rows), duration_s=0.0,
                     warnings=list(table.notes))
+        if getattr(table, "started", None) is not None:   # dated by its file: find_runs, the catalog and reports
+            # take it as when it was measured; started stays when Kelvin made the run (imported_at says it too)
+            meta.update(measured_at=table.started.isoformat(timespec="milliseconds"),
+                        imported_at=rec.meta.get("started"))
         analysis = None
         try:
             if table.fits:   # a maker's electrochemistry, a cycler's record or frames: not the sweeps they are for
