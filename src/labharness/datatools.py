@@ -347,17 +347,24 @@ MAX_TRACES = 50   # a trace column's rows drawn a curve each
 
 def _traces(src: Source, key: str, group: str, mask: Any) -> Tuple[List[Tuple[str, Any, Any, Any]], str, str,
                                                                    List[str]]:
-    """A trace column a curve per row that has one (where mask holds), each named by the run's axes there ('outer')
-    or by the column given: (the curves as (label, x, y, None), x unit, y unit, notes)."""
-    from .cards import si
+    """A trace column a curve per row that has one (where mask holds), each named by the run's axes there ('outer'),
+    and its repeat where the sweep was repeated, or by the column given: (the curves as (label, x, y, None), x unit,
+    y unit, notes). Rows still named alike (a column given that repeats) are told apart by their row."""
+    from .cards import num, si
     named = [(k,) + src.values(k) for k in (src.axes if group == "outer" else [group])]
     have = [i for i, size in enumerate(src.table.sizes[key]) if size and mask[i]]
     if not have:
         raise ToolError("%s has no %s trace where asked" % (src.run_id, key))
+    repeats = [src.values(a["key"])[0] for a in src.cols.get("axes") or [] if a.get("kind") == "repeat"
+               and group == "outer" and a["key"] in src.table.numbers]
+    repeats = [r for r in repeats if len({float(r[i]) for i in have[:MAX_TRACES]}) > 1]   # drawn more than once
+    labels = [", ".join(["%s = %s" % (k, si(float(v[i]), u)) for k, v, u in named] +
+                        ["repeat %s" % num(float(r[i])) for r in repeats]) or "row %d" % i for i in have[:MAX_TRACES]]
+    alike = {lab for lab in labels if labels.count(lab) > 1}
     out, xu, yu = [], "", ""
-    for i in have[:MAX_TRACES]:
+    for i, label in zip(have, labels):
         xv, yv, xu, yu, _ = src.trace(key, i)
-        out.append((", ".join("%s = %s" % (k, si(float(v[i]), u)) for k, v, u in named) or "row %d" % i, xv, yv, None))
+        out.append((label + (" (row %d)" % i if label in alike else ""), xv, yv, None))
     more = ["%s: the first %d of its %d traces (where picks others)" % (key, MAX_TRACES, len(have))] \
         if len(have) > MAX_TRACES else []
     return out, xu, yu, more

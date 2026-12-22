@@ -128,8 +128,8 @@ def test_the_runs_one_fit_over_its_repeats_is_dark_in_the_pdf_and_every_repeat_k
     for plan, names, model in ((REPEAT, ["repeat 1", "repeat 2", "repeat 3"], "lorentzian"),
                                (BACK, ["up", "down"], "quadratic")):
         (ch,) = [c for c in rt._collector().run(ran(rt, plan), []).charts if c.title == "lockin.X"]
-        assert [s.name for s in ch.series if not s.fit] == names and [s.fit for s in ch.series] == [False] * len(names) \
-            + [True]
+        assert [s.name for s in ch.series if not s.fit] == names
+        assert [s.fit for s in ch.series] == [False] * len(names) + [True]
         c = P.Canvas()
         P.plot(c, ch, 0, 0, 300)
         curves = [op for op in c.ops if b" S Q" in op and op.count(b" l ") >= 5]   # polylines, not ticks or samples
@@ -262,6 +262,16 @@ def test_group_on_a_trace_draws_a_curve_per_row(rt, drawn):
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "vna.S21", "group": "outer"}])
     assert [c.label for c in drawn[-1].panels[0].curves] == ["vna.power = -30 dBm", "vna.power = -20 dBm"]
     assert "2 curves" in text
+    # review: a repeated run's rows were named alike, 'vna.power = -30 dBm' twice
+    run = ran(rt, POWERS.replace("plan: powers", "plan: powers2\nrepeat: 2"))
+    datatools.plot_runs(rt, [{"run": run, "y": "vna.S21", "group": "outer"}])
+    assert [c.label for c in drawn[-1].panels[0].curves] == [
+        "vna.power = -30 dBm, repeat 1", "vna.power = -20 dBm, repeat 1", "vna.power = -30 dBm, repeat 2",
+        "vna.power = -20 dBm, repeat 2"]
+    datatools.plot_runs(rt, [{"run": run, "y": "vna.S21", "group": "vna.power"}])   # a column that repeats
+    assert [c.label for c in drawn[-1].panels[0].curves] == [
+        "vna.power = -30 dBm (row 0)", "vna.power = -20 dBm (row 1)", "vna.power = -30 dBm (row 2)",
+        "vna.power = -20 dBm (row 3)"]
 
 
 def test_the_caption_gives_the_range_asked_for(rt):
