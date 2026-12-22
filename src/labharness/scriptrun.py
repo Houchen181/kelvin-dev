@@ -3655,8 +3655,8 @@ class ScriptRun:
         source_file = run_dir / "script.py"
         start = lab.snapshot(needed=list(prep.found.instruments))   # the others only looked at
         self.rec.snapshot("start", start)
-        gate.log.write("run_start", by=gate.operator, run=self.rec.run_id, plan=prep.name, points=0,
-                       script=str(prep.path))
+        gate.log.write("run_start", by=self.rec.meta.get("operator") or gate.operator, run=self.rec.run_id,
+                       plan=prep.name, points=0, script=str(prep.path))   # who started the queue that runs it
         self._emit(event="start", run_id=self.rec.run_id, plan=prep.name, total=None, axes=[], measures=[],
                    script=True)   # how many points it takes is the script's own business
         self.commands_file = open(run_dir / "commands.jsonl", "w", encoding="utf-8")

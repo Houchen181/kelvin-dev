@@ -6360,7 +6360,7 @@ class LabRuntime:
                 whose["private"] = self.unshared_work(whose)   # asked once, not at every event it writes
                 if item.kind == "script":   # its own approval, as it starts: the queue's covers its scans and steps
                     with self.gate.acting_as("queue (started by %s)" % by), self.attributed(whose):
-                        return self._queue_script(item, position, stops)
+                        return self._queue_script(item, position, stops, by)
                 with self.gate.standing(grants), self.gate.acting_as("queue (started by %s)" % by), \
                         self.attributed(whose):
                     if item.kind == "plan":
@@ -6383,7 +6383,7 @@ class LabRuntime:
                                     q.mark(item, "stopped", "a person pressed Stop before it started")
                                     return False, "stopped before it started"
                                 q.mark(item, "running")
-                                report = self.engine.run(plan, meta=dict(meta, queue={
+                                report = self.engine.run(plan, meta=dict(meta, operator=by, queue={   # who started it
                                     "item": item.id, "position": position, "note": item.note}), folder=item.folder,
                                     since=since, checked=checked)
                         finally:   # one that ended on an error on its way out ends in the live view too
@@ -6450,12 +6450,13 @@ class LabRuntime:
         return time.time() + max(0.0, float(seconds)) / float(getattr(clock, "speed", None) or 1.0)
 
     @_lookups_kept
-    def _queue_script(self, item: Item, position: int, gen: int) -> Tuple[bool, str]:
+    def _queue_script(self, item: Item, position: int, gen: int, by: str = "agent") -> Tuple[bool, str]:
         """A script item, run as run_script runs one: it can't be rehearsed, so it asks a person as it starts (the
         queue's approval doesn't cover it), unless it is one of Kelvin's own and auto mode covers it as it covers
         run_script's run, fenced (_auto_judged; never one a chat queued after it read text from outside the lab: its
         item's outside), and its run records its place in the queue. gen: the stop generation when
-        the queue picked it (a stop since then, or while its card waited, is a stop, not a failure)."""
+        the queue picked it (a stop since then, or while its card waited, is a stop, not a failure). by: who started
+        the queue, its run's operator."""
         from .. import scriptrun
         q = self.queue
         try:
@@ -6468,7 +6469,7 @@ class LabRuntime:
             return False, message
         kept = self._kept_version(prep.path)
         queued = kept is not None and kept.approved and self._queue_covered.get(item.id) == kept.number
-        text, report = self._script_run(prep, lambda t: t, {"queue": {
+        text, report = self._script_run(prep, lambda t: t, {"operator": by, "queue": {
             "item": item.id, "position": position, "note": item.note}}, told=False, queued=queued, since=gen,
             ready=lambda: q.mark(item, "running"),   # running once its preflight passed, as a plan is
             outside=item.outside)   # queued by a chat that had read text from outside the lab: never auto mode's

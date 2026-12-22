@@ -154,3 +154,35 @@ def test_a_recorded_column_takes_the_unit_of_the_reading_or_setting_it_records(l
     gate, request, report = run(lab, folder, tmp_path, "named.py")
     assert {c["key"]: c["unit"] for c in report.columns["measures"]}["I"] == "nA"   # its own word stands
 
+
+# ------------------------------------------------------------------ QS4: a run is credited to whoever started the queue
+
+SWEEP = """plan: my_first_IV
+setup: { smu.output: on }
+sweep: { smu.V: {from: 0, to: 1, step: 0.5} }
+measure: [smu.I]
+after: { smu.V: 0 }"""
+
+
+def test_a_run_a_person_started_from_the_portal_is_theirs_not_the_agents(tmp_path):
+    """Jordan's case: Runs > New scan > Run; the report said 'started by agent', the approvals 'asked by queue
+    (started by human (portal))', and run_start in the lab record was the agent's."""
+    pytest.importorskip("mcp")
+    from labharness import ScriptedApprover, rundata
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True]), tmp_path / "data", None)
+    rt.auto_report = "off"
+    rt.queue_run_now([SWEEP], by="human (portal)")
+    wait_until(lambda: rt.queue.state != "running", 60)
+    run_id = rt.queue.items[0].run_id
+    assert run_id, [(i.name, i.status, i.message) for i in rt.queue.items]
+    assert rundata.meta(rt._run_dir(run_id))["operator"] == "human (portal)"   # the report says "started by" it
+    started = [e for e in rt.gate.log.events() if e.get("type") == "run_start" and e.get("run") == run_id]
+    assert started and started[0]["by"] == "human (portal)", started
+    rt.queue_add(SWEEP)
+    rt.gate.approver = ScriptedApprover([True])
+    assert rt.queue_start().startswith("queue started")                      # the agent's start: the agent's run
+    wait_until(lambda: rt.queue.state != "running", 60)
+    assert rundata.meta(rt._run_dir(rt.queue.items[-1].run_id))["operator"] == "agent"
+

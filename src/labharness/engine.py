@@ -1095,7 +1095,8 @@ class RunEngine:
         start = lab.snapshot(needed=plan.requires)
         try:   # its record's first lines: a folder that can't be written (its drive went away, a full disk) starts none
             rec.snapshot("start", start)
-            gate.log.write("run_start", by=gate.operator, run=rec.run_id, plan=plan.name, points=plan.points)
+            gate.log.write("run_start", by=rec.meta.get("operator") or gate.operator, run=rec.run_id, plan=plan.name,
+                           points=plan.points)   # its operator: who started the queue that runs it, else the gate's
             cols = self.columns(plan)
             rec.set_columns(cols)
             rec.note(units=self.units(start), planned_points=plan.points)
