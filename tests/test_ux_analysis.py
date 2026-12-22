@@ -531,23 +531,30 @@ def test_a_duty_cycle_just_over_the_limit_is_told_apart_from_it():
 # ------------------------------------------------------------------ A21: a settle shorter than the lock-in's tc
 
 
-@pytest.mark.parametrize("settle, lags", [(0.1, True), (1.6, False)])
-def test_a_settle_shorter_than_five_lock_in_time_constants_is_told(settle, lags):
+@pytest.mark.parametrize("settle, said, axis, waits", [
+    ("settle: 0.1", "settle 0.1 s is under", "", ""), ("settle: 1.6", None, "", ""),
+    ("", "settle 0 s is under", "", ""),   # none at all, the worst: a plan without a settle line was never told
+    ("settle: 2", "settle 0.1 s is under", "settle: [0.1, 0.1, 0.1]", ""),   # its axis's own, one per value
+    ("settle: 0.2", "the shortest settle, 0.1 s, is under", "settle: {11: 0.1}", ""),
+    ("settle: 0.2", None, "settle: {11: 0.1}", "stabilize: {read: lockin.X, within: 1, for: 2}")])
+def test_a_settle_shorter_than_five_lock_in_time_constants_is_told(settle, said, axis, waits):
     """Kenji's plan with lockin.tc 0.3 s and settle 0.1 s ran without a word: a pump-probe decay smeared along its
-    delay axis."""
+    delay axis. Then a plan with no settle, which waits 0 s, and one with a settle per value, were not told: a short
+    settle was, and taking it out silenced it."""
     from labharness import RunEngine, SafetyGate, ScriptedApprover
     from labharness.clock import SimClock
     from labharness.plans import load_plan
     from simlab import build_virtual_lab
     engine = RunEngine(SafetyGate(build_virtual_lab(clock=SimClock(), seed=3), ScriptedApprover([True] * 5)))
-    plan = ("plan: scan\nsetup: {lockin.tc: 0.3}\nsweep: {stage.position: {from: 10, to: 11, points: 6}}\n"
-            "settle: %s\nmeasure: [lockin.X]" % settle)
+    plan = ("plan: scan\nsetup: {lockin.tc: 0.3}\nsweep: {stage.position: {values: [10, 10.5, 11]%s%s}}\n%s\n"
+            "measure: [lockin.X]" % (", " + axis if axis else "", ", " + waits if waits else "", settle))
     why, told = engine.checked(load_plan(plan))
-    said = [t for t in told if "lockin.tc" in t]
-    assert why is None and bool(said) == lags, told
-    if lags:
-        assert said[0].startswith("settle 0.1 s is under 5 × lockin.tc (5 × 300 ms = 1.5 s): each reading still "
-                                  "lags the step before it"), said
+    lags = [t for t in told if "lockin.tc" in t]
+    assert why is None and bool(lags) == bool(said), told
+    if said:
+        assert lags[0].startswith(said + " 5 × lockin.tc (5 × 300 ms = 1.5 s): each reading still lags the step "
+                                  "before it"), lags
+    if said and not axis:
         r = engine.run(plan)
         assert r.status == "done" and any("lockin.tc" in i for i in r.analysis["issues"]), r.analysis["issues"]
 

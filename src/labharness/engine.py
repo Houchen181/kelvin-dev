@@ -890,10 +890,16 @@ class RunEngine:
         stop += self.read_needed([i for i in needs if i not in plan.requires], needs)
         if stop:
             return "preflight failed: " + "; ".join(stop), told
+        # the shortest hold after a step of the inner sweep, as the run takes them (settle_first, else the plan's
+        # settle; 0 s, none, is the worst: a plan without a settle line was never told), and a stabilize's least wait
         inner = next((a for a in reversed(plan.axes) if a.kind == "instrument"), None)
-        hold = inner.settle if inner is not None and inner.settle is not None else plan.settle
+        holds = [plan.settle if h is None else h for h in (inner.settle_first(k) for k in range(len(inner.values)))] \
+            if inner is not None and inner.values else [plan.settle]
+        hold = min(holds) + (inner.stabilize.duration if inner is not None and inner.stabilize else 0.0)
+        wait = "the wait after each step (settle and stabilize), %s," if inner is not None and inner.stabilize else \
+            "the shortest settle, %s," if len(set(holds)) > 1 else "settle %s"
         set_up = {(s.instr, s.param): s.value for s in plan.setup}
-        for name in dict.fromkeys(i for i, _ in plan.measure) if inner is not None and hold else ():
+        for name in dict.fromkeys(i for i, _ in plan.measure) if inner is not None else ():
             inst = self.lab.instruments.get(name)
             spec = next((p for p in inst.card.params.values() if p.name in ("tc", "time_constant") or
                          p.label.lower() == "time constant"), None) if inst is not None else None
@@ -907,9 +913,9 @@ class RunEngine:
             except Exception:   # not read now, or no time it gives: nothing told
                 continue
             if hold < 5 * seconds:
-                told = list(told) + ["settle %s is under 5 × %s.%s (5 × %s = %s): each reading still lags the step "
-                                     "before it; settle ≥ %s" % (num(hold) + " s", name, spec.name, text,
-                                                                 num(5 * seconds) + " s", num(5 * seconds) + " s")]
+                told = list(told) + ["%s is under 5 × %s.%s (5 × %s = %s): each reading still lags the step before "
+                                     "it; settle ≥ %s" % (wait % (num(hold) + " s"), name, spec.name, text,
+                                                          num(5 * seconds) + " s", num(5 * seconds) + " s")]
         return self._preconditions_problem(plan), told
 
     def _preconditions_problem(self, plan: Plan) -> Optional[str]:
