@@ -313,3 +313,48 @@ def test_an_unweighted_fit_gives_its_residuals_in_the_datas_unit_not_a_unit_depe
     assert "residuals 5" in lines["Ω"] and " mΩ rms" in lines["Ω"], lines["Ω"]   # 0.5 Ω, as the data's own unit
     weighted = fitting.fit(model, t, kohm, sigma=5e-4, start={"R0": 3, "T0": 40}, y_unit="kΩ")
     assert "(reduced " in fitting.fit_text(weighted)[0] and "weighted by the sigma given" in fitting.fit_text(weighted)[0]
+
+# ------------------------------------------------------------------ NV1, NV2: what a sequence's checks say
+
+XY4 = """
+sequence: xy4_test
+let: { spacing: tau / 4 }
+steps:
+  - mw: t_pi / 2
+  - repeat: 4
+    steps: [{wait: spacing / 2}, {mw: t_pi}, {wait: spacing / 2}]
+  - mw: t_pi / 2
+  - laser: t_laser
+    gate: [{for: t_gate}, {start: %s, for: t_gate}]
+  - wait: t_wait
+"""
+
+
+def test_a_counter_window_past_the_end_of_its_laser_pulse_fails_the_checks():
+    """show_sequence with the reference window at 't_laser - 100 ns': 'laser: 2.725 µs → 5.725 µs ... reference
+    5.625 µs → 5.925 µs / checks: ok'."""
+    from labharness import pulses
+    times = {"t_pi": 145e-9, "tau": 2e-6}
+    bad = pulses.parse(XY4 % "t_laser - 100 ns").build(times)
+    problems = pulses.check(bad)
+    assert any("reference window" in p and "laser pulse" in p and "5.925 µs" in p for p in problems), problems
+    assert pulses.check(pulses.parse(XY4 % "t_laser - t_gate").build(times)) == []
+    for protocol in pulses.PROTOCOLS:   # every protocol's windows lie in its light, wherever a late AOM is started
+        for delays in (None, {"laser": 500e-9, "gate": 20e-9}, {"laser": 4.5e-7}):   # (a lag that wraps it round)
+            for tau in (2e-7, 1e-6):
+                assert pulses.check(pulses.build(protocol, {"tau": tau, "t_pi": 1e-7}, delays)) == [], (protocol, delays)
+    good = pulses.parse(XY4 % "t_laser - t_gate").build(times)
+    assert "note:" not in pulses.describe(good)
+    lit = pulses.parse(XY4.replace("  - mw: t_pi / 2\n  - laser: t_laser", "  - mw: t_pi / 2\n    laser: t_laser")
+                       % "t_laser - t_gate").build(times)   # the last π/2 pulse under the readout's light
+    assert any(n.startswith("the mw pulse 2.6525 µs → 2.725 µs overlaps the readout's laser pulse")
+               for n in pulses.notes(lit)), pulses.notes(lit)
+    assert "note: the mw pulse" in pulses.describe(lit)
+
+
+def test_a_duty_cycle_just_over_the_limit_is_told_apart_from_it():
+    """A long Rabi with t_wait 0: 'the microwave is on 50% of the time, above the lab's 50% limit (heating)'."""
+    from labharness import pulses
+    seq = pulses.build("rabi", {"tau": 3.03e-6, "t_wait": 0, "t_laser": 3e-6})
+    (said,) = [p for p in pulses.check(seq) if "microwave is on" in p]
+    assert "on 50.1% of the time, above the lab's 50% limit" in said, said
