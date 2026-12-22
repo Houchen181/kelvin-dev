@@ -7612,6 +7612,11 @@
     ED.check = c;
     renderEdCheck();
   }
+  // a value not given yet is Python's None to Kelvin ("setup: output needs on/off, got None"): never shown, in the
+  // check's lines or in what Run, Add to sequence or Save were refused for ("not added: setup: …, got None")
+  function edPlain(text) {
+    return String(text == null ? "" : text).replace(/, got None\b/g, "");
+  }
   // which loop a problem is about (load_plan's sweep.<key>: …, the gate's sweep: <key> …, the editor's loop n: …)
   function loopOf(problem, loops) {
     return loops.findIndex((l, i) => l.key && (problem.includes("sweep." + l.key + ":") || problem.includes("sweep." + l.key + ".")
@@ -7625,7 +7630,17 @@
     if (!loop || loop.mode !== "range" || !problems.length) return [];
     const named = Object.keys(ED_BOX).filter((k) => problems.some((t) => t.startsWith("sweep." + loop.key + "." + k + ":")));
     if (named.length || !problems.some((t) => t.includes("needs from, to and a nonzero step or points"))) return named;
-    return ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => !edNum(loop[k]) || (k === "step" && !loop[k]));
+    return ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => !edNum(loop[k]) || (k === "step" && !loop[k])
+      || (k === "points" && loop[k] < (loop.log ? 2 : 1)));
+  }
+  // what a marked box needs, in place of "needs from, to and a nonzero step or points": from, to and step a number in the
+  // loop's unit, a step not 0 (0 is a number: "a number (not “0”)" said otherwise), points a count (no unit), at least 1
+  // (2 for a log sweep)
+  function edBoxSays(loop, k, unit) {
+    const v = loop[k], given = !(v == null || v === ""), not = given ? " (not “" + v + "”)" : "";
+    if (k === "step" && v === 0) return "step: not 0";
+    if (k === "points") return "points: " + (edNum(v) ? (loop.log ? "2 or more for a log sweep" : "1 or more") : "a number" + not);
+    return k + ": a number" + (unit ? " in " + unit : "") + not;
   }
   function renderEdCheck() {
     const c = ED.check || {}, loops = Array.isArray(ED.parts.loops) ? ED.parts.loops : [];
@@ -7635,7 +7650,7 @@
     $("ed-status").textContent = bits.map((b) => b.replace(/ /g, "\u00a0")).join(" · ");
     const mine = new Map(), rest = [];
     for (const said of c.problems || []) {
-      const problem = String(said).replace(/, got None$/, "");   // a value not given yet is Python's None to Kelvin
+      const problem = edPlain(said);
       const at = loopOf(problem, loops);
       const card = at >= 0 ? String(at) : /^time[:.]/.test(problem) && $("ed-loops").querySelector('[data-i="time"]') ? "time" : null;
       if (card === null) { rest.push(problem); continue; }
@@ -7654,7 +7669,7 @@
         if (box && bad.includes(k)) box.setAttribute("aria-invalid", "true"); else if (box) box.removeAttribute("aria-invalid");
       }
       if (bad.length) said = said.map((t) => (!t.includes("needs from, to and a nonzero step or points") ? t
-        : bad.map((k) => k + ": a number" + (unit ? " in " + unit : "") + (loop[k] == null || loop[k] === "" ? "" : " (not “" + loop[k] + "”)")).join("; ")));
+        : bad.map((k) => edBoxSays(loop, k, unit)).join("; ")));
       if (list) list.replaceChildren(...lines(said));
       const count = li.querySelector(".ed-count");
       if (count && loop && li.dataset.i !== "time") count.textContent = loopCount(loop);
@@ -7672,7 +7687,7 @@
     $("ed-revert").disabled = busy || !dirty;
   }
   function edSay(text, bad) {
-    $("ed-msg").textContent = text;
+    $("ed-msg").textContent = edPlain(text);
     $("ed-msg").classList.toggle("bad", !!bad);
   }
   // the scan the editor now edits: the entry it was saved as (the one it came from stays in the library; a queue item

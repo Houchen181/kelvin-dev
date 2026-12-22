@@ -208,7 +208,7 @@ def test_w5_the_scan_editor_marks_the_box_a_problem_is_about_and_never_says_none
     """Jordan typed 1V in to: the loop said it "needs from, to and a nonzero step or points" and no box was marked; an
     empty Setup value read "setup: V needs a number, got None"."""
     code = (_between(JS, "  const edNum = ", "  // a range's points as plans.py counts them")
-            + _between(JS, "  function loopOf(problem, loops) {", "  function edButtons() {"))
+            + _between(JS, "  function edPlain(text) {", "  function edButtons() {"))
     out = _node(tmp_path, MORE_DOM + """
 const ED = { unitOf: new Map([["smu.V", "V"]]), parts: { loops: [{ key: "smu.V", mode: "range", from: 0, to: "1V", by: "points",
              points: 11, step: null }] } };
@@ -232,14 +232,62 @@ ED.parts.loops[0].to = 1;
 ED.check = { loads: true, points: 11, problems: [] };
 k.renderEdCheck();
 out.fixed = marked();
+// points emptied: a count, with no unit; points 0; a step of 0, which is a number, not 0
+ED.check = { loads: false, problems: ["sweep.smu.V: needs from, to and a nonzero step or points (log sweeps: points ≥ 2 and positive ends)"] };
+ED.parts.loops[0].points = null;
+k.renderEdCheck();
+out.noPoints = [marked(), said()];
+ED.parts.loops[0].points = 0;
+k.renderEdCheck();
+out.zeroPoints = [marked(), said()];
+Object.assign(ED.parts.loops[0], { points: 1, log: true });
+k.renderEdCheck();
+out.logPoints = [marked(), said()];
+Object.assign(ED.parts.loops[0], { by: "step", step: 0, log: false });
+k.renderEdCheck();
+out.zeroStep = [marked(), said()];
+ED.parts.loops[0].step = "";
+k.renderEdCheck();
+out.noStep = [marked(), said()];
 console.log(JSON.stringify(out));
 """)
     assert out["generic"] == ["l0-to"] and out["genericSaid"] == "to: a number in V (not “1V”)"
     assert out["rest"] == "setup: V needs a number"                       # never Python's None
     assert out["named"] == ["l0-to"] and out["namedSaid"] == "sweep.smu.V.to: '9 mm' isn't a number in V"
     assert out["fixed"] == []
+    assert out["noPoints"] == [["l0-pts"], "points: a number"]           # was "points: a number in V"
+    assert out["zeroPoints"] == [["l0-pts"], "points: 1 or more"]        # was no box marked, the generic line
+    assert out["logPoints"] == [["l0-pts"], "points: 2 or more for a log sweep"]
+    assert out["zeroStep"] == [["l0-step"], "step: not 0"]               # was "step: a number in V (not “0”)"
+    assert out["noStep"] == [["l0-step"], "step: a number in V"]
     changed = _between(JS, "  function edChanged(redraw) {", "  function edRedraw() {")
     assert changed.index("ED.check = Object.assign({}, ED.check, { problems: [] });") < changed.index("edRedraw();")
+
+
+@needs_node
+def test_w5_what_run_or_add_to_sequence_was_refused_for_never_says_none(tmp_path):
+    """An empty Setup value loads (the check's line only), so Run and Add stay on; pressed, scan_run's refusal came
+    back in red as it was: "not added: setup: output needs on/off, got None"."""
+    code = (_between(JS, "  function edPlain(text) {", "  // which loop a problem is about")
+            + _between(JS, "  function edSay(text, bad) {", "  // the scan the editor now edits")
+            + _between(JS, "  function edRun(queue) {", "  function edRevert() {"))
+    out = _node(tmp_path, MORE_DOM + """
+const ED = { parts: { setup: [{ key: "smu.output", value: null }], loops: [] }, id: null };
+const api = async () => { throw new Error("not added: setup: output needs on/off, got None"); };
+""" + _scope(code, {"$": "$", "ED": "ED", "api": "api", "busyWhile": "(keys, work) => work()", "edDirty": "() => true",
+                    "edSaved": "() => {}", "queueFromState": "() => {}", "renderQueue": "() => {}",
+                    "showScan": "() => {}", "pollState": "() => {}"}, ["edRun", "edSay"]) + """
+const out = {};
+await k.edRun(true);    // Add to sequence
+out.added = [$("ed-msg").textContent, $("ed-msg").classList.contains("bad")];
+await k.edRun(false);   // Run
+out.run = $("ed-msg").textContent;
+k.edSay("sweep.smu.V.to: needs a number, got None; setup: V needs a number, got None", true);
+out.both = $("ed-msg").textContent;
+console.log(JSON.stringify(out));
+""")
+    assert out["added"] == ["not added: setup: output needs on/off", True] and out["run"] == out["added"][0]
+    assert out["both"] == "sweep.smu.V.to: needs a number; setup: V needs a number"
 
 
 @needs_node
