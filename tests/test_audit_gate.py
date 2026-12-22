@@ -51,7 +51,8 @@ def test_g1_each_line_of_a_raw_command_is_checked_as_its_own(command):
     """A raw command was judged by how its first line started and sent whole: the output went on at 14 V, unasked."""
     lab, gate, person = _gate(answer=False)
     r = gate.raw("smu", command)
-    assert not r.ok and person.requests, r.message
+    # asked (and declined), or refused whole before any line went: 100 V is past the limits (test_ux_safety)
+    assert not r.ok and (person.requests or r.message.startswith("refused: nothing of ")), r.message
     state = _twin(lab, "smu")
     assert state["output"] is False and state["V"] == 0.0
 

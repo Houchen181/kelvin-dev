@@ -187,3 +187,98 @@ def test_a_scan_that_writes_a_switch_as_a_word_asks_once_in_the_queue(tmp_path):
     assert item.status == "done", item.message
     [card] = rt.gate.approver.requests
     assert card.title.startswith("Run the queue") and rt.lab.read("smu", "output") is True
+
+
+# ------------------------------------------------------------------- S3. an on_abort's card says why it asks
+
+def test_an_on_abort_card_after_a_trip_names_the_plan_the_trip_and_on_abort(lab, make_engine):
+    """Sam's sweep tripped on leakage, and the next cards read "Approve drive change on smu? smu.output off → on", with
+    nothing of the trip, the plan or its on_abort."""
+    engine, gate, approver = make_engine([True, False, False, False])  # the plan's card, then its on_abort's two
+    plan = dict(plan="push_the_gate", setup={"smu.output": "on"}, sweep={"smu.V": {"values": [1, 13]}},
+                measure=["smu.I"], on_abort={"smu.output": "on", "smu.V": 2})
+    report = engine.run(plan)
+    assert report.status == "aborted" and "tripped" in report.message, report.message
+    run_card, abort_card, volts = approver.requests[:3]
+    assert volts.title == abort_card.title and volts.items[1].startswith("smu.V 0 V → 2 V")
+    assert abort_card.title == "After plan push_the_gate stopped, its on_abort asks: change smu?", abort_card.title
+    assert abort_card.items[0].startswith("After plan push_the_gate stopped (smu.V tripped at"), abort_card.items
+    assert "its on_abort (going to safe is done) asks for:" in abort_card.items[0]
+    assert abort_card.items[1].startswith("smu.output off → on")
+    assert lab.read("smu", "output") is False
+    assert gate.set("smu", "V", 0.5).action == "declined"            # later cards are plain again
+    assert approver.requests[-1].title == "Approve drive change on smu?"
+
+
+# ------------------------------------------------------------------- S4. a raw chain is checked whole before it goes
+
+def test_a_raw_chain_with_a_part_beyond_the_limits_sends_nothing(lab, make_gate):
+    """Sam's 'OUTP ON;SOUR:VOLT 30': the output went on (approved), then 30 V was refused: half a chain was sent."""
+    gate, approver = make_gate([])                                   # no card: the chain is refused before any
+    r = gate.raw("smu", "OUTP ON;SOUR:VOLT 30")
+    assert r.action == "refused" and not r.ok, r.message
+    assert "nothing of 'OUTP ON;SOUR:VOLT 30' was sent" in r.message and "'SOUR:VOLT 30'" in r.message
+    assert "outside" in r.message and lab.read("smu", "output") is False and not approver.requests
+
+
+def test_a_raw_chain_that_passes_its_checks_still_goes_part_by_part(lab, make_gate):
+    gate, approver = make_gate([True, True])
+    r = gate.raw("smu", "OUTP ON;:SOUR:VOLT 1")
+    assert r.ok, r.message
+    assert lab.read("smu", "V") == 1 and lab.read("smu", "output") is True and len(approver.requests) == 2
+
+
+# ------------------------------------------------------------------- S5. a reset under Hands on the sample
+
+def test_a_reset_under_hands_on_the_sample_never_moves_a_held_field(tmp_path):
+    """Sam's raw *RST under Hands on took the magnet from 500 mT to 0 T, and its rate from 0.5 to 0.2 T/min, while
+    SYST:PRES was refused: temperature and field stay as they are under the lock."""
+    rt = runtime(tmp_path)
+    magnet = rt.lab.instruments["magnet"].backend
+    magnet.state.update(B=0.5, B_actual=0.5, rate=0.5)
+    rt.hands_on("Sam")
+    r = rt.gate.raw("magnet", "*RST")
+    assert r.action == "refused" and "Sam has hands on the sample" in r.message, r.message
+    assert rt.lab.read("magnet", "B") == 0.5 and rt.lab.read("magnet", "rate") == 0.5
+    rt.hands_off("Sam")
+
+
+def test_a_reset_says_what_it_moved_and_changed(lab, make_gate):
+    gate, approver = make_gate([])
+    lab.instruments["magnet"].backend.state.update(B=0.5, B_actual=0.5, rate=0.5)
+    r = gate.raw("magnet", "*RST")
+    assert r.ok and "magnet.B 500 mT → 0 T" in r.message, r.message
+    assert "then sent '*RST'; it changed magnet.rate 0.5 T/min → 0.2 T/min" in r.message
+    [event] = [e for e in gate.log.events() if e.get("method") == "raw"]
+    assert "magnet.rate 0.5 T/min → 0.2 T/min" in event["message"]
+
+
+# ------------------------------------------------------------------- S6. an interlock on a single change's card
+
+def test_a_single_change_card_shows_the_drives_interlock_as_it_reads_now(lab, make_gate):
+    """Sam's magnet.B card said only "0 T → 200 mT"; once approved the change was refused: "interlock: magnet.B needs
+    tc.T_sample < 10 (now 10 K)". The card says the interlock, its reading with the digits that matter."""
+    gate, approver = make_gate([False])
+    lab.instruments["tc"].backend.state.update(T_sample=9.99)
+    assert gate.set("magnet", "B", 0.2).action == "declined"
+    [card] = approver.requests
+    assert card.items[1].startswith("interlock: needs tc.T_sample < 10 (now 9.99"), card.items
+
+
+def test_a_reading_beside_its_conditions_edge_shows_the_digits_that_tell_them_apart(lab):
+    from labharness.gate import shown_against
+    spec = lab.instruments["tc"].spec("T_sample")
+    assert shown_against(spec, 10.0021763695, 10.0) == "10.00218 K"
+    assert shown_against(spec, 9.9996, 10.0) == "9.9996 K"
+    assert shown_against(spec, 9.5, 10.0) == "9.5 K" and shown_against(spec, 10.0, 10.0) == "10 K"
+
+
+# ------------------------------------------------------------------- S12. a card says it leaves the envelope
+
+def test_a_card_says_it_asks_because_the_change_leaves_the_project_envelope(lab, make_gate):
+    """Priya's -20 dBm went ahead inside the envelope; the card for -5 dBm didn't say why it asked."""
+    gate, approver = make_gate([False])
+    assert gate.set("vna", "power", -20).ok and not approver.requests
+    assert gate.set("vna", "power", -5).action == "declined"
+    [card] = approver.requests
+    assert "outside the project envelope (vna.power -90 … -10 dBm, project demo), so a person approves it" in card.items

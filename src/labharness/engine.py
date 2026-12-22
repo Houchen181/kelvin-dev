@@ -1570,7 +1570,7 @@ class RunEngine:
         try:   # whatever happens on its way out, its end goes out (a record that couldn't be finished left it running)
             if status == "aborted":
                 self._emit(event="phase", run_id=rec.run_id, phase="stopping", eta_s=None)
-                cleanup = self._on_abort(plan)
+                cleanup = self._on_abort(plan, reason)
             duration = clock.now() - t0
             try:
                 # a run that stopped or failed only looks, its own instruments too: what ended it may hold one
@@ -1687,12 +1687,12 @@ class RunEngine:
                         "the way (a ramp: sweep measures while it ramps)" % (
                             step.key, _dur(waited), step.instr, spec.readback, spec.show(spec.coerce(step.value))))
 
-    def _on_abort(self, plan: Plan) -> List[str]:
+    def _on_abort(self, plan: Plan, reason: str = "") -> List[str]:
         """After a stop or a failure, first every drive the plan touched goes to safe, in its card's safe order, or
         holds where the lab config's safe_actions says hold. Then the plan's own on_abort steps, which add to that
         and never replace it: a plan's on_abort that only zeroed a voltage once left the output on, and one ramped a
         magnet the lab holds. A set point the instrument ramps to by itself is set and not waited for, so a stop never
-        hangs on a cool-down (gate.abort_to_safe)."""
+        hangs on a cool-down (gate.abort_to_safe). reason: what ended it, which a card its on_abort asks says first."""
         by = "abort:" + plan.name
         keys = list(self.drive_values(plan))
         for step in plan.setup + plan.after:   # an action that drives (a waveform started) switched its output on
@@ -1702,24 +1702,29 @@ class RunEngine:
                 keys += ["%s.%s" % (inst.name, p.name) for p in inst.card.drives
                          if p.enables and "%s.%s" % (inst.name, p.name) not in keys]
         out = [r.message for r in self.gate.abort_to_safe(keys, by)]
-        for step in plan.on_abort or []:
-            if action_of(self.lab, step.instr, step.param) is not None:   # one that doesn't drive (validate)
-                if getattr(self.lab.instruments.get(step.instr), "simulated", True):
-                    continue   # a twin has nothing to stop
-                try:   # the clean-up goes on whatever this instrument answers
-                    out.append(self.gate.act(step.instr, step.param, in_plan=True).message)
+        # its cards say why they ask: after a trip they once read as ordinary requests, nothing of the trip or the plan
+        why = str(reason or "").split("; ")[0][:200]
+        with self.gate.asking_for("After plan %s stopped, its on_abort asks" % plan.name,
+                                  "After plan %s stopped%s, its on_abort (going to safe is done) asks for:"
+                                  % (plan.name, " (%s)" % why if why else "")):
+            for step in plan.on_abort or []:
+                if action_of(self.lab, step.instr, step.param) is not None:   # one that doesn't drive (validate)
+                    if getattr(self.lab.instruments.get(step.instr), "simulated", True):
+                        continue   # a twin has nothing to stop
+                    try:   # the clean-up goes on whatever this instrument answers
+                        out.append(self.gate.act(step.instr, step.param, in_plan=True).message)
+                    except Exception as e:
+                        out.append("%s: %s" % (step.key, str(e).splitlines()[0][:160] if str(e) else type(e).__name__))
+                    continue
+                if self.lab.config.safe_actions.get(step.key) == "hold":
+                    out.append("%s stays held: the lab config holds it on a stop (on_abort asked for %s)"
+                               % (step.key, self.lab.resolve(step.key)[1].show(step.value)))
+                    continue
+                try:   # the clean-up goes on whatever this step meets
+                    r = self.gate._set(step.instr, step.param, step.value, False, by, record_undo=False)
                 except Exception as e:
                     out.append("%s: %s" % (step.key, str(e).splitlines()[0][:160] if str(e) else type(e).__name__))
-                continue
-            if self.lab.config.safe_actions.get(step.key) == "hold":
-                out.append("%s stays held: the lab config holds it on a stop (on_abort asked for %s)"
-                           % (step.key, self.lab.resolve(step.key)[1].show(step.value)))
-                continue
-            try:   # the clean-up goes on whatever this step meets
-                r = self.gate._set(step.instr, step.param, step.value, False, by, record_undo=False)
-            except Exception as e:
-                out.append("%s: %s" % (step.key, str(e).splitlines()[0][:160] if str(e) else type(e).__name__))
-                continue
-            if r.action != "no-change":
-                out.append(r.message)
+                    continue
+                if r.action != "no-change":
+                    out.append(r.message)
         return out
