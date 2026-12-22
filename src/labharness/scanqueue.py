@@ -416,6 +416,10 @@ class ScanQueue:
         self.last: Optional[Dict[str, Any]] = None   # the account of its last run (summarize), until it runs again
         self.name = ""               # the sequence's name: a person's, or the minute its first item went in
         self.name_kept = False       # a person named it while it was empty: its first item keeps that name
+        # a person's name was kept over a Clear finished (clear_finished): once only, for the items added next. The
+        # next clear gives it up, and a Run into the emptied queue starts a sequence of its own (queue_run_now): a
+        # name kept that way once titled every later queue report, a one-off Run days after too
+        self.name_cleared = False
         # the item the queue picked to run next while it is checked (a plan's instruments, for what it needs of them):
         # it shows as starting, is changed or taken out as the running one is, and is marked running only once its
         # checks passed; a refusal marks it failed, saying why. Never kept: after a restart it waits again
@@ -446,6 +450,7 @@ class ScanQueue:
         self.last = data.get("last") if isinstance(data.get("last"), dict) else None
         self.name = data.get("name") if isinstance(data.get("name"), str) else ""
         self.name_kept = bool(data.get("name_kept")) and not self.items
+        self.name_cleared = bool(data.get("name_cleared"))
         if not self.name and self.items:   # kept before a sequence had a name: the minute its first item went in
             self.name = new_name(min(i.added for i in self.items) or None)
         if any(i.status == "waiting" for i in self.items):
@@ -458,7 +463,8 @@ class ScanQueue:
         if self.path is None:
             return
         text = json.dumps({"items": [i.view() for i in self.items], "on_error": self.on_error,
-                           "last": self.last, "name": self.name, "name_kept": self.name_kept or None},
+                           "last": self.last, "name": self.name, "name_kept": self.name_kept or None,
+                           "name_cleared": self.name_cleared or None},
                           indent=1, ensure_ascii=False)
         _write_later(self.path, text).wait(SAVE_WAIT_S)
 
@@ -517,6 +523,7 @@ class ScanQueue:
         with self.lock:
             self.name = text or new_name()
             self.name_kept = not self.items
+            self.name_cleared = False   # given now: kept over the next Clear finished again
             self.save()
             return self.name
 
@@ -628,14 +635,20 @@ class ScanQueue:
 
     def clear_finished(self) -> int:
         """Finished items out. A name a person gave the sequence stays for the items added next, though it empties
-        (they go on with it), as one given to an empty queue does; the minute's name is a new one's."""
+        (they go on with it), as one given to an empty queue does, over one clear: the next that empties it gives the
+        name up, so the sequence after is a new one, named by its minute; the minute's name is a new one's at once."""
         with self.lock:
             before = len(self.items)
             self.items = [i for i in self.items if i.status in ("waiting", "running")]
-            if not self.items and given_name(self.name):
-                self.name_kept = True
+            if not self.items and given_name(self.name) and not self.name_kept and not self.name_cleared:
+                self.name_kept = self.name_cleared = True
             self.save()
             return before - len(self.items)
+
+    def kept_over_clear(self) -> bool:
+        """Is the empty queue's name one a person gave before a Clear finished (not one given to it empty)?"""
+        with self.lock:
+            return not self.items and self.name_kept and self.name_cleared
 
     # ------------------------------------------------------------------ running
 

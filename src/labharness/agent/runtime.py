@@ -6898,6 +6898,11 @@ class LabRuntime:
                 first = max((n + 1 for n, i in enumerate(q.items, 1) if i.status == "waiting" and i.id in only),
                             default=first)
             last = len(texts) - 1
+            # a Run into a queue a Clear finished emptied is a sequence of its own, named by its minute, never filed
+            # under the name the cleared one had (scanqueue.ScanQueue.name_cleared); given back if it doesn't start
+            set_aside = q.name if not at_end and q.kept_over_clear() else None
+            if set_aside is not None:
+                q.name_kept = False
             added = [self._queue_put(text, None if first is None else first + k, "", by,
                                      then_pause=not at_end and (not running or pausing or only is not None)
                                      and k == last, library=library if k == last else None, marks=marks[k])
@@ -6927,6 +6932,10 @@ class LabRuntime:
                         q.remove(item.id)
                     except (KeyError, ValueError):
                         pass
+                with q.lock:   # nothing of it went in: the emptied queue keeps the name it kept
+                    if set_aside is not None and not q.items:
+                        q.name, q.name_kept = set_aside, True
+                        q.save()
                 raise ValueError(said)
         return {"queue": self.queue_view(), "message": "\n".join(list(notes) + [said])}
 

@@ -527,3 +527,43 @@ def test_the_queue_report_is_named_for_the_queue_and_clear_keeps_a_persons_name(
     assert rt.queue_start().startswith("queue started")
     rt._queue_thread.join(60)                                               # its report comes as it ends
     assert titles and titles[0].startswith("Queue of "), titles
+
+
+def test_a_name_kept_over_a_clear_is_kept_once_and_never_for_a_run_pressed_later(tmp_path):
+    """The review's case: after Clear finished kept 'overnight MR vs T', a Run pressed days later on an unrelated scan
+    went into the emptied queue under that name, and its report was titled so; every later clear kept it again, so
+    every later report and quick run was filed under it. The name is kept over one clear, for the items added next;
+    a Run into the emptied queue is a sequence of its own (and gives the name back when it doesn't start)."""
+    rt = queue_runtime(tmp_path, [True])
+    titles = []
+    rt.report = lambda runs, title="", **kw: titles.append(title) or "report"
+
+    def ran(start):
+        rt.gate.approver = type(rt.gate.approver)([True])
+        said = start()
+        rt._queue_thread.join(60)                                           # its report comes as it ends
+        return said
+
+    rt.queue_add(SWEEP)
+    rt.queue_change("rename", name="overnight MR vs T")
+    ran(rt.queue_start)
+    rt.queue_change("clear")
+    rt.gate.approver = type(rt.gate.approver)([False])                      # a Run declined: nothing went in
+    with pytest.raises(ValueError):
+        rt.queue_run_now([SWEEP], by="human (portal)")
+    assert rt.queue.items == [] and rt.queue.kept_over_clear() and rt.queue.name == "overnight MR vs T"
+    ran(lambda: rt.queue_run_now([SWEEP], by="human (portal)"))              # days later: Run on a scan
+    assert rt.queue.name != "overnight MR vs T" and titles[-1].startswith("Queue of "), (rt.queue.name, titles)
+    rt.queue_change("clear")                                                 # the minute's name: never kept
+    rt.queue_add(SWEEP)
+    assert rt.queue.name != "overnight MR vs T"
+    rt.queue_change("rename", name="overnight MR vs T")                       # a person names it again
+    ran(rt.queue_start)
+    rt.queue_change("clear")
+    rt.queue_add(SWEEP)                                                      # kept over this clear, for these items
+    assert rt.queue.name == "overnight MR vs T"
+    ran(rt.queue_start)
+    assert titles[-1] == "overnight MR vs T", titles
+    rt.queue_change("clear")                                                 # and given up at the next
+    rt.queue_add(SWEEP)
+    assert rt.queue.name != "overnight MR vs T" and not rt.queue.name_kept, rt.queue.name
