@@ -1393,10 +1393,14 @@ def fit_text(result: Dict[str, Any], what: str = "") -> List[str]:
     """A fit in lines: its parameters with errors, what follows from them, how good it is, what to watch. A failed
     fit says so first: its numbers are no result."""
     lines = ["FAILED: %s; the numbers below are not a result" % result["failed"]] if result.get("failed") else []
-    lines.append("%s%s fit (%s) to %d points: chi² %.4g for %d degrees of freedom (reduced %.3g)%s; R² %.5f" % (
-        what + ": " if what else "", result["model"], result["formula"], result["n"], result["chi2"], result["dof"],
-        result["chi2_red"], ", weighted by the sigma given" if result["weighted"] else
-        ", unweighted (errors from the scatter)", result["r2"]))
+    if result["weighted"]:   # chi² against the sigma given: how good the fit is
+        how = "chi² %.4g for %d degrees of freedom (reduced %.3g), weighted by the sigma given" % (
+            result["chi2"], result["dof"], result["chi2_red"])
+    else:   # without sigma, chi² is in the data's units squared and judges nothing (a kΩ column's "reduced 2.9e-07")
+        how = "residuals %s rms, unweighted (errors from the scatter, which sets the reduced chi² to 1: give sigma to " \
+              "test the fit)" % fmt(math.sqrt(result["chi2"] / max(1, result["n"])), None, result.get("y_unit") or "")
+    lines.append("%s%s fit (%s) to %d points: %s; R² %.5f" % (
+        what + ": " if what else "", result["model"], result["formula"], result["n"], how, result["r2"]))
     if result.get("x_start"):
         lines.append("x is counted from x_start = %.6g (the window's first x)" % result["x_start"])
     for p in result["params"]:

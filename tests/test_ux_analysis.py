@@ -293,3 +293,23 @@ def test_a_replys_rows_say_how_many_more_there_are_and_keep_the_leading_one():
     assert any(ln.startswith("vna.S21 (%s)" % lead["group"]) for ln in rows), (lead["group"], rows)
     more = len([s for s in a["series"] if s["results"]]) - 6
     assert LabRuntime._analysis_lines(a)[-1] == "… and %d more rows (query_runs lists each row's results)" % more
+
+# ------------------------------------------------------------------ A16a: an unweighted fit's chi² judges nothing
+
+
+def test_an_unweighted_fit_gives_its_residuals_in_the_datas_unit_not_a_unit_dependent_chi2():
+    """fit_run 'R0/(1+x/T0)' on a kΩ column: 'chi² 1.25e-05 for 43 degrees of freedom (reduced 2.91e-07), unweighted
+    (errors from the scatter)'; the same data in Ω: 'chi² 12.5 (reduced 0.291)'."""
+    rng = np.random.default_rng(9)
+    t = np.linspace(30, 250, 45)
+    kohm = 3.0 / (1 + t / 50) + rng.normal(0, 5e-4, t.size)
+    model = fitting.expression_model("R0/(1+x/T0)")
+    lines = {}
+    for unit, scale in (("kΩ", 1.0), ("Ω", 1e3)):
+        r = fitting.fit(model, t, kohm * scale, start={"R0": 3 * scale, "T0": 40}, x_unit="K", y_unit=unit)
+        lines[unit] = fitting.fit_text(r)[0]
+        assert "(reduced " not in lines[unit] and "chi² %.4g" % r["chi2"] not in lines[unit], lines[unit]
+        assert "rms, unweighted" in lines[unit], lines[unit]
+    assert "residuals 5" in lines["Ω"] and " mΩ rms" in lines["Ω"], lines["Ω"]   # 0.5 Ω, as the data's own unit
+    weighted = fitting.fit(model, t, kohm, sigma=5e-4, start={"R0": 3, "T0": 40}, y_unit="kΩ")
+    assert "(reduced " in fitting.fit_text(weighted)[0] and "weighted by the sigma given" in fitting.fit_text(weighted)[0]
