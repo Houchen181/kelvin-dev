@@ -234,3 +234,22 @@ def test_an_odmr_dip_is_a_lorentzian_told_by_its_linewidth_and_contrast_not_a_q(
         share = next(r for r in s["results"] if r["name"] == "contrast")
         assert share["unit"] == "%" and share["num"] == pytest.approx(10, abs=2.5)
         assert "contrast" in s["summary"]
+
+# ------------------------------------------------------------------ A4: a Rabi too short to fit is no parabola
+
+
+def test_a_rabi_with_too_few_turns_asks_for_a_longer_tau_never_a_parabola():
+    """rabi_on_upper_line (2.83 MHz, swept to 400 ns): 'counter.contrast rises quadratically on both sides of a minimum
+    of 0.9094 at pg.tau = 204.0 ± 4.6 ns ... next: The response is quadratic in pg.tau; next, see how its curvature
+    changes with a second parameter.'"""
+    rng = np.random.default_rng(7)
+    taus = np.linspace(0, 400e-9, 101)
+    contrast = 1 - 0.1 * 0.5 * (1 - np.cos(2 * math.pi * 2.83e6 * taus) * np.exp(-taus / 1.5e-6))
+    rows = [{"i": i, "pg.tau": t, "counter.contrast": c + rng.normal(0, 0.012)} for i, (t, c) in
+            enumerate(zip(taus, contrast))]
+    a = analyze_run(rows, TAU, [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
+                    {"status": "done", "points": 101, "protocol": "rabi"})
+    (s,) = a["series"]
+    assert s["kind"] == "structured" and "quadratic" not in a["assessment"], a["assessment"]
+    assert "less than ~1.5 periods" in a["assessment"] and "curvature" not in a["next"], a["next"]
+    assert a["next"].startswith("Extend pg.tau to at least 3× the apparent π time (to ~5"), a["next"]

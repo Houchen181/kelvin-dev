@@ -839,6 +839,20 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
                 out["flags"].append("%s deviates from a straight line beyond the noise (R² %.3f): look for curvature, "
                                     "steps or settling transients" % (y_name, lin["r2"]))
 
+    if expect == "oscillation" and not force and chosen is not None and chosen["model"] in ("quadratic",) + PEAKS:
+        # a protocol's oscillation with too few turns to fit: its first turn, never a parabola or a dip (a Rabi to
+        # 400 ns "rises quadratically on both sides of a minimum at 204 ns ... see how its curvature changes")
+        turn, eturn = (chosen["values"][0], chosen["errors"][0]) if chosen["model"] == "quadratic" else \
+            (chosen["values"][2], chosen["errors"][2])
+        what = "π time" if protocol == "rabi" else "half period"
+        out["kind"] = "structured"
+        out["summary"] = "%s turns at %s = %s, but less than ~1.5 periods of the %s oscillation lie in the sweep: " \
+                         "too few to fit" % (y_name, x_name, _fmt_pm(turn, eturn, x_unit), protocol)
+        res("turn at " + x_name, turn, eturn, x_unit)
+        out["flags"].append("less than ~1.5 periods lie in the sweep: extend %s to at least 3× the apparent %s (to "
+                            "~%s)" % (x_name, what, si(3 * abs(turn), x_unit)))
+        return out
+
     best_peak = max((candidates[m] for m in PEAKS if m in candidates), key=lambda f: f["r2"], default=None)
     if chosen is None and best_peak and step and best_peak["values"][3] < step and \
             inside(best_peak["values"][2]) and _height(best_peak) > 5 * max(sigma, 1e-300):
@@ -1950,6 +1964,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return "Stopped on request after %s points: look at what they show before deciding on another run." \
             % meta.get("points", "its")
     for flag in primary["flags"]:
+        if flag.startswith("less than ~1.5 periods"):
+            return _cap(flag.split(": ", 1)[1]) + "."
         if "under-resolved" in flag and "; use a step" in flag:
             return "Refine the sweep: " + flag.split("; ", 1)[-1] + "."
         if "under-resolved" in flag:
