@@ -570,6 +570,7 @@ body:not(.incognito) #empty-sub { display: none; }
 .table-wrap table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
 .table-wrap th, .table-wrap td { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 .table-wrap th { position: sticky; top: 0; background: var(--card); font-weight: 600; }
+.table-wrap caption { padding: 4px 10px; text-align: left; }   /* a run's table: which 500 of its rows it shows */
 
 /* ---------- composer ---------- */
 .composer-wrap { padding: 0 20px 14px; }

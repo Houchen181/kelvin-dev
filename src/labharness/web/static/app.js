@@ -749,10 +749,17 @@
     const codes = [];
     s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return "\u0000" + (codes.length - 1) + "\u0000"; });
     s = esc(s);
-    s = s.replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    // a link's markup is put back after the emphasis: an _ or * in its URL, or target="_blank", is no text
+    const links = [];
+    s = s.replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (_, text, url) => {
+      links.push(url);
+      return "\u0001" + (links.length - 1) + "\u0001" + text + "\u0001\u0001";
+    });
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
     s = s.replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, "$1<em>$2</em>");
+    s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => '<a href="' + links[+i] + '" target="_blank" rel="noopener noreferrer">')
+      .replace(/\u0001\u0001/g, "</a>");
     return s.replace(/\u0000(\d+)\u0000/g, (_, i) => "<code>" + esc(codes[+i]) + "</code>");
   }
   const LIST = /^\s*([-*+]|\d+[.)])\s+(.*)$/;
@@ -828,7 +835,10 @@
     return n.toString() + (unit ? " " + p + unit : "");
   }
   function niceTicks(lo, hi, count) {
-    if (!(hi > lo)) { const d = Math.abs(lo) * 0.1 || 1; lo -= d; hi += d; }
+    // a range within rounding of its values (0.1 + 0.2 beside 0.3) is one value: its step would be under half a unit
+    // in the last place, which a sum never moves past
+    const flat = !(hi - lo > 1e-12 * Math.max(Math.abs(lo), Math.abs(hi)));
+    if (flat) { const d = Math.abs(lo) * 0.1 || 1; lo -= d; hi += d; }
     const raw = (hi - lo) / count;
     const mag = Math.pow(10, Math.floor(Math.log10(raw)));
     const norm = raw / mag;
@@ -836,8 +846,8 @@
     const start = Math.floor(lo / step + 1e-9) * step;
     const end = Math.ceil(hi / step - 1e-9) * step;
     const ticks = [];
-    for (let v = start; v <= end + step / 2; v += step) ticks.push(Number(v.toPrecision(12)));
-    return { ticks, lo: start, hi: end, step };
+    for (let i = 0, n = Math.min(Math.round((end - start) / step), 100); i <= n; i++) ticks.push(Number((start + i * step).toPrecision(12)));
+    return { ticks, lo: start, hi: end, step, flat };
   }
   function tickText(v, f, step) {
     const d = Math.max(0, Math.min(6, -Math.floor(Math.log10(step / f) + 1e-9)));
@@ -862,7 +872,7 @@
     const X = niceTicks(Math.min(...xs), Math.max(...xs), 5);
     const Y = niceTicks(Math.min(...ys), Math.max(...ys), 4);
     const xRange = [Math.min(...xs), Math.max(...xs)];
-    if (!(xRange[1] > xRange[0])) { xRange[0] = X.lo; xRange[1] = X.hi; }
+    if (X.flat) { xRange[0] = X.lo; xRange[1] = X.hi; }
     const [xf, xp] = prefixFor(Math.max(...X.ticks.map(Math.abs)), xUnit);
     const [yf, yp] = prefixFor(Math.max(...Y.ticks.map(Math.abs)), yUnit);
     const box = h("div", { class: "plot" });
@@ -1322,7 +1332,7 @@
     // ran, Run again (the lab read each time it opens) and the table
     v.results = h("div", { class: "rv-results" });
     v.table = h("div", { class: "table-wrap", "data-region": "run" });
-    v.tbl = rvFold("Table", v.table, () => v.table.replaceChildren(runTable(runViewData(tab))));
+    v.tbl = rvFold("Table", v.table, () => v.table.replaceChildren(runTable(runViewData(tab), !tab.final)));
     v.planBox = h("div", { class: "rv-plan" }, h("pre", {}));   // as it ran
     v.againBox = h("div", { class: "rv-again" }, h("div", { class: "ra-body" }));
     v.keys = rvFold("Key results", v.results);
@@ -1540,7 +1550,7 @@
         tab.timer = 0;
         if (tab.final) return;
         v.charts.replaceChildren(runCharts(runViewData(tab), 6));
-        if (!v.table.hidden) v.table.replaceChildren(runTable(runViewData(tab)));
+        if (!v.table.hidden) v.table.replaceChildren(runTable(runViewData(tab), true));
       }, 300);
     }
   }
@@ -1998,12 +2008,15 @@
     return card;
   }
 
-  function runTable(data) {
-    const cols = [...data.axes, ...data.scalars];
+  // 500 rows at most, said when there are more: a run measuring (newest) its newest, else its first; a reading not
+  // taken (NaN, sent as null, or not in that row) a dash
+  function runTable(data, newest) {
+    const cols = [...data.axes, ...data.scalars], n = data.rows.length;
     const head = h("tr", {}, ...cols.map((c) => h("th", {}, c.key + (c.unit ? " (" + c.unit + ")" : ""))));
-    const rows = data.rows.slice(0, 500).map((r) => h("tr", {}, ...cols.map((c) =>
-      h("td", {}, typeof r[c.key] === "number" ? Number(r[c.key].toPrecision(6)).toString() : String(r[c.key])))));
-    return h("table", {}, h("thead", {}, head), h("tbody", {}, ...rows));
+    const rows = (newest ? data.rows.slice(-500) : data.rows.slice(0, 500)).map((r) => h("tr", {}, ...cols.map((c) =>
+      h("td", {}, typeof r[c.key] === "number" ? Number(r[c.key].toPrecision(6)).toString() : r[c.key] == null ? "—" : String(r[c.key])))));
+    return h("table", {}, n > 500 ? h("caption", { class: "hint" }, "The " + (newest ? "last" : "first") + " 500 of " + n + " rows") : null,
+      h("thead", {}, head), h("tbody", {}, ...rows));
   }
 
   // the files Kelvin keeps in a run's folder: its report, slides and data, opened on this computer; a script run's
@@ -2254,7 +2267,10 @@
       const r = await api("/api/mount", { body: device ? { project, device } : {} });
       MOUNT.key = "x"; showMounted(r.mounted);
       if ((r.watches || []).length) toast(r.watches.join(" "));   // the watches made for the sample taken out ended
-    } catch (e) { toast(e.message); }
+    } catch (e) {   // refused (the owner's PIN, a trainee): the select shows what is mounted, as Unlock reads it
+      toast(e.message);
+      MOUNT.key = "x"; showMounted(PROT.mounted);
+    }
   }
   async function newDevice() {
     const chat = S.chats.find((c) => c.id === S.chatId);
@@ -10014,7 +10030,7 @@
   // numbers checked against the runs they cite) and people's; Sign and Witness are people's alone; Draft asks the
   // notebook subagent (the message box's model); then the reports made that day and the day's record, as the person
   // in this chat sees the lab; the download gives the day to another lab notebook (eln.py)
-  const NB = { day: "", data: null, edit: null, drafting: null };
+  const NB = { day: "", data: null, edit: null, editor: null, drafting: null };
   const nbToday = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const nbChat = () => "&chat=" + encodeURIComponent(S.chatId || "");   // this chat's view: never another project's unshared work
   async function loadNotebook(day) {
@@ -10065,7 +10081,8 @@
       h("button", { class: "chip line", type: "button", title: "Open run " + r + " in Analysis", onclick: () => nbOpenRun(r) }, r))) : null;
     const can = (role) => !!me && !mine.some((s) => s.role === role && s.version === e.version);
     const acts = h("div", { class: "nb-actions" },
-      h("button", { class: "btn small", type: "button", onclick: () => { NB.edit = e; drawNotebook(); } }, "Edit"),
+      h("button", { class: "btn small", type: "button", onclick: async () => {
+        if (await nbLeave()) { NB.edit = Object.assign({}, e); drawNotebook(); } } }, "Edit"),
       e.status === "draft" || e.status === "amended"
         ? h("button", { class: "btn small primary", type: "button", disabled: !can("author"),
                         title: me ? "Sign this version as its author" : "Sign in to Kelvin to sign",
@@ -10076,29 +10093,43 @@
     return h("article", { class: "kcard nb-entry", "data-entry": e.id }, h("h3", null, e.title), meta,
       e.aim ? h("p", { class: "nb-aim" }, e.aim) : null, h("div", { class: "nb-text", html: text }), runs, acts);
   }
+  // the entry being written (NB.edit, a copy) has one editor (NB.editor), kept across redraws: a Draft's steps, a Sign,
+  // another day. What is typed, and where, stays
   function nbEditor(e) {
     const title = h("input", { maxlength: "200", placeholder: "Title", "aria-label": "Title", value: e.title || "" });
     const aim = h("input", { maxlength: "1000", placeholder: "Aim", "aria-label": "Aim", value: e.aim || "" });
     const body = h("textarea", { placeholder: "What was done, what was seen. Cite a run as [run:its id].", "aria-label": "Entry" });
     body.value = e.body || "";
-    const save = async () => {
+    const save = async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;   // one entry per press: an entry is never deleted
       try {
         await api("/api/notebook", { body: { entry: e.id || "", title: title.value, aim: aim.value, body: body.value, day: NB.day } });
         NB.edit = null;
         loadNotebook(NB.day);
-      } catch (err) { toast(err.message); }
+      } catch (err) { btn.disabled = false; toast(err.message); }
     };
     setTimeout(() => (e.id ? body : title).focus(), 0);
-    return h("div", { class: "kcard nb-entry nb-edit" }, title, aim, body, h("div", { class: "nb-actions" },
+    const el = h("div", { class: "kcard nb-entry nb-edit" }, title, aim, body, h("div", { class: "nb-actions" },
       h("button", { class: "btn small primary", type: "button", onclick: save }, e.id ? "Save version" : "Save"),
       h("button", { class: "btn small", type: "button", onclick: () => { NB.edit = null; drawNotebook(); } }, "Cancel")));
+    NB.editor = { of: e, el, typed: () => title.value !== (e.title || "") || aim.value !== (e.aim || "") || body.value !== (e.body || "") };
+    return el;
+  }
+  // New, or Edit on another entry: what is typed in the open editor goes only when the person says so
+  async function nbLeave() {
+    const ed = NB.edit && NB.editor && NB.editor.of === NB.edit ? NB.editor : null;
+    return !ed || !ed.typed() || askYes("Discard what you wrote?\nThe entry you are writing isn't saved.",
+      { ok: "Discard", cancel: "Keep editing", danger: true });
   }
   function drawNotebook() {
     const box = $("nb-body"), d = NB.data || { entries: [], record: [] };
+    const typing = NB.editor && NB.editor.el.contains(document.activeElement) ? document.activeElement : null;
     box.textContent = "";
     if (d.error) { box.append(h("p", { class: "nb-empty" }, d.error)); return; }
-    if (NB.edit && !NB.edit.id) box.append(nbEditor(NB.edit));
-    for (const e of d.entries) box.append(NB.edit && NB.edit.id === e.id ? nbEditor(e) : nbEntryEl(e));
+    const ed = NB.edit && (NB.editor && NB.editor.of === NB.edit ? NB.editor.el : nbEditor(NB.edit));
+    if (NB.edit && !NB.edit.id) box.append(ed);
+    for (const e of d.entries) box.append(NB.edit && NB.edit.id === e.id ? ed : nbEntryEl(e));
     if (NB.drafting) box.append(h("p", { class: "nb-steps", role: "status" }, NB.drafting));
     if (!d.entries.length && !NB.edit && !NB.drafting) box.append(h("p", { class: "nb-empty" }, "No entries."));
     if ((d.reports || []).length) box.append(reportFiles(d.reports));   // the reports made that day: Open, Download
@@ -10106,6 +10137,7 @@
       box.append(h("details", { class: "nb-record" }, h("summary", null, "Record · " + d.record.length),
         h("ol", null, ...d.record.map((line) => h("li", null, line)))));
     }
+    if (typing && typing.isConnected) typing.focus();   // the person goes on typing where they were
   }
   async function nbSign(id, role, version) {   // the version shown: never one written since the page showed it
     try { await api("/api/notebook/sign", { body: { entry: id, role, version } }); loadNotebook(NB.day); }
@@ -10141,7 +10173,7 @@
       const cite = ev.target.closest(".nb-cite");
       if (cite) nbOpenRun(cite.dataset.run);
     });
-    $("nb-new").addEventListener("click", () => { NB.edit = {}; drawNotebook(); });
+    $("nb-new").addEventListener("click", async () => { if (await nbLeave()) { NB.edit = {}; drawNotebook(); } });
     $("nb-draft").addEventListener("click", nbDraft);
     $("nb-download").addEventListener("click", () => {   // the day as Markdown with its plots, for another notebook
       const day = NB.day || nbToday();

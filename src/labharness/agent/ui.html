@@ -124,7 +124,11 @@ let firstLoad = true;
 // poll leaves the select alone, and when it ends the select shows what holds, the mode chosen or the one before; ends
 // counts the changes ended, so a state asked for before one ended is not its last word
 const MODE = { now: "ask", busy: false, ends: 0 };
-const say = (text) => { $("said").textContent = text || ""; };   // why the last change or Stop did not go through
+const say = (text) => { $("said").textContent = text || ""; };   // why the last change, answer or Stop did not go through
+// each request's card, kept while it waits: only its countdown changes, so a focused Approve keeps its focus, a press
+// lands on the button it began on, and an answer on its way keeps its buttons off
+const CARDS = new Map();
+const DRAWN = {};   // what each list last said: drawn again only when that changes, so a selection in it outlives the poll
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -191,34 +195,47 @@ async function api(path, body) {
       no.cancelled = true;
       throw no;
     }
-    throw new Error((data && data.error) || res.status);
+    const err = new Error((data && data.error) || res.status);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }
 
 async function answer(id, approve, buttons) {
   buttons.forEach((b) => (b.disabled = true));
-  try { await api("/api/answer", { id, approve }); } catch (e) { /* already answered or expired */ }
+  try { await api("/api/answer", { id, approve }); say(""); } catch (e) {
+    buttons.forEach((b) => (b.disabled = false));   // to try again; 409: already answered, or declined by itself
+    if (!e.cancelled) say(e.status === 409 ? "" : "Your answer didn't reach Kelvin (" + e.message + "): try again.");
+  }
   refresh();
 }
 
 function renderPending(list) {
-  const box = $("pending");
-  box.replaceChildren();
-  if (!list.length) { box.append(el("p", { class: "empty" }, "Nothing to approve.")); return; }
+  const box = $("pending"), now = new Set(list.map((r) => r.id));
+  for (const [id, card] of CARDS) if (!now.has(id)) { card.node.remove(); CARDS.delete(id); }
+  if (!list.length) { box.replaceChildren(el("p", { class: "empty" }, "Nothing to approve.")); return; }
+  for (const n of [...box.children]) if (!n.classList.contains("request")) n.remove();   // "Nothing to approve."
   for (const r of list) {
-    const ok = el("button", { class: "primary" }, "Approve");
-    const no = el("button", {}, "Decline");
-    ok.addEventListener("click", () => answer(r.id, true, [ok, no]));
-    no.addEventListener("click", () => answer(r.id, false, [ok, no]));
-    box.append(el("div", { class: "request" },
-      el("h3", {}, (r.where ? "[" + r.where + "] " : "") + r.title),
-      el("ul", {}, ...r.items.map((i) => el("li", {}, i))),
-      // a pulse generator's timing: an SVG shown as an image, which can't run anything
-      ...(r.figures || []).map((f) => el("img", { class: "figure", alt: f.caption || "",
-        src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(String(f.svg || "")) })),
-      ...((r.lessons || []).length ? [el("p", { class: "lessons" }, "From the lab's memory: " + r.lessons.join(" · "))] : []),
-      el("div", { class: "actions" }, ok, no, el("span", { class: "muted" }, "declines itself in " + r.seconds_left + " s"))));
+    let card = CARDS.get(r.id);
+    if (!card) {
+      const ok = el("button", { class: "primary" }, "Approve");
+      const no = el("button", {}, "Decline");
+      ok.addEventListener("click", () => answer(r.id, true, [ok, no]));
+      no.addEventListener("click", () => answer(r.id, false, [ok, no]));
+      const left = el("span", { class: "muted" });
+      card = { left, node: el("div", { class: "request" },
+        el("h3", {}, (r.where ? "[" + r.where + "] " : "") + r.title),
+        el("ul", {}, ...r.items.map((i) => el("li", {}, i))),
+        // a pulse generator's timing: an SVG shown as an image, which can't run anything
+        ...(r.figures || []).map((f) => el("img", { class: "figure", alt: f.caption || "",
+          src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(String(f.svg || "")) })),
+        ...((r.lessons || []).length ? [el("p", { class: "lessons" }, "From the lab's memory: " + r.lessons.join(" · "))] : []),
+        el("div", { class: "actions" }, ok, no, left)) };
+      CARDS.set(r.id, card);
+      box.append(card.node);   // the server lists them oldest first: a new one comes last
+    }
+    card.left.textContent = "declines itself in " + r.seconds_left + " s";
     if (!seen.has(r.id)) {
       seen.add(r.id);
       if (!firstLoad && "Notification" in window && Notification.permission === "granted") {
@@ -228,18 +245,25 @@ function renderPending(list) {
   }
 }
 
+function fill(id, items, make) {
+  const said = JSON.stringify(items);
+  if (DRAWN[id] === said) return;
+  DRAWN[id] = said;
+  $(id).replaceChildren(...make(items));
+}
+
 function render(s) {
   $("lab").textContent = s.lab;
   $("sim").hidden = !s.simulated;
   $("busy").textContent = s.busy ? "agent: " + s.busy : "agent: idle";
   renderPending(s.pending);
   document.title = (s.pending.length ? "(" + s.pending.length + ") Approve? · " : "") + "Kelvin";
-  $("history").replaceChildren(...s.history.slice(0, 5).map((h) =>
+  fill("history", s.history.slice(0, 5), (list) => list.map((h) =>
     el("li", {}, h.at + " " + h.answer + (h.by && h.by !== "human" ? " (" + h.by + ")" : "") + ": " + (h.items[0] || h.title))));
-  $("status").replaceChildren(...Object.entries(s.status).map(([name, params]) =>
+  fill("status", s.status, (status) => Object.entries(status).map(([name, params]) =>
     el("tr", {}, el("td", { class: "name" }, name),
       el("td", {}, ...params.map((p) => el("span", { class: "chip" + (p.away ? " away" : "") }, p.name + " " + p.value))))));
-  $("events").replaceChildren(...s.events.map((e) => el("li", {}, e)));
+  fill("events", s.events, (events) => events.map((e) => el("li", {}, e)));
   MODE.now = s.approval_mode || "ask";
   if (!MODE.busy && $("mode").value !== MODE.now) $("mode").value = MODE.now;
   $("mode-box").classList.toggle("auto", s.approval_mode === "auto");
@@ -255,7 +279,8 @@ async function refresh() {
     render(s);
     $("conn").className = "dot on"; $("conntext").textContent = "connected";
   } catch (e) {
-    $("conn").className = "dot"; $("conntext").textContent = e.message === "401" ? "wrong access key" : "server not reachable";
+    $("conn").className = "dot";   // a 401: this page's key is from before the server started again, which makes a new one
+    $("conntext").textContent = e.status === 401 ? "access key out of date: open the link the Kelvin server printed" : "server not reachable";
   }
 }
 
