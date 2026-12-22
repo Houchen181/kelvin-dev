@@ -781,8 +781,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     def unfounded(f: Dict[str, Any]) -> str:
         """Why a shape the person chose (force) is no result on these points, in words; "" when it is one. A line
         that follows a single point (a noise spike's "Q of 9.5e5" and "under-resolved: use a step ≤ 838 Hz"), or whose
-        power goes below zero; a shape a flat line fits about as well, or that tells little of the curve (a noise-
-        limited row's center "shifting" 251 kHz)."""
+        power goes below zero; a decay whose 1/e scale lies far beyond the sweep; a shape a flat line fits about as
+        well, or that tells little of the curve (a noise-limited row's center "shifting" 251 kHz, a pump-probe trace's
+        "exponential" at R² 0.000, "resolved")."""
         m, v = f["model"], f["values"]
         widths = [v[3]] if m in PEAKS else [v[3], v[6]] if m == "double_lorentzian" else []
         if step and any(w < step for w in widths):
@@ -790,6 +791,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
                                                                                    si(step, x_unit))
         if m in LINES and not physical(f):
             return "its power fits below zero"
+        if m == "exponential" and v[2] > 10 * reach:   # a straight line, bent a hair ("by 1/e over 9.4e+06 Gs")
+            return "its 1/e scale (%s) lies far beyond the sweep (%s): no decay is measured" % (si(v[2], x_unit),
+                                                                                           si(reach, x_unit))
         look = n / 4 if m == "oscillation" else trials(min(widths)) if widths else \
             trials(v[3]) if m == "step" else 1.0
         p = _p_flat(dict(f, r2=r2_shown(f)), n, look)

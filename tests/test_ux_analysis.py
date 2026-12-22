@@ -253,3 +253,27 @@ def test_a_rabi_with_too_few_turns_asks_for_a_longer_tau_never_a_parabola():
     assert s["kind"] == "structured" and "quadratic" not in a["assessment"], a["assessment"]
     assert "less than ~1.5 periods" in a["assessment"] and "curvature" not in a["next"], a["next"]
     assert a["next"].startswith("Extend pg.tau to at least 3× the apparent π time (to ~5"), a["next"]
+
+# ------------------------------------------------------------------ A8: a forced model the data don't support
+
+
+def test_a_forced_exponential_that_describes_nothing_is_never_resolved():
+    """analyze_run(model='exponential') on a pump-probe scan in ps: 'falls exponentially with delay toward -19.11 ±
+    0.94 µV, by 1/e over 9.433e+06 Gs (R² 0.000) ... next: The exponential scale is resolved'. (Gs is the ps axis's
+    unit right: the 1/e scale was 9e27 ps.)"""
+    rng = np.random.default_rng(8)
+    t = np.linspace(-5, 95, 76)
+    rise = np.where(t < 1, np.exp(-((t - 1) / 0.6) ** 2), 1.0)
+    y = 47e-6 * rise * np.exp(-np.clip(t - 1, 0, None) / 12) - 2e-6 + rng.normal(0, 1.5e-6, t.size)
+    axes = [{"key": "delay", "unit": "ps", "kind": "imported"}]
+    measure = [{"key": "scan.x", "unit": "V", "kind": "scalar"}]
+    rows = [{"i": i, "delay": a, "scan.x": b} for i, (a, b) in enumerate(zip(t, y))]
+    line = [{"i": i, "delay": a, "scan.x": 1e-6 * a + rng.normal(0, 1e-8)} for i, a in enumerate(t)]
+    for data in (rows, line):
+        a = analyze_run(data, axes, measure, {"status": "done", "points": 76}, force="exponential")
+        (s,) = a["series"]
+        if s["kind"] == "relaxation":   # a decay it does describe: its 1/e scale inside the sweep's reach
+            assert s["params"]["τ"][0] < 300, s["summary"]
+            continue
+        assert s["kind"] == "no fit" and "the exponential fit doesn't describe these data" in s["summary"], s["summary"]
+        assert "resolved" not in a["next"] and "Gs" not in a["assessment"], a["next"]
