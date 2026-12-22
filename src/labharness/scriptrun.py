@@ -46,7 +46,7 @@ import contextlib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import experiment, prologix
 from . import scripts as lab_scripts
@@ -3250,7 +3250,8 @@ class ScriptRun:
         self._named(name)
         with self._quiet():
             r = self.gate.set(name, param, msg.get("value"), bool(msg.get("wait", True)))
-        self._log(instrument=name, key=r.target, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message)
+        self._log(instrument=name, key=r.target, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message,
+                  **({} if r.ok else {"requested": _plain(msg.get("value"))}))   # value: where it stays
         spec = self._spec_of(r.target)
         if r.ok:
             if r.action in ("set", "no-change") and spec is not None:
@@ -3917,6 +3918,10 @@ class ScriptRun:
             report.message = "script %s stopped after %s: %s" % (prep.name, _dur(duration), reason)
             if cleanup:
                 report.message += "; then " + "; ".join(cleanup)
+            elif self.touched:   # its own clean-up (its finally) brought them back already: where they ended
+                left = self._left_on()
+                report.message += "; its drives ended %s" % ("away from safe: " + ", ".join(left) if left else
+                                                             "at safe: " + ", ".join(self._now(self.touched)))
         return report
 
     def _back_to_safe(self) -> List[str]:
@@ -3945,6 +3950,19 @@ class ScriptRun:
                     out += [r.message for r in self.gate.to_safe(instr)]
                 except Exception as e:
                     out.append("could not bring %s to safe: %s" % (instr, e))
+        return out
+
+    def _now(self, keys: Iterable[str]) -> List[str]:
+        """These drives as they are now, in words ("smu.V 0 V"), as the gate last saw them."""
+        out = []
+        for key in keys:
+            try:
+                inst, spec = self.lab.resolve(key)
+                now = self.gate._current(inst, spec)
+            except Exception:
+                continue
+            if now is not None:
+                out.append("%s %s" % (key, spec.show(now)))
         return out
 
     def _left_on(self) -> List[str]:

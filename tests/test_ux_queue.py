@@ -248,3 +248,38 @@ def test_a_value_beyond_a_drives_limits_is_flagged_on_the_card(lab, folder):
     text, _ = card(lab, folder, "top.py", params={"VMAX": 5})
     assert "beyond its limits" not in text, text
 
+
+# ------------------------------------------------------------------ QS6: a declined drive's record and the run's end
+
+DECLINED = """
+from kelvin import lab
+
+def main():
+    lab.set("smu.output", "on")
+    lab.set("smu.V", 0.5)
+    try:
+        lab.set("smu.V", 8.0)        # beyond what was approved: asked, and declined
+    finally:
+        lab.set("smu.V", 0)
+        lab.set("smu.output", "off")
+
+main()
+"""
+
+
+def test_a_declined_drive_records_what_was_asked_and_the_end_says_where_the_drives_are(lab, folder, tmp_path):
+    """Alex's case: commands.jsonl kept only 'value': 0.5 for the declined 8 V, and the summary 'stopped after 1 s:
+    declined: smu.V stays 500 mV' read as if smu.V were still there, though the script's finally set it to 0 V."""
+    import json
+    from pathlib import Path
+    from test_script_runs import run
+    write(folder, "declined.py", DECLINED)
+    gate, request, report = run(lab, folder, tmp_path, "declined.py", answers=(True, False),
+                                drives={"smu.V": [0, 0.5]})
+    assert report.status == "aborted", report.message
+    log = [json.loads(x) for x in (Path(report.path) / "commands.jsonl").read_text(encoding="utf-8").splitlines()]
+    declined = [e for e in log if e.get("action") == "declined"]
+    assert declined and declined[0]["value"] == 0.5 and declined[0]["requested"] == 8.0, declined
+    assert "declined: smu.V stays 500 mV" in report.message
+    assert report.message.endswith("its drives ended at safe: smu.output off, smu.V 0 V"), report.message
+
