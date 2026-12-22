@@ -1896,11 +1896,12 @@ class SafetyGate:
         gives up goes up as an alarm (it stays until a person says Got it), and says the switch the set point goes
         through when that may be why (a heater range too low). A move away from safe whose switch is off (a heater
         range at off) isn't waited for at all: nothing brings the reading there (it was waited on for ten minutes,
-        then called stuck). A reading that fails (a sensor fault, no answer) ends the wait as one that gave up: a move
-        away from safe is set back to the reading's last value (or where it was), never left to go on unwatched (one bad
-        reading once left a set point going to 50 K, with no alarm). since: the to-safe count (_safe_seq) when the move
-        began: a drive a to-safe has sent toward safe since (an interlock that failed) is never held, but goes on there
-        (_holding); None: from now."""
+        then called stuck); nor is one toward safe whose reading would have to go away from safe to get there (a
+        sample colder than its set point, the heater off). A reading that fails (a sensor fault, no answer) ends the
+        wait as one that gave up: a move away from safe is set back to the reading's last value (or where it was),
+        never left to go on unwatched (one bad reading once left a set point going to 50 K, with no alarm). since: the
+        to-safe count (_safe_seq) when the move began: a drive a to-safe has sent toward safe since (an interlock that
+        failed) is never held, but goes on there (_holding); None: from now."""
         from .monitor import Approach, rate_per_s, switch_words
         since = self._safe_seq if since is None else since
         clock = self.lab.clock
@@ -1922,13 +1923,16 @@ class SafetyGate:
             return self._gave_up(inst, spec, back, target, watch, "%s: %s can't be read (%s), so Kelvin stopped waiting"
                                  % (key, spec.readback, why), since=since,
                                  where="%s's last reading" % spec.readback if last is not None else "where it was before")
-        off = self._switched_off(inst, spec) if watch and not arrived else None
+        off = self._switched_off(inst, spec) if not arrived else None
         if off:
             try:
                 val = inst.read(spec.readback)
             except Exception as e:
                 return unread(e)
-            if abs(val - target) > spec.tol:
+            # toward safe too, when the reading has to go away from safe to get there: a set point lowered to 10 K with
+            # the heater off and the sample at 1.6 K was waited on for ten minutes, then a stall alarm (one above it
+            # cools there by itself)
+            if abs(val - target) > spec.tol and (watch or not _toward_safe(spec, val, target)):
                 return self._gave_up(inst, spec, val, target, watch, "%s: %s is %s, so nothing brings %s (%s) to %s, "
                                      "and Kelvin didn't wait for it" % (key, off[0], off[1], spec.readback,
                                                                        spec.show(val), spec.show(target)),

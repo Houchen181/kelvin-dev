@@ -146,3 +146,29 @@ def test_the_restart_cards_safe_takes_an_excitation_the_lab_holds_on_a_stop_to_s
     lines = rt.incident_safe("human (portal)")                           # a person's press, as at Hands on
     assert rt.lab.read("lockin", "amplitude") == 0
     assert any(line.startswith("lockin.amplitude 80 mV → 0 V") for line in lines), lines
+
+
+# ------------------------------------------------------------------- 5. a set point its switch can't bring a reading to
+
+def test_a_set_point_lowered_with_its_heater_off_is_not_waited_for_when_the_sample_is_colder(lab, make_gate):
+    """tc.setpoint left at 300 K, the heater off, the sample at 1.6 K: setting 10 K waited ten minutes, raised a stall
+    alarm a person had to answer, and a plan setting it in its setup aborted after 602 s."""
+    gate, _ = make_gate([])
+    alarms = []
+    gate.alarm = lambda kind, key, text, actions=None, **more: alarms.append((kind, text))
+    tc = lab.instruments["tc"]
+    tc.write("setpoint", 300)                                           # from the front panel, the heater off
+    t0 = lab.clock.now()
+    r = gate.set("tc", "setpoint", 10)
+    assert lab.clock.now() - t0 < 60 and alarms == []
+    assert not r.ok and "tc.heater_range is off, so nothing brings T_sample" in r.message
+    assert tc.read("setpoint") == 10                                    # set, toward safe: never set back
+
+
+def test_a_set_point_lowered_with_its_heater_off_is_waited_for_while_the_sample_cools(lab, make_gate):
+    gate, _ = make_gate([])
+    tc = lab.instruments["tc"]
+    tc.write("setpoint", 300)
+    lab.instruments["tc"].backend.state.update(T_sample=10.3)           # warmer than the target: it cools there
+    r = gate.set("tc", "setpoint", 10)
+    assert "didn't wait for it" not in r.message
