@@ -93,3 +93,21 @@ def test_set_value_takes_a_value_with_its_unit_and_still_checks_the_limits(lab, 
     r = gate.set("laser", "power", "2 V")
     assert r.action == "refused" and "power needs a number in mW, got '2 V'" in r.message
     assert gate.set("stage", "position", "12000 um").ok and lab.read("stage", "position") == pytest.approx(12.0)
+
+
+# ------------------------------------------------------------------ D1: run.data in run_python, first
+
+IV = "plan: iv\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 0, to: 0.2, points: 3}}\nmeasure: [smu.I]\n" \
+     "after: {smu.V: 0}"
+
+
+def test_run_python_reads_run_data_units_and_meta_before_anything_else(rt):
+    """run.data, run.units, run.meta and run.fits were {} until keys() or run[key] read the run: run.data['smu.V']
+    was a KeyError, and run.units {}, as the tool's own description says to use them."""
+    assert "done" in rt.run(IV)
+    run_id = rt.pick_runs(last=1)[-1]
+    code = ("print(sorted(run.units.items()))\nprint(run.data['smu.V'].tolist())\nprint(run.meta['plan'], "
+            "len(run.fits))")
+    _, text = datatools.run_python(rt, code, [run_id])
+    assert "('smu.I', 'A')" in text and "('smu.V', 'V')" in text, text
+    assert "[0.0, 0.1, 0.2]" in text and "iv 0" in text, text
