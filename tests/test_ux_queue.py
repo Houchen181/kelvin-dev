@@ -1,8 +1,6 @@
 """Simulated researchers' findings (2026-12-22) on queue items, the lab's scripts run through Kelvin, and whom a run
 is credited to: what a reading says while a script drives, a queued script's narrowed ranges, a script's units, the
 script's card, a declined drive's record, the queue's replies and its name."""
-import time
-
 import pytest
 from test_experiments import approve_everything, wait_until
 from test_script_runs import _python, folder, lab, script_runtime, write  # noqa: F401 (fixtures)
@@ -185,4 +183,68 @@ def test_a_run_a_person_started_from_the_portal_is_theirs_not_the_agents(tmp_pat
     assert rt.queue_start().startswith("queue started")                      # the agent's start: the agent's run
     wait_until(lambda: rt.queue.state != "running", 60)
     assert rundata.meta(rt._run_dir(rt.queue.items[-1].run_id))["operator"] == "agent"
+
+
+# ------------------------------------------------------------------ QS7: the card says what Kelvin's read found
+
+LEAK = """
+from kelvin import lab
+VSAFE = 0.5   # V
+
+def main():
+    lab.set("smu.V", VSAFE)
+    lab.set("smu.V", 9)
+    lab.set("smu.V", 0)
+
+main()
+"""
+
+TOP = """
+from kelvin import lab
+VMAX = 2.0   # V: the top of the sweep
+
+def main():
+    for v in [0, VMAX / 2, VMAX]:
+        lab.set("smu.V", v)
+    lab.set("smu.V", 0)
+
+main()
+"""
+
+
+def card(lab, folder, name, **kw):
+    from labharness import scriptrun
+    from labharness.eventlog import EventLog
+    from labharness.gate import SafetyGate, ScriptedApprover
+    gate = SafetyGate(lab, ScriptedApprover([]), EventLog(None, lab.clock))
+    prep = scriptrun.prepare(lab, name, [folder], choose_python=_python, **kw)
+    request, grants, problems = scriptrun.approval(gate, prep)
+    return "\n".join(request.items), grants
+
+
+def test_a_range_the_agent_gave_is_shown_beside_what_kelvins_read_found(lab, folder):
+    """Alex's case: check_script found 0 … 9 V in leak_check.py; with drives {smu.V: [0, 0.5]} its card said only
+    '0 … 500 mV'. Both are said, and that more asks again; the grant is still the range given."""
+    write(folder, "leak.py", LEAK)
+    text, grants = card(lab, folder, "leak.py", drives={"smu.V": [0, 0.5]})
+    assert "smu.V: now 0 V, the script uses 0 … 500 mV, as asked (drives); Kelvin's read of its code found " \
+           "0 … 9 V, and more asks again" in text, text
+    assert grants["smu.V"].hi == 0.5
+    write(folder, "open.py", OPEN)
+    text, _ = card(lab, folder, "open.py", drives={"smu.V": [0, 3]})
+    assert "the script uses 0 … 3 V, as asked (drives); Kelvin's read of its code can't tell its values" in text, text
+    text, _ = card(lab, folder, "leak.py", drives={"smu.V": [0, 10]})   # what the read found is within it: no more
+    assert "the script uses 0 … 10 V; ramp" in text, text
+
+
+def test_a_value_beyond_a_drives_limits_is_flagged_on_the_card(lab, folder):
+    """Alex's case: params VMAX=20 showed 'with VMAX = 20.0 (the script has 2.0)' and no word that 20 V is past the
+    drive's limit; the gate refuses it only as the script sets it, mid-run."""
+    write(folder, "top.py", TOP)
+    text, _ = card(lab, folder, "top.py", params={"VMAX": 20})
+    assert "with VMAX = 20.0 (the script has 2.0)" in text
+    assert "the script uses 0 … 20 V; 20 V is beyond its limits (-10 … 10 V): the gate refuses it as the script " \
+           "sets it, and the script stops there" in text, text
+    text, _ = card(lab, folder, "top.py", params={"VMAX": 5})
+    assert "beyond its limits" not in text, text
 

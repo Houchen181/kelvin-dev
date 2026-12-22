@@ -51,6 +51,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 from . import experiment, prologix
 from . import scripts as lab_scripts
 from .adapters import long_calls, resource_name, stoppable, timed_out
+from .cards import num
 from .eventlog import RunStore
 from .gate import ApprovalRequest, Approver, SafetyGate, _dur
 from .labconfig import Allowed
@@ -2292,6 +2293,34 @@ def kelvin_wrote(prep: Prepared) -> List[str]:
     return lines
 
 
+def _given_words(lab: Any, prep: Prepared, key: str) -> str:
+    """For a drive whose range the agent gave (drives): what Kelvin's own read of the code found of it, when that
+    reaches past the range given ("" when it doesn't): the person sees both, and that more asks again."""
+    _, spec = lab.resolve(key)
+    given = Allowed.of(spec, prep.declared[key])
+    read = prep.found.drives.get(key)
+    if key in prep.found.open:
+        return "as asked (drives); Kelvin's read of its code can't tell its values (it is %s), and more asks again" \
+               % prep.found.open[key]
+    if read and not all(given.covers(v) for v in read):
+        return "as asked (drives); Kelvin's read of its code found %s, and more asks again" % (
+            Allowed.of(spec, read).show(spec))
+    return ""
+
+
+def _beyond_limits(lab: Any, key: str, values: Sequence[Any]) -> str:
+    """A drive value the script would set beyond the drive's limits (its values for this run: VMAX = 20 against a
+    10 V limit), in words; the gate refuses it as the script sets it. "" when there is none."""
+    inst, spec = lab.resolve(key)
+    lim = inst.limits(spec.name) if spec.numeric else None
+    out = [v for v in values if lim and _number(v) and not lim[0] <= v <= lim[1]]
+    if not out:
+        return ""
+    worst = max(out, key=lambda v: max(lim[0] - v, v - lim[1]))
+    return ("%s is beyond its limits (%s … %s): the gate refuses it as the script sets it, and the script stops "
+            "there" % (spec.show(worst), num(lim[0]), spec.show(lim[1])))
+
+
 def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[str, Allowed], List[str]]:
     """The one request a person answers before the script runs, the drive ranges it grants, and refusals (a drive
     nothing may move now: hands on the sample, an interlock). A script Kelvin wrote says so, with its code and its
@@ -2300,12 +2329,16 @@ def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[st
     lab = gate.lab
     values, whole, open_lines = prep.drive_values(lab)
     items, grants, problems = gate.plan_approval(values, noun="the script")
-    for k, item in enumerate(items):   # "smu.V: now 0 V, the script uses -5 … 5 V, anywhere within its limits, …"
-        why = whole.get(item.partition(":")[0])
-        if why:
-            head, sep, rest = item.partition("; ")
-            items[k] = "%s, %s%s%s" % (head, why, sep, rest)
     found = prep.found
+    for k, item in enumerate(items):   # "smu.V: now 0 V, the script uses -5 … 5 V, anywhere within its limits, …"
+        key = item.partition(":")[0]
+        why = whole.get(key)
+        if key in prep.declared:   # a range the agent gave: and what Kelvin's own read of the code found
+            why = _given_words(lab, prep, key)
+        beyond = _beyond_limits(lab, key, values[key]) if key in values else ""   # a line about a drive
+        if why or beyond:
+            head, sep, rest = item.partition("; ")
+            items[k] = "%s%s%s%s%s" % (head, ", " + why if why else "", "; " + beyond if beyond else "", sep, rest)
     head = "%s runs with %s" % (prep.name, prep.python.text)
     if prep.module:
         head += "; as python -m %s in %s, the folder above its package" % (shown(prep.module), prep.folder)
