@@ -45,8 +45,9 @@ CREATE INDEX IF NOT EXISTS conditions_key ON conditions (key);
 CREATE INDEX IF NOT EXISTS results_run ON results (run_id);
 """
 SCHEMA_TEXT = """runs: one row per finished run. run_id, plan (its name), status (done, aborted, interrupted),
-  started and finished (ISO local time, e.g. 2026-10-24T15:30:12.123: compare with datetime('now', 'localtime',
-  '-1 hour') or date('now', 'localtime'), never a bare 'now', which is UTC), duration_s, points, planned_points,
+  started and finished (ISO local time with a T, e.g. 2026-10-24T15:30:12.123; datetime() writes a space, so compare
+  like with like: datetime(started) >= datetime('now', 'localtime', '-1 hour'), or started >= date('now',
+  'localtime') for whole days; never a bare 'now', which is UTC), duration_s, points, planned_points,
   project and project_name, device and device_name (the sample), lab, simulated (1 for a lab of simulated instruments),
   operator, user, swept and measured (comma-separated column keys), assessment (the automatic analysis' verdict),
   reason (why it stopped early), card (the run's card as JSON: json_extract(card, '$.held') and so on), marks

@@ -279,13 +279,28 @@ def test_search_records_finds_a_run_named_by_any_word(runtime):
 # ------------------------------------------------------------------ runtime-6: query_runs and the clock
 
 def test_query_runs_says_now_is_utc_in_sqlite_and_the_runs_local_time(runtime):
+    """started is kept with a T (2026-12-21T19:52:51.045), datetime() writes a space, and as text 'T' > ' ': the
+    recipe started >= datetime('now', 'localtime', '-1 hour') matched every run of the cutoff's day, whatever its
+    time (runs 5 h and 10 min ago both 'within the hour'). The schema's recipe compares like with like."""
     from labharness.catalog import SCHEMA_TEXT
-    assert "datetime('now', 'localtime'" in SCHEMA_TEXT and "UTC" in SCHEMA_TEXT
+    recipe = "datetime(started) >= datetime('now', 'localtime', '-1 hour')"
+    assert recipe in " ".join(SCHEMA_TEXT.split()) and "UTC" in SCHEMA_TEXT
     rt = runtime(Recorder(True))
     rt.run(CLEAN)
     rt.catalog.synced = 0.0
-    said = rt.query_runs("SELECT plan FROM runs WHERE started >= datetime('now', 'localtime', '-1 hour')")
+    cat = rt._fresh_catalog()
+    con = sqlite3.connect(str(cat.path))
+    for hours in (5, 2, 70 / 60):   # earlier on the cutoff's own day, unless it's just past one in the morning
+        at = datetime.fromtimestamp(time.time() - hours * 3600).isoformat(timespec="milliseconds")
+        con.execute("INSERT INTO runs (run_id, plan, status, started, card) VALUES (?,?,?,?,?)",
+                    ("old-%d-min" % round(hours * 60), "old", "done", at, "{}"))
+    con.commit()
+    con.close()
+    cat.synced = time.monotonic()
+    said = rt.query_runs("SELECT plan FROM runs WHERE " + recipe)
     assert said.splitlines() == ["plan", "clean"], said
+    said = rt.query_runs("SELECT plan, count(*) AS n FROM runs WHERE NOT (%s) GROUP BY plan" % recipe)
+    assert said.splitlines() == ["plan,n", "old,3"], said
 
 
 # ------------------------------------------------------------------ runtime-7: a limit or last of 0 or less
