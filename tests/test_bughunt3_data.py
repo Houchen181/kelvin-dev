@@ -204,3 +204,32 @@ def test_a_pdf_report_says_when_its_fonts_cant_show_some_text(tmp_path):
     assert "can't show" not in plain
     assert "can't show" not in " ".join(pdf_strings(rt.report_path(plain.split()[1])))
     assert pdf.unshown(pdf.Report("Привет 🧪", "", "", "", True)) == "Привет🧪"
+
+
+# ------------------------------------------------------------------ the record: two Kelvins writing one record
+
+WRITER = r'''
+import sys
+from labharness.eventlog import EventLog
+log = EventLog(sys.argv[1])
+for i in range(int(sys.argv[3])):
+    log.write("note", who=sys.argv[2], i=i, pad="x" * 200)
+log.settle(10)
+'''
+
+
+def test_two_processes_appending_to_one_record_lose_nothing(tmp_path):
+    """Two Kelvins on one data folder (a lab server) writing events.jsonl at once: on Windows an append is a seek to
+    the end and a write, so they wrote over each other: lines lost or glued into one, and Verify found ~40 breaks of
+    the chain in 1000 lines, which it calls tampering."""
+    import os
+    import labharness
+    from labharness.eventlog import verify_chain
+    path, script = tmp_path / "events.jsonl", tmp_path / "w.py"
+    script.write_text(WRITER)
+    env = dict(os.environ, PYTHONPATH=str(Path(labharness.__file__).parents[1]))
+    procs = [subprocess.Popen([sys.executable, str(script), str(path), who, "500"], env=env) for who in "AB"]
+    assert [p.wait(timeout=120) for p in procs] == [0, 0]
+    lines = [json.loads(x) for x in path.read_bytes().splitlines() if x.strip()]
+    assert sorted((e["who"], e["i"]) for e in lines) == [(w, i) for w in "AB" for i in range(500)]
+    assert verify_chain(path)["breaks"] == []
