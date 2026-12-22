@@ -2321,6 +2321,45 @@ def _beyond_limits(lab: Any, key: str, values: Sequence[Any]) -> str:
             "there" % (spec.show(worst), num(lim[0]), spec.show(lim[1])))
 
 
+_PREFIXES = {"": 1.0, "k": 1e3, "m": 1e-3, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "n": 1e-9, "p": 1e-12}
+
+
+def _scale_in(note: str, unit: str) -> Optional[float]:
+    """What a setting's value is in a drive's unit, by the comment after it: "top of the sweep, V" 1, "mV" 1e-3; None
+    when the comment names no such unit ("V/s", "points per leg": none)."""
+    if not unit or not note:
+        return None
+    for prefix, scale in _PREFIXES.items():
+        if re.search(r"(?<![\w/^*·])%s(?![\w/^*·])" % re.escape(prefix + unit), note):
+            return scale
+    return None
+
+
+def _params_beyond(lab: Any, prep: Prepared, key: str) -> str:
+    """For a drive whose values the script works out as it runs: a setting changed for this run whose comment says it
+    is in the drive's unit and whose value is beyond the drive's limits (iv_sweep.py's VMAX = 20, "# top of the sweep,
+    V", against a 10 V limit), in words. Kelvin's read can't tie it to the drive, so it may be; "" when there is
+    none."""
+    inst, spec = lab.resolve(key)
+    lim = inst.limits(spec.name) if spec.numeric else None
+    if not lim or not prep.params:
+        return ""
+    try:
+        found = {p.name: p for p in parameters(prep.source)}   # as it runs: the values asked for, their comments
+    except ScriptError:
+        return ""
+    out = []
+    for name in prep.params:
+        p = found.get(name)
+        scale = _scale_in(p.note, spec.unit) if p is not None and _number(p.value) else None
+        if scale is not None and not lim[0] <= p.value * scale <= lim[1]:
+            out.append("%s = %r (%s)" % (name, p.value, p.note))
+    if not out:
+        return ""
+    return ("%s, asked for this run, may take it beyond its limits (%s … %s): the gate refuses such a value as the "
+            "script sets it, and the script stops there" % (" and ".join(out), num(lim[0]), spec.show(lim[1])))
+
+
 def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[str, Allowed], List[str]]:
     """The one request a person answers before the script runs, the drive ranges it grants, and refusals (a drive
     nothing may move now: hands on the sample, an interlock). A script Kelvin wrote says so, with its code and its
@@ -2336,6 +2375,8 @@ def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[st
         if key in prep.declared:   # a range the agent gave: and what Kelvin's own read of the code found
             why = _given_words(lab, prep, key)
         beyond = _beyond_limits(lab, key, values[key]) if key in values else ""   # a line about a drive
+        if not beyond and key in found.open:   # its values worked out as it runs: a setting asked for may say it
+            beyond = _params_beyond(lab, prep, key)
         if why or beyond:
             head, sep, rest = item.partition("; ")
             items[k] = "%s%s%s%s%s" % (head, ", " + why if why else "", "; " + beyond if beyond else "", sep, rest)
