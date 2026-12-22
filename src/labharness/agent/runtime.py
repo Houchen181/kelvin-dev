@@ -2156,7 +2156,9 @@ class LabRuntime:
     def _programs_here(self) -> List[str]:
         """Makers' programs on this computer that Kelvin drives as instruments, not yet in the lab: told once to each
         chat (agent session), as the lab's notes are; every lab_status ended with it, in a graphene lab's too
-        (installed_software lists it always)."""
+        (installed_software lists it always). The chat is the one asking (its viewer): in the portal lab_status is a
+        reading, never under its chat's name (attribution), so keyed on that the first chat to ask heard it for all,
+        or the chat holding the lab for another."""
         from .. import lightfield
         try:
             folder = lightfield.root() if sys.platform == "win32" else None
@@ -2165,7 +2167,8 @@ class LabRuntime:
         if folder is None or any(ic.address.startswith("lightfield://")
                                  for ic in self.lab.config.instruments.values()):
             return []
-        told = self._lab_told.setdefault((self.attribution or {}).get("chat"), set())
+        chat = getattr(self.viewer, "chat", None) or (self.attribution or {}).get("chat")
+        told = self._lab_told.setdefault(chat, set())
         if ("program", "lightfield") in told:
             return []
         told.add(("program", "lightfield"))

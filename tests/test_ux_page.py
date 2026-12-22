@@ -172,6 +172,23 @@ def test_lightfield_on_this_computer_is_said_once_to_each_chat(runtime, tmp_path
         assert "LightField is installed here" not in runtime.lab_status()
 
 
+def test_lightfield_is_said_to_each_portal_chat_that_asks_not_the_one_holding_the_lab(runtime, tmp_path, monkeypatch):
+    """In the portal lab_status is a reading: it runs as its chat's viewer, never under its name (attribution). Keyed
+    on the attribution, the first chat to ask heard it for every chat, or the chat holding the lab for another."""
+    from labharness.agent.runtime import Viewer
+    monkeypatch.setattr("labharness.lightfield.root", lambda: str(tmp_path / "LightField"))
+    monkeypatch.setattr("labharness.agent.runtime.sys.platform", "win32")
+    said = lambda: "LightField is installed here" in runtime.lab_status()   # noqa: E731
+    with runtime.viewing(Viewer(chat="chat-graphene")):
+        assert said() and not said()
+    with runtime.viewing(Viewer(chat="chat-spectra")):
+        assert said() and not said()                                           # was: never, the None key had it
+    with runtime.attributed({"chat": "chat-holding"}), runtime.viewing(Viewer(chat="chat-raman")):
+        assert said()                                                          # the chat asking hears it
+    with runtime.attributed({"chat": "chat-holding"}):
+        assert said()                                                          # not charged to the holder
+
+
 # ------------------------------------------------------------------ H-quick: short quick starts, found where docs are
 
 def slug(heading):
