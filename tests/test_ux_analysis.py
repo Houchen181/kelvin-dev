@@ -64,3 +64,41 @@ def test_a_forced_lorentzian_on_noise_limited_rows_is_no_result_and_no_trend():
     assert a["trends"][0].startswith("from vna.power = -40 dBm to -20 dBm"), a["trends"]
     assert "noise-limited at -80 dBm, -70 dBm, -60 dBm: average more" in a["trends"][0], a["trends"]
     assert a["assessment"].startswith("vna.S21 has a peak"), a["assessment"]
+
+# ------------------------------------------------------------------ A3: an echo's per-window counts are no T2
+
+COUNTER = [{"key": "counter.signal", "unit": "counts", "kind": "scalar"},
+           {"key": "counter.reference", "unit": "counts", "kind": "scalar"},
+           {"key": "counter.contrast", "unit": "", "kind": "scalar"}]
+TAU = [{"key": "pg.tau", "unit": "s", "kind": "instrument"}]
+
+
+def echo_rows(taus, t2=40e-6, seed=3):
+    """A Hahn echo as the test lab's counter reads it: each window's counts fall as the period (tau + 4 µs) grows at a
+    fixed integration time; their ratio decays with T2 (10 % darker when the echo is gone)."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for i, t in enumerate(taus):
+        ref = 5e4 * 4e-6 / (t + 4e-6)
+        sig = ref * (1 - 0.1 * 0.5 * (1 - math.exp(-(t / t2) ** 3)))
+        r, s = round(ref + rng.normal(0, math.sqrt(ref))), round(sig + rng.normal(0, math.sqrt(sig)))
+        rows.append({"i": i, "pg.tau": t, "counter.signal": s, "counter.reference": r, "counter.contrast": s / r})
+    return rows
+
+
+def test_an_echos_signal_and_reference_counts_are_never_its_t2_or_its_headline():
+    """'counter.signal [relaxation]: time constant τ (T2) 11.17 ± 0.46 µs ... counter.reference ... (T2) 10.90 µs',
+    and the report's headline '11.2 ± 0.5 µs time constant tau (T2), counter.signal': the counts fall only because
+    the period grows at a fixed integration time."""
+    a = analyze_run(echo_rows(np.linspace(2e-6, 100e-6, 50)), TAU, COUNTER,
+                    {"status": "done", "points": 50, "protocol": "hahn_echo"})
+    parts = [s for s in a["series"] if s["y"] in ("counter.signal", "counter.reference")]
+    assert all("T2" not in s["summary"] and not any("T2" in r["name"] for r in s["results"]) for s in parts), \
+        [s["summary"] for s in parts]
+    assert a["assessment"].startswith("counter.contrast"), a["assessment"]
+    assert a["series"][0]["y"] == "counter.contrast"   # its results first: a report's key result is the contrast's
+    told = [i for i in a["issues"] if i.startswith("counter.signal") and "period lengthens" in i]
+    assert told, a["issues"]
+    contrast = a["series"][0]
+    if contrast["kind"] == "relaxation":
+        assert any("(T2)" in r["name"] for r in contrast["results"])

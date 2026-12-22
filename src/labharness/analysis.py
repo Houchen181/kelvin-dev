@@ -1005,7 +1005,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     else:
         b, a, tau = v
         out["kind"] = "relaxation"
-        name = {"t1": " (T1)", "hahn_echo": " (T2)"}.get(protocol or "", "") if timed else ""
+        # a T1 or T2 is a ratio's (the contrast, a plain number): a window's counts fall as the period lengthens at a
+        # fixed integration time, whatever the spins do (an echo's "τ (T2) 11 µs" in counts, its contrast's 40 µs)
+        name = {"t1": " (T1)", "hahn_echo": " (T2)"}.get(protocol or "", "") if timed and not y_unit else ""
         if timed:
             out["summary"] = "%s relaxes exponentially toward %s with τ = %s%s (R² %.3f)" % (
                 y_name, _fmt_pm(b, e[0], y_unit), _fmt_pm(tau, e[2], x_unit), name, chosen["r2"])
@@ -1785,6 +1787,15 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             if trend:
                 trends.append(trend)
 
+    if EXPECT.get(protocol or "", ("", ""))[1] == "s" and x_axis is not None and x_axis.get("unit") == "s":
+        for c, pair in ratios.items():   # a window's counts follow the period's length, not only the spins
+            for s in series:
+                if s["y"] in pair and s["kind"] not in ("flat", "steady", "none", "tracking") and \
+                        s is next(t for t in series if t["y"] == s["y"]):
+                    s["flags"].append("its counts fall as the period lengthens with %s (fewer repetitions in each "
+                                      "integration), whatever the spins do: %s, their ratio, is the measurement"
+                                      % (x_axis["key"], c))
+
     # the most telling curve leads: a resonance, a spot or an oscillation, then a relaxation, then a line, then the
     # rest; a read-back only when there is nothing else. A ratio leads over its parts, and a guard reading (the
     # leakage a ramp watches) over nothing a person measured for its own sake
@@ -1826,6 +1837,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         sentences.append("%s%s." % (_cap(quality[0] if quality else "run complete"),
                                     "" if issues else "; no problems found"))
     nxt = _next_step(primary, issues, trends, protocol)
+    # the leading column's results first, a ratio's parts last: a report's key result is the first (an echo's
+    # headline was a window's counts, "11.2 ± 0.5 µs time constant tau (T2), counter.signal")
+    series.sort(key=lambda s: (primary is not None and s["y"] != primary["y"], s["y"] in parts))
     return {"series": series, "quality": quality, "issues": issues, "trends": trends,
             "assessment": " ".join(sentences), "next": nxt}
 
@@ -1930,9 +1944,12 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return "The response is quadratic in %s; next, see how its curvature changes with a second parameter." \
             % primary["x"]
     if kind == "relaxation":
-        if protocol in ("t1", "hahn_echo"):
+        if protocol in ("t1", "hahn_echo") and any("(T" in r["name"] for r in primary["results"]):
             return "τ is the %s; average longer to narrow its error, or see how it changes with a second parameter." \
                 % ("T1" if protocol == "t1" else "echo's T2")
+        if protocol in ("t1", "hahn_echo"):   # a window's counts: they fall with the period too
+            return "Measure the contrast too (signal / reference): a window's counts fall as the period lengthens, " \
+                   "so only their ratio gives the %s." % ("T1" if protocol == "t1" else "T2")
         if any(r["name"].startswith("time constant") for r in primary["results"]):
             return "Use the fitted τ to set the wait time (about 5 τ) before each point of the next sweep."
         return "The exponential scale is resolved; next, see how it changes with a second parameter."
