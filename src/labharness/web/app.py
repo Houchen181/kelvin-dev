@@ -315,6 +315,10 @@ NOT_YET = ("Stop sent, but the work hasn't ended yet: it waits for %s. It ends a
            "hangs: Clear the bus in its alarm; if it never ends, restart Kelvin. Open approvals were declined.")
 
 
+# a chat's folder is the one its file tools read and write in: a phone doesn't name folders on this computer, as for the
+# data folder and a backup's (its read_file would then read that folder for the phone)
+PHONE_FOLDER = "Choose a chat's folder from a browser on the Kelvin computer."
+
 STATE_WAIT_S = 15.0   # how long a Lab panel poll waits for the look under way, then answers with the last one
 STAMP_WAIT_S = 0.5    # how long a poll waits for a file's stamp (Home's, the chats'), then sends the last one
 
@@ -1691,10 +1695,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         return settings.get("last_folder") or str(runtime.data_dir / "runs")
 
     def keep_folder(path: Optional[str], project: Optional[str]) -> None:
-        """A folder the person chose: their next new chat (in this project) starts there. None: the data folder."""
-        settings.remember_folder(path)
+        """A folder the person chose: their next new chat (in this project) starts there. None: the data folder.
+        KeyError: no such project (deleted in another tab, or on the phone), and nothing is kept."""
         if project:
             store.set_folder(project, path)
+        settings.remember_folder(path)
 
     def chat_folder(raw: Any) -> str:
         """A folder a person chose for a chat's runs and files, checked: not in Kelvin's own folder (the lab config,
@@ -1727,6 +1732,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         if request.method == "POST":
             body = await request.json()
             project = body.get("project") or None
+            if str(body.get("folder") or "").strip() and (request.scope.get("kelvin") or {}).get("device") is not None:
+                return error(403, PHONE_FOLDER)
             try:
                 folder = await new_chat_folder(body, project)
                 chat = await asyncio.to_thread(store.create, str(body.get("model") or ""), project,
@@ -1769,26 +1776,37 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             if request.method == "PATCH":
                 body = await request.json()
                 title = str(body.get("title") or "").strip()[:80]
-                if title:
-                    if agent.answering(chat_id):
-                        return error(409, "Rename it when the current answer is done.")
-                    data["title"] = title
-                    await asyncio.to_thread(store.save, data)
-                if "project" in body:  # file it under a project, or null to take it out
-                    store.assign(chat_id, body["project"] or None)
+                if "folder" in body and (request.scope.get("kelvin") or {}).get("device") is not None:
+                    return error(403, PHONE_FOLDER)
+                if title and agent.answering(chat_id):
+                    return error(409, "Rename it when the current answer is done.")
+                folder: Optional[str] = None   # "": the data folder again
                 if "folder" in body:   # where its runs go: a folder the person chose, or null for the data folder
                     if agent.answering(chat_id):
                         return error(409, "Change the folder when the current answer is done.")
                     if runtime.operating:   # a person's choice, like the data folder
                         return error(423, "Claude is operating this computer, so the chat's folder is locked until "
                                           "it finishes. Press Stop to end it.")
-                    raw = str(body.get("folder") or "").strip()
-                    if raw:
-                        data["folder"] = await asyncio.to_thread(chat_folder, raw)
-                        keep_folder(data["folder"], store.project_of(chat_id))
-                    else:
-                        data.pop("folder", None)
-                    await asyncio.to_thread(store.save, data)
+                    raw = str(body.get("folder") or "").strip()   # checked first: a network folder takes its time
+                    folder = await asyncio.to_thread(chat_folder, raw) if raw else ""
+                if "project" in body:  # file it under a project, or null to take it out
+                    store.assign(chat_id, body["project"] or None)
+                if title or folder is not None:
+                    try:   # read again and written with no turn between: a turn that ran meanwhile stays
+                        with agent.holding(chat_id):
+                            data = await asyncio.to_thread(store.load, chat_id)
+                            if title:
+                                data["title"] = title
+                            if folder:
+                                data["folder"] = folder
+                            elif folder is not None:
+                                data.pop("folder", None)
+                            await asyncio.to_thread(store.save, data)
+                    except Busy:
+                        return error(409, "%s when the current answer is done." % (
+                            "Rename it" if title else "Change the folder"))
+                    if folder:
+                        keep_folder(folder, store.project_of(chat_id))
             out = dict(data, messages=[shown(m) for m in data["messages"]])
             out.pop("frame", None)   # the prompt and tools as the chat's model got them (agent.py): the model's only
             out["folder"] = data.get("folder") or str(runtime.data_dir / "runs")   # where its runs go
@@ -3267,13 +3285,13 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 keep_folder(None, project)
                 return JSONResponse({"folder": str(runtime.data_dir / "runs")})
             path = await asyncio.to_thread(chat_folder, body.get("path"))
+            keep_folder(path, project)
         except KeyError as e:
             return error(404, e.args[0])
         except ValueError as e:
             return error(400, str(e))
         except OSError as e:
             return error(500, "Could not open it: %s" % (e.strerror or e))
-        keep_folder(path, project)
         return JSONResponse({"folder": path})
 
     # the folder browser's readings, each on a thread of its own that never holds up Kelvin's exit: a network folder
@@ -4553,8 +4571,12 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             return await answered(msg, msg.startswith("queue started"))
         if op == "add":
             pos = body.get("position")
+            try:
+                pos = int(pos) if pos else None
+            except (TypeError, ValueError):
+                return error(400, "position is a number in the sequence")
             msg = await side_thread(persons, runtime.queue_add, str(body.get("text") or ""),
-                                          int(pos) if pos else None, str(body.get("note") or ""), by,
+                                          pos, str(body.get("note") or ""), by,
                                           bool(body.get("then_pause")))
             ok = not msg.startswith("not added")
         elif op == "then_pause":   # {item, value}: the queue pauses after it, or no longer does
