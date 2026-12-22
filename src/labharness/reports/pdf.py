@@ -1090,9 +1090,9 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
     if run.conditions and detail < 2:   # the instruments it used or left changed; run.h5 keeps every one's
         mine = [list(c) for c in run.conditions if not run.used or c[0] in run.used]
         others = len(run.conditions) - len(mine)
-        flow.table(Table(["Instrument", "At the start (* = drive away from safe)"], mine + (
-            [["%d other%s" % (others, "" if others == 1 else "s"), "in run.h5 (/conditions/start)"]] if others else [])),
-                   title=False)
+        if others:
+            mine.append(["%d other%s" % (others, "" if others == 1 else "s"), "in run.h5 (/conditions/start)"])
+        flow.table(Table(["Instrument", "At the start (* = drive away from safe)"], mine), title=False)
     if run.events:
         flow.label("Approvals and alarms")
         flow.kv(run.events if detail < 2 else run.events[:6], 8.5, 64)
