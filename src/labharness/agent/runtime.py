@@ -3020,11 +3020,19 @@ class LabRuntime:
 
     @staticmethod
     def _analysis_lines(a: Dict[str, Any]) -> List[str]:
+        """The assessment, the next step and up to six rows' results, the one the assessment leads with among them,
+        and how many more there are (a power sweep's 16 rows once showed six, without a word of the rest)."""
         lines = ["assessment: " + a["assessment"], "next: " + a["next"]]
-        for s in a["series"][:6]:
+        told = [s for s in a["series"] if s["results"]]
+        shown = told[:6]
+        lead = next((s for s in told if s.get("lead")), None)
+        if lead is not None and not any(s is lead for s in shown):
+            shown = shown[:5] + [lead]
+        for s in shown:
             label = s["y"] + (" (" + s["group"] + ")" if s.get("group") else "")
-            if s["results"]:
-                lines.append("%s [%s]: %s" % (label, s["kind"], "; ".join("%s %s" % (r["name"], r["value"]) for r in s["results"][:5])))
+            lines.append("%s [%s]: %s" % (label, s["kind"], "; ".join("%s %s" % (r["name"], r["value"]) for r in s["results"][:5])))
+        if len(told) > len(shown):
+            lines.append("… and %d more rows (query_runs lists each row's results)" % (len(told) - len(shown)))
         return lines
 
     def analyze(self, run_id: str, column: Optional[str] = None, model: Optional[str] = None,

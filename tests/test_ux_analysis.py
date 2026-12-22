@@ -277,3 +277,19 @@ def test_a_forced_exponential_that_describes_nothing_is_never_resolved():
             continue
         assert s["kind"] == "no fit" and "the exponential fit doesn't describe these data" in s["summary"], s["summary"]
         assert "resolved" not in a["next"] and "Gs" not in a["assessment"], a["next"]
+
+# ------------------------------------------------------------------ A12a: a tool's reply says it left rows out
+
+
+def test_a_replys_rows_say_how_many_more_there_are_and_keep_the_leading_one():
+    """run_plan res_power_sweep (7 powers), analyze_run on 16: six 'vna.S21 (vna.power = …)' lines, -20 dBm among the
+    missing, and no word of the rest (runtime._analysis_lines took series[:6])."""
+    from labharness.agent.runtime import LabRuntime
+    noises = [(p, min(8.0, 0.03 * 10 ** ((-20 - p) / 20))) for p in range(-80, -15, 5)]   # 13 powers, 12 looked at
+    a = analyze_run(toy_vna_sweep(noises, seed=1), POWER, [S21], {"status": "done", "points": len(noises)})
+    rows = [ln for ln in LabRuntime._analysis_lines(a) if ln.startswith("vna.S21 (")]
+    assert len(rows) == 6
+    lead = next(s for s in a["series"] if s.get("lead"))
+    assert any(ln.startswith("vna.S21 (%s)" % lead["group"]) for ln in rows), (lead["group"], rows)
+    more = len([s for s in a["series"] if s["results"]]) - 6
+    assert LabRuntime._analysis_lines(a)[-1] == "… and %d more rows (query_runs lists each row's results)" % more
