@@ -1157,10 +1157,11 @@ class SafetyGate:
                 if problem:
                     return self._done(Result(False, "refused", key, value=target, message="refused: " + problem), "set", by)
                 unsure = self.unsure(inst)
-                # after a person's Stop (work_since) neither the envelope nor auto mode stands in for their yes: a
-                # stopped plan's on_abort once switched an output on and set 3 V, auto-approved, right after the Stop
+                # after a person's Stop (work_since) neither the envelope, auto mode nor a queue's approval stands in
+                # for their yes: a stopped plan's on_abort once switched an output on and set 3 V, auto-approved, right
+                # after the Stop, and a queued one ramped a gate to 8 V "(queue approval)"
                 stopped = self.stopped_since_work()
-                how = self._covered(inst, spec, target, envelope=not unsure and not stopped)
+                how = None if stopped else self._covered(inst, spec, target, envelope=not unsure)
                 dark = self._dark(inst, spec, target) if direct or how is None else ""
                 tripped, acts = self.trips(key, [target], stops="this change" if wait else "") \
                     if direct or how is None else ([], False)
@@ -1453,7 +1454,8 @@ class SafetyGate:
         if gen is not None and self._stop_gen != gen:   # stopped since the plan began
             return Result(False, "stopped", key, value=current, message="%s stays %s (%s)" % (
                 key, spec.show(current), self.stop_words()))
-        how = self._covered(inst, spec, target, envelope=False)
+        # after a Stop since the work began, no plan's or queue's approval covers it (ask declines it, unshown)
+        how = None if self.stopped_since_work() else self._covered(inst, spec, target, envelope=False)
         if how is None:
             request = ApprovalRequest("%sApprove drive change on %s?" % ("Undo: " if undo else "", inst.name), [
                 "%s; %s" % (self._describe_move(inst, spec, current, target), freezing)] + ([undo] if undo else []))
