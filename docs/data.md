@@ -373,7 +373,7 @@ A section with nothing to show yet still appears, with a line saying so.
       devices/<device>.pdf / .pptx          one per sample, always the latest
       history/2026-10-19_master.pdf         a dated copy for each day it changed
       index.csv                             every scan: date, device, measurement, status, key result, folder
-    queues/                                 a report of each queue's runs
+    queues/                                 a report of each queue's runs, under the name you gave the queue
     custom/                                 reports you ask for
 ```
 

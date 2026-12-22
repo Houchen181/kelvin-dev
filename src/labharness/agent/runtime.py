@@ -48,8 +48,8 @@ from ..monitor import Monitor, Watch
 from ..notify import Notifier
 from ..plans import Plan, PlanError, load_plan, variables_of, with_names
 from ..scanlibrary import Library
-from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, load_named, load_script_item, load_step, parse_item,
-                         save_named, saved_queues)
+from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, given_name, load_named, load_script_item, load_step,
+                         parse_item, save_named, saved_queues)
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
 from ..reports.pdf import unshown
 from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES
@@ -6254,8 +6254,8 @@ class LabRuntime:
         ran = [i.run_id for i in q.items if i.run_id and i.started and i.started >= started]
         if ran and self.auto_report != "off":   # one report of everything this queue measured, like a lab notebook page
             try:
-                self.report(ran, title="Queue of %s" % datetime.now().strftime("%d %b %Y"), fmt=self.auto_report,
-                            by="kelvin (automatic)", folder=self.reports_dir / "queues")
+                self.report(ran, title=given_name(q.name) or "Queue of %s" % datetime.now().strftime("%d %b %Y"),
+                            fmt=self.auto_report, by="kelvin (automatic)", folder=self.reports_dir / "queues")
             except Exception as e:
                 self.gate.log.write("report_failed", by="kelvin (automatic)", runs=len(ran), error=str(e)[:300])
         # the morning's account, from the record alone: done, stopped part-way with its data, not run, every alarm

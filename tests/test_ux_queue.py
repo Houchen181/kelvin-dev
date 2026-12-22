@@ -317,3 +317,28 @@ def test_queue_edit_takes_a_note_and_says_when_the_item_kept_its_own(tmp_path):
     assert said.startswith("changed B = 0.5 T\n") and "1. [waiting] step B = 0.5 T (go to 0.5 T)" in said, said
     assert rt.queue_edit(1, step(0.5), note="").startswith("changed B = 0.5 T\n") and rt.queue.items[0].note == ""
 
+
+# ------------------------------------------------------------------ QS9: the queue's name, in its report and after clear
+
+def test_the_queue_report_is_named_for_the_queue_and_clear_keeps_a_persons_name(tmp_path):
+    """Tomás's case: a queue renamed 'overnight MR vs T' was reported as …-Queue_of_22_Dec_2026.pdf, and after
+    queue_change clear the next items were '2026-12-22 09:09'."""
+    rt = queue_runtime(tmp_path, [True])
+    titles = []
+    rt.report = lambda runs, title="", **kw: titles.append(title) or "report"
+    rt.queue_add(SWEEP)
+    assert rt.queue_change("rename", name="overnight MR vs T") == "renamed overnight MR vs T"
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(60)                                               # its report comes as it ends
+    assert titles == ["overnight MR vs T"], titles
+    rt.queue_change("clear")
+    rt.queue_add(step(0.5))
+    assert rt.queue.name == "overnight MR vs T" and "name: overnight MR vs T" in rt.queue_show()
+    rt.queue_change("rename", name="")                                       # the minute's name: a new sequence's
+    rt.queue_change("remove", 1)
+    rt.queue_add(SWEEP)
+    rt.gate.approver = type(rt.gate.approver)([True])
+    titles.clear()
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(60)                                               # its report comes as it ends
+    assert titles and titles[0].startswith("Queue of "), titles

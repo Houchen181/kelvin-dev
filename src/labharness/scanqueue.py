@@ -68,6 +68,11 @@ def new_name(when: Optional[float] = None) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(when or None))
 
 
+def given_name(name: str) -> str:
+    """A sequence's name as a person gave it ("overnight MR vs T"); "" for the minute a new one gets (new_name)."""
+    return "" if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$", name or "") else (name or "")
+
+
 class _ItemDumper(_YamlDumper):
     """An item's YAML as a person writes one: a key per line, a mapping or list of plain values on one line
     ({VMAX: 2}), numbers as load_yaml reads them back (yamlio)."""
@@ -622,9 +627,13 @@ class ScanQueue:
             return item
 
     def clear_finished(self) -> int:
+        """Finished items out. A name a person gave the sequence stays for the items added next, though it empties
+        (they go on with it), as one given to an empty queue does; the minute's name is a new one's."""
         with self.lock:
             before = len(self.items)
             self.items = [i for i in self.items if i.status in ("waiting", "running")]
+            if not self.items and given_name(self.name):
+                self.name_kept = True
             self.save()
             return before - len(self.items)
 
