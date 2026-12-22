@@ -298,3 +298,16 @@ def test_a_list_settings_off_is_kept_as_off_in_the_plan_as_it_ran(rt):
     kept = yaml.safe_load(rundata.load(rt._run_dir(rt.pick_runs(last=1)[-1]), with_rows=False).plan_text)
     assert kept["after"] == {"smu.V": 0, "tc.heater_range": "off", "smu.output": False}   # a switch stays one
     assert kept["setup"]["tc.heater_range"] == "low"
+
+
+# ------------------------------------------------------------------ D18: export_run's event
+
+def test_export_runs_event_names_the_run_and_its_files(rt):
+    """recent_events after export_run said "agent: wrote  (None runs)": the line read an RO-Crate's fields."""
+    from labharness.agent.runtime import event_line
+    assert "done" in rt.run(IV)
+    run_id = rt.pick_runs(last=1)[-1]
+    datatools.export_run(rt, run_id, "csv")
+    e = [e for e in rt.gate.log.events() if e.get("type") == "export"][-1]
+    assert event_line(e).endswith("agent: exported %s: data.csv" % run_id), event_line(e)
+    assert "exported %s" % run_id in rt.events(5)

@@ -340,6 +340,8 @@ def event_line(e: Dict[str, Any]) -> str:
     elif kind == "backup":
         text = "backed up the records into %s (%s files copied%s)" % (
             e.get("folder"), e.get("copied"), ", %d problems" % len(e["problems"]) if e.get("problems") else "")
+    elif kind == "export" and e.get("run"):   # export_run: one run's files
+        text = "exported %s: %s" % (e.get("run"), ", ".join(e.get("files") or []) or "no file")
     elif kind == "export":
         text = "wrote %s (%s runs)" % (Path(str(e.get("path") or "")).name, e.get("runs"))
     elif kind == "entry":
