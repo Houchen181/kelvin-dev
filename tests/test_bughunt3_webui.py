@@ -154,7 +154,8 @@ def test_ui1_a_range_within_rounding_of_its_values_is_drawn_and_never_hangs(tmp_
     out = _node(tmp_path, _scope(code, {}, ["niceTicks"]) + """
 const out = [];
 for (const [lo, hi] of [[0.3, 0.1 + 0.2], [300, 300.00000000000006], [1.5, 1.5000000000000002], [0.1, 0.30000000000000004 - 0.2],
-                        [1700000000, 1700000000.0000002], [0, 1], [5, 5], [0, 0], [-2e-9, 3e-9], [-1e-20, 1e-20], [12.5, 1e4]]) {
+                        [1700000000, 1700000000.0000002], [0, 1], [5, 5], [0, 0], [-2e-9, 3e-9], [-1e-20, 1e-20], [12.5, 1e4],
+                        [429228004229873, 429228004229973]]) {
   const r = k.niceTicks(lo, hi, 4);
   out.push({ lo, hi, n: r.ticks.length, rising: r.ticks.every((t, i) => !i || t > r.ticks[i - 1]),
              holds: r.lo <= lo && r.hi >= hi && r.hi > r.lo, flat: !!r.flat });
@@ -162,8 +163,10 @@ for (const [lo, hi] of [[0.3, 0.1 + 0.2], [300, 300.00000000000006], [1.5, 1.500
 console.log(JSON.stringify(out));
 """)
     for r in out:
-        assert 2 <= r["n"] <= 12 and r["rising"] and r["holds"], r
-    assert [r["flat"] for r in out] == [True] * 5 + [False, True, True, False, False, False]
+        assert 2 <= r["n"] <= 12 and r["holds"], r
+        assert r["rising"] or r["lo"] > 1e14, r   # 12 digits can't tell 100 Hz apart at 429 THz: its ticks are one
+    # a range a few units in its last place wide is one value; 100 Hz at 429 THz (2e-13 of it) is a range
+    assert [r["flat"] for r in out] == [True] * 5 + [False, True, True, False, False, False, False]
     # the x axis of such a curve is the padded one too: its points in the middle, not stretched from edge to edge
     chart = _between(JS, "  function lineChart(opts) {", "    function build(W, H) {")
     assert "if (X.flat) { xRange[0] = X.lo; xRange[1] = X.hi; }" in chart

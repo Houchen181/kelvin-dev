@@ -836,8 +836,9 @@
   }
   function niceTicks(lo, hi, count) {
     // a range within rounding of its values (0.1 + 0.2 beside 0.3) is one value: its step would be under half a unit
-    // in the last place, which a sum never moves past
-    const flat = !(hi - lo > 1e-12 * Math.max(Math.abs(lo), Math.abs(hi)));
+    // in the last place, which a sum never moves past. A few units in the last place, no more: 100 Hz at 429 THz (an
+    // optical frequency in Hz) is a real range, its points spread across the plot
+    const flat = !(hi - lo > 16 * Number.EPSILON * Math.max(Math.abs(lo), Math.abs(hi)));
     if (flat) { const d = Math.abs(lo) * 0.1 || 1; lo -= d; hi += d; }
     const raw = (hi - lo) / count;
     const mag = Math.pow(10, Math.floor(Math.log10(raw)));
