@@ -2,6 +2,16 @@
 
 Every command Kelvin sends goes through one safety gate, whoever asks for it: Kelvin, another agent, or a person in Kelvin's portal. A person's own shell in the Terminal runs past it, as any terminal on the computer does ([below](#the-terminals-shells)).
 
+**For the lab's PI:** who may do what is set here ([a walk-through](quickstart.md#setting-up-a-lab-as-its-pi)).
+
+| Setting | Where | What it decides |
+|---|---|---|
+| **Lab owner's PIN** | Settings → **Instruments** | Until one is set, anyone at this computer can widen limits, turn on auto mode and unlock **Hands on the sample** ([below](#the-lab-owners-pin)) |
+| **Lab roles** | Beside the PIN | Owner, operator or trainee; an operator or the owner confirms a trainee's yes ([below](#lab-roles)) |
+| Limits | **Lab** → **Set up…** → **Limits…**; **Protect this device…** | The lab's and each device's; nothing passes them ([below](#protecting-the-sample)) |
+| Auto mode | Under the message box | Off at every start; once a PIN is set, only with it ([below](#auto-mode)) |
+| **Lab config history…**, **Where my notifications go** | Settings → **Instruments** | Every change, with who made it; each widening one sent to the owner ([below](#the-lab-configs-history)) |
+
 ## The rules
 
 Every command passes through the `SafetyGate`, both direct commands (`get`, `set`, `raw`) and the steps of a plan.

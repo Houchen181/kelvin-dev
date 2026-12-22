@@ -50,7 +50,7 @@ Then **Lab → Set up…** finds your instruments, and your Kelvin account gives
 
 ## Documentation
 
-[Using Kelvin](docs/portal.md) · [Instruments](docs/instruments.md) · [Plans, data and reports](docs/data.md) · [Safety](docs/safety.md) · [Other AI agents](docs/agents.md) · [Development](docs/development.md) · [iPhone](docs/ios.md) · [Vision](VISION.md)
+[Quick starts](docs/quickstart.md) · [Using Kelvin](docs/portal.md) · [Instruments](docs/instruments.md) · [Plans, data and reports](docs/data.md) · [Safety](docs/safety.md) · [Other AI agents](docs/agents.md) · [Development](docs/development.md) · [iPhone](docs/ios.md) · [Vision](VISION.md)
 
 From source (Python 3.10 or later):
 

@@ -3,6 +3,7 @@ kelvin_help ranks the passage about the question first, not the longest one that
 question about the lab as it is now to lab_status; the docs say what the code does (hahn_echo's tau, where a kept fit
 goes); the plan format the model reads has plan variables and sets:, and what on_abort does."""
 import asyncio
+import html
 import re
 from pathlib import Path
 
@@ -140,3 +141,44 @@ def test_lightfield_on_this_computer_is_said_once_to_each_chat(runtime, tmp_path
     with runtime.attributed({"chat": "c-graphene"}):
         assert "LightField is installed here" in runtime.lab_status()           # another chat hears it once
         assert "LightField is installed here" not in runtime.lab_status()
+
+
+# ------------------------------------------------------------------ H-quick: short quick starts, found where docs are
+
+def slug(heading):
+    """A heading's anchor, as GitHub makes it."""
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+
+
+def test_the_quick_starts_are_where_people_and_kelvin_help_look(runtime):
+    quick = doc("quickstart.md")
+    assert "quickstart.md" in guide.DOCS and "(docs/quickstart.md)" in (DOCS.parent / "README.md").read_text(
+        encoding="utf-8")
+    spec = (DOCS.parent / "packaging" / "kelvin.spec").read_text(encoding="utf-8")
+    assert all('"%s"' % name in spec for name in guide.DOCS)                   # the app carries what Help reads
+    assert [t["title"] for t in guide.topics() if t["where"].startswith("quickstart.md")] == [
+        "A first gate sweep with a lock-in", "Your own Python scripts", "Setting up a lab as its PI"]
+    assert len(quick.splitlines()) < 60                                          # short: the other pages have the rest
+    plan = re.search(r"```yaml\n(.*?)```", quick, re.S).group(1)
+    assert runtime.validate(plan).startswith("ok: gate_sweep, 201 points")      # the example is a plan that loads
+    first = lambda q: re.split(r"\n\n(?=\[)", guide.search(q))[0]               # noqa: E731
+    assert first("how do I measure a graphene device with a lock-in and a gate").startswith(
+        "[quickstart.md › Quick starts › A first gate sweep with a lock-in]")
+    assert "[quickstart.md › Quick starts › Your own Python scripts]" in guide.search(
+        "how do I make my script queue-safe overnight", 2)
+    assert "[quickstart.md › Quick starts › Setting up a lab as its PI]" in guide.search("what should a PI set up first")
+
+
+def test_the_quick_starts_name_what_the_portal_shows_and_link_what_is_there():
+    static = Path(labharness.__file__).parent / "web" / "static"
+    ui = html.unescape("".join(p.read_text(encoding="utf-8") for p in [static / "index.html"]
+                               + sorted(static.glob("*.js"))))
+    safety = doc("safety.md")
+    box = safety[safety.index("**For the lab's PI:**"):safety.index("## The rules")]
+    for name, text in (("quickstart.md", doc("quickstart.md")), ("safety.md", box)):
+        names = {n for n in re.findall(r"\*\*(.+?)\*\*", text) if not n.endswith((".", ",", ":")) and
+                 not n.startswith("Roles, ")}                                      # a step's own title isn't a button
+        assert len(names) > 8 and not sorted(n for n in names if n not in ui), name
+        for target, anchor in re.findall(r"\]\(([\w.]*)#([^)]+)\)", text):
+            headings = re.findall(r"^#+ (.+)$", doc(target or name), re.M)
+            assert anchor in {slug(h) for h in headings}, (name, target, anchor)

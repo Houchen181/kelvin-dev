@@ -13,7 +13,7 @@ from typing import Dict, List, Tuple
 
 HERE = Path(__file__).resolve().parent
 MAP = HERE / "data" / "portal.md"
-DOCS = ("portal.md", "safety.md", "data.md", "instruments.md", "agents.md", "hub.md")   # what people read
+DOCS = ("quickstart.md", "portal.md", "safety.md", "data.md", "instruments.md", "agents.md", "hub.md")   # people's
 MAX_PASSAGE = 1500
 _WORD = re.compile(r"[a-z0-9µ]+")
 _STOP = set("""a an and are as at be by can could do does for from has have how i if in into is it its me my no not of

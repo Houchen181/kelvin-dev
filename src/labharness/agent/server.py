@@ -451,8 +451,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
     def kelvin_help(question: str) -> str:
         """How Kelvin itself works and where things are in its portal, from Kelvin's own documentation: where a
         person approves, changes an instrument's limits, marks an instrument Kelvin added or a draft card reviewed,
-        protects a device, sets up instruments, queues runs, keeps skills; what auto mode allows. Look it up before
-        telling a person where to click."""
+        protects a device, sets up instruments, queues runs, keeps skills; what auto mode allows; quick starts (a first
+        gate sweep with a lock-in, the lab's own scripts, a lab set up by its PI). Look it up before telling a person
+        where to click."""
         return guide.search(question)
 
     @server.tool(annotations=READ, structured_output=False)
