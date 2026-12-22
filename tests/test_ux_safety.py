@@ -128,3 +128,62 @@ def test_auto_mode_still_approves_a_plan_whose_on_abort_stays_in_its_auto_range(
     report = engine.run(plan)
     assert report.status == "done", report.message
     assert not approver.requests
+
+
+# ------------------------------------------------------------------- S7. the notice after a Stop says what is on now
+
+def stop_notice(rt):
+    """A person's Stop, and its notice of what it left on (_after_stop, waited for)."""
+    rt.stop("human (portal)")
+    assert wait_until(lambda: (rt.incident or {}).get("kind") == "stop", 10)
+
+
+def test_the_notice_after_a_stop_drops_what_was_set_to_safe_since(tmp_path, monkeypatch):
+    """Tomás set magnet.B to 0 after a Stop, and lab_status still said "AFTER THE STOP …: still on: … magnet.B -1 T"
+    above "magnet: B 0 T". The notice says what is on now, by the latest readings, and goes once nothing is."""
+    from labharness.agent import runtime as module
+    monkeypatch.setattr(module, "LAB_STATUS_S", 0.0)                 # each look reads again: the field moves unasked
+    rt = runtime(tmp_path, [True, True, True])
+    assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 1.0).ok
+    rt.lab.instruments["magnet"].backend.state.update(B=-1.0, B_actual=-1.0)
+    stop_notice(rt)
+    assert "smu.V 1 V" in rt.incident_lines()[0] and "magnet.B -1 T" in rt.incident_lines()[0]
+    assert rt.gate.set("smu", "V", 0).ok
+    status = rt.lab_status()
+    assert "smu.V 1 V" not in status and "AFTER THE STOP" in status and "smu.output on" in status
+    rt.lab.instruments["magnet"].backend.state.update(B=0.5, B_actual=0.5)      # moved, still on: said as it is now
+    status = rt.lab_status()
+    assert "magnet.B 500 mT" in status and "-1 T" not in status, status
+    assert rt.gate.set("smu", "output", False).ok
+    rt.lab.instruments["magnet"].backend.state.update(B=0.0, B_actual=0.0)
+    status = rt.lab_status()
+    assert "AFTER THE STOP" not in status and rt.incident is None, status
+
+
+def test_hands_on_after_a_stop_leaves_only_what_it_kept_in_the_notice(tmp_path):
+    """Sam's notice said "still on: smu.V 8 V, smu.output on … magnet.B 500 mT" after Hands on had sent the smu to safe."""
+    rt = runtime(tmp_path, [True, True])
+    assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 1.0).ok
+    rt.lab.instruments["magnet"].backend.state.update(B=0.5, B_actual=0.5)
+    stop_notice(rt)
+    rt.hands_on("Sam")
+    status = rt.lab_status()
+    line = next(l for l in status.splitlines() if l.startswith("AFTER THE STOP"))
+    assert "magnet.B 500 mT" in line and "smu." not in line, line
+    rt.hands_off("Sam")
+
+
+# ------------------------------------------------------------------- Q1. one scan, one card
+
+def test_a_scan_that_writes_a_switch_as_a_word_asks_once_in_the_queue(tmp_path):
+    """Jordan's scan from the editor (smu.output: 'on', a quoted word) asked twice: the queue's card, then the plan's for
+    the same change. The queue granted the word "on"; the run, its values converted (engine.validate), checked True."""
+    rt = runtime(tmp_path, [True])                                   # one answer: a second card fails the item
+    rt.queue_add("plan: my first IV\nsetup:\n  smu.output: 'on'\nsweep:\n  smu.V:\n    from: 0\n    to: 1\n"
+                 "    points: 11\nmeasure:\n- smu.I\n")
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(60)
+    [item] = rt.queue.items
+    assert item.status == "done", item.message
+    [card] = rt.gate.approver.requests
+    assert card.title.startswith("Run the queue") and rt.lab.read("smu", "output") is True

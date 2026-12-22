@@ -5679,8 +5679,13 @@ class LabRuntime:
                     spec = self.lab.resolve(key)[1]
                     if spec.is_drive:
                         values.setdefault(key, []).append(spec.coerce(value))
-            for key, vals in values.items():
-                out.setdefault(key, []).extend(vals)
+            for key, vals in values.items():   # as the run checks them (engine.validate converts a plan's values): a
+                spec = self.lab.resolve(key)[1]   # scan's smu.output: 'on' was granted as the word, and asked again
+                for v in vals:
+                    try:
+                        out.setdefault(key, []).append(spec.coerce(v))
+                    except ValueError:   # refused by the queue's checks
+                        out.setdefault(key, []).append(v)
         return out
 
     def _queue_forecast(self, items: List[Item]) -> Any:
@@ -13428,6 +13433,7 @@ class LabRuntime:
     def incident_view(self) -> Optional[Dict[str, Any]]:
         """The card after a restart (or a person's Stop) as the viewer of this thread may read it (/api/state, phones
         through the Kelvin hub, the record): runs and queue items of unshared work it may not see go unnamed."""
+        lines = self.incident_lines()   # first: a Stop's notice with nothing left on goes by itself
         i = self.incident
         if not i:
             return None
@@ -13435,7 +13441,7 @@ class LabRuntime:
         return dict({k: v for k, v in i.items() if k != "marks"},
                     runs=["a run of unshared work" if r in runs else r for r in i.get("runs") or []],
                     queue=["an item of unshared work" if k in items else n for k, n in enumerate(i.get("queue") or [])],
-                    lines=self.incident_lines())
+                    lines=lines)
 
     def incident_lines(self) -> List[str]:
         """The restart's card in words (lab_status, notices); or, after a person's Stop, what it left on. Unshared work
@@ -13443,9 +13449,13 @@ class LabRuntime:
         i = self.incident
         if not i:
             return []
-        if i.get("kind") == "stop":
-            return ["still on: %s" % ", ".join(i["on"])] + (["put to safe: %s" % "; ".join(i["safe"])]
-                                                           if i["safe"] else [])
+        if i.get("kind") == "stop":   # what is on now: one set to safe since (by hand, Hands on) drops out
+            on = self._still_on(i["on"])
+            if not on and not i["safe"]:
+                self.incident = None   # nothing it left on is on any more: the notice goes by itself
+                return []
+            return (["still on: %s" % ", ".join(on)] if on else []) + (["put to safe: %s" % "; ".join(i["safe"])]
+                                                                       if i["safe"] else [])
 
         def named(names: List[str], unseen: int, what: str) -> str:
             return ", ".join(names + (["%d %s%s of unshared work" % (unseen, what, "" if unseen == 1 else "s")]
@@ -13474,6 +13484,41 @@ class LabRuntime:
         if i["watches"].get("dropped"):
             lines.append("watches not back: %s" % "; ".join(i["watches"]["dropped"]))
         return lines
+
+    def _still_on(self, entries: List[str]) -> List[str]:
+        """What a Stop's notice said was on (left_on's words), as the latest readings Kelvin has say it is now (a
+        look, a set, lab_status's refresh; nothing is asked): one back at safe since, or whose switch is off, drops out,
+        and one that moved is said where it is now (a notice once said magnet.B -1 T above "magnet: B 0 T"). An entry
+        Kelvin can't place or hasn't read stays as it was said."""
+        def latest(inst: Any, param: str) -> Any:
+            spec = inst.card.params.get(param)
+            if spec is None:
+                return None
+            if spec.get_cmd is None:
+                return inst._last.get(param)
+            got = inst.seen(param, math.inf)
+            return got[0] if got is not None else None
+        out = []
+        for entry in entries:
+            m = re.match(r"(\w+)\.(\w+) ", entry)
+            inst = self.lab.instruments.get(m.group(1)) if m else None
+            spec = inst.card.params.get(m.group(2)) if inst is not None else None
+            v = latest(inst, spec.name) if spec is not None and spec.is_drive else None
+            if v is None:
+                out.append(entry)
+                continue
+            there = latest(inst, spec.readback) if spec.readback and spec.ramp == "instrument" else None
+            switch = self.gate._switch_of(inst, spec)
+            state = latest(inst, switch.name) if switch is not None else None
+            if (spec.distance(v) == 0 and not reading_away(spec, there)) or \
+                    (state is not None and switch.distance(state) == 0):
+                continue
+            head = "%s.%s %s" % (inst.name, spec.name, spec.show(v))
+            if not (entry == head or entry.startswith(head + " (")):   # moved since: as it is now
+                entry = head + (" (%s %s)" % (spec.readback, inst.spec(spec.readback).show(there))
+                                if there is not None else "")
+            out.append(entry)
+        return out
 
     def incident_safe(self, by: str = "human") -> List[str]:
         """A person's answer to the restart's card: the outputs still on go to safe (as at Hands on: temperature,
