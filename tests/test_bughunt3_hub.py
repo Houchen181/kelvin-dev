@@ -21,7 +21,7 @@ PC = {"id": "urn:uuid:lab-pc", "name": "Lab PC", "platform": "win32", "version":
 ADA = {"email": "ada@example.org", "password": "correct horse"}
 
 
-# ------------------------------------------------------------------ hub-1: taking back, from a computer that never shared
+# ------------------------------------------------------------------ hub-1: a computer that never shared
 
 def test_a_computer_that_never_shared_takes_back_nothing_of_the_persons_other_computers(tmp_path, monkeypatch):
     """Ada shares from the lab PC and signs in on her laptop, where sharing stays off (the default): the laptop never
@@ -173,7 +173,8 @@ def sse(*events):
 
 
 def test_web_searches_through_gpt_and_gemini_are_charged_as_claudes_are():
-    search = {"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {"type": "search", "query": "x"}}
+    search = {"type": "web_search_call", "id": "ws_1", "status": "completed",
+              "action": {"type": "search", "query": "x"}}
     usage = {"input_tokens": 300, "output_tokens": 50, "input_tokens_details": {"cached_tokens": 0}}
     done = {"type": "response.completed", "response": {"status": "completed", "usage": usage, "output": [
         search, dict(search, id="ws_2"), {"type": "message", "content": [{"type": "output_text", "text": "hits"}]}]}}

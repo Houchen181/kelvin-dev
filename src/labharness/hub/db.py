@@ -993,12 +993,13 @@ class Hub:
         api_signin)."""
         email, inst = str(email or "").strip().lower(), str(installation or "")
         with self.connect() as con:
-            return con.execute("SELECT 1 FROM tokens t JOIN users u ON u.id = t.user_id WHERE u.email = ? AND"
-                               " t.installation_id = ? AND t.kind = 'app' UNION ALL SELECT 1 FROM audit a JOIN users u"
-                               " ON u.id = a.user_id WHERE u.email = ? AND a.actor = 'app' AND a.action IN ('signed in"
-                               " from Kelvin', 'connected') AND a.at > ? AND json_extract(a.detail, '$.installation') = ?"
-                               " LIMIT 1", (email, inst, email, time.time() - SIGNED_IN_LATELY, inst)).fetchone() \
-                is not None
+            row = con.execute("SELECT 1 FROM tokens t JOIN users u ON u.id = t.user_id WHERE u.email = ? AND"
+                              " t.installation_id = ? AND t.kind = 'app' UNION ALL SELECT 1 FROM audit a JOIN users u"
+                              " ON u.id = a.user_id WHERE u.email = ? AND a.actor = 'app' AND a.action IN"
+                              " ('signed in from Kelvin', 'connected') AND a.at > ?"
+                              " AND json_extract(a.detail, '$.installation') = ? LIMIT 1",
+                              (email, inst, email, time.time() - SIGNED_IN_LATELY, inst)).fetchone()
+        return row is not None
 
     def sign_out_app(self, token: Any, ip: Optional[str] = None) -> bool:
         """A Kelvin or a phone signs out: its token stops working at once."""
