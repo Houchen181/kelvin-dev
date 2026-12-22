@@ -64,3 +64,29 @@ def test_a_swept_set_point_never_holds_the_reading_its_readback_follows(rt):
     assert "tc.T_sample" not in held and "tc.setpoint" not in held, (said, held)
     rt.run("plan: gate at base\nsweep: {smu.V: {from: 0, to: 0.2, step: 0.1}}\nmeasure: [smu.I]\n")
     assert "tc.T_sample" in meta_of(rt, rt.pick_runs(last=1)[-1])["held"]   # held while the gate swept
+
+
+# ------------------------------------------------------------------ R17, R16b: kept fits in reports and the ELN
+
+OKAFOR = {"name": "R0_over_1pT", "model": "expression", "formula": "R0/(1+x/T0)", "params": ["R0", "T0"],
+          "values": [2993.2719987664927, 50.00274468423218], "errors": [0.3037257089815947, 0.00983817518556984],
+          "units": ["", ""], "x_unit": "K", "y_unit": "Ω", "chi2": 0.9241347794395911, "chi2_red": 0.0486386726,
+          "n": 21, "dof": 19, "weighted": 0, "held": [], "derived": [], "by": "agent",
+          "stored": "2026-12-22T09:15:39", "spec": {"model": "R0/(1+x/T0)", "x": "tc.T_sample", "y": "lockin.X / 1e-8"},
+          "x": [10.0, 100.0, 300.0], "y": [2500.0, 1000.0, 430.0], "fit": [2495.0, 997.0, 428.0]}
+
+
+def test_a_kept_fits_parameters_keep_their_errors_and_units_and_an_unweighted_one_says_its_residual_rms():
+    """Okafor: export_eln after fit_run gave '| R0 | 2993 |', '| T0 | 50.00 |' and '| reduced chi-squared | 0.04864 |'
+    for R0 = 2993.27 ± 0.30 Ω, T0 = 50.0027 ± 0.0098 K, an unweighted fit; Kenji's report said 'reduced chi-squared
+    5.706e-13' for one in volts."""
+    from labharness import fitting
+    from labharness.reports.collect import Collector
+    chart, table = Collector._kept_fit(dict(OKAFOR), fitting)
+    rows = dict((r[0], r[1]) for r in table.rows)
+    assert rows["R0"] == "2.9933 ± 0.0003 kΩ" and rows["T0"] == "50.003 ± 0.010 K", rows
+    assert "reduced chi-squared" not in rows and rows["residual rms"] == "210 mΩ", rows
+    assert "residual rms 210 mΩ" in chart.caption and "chi-squared" not in chart.caption
+    weighted = dict(OKAFOR, weighted=1, chi2_red=1.07, units=["Ω", "K"])
+    rows = dict((r[0], r[1]) for r in Collector._kept_fit(weighted, fitting)[1].rows)
+    assert rows["reduced chi-squared"] == "1.07" and "residual rms" not in rows

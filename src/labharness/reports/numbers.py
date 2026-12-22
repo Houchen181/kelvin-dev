@@ -5,6 +5,8 @@ fine). The run keeps every digit, in run.h5 and its fit results; only what a rep
 - its value to the same place, but to at most FIGURES significant figures; when that leaves the uncertainty below
   the last digit shown, the ± goes (1.500058 ± 0.000043 V -> 1.500 V);
 - a value without an uncertainty to BARE significant figures (signal / noise 524.9 -> 525);
+- a kept fit's parameter to KEPT figures, so its ± stays (R0 2993.27 ± 0.30 Ω -> 2.9933 ± 0.0003 kΩ, not 2.993 kΩ:
+  Okafor, 2026-12-22);
 - SI prefixes on compound units too: (1.010 ± 0.024)e-12 A/V -> 1.01 ± 0.02 pA/V."""
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from ..cards import si, si_parts
 
 FIGURES = 4     # most significant figures of a value shown with its uncertainty
 BARE = 3        # significant figures of a value shown without one
+KEPT = 6        # most significant figures of a kept fit's parameter with its uncertainty
 # results a report lists but does not lead with (its key numbers are centres, widths, slopes, a steady level)
 SECONDARY = {"background", "signal / noise", "noise (rms)", "intercept", "drift (slope)", "mean"}
 
@@ -65,9 +68,10 @@ def _bare(v: float) -> str:
 
 
 def shown(value: Optional[float], err: Optional[float] = None, unit: str = "",
-          scale: Optional[Tuple[float, str]] = None) -> str:
+          scale: Optional[Tuple[float, str]] = None, figures: int = FIGURES) -> str:
     """A value (and its uncertainty) in unit, as a report shows it; scale (divisor, shown unit, from prefixed()) puts
-    several values in one unit, as a line comparing them needs (1.01 then 1.00 pA/V, not 1.01 pA/V then 996 fA/V)."""
+    several values in one unit, as a line comparing them needs (1.01 then 1.00 pA/V, not 1.01 pA/V then 996 fA/V).
+    figures: the most significant figures shown with an uncertainty (KEPT for a kept fit's parameters)."""
     if value is None or not isinstance(value, (int, float)) or not math.isfinite(value):
         return "-"
     has_err = isinstance(err, (int, float)) and math.isfinite(err) and err > 0
@@ -76,21 +80,21 @@ def shown(value: Optional[float], err: Optional[float] = None, unit: str = "",
     tail = " " + u if u else ""
     if factor == 1.0 and v and (_lead(v) <= -4 or _lead(v) >= 6):   # no prefix for this unit: a power of ten
         exp = _lead(v)
-        inner = shown(v / 10 ** exp, e / 10 ** exp if e else None, "")
+        inner = shown(v / 10 ** exp, e / 10 ** exp if e else None, "", figures=figures)
         return ("(%s)e%d" % (inner, exp) if " ± " in inner else "%se%d" % (inner, exp)) + tail
     if e is None:
         text, top = _bare(v), _bare(v)
     else:
         place = _place(e)
-        if v and _lead(v, FIGURES) - place + 1 > FIGURES:   # the uncertainty is below the last digit shown
-            text = top = _round(v, _lead(v, FIGURES) - FIGURES + 1)
+        if v and _lead(v, figures) - place + 1 > figures:   # the uncertainty is below the last digit shown
+            text = top = _round(v, _lead(v, figures) - figures + 1)
         else:
             top = _round(v, place)
             text = "%s ± %s" % (top, _round(e, place))
     if scale is None and "e" not in top and abs(float(top)) >= 1000:   # rounded up into the next prefix: 996 fA/V
         bigger = prefixed(float(top) * factor, unit)                     # to 1000 fA/V reads 1.00 pA/V
         if bigger[0] != factor:
-            return shown(value, err, unit, bigger)
+            return shown(value, err, unit, bigger, figures)
     return text + tail
 
 

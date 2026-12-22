@@ -55,9 +55,38 @@ def _duration(seconds: Any) -> str:
 
 
 def _fit_value(value: Any, err: Any, unit: str) -> str:
-    """A kept fit's value as reports show it (numbers.py); a carrier type (electrons, holes) is a word."""
+    """A kept fit's value as reports show it (numbers.py), its ± kept (numbers.KEPT); a carrier type (electrons,
+    holes) is a word."""
     from .. import fitting
-    return fitting.fmt(value, err, unit) if unit in ("electrons", "holes") else numbers.shown(value, err, unit)
+    return fitting.fmt(value, err, unit) if unit in ("electrons", "holes") else \
+        numbers.shown(value, err, unit, figures=numbers.KEPT)
+
+
+def _goodness(f: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """How well a fit fits, as reports say it: a weighted fit's reduced chi-squared; an unweighted one's residual
+    rms in y's unit, as its chi-squared is only the data's scale (5.7e-13 in V: Kenji, 2026-12-22)."""
+    chi2 = f.get("chi2_red", f.get("chi2r"))
+    if f.get("weighted") is not None and not f.get("weighted"):
+        total, n = f.get("chi2"), f.get("n")
+        if _numbers(total) and _numbers(n) and n > 0 and total >= 0:
+            return "residual rms", numbers.shown((total / n) ** 0.5, None, str(f.get("y_unit") or ""))
+        return None
+    return ("reduced chi-squared", num(chi2)) if _numbers(chi2) else None
+
+
+def _param_units(f: Dict[str, Any]) -> List[str]:
+    """A kept fit's parameters' units; an expression's, where its form fixes them (units.model_units: R0/(1+x/T0)
+    has R0 in y's unit and T0 in x's), as the fit kept none."""
+    given = [str(u or "") for u in f.get("units") or []]
+    params = [str(p) for p in f.get("params") or []]
+    given += [""] * (len(params) - len(given))
+    if all(given) or f.get("model") != "expression":
+        return given
+    from .. import units
+    spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
+    found = units.model_units(str(f.get("formula") or spec.get("model") or ""), params, f.get("x_unit") or None,
+                              f.get("y_unit") or None)
+    return [u or found.get(p, "") for p, u in zip(params, given)]
 
 
 def _numbers(v: Any) -> bool:
@@ -88,9 +117,9 @@ def _fit_words(s: Dict[str, Any]) -> str:
     if isinstance(window, (list, tuple)) and len(window) == 2:
         bits.append("window %s to %s" % (num(window[0]), num(window[1])) if all(map(_numbers, window)) else
                     "window %s" % (window,))
-    chi2 = fit.get("chi2_red", fit.get("chi2r"))
-    if _numbers(chi2):
-        bits.append("reduced chi-squared %s" % num(chi2))
+    good = _goodness(fit)
+    if good:
+        bits.append("%s %s" % good)
     return ", ".join(bits[:1]) + (" (%s)" % "; ".join(bits[1:]) if len(bits) > 1 else "")
 
 
@@ -378,7 +407,7 @@ class Collector:
         name, model = str(f.get("name") or "fit"), str(f.get("model") or "model")
         x_key, y_key = str(spec.get("x") or "x"), str(spec.get("y") or name)
         who = "kept " + _stamp(f.get("by"), f.get("account"), f.get("stored"))
-        chi2 = f.get("chi2_red")
+        good = _goodness(f)
         failed = str(f.get("failed") or "")
         title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
         xs, ys = fitting.kept_points(f)
@@ -387,16 +416,16 @@ class Collector:
                       [Series(y_key, xs, ys), Series("fit", fx, fy, fit=True)],
                       "%sDashed: the %s fit “%s”, %s%s." % (
                           "Failed (%s): its numbers are no result. " % failed if failed else "", model, name, who,
-                          "; reduced chi-squared %s" % num(chi2) if _numbers(chi2) else ""))
+                          "; %s %s" % good if good else ""))
         held = set(f.get("held") or [])
         rows = [["failed", failed]] if failed else []
         rows += [[str(p), _fit_value(v, e, u or "") + (" (held)" if p in held else "")]
                  for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [],
-                                       f.get("units") or [])]
+                                       _param_units(f))]
         rows += [[str(d.get("name")), _fit_value(d.get("value"), d.get("error"), d.get("unit") or "")]
                  for d in f.get("derived") or [] if isinstance(d, dict)]
-        if _numbers(chi2):
-            rows.append(["reduced chi-squared", num(chi2)])
+        if good:
+            rows.append(list(good))
         window = ["where %s" % spec["where"]] if spec.get("where") else []
         if isinstance(spec.get("x_range"), list):   # [low, high], either end open
             lo, hi = (list(spec["x_range"]) + [None, None])[:2]
