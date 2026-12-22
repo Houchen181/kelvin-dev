@@ -854,12 +854,23 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         turn, eturn = (chosen["values"][0], chosen["errors"][0]) if chosen["model"] == "quadratic" else \
             (chosen["values"][2], chosen["errors"][2])
         what = "π time" if protocol == "rabi" else "half period"
+        top = float(xs_s[-1])
         out["kind"] = "structured"
-        out["summary"] = "%s turns at %s = %s, but less than ~1.5 periods of the %s oscillation lie in the sweep: " \
-                         "too few to fit" % (y_name, x_name, _fmt_pm(turn, eturn, x_unit), protocol)
-        res("turn at " + x_name, turn, eturn, x_unit)
-        out["flags"].append("less than ~1.5 periods lie in the sweep: extend %s to at least 3× the apparent %s (to "
-                            "~%s)" % (x_name, what, si(3 * abs(turn), x_unit)))
+        # a turn only well inside the sweep (a step and twice its error from either end), whose 3× reaches past its
+        # end: a vertex outside the sweep or at its start (where the cosine starts at its top) is none, and a Rabi
+        # swept to 120 ns was asked to "extend" tau to 167 ns from one at -56 ns
+        margin = max(step, 2 * eturn) if math.isfinite(eturn) else math.inf
+        if xs_s[0] + margin < turn < top - margin and 3 * turn > top:
+            out["summary"] = "%s turns at %s = %s, but less than ~1.5 periods of the %s oscillation lie in the " \
+                             "sweep: too few to fit" % (y_name, x_name, _fmt_pm(turn, eturn, x_unit), protocol)
+            res("turn at " + x_name, turn, eturn, x_unit)
+            out["flags"].append("less than ~1.5 periods lie in the sweep: extend %s to at least 3× the apparent %s "
+                                "(to ~%s)" % (x_name, what, si(3 * turn, x_unit)))
+        else:
+            out["summary"] = "%s doesn't turn inside the sweep (%s up to %s): less than ~1.5 periods of the %s " \
+                             "oscillation lie in it, too few to fit" % (y_name, x_name, si(top, x_unit), protocol)
+            out["flags"].append("less than ~1.5 periods lie in the sweep: extend %s to at least 3× the sweep's end "
+                                "(to ~%s): its first turn lies beyond it" % (x_name, si(3 * top, x_unit)))
         return out
 
     best_peak = max((candidates[m] for m in PEAKS if m in candidates), key=lambda f: f["r2"], default=None)

@@ -297,6 +297,23 @@ def test_a_rabi_with_too_few_turns_asks_for_a_longer_tau_never_a_parabola():
     assert "less than ~1.5 periods" in a["assessment"] and "curvature" not in a["next"], a["next"]
     assert a["next"].startswith("Extend pg.tau to at least 3× the apparent π time (to ~5"), a["next"]
 
+
+@pytest.mark.parametrize("top, seed", [(120e-9, 5), (130e-9, 8), (170e-9, 6)])
+def test_a_rabi_short_of_its_first_turn_asks_for_tau_past_the_sweeps_end(top, seed):
+    """Swept to 120 ns, a 2.83 MHz Rabi (π time 177 ns) 'turns at pg.tau = -56 ± 14 ns ... (to ~167.4 ns)'; to 170 ns,
+    at '3.1 ± 3.0 ns ... (to ~9.207 ns)': a parabola's vertex outside the sweep or at its start, where the cosine starts
+    at its top, and a target at or below the sweep's own end."""
+    rng = np.random.default_rng(seed)
+    taus = np.linspace(0, top, 41)
+    contrast = 1 - 0.1 * 0.5 * (1 - np.cos(2 * math.pi * 2.83e6 * taus) * np.exp(-taus / 1.5e-6))
+    rows = [{"i": i, "pg.tau": t, "counter.contrast": float(c + rng.normal(0, 0.002 if seed != 8 else 0.003))}
+            for i, (t, c) in enumerate(zip(taus, contrast))]
+    a = analyze_run(rows, TAU, [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
+                    {"status": "done", "points": 41, "protocol": "rabi"})
+    (s,) = a["series"]
+    assert "turns at" not in s["summary"] and "doesn't turn inside the sweep" in s["summary"], s["summary"]
+    assert a["next"].startswith("Extend pg.tau to at least 3× the sweep's end (to ~%.0f ns)" % (3e9 * top)), a["next"]
+
 # ------------------------------------------------------------------ A8: a forced model the data don't support
 
 
