@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import struct
+import threading
 import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -50,23 +51,27 @@ _SAME = {"μ": "µ", "\u00a0": " ", "\u2009": " ", "\u202f": " "}
 _FACES: Dict[bool, Dict[str, Any]] = {}
 _SIZED: Dict[Tuple[str, bool, int, int], Any] = {}
 _EM = 64.0   # the glyphs' own size in pixels (the file says it)
+_LOADING = threading.Lock()   # two chats' first plots at once: both faces are there before either is used
 
 
 def _face(bold: bool = False) -> Dict[str, Any]:
     """{char: (advance, left, top, coverage 0..1)} at the glyphs' own size; left and top from the pen on the
     baseline."""
     global _EM
-    if not _FACES:
-        import base64
-        import json
-        import numpy as np
-        d = json.loads((Path(__file__).parent / "data" / "plotfont.json").read_text(encoding="utf-8"))
-        _EM = float(d["em"])
-        for b in (False, True):
-            f = d["bold" if b else "regular"]
-            blob = zlib.decompress(base64.b64decode(f["coverage"]))
-            _FACES[b] = {c: (adv, left, top, np.frombuffer(blob, np.uint8, w * h, off).reshape(h, w) / np.float32(255)
-                             if w * h else None) for c, adv, left, top, w, h, off in f["glyphs"]}
+    with _LOADING:
+        if not _FACES:
+            import base64
+            import json
+            import numpy as np
+            d = json.loads((Path(__file__).parent / "data" / "plotfont.json").read_text(encoding="utf-8"))
+            faces = {}
+            for b in (False, True):
+                f = d["bold" if b else "regular"]
+                blob = zlib.decompress(base64.b64decode(f["coverage"]))
+                faces[b] = {c: (adv, left, top, np.frombuffer(blob, np.uint8, w * h, off).reshape(h, w)
+                                / np.float32(255) if w * h else None) for c, adv, left, top, w, h, off in f["glyphs"]}
+            _EM = float(d["em"])
+            _FACES.update(faces)
     return _FACES[bold]
 
 
@@ -97,7 +102,8 @@ def _sized(c: str, bold: bool, px: float, quarter: int) -> Tuple[int, int, Any]:
     """A glyph's coverage on the canvas at an em of px canvas pixels, the pen a quarter-pixel into its pixel: (left,
     top, coverage) from the pen's pixel on the baseline; None for a blank."""
     key = (c, bold, int(round(px * 8)), quarter)
-    if key not in _SIZED:
+    got = _SIZED.get(key)   # one look: another thread may clear it between two
+    if got is None:
         import numpy as np
         if len(_SIZED) > 20000:
             _SIZED.clear()
@@ -107,8 +113,8 @@ def _sized(c: str, bold: bool, px: float, quarter: int) -> Tuple[int, int, Any]:
         ix, iy = math.floor(x), math.floor(y)
         a = None if cov is None else np.clip(_area(cov.shape[0], s, y - iy) @ cov @ _area(cov.shape[1], s, x - ix).T,
                                              0, 1)
-        _SIZED[key] = (ix, iy, a)
-    return _SIZED[key]
+        got = _SIZED[key] = (ix, iy, a)
+    return got
 
 # ------------------------------------------------------------------ drawing
 
@@ -136,10 +142,13 @@ class Canvas:
         dy, dx = np.mgrid[-k:k + 1, -k:k + 1]
         inside = dx * dx + dy * dy <= r * r + 0.25
         dx, dy = dx[inside], dy[inside]
-        xi = np.rint(xs).astype(np.int64)[:, None] + dx[None, :]
-        yi = np.rint(ys).astype(np.int64)[:, None] + dy[None, :]
-        ok = (xi >= 0) & (xi < self.px.shape[1]) & (yi >= 0) & (yi < self.px.shape[0])
-        self.px[yi[ok], xi[ok]] = _rgb(color)
+        xs, ys = np.rint(xs).astype(np.int64), np.rint(ys).astype(np.int64)
+        step = max(1, 2_000_000 // dx.size)   # a few million pixels at a time: a long noisy trace's index arrays stay
+        for i in range(0, len(xs), step):     # tens of MB, never GB
+            xi = xs[i:i + step, None] + dx[None, :]
+            yi = ys[i:i + step, None] + dy[None, :]
+            ok = (xi >= 0) & (xi < self.px.shape[1]) & (yi >= 0) & (yi < self.px.shape[0])
+            self.px[yi[ok], xi[ok]] = _rgb(color)
 
     def line(self, points: Sequence[Tuple[float, float]], color: str, width: float = 1.0,
              dashed: bool = False) -> None:

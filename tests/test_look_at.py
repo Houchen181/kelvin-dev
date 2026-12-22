@@ -104,3 +104,26 @@ def test_the_font_and_the_png_writer():
     assert pictures.measure("Ω→", 14, bold=True) > 0
     assert pictures.png(np.zeros((2, 3), np.uint8))[:8] == b"\x89PNG\r\n\x1a\n"
     assert pictures.grid_of([{"a": 1, "b": 1, "z": 2}, {"a": 1, "b": "x", "z": 3}], "a", "b", "z") is None
+
+
+def test_the_font_loads_once_for_plots_drawn_at_the_same_moment(monkeypatch):
+    """Two chats' first plots at once: a bold title asked while the regular face was being read once raised
+    KeyError(True)."""
+    pytest.importorskip("numpy")
+    import threading
+    import time
+    monkeypatch.setattr(pictures, "_FACES", {})
+    errors = []
+
+    def draw(bold, after):
+        time.sleep(after)   # spread over the font's reading (~0.1 s): some come while it is half read
+        try:
+            assert pictures.measure("Title µV", 14, bold=bold) > 0
+        except Exception as e:
+            errors.append(repr(e))
+    threads = [threading.Thread(target=draw, args=(i % 2 == 1, i * 0.004)) for i in range(60)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == [] and set(pictures._FACES) == {False, True}
