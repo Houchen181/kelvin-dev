@@ -1,5 +1,6 @@
 """The hub's findings of the third bug hunt, each as its repro showed it: a computer that never shared taking back what
-the person's other computers share, and a reset that couldn't lift the hold strangers' wrong passwords put on an email."""
+the person's other computers share, a reset that couldn't lift the hold strangers' wrong passwords put on an email,
+and password checks on the account page without a limit."""
 import re
 
 import pytest
@@ -10,7 +11,7 @@ pytest.importorskip("mcp")
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from test_hub_web import make  # noqa: E402
+from test_hub_web import csrf, make, register  # noqa: E402
 from test_hubsync import chat, portal, sign_in, the_hub  # noqa: E402
 
 PC = {"id": "urn:uuid:lab-pc", "name": "Lab PC", "platform": "win32", "version": "0.3.58"}
@@ -87,3 +88,29 @@ def test_a_computer_signed_out_lately_still_signs_in_while_strangers_guess(tmp_p
     r = client.post("/api/signin", json=dict(ADA, installation=dict(PC, id="urn:uuid:new-laptop")))
     assert r.status_code == 429                                # a computer it never signed in on waits the hour
 
+
+# ------------------------------------------------------------------ hub-3: the account page's password checks
+
+def test_the_account_pages_password_checks_count_wrong_ones_as_signing_in_does(tmp_path):
+    """Change password and Delete account check the current password: a session (perhaps a stolen cookie) can't guess
+    it there faster than at sign-in, nor keep the hub's threads hashing."""
+    hub, client = make(tmp_path, sharing=False)
+    register(client)
+    token = csrf(client.get("/account"))
+    for _ in range(10):
+        r = client.post("/account/password", data={"csrf": token, "old": "a guess", "new": "a newer horse"})
+        assert r.status_code == 400 and "Wrong email or password" in r.text
+    r = client.post("/account/password", data={"csrf": token, "old": "correct horse", "new": "a newer horse"})
+    assert r.status_code == 400 and "Too many tries" in r.text           # even the right one waits now
+    r = client.post("/account/delete", data={"csrf": token, "password": "correct horse", "sure": "yes"})
+    assert r.status_code == 400 and "Too many tries" in r.text
+    assert hub.authenticate(ADA["email"], "correct horse")["id"] == 1    # unchanged, and not deleted
+
+    hub2, other = make(tmp_path / "other", sharing=False)
+    register(other)
+    token = csrf(other.get("/account"))
+    for _ in range(10):
+        r = other.post("/account/delete", data={"csrf": token, "password": "a guess", "sure": "yes"})
+        assert r.status_code == 400 and "Wrong email or password" in r.text
+    r = other.post("/account/delete", data={"csrf": token, "password": "correct horse", "sure": "yes"})
+    assert r.status_code == 400 and "Too many tries" in r.text

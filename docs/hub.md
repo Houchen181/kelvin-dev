@@ -273,7 +273,7 @@ Kelvin accepts a hub address on the internet only with https.
 
   | What | Limit |
   |---|---|
-  | Signing in on the hub's pages, and the password on the connect page | 10 failures in 15 minutes, per email and per address |
+  | Signing in on the hub's pages, the password on the connect page, and the current password for **Change password** and **Delete account** on the account page | 10 failures in 15 minutes, per email and per address (the account page's, per email) |
   | Signing in to Kelvin (`/api/signin`) | 10 failures in 15 minutes, per email and computer (its installation id) and per address, so strangers elsewhere can't lock a person out of their own computer; past 30 failures an hour for an email, only computers the account is signed in on, or signed in on in the last 30 days, still try. A reset by mail lifts that hold |
   | New accounts | 20 an hour per address |
   | Reset mails | 20 an hour per address |
@@ -282,7 +282,7 @@ Kelvin accepts a hub address on the internet only with https.
   | Exports | one per person per 10 minutes |
   | Syncs and uploads | 3 of one person's at once; more get a 429 at once. Each waits at most 10 seconds for that person's other sync or upload, then gets a 429 |
 
-  Account-page forms have none. One person's flood of syncs or uploads never takes the worker threads from anyone else, and all syncs and uploads together hold at most 16 of the hub's 40 worker threads (the rest wait their turn without one), so pages and sign-ins always have threads left. A sync's JSON is read in a worker thread, never on the event loop.
+  The account page's other forms have none. One person's flood of syncs or uploads never takes the worker threads from anyone else, and all syncs and uploads together hold at most 16 of the hub's 40 worker threads (the rest wait their turn without one), so pages and sign-ins always have threads left. A sync's JSON is read in a worker thread, never on the event loop.
 - **Request bodies** are capped as they stream in: forms at 64 kB, token trades at 16 kB, one sync at 64 MB.
 - **Uploads:**
   - refused (403) while `run_files` is off;

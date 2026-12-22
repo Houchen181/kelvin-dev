@@ -1036,9 +1036,20 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         await call(hub.set_profile, sess["user"]["id"], f.get("name"), f.get("orcid"))
         return RedirectResponse("/account?note=profile", 303)
 
+    async def checked(key: str, fn: Any, *args: Any) -> Any:
+        """A form that checks the person's password: wrong ones count as at sign-in, so a session can't guess it."""
+        if signin_tries.blocked(key):
+            raise HubError("Too many tries. Wait 15 minutes, or reset your password.")
+        try:
+            return await call(fn, *args)
+        except HubError as err:
+            if str(err).startswith("Wrong email or password"):
+                signin_tries.hit(key)
+            raise
+
     async def password(request: Request, sess: Dict[str, Any], f: Dict[str, str]) -> Response:
-        await call(hub.change_password, sess["user"]["id"], f.get("old"), f.get("new"), request.cookies.get(COOKIE),
-                   ip_of(request))
+        await checked("signin:" + sess["user"]["email"], hub.change_password, sess["user"]["id"], f.get("old"),
+                      f.get("new"), request.cookies.get(COOKIE), ip_of(request))
         return RedirectResponse("/account?note=password", 303)
 
     async def make_lab(request: Request, sess: Dict[str, Any], f: Dict[str, str]) -> Response:
@@ -1060,7 +1071,8 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
     async def delete_account(request: Request, sess: Dict[str, Any], f: Dict[str, str]) -> Response:
         if f.get("sure") != "yes":
             raise HubError("Tick the box to confirm that you want your account deleted.")
-        await call(hub.authenticate, sess["user"]["email"], f.get("password"), ip_of(request))
+        await checked("signin:" + sess["user"]["email"], hub.authenticate, sess["user"]["email"], f.get("password"),
+                      ip_of(request))
         await call(hub.delete_user, sess["user"]["id"], "user", ip_of(request))
         response = page("Your account is deleted", '<p>Your account and everything your Kelvins shared to the hub '
                                                    'are gone. Thanks for trying the hub.</p>')
