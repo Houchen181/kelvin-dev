@@ -358,3 +358,26 @@ def test_a_duty_cycle_just_over_the_limit_is_told_apart_from_it():
     seq = pulses.build("rabi", {"tau": 3.03e-6, "t_wait": 0, "t_laser": 3e-6})
     (said,) = [p for p in pulses.check(seq) if "microwave is on" in p]
     assert "on 50.1% of the time, above the lab's 50% limit" in said, said
+
+# ------------------------------------------------------------------ A21: a settle shorter than the lock-in's tc
+
+
+@pytest.mark.parametrize("settle, lags", [(0.1, True), (1.6, False)])
+def test_a_settle_shorter_than_five_lock_in_time_constants_is_told(settle, lags):
+    """Kenji's plan with lockin.tc 0.3 s and settle 0.1 s ran without a word: a pump-probe decay smeared along its
+    delay axis."""
+    from labharness import RunEngine, SafetyGate, ScriptedApprover
+    from labharness.clock import SimClock
+    from labharness.plans import load_plan
+    from simlab import build_virtual_lab
+    engine = RunEngine(SafetyGate(build_virtual_lab(clock=SimClock(), seed=3), ScriptedApprover([True] * 5)))
+    plan = ("plan: scan\nsetup: {lockin.tc: 0.3}\nsweep: {stage.position: {from: 10, to: 11, points: 6}}\n"
+            "settle: %s\nmeasure: [lockin.X]" % settle)
+    why, told = engine.checked(load_plan(plan))
+    said = [t for t in told if "lockin.tc" in t]
+    assert why is None and bool(said) == lags, told
+    if lags:
+        assert said[0].startswith("settle 0.1 s is under 5 × lockin.tc (5 × 300 ms = 1.5 s): each reading still "
+                                  "lags the step before it"), said
+        r = engine.run(plan)
+        assert r.status == "done" and any("lockin.tc" in i for i in r.analysis["issues"]), r.analysis["issues"]

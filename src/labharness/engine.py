@@ -873,7 +873,9 @@ class RunEngine:
         """What refuses this plan before anything is asked or set, read now: the plan itself (validate), the
         instruments it uses (preflight, for what it needs of them: needs), and its preconditions. (why it is refused,
         None when it may go on; what it is told: readings that failed which it doesn't need). Only reads. fresh: ask
-        an instrument that passed lately again (by default when the plan drives the sample: it checks them now)."""
+        an instrument that passed lately again (by default when the plan drives the sample: it checks them now). Told
+        too: a measured instrument's time constant (a lock-in's) that the settle after each step doesn't cover five
+        times over, so each reading still lags the step before it (a pump-probe decay smeared along its delay)."""
         errors = self.validate(plan)
         if errors:
             return "plan invalid: " + "; ".join(errors[:5]), []
@@ -888,6 +890,26 @@ class RunEngine:
         stop += self.read_needed([i for i in needs if i not in plan.requires], needs)
         if stop:
             return "preflight failed: " + "; ".join(stop), told
+        inner = next((a for a in reversed(plan.axes) if a.kind == "instrument"), None)
+        hold = inner.settle if inner is not None and inner.settle is not None else plan.settle
+        set_up = {(s.instr, s.param): s.value for s in plan.setup}
+        for name in dict.fromkeys(i for i, _ in plan.measure) if inner is not None and hold else ():
+            inst = self.lab.instruments.get(name)
+            spec = next((p for p in inst.card.params.values() if p.name in ("tc", "time_constant") or
+                         p.label.lower() == "time constant"), None) if inst is not None else None
+            if spec is None:
+                continue
+            try:
+                value = set_up[(name, spec.name)] if (name, spec.name) in set_up else self.lab.read(name, spec.name)
+                text = str(spec.show(value) if not isinstance(value, str) else value).replace("us", "µs")
+                number, unit = re.match(r"\s*([-+0-9.eE]+)\s*(\S*)", text).groups()
+                seconds = float(number) * {"s": 1.0, "ms": 1e-3, "µs": 1e-6, "ks": 1e3}[unit or "s"]
+            except Exception:   # not read now, or no time it gives: nothing told
+                continue
+            if hold < 5 * seconds:
+                told = list(told) + ["settle %s is under 5 × %s.%s (5 × %s = %s): each reading still lags the step "
+                                     "before it; settle ≥ %s" % (num(hold) + " s", name, spec.name, text,
+                                                                 num(5 * seconds) + " s", num(5 * seconds) + " s")]
         return self._preconditions_problem(plan), told
 
     def _preconditions_problem(self, plan: Plan) -> Optional[str]:
