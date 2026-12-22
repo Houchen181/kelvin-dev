@@ -250,11 +250,34 @@ def test_a_run_a_person_started_from_the_portal_is_theirs_not_the_agents(tmp_pat
     assert rundata.meta(rt._run_dir(run_id))["operator"] == "human (portal)"   # the report says "started by" it
     started = [e for e in rt.gate.log.events() if e.get("type") == "run_start" and e.get("run") == run_id]
     assert started and started[0]["by"] == "human (portal)", started
+    ended = [e for e in rt.gate.log.events() if e.get("type") == "run_end" and e.get("run") == run_id]
+    assert ended and ended[0]["by"] == "human (portal)", ended              # ended by whom it started by
     rt.queue_add(SWEEP)
     rt.gate.approver = ScriptedApprover([True])
     assert rt.queue_start().startswith("queue started")                      # the agent's start: the agent's run
     wait_until(lambda: rt.queue.state != "running", 60)
     assert rundata.meta(rt._run_dir(rt.queue.items[-1].run_id))["operator"] == "agent"
+    last = rt.queue.items[-1].run_id
+    ended = [e for e in rt.gate.log.events() if e.get("type") == "run_end" and e.get("run") == last]
+    assert ended and ended[0]["by"] == "agent", ended
+
+
+def test_a_script_a_person_ran_from_the_portal_starts_and_ends_as_theirs(lab, folder, tmp_path):
+    """The review's case: run_start was the person's, run_end still the agent's, so the lab record by actor showed a
+    run that started and never ended, and one that ended with no start."""
+    write(folder, "iv.py", IV)
+    rt = script_runtime(lab, folder, tmp_path, timeout=30)
+    asked, done = cards(rt)
+    try:
+        rt.queue_run_now(["script: iv.py"], by="human (portal)")
+        wait_until(lambda: rt.queue.state != "running", 60)
+    finally:
+        done.set()
+    run_id = rt.queue.items[0].run_id
+    assert run_id, [(i.name, i.status, i.message) for i in rt.queue.items]
+    by = {e["type"]: e.get("by") for e in rt.gate.log.events()
+          if e.get("type") in ("run_start", "run_end") and e.get("run") == run_id}
+    assert by == {"run_start": "human (portal)", "run_end": "human (portal)"}, by
 
 
 # ------------------------------------------------------------------ QS7: the card says what Kelvin's read found

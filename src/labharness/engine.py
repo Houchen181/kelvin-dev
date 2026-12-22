@@ -1607,8 +1607,9 @@ class RunEngine:
             except Exception as e:   # its folder's drive went away, a full disk: said, and people hear of it
                 saved = False
                 warnings.append(self._unwritten(rec, e, ended=True))
-            gate.log.write("run_end", by=gate.operator, run=rec.run_id, status=status, reason=reason, points=n,
-                           duration_s=round(duration, 3), uuid=rec.meta.get("uuid"), sha256=rec.sha256)
+            gate.log.write("run_end", by=rec.meta.get("operator") or gate.operator, run=rec.run_id, status=status,
+                           reason=reason, points=n, duration_s=round(duration, 3), uuid=rec.meta.get("uuid"),
+                           sha256=rec.sha256)   # by whom its run_start is: who started the queue that ran it
             self._emit(event="end", run_id=rec.run_id, status=status, done=n, total=max(plan.points, n))
             told = True
         finally:
