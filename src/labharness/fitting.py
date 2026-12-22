@@ -1178,8 +1178,8 @@ def _significance(np: Any, out: Dict[str, Any], model: Model, x: Any, y: Any, si
 
 
 def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
-    """What a model's own numbers say about the points: a line narrower than the step between them, an oscillation
-    faster than they can follow, a feature placed outside them."""
+    """What a model's own numbers say about the points: a line only a step or two wide, an oscillation faster than
+    they can follow, a feature placed outside them."""
     if x.size < 2:
         return
     values = {p["name"]: p for p in out["params"]}
@@ -1187,14 +1187,10 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
     lo, hi = float(x.min()), float(x.max())
     for name in ("fwhm", "w1", "w2"):
         prm = values.get(name)
-        if model.name not in PEAK_MODELS or not prm or prm["held"] or abs(prm["value"]) >= 2 * step:
-            continue
-        if abs(prm["value"]) < step:
-            out["warnings"].append("%s is narrower than the step between points: the fit follows a single point, so "
-                                   "the width (and Q) is not measured" % name)
-        else:
-            out["warnings"].append("%s is only %.1f steps between points: under-resolved, use a finer step"
-                                   % (name, abs(prm["value"]) / step))
+        if model.name not in PEAK_MODELS or not prm or prm["held"] or not step <= abs(prm["value"]) < 2 * step:
+            continue   # (narrower than one step: the fit failed, _failed)
+        out["warnings"].append("%s is only %.1f steps between points: under-resolved, use a finer step"
+                               % (name, abs(prm["value"]) / step))
     f = values.get("f")
     if model.name == "damped_cosine" and f and f["value"] > 0:
         if f["value"] * step > 0.25:
@@ -1212,7 +1208,8 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
 
 def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optional[str]:
     """Why a fit is no result, or None: it did not converge, the data can't fix its parameters, it fits worse than
-    a flat line, or what it is for (a width, a time, a place: the model's `must`) is not determined by the data."""
+    a flat line, or what it is for (a width, a time, a place: the model's `must`) is not determined by the data: a
+    line narrower than the step between points follows a single one (a noise spike's "Q of 3e5")."""
     if not sol.converged:
         return "it did not converge"
     if sol.rank < len(out["free"]):
@@ -1222,12 +1219,17 @@ def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optiona
         return "its errors could not be worked out"
     if out["r2"] < 0:
         return "it fits worse than a flat line"
-    span = float(_np().ptp(x)) or 1.0
+    np = _np()
+    span = float(np.ptp(x)) or 1.0
+    step = _step(np, x) if x.size > 1 else 0.0
     for p in free:
         if p["name"] not in model.must:
             continue
         if (p["error"] > span) if p["name"] in LOCATIONS else (p["error"] > abs(p["value"])):
             return "%s is not determined by the data (%s)" % (p["name"], fmt(p["value"], p["error"], p["unit"]))
+        if model.name in PEAK_MODELS and p["name"] in ("fwhm", "w1", "w2") and abs(p["value"]) < step:
+            return "%s is narrower than the step between points: the fit follows a single point, so the width%s is " \
+                   "not measured" % (p["name"], " (and Q)" if out.get("x_unit") == "Hz" else "")
     return None
 
 

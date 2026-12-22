@@ -23,6 +23,8 @@ It says only what the data support:
 - the rows of a run (a trace at each field, a sweep at each temperature) are fitted with one model, so a change along
   the outer loop is the sample's, not the fits' (a Lorentzian on one row and a Gaussian on the next made a 14 % "drop"
   in Q), and a line that moves out of the window is said to;
+- a model a person asks for that the points don't support (a Lorentzian on one noise spike) gives no numbers, and its
+  rows no trend ("noise-limited at -80 dBm: average more");
 - what the run measured sets what is looked for and what leads: a pulse protocol (rabi, ramsey...) the shape, a ratio
   of two readings (a contrast) before its parts, a guard reading (a leakage current) only when nothing else was
   measured, and a reading the measurement chain turns into the sample's resistance is told in ohms;
@@ -769,6 +771,27 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         look = n / 4 if m == "oscillation" else trials(width) if width else 1.0
         return _p_more(lin, dict(f, r2=r2_shown(f)), n) * look * len(candidates) < 1e-5
 
+    def unfounded(f: Dict[str, Any]) -> str:
+        """Why a shape the person chose (force) is no result on these points, in words; "" when it is one. A line
+        that follows a single point (a noise spike's "Q of 9.5e5" and "under-resolved: use a step ≤ 838 Hz"), or whose
+        power goes below zero; a shape a flat line fits about as well, or that tells little of the curve (a noise-
+        limited row's center "shifting" 251 kHz)."""
+        m, v = f["model"], f["values"]
+        widths = [v[3]] if m in PEAKS else [v[3], v[6]] if m == "double_lorentzian" else []
+        if step and any(w < step for w in widths):
+            return "the fit follows a single point (FWHM %s, under the %s step)" % (si(min(widths), x_unit),
+                                                                                   si(step, x_unit))
+        if m in LINES and not physical(f):
+            return "its power fits below zero"
+        look = n / 4 if m == "oscillation" else trials(min(widths)) if widths else \
+            trials(v[3]) if m == "step" else 1.0
+        p = _p_flat(dict(f, r2=r2_shown(f)), n, look)
+        if p > 1e-3:
+            return "a flat line fits these points about as well (p = %.2g)" % p
+        if r2_shown(f) < 0.5:
+            return "it tells only %.0f%% of the curve (R² %.3f)" % (max(0.0, 100 * r2_shown(f)), r2_shown(f))
+        return ""
+
     # only on a curve whose shapes were fitted to every point (a longer one's are fitted to a decimated copy)
     missed = bool(lin) and force is None and xd.size == n and lin["r2"] < 0.98 and \
         any(beats_line(m, f) for m, f in candidates.items())
@@ -883,6 +906,12 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     if on_power:   # the model drawn in the curve's own dB
         fit_y = [10 * math.log10(v) if v > 0 else None for v in fit_y]
     out["fit"] = {"model": chosen["model"], "r2": chosen["r2"], "x": chosen["curve"]["x"], "y": fit_y}
+    why = unfounded(chosen) if force in MODELS else ""
+    if why:   # drawn, as asked for, but no result: never a row's numbers, a trend's or the run's
+        out["kind"] = "no fit"
+        out["summary"] = "%s: the %s fit doesn't describe these data: %s" % (y_name, force, why)
+        res("noise (rms)", sigma, None, y_unit)
+        return out
     v, e = chosen["values"], chosen["errors"]
     if chosen["model"] == "linear":
         out["kind"] = "linear"
@@ -1543,8 +1572,10 @@ def _cap(s: str) -> str:
 
 def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
     """How the fitted feature of `key` changes along an outer loop: from the first row that shows it to the last
-    (or the most it changes between them), and the rows where it is missing (a line that left the window)."""
+    (or the most it changes between them), and the rows where it is missing (a line that left the window) or where
+    the model asked for follows the noise (no fit: never part of the trend)."""
     rows = [s for s in series if s["y"] == key and s.get("group")]
+    noisy = ", ".join(s["group"].split(" = ")[-1] for s in rows if s["kind"] == "no fit")
     shown = [s for s in rows if s.get("params")]
     if len(shown) < 2:
         return None
@@ -1593,9 +1624,12 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
         if "center" in still:
             text += "; its center stays put"
     end = next(i for i, s in enumerate(rows) if s is last)
-    gone = [s["group"].split(" = ")[-1] for s in rows[end + 1:] if not any(s is t for t in tracked)]
+    gone = [s["group"].split(" = ")[-1] for s in rows[end + 1:] if not any(s is t for t in tracked) and
+            s["kind"] != "no fit"]
     if gone and kind in ("peak", "dip"):
         text += "; no %s inside the sweep at %s" % (kind, ", ".join(gone[:4]))
+    if noisy:
+        text += "; noise-limited at %s: average more" % noisy
     return text
 
 
@@ -1755,7 +1789,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     # rest; a read-back only when there is nothing else. A ratio leads over its parts, and a guard reading (the
     # leakage a ramp watches) over nothing a person measured for its own sake
     rank = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3, "dark spot": 3, "relaxation": 2,
-            "quadratic": 2, "linear": 1, "structured map": 1, "tracking": -1, "none": -2}
+            "quadratic": 2, "linear": 1, "structured map": 1, "tracking": -1, "none": -2, "no fit": -2}
 
     def lead(ks: Tuple[int, Dict[str, Any]]) -> Tuple[Any, ...]:
         k, s = ks
@@ -1852,6 +1886,9 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     if any("stopped after" in i for i in issues):
         return "Fix the cause of the stop, then rerun the remaining range."
     kind = primary["kind"]
+    if kind == "no fit":
+        return "The %s model doesn't describe these data: analyze_run without a model chooses the shape they show, or " \
+               "average more where the noise hides it." % primary["fit"]["model"]
     if kind in ("spot", "spots", "dark spot"):
         return "Center a finer map, or a line scan, on the spot to resolve its shape."
     if kind == "structured map":

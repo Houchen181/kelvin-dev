@@ -1,0 +1,66 @@
+"""What ten researchers found in the automatic analysis, the fits and the pulse-sequence checks (UX test
+2026-12-22): a forced Lorentzian on a power sweep's noise-limited rows made a "center shift" out of single noise
+spikes and asked for a finer step; an echo's per-window counts were called T2; the next step told people to rerun
+after a breakdown, to extend a leakage test and to resweep a 2009 log; a flat run whose output was off said "check the
+wiring"; a guarded leakage lost the headline to a flat thermometer; a Rabi was a parabola; unweighted fits judged
+themselves with a unit-dependent chi²; and a counter window past the end of its laser pulse passed the checks."""
+import math
+
+import pytest
+
+np = pytest.importorskip("numpy")
+
+from labharness import fitting  # noqa: E402
+from labharness.analysis import analyze_curve, analyze_run  # noqa: E402
+
+S21 = {"key": "vna.S21", "unit": "dB", "kind": "trace", "x_unit": "Hz"}
+POWER = [{"key": "vna.power", "unit": "dBm", "kind": "instrument"}]
+
+
+def power_sweep(noises, seed=0):
+    """A resonator's S21 in dB at each VNA power: a 12 dB line 750 kHz wide on -27 dB, 401 points over 4 MHz (10 kHz
+    a step), with the noise in dB that power leaves (5 dB rms at -80 dBm, a few hundredths at -20)."""
+    rng = np.random.default_rng(seed)
+    f = np.linspace(3.998e9, 4.002e9, 401)
+    line = 10 * np.log10(10 ** -2.7 + (10 ** -1.5 - 10 ** -2.7) / (1 + (2 * (f - 4e9) / 750e3) ** 2))
+    rows = []
+    for i, (p, noise) in enumerate(noises):
+        rows.append({"i": i, "vna.power": p, "vna.S21": (line + rng.normal(0, noise, f.size)).tolist(),
+                     "vna.S21.axis": [3.998e9, 4.002e9]})
+    return rows
+
+# ------------------------------------------------------------------ A1: fits that follow a single point
+
+
+def test_a_lorentzian_narrower_than_the_step_fails_the_fit():
+    """fit_run on a noise-limited row: 'fwhm = 13.2 ± 1.5 kHz ... warning: the fit follows a single point', and no
+    FAILED, though data.md says a fit that leaves its width undetermined starts with FAILED."""
+    x = np.arange(0.0, 101.0)
+    y = np.random.default_rng(1).normal(0, 1, x.size)
+    y[49:52] += [4.5, 30, 3.6]   # a noise spike, its neighbours a little up
+    r = fitting.fit(fitting.MODELS["lorentzian"](), x, y)
+    assert r["converged"]
+    assert abs(next(p["value"] for p in r["params"] if p["name"] == "fwhm")) < 1
+    assert r["failed"] and "narrower than the step between points" in r["failed"], r["failed"]
+    assert fitting.fit_text(r)[0].startswith("FAILED: fwhm")
+    wide = fitting.fit(fitting.MODELS["lorentzian"](), x, 10 / (1 + ((x - 50) / 4) ** 2) + y * 0.1)
+    assert wide["failed"] is None
+
+
+def test_a_forced_lorentzian_on_noise_limited_rows_is_no_result_and_no_trend():
+    """analyze_run with model lorentzian on a power sweep: 'the peak center changes by up to 251 ± 31 kHz (at
+    -60 dBm)', and 'the peak is under-resolved (FWHM 4.191 kHz ≈ 0.4 steps); use a step ≤ 838.2 Hz'."""
+    rows = power_sweep([(-80, 5.0), (-70, 5.0), (-60, 5.0), (-40, 0.3), (-30, 0.1), (-20, 0.03)], seed=2)
+    a = analyze_run(rows, POWER, [S21], {"status": "done", "points": 6}, force="lorentzian")
+    by = {s["group"]: s for s in a["series"]}
+    for p in ("-80 dBm", "-70 dBm", "-60 dBm"):
+        s = by["vna.power = " + p]
+        assert s["kind"] == "no fit" and not s.get("params"), (p, s["summary"])
+        assert "under-resolved" not in " ".join(s["flags"])
+    for p in ("-40 dBm", "-30 dBm", "-20 dBm"):
+        assert by["vna.power = " + p]["kind"] == "peak"
+    text = " ".join(a["trends"]) + a["assessment"] + a["next"]
+    assert "under-resolved" not in text and "use a step" not in text, text
+    assert a["trends"][0].startswith("from vna.power = -40 dBm to -20 dBm"), a["trends"]
+    assert "noise-limited at -80 dBm, -70 dBm, -60 dBm: average more" in a["trends"][0], a["trends"]
+    assert a["assessment"].startswith("vna.S21 has a peak"), a["assessment"]
