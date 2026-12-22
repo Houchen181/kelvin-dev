@@ -146,7 +146,7 @@ def _best(question: str, limit: int, found: List[Tuple[str, str]]) -> List[int]:
 
 # a question about the lab as it is now: lab_status has the answer, the documentation only how it works
 _NOW = re.compile(r"\b(right now|currently|at the moment|at present)\b|^\s*(is|are)\b[^?]*\b(on|off|running|locked|"
-                  r"mounted|set)\b", re.I)
+                  r"mounted|set)( now| yet)?\s*(\?|$)", re.I)
 NOW = ("lab_status says how the lab is now (auto mode, Hands on the sample, alarms, what is on); Kelvin's "
        "documentation, below, says how it works.")
 

@@ -78,6 +78,7 @@ def test_a_question_about_the_lab_now_is_sent_to_lab_status():
     assert guide.search("are the outputs on?").startswith("lab_status says")
     assert guide.search("what does auto mode allow").startswith("[safety.md › Safety › The rules › Auto mode]")
     assert guide.search("how do I turn auto mode on").startswith("[")                  # how it works: the docs alone
+    assert guide.search("Is there a way to set limits?").startswith("[")
 
 
 # ------------------------------------------------------------------ H-docs: the docs say what the code does
