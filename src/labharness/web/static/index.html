@@ -356,6 +356,7 @@
            experiments to run now or put in the sequence, with New scan and Import (seq.js draws those in scan-fns) -->
       <div id="scan-view" class="scan-view" role="tabpanel" aria-labelledby="open-scan">
         <section id="scan-live" class="scan-live" aria-label="The measurement now">
+          <p id="scan-wait" class="scan-idle scan-wait" role="status" hidden><span id="scan-wait-text"></span> <button id="scan-wait-lab" class="btn small" type="button">Open Lab</button></p>
           <p id="scan-idle" class="scan-idle">Nothing running</p>
         </section>
         <div id="scan-fns" class="scan-fns"></div>
@@ -597,7 +598,7 @@
           <div class="inst-tools">
             <input id="inst-filter" type="search" placeholder="Filter" aria-label="Filter instruments" spellcheck="false" autocomplete="off">
             <div id="inst-seg" class="seg" role="radiogroup" aria-label="Which instruments to show">
-              <button type="button" role="radio" aria-checked="true" data-v="all">All</button><button type="button" role="radio" aria-checked="false" data-v="active" id="seg-active">Active</button>
+              <button type="button" role="radio" aria-checked="true" data-v="all">All</button><button type="button" role="radio" aria-checked="false" data-v="active" id="seg-active" title="Instruments with a drive away from safe, or not responding">Active</button>
             </div>
           </div>
           <div id="lab-status" class="inst-list"></div>

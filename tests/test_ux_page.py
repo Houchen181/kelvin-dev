@@ -1,9 +1,13 @@
 """Ten simulated researchers on the portal page, lab_status, kelvin_help and the docs (2026-12-22), kept fixed:
 kelvin_help ranks the passage about the question first, not the longest one that names its words, and sends a
 question about the lab as it is now to lab_status; the docs say what the code does (hahn_echo's tau, where a kept fit
-goes); the plan format the model reads has plan variables and sets:, and what on_abort does."""
+goes); the plan format the model reads has plan variables and sets:, and what on_abort does; lab_status says when no
+owner's PIN guards the lab, and LightField once; quick starts, found where docs are. In the page: the scan editor marks
+the box a problem is about, never says None, and drops what is old; toasts name settings as the Lab panel does; the Lab
+header counts drives away from safe; the Runs pane says a run waits for a yes in the Lab panel."""
 import asyncio
 import html
+import json
 import re
 from pathlib import Path
 
@@ -13,6 +17,7 @@ import labharness
 from labharness import ScriptedApprover, guide, pulses, rundata
 from labharness.agent.runtime import LabRuntime
 from simlab import build_virtual_lab, demo_envelope
+from test_bughunt3_webui import H, JS, _between, _node, _scope, needs_node   # the page's own functions, in node
 
 DOCS = Path(labharness.__file__).parents[2] / "docs"
 
@@ -182,3 +187,128 @@ def test_the_quick_starts_name_what_the_portal_shows_and_link_what_is_there():
         for target, anchor in re.findall(r"\]\(([\w.]*)#([^)]+)\)", text):
             headings = re.findall(r"^#+ (.+)$", doc(target or name), re.M)
             assert anchor in {slug(h) for h in headings}, (name, target, anchor)
+
+
+# ------------------------------------------------------------------ the page (app.js, run in node as test_bughunt3_webui)
+
+# what the stand-in DOM lacks for these: one element by a class or an attribute, an attribute taken off
+MORE_DOM = r"""
+Element.prototype.querySelector = function (sel) {
+  const a = sel.match(/^\[([\w-]+)="([^"]*)"\]$/), c = sel.match(/^\.([\w-]+)$/);
+  return this.all().find((e) => (a ? e.getAttribute(a[1]) === a[2] : c ? e.classList.contains(c[1]) : false)) || null;
+};
+Element.prototype.removeAttribute = function (k) { delete this.attributes[k]; };
+const h = new Function("document", "Node", %s + "\nreturn h;")(document, Node);
+""" % json.dumps(H)
+
+
+@needs_node
+def test_w5_the_scan_editor_marks_the_box_a_problem_is_about_and_never_says_none(tmp_path):
+    """Jordan typed 1V in to: the loop said it "needs from, to and a nonzero step or points" and no box was marked; an
+    empty Setup value read "setup: V needs a number, got None"."""
+    code = (_between(JS, "  const edNum = ", "  // a range's points as plans.py counts them")
+            + _between(JS, "  function loopOf(problem, loops) {", "  function edButtons() {"))
+    out = _node(tmp_path, MORE_DOM + """
+const ED = { unitOf: new Map([["smu.V", "V"]]), parts: { loops: [{ key: "smu.V", mode: "range", from: 0, to: "1V", by: "points",
+             points: 11, step: null }] } };
+const li = h("li", { class: "ed-loop", "data-i": "0" }, ...["from", "to", "step", "pts"].map((k) => h("input", { "data-f": "l0-" + k })),
+             h("span", { class: "ed-count" }), h("ul", { class: "ed-problems ed-loop-problems" }));
+li.dataset.i = "0";
+$("ed-loops").append(li);
+""" + _scope(code, {"$": "$", "h": "h", "ED": "ED", "loopCount": "() => '11 points'", "edButtons": "() => {}"},
+             ["renderEdCheck"]) + """
+const marked = () => li.all().filter((e) => e.getAttribute("aria-invalid") === "true").map((e) => e.getAttribute("data-f"));
+const said = () => li.querySelector(".ed-loop-problems").textContent;
+const out = {};
+ED.check = { loads: false, problems: ["sweep.smu.V: needs from, to and a nonzero step or points (log sweeps: points ≥ 2 and positive ends)",
+                                      "setup: V needs a number, got None"] };
+k.renderEdCheck();
+Object.assign(out, { generic: marked(), genericSaid: said(), rest: $("ed-problems").textContent });
+ED.check = { loads: false, problems: ["sweep.smu.V.to: '9 mm' isn't a number in V"] };   // a problem that names its box
+k.renderEdCheck();
+Object.assign(out, { named: marked(), namedSaid: said() });
+ED.parts.loops[0].to = 1;
+ED.check = { loads: true, points: 11, problems: [] };
+k.renderEdCheck();
+out.fixed = marked();
+console.log(JSON.stringify(out));
+""")
+    assert out["generic"] == ["l0-to"] and out["genericSaid"] == "to: a number in V (not “1V”)"
+    assert out["rest"] == "setup: V needs a number"                       # never Python's None
+    assert out["named"] == ["l0-to"] and out["namedSaid"] == "sweep.smu.V.to: '9 mm' isn't a number in V"
+    assert out["fixed"] == []
+    changed = _between(JS, "  function edChanged(redraw) {", "  function edRedraw() {")
+    assert changed.index("ED.check = Object.assign({}, ED.check, { problems: [] });") < changed.index("edRedraw();")
+
+
+@needs_node
+def test_w5_what_a_run_was_refused_for_the_lock_goes_once_the_lock_changes(tmp_path):
+    code = _between(JS, "  function showHands(hands) {", "  // Kelvin's lines with each instrument.parameter")
+    out = _node(tmp_path, MORE_DOM + """
+const PROT = { hands: { by: "human (portal)", since: "2026-12-22T09:00:00" } };
+$("ed-msg").textContent = "the queue did not start; these would be refused: smu.V: human (portal) has hands on the sample";
+$("ed-msg").classList.add("bad");
+$("queue-msg").textContent = "Added my first IV.";
+""" + _scope(code, {"$": "$", "PROT": "PROT"}, ["showHands"]) + """
+k.showHands(PROT.hands);   // still locked: nothing changes
+const before = $("ed-msg").textContent;
+k.showHands(null);         // unlocked
+console.log(JSON.stringify({ before, after: $("ed-msg").textContent, bad: $("ed-msg").classList.contains("bad"),
+                             queue: $("queue-msg").textContent }));
+""")
+    assert out["before"].startswith("the queue did not start") and out["after"] == "" and not out["bad"]
+    assert out["queue"] == "Added my first IV."                           # another message stays
+
+
+@needs_node
+def test_w4_the_hands_on_toast_names_settings_as_the_lab_panel_does(tmp_path):
+    """The toast read "Locked. Smu.compliance_I 100 µA → 1 nA (safe state); …": a raw key, capitalised."""
+    code = _between(JS, "  // Kelvin's lines with each instrument.parameter", "  function openUnlock() {")
+    out = _node(tmp_path, MORE_DOM + """
+const toasts = [];
+const PANEL = { instruments: [{ name: "smu", drives: [{ name: "V", label: "Voltage" }, { name: "compliance_I", label: "Compliance" }],
+                                settings: [], readings: [] }, { name: "vna", drives: [{ name: "power", label: "Power" }], settings: [], readings: [] }] };
+const lines = ["smu.compliance_I 100 µA → 1 nA (safe state)", "vna.power -10 dBm → -90 dBm (safe state)",
+               "held where they are, nothing on them moves until you unlock: stage"];
+const api = async () => ({ hands_on: { by: "human (portal)" }, lines });
+""" + _scope(code, {"$": "$", "api": "api", "toast": "(t) => toasts.push(t)", "showHands": "() => {}",
+                    "pollState": "() => {}", "PANEL": "PANEL"}, ["handsOn", "asInPanel"]) + """
+await k.handsOn();
+console.log(JSON.stringify({ toast: toasts[0], other: k.asInPanel("lockin.X and smu.V 1 V → 0 V, 2 s; e.g. 1.5 V") }));
+""")
+    assert out["toast"] == ("Locked: drives stay at safe until you unlock; smu Compliance 100 µA → 1 nA (safe state); vna Power "
+                            "-10 dBm → -90 dBm (safe state); held where they are, nothing on them moves until you unlock: stage")
+    assert out["other"] == "lockin.X and smu Voltage 1 V → 0 V, 2 s; e.g. 1.5 V"   # one the panel doesn't show stays
+    assert JS.count("asInPanel(r.lines.join") == 3                       # Bring to safe's and Unlock's too
+
+
+def test_w7_the_lab_header_counts_drives_away_from_safe_not_active():
+    """'10 · 0 active' beside Home's '10 / 10 instruments' read as none connected."""
+    render = _between(JS, "  function renderInstruments() {", "    // a pointer down on the list")
+    assert '" away from safe"' in render and '" active"' not in render
+    assert '$("inst-summary").title = $("inst-summary").textContent;' in render
+    assert 'inst.active + " away from safe"' in _between(JS, "  function instHead(inst) {", "  function rowSig(inst) {")
+    page = (Path(labharness.__file__).parent / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="seg-active" title="Instruments with a drive away from safe, or not responding">Active</button>' in page
+
+
+@needs_node
+def test_w9_the_runs_pane_says_a_run_waits_for_a_yes_in_the_lab_panel(tmp_path):
+    """While the scan's card waited in the Lab panel, the Runs pane said only "queue started"."""
+    code = _between(JS, "  function scanWaits(pending) {", "  function toggleSeq(open, message) {")
+    out = _node(tmp_path, MORE_DOM + """
+$("scan-wait").hidden = true;
+""" + _scope(code, {"$": "$"}, ["scanWaits"]) + """
+const out = [];
+k.scanWaits([{ id: "a1", title: "Run plan my first IV: 11 points, ~3 s" }]);
+out.push([$("scan-wait").hidden, $("scan-wait-text").textContent]);
+k.scanWaits([{ id: "a2", title: "Add instrument dmm at GPIB0::22?" }]);   // not a run's: nothing to say in the Scan
+out.push([$("scan-wait").hidden, $("scan-wait-text").textContent]);
+k.scanWaits([]);
+out.push([$("scan-wait").hidden, $("scan-wait-text").textContent]);
+console.log(JSON.stringify(out));
+""")
+    assert out == [[False, "Waiting for your approval in the Lab panel: Run plan my first IV: 11 points, ~3 s"],
+                   [True, ""], [True, ""]]
+    assert "scanWaits(s.pending.filter((p) => PANEL.loose.has(p.id)));" in JS     # the Lab panel's own, each poll
+    assert '$("scan-wait-lab").addEventListener("click", () => paneShow("labpanel"));' in JS
