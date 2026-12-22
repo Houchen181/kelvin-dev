@@ -1082,6 +1082,8 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
         rows.append(("Left changed", "; ".join(run.changes)))
     if run.unread:
         rows.append(("Not read at the end", "; ".join(run.unread)))
+    if run.protection:
+        rows.append(("Device protection", "; ".join(run.protection)))
     rows.append(("Started by", run.operator))
     flow.kv(rows)
     if run.conditions and detail < 2:

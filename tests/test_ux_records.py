@@ -90,3 +90,29 @@ def test_a_kept_fits_parameters_keep_their_errors_and_units_and_an_unweighted_on
     weighted = dict(OKAFOR, weighted=1, chi2_red=1.07, units=["Ω", "K"])
     rows = dict((r[0], r[1]) for r in Collector._kept_fit(weighted, fitting)[1].rows)
     assert rows["reduced chi-squared"] == "1.07" and "residual rms" not in rows
+
+
+# ------------------------------------------------------------------ R2, R1, R7: a run's device, its protection, notes
+
+GATE = {"gates": [{"drive": "smu.V", "dielectric": "hBN", "thickness_nm": 20, "leak": "smu.I"}]}
+IV = "plan: iv\nsweep: {smu.V: {from: 0, to: 1, step: 0.25}}\nmeasure: [smu.I]\n"
+
+
+def test_a_run_keeps_its_devices_protection_and_the_eln_names_its_device_project_and_notes(rt):
+    """Adeyemi: run_provenance and run.h5 kept 'device BLG-D7' and the guard smu.I with no limit, never 'smu.V within
+    ±6 V (20 nm hBN), stops above 1 nA'; the ELN's run section never named the device. Kenji and Mei: the ELN left
+    out the run's notes ('[key] Use fit avg_exp_irf…')."""
+    from pathlib import Path
+    from labharness import eln, protection
+    rt.mount(None, {"id": "d7", "name": "BLG-D7", "protection": protection.normalize(GATE, rt.lab)})
+    assert "done" in rt.run(IV)
+    run = rt.pick_runs(last=1)[-1]
+    kept = meta_of(rt, run)["protection"]
+    assert any(line.startswith("Gate smu.V within ±6 V (20 nm hBN)") and "stops above" in line for line in kept), kept
+    said = rt.run_provenance(run)
+    assert "device protection while it measured: Gate smu.V within ±6 V (20 nm hBN)" in said, said
+    rt.annotate(run, "use this one for Fig. 2", flag="key")
+    text = Path(eln.export(rt, [run], by="Ada")["path"]).read_text(encoding="utf-8")
+    assert "| Device | BLG-D7 |" in text and "| Project | General |" in text, text
+    assert "| Device protection | Gate smu.V within ±6 V (20 nm hBN)" in text
+    assert "## Notes on the run" in text and "- [key] use this one for Fig. 2 (" in text

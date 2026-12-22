@@ -74,6 +74,8 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
         "simulated", True) else "real", meta.get("labharness") or "?"))
     if meta.get("held"):
         out.append("held while it measured: " + "; ".join("%s %s" % kv for kv in meta["held"].items()))
+    if meta.get("protection"):
+        out.append("device protection while it measured: " + "; ".join(str(x) for x in meta["protection"]))
 
     kept = meta.get("chain") if isinstance(meta.get("chain"), dict) else None
     out.append("")

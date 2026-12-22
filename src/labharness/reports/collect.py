@@ -205,6 +205,10 @@ class Collector:
             r for s in analysis.get("series") or [] for r in s.get("results") or []])
         part.next = str(analysis.get("next") or "")
         part.device = str(meta.get("device_name") or "")
+        part.project = str(meta.get("project_name") or "")
+        part.protection = [str(x) for x in meta.get("protection") or [] if x]
+        from .. import runnotes
+        part.notes = [runnotes.line(n) for n in runnotes.standing(runnotes.read(d))]
         part.issues = [str(i) for i in analysis.get("issues") or []]
         part.setup = ["%s %s" % (k, self._show(k, v)) for k, v in (plan.get("setup") or {}).items()]
         part.sweep = self._sweep_lines(plan)

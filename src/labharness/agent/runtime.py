@@ -4636,6 +4636,15 @@ class LabRuntime:
             dev = next((d for d in self.project_info(meta.get("project")).get("devices") or []
                         if d.get("id") == meta.get("device")), {})
         extra = dev.get("protection") or {}
+        # kept with the run, in words: the protection that held it (run_provenance, its reports, the ELN)
+        held = protection.combine(self.sample_held().get("protection") or {}, extra) if extra else \
+            self.sample_held().get("protection") or {}
+        try:
+            meta["protection"] = protection.summary(held, self.lab) if held else []
+        except Exception:   # words about it never stop a run
+            meta["protection"] = []
+        if not meta["protection"]:
+            meta.pop("protection")
         if not extra:
             try:
                 yield []

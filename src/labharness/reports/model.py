@@ -18,6 +18,9 @@ class RunPart:
     operator: str
     reason: str = ""
     device: str = ""                  # the sample measured, if one was mounted
+    project: str = ""                 # its project ("General" outside every project)
+    protection: List[str] = field(default_factory=list)   # the device protection in force while it ran, in words
+    notes: List[str] = field(default_factory=list)        # the notes on it that stand (runnotes.line)
     plan_text: str = ""
     sweep: List[str] = field(default_factory=list)       # "smu.V: 0 ... 4 V, step 0.2 V"
     setup: List[str] = field(default_factory=list)       # "lockin.amplitude 50 mV"
