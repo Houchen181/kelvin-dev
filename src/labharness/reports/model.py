@@ -51,6 +51,7 @@ class Report:
     notes: List[Tuple[str, str]] = field(default_factory=list)   # project notes: kind, text
     references: List[str] = field(default_factory=list)          # the project's reading list, formatted
     folder: str = ""
+    left_out: List[str] = field(default_factory=list)   # runs the length asked left without a plot or slide (plans)
 
     @property
     def run_lines(self) -> List[str]:

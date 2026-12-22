@@ -93,6 +93,14 @@ def _numbers(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def points_text(done: Any, planned: Any) -> str:
+    """A run's points as records say them: 63 of 63; 361 of about 360, a ramp past its estimate; 16, a total never
+    known (a script's): '361 of 360' and '16 of 0' read as errors (Tomás, Alex, 2026-12-22)."""
+    if not _numbers(planned) or planned <= 0:
+        return str(done)
+    return "%s of %s%s" % (done, "about " if _numbers(done) and done > planned else "", planned)
+
+
 def _stamp(by: Any, account: Any, when: Any) -> str:
     """Who kept or accepted a run's fit and when: "by agent for ada on Oct 29, 03:12" (account: the person signed in,
     when people sign in)."""
@@ -201,7 +209,7 @@ class Collector:
         part = RunPart(run_id=run_id, plan=str(plan.get("plan") or meta.get("plan") or run_id.split("-", 2)[-1]),
                        status=status, when=_when(meta.get("started"), meta.get("finished")),
                        duration=_duration(meta.get("duration_s")),
-                       points="%s of %s" % (meta.get("points", len(rows)), meta.get("planned_points", len(rows))),
+                       points=points_text(meta.get("points", len(rows)), meta.get("planned_points", len(rows))),
                        operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
                        plan_text=plan_text)
         part.assessment = numbers.prose(str(analysis.get("assessment") or ""), [   # rounded as reports show

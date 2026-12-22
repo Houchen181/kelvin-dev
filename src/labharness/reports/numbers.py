@@ -128,12 +128,13 @@ def prose(text: str, results: Iterable[Dict[str, Any]] = ()) -> str:
     its noise, written to four figures ("fluctuations 3.965 nV rms"), is then shown as the results table shows it
     (3.96 nV, rounded from every digit, never from the four written)."""
     def one(m: "re.Match[str]") -> str:   # a word after the numbers that is no unit comes back as it was
+        written = m.group(4 if m.group(1) is not None else 7) or ""
+        stop = "." if written.endswith(".") else ""   # a sentence's end is no part of its unit: "R = 1105 ± 235 GΩ."
+        factor, unit = _unprefixed(written[:len(written) - len(stop)])   # was 1100 GΩ beside the table's 1.1 TΩ
         if m.group(1) is not None:
-            factor, unit = _unprefixed(m.group(4) or "")
             scale = 10.0 ** int(m.group(3)) * factor
-            return shown(float(m.group(1)) * scale, float(m.group(2)) * scale, unit)
-        factor, unit = _unprefixed(m.group(7) or "")
-        return shown(float(m.group(5)) * factor, float(m.group(6)) * factor, unit)
+            return shown(float(m.group(1)) * scale, float(m.group(2)) * scale, unit) + stop
+        return shown(float(m.group(5)) * factor, float(m.group(6)) * factor, unit) + stop
     out = _PM.sub(one, text or "")
     for r in results:
         value, unit = r.get("num"), str(r.get("unit") or "")

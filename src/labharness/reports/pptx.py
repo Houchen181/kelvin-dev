@@ -511,27 +511,34 @@ def _run_slides(run: RunPart, footer: str, start: int) -> List[Slide]:
 
 def write_pptx(report: Report, path: Path, pages: int = 0) -> int:
     """Write the report as slides; returns the number of slides. pages: at most this many slides, as asked: then
-    only the summary and each run's result slide (as many as fit), each run's other slides left to its own report."""
+    only the summary and each run's result slide (as many as fit, the title slide going first), each run's other
+    slides left to its own report; report.left_out names the runs left without one (Adeyemi's field sweep, her main
+    result, had no slide in 3: 2026-12-22)."""
     slides = _deck(report)
+    report.left_out = []
     if pages and len(slides) > pages:
-        slides = _deck(report, brief=pages)[:pages]
+        titled = pages >= 2 + len(report.runs)   # room for the title slide besides every run's
+        slides = _deck(report, brief=pages, title=titled)[:pages]
+        room = len(slides) - (2 if titled else 1) if pages >= 3 else 0   # the runs' result slides kept
+        report.left_out = [r.plan for r in report.runs[room:]]
     save_slides(slides, path, report.title)
     return len(slides)
 
 
-def _deck(report: Report, brief: int = 0) -> List[Slide]:
+def _deck(report: Report, brief: int = 0, title: bool = True) -> List[Slide]:
     slides: List[Slide] = []
     if brief and brief < 3:   # a slide or two: the summary says it all
         s = Slide()
         _summary(s, report, 1, report.title)
         return [s]
     lab = "%s%s" % (report.lab, " (simulated instruments)" if report.simulated else "")
-    slides.append(title_slide("Report", report.title, [report.subtitle, lab], (),
-                              ["Made with Kelvin, %s" % report.created]))
+    if title:
+        slides.append(title_slide("Report", report.title, [report.subtitle, lab], (),
+                                  ["Made with Kelvin, %s" % report.created]))
     footer = "%s  ·  %s" % (report.title, lab) if lab else report.title
 
     s = Slide()
-    _summary(s, report, 2, footer)
+    _summary(s, report, len(slides) + 1, footer)
     slides.append(s)
 
     if report.notes and not brief:

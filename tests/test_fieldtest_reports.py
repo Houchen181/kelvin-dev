@@ -121,13 +121,13 @@ def test_a_report_keeps_to_the_length_asked(tmp_path):
         rt.run(SWEEP)
     ids = [r["run_id"] for r in rt.runs_index(10)]
     full = rt.make_report(ids, title="Gate sweeps")
-    assert "1 pages" not in full and int(full.split(", ")[1].split(" ")[0]) > 1
+    assert "1 page)" not in full and int(full.split(", ")[1].split(" ")[0]) > 1
     one = rt.make_report(ids, title="Gate sweeps for my advisor", pages=1)
-    assert "(4 runs, 1 pages)" in one
+    assert "(4 runs, 1 page" in one   # 1 page, never "1 pages" (ux, R3)
     path = rt.reports_dir / one.split("report: ")[1].split(" (")[0]
     assert check_pdf(path) == 1
     text = " ".join(pdf_strings(path))
-    assert "Shortened to 1 page, as asked" in text and "gate_sweep" in text
+    assert "Shortened to fit 1 page, as asked" in text and "gate_sweep" in text
     deck = rt.make_report(ids, fmt="pptx", pages=3)
     assert "3 slides" in deck
     assert len(check_pptx(rt.reports_dir / deck.split("report: ")[1].split(" (")[0])) == 3

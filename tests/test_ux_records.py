@@ -206,3 +206,65 @@ def test_the_activity_view_gives_a_ramps_steps_one_line(rt):
     assert len(steps) == 1 and "magnet.B 0 T → 500 mT in 5 steps" in steps[0], said
     every = rt.activity(since="today", kinds="settings")
     assert len([line for line in every.splitlines() if "magnet.B" in line and "→" in line]) == 5, every
+
+
+# ------------------------------------------------------------------ PTS, SWEPT, R13, R9: how records say things
+
+def test_points_past_an_estimate_or_of_no_known_total_read_as_counts():
+    """Tomás: a ramp stopped at 'point 361 of 360', its ELN '| Points | 361 of 360 |'; Alex: a stopped background
+    script '16 of 0 points kept'."""
+    from labharness.reports.collect import points_text
+    assert points_text(361, 360) == "361 of about 360" and points_text(63, 63) == "63 of 63"
+    assert points_text(16, None) == points_text(16, 0) == "16"
+
+
+def test_a_there_and_back_sweep_says_where_it_turned(rt):
+    """Alex: describe_run said 'swept: key: smu.V from: 0.0 to: 0.0 min: 0.0 max: 3.0', find_runs 'swept V 0→0'."""
+    assert "done" in rt.run("plan: leak\nsweep: {smu.V: {values: [0, 1.5, 3, 1.5, 0]}}\nmeasure: [smu.I]\n")
+    run = rt.pick_runs(last=1)[-1]
+    assert "path: 0 → 3 → 0 V" in rt.describe_run(run)
+    rt.catalog.add(rt._run_dir(run))
+    assert "swept smu.V 0→3→0 V" in rt.find_runs(text="leak"), rt.find_runs(text="leak")
+
+
+def test_a_reports_prose_and_its_tables_say_a_resistance_alike():
+    """Jordan: 'R = 1105 ± 235 GΩ.' in the assessment came out '1100 ± 200 GΩ.' beside the table's 1.1 ± 0.2 TΩ: the
+    sentence's full stop was read as part of its unit."""
+    from labharness.reports import numbers
+    assert numbers.prose("R = 1105 ± 235 GΩ. All 11 points") == "R = 1.1 ± 0.2 TΩ. All 11 points"
+
+
+def test_the_device_report_takes_the_samples_own_description(rt):
+    """Mei: update_sample gave MC-G1 a description, and its device report still said 'No description yet'."""
+    from labharness.reports import kinds
+    rt.update_sample("MC-G1", material="hBN/graphene/hBN", description="Mei's first graphene Hall bar")
+    seen = {}
+    real = kinds.device_document
+
+    def spy(device, *args, **kwargs):
+        seen.update(device)
+        return real(device, *args, **kwargs)
+    kinds.device_document = spy
+    try:
+        rt.mount(None, {"id": "mc-g1", "name": "MC-G1"})
+        assert "done" in rt.run(IV)
+        rt.refresh_reports([None], "pdf")
+    finally:
+        kinds.device_document = real
+    assert seen.get("description") == "Mei's first graphene Hall bar" and seen.get("material") == "hBN/graphene/hBN"
+
+
+# ------------------------------------------------------------------ R3: a length asked never drops runs silently
+
+def test_a_length_asked_names_the_runs_it_left_without_a_slide_or_plot(rt):
+    """Adeyemi: make_report {format: pptx, pages: 3} said '(2 runs, 3 slides)', the field sweep, her main result,
+    without a slide; Okafor: '(4 runs, 1 pages)' while the PDF said 'Shortened to 2 pages'."""
+    for plan in ("first", "second", "third"):
+        assert "done" in rt.run(IV.replace("plan: iv", "plan: " + plan))
+    ids = rt.pick_runs(last=3)
+    deck = rt.make_report(ids, fmt="pptx", pages=3)
+    assert "(3 runs, 3 slides); third has no slide here (pages: 4 gives every run a slide)" in deck, deck
+    deck = rt.make_report(ids, fmt="pptx", pages=4)
+    assert "(3 runs, 4 slides)" in deck and "no slide" not in deck, deck
+    one = rt.make_report(ids, pages=1)
+    assert "(3 runs, 1 page" in one and "1 pages" not in one, one

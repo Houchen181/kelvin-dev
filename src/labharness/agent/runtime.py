@@ -1743,7 +1743,8 @@ class LabRuntime:
             return "%s (point %d%s%s)%s" % (
                 "the running %s %s" % ("script" if live.get("script") else "plan", live.get("plan")) if seen
                 else "a running scan of unshared work", live.get("done") or 0,
-                " of %d" % live["total"] if live.get("total") else "", ", ~%s left" % _dur(eta) if eta else "",
+                " of %s%d" % ("about " if (live.get("done") or 0) > live["total"] else "", live["total"])
+                if live.get("total") else "", ", ~%s left" % _dur(eta) if eta else "",
                 " in the queue" if self.queue.state in ("running", "pausing") else "")
         pending = getattr(self.approver, "pending_list", lambda: [])()
         if pending:
@@ -4154,6 +4155,15 @@ class LabRuntime:
         return "\n".join(lines)
 
     @staticmethod
+    def _path(a: Dict[str, Any], g: Callable[[Any], str], arrow: str = " → ") -> str:
+        """Where a swept setting went: 0→3, or there and back, 0→3→0 (once 'from 0 to 0': Alex, 2026-12-22)."""
+        start, end, lo, hi = a.get("from", "?"), a.get("to", "?"), a.get("min"), a.get("max")
+        far = hi if lo == start else lo if hi == start else None
+        if start == end and far is not None and far != start:
+            return arrow.join(g(v) for v in (start, far, end))
+        return arrow.join(g(v) for v in (start, end))
+
+    @staticmethod
     def _run_lines(r: Dict[str, Any]) -> List[str]:
         card = r.get("card") or {}
         g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
@@ -4166,7 +4176,7 @@ class LabRuntime:
         about += ["#" + t for t in str(r.get("tags") or "").split(",") if t]
         lines = ["%s: %s, %s, %s points (%s)" % (r["run_id"], r.get("plan"), r.get("status"),
                                                  card.get("points", r.get("points")), ", ".join(a for a in about if a))]
-        swept = ["%s %s→%s %s" % (a["key"], g(a.get("from", "?")), g(a.get("to", "?")), a.get("unit", ""))
+        swept = ["%s %s %s" % (a["key"], LabRuntime._path(a, g, "→"), a.get("unit", ""))
                  for a in card.get("swept") or []]
         measured = ["%s [%s%s]" % (m["key"], m.get("unit") or "-", ", trace" if m.get("kind") == "trace" else
                                    ", image" if m.get("kind") == "image" else "") for m in card.get("measured") or []]
@@ -4212,6 +4222,11 @@ class LabRuntime:
             plan_text = rundata.load(d, with_rows=False).plan_text
         except (KeyError, OSError, ValueError) as e:
             return "cannot read %s: %s" % (run_id, e.args[0] if e.args else e)
+        g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
+        for a in card.get("swept") or []:   # there and back: 0 → 3 → 0 V, never "from 0 to 0" alone
+            path = self._path(a, g)
+            if path.count("→") == 2:
+                a["path"] = ("%s %s" % (path, a.get("unit", ""))).strip()
         lines = [yaml.safe_dump(card, sort_keys=False, allow_unicode=True, width=110).rstrip()]
         if plan_text.strip():
             lines += ["plan as run:", "  " + plan_text.strip().replace("\n", "\n  ")]
@@ -12358,7 +12373,8 @@ class LabRuntime:
             except ValueError:
                 shown = path.name
             out.append({"name": shown, "path": str(path), "size": path.stat().st_size, "format": f,
-                        "pages" if f == "pdf" else "slides": n})
+                        "pages" if f == "pdf" else "slides": n, "left_out": list(report.left_out),
+                        "every_run": len(report.runs) + 1})   # slides that give each run one
             lost = unshown(report) if f == "pdf" else ""
             if lost:   # printed as "?" in the PDF: the answer says so too
                 out[-1]["unshown"] = lost
@@ -12525,11 +12541,17 @@ class LabRuntime:
             for name in sorted({d.device_name for d in ds if d.device_name and d.device_name.lower() not in known}):
                 devices.append({"id": None, "name": name, "material": "", "description": ""})   # named only in plans
             if "device" in self.report_kinds:
+                from ..samples import SampleBook
+                book = SampleBook(self.data_dir)
                 for dev in devices:
                     mine = [d for d in ds if (dev.get("id") and d.device == dev["id"]) or
                             (d.device_name and d.device_name.lower() == dev["name"].lower())]
                     if dev.get("retired") and not mine:
                         continue
+                    kept = book.find(dev.get("id"), dev["name"])[1] or {}   # what update_sample says, where the
+                    for k in ("description", "material"):                   # project's settings say nothing (Mei)
+                        if not dev.get(k) and kept.get(k):
+                            dev[k] = kept[k]
                     latest = {}
                     for plan in {d.plan for d in mine}:
                         done = [d for d in mine if d.plan == plan and d.ok]
@@ -12675,10 +12697,23 @@ class LabRuntime:
             files = self.report(ids, title, summary, fmt, notes, by, references, pages=max(0, int(pages or 0)))
         except (ValueError, OSError) as e:
             return "no report: %s" % e
-        lines = ["report: %s (%d run%s, %s)%s" % (f["name"], len(ids), "" if len(ids) == 1 else "s",
-                                                  "%d pages" % f["pages"] if "pages" in f else "%d slides" % f["slides"],
-                                                  "; its fonts can't show %s, printed as ?: the .pptx shows them (fmt: "
-                                                  "both)" % f["unshown"][:20] if f.get("unshown") else "")
+        def counted(n: int, what: str) -> str:
+            return "%d %s%s" % (n, what, "" if n == 1 else "s")
+
+        def missing(f: Dict[str, Any]) -> str:   # what the length asked left out, never silently (Adeyemi, Okafor)
+            gone = list(dict.fromkeys(f.get("left_out") or []))
+            if not gone:
+                return ""
+            return "; %s %s no %s here (%s)" % (
+                ", ".join(gone[:6]) + (" and %d more" % (len(gone) - 6) if len(gone) > 6 else ""),
+                "has" if len(gone) == 1 else "have", "plot" if "pages" in f else "slide",
+                "each run's own report has it; more pages give them room" if "pages" in f else
+                "pages: %d gives every run a slide" % f["every_run"])
+        lines = ["report: %s (%s, %s)%s%s" % (f["name"], counted(len(ids), "run"),
+                                              counted(f["pages"], "page") if "pages" in f else
+                                              counted(f["slides"], "slide"), missing(f),
+                                              "; its fonts can't show %s, printed as ?: the .pptx shows them (fmt: "
+                                              "both)" % f["unshown"][:20] if f.get("unshown") else "")
                  for f in files]
         if left:   # unshared work of another project or chat is never mixed in
             lines.append("left out: %s" % unshared_runs(left))
