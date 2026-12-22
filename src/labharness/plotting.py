@@ -2,7 +2,7 @@
 error bars, fits), maps as heat maps, and a fit with its residuals; saved as PNG, SVG and PDF.
 
 One layout, drawn three ways: PNG through pictures.Canvas (NumPy and the DejaVu Sans glyphs Kelvin brings, as
-look_at draws), SVG as text, and PDF with the standard Helvetica (reports/pdf.py's widths). No plotting library is needed, so every Kelvin
+look_at draws), SVG as text, and PDF with the standard Helvetica and Symbol (reports/pdf.py's widths). No plotting library is needed, so every Kelvin
 draws the same figure. A figure's caption says its numbers in words: they, not the pixels, are the values."""
 from __future__ import annotations
 
@@ -486,8 +486,9 @@ def to_svg(fig: Figure) -> bytes:
 
 
 def to_pdf(fig: Figure) -> bytes:
-    """One page the figure's size (scaled to PDF_SCALE): vector lines and Helvetica text; a heat map as an image."""
-    from .reports.pdf import _esc as pdf_esc, encode, measure as helvetica
+    """One page the figure's size (scaled to PDF_SCALE): vector lines and Helvetica text (Greek letters Symbol's); a
+    heat map as an image."""
+    from .reports.pdf import SYMBOL, _esc as pdf_esc, _parts, _show, encode, measure as helvetica
     ops, caption = layout(fig)
     s = PDF_SCALE
     pw, ph = fig.width * s, fig.height * s
@@ -529,13 +530,13 @@ def to_pdf(fig: Figure) -> bytes:
             body.append(("q %s 0 0 %s %s %s cm /Im%d Do Q" % (n(w), n(-h), n(x), n(y + h), len(images))).encode())
         elif kind == "text":
             x, y, text, size, color, align, bold = op[1:8]
-            font = "F2" if bold else "F1"
-            width = helvetica(text, size, "bold" if bold else "regular")
+            face = "bold" if bold else "regular"
+            width = helvetica(text, size, face)
             x -= width if align == "right" else width / 2 if align == "center" else 0
             # text upright again inside the flipped frame
-            body.append(b"BT /" + font.encode() + b" " + n(size).encode() + b" Tf " + rgb(color).encode() +
-                        b" rg 1 0 0 -1 " + n(x).encode() + b" " + n(y).encode() + b" Tm (" + pdf_esc(encode(text)) +
-                        b") Tj ET")
+            body.append(b"BT " + rgb(color).encode() + b" rg 1 0 0 -1 " + n(x).encode() + b" " + n(y).encode() +
+                        b" Tm " + b" ".join(_show(code, data, raised, size) for code, data, raised in _parts(text, face))
+                        + b" ET")
     body.append(b"Q")
     objects: List[bytes] = []
 
@@ -545,6 +546,7 @@ def to_pdf(fig: Figure) -> bytes:
     catalog, pages = add(b""), add(b"")
     f1 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     f2 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    greek = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>")   # its own encoding: D is Delta
     xobjects = []
     for i, pix in enumerate(images, 1):
         a = _np().ascontiguousarray(pix, dtype=_np().uint8)
@@ -557,8 +559,8 @@ def to_pdf(fig: Figure) -> bytes:
     content = zlib.compress(b"\n".join(body))
     stream = add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(content) + content + b"\nendstream")
     page = add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources << /Font << /F1 %d 0 R /F2 %d 0 R "
-               b">> /XObject << %s >> >> /Contents %d 0 R >>" % (pages, n(pw).encode(), n(ph).encode(), f1, f2,
-                                                                 b" ".join(xobjects), stream))
+               b"/%s %d 0 R >> /XObject << %s >> >> /Contents %d 0 R >>" % (
+                   pages, n(pw).encode(), n(ph).encode(), f1, f2, SYMBOL.encode(), greek, b" ".join(xobjects), stream))
     objects[catalog - 1] = b"<< /Type /Catalog /Pages %d 0 R >>" % pages
     objects[pages - 1] = b"<< /Type /Pages /Kids [%d 0 R] /Count 1 >>" % page
     info = add(b"<< /Title (" + pdf_esc(encode(fig.title or "Kelvin figure")) + b") /Creator (Kelvin) /CreationDate (D:"

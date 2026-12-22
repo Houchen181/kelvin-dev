@@ -116,3 +116,37 @@ def test_no_stroke_back_to_the_start_in_look_at_reports_or_slides():
     down = chart.Chart("x", "smu.V", "V", "V", [chart.Series("x", [4.0, 3.0, 2.0, 1.0, 0.0] * 2, [1.0, 2.0, 3.0, 4.0,
                                                                                                5.0] * 2)])
     assert [len(s) for s in chart.layout(down, 400, 300, P.measure).lines[0][2]] == [5, 5]   # a sweep downward too
+
+# ------------------------------------------------------------------ F4: Greek letters and superscripts in PDFs
+
+
+def pdf_ops(data):
+    out = b""
+    for m in re.finditer(rb"stream\n(.*?)\nendstream", data, re.S):
+        try:
+            out += zlib.decompress(m.group(1))
+        except zlib.error:
+            pass
+    return out
+
+
+def test_pdfs_draw_greek_letters_and_a_superscript_minus(tmp_path):
+    """Kenji: 'ΔR' printed as 'Delta R' in plot_runs' PDF; Mei: 'm⁻²' as 'm?²' in the scan report."""
+    c = P.Canvas()
+    c.text(10, 20, "ΔR, τ = 3 ps, n0 3.25e14 m⁻²", 9, "serif")
+    (op,) = c.ops
+    assert b"Delta" not in op and b"tau" not in op and b"?" not in op
+    assert b"/F6 9 Tf (D) Tj" in op and b"/F6 9 Tf (t) Tj" in op and re.search(rb"Ts \(-\) Tj", op)
+    assert P.measure("Δ", 10, "serif") == pytest.approx(6.12)
+    part = RunPart("a", "dirac", "done", "", "", "1 of 1", "agent",
+                   results=[chart.Table(["Quantity", "Value"], [["n0", "(3.25 ± 0.06)e14 m⁻²"], ["ΔR", "2 Ω"]])])
+    report = Report("ΔR of graphene", "1 run", "Dec 22 2026", "lab", False, runs=[part])
+    assert P.unshown(report) == ""
+    path = tmp_path / "r.pdf"
+    P.write_pdf(report, path)
+    ops = pdf_ops(path.read_bytes())
+    assert b"Delta" not in ops and b"m?" not in ops and b"(D) Tj" in ops
+    fig = plotting.Figure([plotting.Panel([plotting.Curve([0, 1, 2], [1e-6, 3e-6, 2e-6])], "delay", "ps", "ΔR", "V")])
+    data = plotting.to_pdf(fig)   # plot_runs' PDF, in Helvetica
+    ops = pdf_ops(data)
+    assert b"/BaseFont /Symbol" in data and b"Delta" not in ops and b"(D) Tj" in ops

@@ -4,7 +4,8 @@ The look is the one the user chose on 2026-11-15 (option 14 of the PDF styles, a
 tw93/Kami, MIT): parchment paper, one ink-blue accent, Times throughout with no bold and no italic. First the finding
 and its key numbers, then each plot with its result and its numbers under it, then what's next; the record
 (conditions, approvals, plans, the lab log) after that. Text uses the PDF standard fonts (Times, Courier, and Symbol
-for Ω; Helvetica for the plots Kelvin exports), so nothing has to be embedded or installed; plots are vector lines.
+for Greek letters; Helvetica for the plots Kelvin exports), so nothing has to be embedded or installed; superscripts
+WinAnsi lacks (m⁻²) are drawn smaller and raised; plots are vector lines.
 No third-party package is needed, so reports work in every Kelvin install."""
 from __future__ import annotations
 
@@ -55,14 +56,23 @@ FONTS = {"regular": ("F1", "Helvetica", _HELV), "bold": ("F2", "Helvetica-Bold",
          "mono": ("F3", "Courier", None), "italic": ("F4", "Helvetica-Oblique", _HELV),
          "serif": ("F5", "Times-Roman", _TIMES)}
 SERIF = "serif"
-SYMBOL = "F6"            # the Symbol font: Ω in Times text (WinAnsi has none; Symbol's Omega is its W, 768 wide)
-OMEGA = "\u03a9\u2126"
-# What the standard fonts cannot show, spelled out.
+SYMBOL = "F6"            # the Symbol font: Greek letters in text (WinAnsi has none), each by its Latin key
+# Greek letters in the Symbol font: its key and width (1/1000 em, Adobe's metrics); Ω (and the ohm sign) is its W.
+# μ stays WinAnsi's micro sign, as units write it.
+GREEK = dict(zip("ΑΒΧΔΕΦΓΗΙΚΛΜΝΟΠΘΡΣΤΥΩΞΨΖαβχδεφγηικλνοπθρστυωξψζςϑϕϖ\u2126",
+                 zip("ABCDEFGHIKLMNOPQRSTUWXYZabcdefghiklnopqrstuwxyzVJjvW",
+                     [722, 667, 722, 612, 611, 763, 603, 722, 333, 722, 686, 889, 722, 722, 768, 741, 556, 592, 611,
+                      690, 768, 645, 795, 611, 631, 549, 549, 494, 439, 521, 411, 603, 329, 549, 549, 521, 549, 549,
+                      521, 549, 603, 439, 576, 686, 493, 686, 494, 439, 631, 603, 713, 768])))
+RAISED = "\u2070\u2074\u2075\u2076\u2077\u2078\u2079\u207b\u207a"   # superscripts WinAnsi lacks (it has ¹²³)
+SMALL, RISE = 0.65, 0.28   # drawn as their digit or sign, this much smaller and raised this far (ems)
+# What the standard fonts cannot show, spelled out (in Courier; elsewhere Greek is Symbol's, superscripts raised).
 _SPELL = {"\u03a9": "Ohm", "\u2126": "Ohm", "\u2192": "->", "\u2190": "<-", "\u2194": "<->", "\u2248": "~",
           "\u2264": "<=", "\u2265": ">=", "\u221a": "sqrt", "\u221e": "inf", "\u0394": "Delta ", "\u03b1": "alpha",
           "\u03b2": "beta", "\u03b3": "gamma", "\u03b4": "delta", "\u03b8": "theta", "\u03bb": "lambda",
           "\u03bc": "\u00b5", "\u03c0": "pi", "\u03c3": "sigma", "\u03c4": "tau", "\u03c6": "phi", "\u03c9": "omega",
-          "\u2212": "-", "\u2009": " ", "\u202f": " ", "\u00a0": " ", "\u2011": "-", "\u2713": "ok", "\u2717": "x"}
+          "\u2212": "-", "\u2009": " ", "\u202f": " ", "\u00a0": " ", "\u2011": "-", "\u2713": "ok", "\u2717": "x",
+          **dict(zip(RAISED, "0456789-+"))}
 
 # Kami's colours (references/tokens.json): parchment paper, warm greys, one ink-blue accent.
 PAPER, IVORY, CODE_BG = "f5f4ed", "faf9f5", "f0eee6"
@@ -88,14 +98,14 @@ def encode(text: str) -> bytes:
 
 
 def unshown(report: Report) -> str:
-    """The characters of a report's text that the standard fonts can't show (Chinese, Cyrillic, most Greek, emoji):
-    the PDF prints each as "?", where the PowerPoint keeps it."""
+    """The characters of a report's text that the standard fonts can't show (Chinese, Cyrillic, emoji): the PDF
+    prints each as "?", where the PowerPoint keeps it."""
     lost: Dict[str, None] = {}
 
     def walk(v: object) -> None:
         if isinstance(v, str):
             for c in v:
-                if ord(c) > 126 and c not in lost and c not in _SPELL and c not in OMEGA:
+                if ord(c) > 126 and c not in lost and c not in _SPELL and c not in GREEK:
                     try:
                         c.encode("cp1252")
                     except UnicodeEncodeError:
@@ -110,11 +120,12 @@ def unshown(report: Report) -> str:
     return "".join(lost)
 
 
-def _units(text: str, font: str) -> int:
+def _units(text: str, font: str) -> float:
     """The text's advance width in 1/1000 em."""
-    if font == SERIF and any(o in text for o in OMEGA):   # each Ω is Symbol's Omega
-        rest = "".join(ch for ch in text if ch not in OMEGA)
-        return (len(text) - len(rest)) * 768 + _units(rest, font)
+    if font != "mono" and any(ch in GREEK or ch in RAISED for ch in text):   # Symbol's Greek; small superscripts
+        rest = "".join(ch for ch in text if ch not in GREEK and ch not in RAISED)
+        return (sum(GREEK[ch][1] for ch in text if ch in GREEK) + _units(rest, font)
+                + SMALL * sum(_units(_SPELL[ch], font) for ch in text if ch in RAISED))
     widths = FONTS[font][2]
     if widths is None:
         return len(encode(text)) * 600
@@ -130,7 +141,7 @@ def measure(text: str, size: float, font: str = "regular", spacing: float = 0.0)
     text = str(text)
     width = _units(text, font) * size / 1000
     if spacing:
-        width += spacing * sum(1 if font == SERIF and ch in OMEGA else len(encode(ch)) for ch in text)
+        width += spacing * sum(1 if font != "mono" and ch in GREEK else len(encode(ch)) for ch in text)
     return width
 
 
@@ -148,13 +159,23 @@ def _n(v: float) -> str:
     return s.rstrip("0").rstrip(".") if "." in s else s
 
 
-def _parts(text: str, font: str) -> List[Tuple[str, bytes]]:
-    """The text as (font resource, bytes) runs: in Times text each Ω is Symbol's Omega."""
+def _parts(text: str, font: str) -> List[Tuple[str, bytes, bool]]:
+    """The text as runs of (font resource, bytes, raised): each Greek letter Symbol's, the superscripts WinAnsi lacks
+    raised (m⁻², 10⁻⁶); in Courier both spelled out."""
     code = FONTS[font][0]
-    if font != SERIF or not any(o in text for o in OMEGA):
-        return [(code, encode(text))]
-    return [(SYMBOL, b"W") if piece in OMEGA else (code, encode(piece))
-            for piece in re.split("([%s])" % OMEGA, text) if piece]
+    if font == "mono" or not any(ch in GREEK or ch in RAISED for ch in text):
+        return [(code, encode(text), False)]
+    return [(SYMBOL, GREEK[piece][0].encode(), False) if piece in GREEK else
+            (code, encode(piece), piece[0] in RAISED)
+            for piece in re.split("([%s]|[%s]+)" % ("".join(GREEK), RAISED), text) if piece]
+
+
+def _show(code: str, data: bytes, raised: bool, size: float) -> bytes:
+    """One run of text in its font; a raised one smaller, its baseline lifted (Ts) and put back after it."""
+    if raised:
+        return b"/%s %s Tf %s Ts (%s) Tj 0 Ts" % (code.encode(), _n(size * SMALL).encode(), _n(size * RISE).encode(),
+                                                 _esc(data))
+    return b"/%s %s Tf (%s) Tj" % (code.encode(), _n(size).encode(), _esc(data))
 
 
 class Canvas:
@@ -180,14 +201,11 @@ class Canvas:
                 y += shift
             else:
                 x -= shift
-        runs = _parts(s, font)
-        size_b = _n(size).encode()
         where = ("0 1 -1 0 %s %s Tm" if up else "%s %s Td") % (_n(x), _n(self._y(y)))
-        more = b"".join(b" /%s %s Tf (" % (code.encode(), size_b) + _esc(data) + b") Tj" for code, data in runs[1:])
-        self.ops.append(b"BT /%s %s Tf %s rg %s%s (" % (runs[0][0].encode(), size_b, _rgb(color).encode(),
-                                                         b"%s Tc " % _n(spacing).encode() if spacing else b"",
-                                                         where.encode())
-                        + _esc(runs[0][1]) + b") Tj" + more + (b" 0 Tc" if spacing else b"") + b" ET")
+        self.ops.append(b"BT %s rg %s%s " % (_rgb(color).encode(), b"%s Tc " % _n(spacing).encode() if spacing else b"",
+                                             where.encode())
+                        + b" ".join(_show(code, data, raised, size) for code, data, raised in _parts(s, font))
+                        + (b" 0 Tc" if spacing else b"") + b" ET")
 
     def line(self, x1: float, y1: float, x2: float, y2: float, color: str = INK, width: float = 0.75,
              dash: object = False, cap: int = 0) -> None:
