@@ -1,6 +1,7 @@
 """The hub's findings of the third bug hunt, each as its repro showed it: a computer that never shared taking back what
 the person's other computers share, a reset that couldn't lift the hold strangers' wrong passwords put on an email,
-password checks on the account page without a limit, and confirmation mails sent again without one."""
+password checks on the account page without a limit, confirmation mails sent again without one, and sign-ins an
+accounts-only hub never showed."""
 import re
 
 import pytest
@@ -136,3 +137,28 @@ def test_send_it_again_is_limited_and_mails_to_an_unconfirmed_address_carry_no_t
     client.post("/api/reset", json={"email": "victim@example.org"})        # the reset mail greets its owner
     newest = sorted((tmp_path / "hub" / "outbox").glob("*.txt"))[-1].read_text(encoding="utf-8")
     assert "/reset/new?code=" in newest and "Hello " + spam in newest
+
+
+# ------------------------------------------------------------------ hub-6: sign-ins on a hub that keeps accounts only
+
+def test_a_hub_for_accounts_only_shows_the_sign_ins_and_disconnects_one(tmp_path):
+    """Someone who learned Ada's password signs in as a phone, which reaches her Kelvins through the relay. On a hub
+    that keeps Kelvin accounts only, her account page shows that sign-in too, and Disconnect ends it."""
+    hub, client = make(tmp_path, sharing=False)
+    register(client)
+    assert client.post("/api/signin", json=dict(ADA, installation=PC)).status_code == 200
+    stranger = TestClient(client.app, client=("198.51.100.7", 4000))
+    theirs = stranger.post("/api/signin", json=dict(ADA, installation={
+        "id": "urn:uuid:not-adas-phone", "name": "iPhone", "platform": "ios", "version": "1.0"})).json()["access_token"]
+    bearer = {"Authorization": "Bearer " + theirs}
+    assert stranger.get("/api/relay/kelvins", headers=bearer).status_code == 200
+
+    page = client.get("/account")
+    assert "Your Kelvins" in page.text and "Lab PC" in page.text and "iPhone" in page.text
+    assert "Shared with the Kelvin team" not in page.text                 # still no shared work here
+    token_id = re.search(r"iPhone.*?/connections/(\d+)/revoke", page.text, re.S).group(1)
+    r = client.post("/connections/%s/revoke" % token_id, data={"csrf": csrf(page)}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/account?note=revoked"
+    assert stranger.get("/api/relay/kelvins", headers=bearer).status_code == 401
+    page = client.get("/account")
+    assert "iPhone" not in page.text and "Lab PC" in page.text

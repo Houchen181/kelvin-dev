@@ -873,6 +873,8 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
                          'Send it again</button></form></div>' % (e(user["email"]), csrf))
         if hub.sharing:
             await sharing_sections(parts, uid, csrf)
+        else:
+            kelvins_section(parts, await call(hub.connections, uid), csrf)
         offered, usage = await asyncio.gather(call(gateway.offered), call(gateway.usage_of, uid))
         if offered:   # the model gateway (llm.py): what this person used of their budget
             parts.append('<h2>Models through Kelvin</h2><p>$%.2f of your $%.2f this month (%s). It renews on %s.</p>'
@@ -1001,6 +1003,11 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
                                 when(r["created_at"])) for r in shared["runs"]))
         if not (shared["projects"] or shared["chats"] or shared["runs"]):
             parts.append('<p class="muted">Nothing yet. What your Kelvin shares shows here.</p>')
+        kelvins_section(parts, connections, csrf)
+
+    def kelvins_section(parts: List[str], connections: List[Dict[str, Any]], csrf: str) -> None:
+        """The Kelvins and phones the person signs in on, each with Disconnect: a sign-in they don't know ends here,
+        also on a hub that keeps accounts only."""
         parts.append('<h2>Your Kelvins</h2>')
         if connections:
             parts.append('<div class="scroll"><table><tr><th>Kelvin</th><th>Last used</th><th></th></tr>%s</table>'
@@ -2129,7 +2136,7 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         Route("/labs", labs_only(account_action(make_lab)), methods=["POST"]),
         Route("/labs/join", labs_only(account_action(join_lab)), methods=["POST"]),
         Route("/labs/{lab_id:int}/leave", labs_only(account_action(leave_lab)), methods=["POST"]),
-        Route("/connections/{token_id:int}/revoke", sharing_only(account_action(revoke)), methods=["POST"]),
+        Route("/connections/{token_id:int}/revoke", account_action(revoke), methods=["POST"]),
         Route("/shared/chats/{chat_id:int}", sharing_only(shared_chat)),
         Route("/shared/runs/{run_id:int}", sharing_only(shared_run)),
         Route("/shared/runs/{run_id:int}/files/{name:path}", sharing_only(shared_run_file)),
