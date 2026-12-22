@@ -269,6 +269,11 @@ def test_the_caption_gives_the_range_asked_for(rt):
     run = ran(rt, GATE)
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X"}], x_range=[1, 2])
     assert "x from 1 to 2 (as asked)" in text and "x from 0 to 3" not in text
+    # review: one end asked for, and the caption called the axis's other end '(as asked)' too
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X"}], x_range=[1, None])
+    assert "x from 1 (as asked) to the data's 3," in text
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X"}], x_range=[None, 2])
+    assert "x from the data's 0 to 2 (as asked)," in text
 
 # ------------------------------------------------------------------ F9: tick labels for unitless values
 
@@ -282,6 +287,15 @@ def test_unitless_small_values_tick_in_a_power_of_ten():
     geo = chart.layout(ch, 400, 300, P.measure)
     assert geo.title == "I (×10⁻¹²)" and [t for _, t in geo.y_ticks] == ["0", "0.5", "1.0", "1.5", "2.0"]
     assert plotting.axis([0, 2e-12], "", "I", False).title == "I (×10⁻¹²)"
+
+
+def test_the_caption_names_an_axis_without_its_power_of_ten_beside_the_values_as_they_are(rt):
+    """Review: the caption said 'lockin.X * 1e-7 (×10⁻¹²)' beside y from 1.45018e-12, which reads as 1.45e-24."""
+    ax = plotting.axis([0, 2e5], "counts", "N", False)
+    assert (ax.title, ax.said) == ("N (×10⁵ counts)", "N (counts)")
+    assert plotting.axis([0, 2e-6], "V", "X", False).said == ""   # an SI prefix: as before
+    _, text = datatools.plot_runs(rt, [{"run": ran(rt, GATE), "y": "lockin.X * 1e-7"}])
+    assert "Plot: lockin.X * 1e-7 vs smu.V (V); x from 0 to 3, y from 1.45" in text and "×10" not in text
 
 # ------------------------------------------------------------------ F10: the color scale; report overlays
 

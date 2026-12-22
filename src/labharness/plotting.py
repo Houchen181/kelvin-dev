@@ -109,7 +109,8 @@ class Axis:
     ticks: List[float]
     labels: List[str]
     title: str
-    said: str = ""                 # the title as the caption says it: a log axis says so there, not on the picture
+    said: str = ""                 # the title as the caption says it, beside the values as they are: a log axis says
+                                   # so there, not on the picture; an axis drawn ×10⁻¹² is named without it
 
     def at(self, v: Any, start: float, length: float) -> Any:
         np = _np()
@@ -176,7 +177,8 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
         t = [x for x in t if lo - 1e-9 * abs(hi - lo) <= x <= hi + 1e-9 * abs(hi - lo)] or [lo, hi]
     factor, shown = (1.0, unit) if fixed else scale_of(t or [lo, hi], unit)
     labels = tick_labels(t, factor) if len(t) > 1 else ["%g" % (x / factor) for x in t]
-    return Axis(lo, hi, False, t, labels, "%s (%s)" % (label, shown) if shown else label)
+    said = ("%s (%s)" % (label, unit) if unit else label) if shown.startswith("×10") else ""   # its ticks' power of ten
+    return Axis(lo, hi, False, t, labels, "%s (%s)" % (label, shown) if shown else label, said)
 
 # ------------------------------------------------------------------ the layout: a list of drawing operations
 
@@ -431,7 +433,7 @@ def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, b
         heat.label, " (%s)" % heat.unit if heat.unit else "", ", log scale" if heat.log else "",
         bottom_label, top_label, hx.size, hy.size)
     if at is not None:
-        text += "; largest at %s = %.6g, %s = %.6g" % (ax.title, hx[at[1]], ay.title, hy[at[0]])
+        text += "; largest at %s = %.6g, %s = %.6g" % (ax.said or ax.title, hx[at[1]], ay.said or ay.title, hy[at[0]])
     if missing:
         text += "; %d points not measured (gray)" % missing
     return text + "."
@@ -444,16 +446,25 @@ def _panel_caption(np: Any, p: Panel, ax: Axis, ay: Axis) -> str:
         xs = np.concatenate([np.asarray(c.xs, dtype=float).ravel() for c in real])
         ys = np.concatenate([np.asarray(c.ys, dtype=float).ravel() for c in real])
         ok = np.isfinite(xs) & np.isfinite(ys)
-        sides = [(k, v, (a.lo if r[0] is None else float(r[0]), a.hi if r[1] is None else float(r[1])) if r else None)
-                 for k, v, a, r in (("x", xs, ax, p.x_range), ("y", ys, ay, p.y_range))]
+        sides = [(k, v, [None if e is None else float(e) for e in (list(r or []) + [None, None])[:2]])
+                 for k, v, r in (("x", xs, p.x_range), ("y", ys, p.y_range))]
         with np.errstate(invalid="ignore"):   # the points in the window asked for, where one was
-            for _, v, asked in sides:
-                if asked:
-                    ok &= (v >= asked[0] - 1e-9 * abs(asked[1] - asked[0])) & \
-                        (v <= asked[1] + 1e-9 * abs(asked[1] - asked[0]))
+            for _, v, (lo, hi) in sides:
+                tol = 1e-9 * (abs(hi - lo) if lo is not None and hi is not None else abs(lo or hi or 0.0))
+                if lo is not None:
+                    ok &= v >= lo - tol
+                if hi is not None:
+                    ok &= v <= hi + tol
+
+        def ends(v: Any, lo: Optional[float], hi: Optional[float]) -> str:
+            """An axis's range: the ends asked for, each said to be, and the data's own where one wasn't."""
+            if lo is not None and hi is not None:
+                return "%.6g to %.6g (as asked)" % (lo, hi)
+            own = "the data's %.6g" if lo is not None or hi is not None else "%.6g"   # beside an end asked for
+            return "%s to %s" % ("%.6g (as asked)" % lo if lo is not None else own % v[ok].min(),
+                                 "%.6g (as asked)" % hi if hi is not None else own % v[ok].max())
         if ok.any():
-            parts.append(", ".join("%s from %.6g to %.6g (as asked)" % (k, asked[0], asked[1]) if asked else
-                                   "%s from %.6g to %.6g" % (k, v[ok].min(), v[ok].max()) for k, v, asked in sides))
+            parts.append(", ".join("%s from %s" % (k, ends(v, lo, hi)) for k, v, (lo, hi) in sides))
         elif p.x_range or p.y_range:
             parts.append("no points in the range asked for")
         if len(real) > 1:
