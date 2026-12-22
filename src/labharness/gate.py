@@ -2176,7 +2176,8 @@ class SafetyGate:
     @_steadily
     def cut(self, instr: str, param: str, by: str) -> List[Result]:
         """A watch's action (monitor.py): the drive to safe and the switch that applies it off, without asking (only
-        ever toward safe); a drive the lab config holds is held instead."""
+        ever toward safe). A drive the lab config holds on a stop goes too, as an interlock's does: the watch names it
+        (a field held at 1 T once stayed there as the sample warmed, and the alarm never said)."""
         key = "%s.%s" % (instr, param)
         try:
             inst = self.lab.instrument(instr)
@@ -2184,11 +2185,7 @@ class SafetyGate:
         except KeyError as e:
             return [self._done(Result(False, "refused", key, message="refused: %s" % e.args[0]), "safe", by)]
         try:
-            if self.lab.config.safe_actions.get(key) == "hold":
-                held = self._hold(inst, spec, " (the lab config holds it)")
-                results = [held] if held is not None else []
-            else:
-                results = self._cut(inst, spec, self._current(inst, spec))[0]
+            results = self._cut(inst, spec, self._current(inst, spec))[0]
         except Exception as e:
             results = [Result(False, "error", key, message="%s: instrument error: %s" % (key, e))]
         return [self._done(r, "safe", by) for r in results]

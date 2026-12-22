@@ -107,3 +107,20 @@ def test_a_stopped_plans_on_abort_still_goes_up_in_auto_mode_after_a_failure(lab
         report = engine.run(dict(ON_ABORT_UP, measure=["smu.I", "lockin.X"]))
     assert report.status == "aborted" and "garbled" in report.message
     assert lab.read("smu", "V") == 3 and lab.read("smu", "output") is True and not approver.requests
+
+
+# ------------------------------------------------------------------- 3. a lab watch's then: is not a stop's hold
+
+def test_a_lab_watch_sends_a_drive_the_lab_holds_on_a_stop_to_safe(lab, make_gate):
+    """safe_actions: {magnet.B: hold} is for stops. A lab watch that names magnet.B in its then: sends it to safe, as an
+    interlock does: the field stayed at 1 T, and the alarm only said it stopped the running plan."""
+    gate, _ = make_gate([])
+    assert lab.config.safe_actions["magnet.B"] == "hold"
+    monitor = Monitor(lab, gate, lambda *a: None)
+    monitor.add(Watch("tc.T_sample", above=5, every=1, then=[("magnet", "B", 0.0)], stop_run=True, source="lab"))
+    lab.instruments["magnet"].backend.state.update(B=1.0, B_actual=1.0)
+    lab.instruments["tc"].backend.state.update(T_sample=7.0)            # warmer than the watch allows, under 10 K
+    monitor.tick()
+    assert monitor.safe_done(30)
+    assert lab.read("magnet", "B") == 0
+    assert any(a.startswith("magnet.B 1 T → 0 T") for a in monitor.alarms[0].actions), monitor.alarms[0].actions

@@ -243,7 +243,7 @@ Who can add a watch, and what it may do:
 
 | Watch | Added by | On alarm |
 |---|---|---|
-| Lab watch | A person, in the lab config | Tells people; can stop the running plan and send named drives to their **safe** values (the config refuses any other value) |
+| Lab watch | A person, in the lab config | Tells people; can stop the running plan and send named drives to their **safe** values (the config refuses any other value), a drive the lab holds on a stop too |
 | Your watch | You, in the Lab panel (**Watches → Add…**) | Tells people |
 | Kelvin's watch | The agent (`watch`, `watches`, `unwatch`), e.g. "tell me if the sample warms above 4 K while this runs" | Tells people |
 
