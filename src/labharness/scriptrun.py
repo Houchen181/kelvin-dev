@@ -2595,6 +2595,9 @@ class ScriptRun:
         self.first: Dict[str, str] = {}      # each setting's value in the first row it is in
         self.changed: Dict[str, None] = {}   # the settings a later row has another value of: the run's axes
         self.units: Dict[str, str] = {}      # each column's unit: its card's, or the one an experiment names
+        # what an experiment set and read through the gate since its last record(): a column it records one of these
+        # values in takes that key's unit, unless it named one (columns)
+        self.point: Dict[str, Any] = {}
         self.rows: List[Dict[str, Any]] = []
         # an experiment's rows are its own (kelvin's record), never Kelvin's from its settings and readings
         self.explicit = prep.found.experiment
@@ -2732,6 +2735,8 @@ class ScriptRun:
     def _seen(self, key: str, value: Any, how: str) -> None:
         """A value the script set or read through the gate, as Kelvin's latest of it: a reading from elsewhere while
         the run has the instrument says that (get_value, lab_status), not the value from before the run."""
+        if self.explicit and _number(value):
+            self.point[key] = value
         if self.rec is not None and isinstance(value, (int, float, str, bool)):
             self._emit(event="value", run_id=self.rec_id, key=key, value=value, how=how)
 
@@ -3121,7 +3126,12 @@ class ScriptRun:
                 row[key], kind = value, "trace"
             else:
                 row[key], kind = value, "text" if isinstance(value, str) else "scalar"
+                if key not in self.units and _number(value):   # the unit of the reading or setting it records
+                    found = {self._unit(k) for k, v in self.point.items() if v == value}
+                    if len(found) == 1 and "" not in found:   # none, or two that differ: not yet (a later row)
+                        self.units[key] = found.pop()
             self.kinds.setdefault(key, kind)
+        self.point = {}
         if self.rec is not None:
             if self.record_trouble is not None:
                 raise _Refuse("not recorded: %s" % self.record_trouble, stop=True)
@@ -3178,6 +3188,10 @@ class ScriptRun:
         if not dot or not name or not rest:
             raise _Refuse("refused: %r is not instrument.parameter" % key)
         return name, rest
+
+    def _unit(self, key: str) -> str:
+        spec = self._spec_of(key)
+        return str(spec.unit or "") if spec is not None else ""
 
     def _spec_of(self, key: str) -> Any:
         try:

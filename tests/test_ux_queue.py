@@ -121,3 +121,36 @@ def test_run_script_in_the_background_keeps_its_drives(lab, folder, tmp_path):
     assert load_script_item(rt.queue.items[-1].text).drives == {"smu.V": [0, 2]}
     assert "the script uses 0 … 2 V" in asked[0], asked
 
+
+# ------------------------------------------------------------------ QS3: a script's recorded columns keep their units
+
+IV = """
+from kelvin import lab, record
+
+def main():
+    lab.set("smu.output", "on")
+    for v in (0.0, 0.5, 1.0, 1.5):
+        lab.set("smu.V", v)
+        i_meas = lab.get("smu.I")
+        record(V=v, I=i_meas, n=7.0)
+    lab.set("smu.V", 0)
+
+main()
+"""
+
+
+def test_a_recorded_column_takes_the_unit_of_the_reading_or_setting_it_records(lab, folder, tmp_path):
+    """Alex's case: record(V=v, I=i_meas) with i_meas from lab.get('smu.I') gave 'slope (9.82 ± 0.67)e-13 1/1', plots
+    without units and 'measured I [-]': the values came from smu.V and smu.I, whose units Kelvin knows."""
+    from test_script_runs import run
+    write(folder, "iv.py", IV)
+    gate, request, report = run(lab, folder, tmp_path, "iv.py")
+    assert report.status == "done", report.message
+    units = {c["key"]: c["unit"] for c in report.columns["axes"] + report.columns["measures"]}
+    assert units == {"V": "V", "I": "A", "n": ""}, report.columns          # n is nothing Kelvin read or set
+    assert "A at V = " in report.analysis["series"][0]["summary"], report.analysis   # its numbers in their units
+    write(folder, "named.py", IV.replace("def main():", "def main():\n    columns(units={'I': 'nA'})").replace(
+        "import lab, record", "import columns, lab, record"))
+    gate, request, report = run(lab, folder, tmp_path, "named.py")
+    assert {c["key"]: c["unit"] for c in report.columns["measures"]}["I"] == "nA"   # its own word stands
+

@@ -301,8 +301,8 @@ def test_recorded_rows_are_the_runs_rows_and_the_first_column_is_its_axis(lab, f
     assert report.status == "done", report.output
     assert [r["V"] for r in report.rows] == [0, 0.5, 1.0]
     assert all(set(r) == {"i", "t", "V", "X"} for r in report.rows)        # no rows of Kelvin's own
-    assert report.columns == {"axes": [{"key": "V", "unit": "", "kind": "instrument"}],
-                              "measures": [{"key": "X", "unit": "", "kind": "scalar"}]}
+    assert report.columns == {"axes": [{"key": "V", "unit": "V", "kind": "instrument"}],   # the units of smu.V and
+                              "measures": [{"key": "X", "unit": "V", "kind": "scalar"}]}  # lockin.X, which it records
 
 
 def test_recorded_rows_reach_the_live_view_as_they_are_recorded(lab, folder, tmp_path):
