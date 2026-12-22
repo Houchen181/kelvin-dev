@@ -33,7 +33,7 @@ def test_an_instruments_table_keeps_its_names_units_and_dates(tmp_path):
           "26.01.2004 00:00:09,50;85,50;warm\n26.01.2004 00:00:14,50;85,45;\n"
     t = imports.read(write(tmp_path / "log.csv", log))   # a date column with day first, decimal commas, a note
     assert (t.x_key, t.x_unit, t.x) == ("date_time", "s", [0.0, 5.0, 10.0, 15.0])
-    assert t.columns["log.t"] == ("K", [85.55, 85.6, 85.5, 85.45])
+    assert t.columns["log.temperature"] == ("K", [85.55, 85.6, 85.5, 85.45])   # T (K), not a time
     assert "log.csv: text column left out: note" in t.notes
     assert "log.csv: date_time, as seconds from 2004-01-25 23:59:59" in t.notes
     t = imports.read(write(tmp_path / "us.csv", "When,V\n8/12/2021 11:59:59 PM,1\n8/13/2021 12:00:09 AM,2\n"

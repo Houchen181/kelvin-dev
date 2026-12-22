@@ -933,9 +933,17 @@ class RunEngine:
 
     # ------------------------------------------------------------------ dry run and run
 
+    def unit_of(self, key: str) -> Optional[str]:
+        """A number setting's unit, for a plan's values written with theirs (plans.with_units); None for any other."""
+        try:
+            spec = self.lab.resolve(key)[1]
+        except KeyError:
+            return None
+        return spec.unit if spec.numeric else None
+
     def simulate(self, plan: Any) -> RunReport:
         """Run the plan on a simulated copy of the lab. The real lab is untouched."""
-        plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names)
+        plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names, units=self.unit_of)
         twin = self.lab.make_twin()
         approver = SimulationApprover()
         gate = SafetyGate(twin, approver, EventLog(None, twin.clock), envelope=self.gate.envelope, operator="dry-run")
@@ -945,6 +953,23 @@ class RunEngine:
         report.would_ask = [str(r) for r in approver.requests]
         report.message = "dry run: " + report.message
         return report
+
+    def _as_recorded(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        """The plan as its record keeps it: a list setting's value by its card's name (YAML reads a bare off as false:
+        tc.heater_range went to off, and the plan as it ran said false)."""
+        out = dict(source)
+        for part in ("setup", "after", "on_abort"):
+            if not isinstance(out.get(part), dict):
+                continue
+            named = {}
+            for key, value in out[part].items():
+                try:
+                    spec = self.lab.resolve(key)[1] if isinstance(value, bool) else None
+                    named[key] = spec.coerce(value) if spec is not None and spec.type == "enum" else value
+                except (KeyError, ValueError):
+                    named[key] = value
+            out[part] = named
+        return out
 
     def run(self, plan: Any, dry_run: bool = False, meta: Optional[Dict[str, Any]] = None,
             folder: Any = None, since: Optional[Tuple[int, int]] = None, notes: Iterable[str] = (),
@@ -959,7 +984,7 @@ class RunEngine:
         # a stop while it is checked or approved ends it too: its card, then, is never shown (gate.work_since)
         since = since or (self.gate.stop_generation, self.lab.stops.count)
         try:
-            plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names)
+            plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names, units=self.unit_of)
         except PlanError as e:
             return self._refuse("?", "plan invalid: %s" % e)
         why, told = checked if checked is not None else self.checked(plan)
@@ -1121,7 +1146,7 @@ class RunEngine:
         took = Took()
         # reports say where a run was taken, even after the lab changes; meta: whose work it is, its queue item
         ai = gate.log.ai_now()   # the AI whose chat started it (its model), kept with the run
-        rec = self.store.create(plan.name, plan.source, gate.operator, folder, meta=dict(
+        rec = self.store.create(plan.name, self._as_recorded(plan.source), gate.operator, folder, meta=dict(
             {"lab": lab.config.name, "simulated": all(i.simulated for i in lab.instruments.values())},
             **dict({"ai": ai} if ai else {}, **(meta or {}))))
         # the lab as it starts: its own instruments read, every other one only looked at (Lab.snapshot's needed),

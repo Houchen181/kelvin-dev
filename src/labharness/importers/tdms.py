@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..imports import DataError, MAX_ROWS, Table, column_key, key_of, split_unit, table_from_columns
+from ..imports import DataError, MAX_ROWS, Table, header_key, key_of, split_unit, table_from_columns
 
 MARK = b"TDSm"            # a TDMS file's first bytes
 TIME_NAMES = ("time", "t", "time_s", "elapsed_time", "timestamp")
@@ -130,7 +130,7 @@ def _table(p: Path, groups: List[Tuple[str, List[Any]]], np: Any) -> Table:
     named: List[Tuple[str, List[float]]] = []
     notes: List[str] = []
     titles = ["%s (%s)" % (c.name, unit) if unit else str(c.name) for c, _, unit, _ in columns]
-    keys = [column_key(split_unit(t)[0], "channel") for t in titles]   # as table_from_columns keys them
+    keys = [header_key(*split_unit(t), "channel") for t in titles]   # as table_from_columns keys them
     prefer = [k for (c, _, _, _), k in zip(columns, keys) if _named_x(c.name)]
     waves = [_waveform(c) for c, _, _, _ in columns]
     if not prefer and all(w is not None for w in waves) and len({w[1] for w in waves if w}) == 1:

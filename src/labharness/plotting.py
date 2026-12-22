@@ -73,6 +73,12 @@ class Figure:
 # ------------------------------------------------------------------ units
 
 
+def spelled(unit: str) -> str:
+    """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people write them, are Ω, kΩ and µV."""
+    from .units import _name
+    return _name(unit) if unit else unit
+
+
 def convert(unit_from: str, unit_to: str) -> float:
     """The factor taking values in unit_from to unit_to when they differ only by an SI prefix (V -> mV: 1000).
     ValueError when they don't."""
@@ -80,6 +86,7 @@ def convert(unit_from: str, unit_to: str) -> float:
         return 1.0
 
     def split(u: str) -> Tuple[float, str]:
+        u = spelled(u)
         if u in SI_UNITS:
             return 1.0, u
         if len(u) > 1 and u[0] in _PREFIX_OF and u[1:] in SI_UNITS:

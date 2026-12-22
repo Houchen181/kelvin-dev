@@ -46,7 +46,7 @@ from .. import rundata, runnotes
 from ..literature import Literature
 from ..monitor import Monitor, Watch
 from ..notify import Notifier
-from ..plans import Plan, PlanError, load_plan, variables_of, with_names
+from ..plans import Plan, PlanError, load_plan, variables_of, with_names, with_units
 from ..scanlibrary import Library
 from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, load_named, load_script_item, load_step, parse_item,
                          save_named, saved_queues)
@@ -340,6 +340,8 @@ def event_line(e: Dict[str, Any]) -> str:
     elif kind == "backup":
         text = "backed up the records into %s (%s files copied%s)" % (
             e.get("folder"), e.get("copied"), ", %d problems" % len(e["problems"]) if e.get("problems") else "")
+    elif kind == "export" and e.get("run"):   # export_run: one run's files
+        text = "exported %s: %s" % (e.get("run"), ", ".join(e.get("files") or []) or "no file")
     elif kind == "export":
         text = "wrote %s (%s runs)" % (Path(str(e.get("path") or "")).name, e.get("runs"))
     elif kind == "entry":
@@ -2057,7 +2059,7 @@ class LabRuntime:
             raise PlanError(["not valid YAML: %s" % str(e).splitlines()[0]])
         if not isinstance(data, dict):
             raise PlanError(["a plan must be a YAML mapping"])
-        return load_plan(data, names=self.lab.config.names if named else None)
+        return load_plan(data, names=self.lab.config.names if named else None, units=self.engine.unit_of)
 
     @staticmethod
     def _variables(text: str) -> set:
@@ -2071,15 +2073,16 @@ class LabRuntime:
         """The scan editor's parts as the plan Kelvin keeps: the lab's own names put back, but never on the variables
         the scan came with. ValueError (PlanError among them): they make no plan, and why."""
         from .. import scanedit
-        return with_names(scanedit.to_plan(parts), self.lab.config.names, keep=scanedit.kept_variables(parts))
+        return with_units(with_names(scanedit.to_plan(parts), self.lab.config.names,
+                                     keep=scanedit.kept_variables(parts)), self.engine.unit_of)
 
     def _named(self, text: str, keep: Any = ()) -> str:
         """A queue item's text with the lab's own names (names:) put back as instrument.parameter, as the queue keeps
         it: a plan's keys, conditions and expressions (plans.with_names), a step's settings and reading. keep: the
-        variables of the item it replaces, which stay variables. PlanError: a name beside the setting it names."""
+        variables of the item it replaces, which stay variables; a plan's values written with units as numbers in
+        their settings' units (with_units: "9 mm" is kept as 9 for a stage in mm). PlanError: a name beside the setting
+        it names, or a value whose unit isn't its setting's."""
         names = self.lab.config.names
-        if not names:
-            return text
         try:
             data = load_yaml(text)
         except yaml.YAMLError:
@@ -2087,7 +2090,9 @@ class LabRuntime:
         if not isinstance(data, dict):
             return text
         if "plan" in data:
-            new = with_names(data, names, keep)
+            new = with_units(with_names(data, names, keep), self.engine.unit_of)
+        elif not names:
+            return text
         elif "step" in data:
             new = dict(data)
             if isinstance(new.get("set"), dict):
@@ -3063,9 +3068,11 @@ class LabRuntime:
             cols = self._columns(rec)
         except (KeyError, OSError, ValueError, PlanError) as e:
             return "cannot analyse %s: %s" % (run_id, e)
-        if column and column not in [m["key"] for m in cols["measures"]]:
-            return "unknown column %r (have: %s)" % (column, ", ".join(m["key"] for m in cols["measures"]))
         derive = derived_readings(meta.get("chain"), meta.get("setup"), rec.snapshots.get("start"), cols["measures"])
+        column = {d[1]: k for k, d in derive.items()}.get(column, column)   # R_xx: the reading its chain names so
+        if column and column not in [m["key"] for m in cols["measures"]]:
+            return "unknown column %r (have: %s)" % (column, ", ".join(
+                [m["key"] for m in cols["measures"]] + [d[1] for d in derive.values()]))
         commands = self._run_dir(run_id) / "commands.jsonl"   # a lab script's: what it set and read
         if not meta.get("guards") and commands.is_file():
             guarded = self._script_guards(commands, rows, cols["measures"])
@@ -3598,7 +3605,9 @@ class LabRuntime:
             return "not kept: %s" % e
         self.gate.log.write("sample", by="agent" if self._actor_now() else "human", sample=s["name"], device=dev_id,
                             changed={k: v[1] for k, v in changed.items()} or None, new=not there or None)
-        return "kept: %s" % describe(s, book.lineage(s["name"]), book.children(s["name"]))
+        away = self._not_mounted(dev_id, name) if str(fields.get("state") or "").strip().lower() == "mounted" else ""
+        return "kept: %s%s" % (describe(s, book.lineage(s["name"]), book.children(s["name"])),
+                               "\nnote: its state is a note; " + away if away else "")
 
     def add_sample_picture(self, sample: str, data: bytes, ext: str, caption: str = "", source: str = "",
                            device_id: Optional[str] = None) -> str:
@@ -4160,7 +4169,9 @@ class LabRuntime:
     def _run_lines(r: Dict[str, Any]) -> List[str]:
         card = r.get("card") or {}
         g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
-        about = [(r.get("started") or "")[:16].replace("T", " ")]
+        about = [(r.get("started") or "")[:16].replace("T", " ")] if not r.get("measured_at") else [
+            "measured %s, imported %s" % tuple((r.get(k) or "")[:16].replace("T", " ") for k in ("measured_at",
+                                                                                                 "started"))]
         about += ["device " + r["device_name"]] if r.get("device_name") else []
         about += ["project " + r["project_name"]] if r.get("project_name") else []
         about += ["simulated"] if r.get("simulated") else []
@@ -4211,8 +4222,8 @@ class LabRuntime:
         assessment and issues), the plan as it ran and its files."""
         try:
             d = self._run_dir(run_id)
-            card = rundata.card(d)
-            plan_text = rundata.load(d, with_rows=False).plan_text
+            rec = rundata.load(d, with_rows=False)
+            card, plan_text = rundata.dated(rundata.card(d), rec.meta), rec.plan_text   # an older import: its date too
         except (KeyError, OSError, ValueError) as e:
             return "cannot read %s: %s" % (run_id, e.args[0] if e.args else e)
         lines = [yaml.safe_dump(card, sort_keys=False, allow_unicode=True, width=110).rstrip()]
@@ -4383,6 +4394,10 @@ class LabRuntime:
             rows.append(row)
         meta = dict(status="done", reason=None, points=len(rows), planned_points=len(rows), duration_s=0.0,
                     warnings=list(table.notes))
+        if getattr(table, "started", None) is not None:   # dated by its file: find_runs, the catalog and reports
+            # take it as when it was measured; started stays when Kelvin made the run (imported_at says it too)
+            meta.update(measured_at=table.started.isoformat(timespec="milliseconds"),
+                        imported_at=rec.meta.get("started"))
         analysis = None
         try:
             if table.fits:   # a maker's electrochemistry, a cycler's record or frames: not the sweeps they are for
@@ -7221,10 +7236,15 @@ class LabRuntime:
 
     def run_data(self, run_id: str, columns: Optional[List[str]] = None, max_rows: int = 50, where: str = "") -> str:
         """A run's points as CSV, evenly thinned to max_rows; where: only the points meeting a condition (expr.py).
-        Traces show as trace[n] and are not read (get_trace reads one)."""
+        Traces show as trace[n] and are not read (get_trace reads one). The readings a run's measurement chain names
+        (R_xx) are columns of it, as compute and fit_run take them."""
+        from ..datatools import ToolError, chain_columns
         try:
-            table = rundata.columns(self._run_dir(run_id))
-        except (KeyError, OSError, ValueError) as e:
+            d = self._run_dir(run_id)
+            table = rundata.columns(d)
+            rec = rundata.load(d, with_rows=False)
+            chain_columns(rec, rec.columns.get("measures"), table)   # R_xx, as its plots show it
+        except (KeyError, OSError, ValueError, ToolError) as e:
             return e.args[0] if e.args else str(e)
         if not table.n:
             return "run %s has no data" % run_id
@@ -7263,11 +7283,14 @@ class LabRuntime:
         swept axes, with its minimum and maximum and where they are."""
         import numpy as np
         from .. import expr
+        from ..datatools import ToolError, chain_columns
         try:
             d = self._run_dir(run_id)
             table = rundata.columns(d)
-            axes = [a["key"] for a in rundata.load(d, with_rows=False).columns.get("axes") or []]
-        except (KeyError, OSError, ValueError) as e:
+            rec = rundata.load(d, with_rows=False)
+            axes = [a["key"] for a in rec.columns.get("axes") or []]
+            chain_columns(rec, rec.columns.get("measures"), table)   # R_xx, as its plots show it
+        except (KeyError, OSError, ValueError, ToolError) as e:
             return e.args[0] if e.args else str(e)
         if not table.n:
             return "run %s has no data" % run_id
@@ -7387,8 +7410,13 @@ class LabRuntime:
             head = "Run %s (%s, %s, %s points)" % (run_id, part.plan, part.status, part.points)
             measures = cols.get("measures") or []
             names = [m["key"] for m in measures]
+            from ..chain import derived_readings
+            derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), rec.snapshots.get("start"),
+                                      measures)   # a reading its chain names (R_xx) is plotted under that name
+            column = {d[1]: k for k, d in derive.items()}.get(column, column)
             if column and column not in names:
                 return None, "%s measured %s, not %s" % (run_id, ", ".join(names) or "nothing", column)
+            titles = {column, derive[column][1]} if column in derive else {column}
             images = [m for m in measures if m.get("kind") == "image" and (not column or m["key"] == column)]
             if images and (column or len(images) == len(measures)):   # a camera column: its last frame
                 key = images[0]["key"]
@@ -7409,7 +7437,7 @@ class LabRuntime:
                     others = [s["key"] for s in scalars if s is not m]
                     return pictures.map_png(*args), "%s. %s%s" % (head, pictures.map_caption(*args), (
                         " Also measured: %s (look_at with column)." % ", ".join(others)) if others else "")
-            charts = [c for c in part.charts if not column or c.title.split(" (")[0] == column]
+            charts = [c for c in part.charts if not column or c.title.split(" (")[0] in titles]
             if not charts:
                 return None, "%s has nothing to plot%s yet" % (run_id, " of " + column if column else "")
             return pictures.charts_png(charts), "%s.\n%s" % (head, pictures.charts_caption(charts))
@@ -7600,7 +7628,7 @@ class LabRuntime:
             return ("removed the measurement chain of %s" % whose) if gone else "%s has no chain of its own" % whose
         if chain not in (None, "", {}):
             try:
-                kept = parse(chain)
+                kept = parse(chain, self._unit_of)
             except ChainError as e:
                 return "not recorded: %s" % e
             unknown = [k for k in [kept.get("excitation", {}).get("source")] + list(kept.get("readings") or {})
@@ -7610,7 +7638,9 @@ class LabRuntime:
                 return refused
             store.put(kept, dev_id, dev_name, by)
             self.gate.log.write("chain", by=by, device=dev_name, chain=kept)
-            return "\n".join(["recorded the measurement chain of %s; every run of it from now on carries it:" % whose]
+            away = self._not_mounted(dev_id, dev_name)
+            return "\n".join(["recorded the measurement chain of %s; %s:" % (
+                whose, "its runs carry it; " + away if away else "every run of it from now on carries it")]
                              + ["  " + line for line in lines(kept)]
                              + (["note: %s %s not in this lab now" % (", ".join(unknown), "is" if len(unknown) == 1
                                                                        else "are")] if unknown else []))
@@ -7622,6 +7652,17 @@ class LabRuntime:
             whose, " (the setup's: it has none of its own)" if found["of"] == "setup" and dev_name else "",
             found.get("by") or "?", found.get("at") or "?")
         return "\n".join([head] + ["  " + line for line in lines(found["chain"])])
+
+    def _not_mounted(self, dev_id: Optional[str], dev_name: Optional[str]) -> str:
+        """Said of a device a person names that isn't the sample in the setup ("" when it is, or none is named): runs
+        go under the mounted one, and what is kept for this one reaches its runs only once it is mounted (a chain
+        recorded for B7, unmounted, and the next run had none)."""
+        m = self.mounted or {}
+        if not dev_name or (m.get("device") == dev_id if dev_id else   # as Chains finds a run's chain
+                            dev_name.strip().lower() == str(m.get("device_name") or "").strip().lower()):
+            return ""
+        return ("%s is not mounted: runs go under it once it is (the Lab panel's Sample), or when a plan names it "
+                "(device: %s)" % (dev_name, dev_name))
 
     def _stamp_chain(self, meta: Dict[str, Any]) -> None:
         """A run carries the measurement chain of its device (or the setup's) as it was when it ran."""

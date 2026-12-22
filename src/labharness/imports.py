@@ -59,6 +59,7 @@ class Table:
     # whether Kelvin's automatic fits suit it: they are made for its sweeps, and mislead on a voltammogram, an
     # impedance spectrum, a cycler's record or a stack of frames (fit_run fits those with a model a person chooses)
     fits: bool = True
+    started: Optional[datetime] = None   # when it was measured: the first date and time of its x (or a column of them)
 
 
 def key_of(text: Any, fallback: str) -> str:
@@ -75,6 +76,17 @@ def column_key(name: Any, fallback: str) -> str:
     text = re.sub(r"<([^<>]+)>", r"\1_mean", text)
     text = re.sub(r"^[-−]\s*(?=[A-Za-z(])", "minus_", text)
     return key_of(text, fallback)
+
+
+def header_key(name: Any, unit: str, fallback: str) -> str:
+    """column_key of a header's name with its unit: a temperature's T (T (K), T_mK, T (°C)) is temperature, where its
+    key t sat beside Kelvin's own t, each point's time, and read as it. A T in seconds (Gamry's) stays t."""
+    if str(name or "").strip() in ("T", "t") and unit:
+        from .units import _name, split
+        parts = split(_name(unit))
+        if unit == "°C" or (parts is not None and parts[1] == "K"):
+            return "temperature"
+    return column_key(name, fallback)
 
 
 # ------------------------------------------------------------------ units
@@ -94,6 +106,15 @@ _SAME = {"sec": "s", "secs": "s", "seconds": "s", "ohm": "Ohm", "ohms": "Ohm", "
 _UNIT_TEXT = re.compile(r"^[A-Za-zµ°%Ω²³·.\-/^*0-9]{1,12}$")
 # a unit after the column's name, as BioLogic writes them ("Ewe/V", "Q charge/discharge/mA.h"), longest first
 _SLASHED = sorted(UNITS, key=len, reverse=True)
+# or after an _, as a script's header writes it (stage_position_mm, lockin_X_V): an SI unit only, so a name's last
+# word (Vg_min, photon_counts) stays the name's
+_UNDERSCORED = re.compile(r"^(.+?)_+([A-Za-zµΩ]{1,4})$")
+# a one-letter unit after an _ is more often a symbol's index (R_s a sheet resistance, n_s a sheet density, V_T a
+# threshold voltage, f_T, R_K, rho_s): it is read after the symbol it is the unit of (B_T, T_K, t_s, P_W), or after a
+# word (heater_W, sample_K, lockin_X_V), never T after a word, a temperature's symbol too (sample_T, mxc_T)
+_SYMBOL_UNIT = {"B": "T", "T": "K", "t": "s", "P": "W"}
+_GREEK = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "omicron",
+          "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega"}
 
 
 def unit_of(text: Any) -> str:
@@ -114,7 +135,23 @@ def split_unit(title: Any) -> Tuple[str, str]:
     for u in _SLASHED:
         if title.endswith("/" + u) and len(title) > len(u) + 1:
             return title[:-len(u) - 1].strip(), unit_of(u)
+    tail = _UNDERSCORED.match(title) if m is None else None
+    if tail and _unit_after(tail.group(1), tail.group(2)):
+        return tail.group(1), unit_of(tail.group(2))
     return (m.group(1).strip() if m else title), ""
+
+
+def _unit_after(name: str, unit: str) -> bool:
+    """Whether a header's last part after an _ is its unit (split_unit): an SI unit; one letter long only after the
+    symbol it is the unit of (B_T), or after a word of three letters or more that isn't a Greek letter's name, and
+    never T there (_SYMBOL_UNIT). A single A, C or G is more often a name's (R_A)."""
+    from .units import _name, split
+    if unit not in UNITS or split(_name(unit_of(unit))) is None:
+        return False
+    if len(unit) > 1 or _SYMBOL_UNIT.get(name) == unit:
+        return True
+    return unit in ("V", "K", "s", "W") and len(name.replace("_", "")) >= 3 and \
+        name.split("_")[0].lower() not in _GREEK
 
 
 # ------------------------------------------------------------------ cells: numbers, dates and times
@@ -590,7 +627,7 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
         unit_list.append(unit)
     keys: List[str] = []
     for k, name in enumerate(names):
-        key = column_key(name, "x" if k == 0 else "y%d" % k)
+        key = header_key(name, unit_list[k], "x" if k == 0 else "y%d" % k)
         base, n = key, 2
         while key in keys:
             key, n = "%s_%d" % (base, n), n + 1
@@ -681,6 +718,10 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
     if words:
         table.notes.append("%s: text column%s left out: %s" % (filename, "" if len(words) == 1 else "s",
                                                                ", ".join(words)))
+        table.notes += ["%s: %s" % (filename, odd) for odd in (_odd_rows(keys[k], cells[k]) for k in range(width)
+                                                               if kinds[k] == "w") if odd]
+    dated = [first for k, (first, _) in sorted(starts.items(), key=lambda kv: kv[0] != choice) if k in kept and first]
+    table.started = dated[0] if dated else None
     for k, (first, how) in starts.items():
         if k in kept:
             table.notes.append("%s: %s, as seconds from %s%s" % (
@@ -688,6 +729,20 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
                 first.isoformat(sep=" ", timespec="seconds") if first else "its first time",
                 "; read month first, a guess: nothing in the file tells day from month" if how == "dmy?" else ""))
     return table
+
+
+def _odd_rows(key: str, cells: Sequence[Any]) -> str:
+    """Where a text column left out holds something other than its usual value (a status column's one warning among
+    its OKs, a log's few comments), by data row, never by its words (a file's words don't reach the model): "" when
+    its rows are all alike, or are mostly different (names)."""
+    values = ["" if c is None else str(c).strip() for c in cells]
+    usual = Counter(values).most_common(1)[0][0] if values else ""
+    odd = [i + 1 for i, v in enumerate(values) if v and v != usual]
+    if not odd or len(odd) > max(3, len(values) // 10):
+        return ""
+    return "%d of %d rows of %s %s other text than the rest: data row%s %s (read %s in the file)" % (
+        len(odd), len(values), key, "holds" if len(odd) == 1 else "hold", "" if len(odd) == 1 else "s",
+        ", ".join(map(str, odd)), "it" if len(odd) == 1 else "them")
 
 
 def _date_then_clock(dates: Sequence[Any], clocks: Sequence[Any]) -> bool:
@@ -755,7 +810,7 @@ def table_from_columns(stem: str, filename: str, named: Sequence[Tuple[str, Any]
     cols: List[Tuple[str, str, List[float]]] = []
     for title, values in named:
         name, unit = split_unit(title)
-        key = column_key(name, "y%d" % len(keys))
+        key = header_key(name, unit, "y%d" % len(keys))
         if key in drop:
             continue
         base, n = key, 2
@@ -964,7 +1019,7 @@ def merge(tables: List[Table]) -> Table:
     if len(tables) > 1 and framed is not None:
         raise DataError("%s holds camera frames: import it on its own" % framed.name)
     out = Table(first.name, first.x_key, first.x_unit, list(first.x), dict(first.columns), list(first.notes),
-                first.outer, first.frames, all(t.fits for t in tables))
+                first.outer, first.frames, all(t.fits for t in tables), first.started)
     for t in tables[1:]:
         if len(t.x) != len(out.x) or any(abs(a - b) > 1e-6 * max(1.0, abs(a)) for a, b in zip(t.x, out.x)):
             raise DataError("%s's x values differ from %s's: import them one at a time (or export them on the "

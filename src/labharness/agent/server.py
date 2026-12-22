@@ -398,6 +398,31 @@ def named_instrument(rt: LabRuntime, arguments: Any) -> Tuple[Any, str]:
     return dict(arguments, instrument=found), "(using the lab's %s for %r) " % (found, value)
 
 
+def unknown_arguments(server: MCPServer, name: str, arguments: Any) -> str:
+    """What a call gives that its tool doesn't take, said ("" when nothing): an argument the tool doesn't know was
+    dropped without a word, so the wrong thing happened (export_eln with run_id exported the latest run, annotate with
+    note kept its flag without the comment)."""
+    schema = getattr(server, "_tool_input_schema", lambda _: None)(name)
+    taken = (schema or {}).get("properties")
+    if not isinstance(taken, dict) or not isinstance(arguments, dict):
+        return ""
+    extra = [k for k in arguments if k not in taken]
+    if not extra:
+        return ""
+    return "unknown argument%s %s (%s takes: %s); nothing was done" % (
+        "" if len(extra) == 1 else "s", ", ".join(repr(k) for k in extra), name, ", ".join(taken) or "none")
+
+
+def latest_run(rt: LabRuntime, arguments: Any) -> Any:
+    """A call's run_id 'last' as the latest run the caller may see (pick_runs), for every tool that reads a run by its
+    id: compute, describe_run, get_trace and get_run_data said "no run 'last'" where look_at and fit_run took it. The
+    tool then says and records the run by its id."""
+    if not isinstance(arguments, dict) or arguments.get("run_id") != "last":
+        return arguments
+    ids = rt.pick_runs(last=1)
+    return dict(arguments, run_id=ids[-1]) if ids else arguments
+
+
 def build_server(rt: LabRuntime) -> MCPServer:
     server = MCPServer("kelvin", instructions=INSTRUCTIONS + lab_memory_part(rt), version=__version__)
     plain_call = server.call_tool
@@ -407,6 +432,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
         names its viewer by a token only this process knows; any other client is an agent over MCP, no chat, which
         sees shared work only. The worker thread a tool runs in takes the viewer with its context."""
         with rt.viewing(rt.viewer_of(_viewer_token(context))):
+            unknown = unknown_arguments(server, name, arguments)
+            if unknown:
+                raise ToolError("Error executing tool %s: %s" % (name, unknown))
+            if isinstance(arguments, dict) and arguments.get("run_id") == "last":   # read off the event loop
+                arguments = await anyio.to_thread.run_sync(latest_run, rt, arguments)
             arguments, said = named_instrument(rt, arguments)
             try:
                 result = await plain_call(name, arguments, context)
@@ -1368,7 +1398,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @server.tool(annotations=ACT, structured_output=False)   # accept writes the run's fits (never an instrument)
     def analyze_run(run_id: str, column: Optional[str] = None, model: Optional[str] = None,
                     accept: bool = False) -> str:
-        """Re-analyse a recorded run. column: one measured instr.param; model: linear, quadratic, lorentzian,
+        """Re-analyse a recorded run. column: one measured instr.param (or the name its measurement chain gives
+        it, R_xx); model: linear, quadratic, lorentzian,
         gaussian, double_lorentzian, exponential or oscillation to force that fit (default: chosen automatically,
         one model for every row of the run). accept: once the person agrees
         this is the right fit, make it the run's result (in run.h5), in place of the automatic one; its reports
@@ -1544,8 +1575,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=READ, structured_output=False)
     def get_run_data(run_id: str, columns: Optional[List[str]] = None, max_rows: int = 50, where: str = "") -> str:
-        """A run's data as CSV, evenly thinned to max_rows (trace columns show as trace[n]; get_trace reads one).
-        where: only the points meeting a condition, e.g. "smu.V > 1 and tc.T < 5"."""
+        """A run's data as CSV, evenly thinned to max_rows (trace columns show as trace[n]; get_trace reads one),
+        with the readings its measurement chain names (R_xx). where: only the points meeting a condition, e.g.
+        "smu.V > 1 and tc.T < 5"."""
         return rt.run_data(run_id, columns, max_rows, where)
 
     @server.tool(annotations=READ, structured_output=False, description=(
@@ -1709,11 +1741,12 @@ def build_server(rt: LabRuntime) -> MCPServer:
         """A device's measurement chain: what sits between the instruments and the sample. Without chain: read it.
         With chain: record it, as the person said (never assume a convention): {excitation: {source:
         iac.amplitude, form: peak|rms|peak-to-peak|dc (how that instrument states it: a 6221's AC amplitude is its
-        peak, a lock-in's sine out is rms), series_resistor: ohms (a voltage through a resistor; leave out for a
-        current source)}, readings: {li_xx.X: {gain: 100, name: R_xx}}, notes: wiring, filters, reference}. Every
-        run of the device carries it from then on; reports plot the named readings as resistance (V / gain /
-        I_rms). device: its name (default the mounted one); "setup" for the setup's own, which a device without one
-        uses. remove: forget the device's chain."""
+        peak, a lock-in's sine out is rms; a source in dBm or W is a power, with no form to say, and its
+        attenuation_dB before the sample; form power for nothing else), series_resistor: ohms (a voltage through a
+        resistor; leave out for a current source)}, readings: {li_xx.X: {gain: 100, name: R_xx}}, notes: wiring,
+        filters, reference}. Every run of the device carries it from then on; reports plot the named readings as
+        resistance (V / gain / I_rms). device: its name (default the mounted one); "setup" for the setup's own, which
+        a device without one uses. remove: forget the device's chain."""
         return rt.measurement_chain(device, chain, by="agent", remove=remove)
 
     @server.tool(annotations=READ, structured_output=False)

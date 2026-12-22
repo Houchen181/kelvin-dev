@@ -102,7 +102,7 @@ def test_a_date_column_beside_a_time_column_is_one_time_axis(tmp_path):
     p.write_text("\n".join(rows) + "\n")
     t = imports.read(p)
     assert (t.x_key, t.x_unit, t.x) == ("date", "s", [0.0, 30.0, 60.0, 90.0])
-    assert list(t.columns) == ["log.t"]
+    assert list(t.columns) == ["log.temperature"]
     assert "log.csv: date and time, as seconds from 2026-03-01 23:59:00" in t.notes
     blue = tmp_path / "CH6 T 26-03-15.log"   # Bluefors: no header, the date day first with a two-digit year
     blue.write_text("".join(" 15-03-26,00:0%d:05,%g\n" % (i, 0.012 - 1e-5 * i) for i in range(4)))
