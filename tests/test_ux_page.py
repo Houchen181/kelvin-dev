@@ -71,6 +71,24 @@ def test_kelvin_help_answers_the_researchers_questions():
     assert stop.startswith("[safety.md › Safety › The rules]") and "stop" in stop.lower()[:300]
 
 
+def test_where_a_person_approves_is_the_lab_panels_point_whole():
+    """BM25 counted the Lab panel's long point (a line on each of the panel's parts) for so little that "where do I
+    approve a request" got MCP's approval page, Auto mode and the iPhone app's Chat, and no Lab panel."""
+    lab = "[the portal's map › Where things are in Kelvin's portal › The Lab panel]\n- The **Lab** panel:\n"
+    for q in ("where do I approve a request", "where are approval requests shown",
+              "where does the person approve a request"):
+        found = guide.search(q)
+        assert found.startswith(lab), (q, found[:120])
+        assert "requests waiting for a person, with **Approve** and **Decline**" in found.split("\n\n")[0]
+    assert guide._stem("approval") == guide._stem("approve") == guide._stem("approvals") == "approv"
+    assert guide._stem("refusal") == guide._stem("refused") and guide._stem("portal") == "portal" and \
+        guide._stem("signal") == "signal"
+    # a point longer than kelvin_help gives (MAX_PASSAGE) keeps the line that matched, though it comes after the cut
+    point = guide.search("where do I add a watch").split("\n\n")[0]
+    assert point.startswith(lab) and len(point) < len(lab) + guide.MAX_PASSAGE + 400
+    assert " …\n  - **Watches**, with **Add…**" in point
+
+
 def test_a_question_about_the_lab_now_is_sent_to_lab_status():
     found = guide.search("Is auto mode on right now?")
     assert found.startswith("lab_status says how the lab is now")
@@ -79,6 +97,11 @@ def test_a_question_about_the_lab_now_is_sent_to_lab_status():
     assert guide.search("what does auto mode allow").startswith("[safety.md › Safety › The rules › Auto mode]")
     assert guide.search("how do I turn auto mode on").startswith("[")                  # how it works: the docs alone
     assert guide.search("Is there a way to set limits?").startswith("[")
+    for how_to in ("Is there a way to keep the gate on?", "is it possible to leave the laser on",
+                   "is it safe to leave the magnet on?", "Is there any way the queue keeps running?"):
+        assert guide.search(how_to).startswith("["), how_to                        # how it works, not how it is
+    assert guide.search("Is the magnet on right now?").startswith("lab_status says")
+    assert guide.search("Is the laser on, and how long has it been on?").startswith("lab_status says")
 
 
 # ------------------------------------------------------------------ H-docs: the docs say what the code does

@@ -103,52 +103,102 @@ def passages() -> List[Tuple[str, str]]:
 
 
 def _stem(word: str) -> str:
-    """A word without its ending, so "sweeps" and "sweeping" find "sweep", "measured" "measure"."""
+    """A word without its ending, so "sweeps" and "sweeping" find "sweep", "measured" "measure", "approval"
+    "approve" (and "refusal" "refuse": only after v or s, where "portal" and "signal" never lose theirs)."""
     for end in ("ing", "es", "ed", "s"):
         if word.endswith(end) and len(word) - len(end) >= 4 and not word.endswith("ss"):
             word = word[:-len(end)]
             break
+    if word.endswith(("val", "sal")) and len(word) >= 6:
+        word = word[:-2]
     return word[:-1] if word.endswith("e") and len(word) >= 5 else word
 
 
 HEADING = 2   # a word in a passage's headings counts as this many in its text
+MAP_WEIGHT, MAP_WHERE = 1.3, 1.6   # the map is where things are: more so for a question of where
 
 
 def _words(text: str) -> Counter:
     return Counter(_stem(w) for w in _WORD.findall(text.lower()))
 
 
-def _best(question: str, limit: int, found: List[Tuple[str, str]]) -> List[int]:
-    """The passages (by index) that bear on the question, best first: BM25, a word in a passage's headings counting
-    twice. Summing each word's weight wherever it appears put the longest passages first, whatever they were about
-    (a field report's lock-in and gate question got the card template)."""
+def _subs(where: str, text: str) -> Tuple[str, List[str]]:
+    """A point of the map's opening line (its place, in its words) and its sub-bullets; ("", []) for any other
+    passage, or a point without sub-bullets."""
+    lines = text.split("\n")
+    at = [k for k, line in enumerate(lines) if re.match(r"^\s+- ", line)] if where.startswith(
+        "the portal's map") else []
+    if not at:
+        return "", []
+    return "\n".join(lines[:at[0]]), ["\n".join(lines[a:b]) for a, b in zip(at, at[1:] + [len(lines)])]
+
+
+def _views(where: str, text: str) -> List[str]:
+    """What a passage is scored by: itself, and a point of the map also by each of its sub-bullets under the point's
+    opening line. BM25 counts a long passage's words for less, and a map point is long for listing everything its
+    place has, not for saying little about each: the Lab panel's point (requests with Approve and Decline, the
+    sample, instruments, watches, memory) lost "where do I approve a request" to a short bullet about MCP's approval
+    page. The point is still given whole (up to MAX_PASSAGE, and the sub-bullet that matched: _shown)."""
+    head, subs = _subs(where, text)
+    return [text] + [head + "\n" + sub for sub in subs]
+
+
+def _ranked(question: str, limit: int, found: List[Tuple[str, str]]) -> List[Tuple[int, int]]:
+    """The passages (by index) that bear on the question, best first, each with the view (_views) it scored by: 0
+    whole, n its n-th sub-bullet. BM25, a word in a passage's headings counting twice, a point of the map by its best
+    sub-bullet if that scores more than the point. Summing each word's weight wherever it appears put the longest
+    passages first, whatever they were about (a field report's lock-in and gate question got the card template)."""
     asked = sorted({_stem(w) for w in _WORD.findall(str(question or "").lower()) if len(w) > 1 and w not in _STOP})
-    bodies = [_words(text) for _, text in found]
+    bodies = [[_words(v) for v in _views(where, text)] for where, text in found]   # [0]: the passage whole
     heads = [_words(where) for where, _ in found]
-    sizes = [sum(b.values()) + sum(h.values()) for b, h in zip(bodies, heads)]
-    mean = sum(sizes) / max(1, len(sizes))
-    sizes = [max(s, mean / 2) for s in sizes]   # a one-line bullet under a heading that matches isn't the answer
-    vocab = set().union(*bodies, *heads)
+    sizes = [[sum(b.values()) + sum(h.values()) for b in bs] for bs, h in zip(bodies, heads)]
+    mean = sum(s[0] for s in sizes) / max(1, len(sizes))
+    vocab = set().union(*(bs[0] for bs in bodies), *heads)
     like = {w: [t for t in vocab if t == w or len(w) >= 5 and t.startswith(w)] for w in asked}   # "measure" too
-    tfs = [{w: sum(b[t] for t in like[w]) + HEADING * sum(h[t] for t in like[w]) for w in asked}
-           for b, h in zip(bodies, heads)]
+    tfs = [[{w: sum(b[t] for t in like[w]) + HEADING * sum(h[t] for t in like[w]) for w in asked} for b in bs]
+           for bs, h in zip(bodies, heads)]
     n = len(found)
     idf = {w: math.log(1 + (n - df + 0.5) / (df + 0.5)) for w, df in
-           ((w, sum(1 for tf in tfs if tf[w])) for w in asked)}
+           ((w, sum(1 for tf in tfs if tf[0][w])) for w in asked)}
+    place = MAP_WHERE if re.search(r"\bwhere\b", str(question or ""), re.I) else MAP_WEIGHT
     scored = []
-    for i, (tf, size, (where, _)) in enumerate(zip(tfs, sizes, found)):
-        score = sum(idf[w] * tf[w] * 2.2 / (tf[w] + 1.2 * (0.25 + 0.75 * size / mean)) for w in asked if tf[w])
-        score *= 1.3 if where.startswith("the portal's map") else 1.0   # the map is where things are
+    for i, (tf_views, size_views, (where, _)) in enumerate(zip(tfs, sizes, found)):
+        # a one-line bullet under a heading that matches isn't the answer: no passage counts as under half the mean
+        score, view = max((sum(idf[w] * tf[w] * 2.2 / (tf[w] + 1.2 * (0.25 + 0.75 * max(size, mean / 2) / mean))
+                               for w in asked if tf[w]), -v) for v, (tf, size) in enumerate(zip(tf_views, size_views)))
+        score *= place if where.startswith("the portal's map") else 1.0
         if score > 0:
-            scored.append((score, i))
-    return [i for _, i in sorted(scored, key=lambda s: (-s[0], s[1]))[:max(1, min(8, int(limit)))]]
+            scored.append((score, i, -view))
+    return [(i, view) for _, i, view in sorted(scored, key=lambda s: (-s[0], s[1]))[:max(1, min(8, int(limit)))]]
+
+
+def _best(question: str, limit: int, found: List[Tuple[str, str]]) -> List[int]:
+    """The passages (by index) that bear on the question, best first (_ranked)."""
+    return [i for i, _ in _ranked(question, limit, found)]
+
+
+def _shown(where: str, text: str, view: int) -> str:
+    """A passage as kelvin_help gives it: whole, or its first MAX_PASSAGE characters and then the sub-bullet of a map
+    point that matched, when the cut took it away (the Lab panel's Watches, after its instruments' long line)."""
+    if len(text) <= MAX_PASSAGE:
+        return text
+    sub = _subs(where, text)[1][view - 1] if view else ""
+    return text[:MAX_PASSAGE] + " …" + ("\n" + sub if sub and sub not in text[:MAX_PASSAGE] else "")
 
 
 # a question about the lab as it is now: lab_status has the answer, the documentation only how it works
-_NOW = re.compile(r"\b(right now|currently|at the moment|at present)\b|^\s*(is|are)\b[^?]*\b(on|off|running|locked|"
-                  r"mounted|set)( now| yet)?\s*(\?|$)", re.I)
+_NOW = re.compile(r"\b(right now|currently|at the moment|at present)\b", re.I)
+_IS_ON = re.compile(r"^\s*(is|are)\b[^?]*\b(on|off|running|locked|mounted|set)( now| yet)?\s*(\?|$)", re.I)
+# "Is there a way to keep the gate on?", "is it possible to leave the laser on": how it works, not how it is
+_HOW_TO = re.compile(r"\b(a way|any way|possible|how (do|does|can|could|would|should|to)|can (i|we|you|kelvin)|"
+                     r"could (i|we|you|kelvin)|(ok|okay|safe|allowed) to)\b", re.I)
 NOW = ("lab_status says how the lab is now (auto mode, Hands on the sample, alarms, what is on); Kelvin's "
        "documentation, below, says how it works.")
+
+
+def _about_now(question: str) -> bool:
+    """A question about the lab as it is now: "Is auto mode on right now?", "are the outputs on?"."""
+    return bool(_NOW.search(question) or _IS_ON.search(question) and not _HOW_TO.search(question))
 
 
 def search(question: str, limit: int = 4) -> str:
@@ -158,12 +208,11 @@ def search(question: str, limit: int = 4) -> str:
     found = passages()
     if not found:
         return "Kelvin's documentation is not on this computer"
-    best = _best(question, limit, found)
-    now = [NOW] if _NOW.search(str(question)) else []
+    best = _ranked(question, limit, found)
+    now = [NOW] if _about_now(str(question)) else []
     if not best:
         return "\n\n".join(now + ["nothing in Kelvin's documentation about %r" % question])
-    return "\n\n".join(now + ["[%s]\n%s" % (found[i][0], found[i][1] if len(found[i][1]) <= MAX_PASSAGE else
-                                            found[i][1][:MAX_PASSAGE] + " …") for i in best])
+    return "\n\n".join(now + ["[%s]\n%s" % (found[i][0], _shown(found[i][0], found[i][1], view)) for i, view in best])
 
 
 # ------------------------------------------------------------------ Help in the portal: the same pages, for people
