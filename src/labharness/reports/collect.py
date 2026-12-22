@@ -237,6 +237,12 @@ class Collector:
         part.found = self._found(start, plan)
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
+        if isinstance(meta.get("computed"), dict):   # on the run, never the whole report (Priya)
+            part.badge = "computed by %s, not measured" % (meta["computed"].get("by") or "code")
+        if plan_text.strip():   # a report shows these instruments' states; run.h5 keeps every one's (Tomás)
+            part.used = [name for name, _ in part.conditions if re.search(r"(?<![\w.])%s\." % re.escape(name),
+                                                                         plan_text)
+                         or any(c.startswith(name + ".") for c in part.changes)]
         t0, t1 = meta.get("started"), meta.get("finished")
         if t0:
             part.events = [self._line(e) for e in events if e.get("type") in RUN_EVENT_TYPES
@@ -379,16 +385,24 @@ class Collector:
                                     ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
                                     + (", the accepted fit" if s.get("accepted") else "")))
                 continue
+            # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
+            # blank for the rows whose fit gave it at -2 T (2026-12-22)
+            def column(name: str) -> str:
+                return re.sub(r"= -(?=\d)", "= ", name)
             names: List[str] = []
             for s in series:
                 for r in s["results"]:
-                    if r["name"] not in names:
+                    if column(r["name"]) not in [column(n) for n in names]:
                         names.append(r["name"])
             names = names[:4]
             rows = []
             for s in series[:MAX_GROUPS]:
-                values = {r["name"]: numbers.result(r) for r in s["results"]}
-                rows.append([s.get("group") or ""] + [values.get(n, "") for n in names])
+                values = {column(r["name"]): (numbers.result(r) + ("" if r["name"] in names else " (%s)" % (
+                    r["name"].split(" ", 2)[-1] if r["name"].startswith("change at ") else r["name"])))
+                    for r in s["results"]}
+                rows.append([s.get("group") or ""] + [values.get(column(n), "—") for n in names])
+            if len(series) > MAX_GROUPS:   # said, never cut silently (Priya)
+                rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
             first = series[0]
             tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", ""))))
         return tables

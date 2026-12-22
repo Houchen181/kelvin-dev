@@ -12354,7 +12354,9 @@ class LabRuntime:
                 return None
 
         metas = [self._run_meta(r) for r in run_ids]
-        labs = sorted({m["lab"] for m in metas if m.get("lab")})
+        # a run run_python computed says so on itself, never in the report's lab line (Priya, 2026-12-22)
+        labs = sorted({m["lab"] for m in metas if m.get("lab") and m["lab"] != COMPUTED}) or \
+            sorted({m["lab"] for m in metas if m.get("lab")})
         lab_name = ", ".join(labs) if labs else self.lab.config.name
         simulated = all(m.get("simulated", True) for m in metas) if labs else \
             all(i.simulated for i in self.lab.instruments.values())

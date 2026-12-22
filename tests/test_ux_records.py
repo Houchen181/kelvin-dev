@@ -291,3 +291,42 @@ def test_a_reports_key_numbers_lead_with_the_telling_curve_never_a_read_back_or_
                                                         ("1.600 V", "FWHM", "lockin.X")]
     accepted = Table(q, [["slope", "3 pA/V"]], "smu.I vs smu.V (linear), the accepted fit")
     assert picks([x, accepted])[0] == ("3 pA/V", "slope", "smu.I")
+
+
+# ------------------------------------------------------------------ R11, R10: tables and what reports show of a run
+
+def test_a_grouped_table_fills_a_result_at_the_other_sign_and_says_the_rows_it_cut():
+    """Tomás: 'change at magnet.B = 2 T' was blank for the rows whose fit gave the change at -2 T. Priya: rows with
+    empty cells, and the rest cut without a word."""
+    from labharness.reports.collect import MAX_GROUPS, Collector
+    def group(v, sign):
+        return {"y": "lockin.X", "x": "magnet.B", "kind": "quadratic", "group": "smu.V = %d V" % v,
+                "results": [{"name": "minimum", "num": 1e-6, "unit": "V"},
+                            {"name": "change at magnet.B = %s2 T" % sign, "num": 80.0 + v, "unit": "%"}]}
+    series = [group(v, "-" if v % 2 else "") for v in range(MAX_GROUPS + 2)]
+    (table,) = Collector._results(None, {"series": series})
+    assert table.header == ["", "minimum", "change at magnet.B = 2 T"], table.header
+    assert table.rows[1][2] == "81.0 % (magnet.B = -2 T)" and all(r[2] for r in table.rows[:MAX_GROUPS])
+    assert table.rows[-1][0] == "… 2 more (run.h5 has them)" and len(table.rows) == MAX_GROUPS + 1
+
+
+def test_a_runs_report_shows_the_instruments_it_used_and_a_computed_run_says_so_on_itself(rt):
+    """Tomás: a queue report of 5 runs ran 10 pages, 4 of them instrument dumps of NV, VNA and pulse instruments the
+    runs never used. Priya: a 3-run report was headed 'computed by run_python, not measured' though 2 were measured."""
+    assert "done" in rt.run(IV)
+    run = rt.pick_runs(last=1)[-1]
+    part = rt._collector().run(run, [])
+    assert part.used == ["smu"] and {c[0] for c in part.conditions} > {"smu", "vna", "pg"}, part.used
+    assert not part.badge
+    import re
+    from labharness import datatools
+    code = ("import numpy as np\nnp.savetxt('scaled.csv', np.c_[run['smu.V'], 2 * run['smu.I']], delimiter=',', "
+            "header='V,I2', comments='')\n")
+    _, text = datatools.run_python(rt, code, [run])
+    folder = re.search(r"its folder: (.*)", text).group(1).strip()
+    computed = re.search(r"as run (\S+):", rt.import_data(folder + "/scaled.csv")).group(1)
+    assert rt._collector().run(computed, []).badge == "computed by run_python, not measured"
+    made = rt.report([run, computed], title="Both", fmt="pdf")
+    from test_reports import pdf_strings
+    words = " ".join(pdf_strings(rt.reports_dir / made[0]["name"]))
+    assert "computed by run_python, not measured" in words and "Virtual Lab, computed" not in words, words

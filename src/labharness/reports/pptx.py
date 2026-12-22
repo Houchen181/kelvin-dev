@@ -450,7 +450,7 @@ def _run_slides(run: RunPart, footer: str, start: int) -> List[Slide]:
     """A run's slides: each plot with its result beside it (the run's first plot also says what to do next), more
     plots together, then its conditions."""
     slides: List[Slide] = []
-    kicker = run.plan + ("  ·  " + run.device if run.device else "")
+    kicker = "  ·  ".join(b for b in (run.plan, run.device, run.badge) if b)
     sub = "  ·  ".join(b for b in (measured(run.when, run.duration), "%s points" % run.points,
                                    run.status if run.status != "done" else "") if b)
     src = "Run %s%s" % (run.run_id, "  ·  " + footer if footer else "")
@@ -500,7 +500,8 @@ def _run_slides(run: RunPart, footer: str, start: int) -> List[Slide]:
         left += [_clip(i, 110) for i in run.issues[:4]]
     s.text(M, y, 420, SLIDE_H - y - 40, left, 12, space=3, shrink=True, name="Conditions")
     right: List[Para] = [[("At the start", {"bold": True, "color": MUTED})]]
-    right += [[(inst + "  ", {"bold": True}), (_clip(vals, 140), {})] for inst, vals in run.conditions[:9]]
+    right += [[(inst + "  ", {"bold": True}), (_clip(vals, 140), {})] for inst, vals in run.conditions
+              if not run.used or inst in run.used][:9]   # the instruments it used or left changed
     if run.events:
         right.append([("Approvals and alarms", {"bold": True, "color": MUTED})])
         right += [[(t + "  ", {"color": MUTED}), (_clip(text, 110), {})] for t, text in run.events[:6]]

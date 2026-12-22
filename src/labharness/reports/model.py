@@ -21,6 +21,8 @@ class RunPart:
     project: str = ""                 # its project ("General" outside every project)
     protection: List[str] = field(default_factory=list)   # the device protection in force while it ran, in words
     notes: List[str] = field(default_factory=list)        # the notes on it that stand (runnotes.line)
+    badge: str = ""                   # what it is besides a measurement ("computed by run_python, not measured")
+    used: List[str] = field(default_factory=list)         # the instruments its plan names or it left changed
     plan_text: str = ""
     sweep: List[str] = field(default_factory=list)       # "smu.V: 0 ... 4 V, step 0.2 V"
     setup: List[str] = field(default_factory=list)       # "lockin.amplitude 50 mV"
