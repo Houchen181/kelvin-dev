@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -85,6 +85,29 @@ COL = (WIDTH - GAP) / 2
 
 def encode(text: str) -> bytes:
     return "".join(_SPELL.get(c, c) for c in str(text)).encode("cp1252", "replace")
+
+
+def unshown(report: Report) -> str:
+    """The characters of a report's text that the standard fonts can't show (Chinese, Cyrillic, most Greek, emoji):
+    the PDF prints each as "?", where the PowerPoint keeps it."""
+    lost: Dict[str, None] = {}
+
+    def walk(v: object) -> None:
+        if isinstance(v, str):
+            for c in v:
+                if ord(c) > 126 and c not in lost and c not in _SPELL and c not in OMEGA:
+                    try:
+                        c.encode("cp1252")
+                    except UnicodeEncodeError:
+                        lost[c] = None
+        elif isinstance(v, (list, tuple)) and not (v and isinstance(v[0], (int, float))):   # not a curve's points
+            for x in v:
+                walk(x)
+        elif is_dataclass(v):
+            for f in fields(v):
+                walk(getattr(v, f.name))
+    walk(report)
+    return "".join(lost)
 
 
 def _units(text: str, font: str) -> int:
@@ -1089,6 +1112,10 @@ def _layout(report: Report, detail: int, pages: int) -> Flow:
     if detail:
         flow.note("Shortened to %d page%s, as asked: each run's own report (report.pdf in its folder) and its data "
                   "(run.h5) have the rest." % (pages, "" if pages == 1 else "s"))
+        flow.space(6)
+    if unshown(report):   # said, not left to a reader to puzzle over "??" in a plan's name
+        flow.note("Some of this report's text is in characters the PDF's fonts can't show: they print as \"?\". The "
+                  "PowerPoint version (.pptx) shows them.")
         flow.space(6)
     flow.metrics(key_numbers(report.runs))
     summary = report.summary if detail < 6 else report.summary[:1]

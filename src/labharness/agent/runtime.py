@@ -51,6 +51,7 @@ from ..scanlibrary import Library
 from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, load_named, load_script_item, load_step, parse_item,
                          save_named, saved_queues)
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
+from ..reports.pdf import unshown
 from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES
 from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
@@ -12298,6 +12299,9 @@ class LabRuntime:
                 shown = path.name
             out.append({"name": shown, "path": str(path), "size": path.stat().st_size, "format": f,
                         "pages" if f == "pdf" else "slides": n})
+            lost = unshown(report) if f == "pdf" else ""
+            if lost:   # printed as "?" in the PDF: the answer says so too
+                out[-1]["unshown"] = lost
             if log:   # a run's own automatic report is part of the run, not an event in the lab record
                 self.gate.log.write("report", by=by, name=shown, runs=len(run_ids))
         return out
@@ -12611,8 +12615,10 @@ class LabRuntime:
             files = self.report(ids, title, summary, fmt, notes, by, references, pages=max(0, int(pages or 0)))
         except (ValueError, OSError) as e:
             return "no report: %s" % e
-        lines = ["report: %s (%d run%s, %s)" % (f["name"], len(ids), "" if len(ids) == 1 else "s",
-                                                "%d pages" % f["pages"] if "pages" in f else "%d slides" % f["slides"])
+        lines = ["report: %s (%d run%s, %s)%s" % (f["name"], len(ids), "" if len(ids) == 1 else "s",
+                                                  "%d pages" % f["pages"] if "pages" in f else "%d slides" % f["slides"],
+                                                  "; its fonts can't show %s, printed as ?: the .pptx shows them (fmt: "
+                                                  "both)" % f["unshown"][:20] if f.get("unshown") else "")
                  for f in files]
         if left:   # unshared work of another project or chat is never mixed in
             lines.append("left out: %s" % unshared_runs(left))

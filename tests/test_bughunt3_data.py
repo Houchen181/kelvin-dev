@@ -179,3 +179,28 @@ def test_traces_too_short_to_analyse_say_so():
                              [{"key": "vna.S21", "unit": "dB", "kind": "trace", "x_unit": "Hz"}],
                              {"points": 4, "planned_points": 4})
     assert "too short" in r["assessment"] and "no problems found" not in r["assessment"]
+
+
+# ------------------------------------------------------------------ reports: text the PDF's fonts can't show
+
+def test_a_pdf_report_says_when_its_fonts_cant_show_some_text(tmp_path):
+    """A plan named in Chinese: the PDF's standard fonts (cp1252) print each such character as "?", silently, while
+    the PowerPoint keeps them. Now the PDF says so on its first page, and the report's answer names them."""
+    from simlab import build_virtual_lab, demo_envelope
+    from labharness.agent.approval import WebApprover
+    from labharness.agent.runtime import LabRuntime
+    from labharness.reports import pdf
+    from test_reports import pdf_strings
+    lab = build_virtual_lab(seed=1)
+    rt = LabRuntime(lab, WebApprover(timeout=5), tmp_path / "data", demo_envelope(lab))
+    for name in ("测量 stage", "stage"):
+        rt.run('plan: "%s"\nsweep: {stage.position: {from: 0, to: 3, step: 1}}\nmeasure: [lockin.X]\n' % name)
+    ids = rt.pick_runs(last=2)
+    out = rt.make_report([r for r in ids if "测量" in r], title="Bericht Ω", fmt="pdf")
+    assert "its fonts can't show 测量, printed as ?" in out, out
+    text = " ".join(pdf_strings(rt.report_path(out.split()[1])))
+    assert "characters the PDF's fonts can't show" in text
+    plain = rt.make_report([r for r in ids if "测量" not in r], title="Bericht Ω µ ±", fmt="pdf")   # these it shows
+    assert "can't show" not in plain
+    assert "can't show" not in " ".join(pdf_strings(rt.report_path(plain.split()[1])))
+    assert pdf.unshown(pdf.Report("Привет 🧪", "", "", "", True)) == "Привет🧪"
