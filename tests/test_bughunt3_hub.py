@@ -1,7 +1,8 @@
 """The hub's findings of the third bug hunt, each as its repro showed it: a computer that never shared taking back what
 the person's other computers share, a reset that couldn't lift the hold strangers' wrong passwords put on an email,
-password checks on the account page without a limit, confirmation mails sent again without one, and sign-ins an
-accounts-only hub never showed."""
+password checks on the account page without a limit, confirmation mails sent again without one, sign-ins an
+accounts-only hub never showed, and web searches through GPT and Gemini that cost nothing."""
+import json
 import re
 
 import pytest
@@ -12,6 +13,7 @@ pytest.importorskip("mcp")
 
 from starlette.testclient import TestClient  # noqa: E402
 
+from labharness.hub import llm  # noqa: E402
 from test_hub_web import csrf, make, register  # noqa: E402
 from test_hubsync import chat, portal, sign_in, the_hub  # noqa: E402
 
@@ -162,3 +164,51 @@ def test_a_hub_for_accounts_only_shows_the_sign_ins_and_disconnects_one(tmp_path
     assert stranger.get("/api/relay/kelvins", headers=bearer).status_code == 401
     page = client.get("/account")
     assert "iPhone" not in page.text and "Lab PC" in page.text
+
+
+# ------------------------------------------------------------------ hub-7: web searches through GPT and Gemini
+
+def sse(*events):
+    return b"".join(("data: %s\n\n" % json.dumps(e)).encode() for e in events)
+
+
+def test_web_searches_through_gpt_and_gemini_are_charged_as_claudes_are():
+    search = {"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {"type": "search", "query": "x"}}
+    usage = {"input_tokens": 300, "output_tokens": 50, "input_tokens_details": {"cached_tokens": 0}}
+    done = {"type": "response.completed", "response": {"status": "completed", "usage": usage, "output": [
+        search, dict(search, id="ws_2"), {"type": "message", "content": [{"type": "output_text", "text": "hits"}]}]}}
+    m = llm.Meter("openai", True)
+    m.feed(sse({"type": "response.output_item.done", "output_index": 0, "item": search},
+               {"type": "response.output_item.done", "output_index": 1, "item": dict(search, id="ws_2")}, done))
+    m.close()
+    assert m.used["searches"] == 2 and m.used["input"] == 300
+    assert llm.cost({"input": 1.25, "output": 10}, m.used) == pytest.approx(
+        (300 * 1.25 + 50 * 10) / 1e6 + 2 * llm.SEARCH_USD)
+
+    m = llm.Meter("openai", True)                                         # the client left before the answer ended
+    m.feed(sse({"type": "response.output_item.done", "output_index": 0, "item": search}))
+    m.close()
+    assert m.estimate(4000)["searches"] == 1
+
+    m = llm.Meter("openai", False)                                        # a whole answer
+    m.feed(json.dumps({"object": "response", "output": [search], "usage": usage}).encode())
+    m.close()
+    assert m.used["searches"] == 1
+
+    grounded = {"candidates": [{"content": {"parts": [{"text": "hits"}]},
+                                "groundingMetadata": {"webSearchQueries": ["x", "y"]}}],
+                "usageMetadata": {"promptTokenCount": 300, "candidatesTokenCount": 50}}
+    m = llm.Meter("gemini", True)
+    m.feed(sse({"candidates": [{"content": {"parts": [{"text": "h"}]}}]}, grounded, grounded))
+    m.close()
+    assert m.used["searches"] == 2 and m.used["input"] == 300           # each query once, though told twice
+    assert llm.cost({"input": 0.1, "output": 0.4}, m.used) == pytest.approx(
+        (300 * 0.1 + 50 * 0.4) / 1e6 + 2 * llm.SEARCH_USD)
+
+    for answer in ({"candidates": "odd"}, {"candidates": [{"groundingMetadata": "odd"}]},
+                   {"type": "response.output_item.done", "item": "odd"}, {"output": "odd"}):
+        for service in ("gemini", "openai"):
+            m = llm.Meter(service, True)
+            m.feed(sse(answer))
+            m.close()
+            assert m.used["searches"] == 0
