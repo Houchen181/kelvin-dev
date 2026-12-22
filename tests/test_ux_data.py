@@ -53,3 +53,43 @@ def test_a_legacy_log_in_kohm_is_drawn_in_ohms_and_found_as_a_resistance(rt, tmp
     assert "different units" not in text, text
     found = rt.find_runs(quantity="resistance")
     assert us in found and old in found, found
+
+
+# ------------------------------------------------------------------ D26: a value written with its unit
+
+def test_a_sweep_written_with_units_runs_in_its_settings_units(rt):
+    """'9 mm', '2.82 GHz' and '1V' were refused as "needs from, to and a nonzero step or points", which named no
+    field and no unit. A setting's own unit or an SI prefix of it converts; any other says the field and the unit."""
+    delay = "plan: delay\nsweep: {stage.position: {from: 9 mm, to: 11 mm, step: 50 um}}\nmeasure: [lockin.X]\n"
+    assert rt.validate(delay).startswith("ok: delay, 41 points")
+    odmr = ("plan: odmr\nsetup: {mw.power: -20 dBm}\nsweep: {mw.frequency: {from: 2.82 GHz, to: 2920 MHz, points: "
+            "101}}\nmeasure: [counter.rate]\n")
+    assert rt.validate(odmr).startswith("ok: odmr, 101 points")
+    assert rt.validate(delay.replace("9 mm", "9 V")) == "invalid plan: sweep.stage.position.from: '9 V' isn't a " \
+                                                         "number in mm"
+    assert rt.validate(delay.replace("9 mm", "nine")) == "invalid plan: sweep.stage.position.from: 'nine' isn't " \
+                                                         "a number in mm"
+    assert rt.queue_add(delay.replace("50 um", "0.5 mm")).startswith("added plan delay")
+    import yaml
+    kept = yaml.safe_load(rt.queue.items[0].text)["sweep"]["stage.position"]   # kept as numbers in mm
+    assert kept == {"from": 9.0, "to": 11.0, "step": 0.5}
+    from labharness import scanedit
+    parts = scanedit.to_parts(yaml.safe_load("plan: iv\nsweep: {smu.V: {from: 0, to: 1, points: 11}}\n"
+                                             "measure: [smu.I]\n"))
+    parts["loops"][0]["to"] = "1V"                                   # as typed in the portal's editor
+    check = rt.scan_check(parts)
+    assert check["loads"] and check["problems"] == [] and check["points"] == 11, check
+
+
+def test_set_value_takes_a_value_with_its_unit_and_still_checks_the_limits(lab, make_gate):
+    """set_value laser.power '0.02 W' was "needs a number" (the card's unit is mW). ParamSpec.coerce is on the gate's
+    path: what it converts is held to the lab's limits as any number is."""
+    gate, approver = make_gate([True])
+    r = gate.set("laser", "power", "0.06 W")   # 60 mW: the lab allows [0, 50]
+    assert r.action == "refused" and "60 mW is outside the lab config's limits" in r.message, r.message
+    assert approver.requests == []
+    r = gate.set("laser", "power", "0.02 W")
+    assert r.ok and lab.read("laser", "power") == pytest.approx(20.0), r.message
+    r = gate.set("laser", "power", "2 V")
+    assert r.action == "refused" and "power needs a number in mW, got '2 V'" in r.message
+    assert gate.set("stage", "position", "12000 um").ok and lab.read("stage", "position") == pytest.approx(12.0)

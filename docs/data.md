@@ -19,7 +19,7 @@ measure: [lockin.X, smu.I]
 after: { smu.V: 0, magnet.B: 0 }
 ```
 
-Sweep values can be `{from, to, step}`, `{from, to, points}`, `{from, to, points, log: true}` or `{values: [...]}`. A sweep axis can also set:
+Sweep values can be `{from, to, step}`, `{from, to, points}`, `{from, to, points, log: true}` or `{values: [...]}`. A value may carry its unit, in a sweep, `setup`, `after` and in `set_value`: the setting's own or an SI prefix of it (`{from: 9 mm, to: 11 mm, step: 50 um}` for a stage in mm, `2.82 GHz` for a frequency in Hz, `0.02 W` for a power in mW) is converted to the setting's unit, and any other is refused, naming the field and the unit. A sweep axis can also set:
 - its own `settle`: one number, one per value (`settle: [5, 5, 600]`, mirrored on the way back), or only for the steps that need longer (`settle: {50: 600}`), so a staircase's last step can hold longer than the others;
 - a `stabilize` condition: wait until a reading changes by less than `within` over `for` seconds, up to `timeout` (then it measures anyway and says so). With `near: 0.05` the reading must also be that close to its set point (the one its instrument reads back, else the axis's value), so a steady reading short of it, or a dead sensor, doesn't pass. With `every: 10` a point is recorded every 10 s while it waits, marked `stabilizing: 1` (the settled point has 0; the automatic analysis takes only those). The run keeps when each one settled (`stabilized`);
 - `until:` or `while:` (see [Ending early](#ending-early));

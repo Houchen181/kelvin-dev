@@ -46,7 +46,7 @@ from .. import rundata, runnotes
 from ..literature import Literature
 from ..monitor import Monitor, Watch
 from ..notify import Notifier
-from ..plans import Plan, PlanError, load_plan, variables_of, with_names
+from ..plans import Plan, PlanError, load_plan, variables_of, with_names, with_units
 from ..scanlibrary import Library
 from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, load_named, load_script_item, load_step, parse_item,
                          save_named, saved_queues)
@@ -2057,7 +2057,7 @@ class LabRuntime:
             raise PlanError(["not valid YAML: %s" % str(e).splitlines()[0]])
         if not isinstance(data, dict):
             raise PlanError(["a plan must be a YAML mapping"])
-        return load_plan(data, names=self.lab.config.names if named else None)
+        return load_plan(data, names=self.lab.config.names if named else None, units=self.engine.unit_of)
 
     @staticmethod
     def _variables(text: str) -> set:
@@ -2071,15 +2071,16 @@ class LabRuntime:
         """The scan editor's parts as the plan Kelvin keeps: the lab's own names put back, but never on the variables
         the scan came with. ValueError (PlanError among them): they make no plan, and why."""
         from .. import scanedit
-        return with_names(scanedit.to_plan(parts), self.lab.config.names, keep=scanedit.kept_variables(parts))
+        return with_units(with_names(scanedit.to_plan(parts), self.lab.config.names,
+                                     keep=scanedit.kept_variables(parts)), self.engine.unit_of)
 
     def _named(self, text: str, keep: Any = ()) -> str:
         """A queue item's text with the lab's own names (names:) put back as instrument.parameter, as the queue keeps
         it: a plan's keys, conditions and expressions (plans.with_names), a step's settings and reading. keep: the
-        variables of the item it replaces, which stay variables. PlanError: a name beside the setting it names."""
+        variables of the item it replaces, which stay variables; a plan's values written with units as numbers in
+        their settings' units (with_units: "9 mm" is kept as 9 for a stage in mm). PlanError: a name beside the setting
+        it names, or a value whose unit isn't its setting's."""
         names = self.lab.config.names
-        if not names:
-            return text
         try:
             data = load_yaml(text)
         except yaml.YAMLError:
@@ -2087,7 +2088,9 @@ class LabRuntime:
         if not isinstance(data, dict):
             return text
         if "plan" in data:
-            new = with_names(data, names, keep)
+            new = with_units(with_names(data, names, keep), self.engine.unit_of)
+        elif not names:
+            return text
         elif "step" in data:
             new = dict(data)
             if isinstance(new.get("set"), dict):

@@ -904,9 +904,17 @@ class RunEngine:
 
     # ------------------------------------------------------------------ dry run and run
 
+    def unit_of(self, key: str) -> Optional[str]:
+        """A number setting's unit, for a plan's values written with theirs (plans.with_units); None for any other."""
+        try:
+            spec = self.lab.resolve(key)[1]
+        except KeyError:
+            return None
+        return spec.unit if spec.numeric else None
+
     def simulate(self, plan: Any) -> RunReport:
         """Run the plan on a simulated copy of the lab. The real lab is untouched."""
-        plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names)
+        plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names, units=self.unit_of)
         twin = self.lab.make_twin()
         approver = SimulationApprover()
         gate = SafetyGate(twin, approver, EventLog(None, twin.clock), envelope=self.gate.envelope, operator="dry-run")
@@ -930,7 +938,7 @@ class RunEngine:
         # a stop while it is checked or approved ends it too: its card, then, is never shown (gate.work_since)
         since = since or (self.gate.stop_generation, self.lab.stops.count)
         try:
-            plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names)
+            plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names, units=self.unit_of)
         except PlanError as e:
             return self._refuse("?", "plan invalid: %s" % e)
         why, told = checked if checked is not None else self.checked(plan)
