@@ -133,7 +133,7 @@ More instruments with a library of their own:
 |---|---|---|---|
 | National Instruments DAQ (USB-600x, USB-62xx, PCIe/PXIe-63xx, cDAQ) | `nidaq://Dev1?terminal=rse` | NI-DAQmx (NI's installer), and `nidaqmx`, which Kelvin installs | `ni/daqmx` |
 | Teledyne Princeton Instruments camera (PyLoN, PIXIS, ProEM, BLAZE, KURO, SOPHIA) | `picam://<serial>` | PICam, or LightField which installs it | `princeton/picam` |
-| The same cameras with their spectrograph (IsoPlane, SpectraPro, HRS), through LightField | `lightfield://<experiment>` | LightField, with its license | `princeton/lightfield` (Kelvin's lab status says so when LightField is installed and not in the lab yet: Kelvin drives it, never its window) |
+| The same cameras with their spectrograph (IsoPlane, SpectraPro, HRS), through LightField | `lightfield://<experiment>` | LightField, with its license | `princeton/lightfield` (Kelvin's lab status says so once to each chat when LightField is installed and not in the lab yet: Kelvin drives it, never its window) |
 | Princeton Instruments (Acton) SpectraPro monochromator | `serial://COM4` | nothing (text commands) | `princeton/spectrapro` |
 | Hinds Instruments PEM-200 photoelastic modulator controller | `serial://COM6` (its USB COM port) | nothing (text commands) | `hinds/pem200` |
 | Andor Shamrock / Kymera spectrograph | `shamrock://0` | Andor Solis or the Andor SDK | `andor/shamrock` |

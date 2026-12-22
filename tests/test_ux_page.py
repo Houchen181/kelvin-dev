@@ -108,3 +108,35 @@ def test_the_plan_format_has_variables_and_sets_and_says_what_on_abort_does(runt
     assert runtime.validate(plan).startswith("ok: delay, 105 points")       # the example runs on a stage in mm
     found = re.split(r"\n\n(?=\[)", guide.search("how do I sweep the delay stage in ps"))[0]
     assert "a variable of the plan's own" in found and "delay_ps" in found  # kelvin_help finds it too
+
+
+# ------------------------------------------------------------------ H-gov: lab_status says who may widen the lab
+
+def test_lab_status_says_when_no_owners_pin_guards_the_lab_and_names_the_roles(runtime, tmp_path):
+    from labharness.accounts import Accounts, LabRoles, OwnerPin
+    assert "owner's PIN" not in runtime.lab_status()                     # the app gave it none: nothing to say
+    home = tmp_path / "Kelvin"
+    runtime.owner, runtime.roles = OwnerPin(home), LabRoles(home)
+    status = runtime.lab_status()
+    assert "no lab owner's PIN: anyone at this computer can widen limits, turn on auto mode or unlock Hands on the " \
+           "sample (Settings → Instruments → Lab owner's PIN sets one)" in status
+    runtime.owner.set("2468")
+    assert "owner's PIN" not in runtime.lab_status() and "lab roles" not in runtime.lab_status()
+    accounts = Accounts(home)
+    accounts.create("Ada", "ada-pass")
+    accounts.create("Ben", "ben-pass")
+    runtime.roles.set({"Ada": "owner", "Ben": "operator"}, runtime.owner, "2468", "Ada", accounts)
+    assert "lab roles: Ada owner, Ben operator; anyone else is a trainee" in runtime.lab_status()
+    assert guide.search("is an owner PIN set?").startswith("lab_status says")
+
+
+# ------------------------------------------------------------------ H-lightfield: said once, not in every lab_status
+
+def test_lightfield_on_this_computer_is_said_once_to_each_chat(runtime, tmp_path, monkeypatch):
+    monkeypatch.setattr("labharness.lightfield.root", lambda: str(tmp_path / "LightField"))
+    monkeypatch.setattr("labharness.agent.runtime.sys.platform", "win32")
+    assert "LightField is installed here" in runtime.lab_status()
+    assert "LightField is installed here" not in runtime.lab_status()           # the same session: said already
+    with runtime.attributed({"chat": "c-graphene"}):
+        assert "LightField is installed here" in runtime.lab_status()           # another chat hears it once
+        assert "LightField is installed here" not in runtime.lab_status()
