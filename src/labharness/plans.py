@@ -498,7 +498,7 @@ def _stabilize(spec: Any, path: str, errors: List[str]) -> Optional[Stabilize]:
     try:
         within, duration = float(spec.get("within", 0)), float(spec.get("for", 10))
         timeout = float(spec.get("timeout", 900))
-        if within <= 0 or duration <= 0 or timeout <= 0:
+        if not all(math.isfinite(x) and x > 0 for x in (within, duration, timeout)):   # NaN never settled
             raise ValueError
     except (TypeError, ValueError):
         errors.append("%s: within, for and timeout must be positive numbers" % path)
@@ -933,11 +933,9 @@ def load_plan(source: Any, names: Optional[Dict[str, str]] = None) -> Plan:
     setup = _steps(data.get("setup"), "setup", errors)
     after = _steps(data.get("after"), "after", errors)
     on_abort = _steps(data.get("on_abort"), "on_abort", errors) if "on_abort" in data else None
-    try:
-        settle = float(data.get("settle", 0) or 0)
-    except (TypeError, ValueError):
-        errors.append("settle: must be seconds")
-        settle = 0.0
+    # as each loop's settle: .inf once ran until a Stop (on the simulated clock, an OverflowError mid-run), -5 passed
+    settle = _seconds(data.get("settle", 0) or 0, "settle", errors)
+    settle = 0.0 if settle is None else settle
 
     sets = _sets(data.get("sets"), axes, errors, make=points <= MAX_POINTS)
     plan = Plan(name=name, description=str(data.get("description", "")), preconditions=preconditions,

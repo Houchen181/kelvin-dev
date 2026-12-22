@@ -172,3 +172,28 @@ def test_a_set_point_lowered_with_its_heater_off_is_waited_for_while_the_sample_
     lab.instruments["tc"].backend.state.update(T_sample=10.3)           # warmer than the target: it cools there
     r = gate.set("tc", "setpoint", 10)
     assert "didn't wait for it" not in r.message
+
+
+# ------------------------------------------------------------------- 6. a plan's durations are numbers
+
+SWEEP = {"plan": "a", "sweep": {"lockin.tc": {"values": [0.1, 0.2]}}, "measure": ["lockin.X"]}
+
+
+@pytest.mark.parametrize("settle", [math.inf, math.nan, -5])
+def test_a_plans_settle_must_be_a_number_of_seconds(settle):
+    with pytest.raises(PlanError, match="settle: must be"):
+        load_plan(dict(SWEEP, settle=settle))
+
+
+@pytest.mark.parametrize("bad", [{"within": math.nan}, {"within": math.inf}, {"for": math.inf}, {"for": math.nan},
+                                 {"timeout": math.inf}, {"timeout": math.nan}])
+def test_a_stabilize_must_be_finite(bad):
+    stabilize = dict({"read": "lockin.X", "within": 1, "for": 1}, **bad)
+    plan = {"plan": "a", "sweep": {"lockin.tc": {"values": [0.1], "stabilize": stabilize}}, "measure": ["lockin.X"]}
+    with pytest.raises(PlanError, match="within, for and timeout must be positive numbers"):
+        load_plan(plan)
+
+
+def test_a_plans_settle_as_written_still_loads():
+    assert load_plan(dict(SWEEP, settle=0.5)).settle == 0.5 and load_plan(SWEEP).settle == 0
+    assert load_plan(dict(SWEEP, settle=None)).settle == 0
