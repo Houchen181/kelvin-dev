@@ -3053,7 +3053,8 @@ class LabRuntime:
         if column and column not in [m["key"] for m in cols["measures"]]:
             return "unknown column %r (have: %s)" % (column, ", ".join(m["key"] for m in cols["measures"]))
         derive = derived_readings(meta.get("chain"), meta.get("setup"), rec.snapshots.get("start"), cols["measures"])
-        unlit = dark(self.gate, cols["axes"], meta.get("setup"), rec.snapshots.get("start"), meta.get("chain"))
+        unlit = dark(self.gate, cols["axes"] + cols.get("set", []), meta.get("setup"), rec.snapshots.get("start"),
+                     meta.get("chain"))
         a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
                         only=column, derive=derive)
         lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a)

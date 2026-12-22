@@ -1581,10 +1581,14 @@ def dark(gate: Any, axes: Sequence[Dict[str, str]], setup: Any, start: Any, chai
     """What kept the sample from being driven, as the run started: a swept level whose switch was off and that the
     plan's setup didn't switch on (its card said "won't reach the sample"), and the measurement chain's excitation at
     0. In words, for a run without signal ("No signal: smu.output was off, so smu.V never reached the sample", not
-    "check the wiring"). gate: for the lab's cards; setup and start: the run's (chain.setting_in_run)."""
+    "check the wiring"). gate: for the lab's cards; axes: what the run swept, its axes and the settings that moved with
+    them (its columns' set: with:, sets:); setup and start: the run's (chain.setting_in_run). A switch or an excitation
+    the run swept itself is never said to have been off or at 0 (a sweep of the excitation from 0 V to 0.5 V was "the
+    excitation lockin.amplitude was 0 V")."""
     from .chain import setting_in_run
     plan = {"setup": setup if isinstance(setup, dict) else {}}
     start = start if isinstance(start, dict) else {}
+    swept = {a.get("key") for a in axes if isinstance(a, dict)}
     out: List[str] = []
     for a in axes:
         try:
@@ -1596,10 +1600,10 @@ def dark(gate: Any, axes: Sequence[Dict[str, str]], setup: Any, start: Any, chai
             continue
         key = "%s.%s" % (inst.name, switch.name)
         state = setting_in_run(key, plan, start)
-        if state is not None and switch.distance(state) == 0:
+        if state is not None and switch.distance(state) == 0 and key not in swept:
             out.append("%s was %s, so %s never reached the sample" % (key, switch.show(state), a["key"]))
     source = ((chain.get("excitation") or {}).get("source") or "") if isinstance(chain, dict) else ""
-    value = setting_in_run(source, plan, start) if source else None
+    value = setting_in_run(source, plan, start) if source and source not in swept else None
     if _number(value) and value == 0:
         try:
             shown = gate.lab.resolve(source)[1].show(0)

@@ -211,6 +211,24 @@ def test_a_dead_reading_leads_over_the_guarded_leakage_beside_it(rt):
     assert a["assessment"].startswith("lockin.X shows no signal above the noise"), a["assessment"]
     assert "no problems found" not in a["assessment"]
 
+
+def test_a_run_that_sweeps_the_excitation_is_never_told_it_was_at_zero(rt):
+    """amp_sweep, lockin.amplitude from 0 V to 0.5 V: 'next: No dependence on lockin.amplitude: the excitation
+    lockin.amplitude was 0 V.' It was at 0 only as the run started."""
+    rt.measurement_chain("setup", {"excitation": {"source": "lockin.amplitude", "form": "rms", "series_resistor": 1e7},
+                                   "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}})
+    out = rt.run("plan: amp_sweep\nsweep: {lockin.amplitude: {from: 0, to: 0.5, points: 11}}\n"
+                 "measure: [tc.T_sample]\nafter: {lockin.amplitude: 0}")
+    assert "was 0 V" not in out and "next: No dependence on lockin.amplitude" in out, out
+    from labharness.analysis import dark
+    axes = [{"key": "lockin.amplitude", "unit": "V", "kind": "instrument"}]
+    chain = {"excitation": {"source": "lockin.amplitude"}}
+    assert dark(rt.gate, axes, {}, {"lockin": {"amplitude": 0.0}}, chain) == []
+    assert dark(rt.gate, [{"key": "smu.V", "unit": "V"}], {}, {"lockin": {"amplitude": 0.0}}, chain) == \
+        ["the excitation lockin.amplitude was 0 V"]
+    with_ = [{"key": "smu.V", "unit": "V"}, {"key": "lockin.amplitude", "unit": "V", "with": "smu.V"}]
+    assert dark(rt.gate, with_, {}, {"lockin": {"amplitude": 0.0}}, chain) == []   # moved with the sweep (with:)
+
 # ------------------------------------------------------------------ A2: one physical model for resonances and ODMR
 
 

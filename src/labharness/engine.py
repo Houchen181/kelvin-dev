@@ -1609,7 +1609,8 @@ class RunEngine:
                 try:   # with how it measured (protocol, guards), what it knew kept the sample dark as it started (an
                     # output off, the chain's excitation at 0) and the device's measurement chain (readings in ohms)
                     known = {k: rec.meta[k] for k in ("protocol", "guards") if k in rec.meta}
-                    unlit = dark(gate, cols["axes"], rec.meta.get("setup"), start, rec.meta.get("chain"))
+                    unlit = dark(gate, cols["axes"] + cols.get("set", []), rec.meta.get("setup"), start,
+                                 rec.meta.get("chain"))
                     if unlit:
                         known["dark"] = unlit
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])
