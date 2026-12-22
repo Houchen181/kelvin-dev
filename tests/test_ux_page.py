@@ -355,9 +355,19 @@ k.scanWaits([{ id: "a2", title: "Add instrument dmm at GPIB0::22?" }]);   // not
 out.push([$("scan-wait").hidden, $("scan-wait-text").textContent]);
 k.scanWaits([]);
 out.push([$("scan-wait").hidden, $("scan-wait-text").textContent]);
+// the queue's card (Run in the editor, the Scan list's play, the Sequence's Start), a script's, a kept experiment's
+for (const title of ["Run the queue: 1 scan, ~3 s", "Run script iv_sweep?", "Run iv-scan, version 2?",
+                     "Run a command on pi@lab-rpi over SSH?", "Run code on the board at 192.168.1.9?"]) {
+  k.scanWaits([{ id: "a3", title }]);
+  out.push([$("scan-wait").hidden, $("scan-wait-text").textContent]);
+}
 console.log(JSON.stringify(out));
 """)
-    assert out == [[False, "Waiting for your approval in the Lab panel: Run plan my first IV: 11 points, ~3 s"],
-                   [True, ""], [True, ""]]
+    wait = "Waiting for your approval in the Lab panel: "
+    assert out == [[False, wait + "Run plan my first IV: 11 points, ~3 s"], [True, ""], [True, ""],
+                   [False, wait + "Run the queue: 1 scan, ~3 s"], [False, wait + "Run script iv_sweep?"],
+                   [False, wait + "Run iv-scan, version 2?"], [True, ""], [True, ""]]   # SSH's and a board's: no scan
+    made = (Path(labharness.__file__).parent / "agent" / "runtime.py").read_text(encoding="utf-8")
+    assert 'title = "Run the queue: %s%s"' in made and 'request.title = "Run %s, version %d%s?"' in made   # as made
     assert "scanWaits(s.pending.filter((p) => PANEL.loose.has(p.id)));" in JS     # the Lab panel's own, each poll
     assert '$("scan-wait-lab").addEventListener("click", () => paneShow("labpanel"));' in JS

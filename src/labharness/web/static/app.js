@@ -6047,9 +6047,10 @@
     seqSight(message);
   }
   // a run, a script or the queue whose card waits in the Lab panel (no chat shows it): the Scan says so, with the way
-  // there. It said only "queue started" while the scan's own card waited
+  // there. It said only "queue started" while the scan's own card waited. The cards: "Run plan x: …", "Run the queue: 1
+  // scan, ~3 s", "Run script x?", a kept experiment's "Run iv-scan, version 2?"; never "Run a command on … over SSH?"
   function scanWaits(pending) {
-    const run = (pending || []).find((p) => /^Run (plan|the queue|script) /.test(String(p.title || "")));
+    const run = (pending || []).find((p) => /^Run (plan |script |the queue\b|\S+, version \d)/.test(String(p.title || "")));
     $("scan-wait").hidden = !run;
     $("scan-wait-text").textContent = run ? "Waiting for your approval in the Lab panel: " + run.title : "";
   }
