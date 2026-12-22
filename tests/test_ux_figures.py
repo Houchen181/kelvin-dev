@@ -104,6 +104,25 @@ def test_repeats_are_a_curve_each_and_a_there_and_back_sweep_its_way_up_and_down
     assert "2 curves: up blue, down orange; 13 points per curve" in caption
 
 
+def test_the_runs_one_fit_over_its_repeats_is_dark_in_the_pdf_and_every_repeat_keeps_its_line(rt):
+    """Review: in the scan report's PDF the run's one fit, after its last repeat (or its way down), was drawn in that
+    curve's color, that curve lost its line, and the legend said 'fits' for one fit."""
+    for plan, names, model in ((REPEAT, ["repeat 1", "repeat 2", "repeat 3"], "lorentzian"),
+                               (BACK, ["up", "down"], "quadratic")):
+        (ch,) = [c for c in rt._collector().run(ran(rt, plan), []).charts if c.title == "lockin.X"]
+        assert [s.name for s in ch.series if not s.fit] == names and [s.fit for s in ch.series] == [False] * len(names) \
+            + [True]
+        c = P.Canvas()
+        P.plot(c, ch, 0, 0, 300)
+        curves = [op for op in c.ops if b" S Q" in op and op.count(b" l ") >= 5]   # polylines, not ticks or samples
+        for k in range(len(names)):
+            assert any(op.startswith(b"q %s RG" % P._rgb(P.SERIES[k]).encode()) and b" d " not in op for op in curves)
+        (fit,) = [op for op in curves if b"[2.9 2.2] 0 d" in op]
+        assert fit.startswith(b"q %s RG" % P._rgb(P.NEAR_BLACK).encode())
+        said = b" ".join(op for op in c.ops if op.startswith(b"BT"))
+        assert b"(%s fit) Tj" % model.encode() in said and b"(fits) Tj" not in said
+
+
 def test_no_stroke_back_to_the_start_in_look_at_reports_or_slides():
     """The plots of look_at, the PDF and the slides break a curve where x jumps back, as plot_runs does."""
     xs = [9.0, 13.0, 17.0, 21.0, 25.0] * 3

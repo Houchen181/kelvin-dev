@@ -16,8 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .chart import (PALETTE, Chart, Table, _finite, _thin, axis_label, flybacks, matching, picks, plot_title,
-                    scale_of, tick_labels, ticks)
+from .chart import (FIT, PALETTE, Chart, Table, _finite, _thin, axis_label, flybacks, matching, picks,
+                    plot_title, scale_of, tick_labels, ticks)
 from .model import Report, RunPart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
@@ -451,7 +451,9 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     """A plot in Kami's chart style at (x0, y0), w wide; returns its height. Light grid lines at the ticks (the
     upright ones dashed), a dark base line, the y axis's caption up the left side, the legend in a row under a hairline.
     The first curve is the accent, its markers filled and ringed in the paper; the others in the data palette's colors
-    (orange, green, yellow...), hollow. A curve with a fit shows its points without a line, the fit dashed over them."""
+    (orange, green, yellow...), hollow. A curve with a fit shows its points without a line, the fit dashed over them;
+    a fit in the dark fit color is the run's one fit over all its curves (its repeats, its way up and down): dashed
+    dark, every curve keeps its line."""
     data = [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)]) for s in chart.series]
     xs = [p[0] for _, pts in data for p in pts if p]
     ys = [p[1] for _, pts in data for p in pts if p]
@@ -506,10 +508,13 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
         segs.append(runs)
     curves = [i for i, (s, _) in enumerate(data) if not s.fit]
     owner: Dict[int, int] = {}            # a fit: the curve it was fitted to (the one before it)
+    over: List[int] = []                  # a fit of no one curve: the run's, over its repeats or its way up and down
     last = None
     for i, (s, _) in enumerate(data):
         if not s.fit:
             last = i
+        elif s.color == FIT:
+            over.append(i)
         elif last is not None:
             owner[i] = last
     fitted = set(owner.values())
@@ -530,15 +535,20 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     for i, o in owner.items():
         for run in segs[i]:
             c.polyline(run, NEAR_BLACK if single else style[o][0], 0.65, dash=(2.9, 2.2))
+    for i in over:
+        for run in segs[i]:
+            c.polyline(run, NEAR_BLACK, 0.65, dash=(2.9, 2.2))
 
     entries: List[Tuple[str, str, bool, str]] = []   # how its sample is drawn, colour, hollow, words
-    if len(curves) > 1 or owner:
+    if len(curves) > 1 or owner or over:
         for i in curves:
             color, hollow = style[i]
             how = "marker" if i in fitted and count[i] <= 250 else "line+marker" if count[i] <= 60 else "line"
             entries.append((how, color, hollow, data[i][0].name))
-        if owner:
-            entries.append(("dash", NEAR_BLACK if single else STONE, False, _fit_name(chart) if single else "fits"))
+        if owner or over:
+            one = len(owner) + len(over) == 1
+            entries.append(("dash", NEAR_BLACK if single or not owner else STONE, False,
+                            _fit_name(chart) if one else "fits"))
     if not entries:
         return base + 25 - y0
     y = base + 29
