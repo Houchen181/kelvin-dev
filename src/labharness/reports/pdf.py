@@ -10,6 +10,7 @@ No third-party package is needed, so reports work in every Kelvin install."""
 from __future__ import annotations
 
 import re
+import unicodedata
 import zlib
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
@@ -66,13 +67,24 @@ GREEK = dict(zip("ΑΒΧΔΕΦΓΗΙΚΛΜΝΟΠΘΡΣΤΥΩΞΨΖαβχδεφγ
                       521, 549, 603, 439, 576, 686, 493, 686, 494, 439, 631, 603, 713, 768])))
 RAISED = "\u2070\u2074\u2075\u2076\u2077\u2078\u2079\u207b\u207a"   # superscripts WinAnsi lacks (it has ¹²³)
 SMALL, RISE = 0.65, 0.28   # drawn as their digit or sign, this much smaller and raised this far (ems)
+_PLAIN = dict(zip("\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207b\u207a", "0123456789-+"))
+_POWER = re.compile("[%s]+" % "".join(_PLAIN))   # a superscript's run: 10⁻¹², m⁻²
 # What the standard fonts cannot show, spelled out (in Courier; elsewhere Greek is Symbol's, superscripts raised).
 _SPELL = {"\u03a9": "Ohm", "\u2126": "Ohm", "\u2192": "->", "\u2190": "<-", "\u2194": "<->", "\u2248": "~",
           "\u2264": "<=", "\u2265": ">=", "\u221a": "sqrt", "\u221e": "inf", "\u0394": "Delta ", "\u03b1": "alpha",
           "\u03b2": "beta", "\u03b3": "gamma", "\u03b4": "delta", "\u03b8": "theta", "\u03bb": "lambda",
           "\u03bc": "\u00b5", "\u03c0": "pi", "\u03c3": "sigma", "\u03c4": "tau", "\u03c6": "phi", "\u03c9": "omega",
-          "\u2212": "-", "\u2009": " ", "\u202f": " ", "\u00a0": " ", "\u2011": "-", "\u2713": "ok", "\u2717": "x",
-          **dict(zip(RAISED, "0456789-+"))}
+          "\u2212": "-", "\u2009": " ", "\u202f": " ", "\u00a0": " ", "\u2011": "-", "\u2713": "ok", "\u2717": "x"}
+
+
+def _named(ch: str) -> str:
+    """A Greek letter by its name: epsilon, Epsilon (ς sigma, ϑ theta)."""
+    words = unicodedata.name(ch).split()   # GREEK SMALL LETTER EPSILON, GREEK THETA SYMBOL
+    name = (words[-2] if words[-1] == "SYMBOL" else words[-1]).lower().replace("lamda", "lambda")   # Unicode's
+    return name.capitalize() if "CAPITAL" in words else name
+
+
+_SPELL.update({ch: _named(ch) for ch in GREEK if ch not in _SPELL})   # every Greek letter, in Courier: never '?'
 
 # Kami's colours (references/tokens.json): parchment paper, warm greys, one ink-blue accent.
 PAPER, IVORY, CODE_BG = "f5f4ed", "faf9f5", "f0eee6"
@@ -93,8 +105,16 @@ GAP = 18.0                         # between the two columns, and between blocks
 COL = (WIDTH - GAP) / 2
 
 
+def _caret(m: "re.Match[str]") -> str:
+    run = m.group()
+    return "^" + "".join(_PLAIN[c] for c in run) if any(c in RAISED for c in run) else run   # m² stays: WinAnsi's
+
+
 def encode(text: str) -> bytes:
-    return "".join(_SPELL.get(c, c) for c in str(text)).encode("cp1252", "replace")
+    """The text in WinAnsi, what it lacks spelled out, as Courier and a PDF's metadata show it (no other font there,
+    nothing raised): a Greek letter by name, a power WinAnsi has no superscript for after a caret (10^4, m^-2;
+    never 104). Times' and Helvetica's text goes through _parts, which draws both as they are."""
+    return "".join(_SPELL.get(c, c) for c in _POWER.sub(_caret, str(text))).encode("cp1252", "replace")
 
 
 def unshown(report: Report) -> str:
@@ -105,7 +125,7 @@ def unshown(report: Report) -> str:
     def walk(v: object) -> None:
         if isinstance(v, str):
             for c in v:
-                if ord(c) > 126 and c not in lost and c not in _SPELL and c not in GREEK:
+                if ord(c) > 126 and c not in lost and c not in _SPELL and c not in GREEK and c not in RAISED:
                     try:
                         c.encode("cp1252")
                     except UnicodeEncodeError:
@@ -125,7 +145,7 @@ def _units(text: str, font: str) -> float:
     if font != "mono" and any(ch in GREEK or ch in RAISED for ch in text):   # Symbol's Greek; small superscripts
         rest = "".join(ch for ch in text if ch not in GREEK and ch not in RAISED)
         return (sum(GREEK[ch][1] for ch in text if ch in GREEK) + _units(rest, font)
-                + SMALL * sum(_units(_SPELL[ch], font) for ch in text if ch in RAISED))
+                + SMALL * sum(_units(_PLAIN[ch], font) for ch in text if ch in RAISED))
     widths = FONTS[font][2]
     if widths is None:
         return len(encode(text)) * 600
@@ -141,7 +161,8 @@ def measure(text: str, size: float, font: str = "regular", spacing: float = 0.0)
     text = str(text)
     width = _units(text, font) * size / 1000
     if spacing:
-        width += spacing * sum(1 if font != "mono" and ch in GREEK else len(encode(ch)) for ch in text)
+        width += spacing * sum(1 if font != "mono" and (ch in GREEK or ch in RAISED) else len(encode(ch))
+                               for ch in text)
     return width
 
 
@@ -166,7 +187,8 @@ def _parts(text: str, font: str) -> List[Tuple[str, bytes, bool]]:
     if font == "mono" or not any(ch in GREEK or ch in RAISED for ch in text):
         return [(code, encode(text), False)]
     return [(SYMBOL, GREEK[piece][0].encode(), False) if piece in GREEK else
-            (code, encode(piece), piece[0] in RAISED)
+            (code, "".join(_PLAIN[c] for c in piece).encode(), True) if piece[0] in RAISED else
+            (code, encode(piece), False)
             for piece in re.split("([%s]|[%s]+)" % ("".join(GREEK), RAISED), text) if piece]
 
 

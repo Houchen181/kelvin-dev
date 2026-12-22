@@ -190,6 +190,27 @@ def test_pdfs_draw_greek_letters_and_a_superscript_minus(tmp_path):
     ops = pdf_ops(data)
     assert b"/BaseFont /Symbol" in data and b"Delta" not in ops and b"(D) Tj" in ops
 
+
+def test_courier_and_a_pdfs_metadata_write_a_power_after_a_caret_and_every_greek_letter_by_name(tmp_path):
+    """Review: in Courier (a plan's code) and the PDF's /Title, '10⁴' printed '104', another number; and Greek letters
+    Courier has no spelling for ('ε', 'η', 'ρ') printed '?' with no word on the first page."""
+    assert P.encode("10⁴ m⁻² 10⁻¹² m² ε Λ") == "10^4 m^-2 10^-12 m² epsilon Lambda".encode("cp1252")
+    part = RunPart("a", "ε sweep", "done", "", "", "1 of 1", "agent",
+                   plan_text="plan: ε sweep\n# n0 near 10⁴ m⁻², η and ρ below\nsweep: {smu.V: {from: 0, to: 1}}")
+    report = Report("ρ at 10⁴", "1 run", "Dec 22 2026", "lab", False, runs=[part])
+    assert P.unshown(report) == ""
+    path = tmp_path / "r.pdf"
+    P.write_pdf(report, path)
+    data = path.read_bytes()
+    ops = pdf_ops(data)
+    assert b"near 10^4 m^-2, eta and rho below" in ops and b"?" not in ops
+    assert b"/Title (rho at 10^4)" in data
+    fig = plotting.Figure([plotting.Panel([plotting.Curve([0, 1], [1, 2])], "t", "s", "n", "")], title="n at 10⁴")
+    assert b"/Title (n at 10^4)" in plotting.to_pdf(fig)
+    c = P.Canvas()
+    c.text(0, 10, "m⁻²", 9, "serif")   # Times still raises it
+    assert re.search(rb"\(m\) Tj /F5 5.85 Tf 2.52 Ts \(-\) Tj 0 Ts", c.ops[0])
+
 # ------------------------------------------------------------------ F5: labels as given
 
 
