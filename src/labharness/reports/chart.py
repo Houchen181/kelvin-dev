@@ -82,10 +82,27 @@ def ticks(lo: float, hi: float, n: int = 5) -> List[float]:
     return [(first + i) * step for i in range(int(last - first) + 1)][:40]
 
 
+def ticks_inside(lo: float, hi: float) -> List[float]:
+    """Round values inside [lo, hi], three to five where the range allows: a color scale's ticks."""
+    t: List[float] = []
+    for n in (4, 6, 8):
+        t = [v for v in ticks(lo, hi, n) if lo - 1e-9 * (hi - lo) <= v <= hi + 1e-9 * (hi - lo)]
+        if len(t) >= 3:
+            break
+    return t
+
+
+_SUPER = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
+
+
 def scale_of(values: Sequence[float], unit: str) -> Tuple[float, str]:
-    """One divisor and shown unit for a whole axis (µV for every tick, not a mix of nV and µV)."""
+    """One divisor and shown unit for a whole axis (µV for every tick, not a mix of nV and µV). Values that take no
+    SI prefix (no unit, counts) and are far from 1: a power of ten, shown with the unit (×10⁻¹²)."""
     big = max((abs(v) for v in values), default=0.0)
     factor, shown = prefixed(big, unit) if big else (1.0, unit)   # A/V too: pA/V, never 0.000000000001
+    if factor == 1.0 and shown == unit and big and not 1e-3 <= big < 1e5:   # never 0.0000000000020 nor 2000000
+        k = math.floor(math.log10(big) + 1e-9)
+        factor, shown = 10.0 ** k, ("×10%s %s" % (str(k).translate(_SUPER), unit)).strip()
     return factor, shown
 
 

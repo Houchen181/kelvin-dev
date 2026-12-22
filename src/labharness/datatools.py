@@ -342,6 +342,27 @@ def _grouped(src: Source, key: str, mask: Any) -> List[Tuple[str, Any]]:
     return [("%s = %s" % (key, si(v, unit)), mask & (g == v)) for v in values]
 
 
+MAX_TRACES = 50   # a trace column's rows drawn a curve each
+
+
+def _traces(src: Source, key: str, group: str, mask: Any) -> Tuple[List[Tuple[str, Any, Any, Any]], str, str,
+                                                                   List[str]]:
+    """A trace column a curve per row that has one (where mask holds), each named by the run's axes there ('outer')
+    or by the column given: (the curves as (label, x, y, None), x unit, y unit, notes)."""
+    from .cards import si
+    named = [(k,) + src.values(k) for k in (src.axes if group == "outer" else [group])]
+    have = [i for i, size in enumerate(src.table.sizes[key]) if size and mask[i]]
+    if not have:
+        raise ToolError("%s has no %s trace where asked" % (src.run_id, key))
+    out, xu, yu = [], "", ""
+    for i in have[:MAX_TRACES]:
+        xv, yv, xu, yu, _ = src.trace(key, i)
+        out.append((", ".join("%s = %s" % (k, si(float(v[i]), u)) for k, v, u in named) or "row %d" % i, xv, yv, None))
+    more = ["%s: the first %d of its %d traces (where picks others)" % (key, MAX_TRACES, len(have))] \
+        if len(have) > MAX_TRACES else []
+    return out, xu, yu, more
+
+
 def _onto(src: Source, fitted: str, shown: str, axis: str, name: str) -> Tuple[float, float]:
     """How a kept fit's x or y (fitted) maps onto a curve's (shown): (k, c) with shown = k * fitted + c at every point
     of the run (resistance * 1000 is 1000 times resistance). ToolError when the curve isn't one of those."""
@@ -376,12 +397,14 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     if not curves and not heat_map:
         curves = [{"run": "last"}]
     drawn: List[plotting.Curve] = []
+    owners: List[Tuple[Any, Any]] = []   # each kept fit's curve, and the one curve it was fitted to (None: several)
     notes: List[str] = []
     xs_seen: List[str] = []
     ys_seen: List[str] = []
     units_y: List[str] = []
     units_x: List[str] = []
     fixed = {"x": False, "y": False}   # a column shown in the unit asked for (µV), not rescaled to another prefix
+    several = len({str(c.get("run") or "last") for c in curves if isinstance(c, dict)}) > 1
     for n, spec in enumerate(curves):
         if not isinstance(spec, dict):
             raise ToolError("each curve is an object such as {run: 'last', x: 'smu.V', y: 'lockin.X / smu.I'}")
@@ -389,12 +412,19 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         y = str(spec.get("y") or "").strip()
         row = spec.get("row")
         unit_given = str(spec.get("unit") or y_unit or "")
+        group = str(spec.get("group") or "").strip()
         if (y and y in src.traces) or (row is not None and not y and src.traces):
             key = y or src.traces[0]
-            xv, yv, xu, yu, r = src.trace(key, None if row is None else int(row))
-            groups = [("%s%s" % (spec.get("label") or key, " (row %d)" % r if len(src.table.sizes[key]) > 1 else ""),
-                       np.ones(xv.size, dtype=bool))]
-            xn, yn, ev = ("frequency" if xu == "Hz" else "x"), key, None
+            named = str(spec.get("label") or ("%s %s" % (src.run_id, key) if several else key))
+            if group:   # a curve per row
+                pieces, xu, yu, more = _traces(src, key, group, src.mask(str(spec.get("where") or "")))
+                notes += more
+            else:
+                xv, yv, xu, yu, r = src.trace(key, None if row is None else int(row))
+                pieces = [(str(spec.get("label") or ("%s (row %d)" % (named, r) if len(src.table.sizes[key]) > 1
+                                                     else named)), xv, yv, None)]
+                notes.append("%s of %s: the trace at row %d" % (key, src.run_id, r))
+            xn, yn = ("frequency" if xu == "Hz" else "x"), key
         else:
             xn = str(spec.get("x") or "").strip() or (src.axes[-1] if src.axes else "t")
             yn = y or (src.scalars[0] if src.scalars else "")
@@ -404,17 +434,18 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
             yv, yu = src.values(yn)
             ev = src.values(str(spec["errors"]))[0] if spec.get("errors") else None
             mask = src.mask(str(spec.get("where") or ""))
-            group = str(spec.get("group") or "").strip()
             if group == "outer":
                 group = src.axes[0] if len(src.axes) > 1 else ""
-            several = len({str(c.get("run") or "last") for c in curves}) > 1
-            label = str(spec.get("label") or ("%s %s" % (src.run_id, yn) if several else yn))
-            groups = _grouped(src, group, mask) if group else [(label, mask)]
+            named = str(spec.get("label") or ("%s %s" % (src.run_id, yn) if several else yn))
+            pieces = [(label, xv[m], yv[m], ev[m] if ev is not None else None)
+                      for label, m in (_grouped(src, group, mask) if group else [(named, mask)])]
         factor = 1.0
-        fixed["y"] = fixed["y"] or bool(unit_given)
-        fixed["x"] = fixed["x"] or bool(x_unit)
+        # a column's unit asked for is the axis's; values with none, in a unit given with its prefix (µV), stay in it,
+        # and in a bare one (V) take the axis's prefix as a column's would
+        fixed["y"] = fixed["y"] or bool(unit_given and (yu or plotting.prefixed(unit_given)))
+        fixed["x"] = fixed["x"] or bool(x_unit and (xu or plotting.prefixed(x_unit)))
         for what, own, given in ((xn, xu, x_unit), (yn, yu, unit_given)):
-            if given and not own:   # the unit of values that have none: as they are, never rescaled to another prefix
+            if given and not own:   # values that have no unit are in the one given as they are: never converted
                 notes.append("%s has no unit of its own: its values are taken to be in %s as they are (scale the "
                              "expression to convert them)" % (what, given))
         if yu and unit_given and unit_given != yu:
@@ -432,9 +463,10 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         style = str(spec.get("style") or "line")
         if style not in ("line", "points", "both"):
             raise ToolError("style is line, points or both")
-        for label, m in groups:
-            drawn.append(plotting.Curve(xv[m] * xfactor, yv[m] * factor, label, "", style,
-                                        ev[m] * factor if ev is not None else None))
+        for label, xs, ys, es in pieces:
+            drawn.append(plotting.Curve(xs * xfactor, ys * factor, label, "", style,
+                                        es * factor if es is not None else None))
+        mine = drawn[-1] if len(pieces) == 1 else None
         if spec.get("fit"):
             fits = {f["name"]: f for f in stored(src.folder, with_data=True)}
             f = fits.get(str(spec["fit"]))
@@ -451,8 +483,10 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
             kx, cx = _onto(src, str(fitted.get("x") or ""), xn, "x", f["name"])
             ky, cy = _onto(src, str(fitted.get("y") or ""), yn, "y", f["name"])
             fx, fy = np.asarray(fx, dtype=float) * kx + cx, np.asarray(fy, dtype=float) * ky + cy
-            drawn.append(plotting.Curve(np.asarray(fx) * xfactor, np.asarray(fy) * factor, "%s fit%s" % (
-                f.get("model"), " (failed)" if f.get("failed") else ""), FIT, "fit"))
+            model = "" if f.get("model") in (None, "", "expression") else " %s" % f["model"]   # its curve's, by name
+            drawn.append(plotting.Curve(np.asarray(fx) * xfactor, np.asarray(fy) * factor, "%s%s fit (%s%s)" % (
+                named, model, f["name"], ", failed" if f.get("failed") else ""), FIT, "fit"))
+            owners.append((drawn[-1], mine))
             if f.get("failed"):
                 notes.append("the kept fit %s failed (%s): it is no result" % (f["name"], f["failed"]))
         xs_seen.append(xn)
@@ -462,6 +496,11 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     real = [c for c in drawn if c.style != "fit"]
     for c, color in zip(real, plotting.colors_for(len(real))):
         c.color = color
+    for fit, owner in owners:   # each fit in its curve's color; a curve alone has its fit dark, over it
+        if owner is not None and len(real) > 1:
+            fit.color = owner.color
+    if len(drawn) == len(real) == 1 and not any(isinstance(c, dict) and c.get("label") for c in curves):
+        real[0].label = ""   # one curve, no label given: the axis names it, and no legend
     if len(set(u for u in units_y if u)) > 1:
         notes.append("the curves are in different units (%s) on one axis" % ", ".join(sorted(set(u for u in units_y
                                                                                                 if u))))

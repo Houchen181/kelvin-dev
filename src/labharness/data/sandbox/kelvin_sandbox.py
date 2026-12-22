@@ -431,7 +431,8 @@ def _namespace(job, scratch, have):
 
     def plot(*curves, title="", x_label="", y_label="", x_unit="", y_unit="", x_log=False, y_log=False, name=""):
         """A figure without Matplotlib, drawn by Kelvin: plot((x, y), (x2, y2, "label"), title=..., y_log=True).
-        Saved as a PNG in the scratch folder (and shown); returns its path."""
+        An axis drawn from a run's own column (run['smu.V']) is named by it, in its unit, unless x_label or y_label
+        says otherwise. Saved as a PNG in the scratch folder (and shown); returns its path."""
         from labharness import plotting
         drawn = []
         for c in curves:
@@ -440,8 +441,20 @@ def _namespace(job, scratch, have):
             drawn.append(plotting.Curve(c[0], c[1], c[2] if len(c) == 3 else ""))
         for c, color in zip(drawn, plotting.colors_for(len(drawn))):
             c.color = color
+
+        def column(values):   # a run's own column, as run[key] gave it: (its key, its unit); else none
+            for r in runs.values():
+                for k, v in r.data.items():
+                    if v is values:
+                        return k, r.units.get(k, "")
+            return None
+        named = {}
+        for axis, i in (("x", 0), ("y", 1)):   # an axis is named by its column when every curve's is that one
+            found = {column(c[i]) for c in curves}
+            named[axis] = found.pop() if len(found) == 1 and None not in found else ("", "")
         counter["n"] += 1
-        fig = plotting.Figure([plotting.Panel(drawn, x_label or "x", x_unit, y_label or "y", y_unit, bool(x_log),
+        fig = plotting.Figure([plotting.Panel(drawn, x_label or named["x"][0], x_unit or named["x"][1],
+                                              y_label or named["y"][0], y_unit or named["y"][1], bool(x_log),
                                               bool(y_log))], title)
         path = os.path.join(scratch, (name or "plot-%d" % counter["n"]) + ".png")
         with open(path, "wb") as f:

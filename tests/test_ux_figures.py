@@ -79,6 +79,8 @@ def test_a_unit_given_to_a_unitless_expression_is_its_values_unit_as_they_are(rt
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X + 0", "unit": "µV"}])
     assert "Plot: lockin.X + 0 (µV) vs smu.V (V)" in text
     assert "lockin.X + 0 has no unit of its own: its values are taken to be in µV" in text
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X + 0", "unit": "V"}])   # in V: shown in µV
+    assert "Plot: lockin.X + 0 (µV) vs smu.V (V)" in text and "taken to be in V as they are" in text
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X", "unit": "µV"}])   # a column's unit converts
     assert "Plot: lockin.X (µV) vs smu.V (V)" in text and "no unit of its own" not in text
 
@@ -150,3 +152,118 @@ def test_pdfs_draw_greek_letters_and_a_superscript_minus(tmp_path):
     data = plotting.to_pdf(fig)   # plot_runs' PDF, in Helvetica
     ops = pdf_ops(data)
     assert b"/BaseFont /Symbol" in data and b"Delta" not in ops and b"(D) Tj" in ops
+
+# ------------------------------------------------------------------ F5: labels as given
+
+
+def test_labels_as_given_a_named_curve_in_the_legend_and_decades_on_log_axes(rt, drawn):
+    """Priya: '(row 1)' added to her label; her one curve's label not shown; ticks '100000, 1e+06'; '(log)' in the
+    axis title."""
+    run = ran(rt, POWERS)
+    datatools.plot_runs(rt, [{"run": run, "y": "vna.S21", "row": 1, "label": "4 MHz span, 1 avg"}])
+    (curve,) = drawn[-1].panels[0].curves
+    assert curve.label == "4 MHz span, 1 avg"
+    assert "4 MHz span, 1 avg" in texts(plotting.layout(drawn[-1])[0])   # in the legend
+    datatools.plot_runs(rt, [{"run": run, "y": "vna.S21", "row": 1}])
+    (curve,) = drawn[-1].panels[0].curves
+    assert curve.label == "" and "vna.S21 (row 1)" not in texts(plotting.layout(drawn[-1])[0])
+    ax = plotting.axis([1e3, 1e6], "", "mean photon number", True)
+    assert ax.labels == ["10³", "10⁴", "10⁵", "10⁶"] and ax.title == "mean photon number"
+    assert plotting.axis([1e-3, 1], "Hz", "f", True).labels == ["10⁻³", "10⁻²", "10⁻¹", "10⁰"]
+    gate = ran(rt, GATE)
+    _, text = datatools.plot_runs(rt, [{"run": gate, "y": "smu.V / smu.I", "unit": "Ω", "where": "smu.V > 0"}],
+                                  y_log=True)
+    assert "(Ω, log)" in text   # the caption still says so
+
+
+def test_run_pythons_plot_names_its_axes_by_their_columns(tmp_path, monkeypatch):
+    """Priya: run_python's plot() labelled its axes 'x (log)' and 'y'."""
+    path = Path(plotting.__file__).parent / "data" / "sandbox" / "kelvin_sandbox.py"
+    spec = importlib.util.spec_from_file_location("kelvin_sandbox_test", path)
+    ks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ks)
+    ns = ks._namespace({"runs": {"r1": {"folder": str(tmp_path)}}}, str(tmp_path), {"numpy": True})
+    run = ns["run"]
+    run._loaded = True
+    run.data = {"smu.V": np.linspace(1, 3, 5), "lockin.X": np.linspace(1e-6, 3e-6, 5)}
+    run.units = {"smu.V": "V", "lockin.X": "V"}
+    figs = []
+    monkeypatch.setattr(plotting, "to_png", lambda fig: figs.append(fig) or b"")
+    ns["plot"]((run["smu.V"], run["lockin.X"]), x_log=True)
+    p = figs[-1].panels[0]
+    assert (p.x_label, p.x_unit, p.y_label, p.y_unit) == ("smu.V", "V", "lockin.X", "V")
+    ns["plot"]((np.arange(3), np.arange(3) ** 2))   # not a run's column: no name made up
+    p = figs[-1].panels[0]
+    assert (p.x_label, p.y_label) == ("", "")
+
+# ------------------------------------------------------------------ F6: fits matched to their curves
+
+
+def test_each_kept_fit_takes_its_curves_color_and_name_and_the_legend_its_style(rt, drawn):
+    """Okafor: every fit a black dash named 'expression fit'; Kenji and Mei: a line in the legend for points."""
+    a = ran(rt, GATE)
+    b = ran(rt, GATE.replace("plan: gate", "plan: gate2").replace("to: 3", "to: 2.5"))
+    for run in (a, b):
+        datatools.fit_run(rt, run, "lorentzian", y="lockin.X", name="peak")
+    datatools.plot_runs(rt, [{"run": a, "y": "lockin.X", "label": "first", "style": "points", "fit": "peak"},
+                             {"run": b, "y": "lockin.X", "label": "second", "style": "points", "fit": "peak"}])
+    curves = drawn[-1].panels[0].curves
+    assert [(c.label, c.style) for c in curves] == [("first", "points"), ("first lorentzian fit (peak)", "fit"),
+                                                     ("second", "points"), ("second lorentzian fit (peak)", "fit")]
+    assert curves[1].color == curves[0].color != curves[2].color == curves[3].color
+    ops = plotting.layout(drawn[-1])[0]
+    at = {op[3]: i for i, op in enumerate(ops) if op[0] == "text"}
+    assert ops[at["first"] - 1][0] == "dots" and ops[at["first lorentzian fit (peak)"] - 1][0] == "line"
+    assert ops[at["first lorentzian fit (peak)"] - 1][4] is True   # dashed
+
+# ------------------------------------------------------------------ F7, F8: a trace per row; the range asked for
+
+
+def test_group_on_a_trace_draws_a_curve_per_row(rt, drawn):
+    """Priya: group 'outer' on a trace drew only the last trace, without a word."""
+    run = ran(rt, POWERS)
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "vna.S21", "group": "outer"}])
+    assert [c.label for c in drawn[-1].panels[0].curves] == ["vna.power = -30 dBm", "vna.power = -20 dBm"]
+    assert "2 curves" in text
+
+
+def test_the_caption_gives_the_range_asked_for(rt):
+    """Priya: x_range [3994, 4006] MHz, and the caption said 'x from 3990 to 4010'."""
+    run = ran(rt, GATE)
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X"}], x_range=[1, 2])
+    assert "x from 1 to 2 (as asked)" in text and "x from 0 to 3" not in text
+
+# ------------------------------------------------------------------ F9: tick labels for unitless values
+
+
+def test_unitless_small_values_tick_in_a_power_of_ten():
+    """Alex: a script run's y ticks read '0.0000000000020' with no unit."""
+    assert chart.scale_of([0, 1e-12, 2e-12], "") == (1e-12, "×10⁻¹²")
+    assert chart.scale_of([0, 2e5], "counts") == (1e5, "×10⁵ counts")
+    assert chart.scale_of([0, 0.5], "") == (1.0, "") and chart.scale_of([0, 2e-12], "A") == (1e-12, "pA")
+    ch = chart.Chart("I", "V", "", "", [chart.Series("I", [0, 1, 2], [0, 1e-12, 2e-12])])
+    geo = chart.layout(ch, 400, 300, P.measure)
+    assert geo.title == "I (×10⁻¹²)" and [t for _, t in geo.y_ticks] == ["0", "0.5", "1.0", "1.5", "2.0"]
+    assert plotting.axis([0, 2e-12], "", "I", False).title == "I (×10⁻¹²)"
+
+# ------------------------------------------------------------------ F10: the color scale; report overlays
+
+
+def test_the_color_scale_has_ticks_and_report_overlays_have_colors(rt, drawn, monkeypatch):
+    """Tomás: only the ends of the color bar labeled; a 5-gate overlay in the report in near-identical grays."""
+    plan = ("plan: map\nsweep: {smu.V: {from: 0, to: 1, points: 9}, laser.power: {from: 0, to: 0.001, points: 9}}\n"
+            "measure: [counter.rate]")
+    run = ran(rt, plan)
+    datatools.plot_runs(rt, heat_map={"run": run, "z": "counter.rate"})
+    heat = drawn[-1].panels[0].heat
+    marks = plotting._heat_ticks(np, heat)
+    assert len(marks) >= 3 and all(label in texts(plotting.layout(drawn[-1])[0]) for _, label in marks)
+    said = []
+    real = pictures.Canvas.text
+    monkeypatch.setattr(pictures.Canvas, "text", lambda self, x, y, s, *a, **k: said.append(s) or real(self, x, y, s,
+                                                                                                        *a, **k))
+    outs, ins, z = [0.0, 1.0, 2.0], [float(i) for i in range(10)], np.arange(30, dtype=float).reshape(3, 10)
+    pictures.map_png("z", outs, ins, z, "x", "", "y", "", "")
+    assert {"0", "10", "20"} <= set(said)
+    rgb = [tuple(int(c[i:i + 2], 16) for i in (0, 2, 4)) for c in P.SERIES[:5]]
+    assert len(set(P.SERIES[:5])) == 5 and all(max(c) - min(c) > 60 for c in rgb)   # five colors, no grays

@@ -16,8 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .chart import (Chart, Table, _finite, _thin, axis_label, flybacks, matching, picks, plot_title, scale_of,
-                    tick_labels, ticks)
+from .chart import (PALETTE, Chart, Table, _finite, _thin, axis_label, flybacks, matching, picks, plot_title,
+                    scale_of, tick_labels, ticks)
 from .model import Report, RunPart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
@@ -80,7 +80,7 @@ BRAND, TAG_BG = "1b365d", "e4ecf5"
 NEAR_BLACK, DARK_WARM, CHARCOAL, OLIVE, STONE = "141413", "3d3d3a", "4d4c48", "504e49", "6b6a64"
 LIGHT_STONE, BORDER, LINE, GRID = "b8b7b0", "e8e6dc", "d8d5c8", "e8e7e1"
 ALERT = "8b4513"         # Kami's warning brown: a stopped run
-SERIES = [BRAND, OLIVE, STONE, LIGHT_STONE, ALERT, CHARCOAL]   # Kami's order, then two warm darks for more curves
+SERIES = [BRAND] + PALETTE[1:]   # the accent, then the data palette's colors: overlaid curves told apart, never grays
 INK, MUTED = NEAR_BLACK, STONE
 
 PAGE_W, PAGE_H = 612.0, 792.0      # US Letter, points
@@ -450,8 +450,8 @@ def caption_of(chart: Chart) -> str:
 def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PLOT_H) -> float:
     """A plot in Kami's chart style at (x0, y0), w wide; returns its height. Light grid lines at the ticks (the
     upright ones dashed), a dark base line, the y axis's caption up the left side, the legend in a row under a hairline.
-    The first curve is the accent, its markers filled and ringed in the paper; the others olive and stone, hollow. A
-    curve with a fit shows its points without a line, the fit dashed over them."""
+    The first curve is the accent, its markers filled and ringed in the paper; the others in the data palette's colors
+    (orange, green, yellow...), hollow. A curve with a fit shows its points without a line, the fit dashed over them."""
     data = [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)]) for s in chart.series]
     xs = [p[0] for _, pts in data for p in pts if p]
     ys = [p[1] for _, pts in data for p in pts if p]
@@ -513,7 +513,7 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
         elif last is not None:
             owner[i] = last
     fitted = set(owner.values())
-    style = {i: (SERIES[k % len(SERIES)], k % len(SERIES) not in (0, 4)) for k, i in enumerate(curves)}
+    style = {i: (SERIES[k % len(SERIES)], k % len(SERIES) != 0) for k, i in enumerate(curves)}
     count = {i: sum(len(r) for r in segs[i]) for i in curves}
     for i in curves:                       # lines first, markers over them, fits over everything
         color, hollow = style[i]
