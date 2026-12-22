@@ -184,6 +184,27 @@ def test_a_chains_excitation_in_dbm_is_a_power_not_asked_as_peak_or_rms(rt):
                    "attenuator in notes"
 
 
+def test_a_chains_form_power_is_its_sources_unit_never_a_word_against_it(rt):
+    """form power on lockin.amplitude (in V) was recorded as "a power": no current was worked out from it, so no run
+    had R_xx, and nothing said why. vna.power (in dBm) with form rms and an attenuation_dB was refused as
+    "attenuation_dB goes with a power (a source in dBm or W)", which it is: the form was the mistake."""
+    readings = {"lockin.X": {"gain": 1, "name": "R_xx"}}
+    said = rt.measurement_chain("setup", {"excitation": {"source": "lockin.amplitude", "form": "power"},
+                                          "readings": readings})
+    assert said.startswith("not recorded: lockin.amplitude is in V, not a power; say whether lockin.amplitude is "
+                           "rms, peak, peak-to-peak or dc (form)"), said
+    said = rt.measurement_chain("setup", {"excitation": {"source": "vna.power", "form": "rms", "attenuation_dB": 70}})
+    assert said == "not recorded: vna.power is in dBm, a power, with no rms, peak or dc to say: leave form out"
+    assert rt.measurement_chain("setup", {"excitation": {"source": "laser.power", "form": "dc"}}) == \
+        "not recorded: laser.power is in mW, a power, with no rms, peak or dc to say: leave form out"
+    said = rt.measurement_chain("setup", {"excitation": {"source": "vna.power", "form": "power",
+                                                         "attenuation_dB": 70}})
+    assert "excitation: vna.power, a power, attenuated by 70 dB before the sample" in said, said
+    from labharness.chain import parse
+    assert parse({"excitation": {"source": "gone.power", "form": "power"}}, lambda k: "")["excitation"] == \
+        {"source": "gone.power", "form": "power"}   # a source not in this lab: as written
+
+
 # ------------------------------------------------------------------ D4: a chain's named reading as a column
 
 SWEEP = "plan: gate_sweep\nsetup: {lockin.amplitude: 0.05, smu.output: on}\nsweep: {smu.V: {from: 0, to: 2, " \

@@ -1742,11 +1742,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
         With chain: record it, as the person said (never assume a convention): {excitation: {source:
         iac.amplitude, form: peak|rms|peak-to-peak|dc (how that instrument states it: a 6221's AC amplitude is its
         peak, a lock-in's sine out is rms; a source in dBm or W is a power, with no form to say, and its
-        attenuation_dB before the sample), series_resistor: ohms (a voltage through a resistor; leave out for a
-        current source)}, readings: {li_xx.X: {gain: 100, name: R_xx}}, notes: wiring, filters, reference}. Every
-        run of the device carries it from then on; reports plot the named readings as resistance (V / gain /
-        I_rms). device: its name (default the mounted one); "setup" for the setup's own, which a device without one
-        uses. remove: forget the device's chain."""
+        attenuation_dB before the sample; form power for nothing else), series_resistor: ohms (a voltage through a
+        resistor; leave out for a current source)}, readings: {li_xx.X: {gain: 100, name: R_xx}}, notes: wiring,
+        filters, reference}. Every run of the device carries it from then on; reports plot the named readings as
+        resistance (V / gain / I_rms). device: its name (default the mounted one); "setup" for the setup's own, which
+        a device without one uses. remove: forget the device's chain."""
         return rt.measurement_chain(device, chain, by="agent", remove=remove)
 
     @server.tool(annotations=READ, structured_output=False)

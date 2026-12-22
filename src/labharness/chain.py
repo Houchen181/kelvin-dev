@@ -60,7 +60,9 @@ def _number(v: Any, what: str) -> float:
 def parse(data: Any, unit_of: Optional[Callable[[str], str]] = None) -> Dict[str, Any]:
     """A chain, checked: a mapping (or its YAML or JSON text) as in the module's docstring. ChainError says what is
     wrong. unit_of(key): a setting's unit, so an excitation in dBm or W is a power (form: power), never asked as peak
-    or rms; its attenuation_dB before the sample is kept with it, as written."""
+    or rms (a form said for it is refused); its attenuation_dB before the sample is kept with it, as written. A source
+    of another unit is never a power: form power is refused for it (no current would be worked out, without a word);
+    one this lab doesn't have is taken as written."""
     if isinstance(data, str):
         import yaml
         try:
@@ -78,11 +80,19 @@ def parse(data: Any, unit_of: Optional[Callable[[str], str]] = None) -> Dict[str
         if not isinstance(exc, dict) or not isinstance(exc.get("source"), str) or "." not in exc["source"]:
             raise ChainError("excitation needs source: the instrument setting that gives it, e.g. iac.amplitude")
         form = str(exc.get("form") or "").strip().lower().replace(" ", "-")
-        if not form and unit_of is not None and _a_power(unit_of(exc["source"].strip()) or ""):
+        unit = (unit_of(exc["source"].strip()) or "") if unit_of is not None else ""
+        ask = ("say whether %s is rms, peak, peak-to-peak or dc (form): the instrument's manual says; a 6221's AC "
+               "amplitude is its peak, a lock-in's sine output is rms" % exc["source"])
+        if _a_power(unit):   # its unit says what it is: a form said otherwise is a mistake, never kept
+            if form and form != POWER:
+                raise ChainError("%s is in %s, a power, with no rms, peak or dc to say: leave form out" % (
+                    exc["source"], unit))
             form = POWER
+        elif form == POWER and unit:   # a power only as its unit says (a source not in this lab: as written), else
+            # no current would ever be worked out from it, without a word
+            raise ChainError("%s is in %s, not a power; %s" % (exc["source"], unit, ask))
         if form not in FORMS and form != POWER:
-            raise ChainError("say whether %s is rms, peak, peak-to-peak or dc (form): the instrument's manual says; "
-                             "a 6221's AC amplitude is its peak, a lock-in's sine output is rms" % exc["source"])
+            raise ChainError(ask)
         out["excitation"] = {"source": exc["source"].strip(), "form": form}
         if exc.get("series_resistor") not in (None, ""):
             out["excitation"]["series_resistor"] = _number(exc["series_resistor"], "series_resistor (ohms)")
