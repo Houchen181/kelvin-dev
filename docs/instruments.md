@@ -246,7 +246,7 @@ Kelvin builds the pulse sequences for spin experiments itself, checks them, and 
 | `pulsed_odmr` | the resonance with a π pulse (`t_pi`), narrower than CW |
 | `rabi` | a microwave pulse of length `tau`: the oscillation gives the π time |
 | `ramsey` | π/2, free evolution `tau`, π/2: T2* and detuning |
-| `hahn_echo` | π/2, π, π/2 with `tau` on each side: T2 |
+| `hahn_echo` | π/2, π, π/2 with `tau/2` on each side of the π (`tau` the whole free evolution): T2 |
 | `t1` | dark time `tau` after initialization: T1 |
 
 Each sequence has three channels: the laser (through the AOM), the microwave (a switch, or the source's pulse-modulation input) and the counter's gate, with a signal and a reference window. Before anything plays, Kelvin checks the timing against the generator's resolution, looks for overlapping windows, and keeps the microwave duty cycle below `max_mw_duty` (0.5 by default) so the sample doesn't heat. Starting a sequence (`running`) counts as a drive, so a person approves it.

@@ -1,7 +1,18 @@
 """Ten simulated researchers on the portal page, lab_status, kelvin_help and the docs (2026-12-22), kept fixed:
 kelvin_help ranks the passage about the question first, not the longest one that names its words, and sends a
-question about the lab as it is now to lab_status."""
-from labharness import guide
+question about the lab as it is now to lab_status; the docs say what the code does (hahn_echo's tau, where a kept fit
+goes)."""
+import re
+from pathlib import Path
+
+import labharness
+from labharness import guide, pulses, rundata
+
+DOCS = Path(labharness.__file__).parents[2] / "docs"
+
+
+def doc(name):
+    return (DOCS / name).read_text(encoding="utf-8")
 
 
 # ------------------------------------------------------------------ H-help: kelvin_help finds what was asked
@@ -35,3 +46,24 @@ def test_a_question_about_the_lab_now_is_sent_to_lab_status():
     assert guide.search("are the outputs on?").startswith("lab_status says")
     assert guide.search("what does auto mode allow").startswith("[safety.md › Safety › The rules › Auto mode]")
     assert guide.search("how do I turn auto mode on").startswith("[")                  # how it works: the docs alone
+
+
+# ------------------------------------------------------------------ H-docs: the docs say what the code does
+
+def test_hahn_echos_tau_is_the_whole_free_evolution_in_the_docs_as_in_the_code():
+    row = next(line for line in doc("instruments.md").splitlines() if line.startswith("| `hahn_echo`"))
+    assert "`tau/2` on each side" in row and "whole free evolution" in row      # was: `tau` on each side (T2 x 2)
+    mw = pulses.build("hahn_echo", {"tau": 1e-6, "t_pi": 100e-9}).channels["mw"]
+    assert round((mw[1][0] - mw[0][1]) * 1e9) == round((mw[2][0] - mw[1][1]) * 1e9) == 500
+
+
+def test_the_docs_keep_a_fit_where_fit_run_keeps_it():
+    assert rundata.DERIVED == "derived.h5"
+    for name in ("data.md", "agents.md"):
+        text, block = doc(name), ""
+        for line in text.splitlines():
+            block = line if not line.startswith(" ") else block   # a layout block's file, its lines indented
+            if "fits/<name>" in line or re.search(r"fit_run.*kept in", line):
+                assert "derived.h5" in line or "derived.h5" in block, (name, line[:120])
+        assert not re.search(r"kept (in|with) the run in its `run\.h5`|kept in the run's `run\.h5`|kept in run\.h5",
+                             text), name
