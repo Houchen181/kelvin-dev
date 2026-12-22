@@ -51,6 +51,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 from . import experiment, prologix
 from . import scripts as lab_scripts
 from .adapters import long_calls, resource_name, stoppable, timed_out
+from .cards import num
 from .eventlog import RunStore
 from .gate import ApprovalRequest, Approver, SafetyGate, _dur
 from .labconfig import Allowed
@@ -2292,6 +2293,73 @@ def kelvin_wrote(prep: Prepared) -> List[str]:
     return lines
 
 
+def _given_words(lab: Any, prep: Prepared, key: str) -> str:
+    """For a drive whose range the agent gave (drives): what Kelvin's own read of the code found of it, when that
+    reaches past the range given ("" when it doesn't): the person sees both, and that more asks again."""
+    _, spec = lab.resolve(key)
+    given = Allowed.of(spec, prep.declared[key])
+    read = prep.found.drives.get(key)
+    if key in prep.found.open:
+        return "as asked (drives); Kelvin's read of its code can't tell its values (it is %s), and more asks again" \
+               % prep.found.open[key]
+    if read and not all(given.covers(v) for v in read):
+        return "as asked (drives); Kelvin's read of its code found %s, and more asks again" % (
+            Allowed.of(spec, read).show(spec))
+    return ""
+
+
+def _beyond_limits(lab: Any, key: str, values: Sequence[Any]) -> str:
+    """A drive value the script would set beyond the drive's limits (its values for this run: VMAX = 20 against a
+    10 V limit), in words; the gate refuses it as the script sets it. "" when there is none."""
+    inst, spec = lab.resolve(key)
+    lim = inst.limits(spec.name) if spec.numeric else None
+    out = [v for v in values if lim and _number(v) and not lim[0] <= v <= lim[1]]
+    if not out:
+        return ""
+    worst = max(out, key=lambda v: max(lim[0] - v, v - lim[1]))
+    return ("%s is beyond its limits (%s … %s): the gate refuses it as the script sets it, and the script stops "
+            "there" % (spec.show(worst), num(lim[0]), spec.show(lim[1])))
+
+
+_PREFIXES = {"": 1.0, "k": 1e3, "m": 1e-3, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "n": 1e-9, "p": 1e-12}
+
+
+def _scale_in(note: str, unit: str) -> Optional[float]:
+    """What a setting's value is in a drive's unit, by the comment after it: "top of the sweep, V" 1, "mV" 1e-3; None
+    when the comment names no such unit ("V/s", "points per leg": none)."""
+    if not unit or not note:
+        return None
+    for prefix, scale in _PREFIXES.items():
+        if re.search(r"(?<![\w/^*·])%s(?![\w/^*·])" % re.escape(prefix + unit), note):
+            return scale
+    return None
+
+
+def _params_beyond(lab: Any, prep: Prepared, key: str) -> str:
+    """For a drive whose values the script works out as it runs: a setting changed for this run whose comment says it
+    is in the drive's unit and whose value is beyond the drive's limits (iv_sweep.py's VMAX = 20, "# top of the sweep,
+    V", against a 10 V limit), in words. Kelvin's read can't tie it to the drive, so it may be; "" when there is
+    none."""
+    inst, spec = lab.resolve(key)
+    lim = inst.limits(spec.name) if spec.numeric else None
+    if not lim or not prep.params:
+        return ""
+    try:
+        found = {p.name: p for p in parameters(prep.source)}   # as it runs: the values asked for, their comments
+    except ScriptError:
+        return ""
+    out = []
+    for name in prep.params:
+        p = found.get(name)
+        scale = _scale_in(p.note, spec.unit) if p is not None and _number(p.value) else None
+        if scale is not None and not lim[0] <= p.value * scale <= lim[1]:
+            out.append("%s = %r (%s)" % (name, p.value, p.note))
+    if not out:
+        return ""
+    return ("%s, asked for this run, may take it beyond its limits (%s … %s): the gate refuses such a value as the "
+            "script sets it, and the script stops there" % (" and ".join(out), num(lim[0]), spec.show(lim[1])))
+
+
 def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[str, Allowed], List[str]]:
     """The one request a person answers before the script runs, the drive ranges it grants, and refusals (a drive
     nothing may move now: hands on the sample, an interlock). A script Kelvin wrote says so, with its code and its
@@ -2300,12 +2368,18 @@ def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[st
     lab = gate.lab
     values, whole, open_lines = prep.drive_values(lab)
     items, grants, problems = gate.plan_approval(values, noun="the script")
-    for k, item in enumerate(items):   # "smu.V: now 0 V, the script uses -5 … 5 V, anywhere within its limits, …"
-        why = whole.get(item.partition(":")[0])
-        if why:
-            head, sep, rest = item.partition("; ")
-            items[k] = "%s, %s%s%s" % (head, why, sep, rest)
     found = prep.found
+    for k, item in enumerate(items):   # "smu.V: now 0 V, the script uses -5 … 5 V, anywhere within its limits, …"
+        key = item.partition(":")[0]
+        why = whole.get(key)
+        if key in prep.declared:   # a range the agent gave: and what Kelvin's own read of the code found
+            why = _given_words(lab, prep, key)
+        beyond = _beyond_limits(lab, key, values[key]) if key in values else ""   # a line about a drive
+        if not beyond and key in found.open:   # its values worked out as it runs: a setting asked for may say it
+            beyond = _params_beyond(lab, prep, key)
+        if why or beyond:
+            head, sep, rest = item.partition("; ")
+            items[k] = "%s%s%s%s%s" % (head, ", " + why if why else "", "; " + beyond if beyond else "", sep, rest)
     head = "%s runs with %s" % (prep.name, prep.python.text)
     if prep.module:
         head += "; as python -m %s in %s, the folder above its package" % (shown(prep.module), prep.folder)
@@ -2599,6 +2673,9 @@ class ScriptRun:
         self.first: Dict[str, str] = {}      # each setting's value in the first row it is in
         self.changed: Dict[str, None] = {}   # the settings a later row has another value of: the run's axes
         self.units: Dict[str, str] = {}      # each column's unit: its card's, or the one an experiment names
+        # an experiment's column that took the unit of the reading or setting it records (_take_unit), unless it named
+        # one (columns): that unit, or "" once two rows said two units
+        self.taken: Dict[str, str] = {}
         self.rows: List[Dict[str, Any]] = []
         # an experiment's rows are its own (kelvin's record), never Kelvin's from its settings and readings
         self.explicit = prep.found.experiment
@@ -2733,7 +2810,14 @@ class ScriptRun:
             except Exception:
                 pass   # a broken display must never stop an experiment
 
+    def _seen(self, key: str, value: Any, how: str) -> None:
+        """A value the script set or read through the gate, as Kelvin's latest of it: a reading from elsewhere while
+        the run has the instrument says that (get_value, lab_status), not the value from before the run."""
+        if self.rec is not None and isinstance(value, (int, float, str, bool)):
+            self._emit(event="value", run_id=self.rec_id, key=key, value=value, how=how)
+
     def _note_set(self, key: str, value: Any) -> None:
+        self._seen(key, value, "set by the run")
         if key in self.state and self.state[key] == value:
             return
         self._flush()
@@ -2758,6 +2842,7 @@ class ScriptRun:
             if not _number(value):
                 return
             key = "%s.%s" % (inst.name, spec.name)
+            self._seen(key, value, "measured by the run")
             if key in self.reading:
                 self._flush()
             if not self.reading:
@@ -3099,6 +3184,7 @@ class ScriptRun:
             raise _Refuse("record takes columns: record(V=v, I=i)", stop=False)
         n = len(self.rows)
         row: Dict[str, Any] = {"i": n, "t": round(time.monotonic() - self.t0, 6)}
+        sources = msg.get("sources") if isinstance(msg.get("sources"), dict) else {}
         for key, value in given.items():
             key = str(key)
             if key in ("i", "t"):
@@ -3117,6 +3203,8 @@ class ScriptRun:
                 row[key], kind = value, "trace"
             else:
                 row[key], kind = value, "text" if isinstance(value, str) else "scalar"
+                if _number(value):
+                    self._take_unit(key, sources.get(key))
             self.kinds.setdefault(key, kind)
         if self.rec is not None:
             if self.record_trouble is not None:
@@ -3147,12 +3235,30 @@ class ScriptRun:
         np.save(made, np.asarray(value, dtype=float))
         return frames.keep(made, folder, key, n)
 
+    def _take_unit(self, column: str, source: Any) -> None:
+        """A recorded column's unit: the card's unit of the reading or setting whose very value it records (the
+        experiment's kelvin.record says which: lab.get's and lab.set's numbers, by the object, never by an equal value,
+        so an index beside a sweep from 0 V is never in volts); kept while later rows agree, none once two rows say
+        two units. A unit the experiment named (columns) stands."""
+        if column in self.units and column not in self.taken:   # named by the experiment
+            return
+        unit = self._unit(source) if isinstance(source, str) else ""
+        if not unit:
+            return
+        had = self.taken.get(column)
+        if had is None:
+            self.taken[column] = self.units[column] = unit
+        elif had != unit:
+            self.taken[column] = self.units[column] = ""
+
     def _columns_named(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         axes, units = msg.get("axes"), msg.get("units")
         if axes is not None:
             self.axes = [str(a) for a in axes]
         if isinstance(units, dict):
             self.units.update((str(k), str(v)) for k, v in units.items())
+            for k in units:   # its own word stands over a unit taken from a reading
+                self.taken.pop(str(k), None)
         return {}
 
     # ---------------------------------------------------------------- kelvin.lab: instruments by name
@@ -3175,6 +3281,10 @@ class ScriptRun:
             raise _Refuse("refused: %r is not instrument.parameter" % key)
         return name, rest
 
+    def _unit(self, key: str) -> str:
+        spec = self._spec_of(key)
+        return str(spec.unit or "") if spec is not None else ""
+
     def _spec_of(self, key: str) -> Any:
         try:
             return self.lab.resolve(key)[1]
@@ -3193,6 +3303,9 @@ class ScriptRun:
             got = self.guard_reads.setdefault(r.target, [])
             if len(got) < 100000:
                 got.append(float(r.value))
+        spec = self._spec_of(r.target)
+        self._seen(r.target, r.value, "read by the run" if spec is not None and spec.set_cmd is not None
+                   else "measured by the run")
         return {"value": _plain(r.value)}
 
     def _guarding(self) -> Set[str]:
@@ -3213,7 +3326,8 @@ class ScriptRun:
         self._named(name)
         with self._quiet():
             r = self.gate.set(name, param, msg.get("value"), bool(msg.get("wait", True)))
-        self._log(instrument=name, key=r.target, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message)
+        self._log(instrument=name, key=r.target, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message,
+                  **({} if r.ok else {"requested": _plain(msg.get("value"))}))   # value: where it stays
         spec = self._spec_of(r.target)
         if r.ok:
             if r.action in ("set", "no-change") and spec is not None:
@@ -3651,8 +3765,8 @@ class ScriptRun:
         source_file = run_dir / "script.py"
         start = lab.snapshot(needed=list(prep.found.instruments))   # the others only looked at
         self.rec.snapshot("start", start)
-        gate.log.write("run_start", by=gate.operator, run=self.rec.run_id, plan=prep.name, points=0,
-                       script=str(prep.path))
+        gate.log.write("run_start", by=self.rec.meta.get("operator") or gate.operator, run=self.rec.run_id,
+                       plan=prep.name, points=0, script=str(prep.path))   # who started the queue that runs it
         self._emit(event="start", run_id=self.rec.run_id, plan=prep.name, total=None, axes=[], measures=[],
                    script=True)   # how many points it takes is the script's own business
         self.commands_file = open(run_dir / "commands.jsonl", "w", encoding="utf-8")
@@ -3874,7 +3988,8 @@ class ScriptRun:
             self._unwritten(e)
             report.warnings.append("%s: what was written before stays there, and Kelvin keeps it as the run's data at "
                                    "its next start" % self.record_trouble)
-        gate.log.write("run_end", by=gate.operator, run=self.rec.run_id, status=status, reason=reason,
+        gate.log.write("run_end", by=self.rec.meta.get("operator") or gate.operator, run=self.rec.run_id,
+                       status=status, reason=reason,
                        points=len(self.rows), duration_s=round(duration, 3), script=str(prep.path),
                        uuid=self.rec.meta.get("uuid"), sha256=getattr(self.rec, "sha256", None))
         self._emit(event="end", run_id=self.rec.run_id, status=status, done=len(self.rows), total=None)
@@ -3885,6 +4000,9 @@ class ScriptRun:
             report.message = "script %s stopped after %s: %s" % (prep.name, _dur(duration), reason)
             if cleanup:
                 report.message += "; then " + "; ".join(cleanup)
+            elif self.touched:   # its own clean-up (its finally) brought them back already: where they ended
+                ended = self._ended()
+                report.message += "; " + ended if ended else ""
         return report
 
     def _back_to_safe(self) -> List[str]:
@@ -3914,6 +4032,44 @@ class ScriptRun:
                 except Exception as e:
                     out.append("could not bring %s to safe: %s" % (instr, e))
         return out
+
+    def _ended(self) -> str:
+        """Where the drives it touched ended, in words, for a stopped run Kelvin had nothing to bring back to safe:
+        "its drives ended at safe: smu.output off, smu.V 0 V" only when each was read and is at safe; else those away
+        from safe, those the lab holds where they are (safe_actions: hold), and those that couldn't be read, each
+        named. A drive Kelvin couldn't read is never called safe ("ended at safe: " once said so of a held smu.V at
+        1 V whose instrument had stopped answering)."""
+        safe: List[str] = []
+        away: List[str] = []
+        held: List[str] = []
+        unread: List[str] = []
+        for key in self.touched:
+            try:
+                inst, spec = self.lab.resolve(key)
+                now = self.gate._current(inst, spec)
+            except Exception:
+                now, spec = None, None
+            if now is None or spec is None:
+                unread.append(key + (" (held, as the lab says)" if self.lab.config.safe_actions.get(key) == "hold"
+                                     else ""))
+                continue
+            if spec.distance(now) <= 0:
+                safe.append("%s %s" % (key, spec.show(now)))
+            elif self.lab.config.safe_actions.get(key) == "hold":
+                held.append("%s held at %s" % (key, spec.show(now)))
+            else:
+                away.append("%s %s" % (key, spec.show(now)))
+        if not (away or held or unread):
+            return "its drives ended at safe: " + ", ".join(safe) if safe else ""
+        parts = ["its drives ended away from safe: " + ", ".join(away)] if away else []
+        if held:
+            parts.append(", ".join(held) + ", as the lab says (safe_actions: hold)")
+        if unread:
+            parts.append("%s couldn't be read, so Kelvin can't say where %s ended" % (
+                " and ".join(unread), "it" if len(unread) == 1 else "they"))
+        if safe:
+            parts.append("at safe: " + ", ".join(safe))
+        return "; ".join(parts)
 
     def _left_on(self) -> List[str]:
         out = []

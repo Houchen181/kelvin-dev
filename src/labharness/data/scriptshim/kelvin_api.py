@@ -59,17 +59,60 @@ def _key(method, key, what="parameter", example="smu.V"):
     return key
 
 
+# The numbers lab.get gave the script and lab.set took and gave, each the very object, with the key it was of (the
+# latest per key): record() tells Kelvin which of its columns is one of them, so that column takes the reading's or
+# setting's unit. By the object, never by an equal value: an index that equals the sweep's first value (0, 0 V) is not
+# a voltage. Small ints are one object wherever they come from (enumerate's 0 is the sweep's 0), so they are never
+# marked; nor is a value only equal to one, such as lab.get("smu.I") * 1e9.
+_MARKED = {}   # key -> the objects marked for it
+_IDS = {}      # id(object) -> (key, object): the object held, so its id is no other's while it is marked
+
+
+def _markable(value):
+    if value is None or isinstance(value, (bool, str, bytes)):
+        return False
+    if isinstance(value, int):
+        return not -5 <= value <= 256
+    if isinstance(value, float):
+        return True
+    dtype = getattr(value, "dtype", None)   # a numpy number (np.float32, np.int64): its own object
+    return dtype is not None and getattr(value, "shape", None) == () and getattr(dtype, "kind", "") in ("f", "i", "u")
+
+
+def _mark(key, *values):
+    for old in _MARKED.pop(key, ()):
+        if _IDS.get(id(old), (None,))[0] == key:   # not since marked for another key
+            _IDS.pop(id(old), None)
+    kept = [v for v in values if _markable(v)]
+    for v in kept:
+        _IDS[id(v)] = (key, v)
+    if kept:
+        _MARKED[key] = kept
+
+
+def _source(value):
+    """The key whose reading or setting this very object is (lab.get, lab.set), or None."""
+    hit = _IDS.get(id(value))
+    return hit[0] if hit is not None and hit[1] is value else None
+
+
 class _Lab(object):
     """The lab's instruments, by the lab's names, through Kelvin's safety gate."""
 
     def get(self, key):
         """A reading or a setting, read now: lab.get("lockin.X")."""
-        return _ask("get", key=_key("get", key)).get("value")
+        key = _key("get", key)
+        value = _ask("get", key=key).get("value")
+        _mark(key, value)
+        return value
 
     def set(self, key, value, wait=True):
         """A setting or a drive changed: lab.set("smu.V", 0.5). wait: until it gets there (a ramp, a set point).
         The value as it was set."""
-        return _ask("set", key=_key("set", key), value=_plain(value), wait=bool(wait)).get("value")
+        key = _key("set", key)
+        got = _ask("set", key=key, value=_plain(value), wait=bool(wait)).get("value")
+        _mark(key, value, got)
+        return got
 
     def do(self, key):
         """One of the card's named actions: lab.do("stage.home"). The instrument's reply, or None."""
@@ -113,7 +156,9 @@ def record(**columns):
     of the first row is the run's axis, unless columns() named them."""
     if "i" in columns or "t" in columns:
         raise ValueError("i and t are Kelvin's own columns")
-    _ask("record", row=dict((k, _column(k, v)) for k, v in columns.items()))
+    row = dict((k, _column(k, v)) for k, v in columns.items())
+    sources = dict((k, _source(v)) for k, v in columns.items())   # each column's unit: of the reading it is
+    _ask("record", row=row, sources=dict((k, s) for k, s in sources.items() if s is not None))
 
 
 def columns(axes=(), units=None):
