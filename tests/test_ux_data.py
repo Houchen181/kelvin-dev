@@ -283,3 +283,18 @@ def test_every_tool_that_reads_a_run_takes_last(rt):
     assert said["compute"].startswith("max(smu.V) = 0.2"), said["compute"]
     assert said["describe_run"].startswith("run: %s" % run_id), said["describe_run"]
     assert "no run" not in said["get_run_data"] and "0.1" in said["get_run_data"], said["get_run_data"]
+
+
+# ------------------------------------------------------------------ D16: off as the plan said it
+
+def test_a_list_settings_off_is_kept_as_off_in_the_plan_as_it_ran(rt):
+    """after: {tc.heater_range: off}: the instrument went to off, but the plan as it ran said "tc.heater_range: false"
+    (YAML reads a bare off as false)."""
+    import yaml
+    from labharness import rundata
+    plan = ("plan: warm\nsetup: {tc.heater_range: low, smu.output: on}\nsweep: {smu.V: {from: 0, to: 0.1, points: 2}}\n"
+            "measure: [smu.I]\nafter: {smu.V: 0, tc.heater_range: off, smu.output: off}")
+    assert "done" in rt.run(plan)
+    kept = yaml.safe_load(rundata.load(rt._run_dir(rt.pick_runs(last=1)[-1]), with_rows=False).plan_text)
+    assert kept["after"] == {"smu.V": 0, "tc.heater_range": "off", "smu.output": False}   # a switch stays one
+    assert kept["setup"]["tc.heater_range"] == "low"

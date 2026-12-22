@@ -925,6 +925,23 @@ class RunEngine:
         report.message = "dry run: " + report.message
         return report
 
+    def _as_recorded(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        """The plan as its record keeps it: a list setting's value by its card's name (YAML reads a bare off as false:
+        tc.heater_range went to off, and the plan as it ran said false)."""
+        out = dict(source)
+        for part in ("setup", "after", "on_abort"):
+            if not isinstance(out.get(part), dict):
+                continue
+            named = {}
+            for key, value in out[part].items():
+                try:
+                    spec = self.lab.resolve(key)[1] if isinstance(value, bool) else None
+                    named[key] = spec.coerce(value) if spec is not None and spec.type == "enum" else value
+                except (KeyError, ValueError):
+                    named[key] = value
+            out[part] = named
+        return out
+
     def run(self, plan: Any, dry_run: bool = False, meta: Optional[Dict[str, Any]] = None,
             folder: Any = None, since: Optional[Tuple[int, int]] = None, notes: Iterable[str] = (),
             checked: Optional[Tuple[Optional[str], List[str]]] = None) -> RunReport:
@@ -1095,7 +1112,7 @@ class RunEngine:
         took = Took()
         # reports say where a run was taken, even after the lab changes; meta: whose work it is, its queue item
         ai = gate.log.ai_now()   # the AI whose chat started it (its model), kept with the run
-        rec = self.store.create(plan.name, plan.source, gate.operator, folder, meta=dict(
+        rec = self.store.create(plan.name, self._as_recorded(plan.source), gate.operator, folder, meta=dict(
             {"lab": lab.config.name, "simulated": all(i.simulated for i in lab.instruments.values())},
             **dict({"ai": ai} if ai else {}, **(meta or {}))))
         # the lab as it starts: its own instruments read, every other one only looked at (Lab.snapshot's needed),
