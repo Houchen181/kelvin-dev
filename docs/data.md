@@ -262,7 +262,7 @@ notes: 10 MOhm bias resistor on the sine out       # or series_resistor: 10e6 un
 - **Kept** in the data folder (`chains.json`), per device, or for the setup itself (`setup`), which a device without one of its own uses. Kelvin records it when a person says how the sample is wired (`measurement_chain`), and never assumes peak or rms. A source in dBm or W is a power, with no peak or rms to say; its `attenuation_dB` before the sample is kept as written.
 - **Stamped into every run** of the device (its record in `run.h5`): the mounted sample's runs, or a plan's that names it (`device: B7`); one recorded for a device that isn't mounted says so. The excitation is worked out from the run's own setting: 50 nA peak is 35.4 nA rms. A run that sweeps the excitation itself (a linearity check) gives each point its own current.
 - **Its own work's.** The chain of a device of confidential (or other unshared) work is read in that project's chats only: other chats' briefs and `shared_memory` leave it out.
-- **Reports plot the named readings as the sample's resistance** (V / gain / I_rms, in ohms), saying how in the caption; `fit_run`, `plot_runs`, `compute` and the Analysis tools take the name (`R_xx`) as a column of the run, and `look_at`'s column either name.
+- **Reports plot the named readings as the sample's resistance** (V / gain / I_rms, in ohms), saying how in the caption; `fit_run`, `plot_runs`, `compute`, `get_run_data` (its columns and where) and the Analysis tools take the name (`R_xx`) as a column of the run, and `analyze_run`'s and `look_at`'s column either name.
 
 ### Fits, figures, files and Python
 

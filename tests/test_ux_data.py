@@ -215,6 +215,29 @@ def test_a_chains_named_reading_is_a_column_of_the_run(rt):
     assert rt.look(run_id, column="lockin.Y")[1] == "%s measured lockin.X, smu.I, not lockin.Y" % run_id
 
 
+def test_get_run_data_and_analyze_run_take_the_chains_named_reading(rt):
+    """analyze_run column lockin.X said "R_xx has a peak", but column R_xx was "unknown column 'R_xx' (have:
+    lockin.X, ...)"; get_run_data columns R_xx was "unknown columns R_xx", and where R_xx > 5000 "no column 'R_xx'",
+    where fit_run, plot_runs, compute and look_at took it."""
+    rt.mount(None, {"id": "d3", "name": "D3"})
+    rt.measurement_chain(chain=CHAIN)   # 50 mV rms through 10 MΩ: 5 nA; gain 100
+    assert "done" in rt.run(SWEEP)
+    run_id = rt.pick_runs(last=1)[-1]
+    by_x, by_name = rt.analyze(run_id, column="lockin.X"), rt.analyze(run_id, column="R_xx")
+    assert by_name == by_x and "R_xx" in by_name and "unknown column" not in by_name, by_name
+    assert rt.analyze(run_id, column="R_yy") == "unknown column 'R_yy' (have: lockin.X, smu.I, R_xx)"
+    from labharness import rundata
+    x = rundata.columns(rt._run_dir(run_id)).numbers["lockin.X"]
+    out = rt.run_data(run_id, ["smu.V", "lockin.X", "R_xx"], max_rows=50).split("\n")
+    assert out[1] == "smu.V,lockin.X,R_xx" and len(out) == 23, out
+    assert [float(line.split(",")[2]) for line in out[2:]] == pytest.approx(x / 100 / 5e-9, rel=1e-9)
+    assert "R_xx" in rt.run_data(run_id, max_rows=2).split("\n")[1].split(",")   # among all the run's columns
+    big = int((x / 100 / 5e-9 > 60).sum())   # the peak's top: 29 to 97 Ω
+    assert 0 < big < 21
+    said = rt.run_data(run_id, ["smu.V", "R_xx"], where="R_xx > 60")
+    assert said.split("\n")[0] == "%s: 21 rows; %d where R_xx > 60" % (run_id, big), said
+
+
 # ------------------------------------------------------------------ D7: an imported run dated by its file
 
 def test_an_imported_log_is_found_and_reported_by_when_it_was_measured(rt, tmp_path):

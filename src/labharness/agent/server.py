@@ -1398,7 +1398,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @server.tool(annotations=ACT, structured_output=False)   # accept writes the run's fits (never an instrument)
     def analyze_run(run_id: str, column: Optional[str] = None, model: Optional[str] = None,
                     accept: bool = False) -> str:
-        """Re-analyse a recorded run. column: one measured instr.param; model: linear, quadratic, lorentzian,
+        """Re-analyse a recorded run. column: one measured instr.param (or the name its measurement chain gives
+        it, R_xx); model: linear, quadratic, lorentzian,
         gaussian, double_lorentzian, exponential or oscillation to force that fit (default: chosen automatically,
         one model for every row of the run). accept: once the person agrees
         this is the right fit, make it the run's result (in run.h5), in place of the automatic one; its reports
@@ -1574,8 +1575,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=READ, structured_output=False)
     def get_run_data(run_id: str, columns: Optional[List[str]] = None, max_rows: int = 50, where: str = "") -> str:
-        """A run's data as CSV, evenly thinned to max_rows (trace columns show as trace[n]; get_trace reads one).
-        where: only the points meeting a condition, e.g. "smu.V > 1 and tc.T < 5"."""
+        """A run's data as CSV, evenly thinned to max_rows (trace columns show as trace[n]; get_trace reads one),
+        with the readings its measurement chain names (R_xx). where: only the points meeting a condition, e.g.
+        "smu.V > 1 and tc.T < 5"."""
         return rt.run_data(run_id, columns, max_rows, where)
 
     @server.tool(annotations=READ, structured_output=False, description=(

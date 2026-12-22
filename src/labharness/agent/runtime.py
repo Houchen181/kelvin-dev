@@ -3046,9 +3046,11 @@ class LabRuntime:
             cols = self._columns(rec)
         except (KeyError, OSError, ValueError, PlanError) as e:
             return "cannot analyse %s: %s" % (run_id, e)
-        if column and column not in [m["key"] for m in cols["measures"]]:
-            return "unknown column %r (have: %s)" % (column, ", ".join(m["key"] for m in cols["measures"]))
         derive = derived_readings(meta.get("chain"), meta.get("setup"), rec.snapshots.get("start"), cols["measures"])
+        column = {d[1]: k for k, d in derive.items()}.get(column, column)   # R_xx: the reading its chain names so
+        if column and column not in [m["key"] for m in cols["measures"]]:
+            return "unknown column %r (have: %s)" % (column, ", ".join(
+                [m["key"] for m in cols["measures"]] + [d[1] for d in derive.values()]))
         a = analyze_run(rows, cols["axes"], cols["measures"], meta, force=model, only=column, derive=derive)
         lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a)
         if accept:
@@ -7124,10 +7126,15 @@ class LabRuntime:
 
     def run_data(self, run_id: str, columns: Optional[List[str]] = None, max_rows: int = 50, where: str = "") -> str:
         """A run's points as CSV, evenly thinned to max_rows; where: only the points meeting a condition (expr.py).
-        Traces show as trace[n] and are not read (get_trace reads one)."""
+        Traces show as trace[n] and are not read (get_trace reads one). The readings a run's measurement chain names
+        (R_xx) are columns of it, as compute and fit_run take them."""
+        from ..datatools import ToolError, chain_columns
         try:
-            table = rundata.columns(self._run_dir(run_id))
-        except (KeyError, OSError, ValueError) as e:
+            d = self._run_dir(run_id)
+            table = rundata.columns(d)
+            rec = rundata.load(d, with_rows=False)
+            chain_columns(rec, rec.columns.get("measures"), table)   # R_xx, as its plots show it
+        except (KeyError, OSError, ValueError, ToolError) as e:
             return e.args[0] if e.args else str(e)
         if not table.n:
             return "run %s has no data" % run_id
