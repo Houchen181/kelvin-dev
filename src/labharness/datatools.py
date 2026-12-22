@@ -342,6 +342,26 @@ def _grouped(src: Source, key: str, mask: Any) -> List[Tuple[str, Any]]:
     return [("%s = %s" % (key, si(v, unit)), mask & (g == v)) for v in values]
 
 
+def _onto(src: Source, fitted: str, shown: str, axis: str, name: str) -> Tuple[float, float]:
+    """How a kept fit's x or y (fitted) maps onto a curve's (shown): (k, c) with shown = k * fitted + c at every point
+    of the run (resistance * 1000 is 1000 times resistance). ToolError when the curve isn't one of those."""
+    if not fitted or fitted == shown:
+        return 1.0, 0.0
+    np = _np()
+    try:
+        a, b = src.values(shown)[0], src.values(fitted)[0]
+    except ToolError:
+        a = b = None
+    if a is not None:
+        ok = np.isfinite(a) & np.isfinite(b)
+        if ok.sum() >= 2 and float(np.ptp(b[ok])) > 0:
+            k, c = np.polyfit(b[ok], a[ok], 1)
+            if float(np.max(np.abs(a[ok] - (k * b[ok] + c)))) <= 1e-6 * float(np.max(np.abs(a[ok]))):
+                return float(k), float(c)
+    raise ToolError("%s was fitted on %s = %s, not %s: draw it on a curve of %s (or a multiple of it)" % (
+        name, axis, fitted, shown, fitted))
+
+
 def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str = "", x_label: str = "",
               y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
               x_range: Optional[Sequence[Any]] = None, y_range: Optional[Sequence[Any]] = None,
@@ -391,8 +411,12 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
             label = str(spec.get("label") or ("%s %s" % (src.run_id, yn) if several else yn))
             groups = _grouped(src, group, mask) if group else [(label, mask)]
         factor = 1.0
-        fixed["y"] = fixed["y"] or bool(yu and unit_given)
-        fixed["x"] = fixed["x"] or bool(xu and x_unit)
+        fixed["y"] = fixed["y"] or bool(unit_given)
+        fixed["x"] = fixed["x"] or bool(x_unit)
+        for what, own, given in ((xn, xu, x_unit), (yn, yu, unit_given)):
+            if given and not own:   # the unit of values that have none: as they are, never rescaled to another prefix
+                notes.append("%s has no unit of its own: its values are taken to be in %s as they are (scale the "
+                             "expression to convert them)" % (what, given))
         if yu and unit_given and unit_given != yu:
             try:
                 factor = plotting.convert(yu, unit_given)
@@ -423,6 +447,10 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
                 # a resonator on its |S21|): drawn in dB again, over the curve, not in linear power along its bottom
                 with np.errstate(divide="ignore", invalid="ignore"):
                     fy = (20 if f.get("model") == "resonator" else 10) * np.log10(np.asarray(fy, dtype=float))
+            fitted = f.get("spec") if isinstance(f.get("spec"), dict) else {}   # drawn as the curve scales its x and y
+            kx, cx = _onto(src, str(fitted.get("x") or ""), xn, "x", f["name"])
+            ky, cy = _onto(src, str(fitted.get("y") or ""), yn, "y", f["name"])
+            fx, fy = np.asarray(fx, dtype=float) * kx + cx, np.asarray(fy, dtype=float) * ky + cy
             drawn.append(plotting.Curve(np.asarray(fx) * xfactor, np.asarray(fy) * factor, "%s fit%s" % (
                 f.get("model"), " (failed)" if f.get("failed") else ""), FIT, "fit"))
             if f.get("failed"):
@@ -454,7 +482,7 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         if (x_log and np.any(np.asarray(c.xs) <= 0)) or (y_log and np.any(np.asarray(c.ys) <= 0)):
             notes.append("values at or below 0 are left out on a log axis")
             break
-    fig = plotting.Figure([panel], title or (heat_map and "map") or "", notes=notes)
+    fig = plotting.Figure([panel], title or (heat_map and "map") or "", notes=list(dict.fromkeys(notes)))
     formats = [f.lower().lstrip(".") for f in (formats or ["png"])]
     bad = [f for f in formats if f not in plotting.FORMATS]
     if bad:
