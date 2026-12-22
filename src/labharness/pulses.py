@@ -822,8 +822,7 @@ def png(seq: Sequence, title: str = "") -> bytes:
             c.line([(x1, y1), (x2, y2)], color, width)
         else:
             _, x, y, text, size, color, anchor, bold = op
-            c.text(x, y, str(text).replace("→", "-"), size, color, {"start": "left", "middle": "center",
-                                                                    "end": "right"}[anchor], bold)
+            c.text(x, y, str(text), size, color, {"start": "left", "middle": "center", "end": "right"}[anchor], bold)
     return c.png()
 
 

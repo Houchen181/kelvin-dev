@@ -207,7 +207,9 @@ html.k-pointer :focus-visible:not(textarea, input:is(:not([type]), [type="text"]
 .tool-pics { margin: 2px 0 8px 26px; }
 .media-img { display: block; max-width: min(100%, 420px); max-height: 280px; border: 1px solid var(--line); border-radius: 8px;
   background: #fff; cursor: zoom-in; }
-.media-img.big { max-width: 100%; max-height: none; cursor: zoom-out; }
+/* a plot Kelvin drew or looked at: big enough that its labels read without a click */
+.tool-pics .media-img { max-width: min(100%, 640px); max-height: 400px; }
+.media-img.big, .tool-pics .media-img.big { max-width: 100%; max-height: none; cursor: zoom-out; }
 .file-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line-strong);
   border-radius: 10px; font-size: 13px; color: var(--text-2); }
 .file-chip svg { width: 15px; height: 15px; flex: none; }

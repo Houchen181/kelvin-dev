@@ -1,8 +1,8 @@
 """Figures Kelvin draws itself: curves from runs side by side or overlaid (derived quantities in their units, log axes,
 error bars, fits), maps as heat maps, and a fit with its residuals; saved as PNG, SVG and PDF.
 
-One layout, drawn three ways: PNG through pictures.Canvas (NumPy and Kelvin's bitmap font, as look_at draws), SVG as
-text, and PDF with the standard Helvetica (reports/pdf.py's widths). No plotting library is needed, so every Kelvin
+One layout, drawn three ways: PNG through pictures.Canvas (NumPy and the DejaVu Sans glyphs Kelvin brings, as
+look_at draws), SVG as text, and PDF with the standard Helvetica (reports/pdf.py's widths). No plotting library is needed, so every Kelvin
 draws the same figure. A figure's caption says its numbers in words: they, not the pixels, are the values."""
 from __future__ import annotations
 
@@ -168,10 +168,10 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
 
 
 def _measure(text: str, size: float) -> float:
-    """Text's width, the wider of the bitmap font (PNG) and Helvetica (SVG, PDF), so it fits in all three."""
-    from .pictures import measure as bitmap
+    """Text's width, the wider of DejaVu Sans (PNG) and Helvetica (SVG, PDF), so it fits in all three."""
+    from .pictures import measure as dejavu
     from .reports.pdf import measure as helvetica
-    return max(bitmap(text, size), helvetica(text, size))
+    return max(dejavu(text, size), helvetica(text, size))
 
 
 def _hex(rgb: Sequence[int]) -> str:
