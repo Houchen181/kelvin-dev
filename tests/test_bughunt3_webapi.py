@@ -226,6 +226,7 @@ def test_a_refused_settings_save_changes_nothing(parts):
     with client:
         before = client.get("/api/settings", headers=headers).json()["settings"]
         body = {"answer_words": "1500", "learn": "off", "literature": "off", "idle_off": "off",
+                "report_kinds": "scan,device",   # the page sends it with every save (settingsBody)
                 "smtp_host": "smtp.uni.edu", "smtp_port": "587a", "smtp_to": "me@uni.edu"}
         r = client.post("/api/settings", json=body, headers=headers)
         assert r.status_code == 400 and "port" in r.json()["error"]
@@ -238,7 +239,7 @@ def test_a_refused_settings_save_changes_nothing(parts):
         r = client.post("/api/settings", json=dict(body, smtp_port="2525"), headers=headers)   # put right: all of it
         assert r.status_code == 200
     assert settings.get("literature") == "off" and settings.get("smtp_host") == "smtp.uni.edu"
-    assert settings.get("smtp_port") == "2525"
+    assert settings.get("smtp_port") == "2525" and settings.get("report_kinds") == "scan,device"
 
 
 def test_settings_that_are_no_object_are_refused(tmp_path):

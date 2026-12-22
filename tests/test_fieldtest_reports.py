@@ -87,8 +87,9 @@ def test_run_folder_names_stay_short(tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="Windows paths")
 def test_a_deep_data_folder_shortens_the_name_and_never_fails_silently(tmp_path):
     deep = tmp_path
-    while len(str(deep)) < 170:
+    while len(str(deep)) < 150:
         deep = deep / "a_rather_long_folder_name"
+    deep = deep / ("x" * (179 - len(str(deep))))   # 180 exactly: never the test's own temp folder's length (pytest-189)
     store = RunStore(deep / "runs")
     rec = store.create("R_T sanity check at 300 K with the 6221 on, first cool-down", {}, "agent")
     assert len(str(rec.path)) + 48 <= 259 and rec.path.is_dir()

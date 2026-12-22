@@ -419,8 +419,8 @@ class Settings:
             if name == "auto_report":  # a report after each run and queue: both (the default), pdf, pptx or off
                 value = value if value in ("pdf", "pptx", "off") else ""
             if name == "report_kinds":  # which reports Kelvin keeps up to date: scan, device, project (all by default)
-                kept = [k for k in ("scan", "device", "project") if k in value.split(",")]
-                value = "" if len(kept) == 3 else ",".join(kept) or "none"
+                kinds = [k for k in ("scan", "device", "project") if k in value.split(",")]
+                value = "" if len(kinds) == 3 else ",".join(kinds) or "none"
             if name == "webhook" and value and not value.startswith(("https://", "http://")):
                 raise ValueError("The notification webhook must be an http(s) URL.")
             if name == "heartbeat" and value and not value.startswith(("https://", "http://")):
