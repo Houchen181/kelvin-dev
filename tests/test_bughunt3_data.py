@@ -157,3 +157,25 @@ def test_a_tdms_channel_named_with_its_unit_is_still_the_time_axis():
     assert t.columns["x.voltage"][0] == "V"
     chans = [Channel("V", np.ones(3), {"unit_string": "V"}), Channel("Time (s)", np.arange(3.0), {"unit_string": "s"})]
     assert tdms._table(Path("y.tdms"), [("Group", chans)], np).x_key == "time_s"   # its unit said twice
+
+
+# ------------------------------------------------------------------ analysis: a trace with no data
+
+@pytest.mark.parametrize("value", [[], None])
+def test_a_trace_with_no_data_at_any_point_is_not_no_problems_found(value):
+    """docs/data.md: a reading with no numbers is never "no problems found". A scalar one said so; a trace empty or
+    missing at every point (a VNA that returned nothing) read "All 4 points recorded; no problems found."."""
+    rows = [{"i": i, "t": i, "smu.V": i, "vna.S21": value} for i in range(4)]
+    r = analysis.analyze_run(rows, [{"key": "smu.V", "unit": "V"}],
+                             [{"key": "vna.S21", "unit": "dB", "kind": "trace", "x_unit": "Hz"}],
+                             {"points": 4, "planned_points": 4})
+    assert r["issues"] == ["vna.S21: no data in its trace at any of its 4 points"]
+    assert "no problems found" not in r["assessment"]
+
+
+def test_traces_too_short_to_analyse_say_so():
+    rows = [{"i": i, "t": i, "smu.V": i, "vna.S21": [1.0, 2.0, 3.0, 2.0, 1.0]} for i in range(4)]
+    r = analysis.analyze_run(rows, [{"key": "smu.V", "unit": "V"}],
+                             [{"key": "vna.S21", "unit": "dB", "kind": "trace", "x_unit": "Hz"}],
+                             {"points": 4, "planned_points": 4})
+    assert "too short" in r["assessment"] and "no problems found" not in r["assessment"]

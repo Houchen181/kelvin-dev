@@ -1659,7 +1659,13 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             skipped.append(m["key"])
             continue
         if m.get("kind") == "trace":
-            series += _trace_series(rows, m, x_axis, force, deadline, protocol)
+            found = _trace_series(rows, m, x_axis, force, deadline, protocol)
+            if not found:   # a trace with nothing to look at says so, as a reading with no numbers does
+                filled = sum(1 for r in rows if isinstance(r.get(m["key"]), list) and any(
+                    v is not None and v == v for v in r[m["key"]]))   # a NaN is kept as None: no data
+                issues.append("%s: no data in its trace at any of its %d points" % (m["key"], len(rows)) if not filled
+                              else "%s: not analysed, its traces are too short (fewer than 6 samples)" % m["key"])
+            series += found
             trend = _trend(series, m["key"])
             if trend:
                 trends.append(trend)
