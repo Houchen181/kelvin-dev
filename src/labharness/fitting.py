@@ -72,10 +72,11 @@ class Solution:
 def least_squares(fun: Callable[[Any], Any], p0: Sequence[float], free: Optional[Sequence[int]] = None,
                   lower: Optional[Sequence[float]] = None, upper: Optional[Sequence[float]] = None,
                   scale: Optional[Sequence[float]] = None, max_iter: int = 200,
-                  deadline: Optional[float] = None) -> Solution:
+                  deadline: Optional[float] = None, places: Sequence[int] = ()) -> Solution:
     """Minimise sum(fun(p)**2) over the free parameters: Levenberg-Marquardt with Marquardt's scaling, every step
     kept inside the bounds. scale: each parameter's size, for the finite-difference steps (a parameter that starts at
-    0 has no size of its own)."""
+    0 has no size of its own). places: parameters that are a place along x, stepped by their scale alone (a line at
+    384 THz in Hz: 1.5e-8 of where it is was a step as wide as the line)."""
     np = _np()
     p = np.array(p0, dtype=float)
     k_all = p.size
@@ -92,12 +93,13 @@ def least_squares(fun: Callable[[Any], Any], p0: Sequence[float], free: Optional
     def jacobian(q: Any, r: Any) -> Any:
         jac = np.empty((r.size, free.size))
         for col, j in enumerate(free):
-            h = 1.5e-8 * max(abs(q[j]), size[j], 1e-300)
+            h = 1.5e-8 * (max(size[j], 1e-300) if j in places else max(abs(q[j]), size[j], 1e-300))
             for _ in range(3):   # a step the model can't feel (or one past a bound): another size
                 step = h if q[j] + h <= hi[j] else -h
                 t = q.copy()
                 t[j] += step
-                d = (residual(t) - r) / step
+                step = t[j] - q[j]   # the step as the value holds it (one at 3.84e14 is kept to 1/16)
+                d = (residual(t) - r) / step if step else np.full(r.size, np.nan)
                 if np.all(np.isfinite(d)) and np.any(d != 0):
                     break
                 h *= 1e3
@@ -166,11 +168,15 @@ def least_squares(fun: Callable[[Any], Any], p0: Sequence[float], free: Optional
         message = "did not converge in %d steps" % max_iter
     jac = jacobian(p, r)
     js, norms = scaled(jac)
-    sv = np.linalg.svd(js, compute_uv=False) if js.size else np.zeros(0)
+    _, sv, vt = np.linalg.svd(js, full_matrices=False) if js.size else (None, np.zeros(0), np.zeros((0, 0)))
     rank = int((sv > sv[0] * 1e-8).sum()) if sv.size and sv[0] > 0 else 0
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):   # a parameter the fit can't tell has an
         # infinite variance, which is what it says: the callers check what is finite, and numpy's warning said nothing
-        cov = np.linalg.pinv(js.T @ js, rcond=1e-14) / np.outer(norms, norms) if js.size else np.zeros((0, 0))
+        # V·S⁻²·Vᵀ from the Jacobian's own SVD: (JᵀJ)⁻¹ squared its condition and pinv dropped the direction the data
+        # fix least, the one with the largest variance (a line at 5 GHz in Hz: its slope ± 6e-15 for 2e-7)
+        # (a direction the data don't touch at all, a decay far longer than the window, is left out: the rank says it)
+        known = sv > sv[0] * 2.2e-16 * max(js.shape) if sv.size else np.zeros(0, dtype=bool)
+        cov = (vt[known].T / sv[known] ** 2) @ vt[known] / np.outer(norms, norms) if js.size else np.zeros((0, 0))
     return Solution(p, cov, cost, r, it, converged, message, rank, free)
 
 # ------------------------------------------------------------------ special functions NumPy lacks
@@ -562,8 +568,8 @@ def _biexponential() -> Model:
 
 def _with_irf(np: Any, t: Any, t0: float, tau: float, fwhm: float) -> Any:
     """exp(-(t - t0)/tau) for t > t0, convolved with a Gaussian of this FWHM (unit area), without overflow."""
-    s = max(abs(fwhm), 1e-300) / 2.3548200450309493
-    tau = max(abs(tau), 1e-300)
+    s = max(abs(fwhm), 1e-150) / 2.3548200450309493   # floors whose squares stay above 0: tau at its bound 0 (a
+    tau = max(abs(tau), 1e-150)                         # trace with no decay) once divided 0 by 0
     d = t - t0
     u = (s / tau - d / s) / math.sqrt(2)
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
@@ -1070,11 +1076,12 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     span_y = float(np.ptp(np.abs(y))) or 1.0
     sizes = model.sizes(xs, y) if model.sizes else {}
     named_units = model.units(x_unit, y_unit) if model.name != "expression" else {}
+    places = [j for j, k in enumerate(model.params) if k in LOCATIONS] if model.name != "expression" else []
     scale = []
-    for k, v in zip(model.params, p0):
+    for j, (k, v) in enumerate(zip(model.params, p0)):
         u = named_units.get(k)
-        scale.append(sizes.get(k) or abs(v) or (span_x if u and u == x_unit else span_y if u and u == y_unit
-                                                 else 1.0))
+        scale.append(sizes.get(k) or (span_x if j in places else abs(v)) or (
+            span_x if u and u == x_unit else span_y if u and u == y_unit else 1.0))
     free = [model.params.index(k) for k in free_names]
 
     def values(p: Any) -> Dict[str, Any]:
@@ -1094,7 +1101,10 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
             return np.concatenate([np.real(r), np.imag(r)])
         return np.broadcast_to(r, (n,)) if np.ndim(r) == 0 else r
 
-    sol = least_squares(resid, p0, free, lower, upper, scale, deadline=deadline)
+    try:
+        sol = least_squares(resid, p0, free, lower, upper, scale, deadline=deadline, places=places)
+    except ArithmeticError as e:   # a model's own arithmetic past what a float holds: no fit, said as one
+        raise FitError("the model can't be worked out near these parameters (%s)" % e)
     p = sol.p
     m = 2 * n if model.complex else n
     dof = max(1, m - len(free))
