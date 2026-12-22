@@ -398,6 +398,31 @@ def named_instrument(rt: LabRuntime, arguments: Any) -> Tuple[Any, str]:
     return dict(arguments, instrument=found), "(using the lab's %s for %r) " % (found, value)
 
 
+def unknown_arguments(server: MCPServer, name: str, arguments: Any) -> str:
+    """What a call gives that its tool doesn't take, said ("" when nothing): an argument the tool doesn't know was
+    dropped without a word, so the wrong thing happened (export_eln with run_id exported the latest run, annotate with
+    note kept its flag without the comment)."""
+    schema = getattr(server, "_tool_input_schema", lambda _: None)(name)
+    taken = (schema or {}).get("properties")
+    if not isinstance(taken, dict) or not isinstance(arguments, dict):
+        return ""
+    extra = [k for k in arguments if k not in taken]
+    if not extra:
+        return ""
+    return "unknown argument%s %s (%s takes: %s); nothing was done" % (
+        "" if len(extra) == 1 else "s", ", ".join(repr(k) for k in extra), name, ", ".join(taken) or "none")
+
+
+def latest_run(rt: LabRuntime, arguments: Any) -> Any:
+    """A call's run_id 'last' as the latest run the caller may see (pick_runs), for every tool that reads a run by its
+    id: compute, describe_run, get_trace and get_run_data said "no run 'last'" where look_at and fit_run took it. The
+    tool then says and records the run by its id."""
+    if not isinstance(arguments, dict) or arguments.get("run_id") != "last":
+        return arguments
+    ids = rt.pick_runs(last=1)
+    return dict(arguments, run_id=ids[-1]) if ids else arguments
+
+
 def build_server(rt: LabRuntime) -> MCPServer:
     server = MCPServer("kelvin", instructions=INSTRUCTIONS + lab_memory_part(rt), version=__version__)
     plain_call = server.call_tool
@@ -407,6 +432,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
         names its viewer by a token only this process knows; any other client is an agent over MCP, no chat, which
         sees shared work only. The worker thread a tool runs in takes the viewer with its context."""
         with rt.viewing(rt.viewer_of(_viewer_token(context))):
+            unknown = unknown_arguments(server, name, arguments)
+            if unknown:
+                raise ToolError("Error executing tool %s: %s" % (name, unknown))
+            if isinstance(arguments, dict) and arguments.get("run_id") == "last":   # read off the event loop
+                arguments = await anyio.to_thread.run_sync(latest_run, rt, arguments)
             arguments, said = named_instrument(rt, arguments)
             try:
                 result = await plain_call(name, arguments, context)

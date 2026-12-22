@@ -111,3 +111,57 @@ def test_run_python_reads_run_data_units_and_meta_before_anything_else(rt):
     _, text = datatools.run_python(rt, code, [run_id])
     assert "('smu.I', 'A')" in text and "('smu.V', 'V')" in text, text
     assert "[0.0, 0.1, 0.2]" in text and "iv 0" in text, text
+
+
+# ------------------------------------------------------------------ D3: an argument a tool doesn't take
+
+def test_an_argument_a_tool_doesnt_take_is_said_and_nothing_is_done(rt):
+    """export_eln {run_id} (it takes runs) exported the latest run; annotate {flag, note} (it takes text) kept the
+    flag without the comment: the MCP server dropped what it didn't know, without a word."""
+    pytest.importorskip("mcp")
+    import anyio
+    from mcp import Client
+    from labharness.agent.server import build_server
+    assert "done" in rt.run(IV)
+    run_id = rt.pick_runs(last=1)[-1]
+
+    async def main():
+        out = []
+        async with Client(build_server(rt)) as client:
+            for name, args in [("annotate", {"run_id": run_id, "flag": "bad", "note": "gate leaked"}),
+                               ("export_eln", {"run_id": run_id}), ("describe_run", {"run_id": run_id})]:
+                r = await client.call_tool(name, args)
+                out.append((r.is_error, "\n".join(c.text for c in r.content if getattr(c, "type", "") == "text")))
+        return out
+    annotated, eln, described = anyio.run(main)
+    assert annotated == (True, "Error executing tool annotate: unknown argument 'note' (annotate takes: run_id, text, "
+                               "flag, tags, corrects); nothing was done")
+    assert eln[0] and "unknown argument 'run_id' (export_eln takes: runs, day, last)" in eln[1]
+    assert not described[0] and "[bad]" not in described[1]   # the flag wasn't kept without its comment
+
+
+# ------------------------------------------------------------------ D2: 'last' for every run tool
+
+def test_every_tool_that_reads_a_run_takes_last(rt):
+    """compute, describe_run, get_trace and get_run_data said "no run 'last' (see list_runs)", where look_at,
+    fit_run and plot_runs took it. Now any tool's run_id 'last' is the latest run the caller may see, said by its
+    id."""
+    pytest.importorskip("mcp")
+    import anyio
+    from mcp import Client
+    from labharness.agent.server import build_server
+    assert "done" in rt.run(IV)
+    run_id = rt.pick_runs(last=1)[-1]
+
+    async def main():
+        out = {}
+        async with Client(build_server(rt)) as client:
+            for name, args in [("compute", {"run_id": "last", "expression": "max(smu.V)"}),
+                               ("describe_run", {"run_id": "last"}), ("get_run_data", {"run_id": "last"})]:
+                r = await client.call_tool(name, args)
+                out[name] = "\n".join(c.text for c in r.content if getattr(c, "type", "") == "text")
+        return out
+    said = anyio.run(main)
+    assert said["compute"].startswith("max(smu.V) = 0.2"), said["compute"]
+    assert said["describe_run"].startswith("run: %s" % run_id), said["describe_run"]
+    assert "no run" not in said["get_run_data"] and "0.1" in said["get_run_data"], said["get_run_data"]
