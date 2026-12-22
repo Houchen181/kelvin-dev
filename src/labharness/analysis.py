@@ -542,7 +542,10 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             out["flags"].append("%s sits at %s for %d points: possibly clipped (check range or sensitivity)"
                                 % (y_name, si(extreme, y_unit), pinned))
     lin = _linear(xs_s, ys_s) if force in (None, "linear") else None
-    quad = _quadratic(xs_s, ys_s) if force == "quadratic" or (force is None and models is None) else None
+    # a resonance (lines along frequency: a protocol's, or a trace in dB) is never a parabola, its top too noisy to tell
+    resonance = expect == "lines" or (db and x_unit == "Hz")
+    quad = _quadratic(xs_s, ys_s) if force == "quadratic" or (force is None and models is None and not resonance) \
+        else None
 
     def adequate(f: Optional[Dict[str, Any]], noise: float = sigma, m: int = n) -> bool:
         """The fit leaves only noise behind (residuals at the point-to-point noise level, which is itself
@@ -596,7 +599,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         order = ["oscillation", "lorentzian", "gaussian", "exponential"]
     elif expect == "decay":
         order = ["exponential", "oscillation", "lorentzian", "gaussian"]
-    elif level or expect == "lines":
+    elif expect == "lines":   # an ODMR line is a Lorentzian (power-broadened), or two
+        order = ["lorentzian", "double_lorentzian"]
+    elif level or resonance:
         order = ["lorentzian", "gaussian", "double_lorentzian"]
     else:
         order = ["lorentzian", "gaussian", "step", "exponential", "oscillation", "double_lorentzian"]
@@ -674,17 +679,18 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
 
     def double_ok(f: Optional[Dict[str, Any]]) -> bool:
         """Two lines of one kind (two dips or two peaks), each standing out inside the sweep, with a valley between
-        them (a tenth of the lower one: else it is one flat-topped line), and better than one line by more than
-        noise does."""
+        them (a tenth of the lower one: else it is one flat-topped line), and better than the best one line by more
+        than noise does. In dB, what it leaves near the noise is not enough: a trace's noise of a few dB, ten times
+        higher in power at its spikes, made "two peaks 429 kHz apart" of a power sweep's one line."""
         if not f or not physical(f):
             return False
         b, a1, c1, w1, a2, c2, w2 = f["values"]
         e = f["errors"]
         each = all(0 < w <= reach and inside(c) and stands_out(a, ea, w)
                    for a, ea, c, w in ((a1, e[1], c1, w1), (a2, e[4], c2, w2)))
-        single = candidates.get("lorentzian")
+        single = max((candidates[m] for m in PEAKS if m in candidates), key=lambda g: g["r2"], default=None)
         better = single is None or _p_more(single, f, n) * trials(min(w1, w2)) < 1e-3   # lines: fitted to every point
-        good = f["r2"] >= 0.99 or near(f) or told(f)
+        good = f["r2"] >= 0.99 or near(f) or (told(f) and not f.get("on_power"))
         return each and (a1 > 0) == (a2 > 0) and _valley(f) >= 0.1 and better and good
 
     def osc_ok(f: Optional[Dict[str, Any]]) -> bool:
@@ -961,7 +967,12 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             res("background", b, eb, unit)
             out["params"] = {"center": [c, ec, x_unit], "FWHM": [w, ew, x_unit],
                              ("height" if a > 0 else "depth"): [abs(a), ea, unit], "background": [b, eb, unit]}
-        if x_unit == "Hz" and w > 0:
+        if expect == "lines" and b and not on_power:   # an ODMR line: its width and contrast, not a resonator's Q
+            share, eshare = abs(a) / abs(b), abs(a / b) * math.hypot(ea / a if a else 0.0, eb / b)
+            res("contrast", 100 * share, 100 * eshare, "%")
+            out["summary"] += ", contrast %s" % _fmt_pm(100 * share, 100 * eshare, "%")
+            out["params"]["contrast"] = [100 * share, 100 * eshare, "%"]
+        elif x_unit == "Hz" and w > 0:
             q = c / w
             qe = q * math.sqrt((ec / c) ** 2 + (ew / w) ** 2) if c else None
             res("Q loaded (center/FWHM of the linear power)" if on_power else "Q (center/FWHM)", q, qe, "")
@@ -1842,6 +1853,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         r = rank.get(s["kind"], 0)
         return (r >= 0, s["y"] not in parts, s["kind"] not in ("flat", "steady"), s["y"] not in guards, r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
+    if primary is not None:
+        primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
 
     def said(of: List[Dict[str, Any]]) -> List[str]:
         return ["%s%s: %s" % (s["y"], " (" + s["group"] + ")" if s.get("group") else "", f) for s in of

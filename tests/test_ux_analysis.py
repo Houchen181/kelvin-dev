@@ -187,3 +187,50 @@ def test_no_signal_says_the_output_was_off_or_the_excitation_at_zero(rt):
     out = rt.run("plan: dirac\nsetup: {smu.output: on}\nsweep: {smu.V: {from: -1, to: 1, points: 21}}\n"
                  "measure: [lockin.X]\nafter: {smu.V: 0}")
     assert "the excitation lockin.amplitude was 0 V" in out and "check the wiring" not in out, out
+
+# ------------------------------------------------------------------ A2: one physical model for resonances and ODMR
+
+
+def toy_vna_sweep(noises, seed=0):
+    """The test lab's VNA (simlab.twins.VNATwin): a 25 dB line on -40 dB, 2 MHz wide in dB, over 10 MHz in 401
+    points, with each power's noise in dB (8 dB rms at -80 dBm)."""
+    rng = np.random.default_rng(seed)
+    f = np.linspace(3.995e9, 4.005e9, 401)
+    line = -40 + 25 / (1 + (2 * (f - 4e9) / 2e6) ** 2)
+    return [{"i": i, "vna.power": p, "vna.S21": (line + rng.normal(0, noise, f.size)).tolist(),
+             "vna.S21.axis": [3.995e9, 4.005e9]} for i, (p, noise) in enumerate(noises)]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_a_power_sweeps_resonance_is_never_a_parabola_nor_two_lines_made_of_noise(seed):
+    """Priya's res_power_sweep: -80…-50 dBm 'quadratic', -40 'structured', -30 'peak'; res_power_sweep_avg's result
+    'vna.S21 has two peaks … 429 ± 10 kHz apart' from the noise spikes of its -55 dBm row."""
+    rows = toy_vna_sweep([(-80, 8.0), (-70, 6.0), (-60, 4.0), (-55, 2.0), (-50, 1.1), (-40, 0.3), (-30, 0.13),
+                          (-20, 0.03)], seed=seed)
+    a = analyze_run(rows, POWER, [S21], {"status": "done", "points": 8})
+    kinds = [s["kind"] for s in a["series"]]
+    assert "quadratic" not in kinds and not any(s.get("lines") == 2 for s in a["series"]), kinds
+    assert a["assessment"].startswith("vna.S21 has a peak at frequency = "), a["assessment"]
+    lead = next(s for s in a["series"] if s.get("lead"))
+    assert lead["params"]["center"][0] == pytest.approx(4e9, abs=50e3)
+    assert len({s["fit"]["model"] for s in a["series"] if s.get("fit")}) == 1
+
+
+def test_an_odmr_dip_is_a_lorentzian_told_by_its_linewidth_and_contrast_not_a_q():
+    """Lindqvist's CW ODMR: 'counter.contrast has a dip … (FWHM 10.56 ± 0.52 MHz; gaussian fit, R² 0.928), Q ≈ 272'."""
+    rng = np.random.default_rng(6)
+    f = np.linspace(2.84e9, 2.90e9, 61)
+    omega, width = 2.8e6, 1e6
+    flips = sum(omega ** 2 / (omega ** 2 + (f - c) ** 2 + width ** 2) for c in (2.868e9, 2.872e9))
+    contrast = 1 - 0.1 * np.minimum(1, flips) + rng.normal(0, 0.006, f.size)
+    a = analyze_run([{"i": i, "mw.frequency": x, "counter.contrast": y} for i, (x, y) in enumerate(zip(f, contrast))],
+                    [{"key": "mw.frequency", "unit": "Hz", "kind": "instrument"}],
+                    [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
+                    {"status": "done", "points": 61, "protocol": "cw"})
+    (s,) = a["series"]
+    assert s["kind"] == "dip" and s["fit"]["model"] in ("lorentzian", "double_lorentzian"), s["summary"]
+    assert "Q" not in s["summary"] and not any(r["name"].startswith("Q") for r in s["results"]), s["summary"]
+    if s["fit"]["model"] == "lorentzian":
+        share = next(r for r in s["results"] if r["name"] == "contrast")
+        assert share["unit"] == "%" and share["num"] == pytest.approx(10, abs=2.5)
+        assert "contrast" in s["summary"]
