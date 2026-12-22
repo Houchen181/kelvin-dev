@@ -290,6 +290,27 @@ def _step(np: Any, x: Any) -> float:
     return float(np.median(d)) if d.size else 1.0
 
 
+CENTER_OF = {"fwhm": "x0", "w1": "x1", "w2": "x2"}   # a line's width, and the parameter that says where it is
+
+
+def local_step(np: Any, x: Any, center: float, width: float) -> float:
+    """The step between points where a line at `center`, `width` wide, lies: the median step among the points within
+    a width of its center, and the two each side of it. A segmented sweep, or a values: list denser near the line,
+    has its fine step there: a line 90 kHz wide sampled every 25 kHz inside a sweep stepped by 100 kHz elsewhere
+    "followed a single point" against the whole sweep's median step."""
+    u = np.unique(np.asarray(x, dtype=float))   # sorted
+    u = u[np.isfinite(u)]
+    if u.size < 2:
+        return 1.0
+    if not (math.isfinite(center) and math.isfinite(width)):
+        return _step(np, u)
+    k = int(np.searchsorted(u, center))
+    lo = max(0, min(int(np.searchsorted(u, center - abs(width))), k - 2))
+    hi = min(u.size, max(int(np.searchsorted(u, center + abs(width), "right")), k + 2))
+    d = np.diff(u[lo:hi])
+    return float(np.median(d)) if d.size else _step(np, u)
+
+
 def _peak(np: Any, x: Any, y: Any) -> Tuple[float, float, float, float, int]:
     """(background, amplitude, center, FWHM, index) of the largest excursion from the edges' level."""
     n = y.size
@@ -671,6 +692,27 @@ def _linear() -> Model:
     return Model("linear", ("a", "b"), f, "a + b·x", guess, lambda xu, yu: {"a": yu, "b": _per(yu, xu)},
                  "a straight line", derived=derived)
 
+def _quadratic() -> Model:
+    """A parabola (a magnetoresistance against field, a level's curvature): the automatic analysis's quadratic, with
+    where it turns, the level there and its curvature."""
+    def f(x: Any, p: Dict[str, Any]) -> Any:
+        return p["a"] + p["b"] * x + p["c"] * x * x
+
+    def guess(x: Any, y: Any) -> Dict[str, float]:
+        np = _np()
+        c, b, a = np.polyfit(x, y, 2) if x.size > 2 and np.ptp(x) > 0 else (0.0, 0.0, float(y.mean()))
+        return {"a": float(a), "b": float(b), "c": float(c)}
+
+    def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
+        if not v["c"]:
+            return []
+        return [("vertex", -v["b"] / (2 * v["c"]), xu),
+                ("level at the vertex", v["a"] - v["b"] ** 2 / (4 * v["c"]), yu),
+                ("curvature", v["c"], _per(yu, xu + "²" if xu else ""))]
+    return Model("quadratic", ("a", "b", "c"), f, "a + b·x + c·x²", guess,
+                 lambda xu, yu: {"a": yu, "b": _per(yu, xu), "c": _per(yu, xu + "²" if xu else "")},
+                 "a parabola: its vertex, the level there and its curvature", derived=derived)
+
 # ------------------------------------------------------------------ a resonator's notch, with its cable delay
 
 
@@ -906,12 +948,14 @@ def _whh_hc2() -> Model:
 
 
 MODELS: Dict[str, Callable[[], Model]] = {
-    "linear": _linear, "lorentzian": _lorentzian, "gaussian": _gaussian, "double_lorentzian": _double_lorentzian,
-    "exponential": _exponential, "stretched_exponential": _stretched, "biexponential": _biexponential,
+    "linear": _linear, "quadratic": _quadratic, "lorentzian": _lorentzian, "gaussian": _gaussian,
+    "double_lorentzian": _double_lorentzian, "exponential": _exponential, "stretched_exponential": _stretched,
+    "biexponential": _biexponential,
     "exp_irf": _exp_irf, "biexp_irf": _biexp_irf, "damped_cosine": _damped_cosine, "resonator": _resonator,
     "graphene": _graphene, "hall": _hall, "gl_hc2": _gl_hc2, "whh_hc2": _whh_hc2}
 ALIASES = {"oscillation": "damped_cosine", "rabi": "damped_cosine", "ramsey": "damped_cosine", "notch": "resonator",
-           "circle": "resonator", "decay": "exponential", "line": "linear", "graphene_rn": "graphene",
+           "circle": "resonator", "decay": "exponential", "line": "linear", "parabola": "quadratic",
+           "graphene_rn": "graphene",
            "ginzburg_landau": "gl_hc2", "whh": "whh_hc2", "gl": "gl_hc2"}
 
 
@@ -1173,13 +1217,13 @@ def _significance(np: Any, out: Dict[str, Any], model: Model, x: Any, y: Any, si
         trials = max(1.0, out["n"] / 2.0)
     out["p_flat"] = p = min(1.0, f_sf(f, k - k0, m - k) * trials)
     if p > SIGNIFICANT:
-        out["warnings"].insert(0, "not significant: a flat line fits these points about as well (p = %.2g): the "
-                                  "parameters describe noise" % p)
+        out["warnings"].insert(0, "not significant: a flat line fits these points about as well (p = %.2g, above "
+                                  "Kelvin's 1-in-1000 threshold): the parameters describe noise" % p)
 
 
 def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
-    """What a model's own numbers say about the points: a line narrower than the step between them, an oscillation
-    faster than they can follow, a feature placed outside them."""
+    """What a model's own numbers say about the points: a line only a step or two wide, an oscillation faster than
+    they can follow, a feature placed outside them."""
     if x.size < 2:
         return
     values = {p["name"]: p for p in out["params"]}
@@ -1187,14 +1231,14 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
     lo, hi = float(x.min()), float(x.max())
     for name in ("fwhm", "w1", "w2"):
         prm = values.get(name)
-        if model.name not in PEAK_MODELS or not prm or prm["held"] or abs(prm["value"]) >= 2 * step:
+        if model.name not in PEAK_MODELS or not prm or prm["held"]:
             continue
-        if abs(prm["value"]) < step:
-            out["warnings"].append("%s is narrower than the step between points: the fit follows a single point, so "
-                                   "the width (and Q) is not measured" % name)
-        else:
-            out["warnings"].append("%s is only %.1f steps between points: under-resolved, use a finer step"
-                                   % (name, abs(prm["value"]) / step))
+        here = local_step(np, x, values[CENTER_OF[name]]["value"], prm["value"]) if CENTER_OF[name] in values \
+            else step
+        if not here <= abs(prm["value"]) < 2 * here:
+            continue   # (narrower than one step: the fit failed, _failed)
+        out["warnings"].append("%s is only %.1f steps between points: under-resolved, use a finer step"
+                               % (name, abs(prm["value"]) / here))
     f = values.get("f")
     if model.name == "damped_cosine" and f and f["value"] > 0:
         if f["value"] * step > 0.25:
@@ -1212,7 +1256,9 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
 
 def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optional[str]:
     """Why a fit is no result, or None: it did not converge, the data can't fix its parameters, it fits worse than
-    a flat line, or what it is for (a width, a time, a place: the model's `must`) is not determined by the data."""
+    a flat line, or what it is for (a width, a time, a place: the model's `must`) is not determined by the data: a
+    line narrower than the step between points where it lies (local_step) follows a single one (a noise spike's "Q
+    of 3e5")."""
     if not sol.converged:
         return "it did not converge"
     if sol.rank < len(out["free"]):
@@ -1222,12 +1268,18 @@ def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optiona
         return "its errors could not be worked out"
     if out["r2"] < 0:
         return "it fits worse than a flat line"
-    span = float(_np().ptp(x)) or 1.0
+    np = _np()
+    span = float(np.ptp(x)) or 1.0
+    values = {p["name"]: p["value"] for p in out["params"]}
     for p in free:
         if p["name"] not in model.must:
             continue
         if (p["error"] > span) if p["name"] in LOCATIONS else (p["error"] > abs(p["value"])):
             return "%s is not determined by the data (%s)" % (p["name"], fmt(p["value"], p["error"], p["unit"]))
+        if model.name in PEAK_MODELS and p["name"] in CENTER_OF and x.size > 1 and \
+                abs(p["value"]) < local_step(np, x, values.get(CENTER_OF[p["name"]], math.nan), p["value"]):
+            return "%s is narrower than the step between points: the fit follows a single point, so the width%s is " \
+                   "not measured" % (p["name"], " (and Q)" if out.get("x_unit") == "Hz" else "")
     return None
 
 
@@ -1391,10 +1443,14 @@ def fit_text(result: Dict[str, Any], what: str = "") -> List[str]:
     """A fit in lines: its parameters with errors, what follows from them, how good it is, what to watch. A failed
     fit says so first: its numbers are no result."""
     lines = ["FAILED: %s; the numbers below are not a result" % result["failed"]] if result.get("failed") else []
-    lines.append("%s%s fit (%s) to %d points: chi² %.4g for %d degrees of freedom (reduced %.3g)%s; R² %.5f" % (
-        what + ": " if what else "", result["model"], result["formula"], result["n"], result["chi2"], result["dof"],
-        result["chi2_red"], ", weighted by the sigma given" if result["weighted"] else
-        ", unweighted (errors from the scatter)", result["r2"]))
+    if result["weighted"]:   # chi² against the sigma given: how good the fit is
+        how = "chi² %.4g for %d degrees of freedom (reduced %.3g), weighted by the sigma given" % (
+            result["chi2"], result["dof"], result["chi2_red"])
+    else:   # without sigma, chi² is in the data's units squared and judges nothing (a kΩ column's "reduced 2.9e-07")
+        how = "residuals %s rms, unweighted (errors from the scatter, which sets the reduced chi² to 1: give sigma " \
+              "to test the fit)" % fmt(math.sqrt(result["chi2"] / max(1, result["n"])), None, result.get("y_unit") or "")
+    lines.append("%s%s fit (%s) to %d points: %s; R² %.5f" % (
+        what + ": " if what else "", result["model"], result["formula"], result["n"], how, result["r2"]))
     if result.get("x_start"):
         lines.append("x is counted from x_start = %.6g (the window's first x)" % result["x_start"])
     for p in result["params"]:

@@ -3019,19 +3019,41 @@ class LabRuntime:
         return float(value)
 
     @staticmethod
-    def _analysis_lines(a: Dict[str, Any]) -> List[str]:
+    def _analysis_lines(a: Dict[str, Any], kept: bool = True) -> List[str]:
+        """The assessment, the next step and up to six rows' results, the one the assessment leads with among them,
+        and how many more there are (a power sweep's 16 rows once showed six, without a word of the rest). kept: the
+        run's own analysis, which query_runs lists row by row; else (a re-analysis, a model chosen) the rest are
+        listed here in short, since query_runs holds the run's own, other numbers (a forced Gaussian's rows 7-12
+        were in no tool's answer)."""
         lines = ["assessment: " + a["assessment"], "next: " + a["next"]]
-        for s in a["series"][:6]:
-            label = s["y"] + (" (" + s["group"] + ")" if s.get("group") else "")
-            if s["results"]:
-                lines.append("%s [%s]: %s" % (label, s["kind"], "; ".join("%s %s" % (r["name"], r["value"]) for r in s["results"][:5])))
+        told = [s for s in a["series"] if s["results"]]
+        shown = told[:6]
+        lead = next((s for s in told if s.get("lead")), None)
+        if lead is not None and not any(s is lead for s in shown):
+            shown = shown[:5] + [lead]
+
+        def label(s: Dict[str, Any]) -> str:
+            return s["y"] + (" (" + s["group"] + ")" if s.get("group") else "")
+        for s in shown:
+            lines.append("%s [%s]: %s" % (label(s), s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
+                                                                        for r in s["results"][:5])))
+        more = [s for s in told if not any(s is t for t in shown)]
+        if more and kept:
+            lines.append("… and %d more rows (query_runs lists each row's results)" % len(more))
+        elif more:
+            lines.append("… and %d more rows of this analysis (query_runs lists the run's own, not these):" % len(more))
+            for s in more[:24]:
+                lines.append("  %s [%s]: %s" % (label(s), s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
+                                                                             for r in s["results"][:2])))
+            if len(more) > 24:
+                lines.append("  … and %d more (column: one column at a time)" % (len(more) - 24))
         return lines
 
     def analyze(self, run_id: str, column: Optional[str] = None, model: Optional[str] = None,
                 accept: bool = False, by: str = "agent") -> str:
         """Re-analyse a recorded run, optionally one column and/or with a chosen fit model. accept: keep these fits
         as the run's (in run.h5), and its scan report shows them."""
-        from ..analysis import MODELS, analyze_run
+        from ..analysis import MODELS, analyze_run, dark
         from ..chain import derived_readings
         if model and model not in MODELS and model not in ("linear", "quadratic"):
             return "unknown model %r (choose: linear, quadratic, %s)" % (model, ", ".join(MODELS))
@@ -3044,11 +3066,43 @@ class LabRuntime:
         if column and column not in [m["key"] for m in cols["measures"]]:
             return "unknown column %r (have: %s)" % (column, ", ".join(m["key"] for m in cols["measures"]))
         derive = derived_readings(meta.get("chain"), meta.get("setup"), rec.snapshots.get("start"), cols["measures"])
-        a = analyze_run(rows, cols["axes"], cols["measures"], meta, force=model, only=column, derive=derive)
-        lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a)
+        commands = self._run_dir(run_id) / "commands.jsonl"   # a lab script's: what it set and read
+        if not meta.get("guards") and commands.is_file():
+            guarded = self._script_guards(commands, rows, cols["measures"])
+            if guarded:   # a lab script's run of before it kept them: its columns that guard what it drove
+                meta = dict(meta, guards=guarded)
+        unlit = dark(self.gate, cols["axes"] + cols.get("set", []), meta.get("setup"), rec.snapshots.get("start"),
+                     meta.get("chain"))
+        a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
+                        only=column, derive=derive)
+        lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a, kept=False)
         if accept:
             lines.append(self._accept_fit(run_id, rec.analysis or {}, a, model, by))
         return "\n".join(lines)
+
+    def _script_guards(self, path: Path, rows: List[Dict[str, Any]], measures: List[Dict[str, str]]) -> List[str]:
+        """A lab script's columns that guard what it drove, from its commands.jsonl (what it set, and what it read
+        from the lab's guard readings): analysis.guard_columns, for a script's run recorded before its run kept
+        them."""
+        from ..analysis import guard_columns
+        driven: Dict[str, None] = {}
+        read: Dict[str, List[Any]] = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(e, dict) or not e.get("ok") or not isinstance(e.get("key"), str):
+                        continue
+                    if e.get("action") in ("set", "no-change"):
+                        driven[e["key"]] = None
+                    elif e.get("action") == "read":
+                        read.setdefault(e["key"], []).append(e.get("value"))
+        except OSError:
+            return []
+        return guard_columns(self.gate, driven, read, rows, measures)
 
     def _accept_fit(self, run_id: str, kept: Dict[str, Any], new: Dict[str, Any], model: Optional[str],
                     by: str) -> str:

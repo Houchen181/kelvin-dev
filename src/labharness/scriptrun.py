@@ -2592,6 +2592,10 @@ class ScriptRun:
         self.state: Dict[str, Any] = {}      # what the script set, as it is now
         self.reading: Dict[str, Any] = {}    # readings since its last change
         self.read_keys: Dict[str, None] = {}
+        # each guard reading's values as the script read them (a gate's leakage), to tell its column among the script's
+        # own names (analysis.guard_columns); None: the lab's guard readings, not looked up yet
+        self.guard_reads: Dict[str, List[float]] = {}
+        self._guard_keys: Optional[Set[str]] = None
         self.first: Dict[str, str] = {}      # each setting's value in the first row it is in
         self.changed: Dict[str, None] = {}   # the settings a later row has another value of: the run's axes
         self.units: Dict[str, str] = {}      # each column's unit: its card's, or the one an experiment names
@@ -3185,7 +3189,24 @@ class ScriptRun:
                   message=r.message)
         if not r.ok:
             raise _Refuse(r.message, stop=r.action in STOPS)
+        if _number(r.value) and r.target in self._guarding():
+            got = self.guard_reads.setdefault(r.target, [])
+            if len(got) < 100000:
+                got.append(float(r.value))
         return {"value": _plain(r.value)}
+
+    def _guarding(self) -> Set[str]:
+        """The readings that guard a drive in this lab (a gate's leakage current)."""
+        if self._guard_keys is None:
+            keys: Set[str] = set()
+            for inst in self.lab.instruments.values():
+                for param in inst.card.params:
+                    try:
+                        keys.update(g.key for g in inst.guards(param))
+                    except Exception:   # an instrument without the lab's guards
+                        continue
+            self._guard_keys = keys
+        return self._guard_keys
 
     def _set(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         name, param = self._key(msg)
@@ -3837,7 +3858,12 @@ class ScriptRun:
             meta["live"] = self.live_changes   # each change of a live input while it ran, and whose
         if self.rows and report.columns["axes"] and report.columns["measures"]:
             try:
-                from .analysis import analyze_run
+                from .analysis import analyze_run, guard_columns
+                # its columns that guard what it drove (its own name for the gate's leakage), kept with the run
+                guarded = guard_columns(self.gate, self.touched, self.guard_reads, self.rows,
+                                        report.columns["measures"])
+                if guarded:
+                    meta["guards"] = guarded
                 report.analysis = analyze_run(self.rows, report.columns["axes"], report.columns["measures"], meta)
                 self.rec.set_analysis(report.analysis)
             except Exception as e:
