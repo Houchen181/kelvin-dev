@@ -2006,9 +2006,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return "%s tripped at %s (%s): check the device before going further%s." % (
             trip.group(1), trip.group(2), trip.group(3),
             "; a jump in leakage can be breakdown" if re.search(r"\d ?[fpnuµm]?A > ", trip.group(3)) else "")
-    if "declined" in reason:
-        return "The run ended where a person declined a change (%s): look at the points it took before asking for " \
-               "more." % reason
+    if "declined" in reason:   # (the reason itself is in the assessment: a step of any kind, a process's start too)
+        return "A person declined a step the run asked for: look at the points it took before asking for more."
     if reason == "stop requested":
         return "Stopped on request after %s points: look at what they show before deciding on another run." \
             % meta.get("points", "its")

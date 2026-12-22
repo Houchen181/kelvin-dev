@@ -134,7 +134,8 @@ LEAK = [{"key": "smu.I", "unit": "A", "kind": "scalar"}]
     ("smu.V tripped at 12.05 V: |smu.I| = 10.01 nA > 1 nA; back to 0 V; output off",
      "smu.V tripped at 12.05 V (|smu.I| = 10.01 nA > 1 nA): check the device before going further; a jump in "
      "leakage can be breakdown."),
-    ("declined: smu.V stays 500 mV", "declined"),
+    ("declined: smu.V stays 500 mV", "A person declined a step the run asked for: look at the points it took before "
+                                     "asking for more."),
     ("stop requested", "Stopped on request")])
 def test_the_next_step_after_a_trip_a_decline_or_a_stop_never_says_rerun(reason, said):
     """Sam's leakage trip at 12.05 V (the toy gate's breakdown) and Alex's declined 8 V card both got 'Fix the cause
@@ -143,6 +144,7 @@ def test_the_next_step_after_a_trip_a_decline_or_a_stop_never_says_rerun(reason,
     a = analyze_run(rows, GATE, LEAK, {"status": "aborted", "points": 25, "planned_points": 29, "reason": reason,
                                        "guards": ["smu.I"]})
     assert said in a["next"] and "rerun" not in a["next"].lower(), a["next"]
+    assert "500 mV" not in a["next"], a["next"]   # the reason is the assessment's; a declined step of any kind
 
 
 def test_a_leakage_that_guards_the_sweep_is_never_told_to_extend_the_range():
