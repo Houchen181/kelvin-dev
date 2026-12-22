@@ -4,6 +4,8 @@ its unit; run.data in run_python before anything else; a tool's unknown argument
 reading as a column; a chain recorded for a device that isn't mounted; an imported run dated by its file; 'last'
 for every run tool; an import's notes once each; 'off' kept as the plan said it; export_run's event; a power in dBm
 in a measurement chain."""
+import re
+
 import pytest
 
 np = pytest.importorskip("numpy")
@@ -31,7 +33,7 @@ def imported(rt, tmp_path, name, text):
     path.write_text(text, encoding="utf-8")
     out = rt.import_data(str(path))
     assert out.startswith("imported "), out
-    return rt.pick_runs(last=1)[-1]
+    return re.search(r" as run (\S+): ", out).group(1)   # not the newest id: two made in one second sort by name
 
 
 # ------------------------------------------------------------------ D8: Ohm, kOhm and Ω are one unit
