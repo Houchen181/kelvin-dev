@@ -45,10 +45,10 @@ def test_a_legacy_log_in_kohm_is_drawn_in_ohms_and_found_as_a_resistance(rt, tmp
     r = "us_partner_log_b7.resistance"
     _, text = datatools.plot_runs(rt, [{"run": us, "x": "us_partner_log_b7.temperature", "y": r, "unit": "Ω"}])
     assert "%s (Ω)" % r in text and "y from 501.6 to 614" in text, text   # 0.5016 to 0.6140 kOhm
-    _, text = datatools.plot_runs(rt, [{"run": old, "x": "collab_2009_film_b7_rt.t", "y": "collab_2009_film_b7_rt.r",
-                                        "unit": "kOhm"}])
+    temp = "collab_2009_film_b7_rt.temperature"   # T (K): not .t, beside Kelvin's own t
+    _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "collab_2009_film_b7_rt.r", "unit": "kOhm"}])
     assert "(kOhm)" in text and "y from 0.4" in text, text
-    _, text = datatools.plot_runs(rt, [{"run": old, "x": "collab_2009_film_b7_rt.t", "y": "collab_2009_film_b7_rt.r"},
+    _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "collab_2009_film_b7_rt.r"},
                                        {"run": us, "x": "us_partner_log_b7.temperature", "y": r, "unit": "Ω"}])
     assert "different units" not in text, text
     found = rt.find_runs(quantity="resistance")
@@ -256,6 +256,40 @@ def test_an_imports_notes_are_said_once_and_a_text_columns_odd_rows_by_place(rt,
     for header, unit in [("Vg_min", ""), ("photon_counts", ""), ("R_A", ""), ("B_T", "T"), ("time_sec", "s"),
                          ("R_kOhm", "kOhm")]:   # a name's own last word stays the name's
         assert imports.split_unit(header)[1] == unit, header
+
+
+def test_a_one_letter_unit_after_an_underscore_is_a_words_never_a_symbols_index(tmp_path):
+    """V_g,R_s,n_s,V_T,sample_T (a sheet resistance, a 2DEG's sheet density, a threshold voltage, the sample's
+    temperature) imported as fet.r in s (a time), fet.n in s, fet.v in T (a field) and fet.sample in T, without a
+    word. A one-letter unit after an _ is read after the symbol it is the unit of (B_T), or after a word, never T
+    there (T is a temperature's symbol too); a unit of two letters or more, as before."""
+    from labharness import imports
+    for header, split in [("R_s", ("R_s", "")), ("n_s", ("n_s", "")), ("V_T", ("V_T", "")), ("f_T", ("f_T", "")),
+                          ("R_K", ("R_K", "")), ("rho_s", ("rho_s", "")), ("sample_T", ("sample_T", "")),
+                          ("mxc_T", ("mxc_T", "")), ("stage_position_mm", ("stage_position", "mm")),
+                          ("lockin_X_V", ("lockin_X", "V")), ("heater_W", ("heater", "W")), ("time_s", ("time", "s")),
+                          ("sample_K", ("sample", "K")), ("B_T", ("B", "T")), ("T_K", ("T", "K")),
+                          ("Vg_mV", ("Vg", "mV")), ("f_GHz", ("f", "GHz")), ("R_kOhm", ("R", "kOhm"))]:
+        assert imports.split_unit(header) == split, header
+    (tmp_path / "fet.csv").write_text("V_g,R_s,n_s,V_T,sample_T\n0,100,1e15,0.5,4.2\n1,110,2e15,0.5,4.3\n"
+                                      "2,120,3e15,0.5,4.4\n", encoding="utf-8")
+    t = imports.read(tmp_path / "fet.csv")
+    assert {k: u for k, (u, _) in t.columns.items()} == {"fet.r_s": "", "fet.n_s": "", "fet.v_t": "",
+                                                         "fet.sample_t": ""}
+
+
+def test_a_temperatures_t_is_temperature_never_t_beside_kelvins_own(rt, tmp_path):
+    """collab_2009_film_B7_RT.csv's T (K) was collab_2009_film_b7_rt.t, and get_run_data showed it beside Kelvin's own
+    t (each point's time, 0 on every row of an import). A T in K, mK or °C is temperature; Gamry's T, in seconds,
+    stays t."""
+    old = imported(rt, tmp_path, "collab_2009_film_B7_RT.csv", OHM_LOG)
+    assert rt.run_data(old, max_rows=3).split("\n")[1] == \
+        "i,t,date,collab_2009_film_b7_rt.temperature,collab_2009_film_b7_rt.r"
+    (tmp_path / "cool.csv").write_text("T (K),R (Ohm)\n300,100\n200,80\n100,60\n", encoding="utf-8")
+    from labharness import imports
+    t = imports.read(tmp_path / "cool.csv")
+    assert (t.x_key, t.x_unit, list(t.columns)) == ("temperature", "K", ["cool.r"])
+    assert [imports.header_key("T", u, "y") for u in ("mK", "°C", "s", "")] == ["temperature", "temperature", "t", "t"]
 
 
 # ------------------------------------------------------------------ D2: 'last' for every run tool

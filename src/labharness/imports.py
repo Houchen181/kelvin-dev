@@ -78,6 +78,17 @@ def column_key(name: Any, fallback: str) -> str:
     return key_of(text, fallback)
 
 
+def header_key(name: Any, unit: str, fallback: str) -> str:
+    """column_key of a header's name with its unit: a temperature's T (T (K), T_mK, T (°C)) is temperature, where its
+    key t sat beside Kelvin's own t, each point's time, and read as it. A T in seconds (Gamry's) stays t."""
+    if str(name or "").strip() in ("T", "t") and unit:
+        from .units import _name, split
+        parts = split(_name(unit))
+        if unit == "°C" or (parts is not None and parts[1] == "K"):
+            return "temperature"
+    return column_key(name, fallback)
+
+
 # ------------------------------------------------------------------ units
 
 # units as columns' headers write them ("time/s", "(sec)"), and the few written another way
@@ -98,6 +109,12 @@ _SLASHED = sorted(UNITS, key=len, reverse=True)
 # or after an _, as a script's header writes it (stage_position_mm, lockin_X_V): an SI unit only, so a name's last
 # word (Vg_min, photon_counts) stays the name's
 _UNDERSCORED = re.compile(r"^(.+?)_+([A-Za-zµΩ]{1,4})$")
+# a one-letter unit after an _ is more often a symbol's index (R_s a sheet resistance, n_s a sheet density, V_T a
+# threshold voltage, f_T, R_K, rho_s): it is read after the symbol it is the unit of (B_T, T_K, t_s, P_W), or after a
+# word (heater_W, sample_K, lockin_X_V), never T after a word, a temperature's symbol too (sample_T, mxc_T)
+_SYMBOL_UNIT = {"B": "T", "T": "K", "t": "s", "P": "W"}
+_GREEK = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "omicron",
+          "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega"}
 
 
 def unit_of(text: Any) -> str:
@@ -119,11 +136,22 @@ def split_unit(title: Any) -> Tuple[str, str]:
         if title.endswith("/" + u) and len(title) > len(u) + 1:
             return title[:-len(u) - 1].strip(), unit_of(u)
     tail = _UNDERSCORED.match(title) if m is None else None
-    if tail and (len(tail.group(2)) > 1 or tail.group(2) in "VKsTW"):   # a single A, C or G is more often a name's
-        from .units import _name, split
-        if tail.group(2) in UNITS and split(_name(unit_of(tail.group(2)))) is not None:
-            return tail.group(1), unit_of(tail.group(2))
+    if tail and _unit_after(tail.group(1), tail.group(2)):
+        return tail.group(1), unit_of(tail.group(2))
     return (m.group(1).strip() if m else title), ""
+
+
+def _unit_after(name: str, unit: str) -> bool:
+    """Whether a header's last part after an _ is its unit (split_unit): an SI unit; one letter long only after the
+    symbol it is the unit of (B_T), or after a word of three letters or more that isn't a Greek letter's name, and
+    never T there (_SYMBOL_UNIT). A single A, C or G is more often a name's (R_A)."""
+    from .units import _name, split
+    if unit not in UNITS or split(_name(unit_of(unit))) is None:
+        return False
+    if len(unit) > 1 or _SYMBOL_UNIT.get(name) == unit:
+        return True
+    return unit in ("V", "K", "s", "W") and len(name.replace("_", "")) >= 3 and \
+        name.split("_")[0].lower() not in _GREEK
 
 
 # ------------------------------------------------------------------ cells: numbers, dates and times
@@ -599,7 +627,7 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
         unit_list.append(unit)
     keys: List[str] = []
     for k, name in enumerate(names):
-        key = column_key(name, "x" if k == 0 else "y%d" % k)
+        key = header_key(name, unit_list[k], "x" if k == 0 else "y%d" % k)
         base, n = key, 2
         while key in keys:
             key, n = "%s_%d" % (base, n), n + 1
@@ -782,7 +810,7 @@ def table_from_columns(stem: str, filename: str, named: Sequence[Tuple[str, Any]
     cols: List[Tuple[str, str, List[float]]] = []
     for title, values in named:
         name, unit = split_unit(title)
-        key = column_key(name, "y%d" % len(keys))
+        key = header_key(name, unit, "y%d" % len(keys))
         if key in drop:
             continue
         base, n = key, 2
