@@ -93,6 +93,10 @@ def passages() -> List[Tuple[str, str]]:
             if line.startswith("- ") and not code and buf:
                 flush()
                 buf = []
+            elif not code and buf and buf[0].startswith("- ") and not buf[-1].strip() and line[:1] not in (
+                    "", " ", "|", "`"):   # a paragraph after a list is its section's, not the last point's
+                flush()
+                buf = []
             buf.append(line)
         flush()
     return out

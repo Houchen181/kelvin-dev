@@ -1,18 +1,44 @@
 """Ten simulated researchers on the portal page, lab_status, kelvin_help and the docs (2026-12-22), kept fixed:
 kelvin_help ranks the passage about the question first, not the longest one that names its words, and sends a
 question about the lab as it is now to lab_status; the docs say what the code does (hahn_echo's tau, where a kept fit
-goes)."""
+goes); the plan format the model reads has plan variables and sets:, and what on_abort does."""
+import asyncio
 import re
 from pathlib import Path
 
+import pytest
+
 import labharness
-from labharness import guide, pulses, rundata
+from labharness import ScriptedApprover, guide, pulses, rundata
+from labharness.agent.runtime import LabRuntime
+from simlab import build_virtual_lab, demo_envelope
 
 DOCS = Path(labharness.__file__).parents[2] / "docs"
 
 
 def doc(name):
     return (DOCS / name).read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    lab = build_virtual_lab(seed=1)
+    rt = LabRuntime(lab, ScriptedApprover([]), tmp_path / "data", demo_envelope(lab))
+    yield rt
+    rt.close_instruments(5)
+
+
+def descriptions(rt):
+    """Each tool's description, as the model reads it."""
+    pytest.importorskip("mcp")
+    from mcp import Client
+    from labharness.agent.server import build_server
+
+    async def listed():
+        async with Client(build_server(rt)) as c:
+            r = await c.list_tools()
+            return {t.name: t.description for t in getattr(r, "tools", r)}
+    return asyncio.run(listed())
 
 
 # ------------------------------------------------------------------ H-help: kelvin_help finds what was asked
@@ -67,3 +93,18 @@ def test_the_docs_keep_a_fit_where_fit_run_keeps_it():
                 assert "derived.h5" in line or "derived.h5" in block, (name, line[:120])
         assert not re.search(r"kept (in|with) the run in its `run\.h5`|kept in the run's `run\.h5`|kept in run\.h5",
                              text), name
+
+
+# ------------------------------------------------------------------ H-format: the plan format the model reads
+
+def test_the_plan_format_has_variables_and_sets_and_says_what_on_abort_does(runtime):
+    text = " ".join(descriptions(runtime)["validate_plan"].split())
+    assert "a sweep key without a dot is a variable" in text and "sets: {instr.param:" in text
+    assert "on_abort: {...}" not in text
+    assert "on_abort: {instr.param: value} (after a stop or a failure, once every drive the plan touched is back at " \
+           "safe; after a Stop it moves nothing away from safe)" in text
+    example = re.search(r"sweep: (\{delay_ps: \{.*?\}\}), sets: (\{.*?\}) /", text)
+    plan = "plan: delay\nsweep: %s\nsets: %s\nmeasure: [lockin.X]\n" % example.groups()
+    assert runtime.validate(plan).startswith("ok: delay, 105 points")       # the example runs on a stage in mm
+    found = re.split(r"\n\n(?=\[)", guide.search("how do I sweep the delay stage in ps"))[0]
+    assert "a variable of the plan's own" in found and "delay_ps" in found  # kelvin_help finds it too
