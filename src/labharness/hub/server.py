@@ -1377,7 +1377,9 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         """Kelvin's sign-in: {email, password, installation: {id, name, platform, version}} -> a token for this
         Kelvin and who the person is. Wrong passwords count per email and computer (its installation id), and per
         address, so strangers elsewhere never lock a person out of their own computer. Past spray_tries' many for an
-        email from anywhere, only computers the account is signed in on still try for that hour."""
+        email from anywhere, only computers the account is signed in on, or signed in on in the last 30 days and not
+        disconnected since, nor before a password change, reset or Disable (hub.signs_in_on), still try for that hour.
+        A reset by mail lifts that hold (reset_new)."""
         try:
             body = await json_body(request)
         except (HubError, ValueError) as err:

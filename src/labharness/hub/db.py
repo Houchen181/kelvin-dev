@@ -988,17 +988,21 @@ class Hub:
         return [dict(r) for r in rows]
 
     def signs_in_on(self, email: Any, installation: Any) -> bool:
-        """Is this account signed in on this computer (or phone), or was it lately (a reset or a sign-out ended its
-        token since)? Wrong passwords strangers try for the email never hold off its sign-ins there (server.py
-        api_signin)."""
+        """Is this account signed in on this computer (or phone), or was it lately (a sign-out ended its token since)?
+        Not once the person disconnected it, or the password was changed or reset, or the owner disabled the account
+        since: whoever signed in there may not be welcome. Wrong passwords strangers try for the email never hold off
+        its sign-ins there (server.py api_signin)."""
         email, inst = str(email or "").strip().lower(), str(installation or "")
-        with self.connect() as con:
+        with self.connect() as con:   # a disconnect an older hub kept without its computer counts for every one
             row = con.execute("SELECT 1 FROM tokens t JOIN users u ON u.id = t.user_id WHERE u.email = ? AND"
                               " t.installation_id = ? AND t.kind = 'app' UNION ALL SELECT 1 FROM audit a JOIN users u"
                               " ON u.id = a.user_id WHERE u.email = ? AND a.actor = 'app' AND a.action IN"
                               " ('signed in from Kelvin', 'connected') AND a.at > ?"
-                              " AND json_extract(a.detail, '$.installation') = ? LIMIT 1",
-                              (email, inst, email, time.time() - SIGNED_IN_LATELY, inst)).fetchone()
+                              " AND json_extract(a.detail, '$.installation') = ? AND NOT EXISTS (SELECT 1 FROM audit b"
+                              " WHERE b.user_id = a.user_id AND b.id > a.id AND (b.action IN ('password changed',"
+                              " 'password reset', 'disabled') OR b.action = 'disconnected'"
+                              " AND COALESCE(json_extract(b.detail, '$.installation'), ?) = ?)) LIMIT 1",
+                              (email, inst, email, time.time() - SIGNED_IN_LATELY, inst, inst, inst)).fetchone()
         return row is not None
 
     def sign_out_app(self, token: Any, ip: Optional[str] = None) -> bool:
@@ -1036,9 +1040,12 @@ class Hub:
 
     def revoke(self, user_id: int, token_id: Any, ip: Optional[str] = None, actor: str = "user") -> None:
         with self.connect() as con:
-            cur = con.execute("DELETE FROM tokens WHERE id = ? AND user_id = ? AND kind = 'app'", (token_id, user_id))
-            if cur.rowcount:
-                self.audit(con, actor, "disconnected", user_id, {"token": token_id}, ip)
+            row = con.execute("SELECT installation_id FROM tokens WHERE id = ? AND user_id = ? AND kind = 'app'",
+                              (token_id, user_id)).fetchone()
+            if row is not None and con.execute("DELETE FROM tokens WHERE id = ?", (token_id,)).rowcount:
+                # which computer: it no longer gets past strangers' guesses for the email (signs_in_on)
+                self.audit(con, actor, "disconnected", user_id, {"token": token_id,
+                                                                  "installation": row["installation_id"]}, ip)
 
     # ------------------------------------------------------------------ labs
 

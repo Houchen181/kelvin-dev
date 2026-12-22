@@ -1,7 +1,10 @@
 """The hub's findings of the third bug hunt, each as its repro showed it: a computer that never shared taking back what
 the person's other computers share, a reset that couldn't lift the hold strangers' wrong passwords put on an email,
 password checks on the account page without a limit, confirmation mails sent again without one, sign-ins an
-accounts-only hub never showed, and web searches through GPT and Gemini that cost nothing."""
+accounts-only hub never showed, and web searches through GPT and Gemini that cost nothing. Then the review of those
+fixes: a computer the person sent away that still got past the hold, a stranger's wrong sign-ins that held off the
+account page's password checks, a computer that took everything back taking back its person's other computers' work,
+and the budget mail that greeted an unconfirmed address with the name whoever registered chose."""
 import json
 import re
 
@@ -213,3 +216,42 @@ def test_web_searches_through_gpt_and_gemini_are_charged_as_claudes_are():
             m.feed(sse(answer))
             m.close()
             assert m.used["searches"] == 0
+
+
+# ------------------------------------------------------------------ review 1: a computer the person sent away
+
+def test_a_computer_the_person_sent_away_waits_out_the_hold_on_her_email(tmp_path):
+    """Someone who learned Ada's password signs in once from two computers of their own. Ada disconnects one; the
+    other signs itself out, and she changes her password. Strangers then hold her email: neither computer guesses on
+    past the hold (429, as before the hub let computers signed in on lately try). Her own computer, still signed in,
+    signs in; once the owner disables and enables her account, it waits out the hold too, or a reset."""
+    hub, client = make(tmp_path, sharing=False)
+    register(client)
+    assert client.post("/api/signin", json=dict(ADA, installation=PC)).status_code == 200
+    thief = TestClient(client.app, client=("203.0.113.9", 4000))
+    box = {n: dict(PC, id="urn:uuid:thiefs-box-" + n, name="Box " + n) for n in "ab"}
+    tokens = {n: thief.post("/api/signin", json=dict(ADA, installation=b)).json()["access_token"]
+              for n, b in box.items()}
+    page = client.get("/account")
+    token_id = next(c["id"] for c in hub.connections(1) if c["name"] == "Box a")
+    assert client.post("/connections/%d/revoke" % token_id, data={"csrf": csrf(page)},
+                       follow_redirects=False).status_code == 303
+    gone = next(a for a in hub.activity_of(1) if a["action"] == "disconnected")
+    assert json.loads(gone["detail"]) == {"token": token_id, "installation": box["a"]["id"]}
+    assert thief.post("/api/signout", headers={"Authorization": "Bearer " + tokens["b"]}).status_code == 204
+    spray(client)
+    guess = TestClient(client.app, client=("203.0.113.10", 4000))
+    r = guess.post("/api/signin", json=dict(ADA, password="a guess", installation=box["a"]))
+    assert r.status_code == 429, r.json()                           # disconnected: never past the hold
+
+    r = client.post("/account/password", data={"csrf": csrf(page), "old": "correct horse", "new": "a new horse"},
+                    follow_redirects=False)
+    assert r.status_code == 303
+    r = guess.post("/api/signin", json=dict(ADA, password="a guess", installation=box["b"]))
+    assert r.status_code == 429, r.json()                           # signed out, then the password changed
+    new = dict(ADA, password="a new horse")
+    assert client.post("/api/signin", json=dict(new, installation=PC)).status_code == 200   # hers, still signed in
+
+    hub.set_disabled(1, True)                                       # the owner's Disable ends every sign-in
+    hub.set_disabled(1, False)
+    assert client.post("/api/signin", json=dict(new, installation=PC)).status_code == 429
