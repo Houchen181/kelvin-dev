@@ -188,6 +188,29 @@ def test_no_signal_says_the_output_was_off_or_the_excitation_at_zero(rt):
                  "measure: [lockin.X]\nafter: {smu.V: 0}")
     assert "the excitation lockin.amplitude was 0 V" in out and "check the wiring" not in out, out
 
+
+def test_a_dead_reading_leads_over_the_guarded_leakage_beside_it(rt):
+    """Mei's dirac_sweep measured [lockin.X, lockin.Y, smu.I] with smu.I guarding the gate and the chain's excitation
+    at 0 V: 'smu.I is linear in smu.V ... All 101 points recorded; no problems found. next: smu.I, the reading that
+    guards smu.V, is linear ...': the dead R_xx was nowhere, nor why."""
+    rt.measurement_chain("setup", {"excitation": {"source": "lockin.amplitude", "form": "rms", "series_resistor": 1e7},
+                                   "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}})
+    out = rt.run("plan: dirac_sweep\nsetup: {smu.output: on}\nsweep: {smu.V: {from: -2, to: 2, step: 0.2}}\n"
+                 "settle: 0.6\nmeasure: [lockin.X, lockin.Y, smu.I]\nafter: {smu.V: 0}")
+    assessment = next(ln for ln in out.splitlines() if ln.startswith("assessment: "))
+    assert assessment.startswith("assessment: lockin.X shows no signal above the noise"), out
+    assert "no problems found" not in assessment, assessment
+    assert "lockin.X, lockin.Y show no signal above the noise; only smu.I, which guards the sweep, shows one" \
+        in assessment, assessment
+    assert "next: No signal: the excitation lockin.amplitude was 0 V." in out, out
+    rng = np.random.default_rng(13)   # beside a thermometer that holds still (A5) too, the dead reading leads
+    rows = [dict(r, **{"lockin.X": float(rng.normal(0, 1e-9))}) for r in leakage_rows()]
+    a = analyze_run(rows, GATE, [{"key": k, "unit": u, "kind": "scalar"} for k, u in
+                                 (("smu.I", "A"), ("tc.T_sample", "K"), ("lockin.X", "V"))],
+                    {"status": "done", "points": 31, "guards": ["smu.I"]})
+    assert a["assessment"].startswith("lockin.X shows no signal above the noise"), a["assessment"]
+    assert "no problems found" not in a["assessment"]
+
 # ------------------------------------------------------------------ A2: one physical model for resonances and ODMR
 
 

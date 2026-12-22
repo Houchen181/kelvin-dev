@@ -1885,15 +1885,23 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
 
     # the most telling curve leads: a resonance, a spot or an oscillation, then a relaxation, then a line, then the
     # rest; a read-back only when there is nothing else. A ratio leads over its parts; a guard reading (the leakage a
-    # ramp watches) only over what shows nothing (a gate-leakage test's 25σ slope lost to "tc.T_sample does not
-    # depend on smu.V"); among equals, the first measured
+    # ramp watches) only over a reading that holds still (a gate-leakage test's 25σ slope lost to "tc.T_sample does
+    # not depend on smu.V"), never over one of the measurement's own that shows no signal (Mei's dead R_xx, its
+    # excitation at 0 V, lost to "smu.I is linear ... no problems found"); among equals, the first measured
     rank = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3, "dark spot": 3, "relaxation": 2,
             "quadratic": 2, "linear": 1, "structured map": 1, "tracking": -1, "none": -2, "no fit": -2}
+    quiet = ("flat", "steady")
+    guarded = any(s["y"] in guards and s["kind"] not in quiet and rank.get(s["kind"], 0) >= 0 for s in series)
 
     def lead(ks: Tuple[int, Dict[str, Any]]) -> Tuple[Any, ...]:
         k, s = ks
         r = rank.get(s["kind"], 0)
-        return (r >= 0, s["y"] not in parts, s["kind"] not in ("flat", "steady"), s["y"] not in guards, r, -k)
+        guard, still = s["y"] in guards, s["kind"] in quiet
+        # a signal of the measurement's own; then, beside a guard that shows one, a reading of its own that shows
+        # none; the guard's signal; a reading that holds still; a guard that shows nothing
+        level = 4 if not still and not guard else 3 if guarded and s["kind"] == "flat" and not guard else \
+            2 if not still else 1 if not guard else 0
+        return (r >= 0, s["y"] not in parts, level, r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
     if primary is not None:
         primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
@@ -1910,8 +1918,17 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         issues.append("only some curves analysed: %s, spread from the first to the last (fit_run with where fits any "
                       "of the others)" % "; ".join(partly))
     findings = [s for s in series if s["kind"] not in ("tracking", "none")]
-    if rows and measures and series and findings and all(s["kind"] in ("flat",) for s in findings):
-        issues.append("no measured column shows a signal above the noise")
+    mine = [s for s in findings if s["y"] not in guards]   # the measurement's own readings, beside its guards
+    own = mine or findings
+    lit = list(dict.fromkeys(s["y"] for s in findings if mine and s["y"] in guards and s["kind"] not in quiet and
+                             rank.get(s["kind"], 0) >= 0))
+    # no signal of its own is never "no problems found": none at all, or a dead reading that leads beside a guard's
+    if rows and measures and series and own and (all(s["kind"] in ("flat",) for s in own) or
+                                                  (lit and primary is not None and primary["kind"] == "flat")):
+        dead = list(dict.fromkeys(s["y"] for s in own if s["kind"] == "flat"))
+        issues.append("%s show%s no signal above the noise; only %s, which guard%s the sweep, show%s one" % (
+            ", ".join(dead), "" if len(dead) > 1 else "s", ", ".join(lit), "" if len(lit) > 1 else "s",
+            "" if len(lit) > 1 else "s") if lit else "no measured column shows a signal above the noise")
     shown = issues[:1]   # a ratio's parts' own quirks (the counts falling as the sequence lengthens) come last,
     issues += said([s for s in series if s is not primary and s["y"] in parts])   # never in the headline
 
