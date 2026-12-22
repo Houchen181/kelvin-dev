@@ -25,8 +25,10 @@ plan (deviations); a step done by hand is kept in the lab's record by record_ste
 which steps were done on a sample, when, by whom, how their checks came out, and what is next."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -114,12 +116,43 @@ def with_changes(plan_text: str, changes: Dict[str, Any]) -> Tuple[str, List[str
     return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), out
 
 
+def _key(name: Any) -> str:
+    """A procedure's folder: its name in lower case, its letters and digits in any script kept (冷却, ü-messung), the
+    rest dashes; a long one cut, with a hash of the whole, so two that start alike stay two. A name of ASCII letters
+    alone, up to 48 of them, is its recipes.slug, as it always was. Before, 冷却's slug was empty and every such
+    procedure wrote into the procedures' own folder, each a version of the others, and none listed."""
+    key = re.sub(r"-+", "-", re.sub(r"[\W_]+", "-", str(name or "").strip().lower())).strip("-")
+    if not key:
+        return "procedure-" + hashlib.sha256(str(name or "").strip().encode("utf-8")).hexdigest()[:7]
+    if len(key) > 48:
+        return key[:40].strip("-") + "-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:7]
+    return key
+
+
 class ProcedureBook:
     def __init__(self, root: Any):
         self.root = Path(root)
 
     def _folder(self, name: str) -> Path:
-        return self.root / slug(name)
+        key, old = _key(name), slug(name)
+        # one kept before by its ASCII letters alone (Ü-Messung in messung, a long name cut at 48) stays where it is
+        if old and old != key and not (self.root / key).exists() and \
+                _key(self._named(self.root / old)) == key:
+            return self.root / old
+        held = self._named(self.root / key)
+        if held and _key(held) != key:   # that one's folder: Messung is another procedure
+            return self.root / ("%s-%s" % (key[:40], hashlib.sha256(key.encode("utf-8")).hexdigest()[:7]))
+        return self.root / key
+
+    @staticmethod
+    def _named(folder: Path) -> str:
+        """The name the latest version in a folder gives itself ("" for none)."""
+        try:
+            vs = json.loads((folder / "versions.json").read_text(encoding="utf-8"))
+            doc = yaml.safe_load((folder / ("v%d.yaml" % vs[-1]["version"])).read_text(encoding="utf-8"))
+            return str(doc.get("procedure") or "").strip()
+        except Exception:
+            return ""
 
     def versions(self, name: str) -> List[Dict[str, Any]]:
         try:
@@ -129,9 +162,11 @@ class ProcedureBook:
         return data if isinstance(data, list) else []
 
     def names(self) -> List[str]:
+        """The procedures kept, each by the name it gives itself (its folder's, should it not say)."""
         if not self.root.exists():
             return []
-        return sorted(p.name for p in self.root.iterdir() if p.is_dir() and (p / "versions.json").exists())
+        return sorted(self._named(p) or p.name for p in self.root.iterdir()
+                      if p.is_dir() and (p / "versions.json").exists())
 
     def text(self, name: str, version: int = 0) -> Tuple[str, int]:
         """A version's text (the latest when version is 0) and its number. KeyError: none."""

@@ -1224,8 +1224,15 @@ def canonical(address: str) -> str:
     # a serial port as Windows names it (\\.\COM7, COM7:) or as some write it in VISA (ASRLCOM7::INSTR)
     m = re.match(r"^(?:\\\\\.\\)?(?:ASRL)?COM(\d+):?(?:::INSTR)?$", a, re.I)
     if m:
-        return "ASRL%s::INSTR" % m.group(1)
+        return "ASRL%d::INSTR" % int(m.group(1))
     a = resource_name(lab_scripts.normalize(a)).upper()
+    # a number VISA reads as a number, its leading zeros too (GPIB0::024::INSTR is primary address 24, ASRL07 is COM7):
+    # once "not in this lab", and a person's yes let the script's own session reach the lab's source past the gate
+    a = re.sub(r"^(GPIB|ASRL|TCPIP|USB)0+(?=\d)", r"\1", a)
+    a = re.sub(r"::0+(?=\d)(\d+)::SOCKET$", r"::\1::SOCKET", a)
+    m = re.match(r"^GPIB(\d+)::(\d+)(?:::(\d+))?::INSTR$", a)
+    if m:
+        a = "GPIB%s::%d%s::INSTR" % (m.group(1), int(m.group(2)), "::%d" % int(m.group(3)) if m.group(3) else "")
     if re.match(r"^TCPIP\d*::[^:]+::(INST|HISLIP)\d+$", a):   # a LAN instrument's way in, ::INSTR left out
         a += "::INSTR"
     m = re.match(r"^USB(\d*)::(\w+)::(\w+)::([^:]+)(?:::(\d+))?(?:::(INSTR|RAW))?$", a)
@@ -1233,8 +1240,8 @@ def canonical(address: str) -> str:
         try:
             # ::RAW reaches the same device as ::INSTR: one instrument, whichever way the script opens it
             return "USB%s::0X%04X::0X%04X::%s%s::INSTR" % (m.group(1) or "0", int(m.group(2), 0), int(m.group(3), 0),
-                                                         m.group(4), "::" + m.group(5) if m.group(5) not in (None, "0")
-                                                         else "")
+                                                         m.group(4), "::%d" % int(m.group(5)) if m.group(5) and
+                                                         int(m.group(5)) else "")
         except ValueError:
             return a
     m = re.match(r"^TCPIP::(.+)$", a)   # VISA's board 0, left out
@@ -1328,6 +1335,14 @@ def _real_port(address: str) -> Optional[str]:
     except (OSError, ValueError):
         return None
     return real if real.startswith("/dev/") else None
+
+
+def _alias(address: str) -> bool:
+    """Whether a name a script opens with pyvisa is no address at all (SMU2400: an alias the VISA library looks up),
+    rather than one outside the lab."""
+    a = (address or "").strip()
+    return bool(a) and "::" not in a and "://" not in a and \
+        not re.match(r"^(?:\\\\[.?]\\|/|(?:COM|ASRL|LPT)\d+:?$)", a, re.I)
 
 
 def _lan(address: str) -> Optional[Tuple[str, str]]:
@@ -1645,6 +1660,11 @@ def read_ahead(lab: Any, path: Path, source: str, action: str = "", module: str 
                                % e)
             return found
     found.libraries = list(dict.fromkeys(found.libraries))
+    starts = _programs(source)
+    if starts:   # the card said nothing of them, while what a program sends reaches past the gate
+        found.notes.append("it starts other programs (%s): a Python among them loads Kelvin's stand-in too, so its "
+                           "instruments go through the gate (one that can't asks first); what any other program sends "
+                           "to an instrument goes past the gate, where Kelvin can't check it" % ", ".join(starts))
     for si in survey.instruments:
         if not si.address:
             found.notes.append("it opens an instrument at an address it works out as it runs (%s): Kelvin matches it "
@@ -1669,6 +1689,25 @@ def read_ahead(lab: Any, path: Path, source: str, action: str = "", module: str 
     if experiment.is_experiment(source):
         _read_experiment(lab, found, source, action)
     return found
+
+
+def _programs(source: str) -> List[str]:
+    """How a script starts other programs, read from its text: subprocess, os.system and the like ([]: none)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    found: List[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += ["subprocess" for a in node.names if a.name.partition(".")[0] == "subprocess"]
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess" and not node.level:
+            found.append("subprocess")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "os" and \
+                (node.attr in ("system", "popen", "startfile", "posix_spawn", "posix_spawnp") or
+                 node.attr.startswith(("spawn", "exec"))):
+            found.append("os." + node.attr)
+    return list(dict.fromkeys(found))
 
 
 def _note_command(found: Found, name: str, inst: Any, text: str, values: Dict[str, List[float]]) -> None:
@@ -2397,8 +2436,8 @@ class _Job:
         else:
             import signal
             try:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-            except OSError:
+                os.killpg(self.proc.pid, getattr(signal, "SIGKILL", 9))
+            except OSError:   # none of it left
                 pass
 
     def close(self) -> None:
@@ -2406,6 +2445,8 @@ class _Job:
             self._k32.TerminateJobObject(self.handle, 1)   # nothing the script started outlives its run
             self._k32.CloseHandle(self.handle)
             self.handle = None
+        elif os.name != "nt":   # nor elsewhere: its process group (a program it left running held on to its port)
+            self.end()
 
 
 RECV_BYTES = 1 << 20   # what the script's stand-in sends is read a megabyte at a time
@@ -3201,8 +3242,8 @@ class ScriptRun:
             return self._open(str(msg.get("address") or ""), str(msg.get("kind") or "visa"))
         if op == "lookup":   # is this address a lab instrument? (pyvisa's resource_info); nothing opens
             return {"instrument": lab_name(self.lab, str(msg.get("address") or ""))}
-        if op == "past":     # a way past the stand-ins its own process took (a raw socket, a device file)
-            return self._past(str(msg.get("address") or ""), str(msg.get("how") or ""))
+        if op == "past":     # a way past the stand-ins its own process took (a raw socket, a device file, a program)
+            return self._past(str(msg.get("address") or ""), str(msg.get("how") or ""), str(msg.get("why") or ""))
         if op == "command":
             return self._command(msg)
         if op in ("read", "read_raw", "read_bytes"):
@@ -3312,8 +3353,12 @@ class ScriptRun:
             raise _Refuse(FENCE_REFUSED % ("opening %s, outside the lab" % address))
         if kind == "socket" and _plain_host(address):
             return {}   # a socket that reaches no lab instrument, in a run a person approved
+        said = outside(self.lab, address)
+        if kind == "visa" and _alias(address):   # never "not in this lab": it may be a lab instrument's other name
+            said = ("%s, a name Kelvin can't read as an address (a VISA alias, as NI MAX keeps them, may name a lab "
+                    "instrument): Kelvin can't tell which instrument it is, nor check what it sends there" % address)
         request = ApprovalRequest("Let %s open %s?" % (self.prep.name, address), [
-            "%s opens %s, so it runs as the script wrote it" % (self.prep.name, outside(self.lab, address))])
+            "%s opens %s, so it runs as the script wrote it" % (self.prep.name, said)])
         if not self._ask(request):
             raise _Refuse("declined: %s may not open %s%s" % (self.prep.name, address,
                                                                " (%s)" % request.note if request.note else ""))
@@ -3323,15 +3368,18 @@ class ScriptRun:
         self.passed.append(address)
         return {}
 
-    def _past(self, address: str, how: str) -> Dict[str, Any]:
+    def _past(self, address: str, how: str, why: str = "") -> Dict[str, Any]:
         """A way to an address past the stand-ins that the script's own process took (kelvin_shim._guard, in a run a
         person approved; how: socket.connect, socket.sendto, socket.sendmsg, device, visa): to a lab instrument, or
         another way into one (same_device, the Prologix adapter one is behind), it is refused and the run ends, as the
         gate never sees what goes there (a review of 2026-11-15: a raw _socket sent SLVL 4.5 to the lab's lock-in,
         and commands.jsonl had no record of it); any other goes as the stand-in's own way would (_open: a socket that
-        reaches no lab instrument, a device or address outside the lab once a person allows it)."""
+        reaches no lab instrument, a device or address outside the lab once a person allows it). how program: a program
+        it starts that won't load the stand-in (address: its command line; why: why not), which a person allows."""
         if self.rehearsal:
             raise _Refuse("refused: a rehearsal reaches only the simulated lab, not %s" % address)
+        if how == "program":
+            return self._program(address, why)
         way = (_lab_device(self.lab, address) if how == "device" else lab_name(self.lab, address)) or \
             same_device(self.lab, address) or ", ".join(behind(self.lab, address))
         if way:
@@ -3342,6 +3390,25 @@ class ScriptRun:
         if how.startswith("socket."):
             return self._open(address, "socket")
         return self._open(address, "device" if how == "device" else "visa")
+
+    def _program(self, line: str, why: str) -> Dict[str, Any]:
+        """A program the script starts that won't load Kelvin's stand-in (kelvin_shim._guard: a Python started with -I,
+        -E or -S, an embeddable one, one whose environment was read before the stand-in could be put in it): what it
+        sends to an instrument skips the gate, so a person is asked, once for each command line. In a run auto mode
+        approved nobody's yes covers it (its fence refuses programs anyway)."""
+        if line in self.allowed:
+            return {}
+        if self.auto:
+            raise _Refuse(FENCE_REFUSED % ("starting %s" % line))
+        request = ApprovalRequest("Let %s start %s?" % (self.prep.name, line), [
+            "%s starts %s: %s, so what it sends to the lab's instruments skips the safety gate, and Kelvin can't check "
+            "it" % (self.prep.name, line, why or "it doesn't load Kelvin's stand-in")])
+        if not self._ask(request):
+            raise _Refuse("declined: %s may not start %s%s" % (self.prep.name, line,
+                                                               " (%s)" % request.note if request.note else ""))
+        self.allowed.add(line)
+        self.passed.append(line)
+        return {}
 
     def _library(self, module: str) -> Dict[str, Any]:
         """A maker's library the reading missed (one another loads, as pylablib loads pyusb and nidaqmx, or an import
@@ -3485,8 +3552,11 @@ class ScriptRun:
     def _environ(self, port: int, run_dir: Path) -> Dict[str, str]:
         from .envs import clean_environ
         env = activated(self.prep.python.command, clean_environ())   # a conda environment's, as conda activate has it
+        # KELVIN_SOURCE: the text that runs (script.py), which a process of a pool (multiprocessing's spawn) runs too,
+        # never the file read again (kelvin_shim._patch_spawn); KELVIN_MODULE: the module it runs as, python -m's way
         env.update(KELVIN_IPC="127.0.0.1:%d" % port, KELVIN_IPC_TOKEN=self.token, KELVIN_RUN_DIR=str(run_dir),
                    KELVIN_SCRIPT=str(self.prep.path), KELVIN_ACTION=self.prep.action, MPLBACKEND="Agg",
+                   KELVIN_SOURCE=str(run_dir / "script.py"), KELVIN_MODULE=self.prep.module or "",
                    PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
         from .sandbox import RUNNER   # run_python's sandbox, whose refusals a fenced run shares (KELVIN_SANDBOX)
         if self.rehearsal:   # its own folder for what Matplotlib keeps, and no bytecode written beside the lab's code
