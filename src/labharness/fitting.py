@@ -290,6 +290,27 @@ def _step(np: Any, x: Any) -> float:
     return float(np.median(d)) if d.size else 1.0
 
 
+CENTER_OF = {"fwhm": "x0", "w1": "x1", "w2": "x2"}   # a line's width, and the parameter that says where it is
+
+
+def local_step(np: Any, x: Any, center: float, width: float) -> float:
+    """The step between points where a line at `center`, `width` wide, lies: the median step among the points within
+    a width of its center, and the two each side of it. A segmented sweep, or a values: list denser near the line,
+    has its fine step there: a line 90 kHz wide sampled every 25 kHz inside a sweep stepped by 100 kHz elsewhere
+    "followed a single point" against the whole sweep's median step."""
+    u = np.unique(np.asarray(x, dtype=float))   # sorted
+    u = u[np.isfinite(u)]
+    if u.size < 2:
+        return 1.0
+    if not (math.isfinite(center) and math.isfinite(width)):
+        return _step(np, u)
+    k = int(np.searchsorted(u, center))
+    lo = max(0, min(int(np.searchsorted(u, center - abs(width))), k - 2))
+    hi = min(u.size, max(int(np.searchsorted(u, center + abs(width), "right")), k + 2))
+    d = np.diff(u[lo:hi])
+    return float(np.median(d)) if d.size else _step(np, u)
+
+
 def _peak(np: Any, x: Any, y: Any) -> Tuple[float, float, float, float, int]:
     """(background, amplitude, center, FWHM, index) of the largest excursion from the edges' level."""
     n = y.size
@@ -1210,10 +1231,14 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
     lo, hi = float(x.min()), float(x.max())
     for name in ("fwhm", "w1", "w2"):
         prm = values.get(name)
-        if model.name not in PEAK_MODELS or not prm or prm["held"] or not step <= abs(prm["value"]) < 2 * step:
+        if model.name not in PEAK_MODELS or not prm or prm["held"]:
+            continue
+        here = local_step(np, x, values[CENTER_OF[name]]["value"], prm["value"]) if CENTER_OF[name] in values \
+            else step
+        if not here <= abs(prm["value"]) < 2 * here:
             continue   # (narrower than one step: the fit failed, _failed)
         out["warnings"].append("%s is only %.1f steps between points: under-resolved, use a finer step"
-                               % (name, abs(prm["value"]) / step))
+                               % (name, abs(prm["value"]) / here))
     f = values.get("f")
     if model.name == "damped_cosine" and f and f["value"] > 0:
         if f["value"] * step > 0.25:
@@ -1232,7 +1257,8 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
 def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optional[str]:
     """Why a fit is no result, or None: it did not converge, the data can't fix its parameters, it fits worse than
     a flat line, or what it is for (a width, a time, a place: the model's `must`) is not determined by the data: a
-    line narrower than the step between points follows a single one (a noise spike's "Q of 3e5")."""
+    line narrower than the step between points where it lies (local_step) follows a single one (a noise spike's "Q
+    of 3e5")."""
     if not sol.converged:
         return "it did not converge"
     if sol.rank < len(out["free"]):
@@ -1244,13 +1270,14 @@ def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optiona
         return "it fits worse than a flat line"
     np = _np()
     span = float(np.ptp(x)) or 1.0
-    step = _step(np, x) if x.size > 1 else 0.0
+    values = {p["name"]: p["value"] for p in out["params"]}
     for p in free:
         if p["name"] not in model.must:
             continue
         if (p["error"] > span) if p["name"] in LOCATIONS else (p["error"] > abs(p["value"])):
             return "%s is not determined by the data (%s)" % (p["name"], fmt(p["value"], p["error"], p["unit"]))
-        if model.name in PEAK_MODELS and p["name"] in ("fwhm", "w1", "w2") and abs(p["value"]) < step:
+        if model.name in PEAK_MODELS and p["name"] in CENTER_OF and x.size > 1 and \
+                abs(p["value"]) < local_step(np, x, values.get(CENTER_OF[p["name"]], math.nan), p["value"]):
             return "%s is narrower than the step between points: the fit follows a single point, so the width%s is " \
                    "not measured" % (p["name"], " (and Q)" if out.get("x_unit") == "Hz" else "")
     return None

@@ -5,6 +5,7 @@ after a breakdown, to extend a leakage test and to resweep a 2009 log; a flat ru
 wiring"; a guarded leakage lost the headline to a flat thermometer; a Rabi was a parabola; unweighted fits judged
 themselves with a unit-dependent chi²; and a counter window past the end of its laser pulse passed the checks."""
 import math
+import re
 
 import pytest
 
@@ -64,6 +65,26 @@ def test_a_forced_lorentzian_on_noise_limited_rows_is_no_result_and_no_trend():
     assert a["trends"][0].startswith("from vna.power = -40 dBm to -20 dBm"), a["trends"]
     assert "noise-limited at -80 dBm, -70 dBm, -60 dBm: average more" in a["trends"][0], a["trends"]
     assert a["assessment"].startswith("vna.S21 has a peak"), a["assessment"]
+
+def test_a_trend_says_why_each_row_has_no_fit():
+    """A T1 against temperature, a forced exponential, tau swept to 100 µs: at 4 K (T1 3 ms) 'no fit (R² 0.485)', and
+    the trend '...; noise-limited at 4 K: average more'. Those points aren't noisy: the decay outlasts the sweep."""
+    rng = np.random.default_rng(3)
+    rows = []
+    for temp, t1 in ((4.0, 3e-3), (6.0, 2e-3), (10.0, 40e-6), (20.0, 20e-6), (30.0, 10e-6)):
+        for tau in np.linspace(0, 100e-6, 41):
+            rows.append({"i": len(rows), "temp.T": temp, "pg.tau": tau,
+                         "counter.contrast": 1 - 0.1 * (1 - math.exp(-tau / t1)) + rng.normal(0, 0.001)})
+    a = analyze_run(rows, [{"key": "temp.T", "unit": "K", "kind": "instrument"}] + TAU,
+                    [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
+                    {"status": "done", "points": len(rows), "protocol": "t1"}, force="exponential")
+    (trend,) = a["trends"]
+    where = re.search(r"; at (4 K(, 6 K)?) the decay is longer than the sweep: extend pg.tau", trend)
+    assert where and "noise-limited" not in trend, trend
+    assert a["next"] == "Extend pg.tau at temp.T = %s: the decay there is longer than the sweep." % where.group(1), \
+        a["next"]
+    by = {s["group"]: s for s in a["series"]}
+    assert by["temp.T = 4 K"]["limited"] == "beyond" and "100 µs sweep" in by["temp.T = 4 K"]["summary"]
 
 # ------------------------------------------------------------------ A3: an echo's per-window counts are no T2
 
@@ -259,6 +280,32 @@ def test_a_power_sweeps_resonance_is_never_a_parabola_nor_two_lines_made_of_nois
     assert len({s["fit"]["model"] for s in a["series"] if s.get("fit")}) == 1
 
 
+def narrow_vna_sweep(noises, seed=0):
+    """Priya's res_power_sweep window: the test lab's line (25 dB on -40 dB, 2 MHz wide in dB) over 4 MHz in 401
+    points, each power's noise in dB."""
+    rng = np.random.default_rng(seed)
+    f = np.linspace(3.998e9, 4.002e9, 401)
+    line = -40 + 25 / (1 + (2 * (f - 4e9) / 2e6) ** 2)
+    return [{"i": i, "vna.power": p, "vna.S21": (line + rng.normal(0, noise, f.size)).tolist(),
+             "vna.S21.axis": [3.998e9, 4.002e9]} for i, (p, noise) in enumerate(noises)]
+
+
+@pytest.mark.parametrize("seed", [3, 4, 5])
+def test_a_power_sweeps_noisy_rows_are_noise_limited_and_the_next_step_says_average(seed):
+    """Priya's res_power_sweep: -40 dBm 'structured: maximum -11.53 dB at 4 GHz; minimum -38.07 dB at 4.002 GHz' (the
+    noise's own extremes), the trend over -30…-20 dBm only, and 'next: Nothing changes with vna.power over this range:
+    widen it, or try another parameter.' The low powers are noise-limited: average there."""
+    rows = narrow_vna_sweep([(-80, 5.0), (-60, 5.0), (-40, 1.5), (-30, 0.5), (-20, 0.15)], seed=seed)
+    a = analyze_run(rows, POWER, [S21], {"status": "done", "points": 5})
+    by = {s["group"].split(" = ")[1]: s for s in a["series"]}
+    assert by["-40 dBm"]["kind"] == "steady" and "noise-limited" in by["-40 dBm"]["summary"], by["-40 dBm"]["summary"]
+    assert not any(s["kind"] == "structured" for s in a["series"]), [s["kind"] for s in a["series"]]
+    (trend,) = a["trends"]
+    assert "noise-limited at -80 dBm, -60 dBm, -40 dBm: average more" in trend, trend
+    assert a["next"].startswith("Average longer at vna.power = -80 dBm, -60 dBm, -40 dBm") and "widen" not in \
+        a["next"], a["next"]
+
+
 def test_an_odmr_dip_is_a_lorentzian_told_by_its_linewidth_and_contrast_not_a_q():
     """Lindqvist's CW ODMR: 'counter.contrast has a dip … (FWHM 10.56 ± 0.52 MHz; gaussian fit, R² 0.928), Q ≈ 272'."""
     rng = np.random.default_rng(6)
@@ -337,6 +384,66 @@ def test_a_forced_exponential_that_describes_nothing_is_never_resolved():
             continue
         assert s["kind"] == "no fit" and "the exponential fit doesn't describe these data" in s["summary"], s["summary"]
         assert "resolved" not in a["next"] and "Gs" not in a["assessment"], a["next"]
+    a = analyze_run(line, axes, measure, {"status": "done", "points": 76}, force="exponential")
+    (s,) = a["series"]   # Kenji's read "its 1/e scale (9.433e+06 Gs) lies far beyond the sweep (105.4 ps)"
+    assert re.search(r"its 1/e scale is (over 10\^\d+|\d+) times the 100 ps sweep: no decay", s["summary"]), \
+        s["summary"]
+    assert a["next"].startswith("These data were imported"), a["next"]
+    a = analyze_run(rows, axes, measure, {"status": "done", "points": 76}, force="exponential")
+    (s,) = a["series"]   # a rise, then a decay: a decay from the first point misses it, whatever R² noise allows
+    assert s["kind"] == "no fit" and "runs in long stretches" in s["summary"], s["summary"]
+
+
+def test_a_chosen_model_on_noisy_points_it_describes_gives_its_numbers():
+    """analyze_run(model='exponential') on a noisy T1 (τ 20 µs, 200 points) was 'no fit: it tells only 30% of the
+    curve (R² 0.295)' while the automatic analysis gave τ = 20.5 ± 5.4 µs; a forced Lorentzian on 801 noisy points
+    (962 ± 60 mV, FWHM 1.06 ± 0.11 MHz) 'no fit (R² 0.316)'. Noise keeps R² low under the right model."""
+    rng = np.random.default_rng(21)
+    t = np.linspace(0, 100e-6, 200)
+    y = 1 - 0.05 * (1 - np.exp(-t / 20e-6)) + rng.normal(0, 0.025, t.size)
+    rows = [{"i": i, "pg.tau": a, "counter.contrast": float(b)} for i, (a, b) in enumerate(zip(t, y))]
+    a = analyze_run(rows, TAU, [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
+                    {"status": "done", "points": 200, "protocol": "t1"}, force="exponential")
+    (s,) = a["series"]
+    assert s["kind"] == "relaxation" and s["params"]["τ"][0] == pytest.approx(20e-6, abs=2 * s["params"]["τ"][1])
+    f = np.linspace(-5e6, 5e6, 801)
+    v = 1 / (1 + (2 * f / 1e6) ** 2) + rng.normal(0, 0.35, f.size)
+    a = analyze_run([{"i": i, "f": x, "v": float(z)} for i, (x, z) in enumerate(zip(f, v))],
+                    [{"key": "f", "unit": "Hz", "kind": "instrument"}], [{"key": "v", "unit": "V", "kind": "scalar"}],
+                    {"status": "done", "points": 801}, force="lorentzian")
+    (s,) = a["series"]
+    assert s["kind"] == "peak" and s["params"]["FWHM"][0] == pytest.approx(1e6, rel=0.3), s["summary"]
+    noise = rng.normal(0, 0.35, f.size)   # on noise alone it still gives nothing
+    a = analyze_run([{"i": i, "f": x, "v": float(z)} for i, (x, z) in enumerate(zip(f, noise))],
+                    [{"key": "f", "unit": "Hz", "kind": "instrument"}], [{"key": "v", "unit": "V", "kind": "scalar"}],
+                    {"status": "done", "points": 801}, force="lorentzian")
+    assert a["series"][0]["kind"] == "no fit", a["series"][0]["summary"]
+
+
+def test_a_line_sampled_finely_inside_a_coarse_sweep_is_measured_not_a_single_point():
+    """Points 100 kHz apart over ±5 MHz, 25 kHz apart over ±0.5 MHz (a segmented VNA sweep), a line 90 kHz wide:
+    fit_run 'FAILED: fwhm is narrower than the step between points: the fit follows a single point' at R² 0.9986, and
+    analyze_run 'no fit ... under the 100 kHz step': the median step is the coarse one."""
+    rng = np.random.default_rng(3)
+    x = np.concatenate([np.linspace(-5e6, -0.6e6, 45), np.linspace(-0.5e6, 0.5e6, 41), np.linspace(0.6e6, 5e6, 45)])
+    y = 1 + 4 / (1 + (2 * x / 90e3) ** 2) + rng.normal(0, 0.02, x.size)
+    r = fitting.fit(fitting.MODELS["lorentzian"](), x, y, x_unit="Hz", y_unit="V")
+    assert r["failed"] is None and not fitting.fit_text(r)[0].startswith("FAILED"), r["failed"]
+    rows = [{"i": i, "f": a, "v": float(b)} for i, (a, b) in enumerate(zip(x, y))]
+    for force in (None, "lorentzian"):
+        a = analyze_run(rows, [{"key": "f", "unit": "Hz", "kind": "instrument"}],
+                        [{"key": "v", "unit": "V", "kind": "scalar"}], {"status": "done", "points": len(rows)},
+                        force=force)
+        (s,) = a["series"]
+        assert s["kind"] == "peak" and s["params"]["FWHM"][0] == pytest.approx(90e3, rel=0.05), (force, s["summary"])
+    spike = rng.normal(0, 1, x.size)   # a noise spike in the fine part still follows one point of it
+    spike[72:75] += [4.5, 30, 3.6]
+    r = fitting.fit(fitting.MODELS["lorentzian"](), x, spike, x_unit="Hz")
+    assert r["failed"] and "narrower than the step" in r["failed"], r["failed"]
+    a = analyze_run([{"i": i, "f": a, "v": float(b)} for i, (a, b) in enumerate(zip(x, spike))],
+                    [{"key": "f", "unit": "Hz", "kind": "instrument"}], [{"key": "v", "unit": "V", "kind": "scalar"}],
+                    {"status": "done", "points": len(x)}, force="lorentzian")
+    assert "under the 25 kHz step there" in a["series"][0]["summary"], a["series"][0]["summary"]
 
 # ------------------------------------------------------------------ A12a: a tool's reply says it left rows out
 

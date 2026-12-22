@@ -528,6 +528,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     span = float(np.ptp(ys_s))
     reach = float(xs_s[-1] - xs_s[0])   # the sweep's own range along x
     sigma = noise_estimate(ys_s)
+    out["scatter"] = sigma   # its point-to-point noise as recorded: a row lost in noise, told apart (_trend)
     steps = np.abs(np.diff(xs_s))
     steps = steps[steps > 0]
     step = float(np.median(steps)) if steps.size else 0.0
@@ -650,10 +651,16 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     def r2_shown(f: Dict[str, Any]) -> float:   # R² on the values as recorded (dB too): comparable across models
         return f.get("r2_db", f["r2"])
 
-    def stands_out(a: float, ea: float, w: float) -> bool:
+    def spacing(c: float, w: float) -> float:
+        """The step between points where a line at c, w wide, lies: a segmented sweep's (or a values: list's) fine
+        step near the line, not the median of the whole sweep (0 for a curve without steps)."""
+        from .fitting import local_step
+        return local_step(np, xs_s, c, w) if step else 0.0
+
+    def stands_out(a: float, ea: float, w: float, c: float) -> bool:
         """A peak or dip, not noise: more than one point wide, and its height above what noise reaches somewhere
         along a sweep of this many line widths (look-elsewhere)."""
-        if a == 0 or not ea > 0 or (step and w < step):
+        if a == 0 or not ea > 0 or (step and w < spacing(c, w)):
             return False
         return abs(a) / ea >= 3 + math.sqrt(2 * math.log(trials(w)))
 
@@ -680,7 +687,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             return False
         b, a, c, w = f["values"]
         good = f["r2"] >= 0.98 or near(f) or (told(f) and r2_shown(f) >= 0.75 and abs(a) > 5 * f["errors"][1])
-        return good and w > 0 and inside(c) and stands_out(a, f["errors"][1], w)
+        return good and w > 0 and inside(c) and stands_out(a, f["errors"][1], w, c)
 
     def double_ok(f: Optional[Dict[str, Any]]) -> bool:
         """Two lines of one kind (two dips or two peaks), each standing out inside the sweep, with a valley between
@@ -691,7 +698,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             return False
         b, a1, c1, w1, a2, c2, w2 = f["values"]
         e = f["errors"]
-        each = all(0 < w <= reach and inside(c) and stands_out(a, ea, w)
+        each = all(0 < w <= reach and inside(c) and stands_out(a, ea, w, c)
                    for a, ea, c, w in ((a1, e[1], c1, w1), (a2, e[4], c2, w2)))
         single = max((candidates[m] for m in PEAKS if m in candidates), key=lambda g: g["r2"], default=None)
         better = single is None or _p_more(single, f, n) * trials(min(w1, w2)) < 1e-3   # lines: fitted to every point
@@ -746,8 +753,8 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     def possible() -> str:
         """The strongest line short of standing out (4σ and more): worth a longer look, though not a finding."""
         weak = [(abs(f["values"][1]) / f["errors"][1], f) for f in (candidates.get(m) for m in PEAKS)
-                if f and f["errors"][1] > 0 and inside(f["values"][2]) and (not step or f["values"][3] >= step)
-                and f["values"][3] <= reach]
+                if f and f["errors"][1] > 0 and inside(f["values"][2]) and
+                (not step or f["values"][3] >= spacing(f["values"][2], f["values"][3])) and f["values"][3] <= reach]
         z, f = max(weak, key=lambda zf: zf[0], default=(0.0, None))
         osc = candidates.get("oscillation")
         if expect == "oscillation" and osc and osc["errors"][1] > 0 and osc["values"][1] >= 3 * osc["errors"][1] \
@@ -783,30 +790,58 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         look = n / 4 if m == "oscillation" else trials(width) if width else 1.0
         return _p_more(lin, dict(f, r2=r2_shown(f)), n) * look * len(candidates) < 1e-5
 
-    def unfounded(f: Dict[str, Any]) -> str:
-        """Why a shape the person chose (force) is no result on these points, in words; "" when it is one. A line
-        that follows a single point (a noise spike's "Q of 9.5e5" and "under-resolved: use a step ≤ 838 Hz"), or whose
-        power goes below zero; a decay whose 1/e scale lies far beyond the sweep; a shape a flat line fits about as
-        well, or that tells little of the curve (a noise-limited row's center "shifting" 251 kHz, a pump-probe trace's
-        "exponential" at R² 0.000, "resolved")."""
-        m, v = f["model"], f["values"]
-        widths = [v[3]] if m in PEAKS else [v[3], v[6]] if m == "double_lorentzian" else []
-        if step and any(w < step for w in widths):
-            return "the fit follows a single point (FWHM %s, under the %s step)" % (si(min(widths), x_unit),
-                                                                                   si(step, x_unit))
+    def unfounded(f: Dict[str, Any]) -> Tuple[str, str]:
+        """Why a shape the person chose (force) is no result on these points: (what kind of reason, in words), ("",
+        "") when it is one. The kind says what would help: "noise" (more averaging), "beyond" (a longer sweep) or
+        "model" (another shape). A line that follows a single point (a noise spike's "Q of 9.5e5" and "under-resolved:
+        use a step ≤ 838 Hz"), or whose power goes below zero; a decay whose 1/e scale lies far beyond the sweep; a
+        shape a flat line fits about as well (a noise-limited row's center "shifting" 251 kHz, a pump-probe trace's
+        "exponential" at R² 0.000, "resolved"), or whose own numbers the points leave undetermined (a width, a time, a
+        place: as fitting's FAILED). A low R² alone is no reason: noisy points keep it low under the right model (a T1
+        at R² 0.30 with τ = 20.5 ± 5.4 µs, a Lorentzian's 962 ± 60 mV line at R² 0.32)."""
+        m, v, e = f["model"], f["values"], f["errors"]
+        lines = [(v[2], e[2], v[3], e[3])] if m in PEAKS else \
+            [(v[2], e[2], v[3], e[3]), (v[5], e[5], v[6], e[6])] if m == "double_lorentzian" else []
+        thin = [(c, w) for c, _, w, _ in lines if step and w < spacing(c, w)]
+        if thin:   # narrower than the step between the points where it lies (a segmented sweep's fine one there)
+            c, w = min(thin, key=lambda cw: cw[1])
+            return "noise", "the fit follows a single point (FWHM %s, under the %s step there)" % (
+                si(w, x_unit), si(spacing(c, w), x_unit))
         if m in LINES and not physical(f):
-            return "its power fits below zero"
-        if m == "exponential" and v[2] > 10 * reach:   # a straight line, bent a hair ("by 1/e over 9.4e+06 Gs")
-            return "its 1/e scale (%s) lies far beyond the sweep (%s): no decay is measured" % (si(v[2], x_unit),
-                                                                                           si(reach, x_unit))
+            return "model", "its power fits below zero"
+        if m == "exponential" and v[2] > 10 * reach:   # a straight line, bent a hair (by 1/e over "9.4e+06 Gs" of ps)
+            ratio = v[2] / reach
+            times = "%.0f times" % ratio if ratio < 1e3 else "over 10^%d times" % int(math.floor(math.log10(ratio)))
+            return "beyond", "its 1/e scale is %s the %s sweep: no decay is measured" % (times, si(reach, x_unit))
+        widths = [w for _, _, w, _ in lines]
         look = n / 4 if m == "oscillation" else trials(min(widths)) if widths else \
             trials(v[3]) if m == "step" else 1.0
         p = _p_flat(dict(f, r2=r2_shown(f)), n, look)
         if p > 1e-3:
-            return "a flat line fits these points about as well (p = %.2g, above Kelvin's 1-in-1000 threshold)" % p
-        if r2_shown(f) < 0.5:
-            return "it tells only %.0f%% of the curve (R² %.3f)" % (max(0.0, 100 * r2_shown(f)), r2_shown(f))
-        return ""
+            return "noise", "a flat line fits these points about as well (p = %.2g, above Kelvin's 1-in-1000 " \
+                            "threshold)" % p
+        if r2_shown(f) < 0.5:   # little of the curve told: noise, or a shape that misses it (a rise, then a decay)
+            with np.errstate(all="ignore"):
+                rest = ys_s - _fit_at(f, xs_s)
+            if _runs_z(rest[np.isfinite(rest)]) < -3:
+                return "model", "what it leaves runs in long stretches, so the shape misses the curve (R² %.3f)" \
+                    % r2_shown(f)
+        # what the shape is for: (its name, value, error, unit, a place along x)
+        must = [("center", c, ec, x_unit, True) for c, ec, _, _ in lines] + \
+            [("FWHM", w, ew, x_unit, False) for _, _, w, ew in lines]
+        if m == "exponential":
+            must.append(("time constant" if timed else "1/e scale", v[2], e[2], x_unit, False))
+        elif m == "oscillation":
+            must.append(("frequency", v[2], e[2], "Hz" if timed else _per("", x_unit), False))
+        elif m == "step":
+            must.append(("midpoint", v[2], e[2], x_unit, True))
+        for name, value, err, unit, place in must:
+            if not (err <= (reach if place else abs(value))):   # (an error of NaN too)
+                if m == "exponential" and value > reach / 2:   # a T1 of 3 ms swept to 100 µs: more averaging won't
+                    return "beyond", "its %s (%s) is not determined by the points: the decay outlasts the %s " \
+                                     "sweep" % (name, _fmt_pm(value, err, unit), si(reach, x_unit))
+                return "noise", "its %s is not determined by the points (%s)" % (name, _fmt_pm(value, err, unit))
+        return "", ""
 
     # only on a curve whose shapes were fitted to every point (a longer one's are fitted to a decimated copy)
     missed = bool(lin) and force is None and xd.size == n and lin["r2"] < 0.98 and \
@@ -874,14 +909,15 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         return out
 
     best_peak = max((candidates[m] for m in PEAKS if m in candidates), key=lambda f: f["r2"], default=None)
-    if chosen is None and best_peak and step and best_peak["values"][3] < step and \
+    if chosen is None and best_peak and step and \
+            best_peak["values"][3] < spacing(best_peak["values"][2], best_peak["values"][3]) and \
             inside(best_peak["values"][2]) and _height(best_peak) > 5 * max(sigma, 1e-300):
         # one point apart from the rest: a glitch, or a feature narrower than the step (not a fitted peak)
         k = int(np.argmax(np.abs(ys_s - np.median(ys_s))))
         out["flags"].append("one point stands out: %s = %s at %s = %s, narrower than the step %s (a glitch, or a "
                             "feature finer than the sweep: refine around it to tell)"
                             % (y_name, si(float(ys_s[k]), y_unit), x_name, si(float(xs_s[k]), x_unit),
-                               si(step, x_unit)))
+                               si(spacing(best_peak["values"][2], best_peak["values"][3]), x_unit)))
 
     if chosen is None and force is None and lin and abs(lin["values"][1]) < 3 * lin["errors"][1] \
             and max(f["r2"] for m, f in candidates.items() if m not in ("double_lorentzian", "step")) < 0.75:
@@ -920,6 +956,15 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         diffs = np.diff(ys_s)
         up = float((diffs > 0).sum()) / max(1, diffs.size)
         k_max, k_min = int(np.argmax(ys_s)), int(np.argmin(ys_s))
+        if resonance and force is None and 0.15 < up < 0.85:
+            # a resonance whose line isn't found in noise this large: noise-limited, its possible line said, never
+            # the noise's own extremes (a power sweep's -40 dBm row: "max -11.53 dB at 4 GHz, min -38.07 dB at
+            # 4.002 GHz")
+            constant(sigma or _mad_sigma(ys_s), possible() or "no line stands out of the noise (%s rms): average "
+                     "longer to find one" % si(sigma, y_unit))
+            out["summary"] = "%s is noise-limited (%s rms): no line clear enough of it to fit" % (y_name,
+                                                                                               si(sigma, y_unit))
+            return out
         if up >= 0.85 or up <= 0.15:
             out["kind"] = "monotonic"
             out["summary"] = "%s %s monotonically from %s to %s over %s %s to %s" % (
@@ -947,9 +992,10 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     if on_power:   # the model drawn in the curve's own dB
         fit_y = [10 * math.log10(v) if v > 0 else None for v in fit_y]
     out["fit"] = {"model": chosen["model"], "r2": chosen["r2"], "x": chosen["curve"]["x"], "y": fit_y}
-    why = unfounded(chosen) if force in MODELS else ""
+    cause, why = unfounded(chosen) if force in MODELS else ("", "")
     if why:   # drawn, as asked for, but no result: never a row's numbers, a trend's or the run's
         out["kind"] = "no fit"
+        out["limited"] = cause   # what would help: more averaging, a longer sweep, another shape (_trend says)
         out["summary"] = "%s: the %s fit doesn't describe these data: %s" % (y_name, force, why)
         res("noise (rms)", sigma, None, y_unit)
         return out
@@ -1156,12 +1202,14 @@ def _double_starts(np: Any, single: Dict[str, Any], x: Any, y: Any) -> List[List
 
 def _width_flags(out: Dict[str, Any], lines: Sequence[Tuple[float, float]], step: float, xs: Any,
                  x_unit: str) -> None:
-    """A line narrower than a few steps (with where to refine, in digits that tell the ends apart), or one that
-    reaches past the sweep."""
+    """A line narrower than a few steps where it lies (with where to refine, in digits that tell the ends apart), or
+    one that reaches past the sweep."""
+    from .fitting import local_step
     for c, w in lines:
-        if step and w < 4 * step:
+        here = local_step(_np(), xs, c, w) if step else 0.0
+        if here and w < 4 * here:
             out["flags"].append("the %s is under-resolved (FWHM %s ≈ %.1f steps); use a step ≤ %s between %s and %s"
-                                % (out["kind"], si(w, x_unit), w / step, si(w / 5, x_unit),
+                                % (out["kind"], si(w, x_unit), w / here, si(w / 5, x_unit),
                                    _at(c - 2 * w, x_unit, w / 5), _at(c + 2 * w, x_unit, w / 5)))
             break
     if any(c - w / 2 < xs[0] or c + w / 2 > xs[-1] for c, w in lines):
@@ -1656,10 +1704,11 @@ def _cap(s: str) -> str:
 
 def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
     """How the fitted feature of `key` changes along an outer loop: from the first row that shows it to the last
-    (or the most it changes between them), and the rows where it is missing (a line that left the window) or where
-    the model asked for follows the noise (no fit: never part of the trend)."""
+    (or the most it changes between them), and the rows where it is missing (a line that left the window), lost in
+    noise (a power sweep's low powers, a model asked for that follows a noise spike: never part of the trend), longer
+    than the sweep (a decay a forced exponential can't measure) or not the model's shape, each in its own words: what
+    would help differs (more averaging, a longer sweep, another model)."""
     rows = [s for s in series if s["y"] == key and s.get("group")]
-    noisy = ", ".join(s["group"].split(" = ")[-1] for s in rows if s["kind"] == "no fit")
     shown = [s for s in rows if s.get("params")]
     if len(shown) < 2:
         return None
@@ -1726,13 +1775,33 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
         text = "%s, the %s %s %s" % (span, what, kind, " and ".join(moves[:2]))
         if "center" in still:
             text += "; its center stays put"
+    np = _np()
+    scatter = [s["scatter"] for s in tracked if _number(s.get("scatter"))]
+    floor = 3 * float(np.median(scatter)) if scatter else math.inf
+
+    def lost(s: Dict[str, Any]) -> str:
+        """Why a row doesn't show the feature: its no fit's reason, or a row with no line whose noise is far above
+        that of the rows that show it ("noise"); "" for a row whose sweep holds none."""
+        if any(s is t for t in tracked):
+            return ""
+        if s["kind"] == "no fit":
+            return s.get("limited") or "noise"
+        noisy = kind in ("peak", "dip") and s["kind"] in ("flat", "steady") and _number(s.get("scatter"))
+        return "noise" if noisy and s["scatter"] > floor else ""
+
+    def at(cause: str) -> str:
+        return ", ".join(s["group"].split(" = ")[-1] for s in rows if lost(s) == cause)
     end = next(i for i, s in enumerate(rows) if s is last)
     gone = [s["group"].split(" = ")[-1] for s in rows[end + 1:] if not any(s is t for t in tracked) and
-            s["kind"] != "no fit"]
+            s["kind"] != "no fit" and not lost(s)]
     if gone and kind in ("peak", "dip"):
         text += "; no %s inside the sweep at %s" % (kind, ", ".join(gone[:4]))
-    if noisy:
-        text += "; noise-limited at %s: average more" % noisy
+    if at("noise"):
+        text += "; noise-limited at %s: average more" % at("noise")
+    if at("beyond"):
+        text += "; at %s the decay is longer than the sweep: extend %s" % (at("beyond"), first.get("x") or "it")
+    if at("model"):
+        text += "; at %s the %s model doesn't fit" % (at("model"), model or kind)
     return text
 
 
@@ -2040,12 +2109,21 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         if flag.startswith("a possible "):
             return "Average longer (or sweep finer around it) to tell whether the possible %s is real." \
                 % flag[len("a possible "):].split(" (")[0]
+        if flag.startswith("no line stands out"):
+            return "Average longer: no line stands out of the noise yet."
     if any("stopped after" in i for i in issues):
         return "Fix the cause of the stop, then rerun the remaining range."
     kind = primary["kind"]
-    if kind == "no fit":
+    if kind == "no fit":   # what would help, from why it is none
+        model, cause = primary["fit"]["model"], primary.get("limited")
+        if cause == "beyond":
+            return "The decay outlasts the sweep: extend %s to several times its 1/e scale before fitting %s." % (
+                primary["x"], model)
+        if cause == "model":
+            return "The %s model doesn't describe these data: analyze_run without a model chooses the shape they " \
+                   "show." % model
         return "The %s model doesn't describe these data: analyze_run without a model chooses the shape they " \
-               "show, or average more where the noise hides it." % primary["fit"]["model"]
+               "show, or average more where the noise hides it." % model
     if kind in ("spot", "spots", "dark spot"):
         return "Center a finer map, or a line scan, on the spot to resolve its shape."
     if kind == "structured map":
@@ -2057,6 +2135,18 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         trend = next((t for t in trends if primary["y"] in t or (primary.get("name") and primary["name"] in t)), None)
         if trend and "inside the sweep at" in trend:
             return "Re-centre the sweep on the %s at each %s value: it moves out of the window." % (kind, outer)
+        lost = re.search(r"noise-limited at ([^:;]+): average more", trend or "")
+        if lost:   # rows whose noise hides the line (a power sweep's low powers): never "widen it"
+            return "Average longer at %s = %s, where the noise hides the %s, to follow it there." % (
+                outer, lost.group(1), kind)
+        lost = re.search(r"at ([^;]+?) the decay is longer than the sweep: extend (\S+)", trend or "")
+        if lost:
+            return "Extend %s at %s = %s: the decay there is longer than the sweep." % (lost.group(2), outer,
+                                                                                      lost.group(1))
+        lost = re.search(r"at ([^;]+?) the (\S+) model doesn't fit", trend or "")
+        if lost:
+            return "The %s model doesn't describe the rows at %s = %s: analyze_run without a model chooses the " \
+                   "shape they show." % (lost.group(2), outer, lost.group(1))
         if trend and "does not change" in trend:
             return "Nothing changes with %s over this range: widen it, or try another parameter." % outer
         if trend:
