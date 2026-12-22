@@ -59,11 +59,11 @@ def meta_of(rt, run):
 
 def test_a_swept_set_point_never_holds_the_reading_its_readback_follows(rt):
     """Okafor: tc.setpoint swept 10 to 300 K said 'held: tc.T_sample 1.603 K', its start."""
+    rt.run("plan: gate at base\nsweep: {smu.V: {from: 0, to: 0.2, step: 0.1}}\nmeasure: [smu.I]\n")
+    assert "tc.T_sample" in meta_of(rt, rt.pick_runs(last=1)[-1])["held"]   # held while the gate swept
     said = rt.run("plan: warm\nsweep: {tc.setpoint: {from: 2, to: 4, step: 1}}\nmeasure: [lockin.X]\n")
     held = meta_of(rt, rt.pick_runs(last=1)[-1])["held"]
     assert "tc.T_sample" not in held and "tc.setpoint" not in held, (said, held)
-    rt.run("plan: gate at base\nsweep: {smu.V: {from: 0, to: 0.2, step: 0.1}}\nmeasure: [smu.I]\n")
-    assert "tc.T_sample" in meta_of(rt, rt.pick_runs(last=1)[-1])["held"]   # held while the gate swept
 
 
 # ------------------------------------------------------------------ R17, R16b: kept fits in reports and the ELN
@@ -163,11 +163,46 @@ def test_approvals_say_the_cards_title_or_its_change_and_a_mount_its_device_and_
     assert line == "Approve drive change on smu? smu.output off → on: declined (asked by agent)", line
     mount = {"type": "mount", "wall": "2026-12-22T09:04:59", "by": "Folake (portal)", "device": "BLG-D7",
              "project": "General", "protection": ["Gate smu.V within ±6 V (20 nm hBN), stops above 1 nA on smu.I"]}
-    assert event_line(mount) == ("09:04:59 Folake (portal): mounted BLG-D7 (General); protection: Gate smu.V within "
-                                 "±6 V (20 nm hBN), stops above 1 nA on smu.I")
+    assert rt.sample_event_line(mount) == ("09:04:59 Folake (portal): mounted BLG-D7 (General): Gate smu.V within "
+                                           "±6 V (20 nm hBN), stops above 1 nA on smu.I")
+    assert event_line(mount) == "09:04:59 Folake (portal): mount"   # where the reader may not see its project
     assert rt.queue_add(IV).startswith("added")
     assert rt.queue_start().startswith("queue started")
     rt._queue_thread.join(120)
     run = rt.pick_runs(last=1)[-1]
     part = rt._collector().run(run, rt.gate.log.events())
     assert any(text.startswith("Run the queue: 1 scan") for _, text in part.events), part.events
+
+
+# ------------------------------------------------------------------ R4, R6: the digest and the activity view
+
+def test_the_digest_cites_each_run_with_what_it_found_and_says_what_bore_on_safety(rt):
+    """Adeyemi: digest {since: 7d} said 'BLG-D7: 2 runs (2 done)', citing none though its description promises each
+    run as [run:<id>], and said nothing of auto mode switched on, a refusal or a Bring to safe."""
+    from labharness import protection
+    rt.mount(None, {"id": "d7", "name": "BLG-D7", "protection": protection.normalize(GATE, rt.lab)})
+    for _ in range(2):
+        assert "done" in rt.run(IV)
+    runs = rt.pick_runs(last=2)
+    rt.set_approval_mode("auto", by="Emeka")
+    refused = rt.run("plan: too far\nsweep: {smu.V: {from: 0, to: 9, step: 3}}\nmeasure: [smu.I]\n")
+    rt.bring_to_safe(by="Folake")
+    said = rt.digest("7d")
+    lines = said.splitlines()
+    assert "- BLG-D7: 2 runs (2 done)" in lines, said
+    for r in runs:
+        assert any(line.startswith("  [run:%s] iv, done" % r) for line in lines), said
+    safety = said.split("- safety and approvals:")[1]
+    assert "Emeka: approvals: auto mode on" in safety and "Folake: Bring to safe" in safety, said
+    assert "mounted BLG-D7" in safety and ("refused" in safety or "not run" in refused), (refused, said)
+
+
+def test_the_activity_view_gives_a_ramps_steps_one_line(rt):
+    """Adeyemi: 'activity since today' was 132 events, about 45 of them 'magnet.B 1.3 T → 1.4 T, 30 s (plan
+    approval)', with 'Emeka turned auto mode on' near the end."""
+    assert "done" in rt.run("plan: field\nsweep: {magnet.B: {from: 0, to: 0.5, step: 0.1}}\nmeasure: [lockin.X]\n")
+    said = rt.activity(since="today")
+    steps = [line for line in said.splitlines() if "magnet.B" in line and "→" in line]
+    assert len(steps) == 1 and "magnet.B 0 T → 500 mT in 5 steps" in steps[0], said
+    every = rt.activity(since="today", kinds="settings")
+    assert len([line for line in every.splitlines() if "magnet.B" in line and "→" in line]) == 5, every

@@ -240,7 +240,16 @@ def tail_events(path: Path, n: int) -> List[Dict[str, Any]]:
     return out
 
 
-def event_line(e: Dict[str, Any]) -> str:
+DIGEST_RUNS = 5   # a sample's runs the digest cites, its latest; the rest counted
+# what the digest says bore on safety and approvals: auto mode, refusals, stops, hands on, Bring to safe, alarms,
+# protection
+DIGEST_SAFETY = {"approval_mode", "run_refused", "run_declined", "stop", "hands_on", "hands_off", "bring_to_safe",
+                 "alarm", "trip", "protection", "mount", "unmount", "incident", "idle_off", "queue_declined"}
+
+
+def event_line(e: Dict[str, Any], sample: bool = False) -> str:
+    """An event in one line. sample: a mount's or a protection's names its sample (only where the reader may see the
+    sample's project: LabRuntime.sample_event_line), else it says only "mount"."""
     t = str(e.get("wall", ""))[11:19]
     kind = e.get("type")
     if kind in ("command", "trip"):
@@ -326,10 +335,16 @@ def event_line(e: Dict[str, Any]) -> str:
     elif kind == "chain":
         text = "measurement chain of %s %s" % (e.get("device") or "the setup", "removed" if e.get("removed")
                                                else "recorded")
-    elif kind in ("mount", "unmount"):   # which sample, and what protects it
-        text = "%s %s%s%s" % ("mounted" if kind == "mount" else "took out", e.get("device") or "a sample",
-                              " (%s)" % e["project"] if e.get("project") else "",
-                              "; protection: " + "; ".join(e["protection"]) if e.get("protection") else "")
+    elif kind == "hands_on":
+        text = "Hands on the sample: %s" % "; ".join(e.get("steps") or [])
+    elif kind == "hands_off":
+        text = "Hands on the sample unlocked"
+    elif kind in ("mount", "unmount", "protection") and sample:   # which sample, and what protects it
+        text = "%s %s%s%s" % ({"mount": "mounted", "unmount": "took out", "protection": "changed the protection "
+                                                                                       "of"}[kind],
+                              e.get("device") or "a sample", " (%s)" % e["project"] if e.get("project") else "",
+                              ": " + ("; ".join(e["protection"]) if e.get("protection") else "none")
+                              if kind != "unmount" else "")
     elif kind == "lab_memory":
         from ..labmemory import who
         tied = "; " + ", ".join(e["instruments"]) if e.get("instruments") else ""
@@ -1346,6 +1361,16 @@ class LabRuntime:
                 started = ""
             out.setdefault(str(live["run_id"]), (str(live.get("plan") or ""), started, "9999"))
         return out
+
+    def sample_event_line(self, e: Dict[str, Any]) -> str:
+        """event_line, a mount's or a protection's naming its sample and protection where the viewer of this thread
+        may see the sample's project (the event keeps its project's name): never a confidential sample elsewhere."""
+        if e.get("type") not in ("mount", "unmount", "protection") or not e.get("device"):
+            return event_line(e)
+        cache: Dict[Any, Any] = {}
+        named = [p for p in self.project_ids() if (self._info(p, cache).get("name") or "General") ==
+                 (e.get("project") or "General")]
+        return event_line(e, sample=bool(named) and all(self.may_see({"project": p}, cache) for p in named))
 
     def seen_events(self, events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The lab record's events that the viewer of this thread may see (all of them, without one): not what
@@ -3918,16 +3943,21 @@ class LabRuntime:
                                                        if len(found) > len(best) else "")] + [f[2] for f in best])
 
     def digest(self, since: str = "7d") -> str:
-        """What the record shows over a stretch, written by code (no model): runs by sample and how they ended, the
-        runs flagged, procedure steps and their checks, deviations, steps by hand, and entries signed or still
-        drafts; each run cited. since: 7d, 2026-11-01, yesterday..."""
+        """What the record shows over a stretch, written by code (no model): runs by sample and how they ended, each
+        cited with its key result (the latest DIGEST_RUNS of a sample's), the runs flagged, what bore on safety and
+        approvals (auto mode, refusals, stops, hands on, Bring to safe, alarms, protection), procedure steps and
+        their checks, deviations, steps by hand, and entries signed or still drafts. Adeyemi's week once said '2
+        runs (2 done)' and nothing of her refusal, auto mode or Bring to safe (2026-12-22). since: 7d, 2026-11-01,
+        yesterday..."""
         from .. import catalog as _catalog, notebook
         try:
             start = _catalog._time(since or "7d", False)
         except ValueError as e:
             return "not a time: %s" % e
         try:   # every run counted, not the newest 200 a search answers with (a busy queue makes more in a day)
-            counts, flagged = self._fresh_catalog().tally(start, skip=self._hidden_runs())
+            cat, hidden = self._fresh_catalog(), self._hidden_runs()
+            counts, flagged = cat.tally(start, skip=hidden)
+            newest = cat.find(since=start, limit=_catalog.MAX_ROWS, skip=hidden)
         except Exception as e:
             return "the catalog can't be read now: %s" % e
         lines = ["since %s:" % start[:16].replace("T", " ")]
@@ -3939,10 +3969,26 @@ class LabRuntime:
             total = sum(ended.values())
             lines.append("- %s: %d run%s (%s)" % (sample, total, "" if total == 1 else "s",
                                                    ", ".join("%d %s" % (n, s) for s, n in sorted(ended.items()))))
+            mine = [r for r in newest if (r.get("device_name") or "no sample") == sample][:DIGEST_RUNS]
+            for r in reversed(mine):   # oldest first, each with what it found
+                card = r.get("card") if isinstance(r.get("card"), dict) else {}
+                found = (card.get("results") or [""])[0] or str(r.get("assessment") or "").split(". ")[0]
+                lines.append("  [run:%s] %s, %s%s" % (r["run_id"], r.get("plan"), r.get("status"),
+                                                      ": " + found[:120] if found else ""))
+            if total > len(mine):
+                lines.append("  … %d more (find_runs since %s lists them)" % (total - len(mine), since or "7d"))
         if flagged:
             lines.append("- flagged: " + "; ".join("%s [run:%s]" % (flag, run) for flag, run in flagged[:12]) + (
                 "; %d more" % (len(flagged) - 12) if len(flagged) > 12 else ""))
         events = [e for e in self.seen_events(self.gate.log.events()) if str(e.get("wall", "")) >= start]
+        safety = [e for e in events if e.get("type") in DIGEST_SAFETY and not (
+            e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
+        if safety:
+            lines.append("- safety and approvals:")
+            lines += ["  %s %s" % (str(e.get("wall", ""))[5:10], self.sample_event_line(e)[:200])
+                      for e in safety[-12:]]
+            if len(safety) > 12:
+                lines.append("  … %d before these (activity lists them)" % (len(safety) - 12))
         checks = [e for e in events if e.get("type") == "procedure_step"]
         for e in checks[-8:]:
             lines.append("- %s v%s, step %s: %s%s [run:%s]" % (

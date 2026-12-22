@@ -248,7 +248,7 @@ def export(rt: Any, runs: Optional[List[str]] = None, day: str = "", last: int =
     for part in report.runs:
         used = [n for n, _ in part.conditions]   # the instruments its start snapshot read
         calibration[part.run_id] = _calibration_lines(home, used, metas.get(part.run_id, {}).get("started", ""))
-    log = _day_log(events, day, event_line) if day else []
+    log = _day_log(events, day, getattr(rt, "sample_event_line", event_line)) if day else []
     text = markdown(report, figures, metas, calibration, log, exported_by=getattr(rt, "user", None) or by, left=left)
     path = folder / (name + ".md")
     tmp = path.with_suffix(".md.tmp")

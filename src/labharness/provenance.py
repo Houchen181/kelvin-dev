@@ -245,7 +245,8 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     signed-in person, where they answered, or Kelvin's AI, a queue or a plan. who: only events whose actor matches
     (a name, agent, human, phone...); kinds: groups (approvals, stops, runs, settings, alarms, lab, people,
     computer) or event types, comma-separated. hidden(event): unshared work the reader may not see, left out and
-    counted."""
+    counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
+    kinds asks for settings: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22)."""
     from .agent.runtime import event_line
     now = now or datetime.now()
     t0 = when(since, now) or now - timedelta(hours=24)
@@ -274,16 +275,18 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         t0.strftime("%Y-%m-%d %H:%M"), t1.strftime("%Y-%m-%d %H:%M"), ", by %s" % who if needle else "",
         ", %s" % kinds if wanted else "", len(picked), "" if len(picked) == 1 else "s")
     limit = max(1, min(int(limit or 60), 400))
-    shown = picked[-limit:]
+    groups = _steps_together(picked) if not wanted & {"command"} else [[e] for e in picked]
+    shown = groups[-limit:]
     lines = [head]
     if left:
         lines.append("(%d event%s of unshared work (another project's or chat's) not shown here)"
                      % (left, "" if left == 1 else "s"))
-    if len(picked) > len(shown):
+    if len(groups) > len(shown):
         lines.append("(the %d before these are left out: narrow since/until, who or kinds to see them)"
-                     % (len(picked) - len(shown)))
+                     % sum(len(g) for g in groups[:len(groups) - len(shown)]))
     day = ""
-    for e in shown:
+    for group in shown:
+        e = group[0]
         wall = str(e.get("wall", ""))
         if wall[:10] != day:
             day = wall[:10]
@@ -292,8 +295,40 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         if e.get("type") == "ask":   # what was asked (its title), the answer and who asked
             text = text[:8] + " " + _ask(e)
         elif e.get("type") == "command" and e.get("by"):   # who sent it: Kelvin's AI, a plan, a person's Bring to safe
-            text = "%s %s: %s" % (text[:8], e["by"], text[9:])
+            text = "%s %s: %s" % (text[:8], e["by"], _steps_line(group) if len(group) > 1 else text[9:])
         lines.append("  %s %s%s" % (text[:8], _who(e) if e.get("type") != "answer" else "", text[9:]))
     if not picked:
         lines.append("nothing recorded then%s" % (" that matches" if needle or wanted else ""))
     return "\n".join(lines)
+
+
+_STEP = re.compile(r"^(\S+) (.+?) → (.+?)(?:, [^,(]*)?( \([^)]*\))?$")
+
+
+def _steps_together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """The events, a plan's steps of one drive in a row (a ramp's, a sweep's: set by the same plan, each from where
+    the one before ended, the same way and for the same reason) as one group, each other event alone."""
+    def way(e: Dict[str, Any]) -> Any:
+        a, b = e.get("before"), e.get("value")
+        return (b > a) - (b < a) if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)) \
+            else None
+    out: List[List[Dict[str, Any]]] = []
+    for e in events:
+        last = out[-1][-1] if out else None
+        step, before = _STEP.match(str(e.get("message") or "")), _STEP.match(str((last or {}).get("message") or ""))
+        if last is not None and step and before and e.get("type") == last.get("type") == "command" and \
+                e.get("action") == last.get("action") == "set" and e.get("target") == last.get("target") and \
+                e.get("by") == last.get("by") and str(e.get("by") or "").startswith("plan:") and \
+                e.get("before") == last.get("value") and way(e) == way(last) is not None and \
+                step.group(4) == before.group(4):
+            out[-1].append(e)
+        else:
+            out.append([e])
+    return out
+
+
+def _steps_line(group: Sequence[Dict[str, Any]]) -> str:
+    """A run of steps in one line: magnet.B 0 T → 2 T in 20 steps (plan approval)."""
+    first, last = _STEP.match(str(group[0].get("message"))), _STEP.match(str(group[-1].get("message")))
+    return "%s %s → %s in %d steps%s" % (first.group(1), first.group(2), last.group(3), len(group),
+                                         last.group(4) or "")
