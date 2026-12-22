@@ -89,3 +89,71 @@ def test_a_models_arithmetic_error_is_a_fit_error(monkeypatch):
     monkeypatch.setattr(model, "f", lambda x, p: 1.0 / (float(p["tau"]) * 0.0))
     with pytest.raises(fitting.FitError, match="can't be worked out"):
         fitting.fit(model, np.arange(10.0), np.ones(10))
+
+
+# ------------------------------------------------------------------ imports: dates and times
+
+def test_a_date_column_beside_a_time_column_is_one_time_axis(tmp_path):
+    """A logger's date and time in two columns: x was the date alone (0 for every point of a day) and the clock a
+    column of values; read month first, 01-03-26 then 02-03-26 jumped from Jan 3 to Feb 3 (2678400 s)."""
+    p = tmp_path / "log.csv"
+    rows = ["Date,Time,T (K)"] + ["%s,%s,%g" % (d, t, 0.01 + 0.001 * i) for i, (d, t) in enumerate(
+        [("01-03-26", "23:59:00"), ("01-03-26", "23:59:30"), ("02-03-26", "00:00:00"), ("02-03-26", "00:00:30")])]
+    p.write_text("\n".join(rows) + "\n")
+    t = imports.read(p)
+    assert (t.x_key, t.x_unit, t.x) == ("date", "s", [0.0, 30.0, 60.0, 90.0])
+    assert list(t.columns) == ["log.t"]
+    assert "log.csv: date and time, as seconds from 2026-03-01 23:59:00" in t.notes
+    blue = tmp_path / "CH6 T 26-03-15.log"   # Bluefors: no header, the date day first with a two-digit year
+    blue.write_text("".join(" 15-03-26,00:0%d:05,%g\n" % (i, 0.012 - 1e-5 * i) for i in range(4)))
+    t = imports.read(blue)
+    assert t.x == [0.0, 60.0, 120.0, 180.0] and len(t.columns) == 1
+
+
+def test_an_ambiguous_date_is_read_in_the_order_the_log_runs_on():
+    """Neither a 13th day nor a 13th month: month first, as before, unless day first moves on a day where month first
+    jumps a month."""
+    assert imports.seconds_of(["01-03-26 23:59:00", "02-03-26 00:00:00"])[0] == [0.0, 60.0]   # day first
+    assert imports.seconds_of(["03/01/26 23:59:00", "03/02/26 00:00:00"])[0] == [0.0, 60.0]   # month first
+    secs, start, _ = imports.seconds_of(["03/01/2026", "03/01/2026"])
+    assert secs == [0.0, 0.0] and start.month == 3                                           # nothing tells
+
+
+def test_utc_offsets_in_iso_times_are_kept():
+    """ISO 8601 times with their offsets: matched and thrown away, so the hour repeated as daylight saving ends ran
+    time backwards (-3480 s), and one instant written in two zones read an hour apart."""
+    fall = ["2026-10-25T02:58:00+02:00", "2026-10-25T02:59:00+02:00", "2026-10-25T02:00:00+01:00",
+            "2026-10-25T02:01:00+01:00"]
+    secs, start, _ = imports.seconds_of(fall)
+    assert secs == [0.0, 60.0, 120.0, 180.0] and str(start) == "2026-10-25 02:58:00"   # the first's own offset
+    assert imports.seconds_of(["2026-03-29T01:59:00+01:00", "2026-03-29T03:00:00+02:00"])[0] == [0.0, 60.0]
+    assert imports.seconds_of(["2026-01-01T00:00:00Z", "2026-01-01T01:00:00+01:00"])[0] == [0.0, 0.0]
+    assert imports.seconds_of(["2026-01-01 10:00:00", "2026-01-01 10:00:30"])[0] == [0.0, 30.0]   # none: as written
+
+
+# ------------------------------------------------------------------ imports: a TDMS channel named with its unit
+
+class Channel:
+    """What _table reads of an npTDMS channel."""
+
+    def __init__(self, name, data, properties=None):
+        self.name, self._data, self.properties = name, np.asarray(data), properties or {}
+        self.dtype = self._data.dtype
+
+    def __len__(self):
+        return len(self._data)
+
+    def __getitem__(self, k):
+        return self._data[k]
+
+
+def test_a_tdms_channel_named_with_its_unit_is_still_the_time_axis():
+    """LabVIEW's "Time (s)" (no unit_string): x was looked for as time_s, while the table keys it time, so the first
+    channel, Voltage, became x."""
+    from labharness.importers import tdms
+    chans = [Channel("Voltage (V)", np.linspace(0, 1, 5) ** 2), Channel("Time (s)", np.arange(5) * 0.1)]
+    t = tdms._table(Path("x.tdms"), [("Group", chans)], np)
+    assert (t.x_key, t.x_unit, t.x) == ("time", "s", pytest.approx([0.0, 0.1, 0.2, 0.3, 0.4]))
+    assert t.columns["x.voltage"][0] == "V"
+    chans = [Channel("V", np.ones(3), {"unit_string": "V"}), Channel("Time (s)", np.arange(3.0), {"unit_string": "s"})]
+    assert tdms._table(Path("y.tdms"), [("Group", chans)], np).x_key == "time_s"   # its unit said twice

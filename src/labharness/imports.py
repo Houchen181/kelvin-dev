@@ -122,7 +122,7 @@ def split_unit(title: Any) -> Tuple[str, str]:
 _MISSING = {"", "-", "--", "na", "n/a", "#n/a", "null", "none", "#div/0!", "#value!", "#ref!", "#num!", "#name?",
             "#null!", "nil"}
 _TIME = r"(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2}(?:[.,]\d*)?))?\s*([AaPp][Mm])?)?"
-_YMD = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})" + _TIME + r"\s*(?:Z|[+-]\d{2}:?\d{2})?$")
+_YMD = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})" + _TIME + r"\s*(Z|[+-]\d{2}:?\d{2})?$")   # ISO 8601's offset
 _DMY = re.compile(r"^(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})" + _TIME + "$")
 _HMS = re.compile(r"^(\d{1,3}):(\d{2})(?::(\d{2}(?:[.,]\d*)?))?\s*([AaPp][Mm])?$")
 _DHMS = re.compile(r"^(\d{1,3}):(\d{1,2}):(\d{2}):(\d{2}(?:[.,]\d*)?)$")   # day:hours:minutes:seconds (IRIG)
@@ -170,6 +170,14 @@ def _clock(h: Any, m: Any, s: Any, ampm: Any) -> float:
     return hours * 3600 + int(m or 0) * 60 + float((s or "0").replace(",", "."))
 
 
+def _offset(text: Optional[str]) -> float:
+    """An ISO 8601 time's UTC offset in seconds ("Z", "+02:00", "-0530"); 0 without one."""
+    if not text or text == "Z":
+        return 0.0
+    digits = text[1:].replace(":", "")
+    return (-1 if text[0] == "-" else 1) * (int(digits[:2]) * 3600 + int(digits[2:]) * 60)
+
+
 def _date(kind: str, m: Any, day_first: bool) -> Optional[datetime]:
     if kind == "ymd":
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -201,7 +209,10 @@ def parse_time(text: Any) -> Optional[datetime]:
 
 def seconds_of(cells: Sequence[Any]) -> Tuple[List[Optional[float]], Optional[datetime], str]:
     """A column of dates or times as seconds from its first, that first date (None for times of day or spans), and
-    the kind read. Day and month: day first where a day comes first ("25/01/2004", "25.01.2004"), else month first."""
+    the kind read. Day and month: day first where a day comes first ("25/01/2004", "25.01.2004"), else month first,
+    unless nothing tells and day first has the log run on more evenly (01-03-26 then 02-03-26: a day on, not a
+    month). Times with a UTC offset ("+02:00", "Z") are taken at it: a log across a change of daylight saving runs on,
+    the start said at the first one's offset."""
     texts = [c.strip() if isinstance(c, str) else c for c in cells]
     sample = texts[::max(1, len(texts) // 2000)]
     kinds = Counter(k for k in (("dt" if isinstance(c, datetime) else time_kind(c) if isinstance(c, str) else None)
@@ -227,29 +238,52 @@ def seconds_of(cells: Sequence[Any]) -> Tuple[List[Optional[float]], Optional[da
         return [None if v is None else v - first for v in out], None, kind
     pattern = _YMD if kind == "ymd" else _DMY
     matches = [pattern.match(c) if isinstance(c, str) else None for c in texts]
+
+    def read(day_first: bool) -> Tuple[List[Optional[float]], float]:
+        """The column in seconds since the start of year 1 (UTC where it says its offset), and the first's offset."""
+        values: List[Optional[float]] = []
+        zone = None
+        for c, m in zip(texts, matches):   # a day's number, then its clock
+            if isinstance(c, datetime):
+                values.append(c.toordinal() * 86400.0 + c.hour * 3600 + c.minute * 60 + c.second +
+                              c.microsecond / 1e6)
+                zone = 0.0 if zone is None else zone
+                continue
+            if m is None:
+                values.append(None)
+                continue
+            shift = 0.0
+            if kind == "ymd":
+                y, month, day, clock = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.groups()[3:7]
+                shift = _offset(m.group(8))
+            else:
+                a, b, y = int(m.group(1)), int(m.group(3)), int(m.group(4))
+                day, month = (a, b) if day_first else (b, a)
+                y = y + (2000 if y < 70 else 1900) if y < 100 else y
+                clock = m.groups()[4:8]
+            number = _day(y, month, day)
+            if number is not None and zone is None:
+                zone = shift
+            values.append(None if number is None else number * 86400.0 + _clock(*clock) - shift)
+        return values, zone or 0.0
     # the whole column says which comes first: a 13th of the month late in a log settles it
     day_first = kind == "dmy" and any(m.group(2) == "." or int(m.group(1)) > 12 for m in matches if m)
-    for c, m in zip(texts, matches):   # seconds since the start of year 1: a day's number, then its clock
-        if isinstance(c, datetime):
-            out.append(c.toordinal() * 86400.0 + c.hour * 3600 + c.minute * 60 + c.second + c.microsecond / 1e6)
-            continue
-        if m is None:
-            out.append(None)
-            continue
-        if kind == "ymd":
-            y, month, day, clock = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.groups()[3:7]
-        else:
-            a, b, y = int(m.group(1)), int(m.group(3)), int(m.group(4))
-            day, month = (a, b) if day_first else (b, a)
-            y = y + (2000 if y < 70 else 1900) if y < 100 else y
-            clock = m.groups()[4:8]
-        number = _day(y, month, day)
-        out.append(None if number is None else number * 86400.0 + _clock(*clock))
+    out, zone = read(day_first)
+    if kind == "dmy" and not day_first and not any(int(m.group(3)) > 12 for m in matches if m):
+        other, _ = read(True)   # nothing tells: the order in which the log runs on, not jumps a month at midnight
+        if _travel(other) < _travel(out):
+            out = other
     first = next((v for v in out if v is not None), None)
     if first is None:
         return [None] * len(cells), None, kind
-    start = datetime.fromordinal(int(first // 86400)) + timedelta(seconds=first % 86400)
+    start = datetime.fromordinal(int((first + zone) // 86400)) + timedelta(seconds=(first + zone) % 86400)
     return [None if v is None else v - first for v in out], start, kind
+
+
+def _travel(values: Sequence[Optional[float]]) -> float:
+    """How far a column of times moves in all, from each to the next."""
+    known = [v for v in values if v is not None]
+    return sum(abs(b - a) for a, b in zip(known, known[1:]))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -564,6 +598,14 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
         filled = counts["n"] + counts["t"] + counts["w"]
         kinds.append("" if not filled else "n" if counts["n"] > filled / 2 else
                      "t" if counts["t"] > filled / 2 else "w")
+    joined: Dict[int, int] = {}
+    for k in range(width - 1):   # a logger's date and clock in columns of their own (Bluefors: 15-03-26,00:00:05) are
+        # one time: the date alone was x, the same for a whole day, and the clock a column of values
+        if kinds[k] == kinds[k + 1] == "t" and _date_then_clock(cells[k], cells[k + 1]):
+            cells[k] = ["%s %s" % (d.strip(), t.strip()) if isinstance(d, str) and isinstance(t, str) else None
+                        for d, t in zip(cells[k], cells[k + 1])]
+            kinds[k + 1] = ""
+            joined[k] = k + 1
     values: Dict[int, List[Optional[float]]] = {}
     starts: Dict[int, Tuple[Optional[datetime], str]] = {}
     for k in range(width):
@@ -635,8 +677,17 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
     for k, (first, how) in starts.items():
         if k in kept:
             table.notes.append("%s: %s, as seconds from %s" % (
-                filename, keys[k], first.isoformat(sep=" ", timespec="seconds") if first else "its first time"))
+                filename, keys[k] + (" and " + keys[joined[k]] if k in joined else ""),
+                first.isoformat(sep=" ", timespec="seconds") if first else "its first time"))
     return table
+
+
+def _date_then_clock(dates: Sequence[Any], clocks: Sequence[Any]) -> bool:
+    """Whether a column of dates without a time of day is followed by one of times of day."""
+    d = next((c.strip() for c in dates if isinstance(c, str) and c.strip()), "")
+    t = next((c.strip() for c in clocks if isinstance(c, str) and c.strip()), "")
+    m = _YMD.match(d) or _DMY.match(d)
+    return m is not None and m.group(4 if m.re is _YMD else 5) is None and time_kind(t) == "hms"
 
 
 def _blocks(values: List[float]) -> bool:

@@ -14,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..imports import DataError, MAX_ROWS, Table, key_of, table_from_columns
+from ..imports import DataError, MAX_ROWS, Table, column_key, key_of, split_unit, table_from_columns
 
 MARK = b"TDSm"            # a TDMS file's first bytes
 X_NAMES = ("time", "t", "time_s", "elapsed_time", "timestamp", "x")
@@ -119,7 +119,9 @@ def _table(p: Path, groups: List[Tuple[str, List[Any]]], np: Any) -> Table:
     length = len(columns[0][1])
     named: List[Tuple[str, List[float]]] = []
     notes: List[str] = []
-    keys = [key_of(c.name, "channel") for c, _, _, _ in columns]
+    titles = ["%s (%s)" % (c.name, unit) if unit else str(c.name) for c, _, unit, _ in columns]
+    # keyed as table_from_columns keys them: a channel named "Time (s)" is time, its unit in its name
+    keys = [column_key(split_unit(t)[0], "channel") for t in titles]
     prefer = [k for k in keys if k in X_NAMES]
     waves = [_waveform(c) for c, _, _, _ in columns]
     if not prefer and all(w is not None for w in waves) and len({w[1] for w in waves if w}) == 1:
@@ -130,8 +132,8 @@ def _table(p: Path, groups: List[Tuple[str, List[Any]]], np: Any) -> Table:
     elif len(columns) == 1 and not prefer:
         named.append(("point", [float(i) for i in range(length)]))
         notes.append("%s: one channel, on its points' numbers" % p.name)
-    for (c, values, unit, how), key in zip(columns, keys):
-        named.append(("%s (%s)" % (c.name, unit) if unit else str(c.name), values))
+    for (c, values, unit, how), key, title in zip(columns, keys, titles):
+        named.append((title, values))
         if how:
             notes.append("%s: %s, %s" % (p.name, key, how))
     table = table_from_columns(key_of(p.stem, "data"), p.name, named, prefer=prefer)
