@@ -54,7 +54,7 @@ Changing `labs` or `run_files` changes the built-in terms: raise `consent_versio
 - **Passwords:** PBKDF2-SHA256 with 600,000 iterations, as OWASP suggests.
   - **Older hashes:** a hash made with fewer is redone at the person's next sign-in, unless the password changed meanwhile.
   - **Timing:** checking it takes as long as a current one, as does checking an email that has no account. Browser sessions, app tokens and one-use codes are stored only as their SHA-256. A one-use code works once, even when two requests bring it at the same moment.
-- **Email:** the hub sends a confirmation link, and password reset links. Until an SMTP server is set, or when sending fails, these go to `outbox/` in the hub's folder for the operator to pass on. `"require_confirmed_email": true` then stops unconfirmed people from connecting a Kelvin or sharing.
+- **Email:** the hub sends a confirmation link, and password reset links. Mails to an address not yet confirmed leave out the account's name: whoever registered chose it. Until an SMTP server is set, or when sending fails, these go to `outbox/` in the hub's folder for the operator to pass on. `"require_confirmed_email": true` then stops unconfirmed people from connecting a Kelvin or sharing.
 - **Resetting a password:** the reset page gives the same answer, and as fast, whether or not the account exists; the mail goes out after the answer. A new password that won't do leaves the link working. A reset signs out every browser and disconnects every Kelvin of the account. A password change in the account page signs out the other browsers but keeps the Kelvins connected.
 - **Labs** (only while `labs` is on) **have no owner.** Anyone can make a lab. Everyone in it sees its join code (like `K7Q2-9XMB-4TRA`) and can pass it on. A lab nobody is in any more is deleted.
 - **Your data:** **Export everything** on the account page downloads a zip of the account, labs, connections, everything shared and the hub's record of the account's activity, which also says each time the Kelvin team opened one of the person's chats or runs. It can be made once every 10 minutes.
@@ -277,6 +277,7 @@ Kelvin accepts a hub address on the internet only with https.
   | Signing in to Kelvin (`/api/signin`) | 10 failures in 15 minutes, per email and computer (its installation id) and per address, so strangers elsewhere can't lock a person out of their own computer; past 30 failures an hour for an email, only computers the account is signed in on, or signed in on in the last 30 days, still try. A reset by mail lifts that hold |
   | New accounts | 20 an hour per address |
   | Reset mails | 20 an hour per address |
+  | Confirmation mails sent again (**Send it again**) | 3 an hour per email |
   | Token trades | 30 failures in 15 minutes per address |
   | Operator key | 5 failures in 15 minutes per address |
   | Exports | one per person per 10 minutes |

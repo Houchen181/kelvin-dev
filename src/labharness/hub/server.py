@@ -546,6 +546,7 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
     signin_tries = Limiter(10, 900)
     spray_tries = Limiter(30, 3600)       # wrong passwords for one email from anywhere (Kelvin's sign-in)
     form_tries = Limiter(20, 3600)        # registrations and reset mails per address
+    mail_tries = Limiter(3, 3600)         # confirmation mails sent again, per email
     token_tries = Limiter(30, 900)
     operator_tries = Limiter(5, 900)
     operators: Dict[str, Dict[str, Any]] = {}   # operator sessions, in memory: a restart asks for the key again
@@ -1029,6 +1030,10 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         return endpoint
 
     async def resend(request: Request, sess: Dict[str, Any], f: Dict[str, str]) -> Response:
+        if mail_tries.blocked("confirm:" + sess["user"]["email"]):   # anyone can register with someone else's address
+            raise HubError("We sent the link several times this hour. Look for it in your mail, its spam folder too, "
+                           "or ask again in an hour.")
+        mail_tries.hit("confirm:" + sess["user"]["email"])
         await call(hub.send_confirmation, sess["user"])
         return RedirectResponse("/account?note=sent", 303)
 

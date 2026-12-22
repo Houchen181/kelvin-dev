@@ -1,6 +1,6 @@
 """The hub's findings of the third bug hunt, each as its repro showed it: a computer that never shared taking back what
 the person's other computers share, a reset that couldn't lift the hold strangers' wrong passwords put on an email,
-and password checks on the account page without a limit."""
+password checks on the account page without a limit, and confirmation mails sent again without one."""
 import re
 
 import pytest
@@ -114,3 +114,25 @@ def test_the_account_pages_password_checks_count_wrong_ones_as_signing_in_does(t
         assert r.status_code == 400 and "Wrong email or password" in r.text
     r = other.post("/account/delete", data={"csrf": token, "password": "correct horse", "sure": "yes"})
     assert r.status_code == 400 and "Too many tries" in r.text
+
+
+# ------------------------------------------------------------------ hub-5: confirmation mails sent again
+
+def test_send_it_again_is_limited_and_mails_to_an_unconfirmed_address_carry_no_text_of_the_senders(tmp_path):
+    hub, client = make(tmp_path, sharing=False)
+    spam = "Your lab account is suspended, see http://evil.example"
+    register(client, email="victim@example.org", name=spam)    # anyone can register with someone else's address
+    token = csrf(client.get("/account"))
+    answers = [client.post("/account/confirm", data={"csrf": token}, follow_redirects=False) for _ in range(10)]
+    assert [r.status_code for r in answers] == [303] * 3 + [400] * 7
+    assert "several times this hour" in answers[-1].text
+    client.post("/api/reset", json={"email": "victim@example.org"})
+    mails = [p.read_text(encoding="utf-8") for p in (tmp_path / "hub" / "outbox").glob("*.txt")]
+    assert len(mails) == 5 and all(m.startswith("To: victim@example.org") for m in mails)   # 1 + 3 + the reset
+    assert not [m for m in mails if "evil" in m or "suspended" in m]
+
+    mail = next(m for m in mails if "/confirm?code=" in m)                 # once the address is confirmed,
+    client.get("/confirm", params={"code": re.search(r"/confirm\?code=([\w-]+)", mail).group(1)})
+    client.post("/api/reset", json={"email": "victim@example.org"})        # the reset mail greets its owner
+    newest = sorted((tmp_path / "hub" / "outbox").glob("*.txt"))[-1].read_text(encoding="utf-8")
+    assert "/reset/new?code=" in newest and "Hello " + spam in newest
