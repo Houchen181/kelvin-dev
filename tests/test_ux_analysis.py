@@ -102,3 +102,24 @@ def test_an_echos_signal_and_reference_counts_are_never_its_t2_or_its_headline()
     contrast = a["series"][0]
     if contrast["kind"] == "relaxation":
         assert any("(T2)" in r["name"] for r in contrast["results"])
+
+# ------------------------------------------------------------------ A5: a guarded reading with a trend over a flat one
+
+GATE = [{"key": "smu.V", "unit": "V", "kind": "instrument"}]
+
+
+def leakage_rows(n=31, seed=4):
+    """A gate-leakage test at 5 K: smu.I rises 1 pA/V over the noise (25σ), the thermometer holds still."""
+    rng = np.random.default_rng(seed)
+    return [{"i": i, "smu.V": v, "smu.I": 1.0e-12 * v + rng.normal(0, 1.5e-13), "tc.T_sample": 5 + rng.normal(0, 2e-3)}
+            for i, v in enumerate(np.linspace(0, 3, n))]
+
+
+def test_a_guarded_reading_with_a_trend_leads_over_a_flat_housekeeping_channel():
+    """gate_leakage_5K measured [smu.I, tc.T_sample] with a leakage guard on smu.I: 'tc.T_sample does not depend on
+    smu.V ...' while smu.I's slope was 25 σ, and the report said 'No dependence on smu.V within the noise'."""
+    a = analyze_run(leakage_rows(), GATE, [{"key": "smu.I", "unit": "A", "kind": "scalar"},
+                                           {"key": "tc.T_sample", "unit": "K", "kind": "scalar"}],
+                    {"status": "done", "points": 31, "guards": ["smu.I"]})
+    assert a["assessment"].startswith("smu.I is linear in smu.V"), a["assessment"]
+    assert "No dependence" not in a["next"] and "does not depend" not in a["assessment"], a["next"]

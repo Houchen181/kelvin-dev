@@ -26,8 +26,8 @@ It says only what the data support:
 - a model a person asks for that the points don't support (a Lorentzian on one noise spike) gives no numbers, and its
   rows no trend ("noise-limited at -80 dBm: average more");
 - what the run measured sets what is looked for and what leads: a pulse protocol (rabi, ramsey...) the shape, a ratio
-  of two readings (a contrast) before its parts, a guard reading (a leakage current) only when nothing else was
-  measured, and a reading the measurement chain turns into the sample's resistance is told in ohms;
+  of two readings (a contrast) before its parts, a guard reading (a leakage current) only when nothing else shows
+  a signal, and a reading the measurement chain turns into the sample's resistance is told in ohms;
 - a first point far outside all the others (a counter read before it settled) is said, and left out;
 - a run without numbers, or without any signal, says that, never "no problems found"."""
 from __future__ import annotations
@@ -1797,15 +1797,16 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                                       % (x_axis["key"], c))
 
     # the most telling curve leads: a resonance, a spot or an oscillation, then a relaxation, then a line, then the
-    # rest; a read-back only when there is nothing else. A ratio leads over its parts, and a guard reading (the
-    # leakage a ramp watches) over nothing a person measured for its own sake
+    # rest; a read-back only when there is nothing else. A ratio leads over its parts; a guard reading (the leakage a
+    # ramp watches) only over what shows nothing (a gate-leakage test's 25σ slope lost to "tc.T_sample does not
+    # depend on smu.V"); among equals, the first measured
     rank = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3, "dark spot": 3, "relaxation": 2,
             "quadratic": 2, "linear": 1, "structured map": 1, "tracking": -1, "none": -2, "no fit": -2}
 
     def lead(ks: Tuple[int, Dict[str, Any]]) -> Tuple[Any, ...]:
         k, s = ks
         r = rank.get(s["kind"], 0)
-        return (r >= 0, s["y"] not in guards, s["y"] not in parts, r, -k)
+        return (r >= 0, s["y"] not in parts, s["kind"] not in ("flat", "steady"), s["y"] not in guards, r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
 
     def said(of: List[Dict[str, Any]]) -> List[str]:
