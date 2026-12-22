@@ -36,3 +36,31 @@ def test_the_number_check_reads_compound_units_whole_and_a_whole_numbers_roundin
     assert numbercheck.check("1500 ± 300 K", [{"T": 1523.0, "err": 281.0}])["missing"] == []   # at its ±
     assert numbercheck.check("1500 K", [{"T": 1523.0}])["missing"] == ["1500 K"]   # two figures: as written
     assert numbercheck.numbers_in("from 5 V-3 V")[0][4] == "V"   # a bare power only on a length (cm-2)
+
+
+# ------------------------------------------------------------------ the runtime the rest of the tests run on
+
+@pytest.fixture
+def rt(tmp_path):
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    r = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 200), tmp_path / "data")
+    yield r
+    r.close_instruments(5)
+
+
+def meta_of(rt, run):
+    from labharness import rundata
+    return rundata.meta(rt._run_dir(run))
+
+
+# ------------------------------------------------------------------ R-held: what a run held
+
+def test_a_swept_set_point_never_holds_the_reading_its_readback_follows(rt):
+    """Okafor: tc.setpoint swept 10 to 300 K said 'held: tc.T_sample 1.603 K', its start."""
+    said = rt.run("plan: warm\nsweep: {tc.setpoint: {from: 2, to: 4, step: 1}}\nmeasure: [lockin.X]\n")
+    held = meta_of(rt, rt.pick_runs(last=1)[-1])["held"]
+    assert "tc.T_sample" not in held and "tc.setpoint" not in held, (said, held)
+    rt.run("plan: gate at base\nsweep: {smu.V: {from: 0, to: 0.2, step: 0.1}}\nmeasure: [smu.I]\n")
+    assert "tc.T_sample" in meta_of(rt, rt.pick_runs(last=1)[-1])["held"]   # held while the gate swept

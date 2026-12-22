@@ -156,9 +156,18 @@ class RunEngine:
 
     def held(self, plan: Plan, snapshot: Dict[str, Any]) -> Dict[str, str]:
         """The conditions a run was taken in, with units: every drive away from its safe value that the plan
-        doesn't sweep, and the temperature and field readings (for the run's card and catalog)."""
+        doesn't sweep, and the temperature and field readings (for the run's card and catalog), never the reading a
+        swept drive's readback follows (a set point swept 10 to 300 K held T_sample at its start, 1.6 K: Okafor,
+        2026-12-22)."""
         swept = {a.key for a in plan.axes} | {self.followed(a) for a in plan.axes if a.kind == "ramp"} \
             | {k for k, _ in plan.swept_settings()}
+        for key in list(swept):
+            try:
+                inst, spec = self.lab.resolve(str(key))
+            except (KeyError, ValueError):
+                continue
+            if spec.readback:
+                swept.add("%s.%s" % (inst.name, spec.readback))
         out: Dict[str, str] = {}
         for name, values in (snapshot or {}).items():
             inst = self.lab.instruments.get(name)
