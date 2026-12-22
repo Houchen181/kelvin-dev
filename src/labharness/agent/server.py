@@ -1174,7 +1174,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
         measure: [instr.param] / until: "abs(smu.I) > 1e-6 or tc.T > 300" (the sweep ends once true, checked after
         each point; while: the opposite) / retry: {times: n, wait: s} (a reading that fails is taken again; the gap
         is marked in gap_s) / after: {instr.param: value} / on_abort: {instr.param: value} (after a stop or a
-        failure, once every drive the plan touched is back at safe; after a Stop it moves nothing away from safe) /
+        failure, once every drive the plan touched is back at safe) /
         a sweep key without a dot is a variable of the plan's own, and sets: {instr.param: "expression"} works settings
         out from the variables and swept settings at each point, e.g. a delay in ps on a stage in mm: sweep: {delay_ps:
         {from: -2, to: 50, step: 0.5}}, sets: {stage.position: "10 + delay_ps/6.6713"} /

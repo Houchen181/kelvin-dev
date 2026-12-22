@@ -132,7 +132,10 @@ def test_the_plan_format_has_variables_and_sets_and_says_what_on_abort_does(runt
     assert "a sweep key without a dot is a variable" in text and "sets: {instr.param:" in text
     assert "on_abort: {...}" not in text
     assert "on_abort: {instr.param: value} (after a stop or a failure, once every drive the plan touched is back at " \
-           "safe; after a Stop it moves nothing away from safe)" in text
+           "safe) /" in text
+    # nothing the gate here doesn't do: engine._on_abort sets its steps with no stop generation, so only a Stop during
+    # the step itself refuses a move away from safe (the rule for every Stop since the work began is ux/safety's)
+    assert "after a Stop it moves nothing" not in text
     example = re.search(r"sweep: (\{delay_ps: \{.*?\}\}), sets: (\{.*?\}) /", text)
     plan = "plan: delay\nsweep: %s\nsets: %s\nmeasure: [lockin.X]\n" % example.groups()
     assert runtime.validate(plan).startswith("ok: delay, 105 points")       # the example runs on a stage in mm
