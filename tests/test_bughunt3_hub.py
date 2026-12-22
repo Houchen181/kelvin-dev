@@ -1,12 +1,20 @@
 """The hub's findings of the third bug hunt, each as its repro showed it: a computer that never shared taking back what
-the person's other computers share."""
+the person's other computers share, and a reset that couldn't lift the hold strangers' wrong passwords put on an email."""
+import re
+
 import pytest
 
 pytest.importorskip("starlette")
 pytest.importorskip("httpx")
 pytest.importorskip("mcp")
 
+from starlette.testclient import TestClient  # noqa: E402
+
+from test_hub_web import make  # noqa: E402
 from test_hubsync import chat, portal, sign_in, the_hub  # noqa: E402
+
+PC = {"id": "urn:uuid:lab-pc", "name": "Lab PC", "platform": "win32", "version": "0.3.58"}
+ADA = {"email": "ada@example.org", "password": "correct horse"}
 
 
 # ------------------------------------------------------------------ hub-1: taking back, from a computer that never shared
@@ -33,4 +41,49 @@ def test_a_computer_that_never_shared_takes_back_nothing_of_the_persons_other_co
     assert laptop.link.sync_once()["sent"]["chats"] == 1 and hub.on_hub(1)["chats"] == 2
     laptop.client.post("/api/settings", headers=laptop.h, json={"hub_share": "off"})
     assert laptop.link.sync_once()["ok"] and hub.on_hub(1)["chats"] == 0   # switched off after sharing: as before
+
+
+# ------------------------------------------------------------------ hub-2: strangers' wrong passwords, and a reset
+
+def spray(client, tries=30):
+    """Strangers at three addresses guess Ada's password, from a new computer each try."""
+    for n in range(tries // 10):
+        stranger = TestClient(client.app, client=("198.51.100.%d" % (n + 1), 50000))
+        for i in range(10):
+            r = stranger.post("/api/signin", json=dict(ADA, password="a guess", installation=dict(
+                PC, id="urn:uuid:stranger-%d-%d" % (n, i))))
+            assert r.status_code == 401
+
+
+def test_a_reset_lifts_the_hold_strangers_put_on_an_email_and_her_computers_still_sign_in(tmp_path):
+    hub, client = make(tmp_path, sharing=False)
+    phone = {"id": "urn:uuid:ada-phone", "name": "iPhone", "platform": "ios", "version": "1.0"}
+    laptop = dict(PC, id="urn:uuid:new-laptop", name="Laptop")
+    assert client.post("/api/register", json=dict(ADA, name="Ada", consent=True, installation=PC)).status_code == 200
+    assert client.post("/api/signin", json=dict(ADA, installation=phone)).status_code == 200
+    spray(client)
+    r = client.post("/api/signin", json=dict(ADA, installation=laptop))
+    assert r.status_code == 429 and "reset your password" in r.json()["error"]
+    assert client.post("/api/signin", json=dict(ADA, installation=PC)).status_code == 200
+
+    assert client.post("/api/reset", json={"email": ADA["email"]}).status_code == 200   # as the 429 says
+    mail = sorted((tmp_path / "hub" / "outbox").glob("*.txt"))[-1].read_text(encoding="utf-8")
+    code = re.search(r"/reset/new\?code=([\w-]+)", mail).group(1)
+    assert client.post("/reset/new", data={"code": code, "password": "a new horse"},
+                       follow_redirects=False).status_code == 303
+    new = dict(ADA, password="a new horse")
+    for inst in (PC, phone, laptop):                          # the reset ended their tokens: they sign in again
+        r = client.post("/api/signin", json=dict(new, installation=inst))
+        assert r.status_code == 200, (inst["id"], r.json())
+
+
+def test_a_computer_signed_out_lately_still_signs_in_while_strangers_guess(tmp_path):
+    hub, client = make(tmp_path, sharing=False)
+    token = client.post("/api/register", json=dict(ADA, name="Ada", consent=True, installation=PC)).json()[
+        "access_token"]
+    assert client.post("/api/signout", headers={"Authorization": "Bearer " + token}).status_code == 204
+    spray(client)
+    assert client.post("/api/signin", json=dict(ADA, installation=PC)).status_code == 200   # hers, signed in lately
+    r = client.post("/api/signin", json=dict(ADA, installation=dict(PC, id="urn:uuid:new-laptop")))
+    assert r.status_code == 429                                # a computer it never signed in on waits the hour
 

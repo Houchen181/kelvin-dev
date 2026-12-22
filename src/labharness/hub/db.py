@@ -55,6 +55,7 @@ CONSENT_VERSION_ACCOUNTS = "2026-10-29"
 # screen, its notice, Settings → Account: POST /api/consent), never on a page of the hub's they would sign in to
 NEW_TERMS = "The Kelvin hub's terms changed. Agree to them in Kelvin first: the notice at its top, or Settings → Account."
 SESSION_TTL = 30 * 86400
+SIGNED_IN_LATELY = 30 * 86400    # a computer an account signed in on this lately still tries past strangers' guesses
 CODE_TTL = {"connect": 600, "confirm": 7 * 86400, "reset": 3600}
 MIN_PASSWORD = 8
 MAX_NAME = 80
@@ -986,12 +987,17 @@ class Hub:
         return [dict(r) for r in rows]
 
     def signs_in_on(self, email: Any, installation: Any) -> bool:
-        """Is this account signed in on this computer (or phone)? Wrong passwords strangers try for the email never
-        hold off its sign-ins there (server.py api_signin)."""
+        """Is this account signed in on this computer (or phone), or was it lately (a reset or a sign-out ended its
+        token since)? Wrong passwords strangers try for the email never hold off its sign-ins there (server.py
+        api_signin)."""
+        email, inst = str(email or "").strip().lower(), str(installation or "")
         with self.connect() as con:
             return con.execute("SELECT 1 FROM tokens t JOIN users u ON u.id = t.user_id WHERE u.email = ? AND"
-                               " t.installation_id = ? AND t.kind = 'app' LIMIT 1",
-                               (str(email or "").strip().lower(), str(installation or ""))).fetchone() is not None
+                               " t.installation_id = ? AND t.kind = 'app' UNION ALL SELECT 1 FROM audit a JOIN users u"
+                               " ON u.id = a.user_id WHERE u.email = ? AND a.actor = 'app' AND a.action IN ('signed in"
+                               " from Kelvin', 'connected') AND a.at > ? AND json_extract(a.detail, '$.installation') = ?"
+                               " LIMIT 1", (email, inst, email, time.time() - SIGNED_IN_LATELY, inst)).fetchone() \
+                is not None
 
     def sign_out_app(self, token: Any, ip: Optional[str] = None) -> bool:
         """A Kelvin or a phone signs out: its token stops working at once."""

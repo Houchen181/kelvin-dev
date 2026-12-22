@@ -849,6 +849,11 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         except HubError as err:
             return page("Choose a new password", '<p><a href="/reset">Ask for a new link</a>.</p>', status=400,
                         error=str(err))
+        # the new password lifts what wrong ones held off for the email, on every computer (as the 429 says)
+        spray_tries.clear("signin:" + user["email"])
+        for key in [k for k in signin_tries.seen if k == "signin:" + user["email"]
+                    or k.startswith("signin:%s " % user["email"])]:
+            signin_tries.clear(key)
         return await call(begin_session, RedirectResponse("/account?note=password", 303), request, user["id"])
 
     # ------------------------------------------------------------------ the account page
