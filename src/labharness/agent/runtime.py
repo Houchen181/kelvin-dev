@@ -3019,21 +3019,34 @@ class LabRuntime:
         return float(value)
 
     @staticmethod
-    def _analysis_lines(a: Dict[str, Any]) -> List[str]:
+    def _analysis_lines(a: Dict[str, Any], kept: bool = True) -> List[str]:
         """The assessment, the next step and up to six rows' results, the one the assessment leads with among them,
-        and how many more there are (a power sweep's 16 rows once showed six, without a word of the rest)."""
+        and how many more there are (a power sweep's 16 rows once showed six, without a word of the rest). kept: the
+        run's own analysis, which query_runs lists row by row; else (a re-analysis, a model chosen) the rest are
+        listed here in short, since query_runs holds the run's own, other numbers (a forced Gaussian's rows 7-12
+        were in no tool's answer)."""
         lines = ["assessment: " + a["assessment"], "next: " + a["next"]]
         told = [s for s in a["series"] if s["results"]]
         shown = told[:6]
         lead = next((s for s in told if s.get("lead")), None)
         if lead is not None and not any(s is lead for s in shown):
             shown = shown[:5] + [lead]
+
+        def label(s: Dict[str, Any]) -> str:
+            return s["y"] + (" (" + s["group"] + ")" if s.get("group") else "")
         for s in shown:
-            label = s["y"] + (" (" + s["group"] + ")" if s.get("group") else "")
-            lines.append("%s [%s]: %s" % (label, s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
-                                                                     for r in s["results"][:5])))
-        if len(told) > len(shown):
-            lines.append("… and %d more rows (query_runs lists each row's results)" % (len(told) - len(shown)))
+            lines.append("%s [%s]: %s" % (label(s), s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
+                                                                        for r in s["results"][:5])))
+        more = [s for s in told if not any(s is t for t in shown)]
+        if more and kept:
+            lines.append("… and %d more rows (query_runs lists each row's results)" % len(more))
+        elif more:
+            lines.append("… and %d more rows of this analysis (query_runs lists the run's own, not these):" % len(more))
+            for s in more[:24]:
+                lines.append("  %s [%s]: %s" % (label(s), s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
+                                                                             for r in s["results"][:2])))
+            if len(more) > 24:
+                lines.append("  … and %d more (column: one column at a time)" % (len(more) - 24))
         return lines
 
     def analyze(self, run_id: str, column: Optional[str] = None, model: Optional[str] = None,
@@ -3062,7 +3075,7 @@ class LabRuntime:
                      meta.get("chain"))
         a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
                         only=column, derive=derive)
-        lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a)
+        lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a, kept=False)
         if accept:
             lines.append(self._accept_fit(run_id, rec.analysis or {}, a, model, by))
         return "\n".join(lines)

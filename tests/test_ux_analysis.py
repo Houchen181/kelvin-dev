@@ -513,6 +513,23 @@ def test_a_replys_rows_say_how_many_more_there_are_and_keep_the_leading_one():
     more = len([s for s in a["series"] if s["results"]]) - 6
     assert LabRuntime._analysis_lines(a)[-1] == "… and %d more rows (query_runs lists each row's results)" % more
 
+
+def test_a_reanalysis_lists_its_other_rows_never_query_runs_own():
+    """analyze_run(model='gaussian') on res_power_sweep_avg: six rows and '… and 6 more rows (query_runs lists each
+    row's results)'; query_runs holds the run's own automatic analysis, other numbers."""
+    from labharness.agent.runtime import LabRuntime
+    noises = [(p, min(8.0, 0.03 * 10 ** ((-20 - p) / 20))) for p in range(-80, -15, 5)]
+    a = analyze_run(toy_vna_sweep(noises, seed=1), POWER, [S21], {"status": "done", "points": len(noises)},
+                    force="gaussian")
+    lines = LabRuntime._analysis_lines(a, kept=False)
+    told = [s for s in a["series"] if s["results"]]
+    head = next(i for i, ln in enumerate(lines) if ln.startswith("… and "))
+    assert lines[head] == "… and %d more rows of this analysis (query_runs lists the run's own, not these):" % (
+        len(told) - 6), lines[head]
+    rest = lines[head + 1:]
+    assert len(rest) == len(told) - 6 and all(ln.startswith("  vna.S21 (vna.power = ") for ln in rest), rest
+    assert not any("query_runs lists each row" in ln for ln in lines)
+
 # ------------------------------------------------------------------ A16a: an unweighted fit's chi² judges nothing
 
 
