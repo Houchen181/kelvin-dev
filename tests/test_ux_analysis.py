@@ -123,3 +123,43 @@ def test_a_guarded_reading_with_a_trend_leads_over_a_flat_housekeeping_channel()
                     {"status": "done", "points": 31, "guards": ["smu.I"]})
     assert a["assessment"].startswith("smu.I is linear in smu.V"), a["assessment"]
     assert "No dependence" not in a["next"] and "does not depend" not in a["assessment"], a["next"]
+
+# ------------------------------------------------------------------ A6: the next step after a trip, a decline, a Stop
+
+
+LEAK = [{"key": "smu.I", "unit": "A", "kind": "scalar"}]
+
+
+@pytest.mark.parametrize("reason, said", [
+    ("smu.V tripped at 12.05 V: |smu.I| = 10.01 nA > 1 nA; back to 0 V; output off",
+     "smu.V tripped at 12.05 V (|smu.I| = 10.01 nA > 1 nA): check the device before going further; a jump in "
+     "leakage can be breakdown."),
+    ("declined: smu.V stays 500 mV", "declined"),
+    ("stop requested", "Stopped on request")])
+def test_the_next_step_after_a_trip_a_decline_or_a_stop_never_says_rerun(reason, said):
+    """Sam's leakage trip at 12.05 V (the toy gate's breakdown) and Alex's declined 8 V card both got 'Fix the cause
+    of the stop, then rerun the remaining range.'"""
+    rows = leakage_rows(25)
+    a = analyze_run(rows, GATE, LEAK, {"status": "aborted", "points": 25, "planned_points": 29, "reason": reason,
+                                       "guards": ["smu.I"]})
+    assert said in a["next"] and "rerun" not in a["next"].lower(), a["next"]
+
+
+def test_a_leakage_that_guards_the_sweep_is_never_told_to_extend_the_range():
+    a = analyze_run(leakage_rows(), GATE, LEAK, {"status": "done", "points": 31, "guards": ["smu.I"]})
+    assert a["assessment"].startswith("smu.I is linear in smu.V")
+    assert "extend" not in a["next"] and "guards smu.V" in a["next"], a["next"]
+
+
+def test_an_imported_log_gets_no_advice_for_a_sweep_it_never_was():
+    """Okafor's 2009 cooldown log: 'Use the fitted τ to set the wait time (about 5 τ) before each point of the next
+    sweep.'; a 2021 log: 'The response is linear; extend the range ...'."""
+    t = np.arange(60) * 60.0
+    rng = np.random.default_rng(5)
+    rows = [{"i": i, "date": x, "log.t": 5 + 290 * math.exp(-x / 1800) + rng.normal(0, 0.01), "log.r": 100 - x / 60}
+            for i, x in enumerate(t)]
+    axes = [{"key": "date", "unit": "s", "kind": "imported"}]
+    for key, unit in (("log.t", "K"), ("log.r", "Ohm")):
+        a = analyze_run(rows, axes, [{"key": key, "unit": unit, "kind": "scalar"}], {"status": "done", "points": 60})
+        assert a["series"][0]["kind"] in ("relaxation", "linear"), a["assessment"]
+        assert "imported" in a["next"] and "sweep" not in a["next"] and "extend" not in a["next"], a["next"]

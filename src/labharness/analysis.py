@@ -33,6 +33,7 @@ It says only what the data support:
 from __future__ import annotations
 
 import math
+import re
 import time
 import warnings
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -1837,7 +1838,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     else:
         sentences.append("%s%s." % (_cap(quality[0] if quality else "run complete"),
                                     "" if issues else "; no problems found"))
-    nxt = _next_step(primary, issues, trends, protocol)
+    imported = bool(meta.get("imported")) or any(a.get("kind") == "imported" for a in axes)
+    nxt = _next_step(primary, issues, trends, protocol, meta, imported)
     # the leading column's results first, a ratio's parts last: a report's key result is the first (an echo's
     # headline was a window's counts, "11.2 ± 0.5 µs time constant tau (T2), counter.signal")
     series.sort(key=lambda s: (primary is not None and s["y"] != primary["y"], s["y"] in parts))
@@ -1877,11 +1879,30 @@ def _trace_series(rows: List[Dict[str, Any]], m: Dict[str, str], x_axis: Optiona
 
 
 def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Sequence[str] = (),
-               protocol: Optional[str] = None) -> str:
+               protocol: Optional[str] = None, meta: Optional[Dict[str, Any]] = None, imported: bool = False) -> str:
+    """What to try next. Never "rerun" after a guard tripped (a leakage that jumped may be the gate breaking down) or
+    after a person said no or Stop, never "extend the range" for the leakage that guards the sweep, and no sweep
+    advice for data imported from elsewhere (a 2009 log's "wait 5 τ before each point")."""
+    meta = meta or {}
     if primary is None:
         if any(i.startswith("no data") for i in issues):
             return "Find out why no point was recorded (the run's reason and the event log), then run it again."
         return "Record at least one measured quantity to analyse."
+    if imported:
+        return "These data were imported, not measured here: fit them (fit_run) or set them beside this lab's runs " \
+               "(plot_runs)."
+    reason = str(meta.get("reason") or "") if meta.get("status") == "aborted" else ""
+    trip = re.match(r"(\S+) tripped at ([^:;]+): ([^;]+)", reason)
+    if trip:
+        return "%s tripped at %s (%s): check the device before going further%s." % (
+            trip.group(1), trip.group(2), trip.group(3),
+            "; a jump in leakage can be breakdown" if re.search(r"\d ?[fpnuµm]?A > ", trip.group(3)) else "")
+    if "declined" in reason:
+        return "The run ended where a person declined a change (%s): look at the points it took before asking for " \
+               "more." % reason
+    if reason == "stop requested":
+        return "Stopped on request after %s points: look at what they show before deciding on another run." \
+            % meta.get("points", "its")
     for flag in primary["flags"]:
         if "under-resolved" in flag and "; use a step" in flag:
             return "Refine the sweep: " + flag.split("; ", 1)[-1] + "."
@@ -1937,6 +1958,12 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
                    "temperature)." % kind
         return "The %s is well resolved; next, track how it moves with a second parameter (field, temperature)." % kind
     if kind == "linear":
+        if primary["y"] in (meta.get("guards") or []):
+            return "%s, the reading that guards %s, is linear over this range (an ohmic leakage): work within it, " \
+                   "and go further only as far as the measurement needs." % (primary["y"], primary["x"])
+        if EXPECT.get(protocol or "", ("",))[0] == "decay":
+            return "The decay isn't resolved yet (a straight line fits as well): average longer, or extend %s until " \
+                   "%s levels off." % (primary["x"], primary["y"])
         return "The response is linear; extend the range to look for where it stops being linear."
     if kind == "step":
         return "The step is resolved; next, see how its midpoint moves with a second parameter (field, current, " \
