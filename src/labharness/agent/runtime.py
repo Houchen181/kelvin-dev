@@ -4733,8 +4733,9 @@ class LabRuntime:
                     sample.append(name)
                 else:
                     (held if protection.holds_position(inst.card) else kept).append(name)
-            # side by side: one held by a hung call never keeps another's output on (gate.to_safe_many)
-            lines += [r.message for r in self.gate.to_safe_many(sample)]
+            # side by side: one held by a hung call never keeps another's output on (gate.to_safe_many). The lab's
+            # hold is for stops: an excitation it holds once stayed on under a person's hands, and went unsaid
+            lines += [r.message for r in self.gate.to_safe_many(sample, hold=False)]
         lines = lines or ["everything that reaches the sample was already at safe"]
         if kept:
             lines.append("kept as they are (they don't touch the sample): %s" % ", ".join(kept))
@@ -13090,11 +13091,12 @@ class LabRuntime:
                 on[name] = self._away(inst, inst.card.drives)
         return on
 
-    def _outputs_to_safe(self, names: Iterable[str], by: str) -> List[str]:
+    def _outputs_to_safe(self, names: Iterable[str], by: str, hold: bool = True) -> List[str]:
+        """hold=False: a person's press, which the lab config's hold (for stops) doesn't apply to (gate.to_safe)."""
         lines: List[str] = []
         started = time.time()
         with self.gate.acting_as(by):   # side by side (gate.to_safe_many)
-            lines += [r.message for r in self.gate.to_safe_many(list(names))]
+            lines += [r.message for r in self.gate.to_safe_many(list(names), hold)]
         self._look_after(started)
         return lines
 
@@ -13416,7 +13418,8 @@ class LabRuntime:
             return self.bring_to_safe(by)
         with self._rescue_lab() as beside:
             on = self._outputs_on()
-            lines = self._outputs_to_safe(sorted(on), by) if on else ["nothing that reaches the sample is on"]
+            lines = self._outputs_to_safe(sorted(on), by, hold=False) if on else [
+                "nothing that reaches the sample is on"]
         if beside:
             lines.insert(0, beside)
         if self.incident is not None:

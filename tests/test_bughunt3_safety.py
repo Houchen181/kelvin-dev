@@ -124,3 +124,25 @@ def test_a_lab_watch_sends_a_drive_the_lab_holds_on_a_stop_to_safe(lab, make_gat
     assert monitor.safe_done(30)
     assert lab.read("magnet", "B") == 0
     assert any(a.startswith("magnet.B 1 T → 0 T") for a in monitor.alarms[0].actions), monitor.alarms[0].actions
+
+
+# ------------------------------------------------------------------- 4. Hands on the sample holds nothing up
+
+def test_hands_on_the_sample_takes_an_excitation_the_lab_holds_on_a_stop_to_safe(tmp_path):
+    """safe_actions: {lockin.amplitude: hold} left 80 mV on the sample under a person's hands, and the lines Hands on
+    gave never named the lock-in. The lab's hold is for stops, as at Bring to safe."""
+    rt = runtime(tmp_path)
+    rt.lab.config.safe_actions["lockin.amplitude"] = "hold"
+    rt.lab.instruments["lockin"].backend.state.update(amplitude=0.08)
+    lines = rt.hands_on("human (portal)")
+    assert rt.lab.read("lockin", "amplitude") == 0
+    assert any(line.startswith("lockin.amplitude 80 mV → 0 V") for line in lines), lines
+
+
+def test_the_restart_cards_safe_takes_an_excitation_the_lab_holds_on_a_stop_to_safe(tmp_path):
+    rt = runtime(tmp_path)
+    rt.lab.config.safe_actions["lockin.amplitude"] = "hold"
+    rt.lab.instruments["lockin"].backend.state.update(amplitude=0.08)
+    lines = rt.incident_safe("human (portal)")                           # a person's press, as at Hands on
+    assert rt.lab.read("lockin", "amplitude") == 0
+    assert any(line.startswith("lockin.amplitude 80 mV → 0 V") for line in lines), lines

@@ -644,21 +644,22 @@ class SafetyGate:
         return self.lab.snapshot()
 
     @_steadily
-    def to_safe_many(self, names: List[str]) -> List[Result]:
+    def to_safe_many(self, names: List[str], hold: bool = True) -> List[Result]:
         """to_safe for each of these instruments, side by side (_side_by_side): one held by a hung call never keeps
         the others' outputs on."""
-        return self._side_by_side([(n, None) for n in names], lambda instr, _: self.to_safe(instr), self._who())
+        return self._side_by_side([(n, None) for n in names], lambda instr, _: self.to_safe(instr, hold), self._who())
 
     @_steadily
-    def to_safe(self, instr: str) -> List[Result]:
-        """Bring an instrument's drives to safe in its card's order (ramped, or held where the lab says so)."""
+    def to_safe(self, instr: str, hold: bool = True) -> List[Result]:
+        """Bring an instrument's drives to safe in its card's order (ramped, or held where the lab says so). hold=False:
+        the lab config's hold, which is for stops, doesn't apply (a person's Hands on the sample)."""
         by = self._who()
         try:
             inst = self.lab.instrument(instr)
         except KeyError as e:
             return [self._done(Result(False, "refused", instr, message="refused: %s" % e.args[0]), "safe", by)]
         try:
-            results = self._to_safe(inst, wait=True)
+            results = self._to_safe(inst, wait=True, hold=hold)
         except Exception as e:
             results = [Result(False, "error", instr, message="%s: instrument error: %s" % (instr, e))]
         return [self._done(r, "safe", by) for r in results]
