@@ -4,7 +4,8 @@ drivers environment) and never ships. A TDMS file holds groups of channels, each
 properties (a unit, a waveform's start and step). How one is read:
 - the group with the most values: its channels of one length side by side (the other groups, and channels of
   another length, are left out and said);
-- x: a channel named as time or as the sweep's axis (Time, t, X), else a waveform's own time (its start and step:
+- x: a channel named as time or as the sweep's axis (Time, t, X; time with its unit in its name too, Time (s), but
+  never X (V), a lock-in's), else a waveform's own time (its start and step:
   wf_start_offset, wf_increment), else the first channel, as a table's first column is;
 - each channel's unit from its unit_string; dates and times as seconds from the first; text channels left out (said).
 """
@@ -17,7 +18,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..imports import DataError, MAX_ROWS, Table, column_key, key_of, split_unit, table_from_columns
 
 MARK = b"TDSm"            # a TDMS file's first bytes
-X_NAMES = ("time", "t", "time_s", "elapsed_time", "timestamp", "x")
+TIME_NAMES = ("time", "t", "time_s", "elapsed_time", "timestamp")
+X_NAMES = TIME_NAMES + ("x",)
+TIME_UNITS = ("s", "ms", "µs", "ns", "min", "h")
 
 
 def missing() -> str:
@@ -52,6 +55,13 @@ def _waveform(channel: Any) -> Optional[Tuple[float, float]]:
     except (TypeError, ValueError):
         return None
     return (start, step) if step else None
+
+
+def _named_x(name: Any) -> bool:
+    """Whether a channel's name says it is x: time or the sweep's axis (Time, t, X), its unit apart; or time with its
+    unit in the name ("Time (s)", "t (ms)"). Never "X (V)", a lock-in's X, nor "T (K)", a temperature."""
+    bare, unit = split_unit(name)
+    return key_of(name, "channel") in X_NAMES or (key_of(bare, "channel") in TIME_NAMES and unit in TIME_UNITS)
 
 
 def _numbers(channel: Any) -> bool:
@@ -120,9 +130,8 @@ def _table(p: Path, groups: List[Tuple[str, List[Any]]], np: Any) -> Table:
     named: List[Tuple[str, List[float]]] = []
     notes: List[str] = []
     titles = ["%s (%s)" % (c.name, unit) if unit else str(c.name) for c, _, unit, _ in columns]
-    # keyed as table_from_columns keys them: a channel named "Time (s)" is time, its unit in its name
-    keys = [column_key(split_unit(t)[0], "channel") for t in titles]
-    prefer = [k for k in keys if k in X_NAMES]
+    keys = [column_key(split_unit(t)[0], "channel") for t in titles]   # as table_from_columns keys them
+    prefer = [k for (c, _, _, _), k in zip(columns, keys) if _named_x(c.name)]
     waves = [_waveform(c) for c, _, _, _ in columns]
     if not prefer and all(w is not None for w in waves) and len({w[1] for w in waves if w}) == 1:
         start, step = waves[0]   # waveforms: their own time is x

@@ -260,3 +260,19 @@ def test_a_us_log_of_one_row_a_month_stays_month_first(tmp_path):
     told.write_text("Date,V\n25/01/26,1\n26/01/26,2\n")
     t = imports.read(told)
     assert t.x == [0.0, DAY] and not any("guess" in n for n in t.notes), t.notes
+
+
+def test_a_lock_ins_x_named_with_its_unit_is_no_x_axis():
+    """Waveforms "X (V)" and "Y (V)": keyed x and y with the units taken off their names, the lock-in's X became x and
+    the waveforms' own time was dropped. A unit in a channel's name counts only for time ("Time (s)"), never for X,
+    nor for "T (K)", a temperature."""
+    from labharness.importers import tdms
+    wave = {"wf_increment": 0.5, "wf_start_offset": 0.0}
+    chans = [Channel("X (V)", np.arange(4.0) * 1e-3, dict(wave)), Channel("Y (V)", np.full(4, 1e-4), dict(wave))]
+    t = tdms._table(Path("lockin.tdms"), [("Group", chans)], np)
+    assert (t.x_key, t.x_unit, t.x) == ("time", "s", [0.0, 0.5, 1.0, 1.5])
+    assert sorted(t.columns) == ["lockin.x", "lockin.y"] and t.columns["lockin.x"][0] == "V"
+    chans = [Channel("Field (T)", np.linspace(0, 1, 3)), Channel("T (K)", np.full(3, 4.2))]
+    assert tdms._table(Path("f.tdms"), [("Group", chans)], np).x_key == "field"
+    chans = [Channel("R", np.ones(3)), Channel("X", np.arange(3.0), {"unit_string": "V"})]   # named X: the axis
+    assert tdms._table(Path("s.tdms"), [("Group", chans)], np).x_key == "x"
