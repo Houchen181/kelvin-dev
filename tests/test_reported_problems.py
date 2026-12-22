@@ -33,6 +33,7 @@ def test_lightfield_is_named_as_an_instrument_and_takes_lightfield_6s_frames_set
     """#2: asked to take a spectrum with LightField, Kelvin went to the screen."""
     from labharness.lightfield import LightFieldCamera
     rt = runtime(tmp_path)
+    monkeypatch.setattr("labharness.lightfield.root", lambda: None)   # nor this computer's own LightField
     assert "LightField is installed" not in rt.lab_status()
     monkeypatch.setattr("labharness.lightfield.root", lambda: str(tmp_path / "LightField"))
     monkeypatch.setattr("labharness.agent.runtime.sys.platform", "win32")

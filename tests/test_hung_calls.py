@@ -163,6 +163,7 @@ def test_a_lightfield_capture_that_never_returns_ends_its_connection(monkeypatch
     lf = FakeLightField()
     lf.experiment.Capture = lambda count: release.wait(30)
     monkeypatch.setitem(MODULES, "lightfield", lf)
+    monkeypatch.setattr(lightfield, "experiments_folder", lambda: None)   # nor this computer's LightField's experiments
     monkeypatch.setattr(lightfield, "CAPTURE_S", 0.6)
     monkeypatch.setattr(lightfield, "FRAME_S", 0.0)
     lab = build_lab(LAB)
@@ -193,6 +194,7 @@ def test_a_makers_listing_that_never_returns_is_left_out_of_the_scan_and_said(mo
         release.wait(30)
         return SimpleNamespace(DeviceCount=1)
     monkeypatch.setitem(MODULES, "andor", SimpleNamespace(AndorSDK3=sdk3))
+    monkeypatch.setattr("labharness.princeton.discover_picam", lambda module=None: [])   # nor this computer's PICam (2 s)
     monkeypatch.setattr(drivers, "LIST_S", 0.3)
     try:
         began = time.monotonic()

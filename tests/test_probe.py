@@ -190,6 +190,7 @@ def test_makers_programs_and_files(tmp_path, monkeypatch):
         {"name": "LightField", "publisher": "Teledyne Princeton Instruments", "version": "6.17",
          "location": "C:\\Program Files\\Princeton Instruments\\LightField"},
         {"name": "Mozilla Firefox", "publisher": "Mozilla", "version": "131", "location": ""}])
+    monkeypatch.setattr(probe, "drivers_by_dll", lambda listed: [])   # nor this computer's own drivers (NI-488.2's DLL)
     assert [p["name"] for p in probe.programs()] == ["LightField", "NI-DAQmx Runtime 2024 Q1"]
     assert [p["name"] for p in probe.programs("firefox")] == ["Mozilla Firefox"]
     sdk = tmp_path / "attocube" / "attoDRY" / "Python"
