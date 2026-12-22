@@ -5654,7 +5654,10 @@ class LabRuntime:
                 pass
         return "\n".join(["added %d items from %s" % (added, name)] + problems + [self._queue_text()])
 
-    def _queue_drives(self, items: List[Item]) -> Dict[str, List[Any]]:
+    def _queue_drives(self, items: List[Item], aborts: bool = True) -> Dict[str, List[Any]]:
+        """Every value the items set on drives, for the queue's approval. aborts: with what plans' on_abort set (after a
+        failure or a guard trip, in the night too), for its grants and refusals; without, for its card's ranges, which
+        say those on a line of their own (forecast._on_abort): "plan uses 0 … 8 V" once hid an on_abort's 8 V."""
         from ..forecast import action_of   # an on_abort action is the card's, not a drive's value
         out: Dict[str, List[Any]] = {}
         for item in items:
@@ -5666,7 +5669,7 @@ class LabRuntime:
             if item.kind == "plan":
                 plan = self._plan(item.text)
                 values = self.engine.drive_values(plan)
-                for s in plan.on_abort or []:   # what it sets after a stop, which in the night nobody is there to approve
+                for s in plan.on_abort or [] if aborts else []:   # after a failure, which nobody approves in the night
                     if action_of(self.lab, s.instr, s.param) is None and self.lab.resolve(s.key)[1].is_drive:
                         values.setdefault(s.key, []).append(s.value)
             else:
@@ -5961,16 +5964,20 @@ class LabRuntime:
         starting = forecast.driving_actions()     # a waveform its scans start: on this card, approved with it
         running, technique_lines = self._queue_techniques(items)   # a technique its scans run: likewise
         # over the queue's whole path: every value an item sets away from safe, wherever the drive is now, so
-        # nothing asks again in the night (an item that switches an output off made the next one ask)
-        lines, grants, refusals = self.gate.plan_approval(self._queue_drives(items), forecast=forecast,
-                                                          asking=bool(starting or running), whole_path=True,
+        # nothing asks again in the night (an item that switches an output off made the next one ask); what an
+        # on_abort sets too, which the card says on a line of its own, not in the run's ranges
+        _, every, refused = self.gate.plan_approval(self._queue_drives(items), whole_path=True,
+                                                    later=self._queue_later(items))
+        lines, grants, refusals = self.gate.plan_approval(self._queue_drives(items, aborts=False), forecast=forecast,
+                                                          asking=bool(starting or running or every), whole_path=True,
                                                           later=self._queue_later(items))
-        refusals += self._queue_interlocks(items)
+        grants.update(every)
+        refusals += [r for r in refused if r not in refusals] + self._queue_interlocks(items)
         if refusals:
             return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8]))}
         duration = forecast.seconds or None
         title = "Run the queue: %s%s" % (self._queue_counts(items), forecast.duration())
-        if lines or starting or running:
+        if lines or starting or running or every:   # an on_abort's alone, too: never granted unshown
             going_on = ["If an item fails, the queue goes on to the next (on a failure: continue); a stop, a "
                         "guard trip or an interlock still pauses it"] if self.queue.on_error == "continue" else []
             scripts = []

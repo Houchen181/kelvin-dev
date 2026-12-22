@@ -23,6 +23,7 @@ from .forecast import Forecast, action_of, floats, runs
 from .gate import ApprovalRequest, SafetyGate, SimulationApprover, _dur, applied_by, feeds_of, paces
 from .instrument import InstrumentOff, SensorError, Stopped
 from .lab import error_words
+from .labconfig import Allowed
 from .monitor import Approach, rate_per_s, switch_words
 from .plans import MAX_POINTS, Axis, Plan, PlanError, Stabilize, Step, load_plan
 from .timing import Took, away as away_from_safe, settings_of, steps as timing_steps
@@ -976,6 +977,11 @@ class RunEngine:
             request = ApprovalRequest(title, items)
             pulses.illustrate_plan(request, self.lab, plan)   # a generator it plays: its timing, drawn and exact
             auto, why = self.gate.auto_plan(grants, sim)
+            if self.gate.auto and forecast.aborts:   # what its on_abort sets after a failure, judged as a queue's is
+                ok, said = self.gate.auto_drives({k: Allowed.of(self.lab.resolve(k)[1], vs)
+                                                  for k, vs in forecast.aborts.items()})
+                if not ok:
+                    auto, why = False, (list(why or []) if not auto else []) + ["its on_abort: " + w for w in said]
             if firing:
                 auto, why = False, list(why or []) + ["it fires %s" % ", ".join(firing)]
             if starting:   # as do_action: an action that drives the sample is a person's to start

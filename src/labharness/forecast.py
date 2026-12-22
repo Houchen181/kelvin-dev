@@ -210,6 +210,10 @@ class Forecast:
         self._asked: Dict[str, Any] = {}        # the levels the plan being walked has set (a switch puts them back)
         self._untimed: Dict[str, None] = {}     # keys moved at a rate Kelvin can't tell, in order: not in the time
         self._on_stop: Dict[str, List[Any]] = {}   # the settings plans' on_abort make after a stop (a queue covers them)
+        # the drives plans' on_abort set away from safe after a failure or a guard trip (never after a Stop), and each
+        # plan's in words: a line of their own on the card, never folded into the run's ranges
+        self.aborts: Dict[str, List[Any]] = {}
+        self._abort_words: List[Tuple[str, List[str]]] = []
         self._rates: Dict[str, List[Tuple[str, str]]] = {}   # each instrument-ramped key's rates: (shown, from where)
         self._name = "the plan"                 # the plan being walked
         # how long readings and steps take in this lab (timing.py): a twin's lab is paced at the real lab's
@@ -491,7 +495,9 @@ class Forecast:
     def _after_a_stop(self, plan: Any) -> None:
         """The settings a plan's on_abort makes after a stop (its drives are a queue's whole path already): kept apart
         from the run's own values, for a queue's card (settings(every=True)), so a stop in the night doesn't ask about
-        a draft card's setting in its clean-up. Nothing is walked: a stop is not the run's path."""
+        a draft card's setting in its clean-up. Its drives away from safe (not one the lab holds on a stop), for a
+        line of their own (_on_abort). Nothing is walked: a stop is not the run's path."""
+        away = []
         for step in getattr(plan, "on_abort", None) or []:
             if action_of(self.lab, step.instr, step.param) is not None:
                 continue
@@ -503,6 +509,11 @@ class Forecast:
             if not spec.is_drive:
                 self.start(step.key)
                 self._on_stop.setdefault(step.key, []).append(value)
+            elif spec.distance(value) > 0 and self.lab.config.safe_actions.get(step.key) != "hold":
+                self.aborts.setdefault(step.key, []).append(value)
+                away.append("%s %s" % (step.key, spec.show(value)))
+        if away:
+            self._abort_words.append((self._name, away))
 
     def _unknown_axis(self, axis: Any) -> None:
         """A kind of sweep this walk doesn't know: the drive it names is shown with its values, its time unknown."""
@@ -800,7 +811,7 @@ class Forecast:
         and what is back at safe when it ends, what its duration doesn't count, and what may end it sooner. A card is
         never lost to them."""
         lines: List[str] = []
-        for part in (self._dark, self._end, self._uncounted, self._sooner):
+        for part in (self._dark, self._end, self._on_abort, self._uncounted, self._sooner):
             try:
                 lines += part()
             except Exception:
@@ -846,6 +857,17 @@ class Forecast:
                 label = getattr(action_of(self.lab, instr, name), "label", "") or name
                 ends.append("%sit runs %s.%s (%s)" % ("then " if ends else "", instr, name, label))
         return ["At the end " + "; ".join(ends)] if ends else []
+
+    def _on_abort(self) -> List[str]:
+        """What a plan's on_abort sets away from safe once it fails or a guard trips, a line for each plan: a plan's card
+        once left it out, and a queue's folded it into the run's ranges ("plan uses 0 … 8 V" for a 0 … 3 V sweep).
+        After a Stop it never moves anything away from safe (gate._set). A queue's approval covers it in the night; a
+        plan's doesn't, so it is a change of its own then."""
+        plan = self.who == "the plan"
+        return ["If %s fails or a guard trips, its on_abort sets %s, away from safe (%s; never after a Stop)" % (
+            "it" if plan else name, _and(away),
+            "a change of its own then: this approval doesn't cover it" if plan else "this approval covers it")
+            for name, away in self._abort_words]
 
     def not_counted(self) -> List[str]:
         """What the duration leaves out: a ramp at a rate Kelvin can't read (or from where it can't read), stabilize
