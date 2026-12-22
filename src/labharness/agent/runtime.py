@@ -7158,11 +7158,14 @@ class LabRuntime:
         swept axes, with its minimum and maximum and where they are."""
         import numpy as np
         from .. import expr
+        from ..datatools import ToolError, chain_columns
         try:
             d = self._run_dir(run_id)
             table = rundata.columns(d)
-            axes = [a["key"] for a in rundata.load(d, with_rows=False).columns.get("axes") or []]
-        except (KeyError, OSError, ValueError) as e:
+            rec = rundata.load(d, with_rows=False)
+            axes = [a["key"] for a in rec.columns.get("axes") or []]
+            chain_columns(rec, rec.columns.get("measures"), table)   # R_xx, as its plots show it
+        except (KeyError, OSError, ValueError, ToolError) as e:
             return e.args[0] if e.args else str(e)
         if not table.n:
             return "run %s has no data" % run_id
@@ -7282,8 +7285,13 @@ class LabRuntime:
             head = "Run %s (%s, %s, %s points)" % (run_id, part.plan, part.status, part.points)
             measures = cols.get("measures") or []
             names = [m["key"] for m in measures]
+            from ..chain import derived_readings
+            derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), rec.snapshots.get("start"),
+                                      measures)   # a reading its chain names (R_xx) is plotted under that name
+            column = {d[1]: k for k, d in derive.items()}.get(column, column)
             if column and column not in names:
                 return None, "%s measured %s, not %s" % (run_id, ", ".join(names) or "nothing", column)
+            titles = {column, derive[column][1]} if column in derive else {column}
             images = [m for m in measures if m.get("kind") == "image" and (not column or m["key"] == column)]
             if images and (column or len(images) == len(measures)):   # a camera column: its last frame
                 key = images[0]["key"]
@@ -7304,7 +7312,7 @@ class LabRuntime:
                     others = [s["key"] for s in scalars if s is not m]
                     return pictures.map_png(*args), "%s. %s%s" % (head, pictures.map_caption(*args), (
                         " Also measured: %s (look_at with column)." % ", ".join(others)) if others else "")
-            charts = [c for c in part.charts if not column or c.title.split(" (")[0] == column]
+            charts = [c for c in part.charts if not column or c.title.split(" (")[0] in titles]
             if not charts:
                 return None, "%s has nothing to plot%s yet" % (run_id, " of " + column if column else "")
             return pictures.charts_png(charts), "%s.\n%s" % (head, pictures.charts_caption(charts))

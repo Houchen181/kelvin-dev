@@ -184,6 +184,37 @@ def test_a_chains_excitation_in_dbm_is_a_power_not_asked_as_peak_or_rms(rt):
                    "attenuator in notes"
 
 
+# ------------------------------------------------------------------ D4: a chain's named reading as a column
+
+SWEEP = "plan: gate_sweep\nsetup: {lockin.amplitude: 0.05, smu.output: on}\nsweep: {smu.V: {from: 0, to: 2, " \
+        "points: 21}}\nmeasure: [lockin.X, smu.I]\nafter: {smu.V: 0}"
+
+
+def test_a_chains_named_reading_is_a_column_of_the_run(rt):
+    """The chain named lockin.X R_xx, and the run's plots and assessment showed R_xx, but fit_run y R_xx was "no
+    column 'R_xx'", and look_at column lockin.X found no chart (it is titled R_xx): people wrote lockin.X / 1e-8 by
+    hand, risking the wrong current."""
+    rt.mount(None, {"id": "d3", "name": "D3"})
+    rt.measurement_chain(chain=CHAIN)   # 50 mV rms through 10 MΩ: 5 nA; gain 100
+    assert "done" in rt.run(SWEEP)
+    run_id = rt.pick_runs(last=1)[-1]
+    from labharness import rundata
+    x = rundata.columns(rt._run_dir(run_id)).numbers["lockin.X"]
+    _, text = datatools.fit_run(rt, run_id, "linear", x="smu.V", y="R_xx", keep=False)
+    assert "linear fit" in text and "not fitted" not in text, text
+    src = datatools.Source(rt, run_id)
+    r, unit = src.values("R_xx")
+    assert unit == "Ω" and np.allclose(r, x / 100 / 5e-9)
+    assert np.allclose(src.values("R_xx / 1000")[0], x / 100 / 5e-9 / 1000)
+    _, caption = datatools.plot_runs(rt, [{"run": run_id, "x": "smu.V", "y": "R_xx", "unit": "kΩ"}])
+    assert "R_xx (kΩ) vs smu.V (V)" in caption, caption
+    assert "R_xx over 21 points" in rt.compute(run_id, "R_xx")
+    for column in ("lockin.X", "R_xx"):
+        png, said = rt.look(run_id, column=column)
+        assert png is not None and "R_xx" in said, said
+    assert rt.look(run_id, column="lockin.Y")[1] == "%s measured lockin.X, smu.I, not lockin.Y" % run_id
+
+
 # ------------------------------------------------------------------ D2: 'last' for every run tool
 
 def test_every_tool_that_reads_a_run_takes_last(rt):

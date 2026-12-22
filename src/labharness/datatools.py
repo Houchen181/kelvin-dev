@@ -44,8 +44,36 @@ def run_id_of(rt: Any, run_id: str) -> str:
     return run_id
 
 
+def chain_columns(rec: Any, measures: Any, table: Any) -> Dict[str, str]:
+    """The readings a run's measurement chain names (R_xx = lockin.X / gain / I), put among its columns (table, a
+    rundata.Columns) as its plots and assessment show them, in ohms: {name: unit}. A run that swept the excitation
+    itself has each point's own current, as its analysis has (analysis.py). Nothing when it carries no chain."""
+    from .chain import derived_readings
+    np = _np()
+    try:
+        derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), (rec.snapshots or {}).get("start"),
+                                  measures)
+    except (TypeError, ValueError, KeyError):
+        return {}
+    out: Dict[str, str] = {}
+    for key, d in derive.items():
+        factor, name, unit = d[0], d[1], d[2]
+        if key not in table.numbers or name in table.numbers or name in table.texts or name in table.sizes:
+            continue
+        v = table.numbers[key] * factor
+        own = table.numbers.get(getattr(d, "source", ""))
+        if own is not None and d.value and np.unique(own[np.isfinite(own)]).size > 1:   # the excitation swept
+            with np.errstate(divide="ignore", invalid="ignore"):
+                v = np.where(own != 0, table.numbers[key] * factor * d.value / own, np.nan)
+        table.numbers[name] = v
+        table.order.append(name)
+        out[name] = unit
+    return out
+
+
 class Source:
-    """One run's data for these tools: its scalar columns as arrays (an expression of them too), its traces, units."""
+    """One run's data for these tools: its scalar columns as arrays (an expression of them too), its traces, units;
+    with the readings its measurement chain names (R_xx), as columns of their own (chain_columns)."""
 
     def __init__(self, rt: Any, run_id: str):
         self.run_id = run_id_of(rt, run_id)
@@ -61,6 +89,7 @@ class Source:
         self.units = {"t": "s", "i": ""}
         for c in (self.cols.get("axes") or []) + (self.cols.get("measures") or []):
             self.units[c["key"]] = c.get("unit") or ""
+        self.units.update(chain_columns(self.rec, self.cols.get("measures"), self.table))
         self.kinds = {m["key"]: m.get("kind", "scalar") for m in self.cols.get("measures") or []}
         self.x_units = {m["key"]: m.get("x_unit", "") for m in self.cols.get("measures") or []}
         self._rows: Optional[List[Dict[str, Any]]] = None
