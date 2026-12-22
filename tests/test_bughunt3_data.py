@@ -110,6 +110,15 @@ def test_a_date_column_beside_a_time_column_is_one_time_axis(tmp_path):
     assert t.x == [0.0, 60.0, 120.0, 180.0] and len(t.columns) == 1
 
 
+def test_a_row_with_no_clock_beside_its_date_has_no_time(tmp_path):
+    """Joined, a row whose clock cell was empty became its date alone, midnight: 10 680 s before the log began."""
+    p = tmp_path / "log.csv"
+    p.write_text("Date,Time,T (K)\n2026-10-25,02:58:00,0.01\n2026-10-25,,0.02\n2026-10-25,02:59:00,0.03\n")
+    t = imports.read(p)
+    assert t.x_key == "date" and all(x is None or x >= 0 for x in t.x) and 60.0 in t.x
+    assert -10680.0 not in t.x
+
+
 def test_an_ambiguous_date_is_read_in_the_order_the_log_runs_on():
     """Neither a 13th day nor a 13th month: month first, as before, unless day first moves on a day where month first
     jumps a month."""

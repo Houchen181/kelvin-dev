@@ -609,8 +609,8 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
     for k in range(width - 1):   # a logger's date and clock in columns of their own (Bluefors: 15-03-26,00:00:05) are
         # one time: the date alone was x, the same for a whole day, and the clock a column of values
         if kinds[k] == kinds[k + 1] == "t" and _date_then_clock(cells[k], cells[k + 1]):
-            cells[k] = ["%s %s" % (d.strip(), t.strip()) if isinstance(d, str) and isinstance(t, str) else None
-                        for d, t in zip(cells[k], cells[k + 1])]
+            cells[k] = ["%s %s" % (d.strip(), t.strip()) if isinstance(d, str) and isinstance(t, str) and t.strip()
+                        else None for d, t in zip(cells[k], cells[k + 1])]   # no clock: no time (never midnight)
             kinds[k + 1] = ""
             joined[k] = k + 1
     values: Dict[int, List[Optional[float]]] = {}
