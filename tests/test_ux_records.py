@@ -80,6 +80,7 @@ def test_a_kept_fits_parameters_keep_their_errors_and_units_and_an_unweighted_on
     """Okafor: export_eln after fit_run gave '| R0 | 2993 |', '| T0 | 50.00 |' and '| reduced chi-squared | 0.04864 |'
     for R0 = 2993.27 ± 0.30 Ω, T0 = 50.0027 ± 0.0098 K, an unweighted fit; Kenji's report said 'reduced chi-squared
     5.706e-13' for one in volts."""
+    pytest.importorskip("numpy")   # fit_run is NumPy's
     from labharness import fitting
     from labharness.reports.collect import Collector
     chart, table = Collector._kept_fit(dict(OKAFOR), fitting)
@@ -313,6 +314,7 @@ def test_a_grouped_table_fills_a_result_at_the_other_sign_and_says_the_rows_it_c
 def test_a_runs_report_shows_the_instruments_it_used_and_a_computed_run_says_so_on_itself(rt):
     """Tomás: a queue report of 5 runs ran 10 pages, 4 of them instrument dumps of NV, VNA and pulse instruments the
     runs never used. Priya: a 3-run report was headed 'computed by run_python, not measured' though 2 were measured."""
+    pytest.importorskip("numpy")   # run_python's table is NumPy's
     assert "done" in rt.run(IV)
     run = rt.pick_runs(last=1)[-1]
     part = rt._collector().run(run, [])
@@ -464,6 +466,7 @@ def test_records_say_what_a_card_asked_where_its_title_doesnt():
 def test_the_digest_cites_a_runs_key_result_as_reports_pick_it_and_lists_a_refused_command(rt):
     """Adeyemi's digest cited her field sweep by its vertex, 'minimum 9.6908 ± 0.0032 µV', where reports lead with
     '+108 % at 2 T', and left out her interlock refusal, a 'command' event."""
+    pytest.importorskip("numpy")   # the result it cites is the automatic analysis's, which is NumPy's
     from labharness import protection
     rt.mount(None, {"id": "d7", "name": "BLG-D7", "protection": protection.normalize(GATE, rt.lab)})
     assert "done" in rt.run("plan: field\nsetup: {lockin.amplitude: 0.1}\nsweep: {magnet.B: {from: 0, to: 1, step: "

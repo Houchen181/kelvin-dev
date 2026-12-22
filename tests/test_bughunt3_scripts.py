@@ -168,10 +168,13 @@ def test_a_python_that_wont_load_the_stand_in_is_asked_about_first(lab, folder, 
     assert past_kelvin(past) == [] and commands(report) == []
 
 
+PYTHONW = "C:\\Python\\pythonw.exe" if os.name == "nt" else "/opt/python/bin/pythonw"   # a path as this system writes one
+
+
 @pytest.mark.parametrize("argv, why", [
     (["python", "-I", "x.py"], "-I"),
     (["python3.12", "-uE", "x.py"], "-E"),
-    (["C:\\Python\\pythonw.exe", "-W", "ignore", "-S", "x.py"], "-S"),
+    ([PYTHONW, "-W", "ignore", "-S", "x.py"], "-S"),
     (["py", "-3.11", "-I", "x.py"], "-I"),
     (["python", "-u", "x.py", "-I"], None),          # the script's own argument
     (["python", "-c", "print(1)", "-I"], None),

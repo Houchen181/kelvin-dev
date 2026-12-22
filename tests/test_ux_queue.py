@@ -1,6 +1,8 @@
 """Simulated researchers' findings (2026-12-22) on queue items, the lab's scripts run through Kelvin, and whom a run
 is credited to: what a reading says while a script drives, a queued script's narrowed ranges, a script's units, the
 script's card, a declined drive's record, the queue's replies and its name."""
+import importlib.util
+
 import pytest
 from test_experiments import approve_everything, wait_until
 from test_script_runs import _python, folder, lab, script_runtime, write  # noqa: F401 (fixtures)
@@ -190,7 +192,8 @@ def test_a_recorded_column_takes_the_unit_of_the_reading_or_setting_it_records(l
     assert report.status == "done", report.message
     units = {c["key"]: c["unit"] for c in report.columns["axes"] + report.columns["measures"]}
     assert units == {"V": "V", "I": "A", "n": ""}, report.columns          # n is nothing Kelvin read or set
-    assert "A at V = " in report.analysis["series"][0]["summary"], report.analysis   # its numbers in their units
+    if importlib.util.find_spec("numpy"):   # the analysis is NumPy's: the core job has none, and the run isn't analysed
+        assert "A at V = " in report.analysis["series"][0]["summary"], report.analysis   # its numbers in their units
     write(folder, "named.py", IV.replace("def main():", "def main():\n    columns(units={'I': 'nA'})").replace(
         "import lab, record", "import columns, lab, record"))
     gate, request, report = run(lab, folder, tmp_path, "named.py")
