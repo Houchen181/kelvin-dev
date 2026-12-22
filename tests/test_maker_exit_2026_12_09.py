@@ -107,6 +107,7 @@ def test_over_mcp_a_tool_whose_maker_package_exits_fails_alone(tmp_path, monkeyp
     from test_lab_memory import call
     rt = LabRuntime(empty_lab(lab_registry(tmp_path)), ScriptedApprover([]), tmp_path / "data")
     rt.home = tmp_path
+    monkeypatch.setattr("labharness.lightfield.root", lambda: None)   # nor this computer's own LightField, told once
     status = rt.lab_status
     calls = []
 
