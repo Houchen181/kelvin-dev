@@ -63,6 +63,26 @@ class ApprovalRequest:
         return "\n".join([self.title] + ["  - " + i for i in self.items])
 
 
+# cards whose title says what they ask ("Run plan x: 41 points, ~20.8 min", "Let leak_check.py start python.exe -I
+# ...?"): their items are its conditions, or say it again
+SAYS_ITSELF = ("Run plan ", "Run script ", "Run the queue", "Let ")
+DRIVE_CHANGE = "Approve drive change"
+
+
+def card_said(request: Any) -> Tuple[str, str]:
+    """A card as the record keeps it (str(ApprovalRequest)): (its title, the item that says what it asked; "" where
+    its title says it). "Send raw command?", "Change a setting on lockin?", "Keep this notebook entry?" and a drive
+    change, "Undo: " or not, say it in their first item; a run's card in its title, its first item a condition of it
+    (Adeyemi's day record once showed a plan's card by such a condition, and then every other card by its title alone,
+    the command or change it asked gone: 2026-12-22)."""
+    lines = str(request or "").splitlines()
+    title = lines[0] if lines else ""
+    if len(lines) < 2 or title.startswith(SAYS_ITSELF):
+        return title, ""
+    first = lines[1]
+    return title, (first[4:] if first.startswith("  - ") else first.strip())
+
+
 class Approver:
     """Gets a yes/no from a human. The agent never sees or calls this."""
 

@@ -34,7 +34,7 @@ from .. import frames, pulses
 from ..cards import ParamSpec, num, plot_points, thin, trace_x
 from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
-from ..gate import ApprovalRequest, Approver, SafetyGate, _dur, asked_because, reading_away
+from ..gate import DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, asked_because, card_said, reading_away
 from ..instrument import briefly, ended_by
 from ..lab import Lab
 from ..lablock import HELD, LabLock
@@ -52,6 +52,7 @@ from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, load_named, load_sc
                          save_named, saved_queues)
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
 from ..reports.pdf import unshown
+from ..reports.pptx import every_run
 from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES
 from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
@@ -242,9 +243,10 @@ def tail_events(path: Path, n: int) -> List[Dict[str, Any]]:
 
 DIGEST_RUNS = 5   # a sample's runs the digest cites, its latest; the rest counted
 # what the digest says bore on safety and approvals: auto mode, refusals, stops, hands on, Bring to safe, alarms,
-# protection
+# protection; and a command refused (an interlock, a limit) or declined, which is a "command" like any other
 DIGEST_SAFETY = {"approval_mode", "run_refused", "run_declined", "stop", "hands_on", "hands_off", "bring_to_safe",
                  "alarm", "trip", "protection", "mount", "unmount", "incident", "idle_off", "queue_declined"}
+DIGEST_COMMANDS = ("refused", "declined")
 
 
 def event_line(e: Dict[str, Any], sample: bool = False) -> str:
@@ -254,10 +256,12 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     kind = e.get("type")
     if kind in ("command", "trip"):
         text = e.get("message", "")
-    elif kind == "ask":   # the card's title (Run plan x: 41 points, ~20.8 min), a drive change's change
-        lines = str(e.get("request", "")).splitlines()
-        what = lines[1].strip(" -") if len(lines) > 1 and lines[0].startswith("Approve drive change") else (
-            lines[0] if lines else "")
+    elif kind == "ask":   # a run's card by its title (Run plan x: 41 points, ~20.8 min), a drive change by its
+        title, item = card_said(e.get("request"))   # change, another by its title and what it asked (gate.card_said)
+        if DRIVE_CHANGE in title and item:   # "Undo: " stays
+            what = title[:title.index(DRIVE_CHANGE)] + item
+        else:
+            what = "%s %s" % (title, item) if item else title
         note = str(e.get("note") or "")
         said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer"), " (%s)" % note if note
                                                                            else "")
@@ -3972,8 +3976,7 @@ class LabRuntime:
                                                    ", ".join("%d %s" % (n, s) for s, n in sorted(ended.items()))))
             mine = [r for r in newest if (r.get("device_name") or "no sample") == sample][:DIGEST_RUNS]
             for r in reversed(mine):   # oldest first, each with what it found
-                card = r.get("card") if isinstance(r.get("card"), dict) else {}
-                found = (card.get("results") or [""])[0] or str(r.get("assessment") or "").split(". ")[0]
+                found = self._cited_result(r)
                 lines.append("  [run:%s] %s, %s%s" % (r["run_id"], r.get("plan"), r.get("status"),
                                                       ": " + found[:120] if found else ""))
             if total > len(mine):
@@ -3982,8 +3985,9 @@ class LabRuntime:
             lines.append("- flagged: " + "; ".join("%s [run:%s]" % (flag, run) for flag, run in flagged[:12]) + (
                 "; %d more" % (len(flagged) - 12) if len(flagged) > 12 else ""))
         events = [e for e in self.seen_events(self.gate.log.events()) if str(e.get("wall", "")) >= start]
-        safety = [e for e in events if e.get("type") in DIGEST_SAFETY and not (
-            e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
+        safety = [e for e in events if (e.get("type") in DIGEST_SAFETY or e.get("type") == "command" and
+                                        e.get("action") in DIGEST_COMMANDS)
+                  and not (e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
         if safety:
             lines.append("- safety and approvals:")
             lines += ["  %s %s" % (str(e.get("wall", ""))[5:10], self.sample_event_line(e)[:200])
@@ -4011,6 +4015,26 @@ class LabRuntime:
         if len(lines) == 1:
             lines.append("- nothing recorded")
         return "\n".join(lines)
+
+    def _cited_result(self, r: Dict[str, Any]) -> str:
+        """A run's key result as its reports pick it: the first of chart.picks over its result tables (a parabola's
+        change across the sweep, never its vertex; never a read-back's tracking or a guard's reading), rounded as
+        reports write it; else its assessment's first clause, rounded alike. The digest once cited each run by its
+        card's first result, unrounded: 'minimum 9.6908 ± 0.0032 µV' (Adeyemi, review 2026-12-22)."""
+        from ..reports import numbers
+        from ..reports.chart import picks
+        analysis: Dict[str, Any] = {}
+        try:
+            rec = rundata.load(self._run_dir(r["run_id"]), with_rows=False)
+            analysis = rec.analysis or {}
+            top = picks(self._collector()._results(analysis), [str(g) for g in rec.meta.get("guards") or [] if g])
+        except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
+            top = []
+        if top:
+            value, name, quantity = top[0]
+            return "%s %s, %s" % (value, name, quantity)
+        said = str(analysis.get("assessment") or r.get("assessment") or "").split(". ")[0]
+        return numbers.prose(said, [x for s in analysis.get("series") or [] for x in s.get("results") or []])
 
     def verify_records(self, since: str = "", runs: str = "") -> str:
         """Verify (integrity.py): the lab's record, chain by chain (this person's record, the lab's instrument log,
@@ -4156,11 +4180,16 @@ class LabRuntime:
 
     @staticmethod
     def _path(a: Dict[str, Any], g: Callable[[Any], str], arrow: str = " → ") -> str:
-        """Where a swept setting went: 0→3, or there and back, 0→3→0 (once 'from 0 to 0': Alex, 2026-12-22)."""
+        """Where a swept setting went: 0→3, or there and back, 0→3→0 (once 'from 0 to 0': Alex, 2026-12-22), and
+        through both signs, 0→-3…3→0: the card keeps its extremes, not which came first (a loop 0 → 3 → -3 → 0
+        still said 0→0: review, 2026-12-22)."""
         start, end, lo, hi = a.get("from", "?"), a.get("to", "?"), a.get("min"), a.get("max")
-        far = hi if lo == start else lo if hi == start else None
-        if start == end and far is not None and far != start:
-            return arrow.join(g(v) for v in (start, far, end))
+        if start == end:
+            beyond = [v for v in (lo, hi) if v is not None and v != start]
+            if len(beyond) == 1:
+                return arrow.join(g(v) for v in (start, beyond[0], end))
+            if len(beyond) == 2 and beyond[0] != beyond[1]:
+                return arrow.join((g(start), "%s…%s" % (g(lo), g(hi)), g(end)))
         return arrow.join(g(v) for v in (start, end))
 
     @staticmethod
@@ -12376,7 +12405,7 @@ class LabRuntime:
                 shown = path.name
             out.append({"name": shown, "path": str(path), "size": path.stat().st_size, "format": f,
                         "pages" if f == "pdf" else "slides": n, "left_out": list(report.left_out),
-                        "every_run": len(report.runs) + 1})   # slides that give each run one
+                        "every_run": every_run(len(report.runs))})   # slides that give each run one
             lost = unshown(report) if f == "pdf" else ""
             if lost:   # printed as "?" in the PDF: the answer says so too
                 out[-1]["unshown"] = lost
@@ -12544,14 +12573,14 @@ class LabRuntime:
                 devices.append({"id": None, "name": name, "material": "", "description": ""})   # named only in plans
             if "device" in self.report_kinds:
                 from ..samples import SampleBook
-                book = SampleBook(self.data_dir)
+                samples = SampleBook(self.data_dir).all()
                 for dev in devices:
                     mine = [d for d in ds if (dev.get("id") and d.device == dev["id"]) or
                             (d.device_name and d.device_name.lower() == dev["name"].lower())]
                     if dev.get("retired") and not mine:
                         continue
-                    kept = book.find(dev.get("id"), dev["name"])[1] or {}   # what update_sample says, where the
-                    for k in ("description", "material"):                   # project's settings say nothing (Mei)
+                    kept = self._project_sample(samples, dev, pid)   # what update_sample says, where the
+                    for k in ("description", "material"):            # project's settings say nothing (Mei)
                         if not dev.get(k) and kept.get(k):
                             dev[k] = kept[k]
                     latest = {}
@@ -12586,6 +12615,22 @@ class LabRuntime:
             report_kinds.write_index_csv(folder / "index.csv", ds)
             written[folder.name] = files + ["index.csv"]
         return written
+
+    @staticmethod
+    def _project_sample(samples: Dict[str, Dict[str, Any]], dev: Dict[str, Any],
+                        pid: Optional[str]) -> Dict[str, Any]:
+        """The sample record (samples.py) of a project's device, for its device report: by the device's id, else by
+        its name (the project's own first), and only a record of this project's or of none. A General device named D1
+        once printed another project's confidential D1 description, which matched by name in any project (review,
+        2026-12-22)."""
+        def ours(s: Any) -> bool:
+            return isinstance(s, dict) and s.get("project") in (None, pid)
+        by_id = samples.get(dev["id"]) if dev.get("id") else None
+        if by_id is not None:
+            return by_id if ours(by_id) else {}
+        wanted = " ".join(str(dev.get("name") or "").split()).lower()
+        named = [s for s in samples.values() if ours(s) and str(s.get("name", "")).lower() == wanted]
+        return next((s for s in named if s.get("project") == pid), named[0] if named else {})
 
     @staticmethod
     def _mounts(events: List[Dict[str, Any]], device: str) -> List[Tuple[str, str]]:

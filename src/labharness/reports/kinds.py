@@ -322,7 +322,8 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
                     "  ·  ".join(bits), _now(), lab, simulated, [], [result, conditions, events], compact=True,
                     note=note, measured=part.when + (" (%s)" % part.duration if part.duration else ""),
                     source=source, byline="  ·  ".join(bits[:1] + bits[2:]),   # when: in the header's corner
-                    metrics=[(v, "%s, %s" % (name, quantity)) for v, name, quantity in picks(part.results)[:6]])
+                    metrics=[(v, "%s, %s" % (name, quantity))
+                             for v, name, quantity in picks(part.results, part.guards)[:6]])
 
 
 # ------------------------------------------------------------------ the device report

@@ -8,7 +8,7 @@ import re
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from .chart import AXIS, GRID, INK, MUTED, Chart, Geometry, Table, layout, matching, plot_title
 from .model import Report, RunPart
@@ -446,6 +446,17 @@ def measured(when: str, duration: str = "") -> str:
 SINGLE = 3   # plots a run shows one to a slide, each with its result beside it; any more share a slide
 
 
+def _by_instrument(drives: List[str]) -> List[str]:
+    """'laser.emission on', 'laser.power 20 mW' as one line an instrument: 'laser emission on, power 20 mW'."""
+    out: Dict[str, List[str]] = {}
+    for d in drives:
+        inst, _, rest = d.partition(".")
+        out.setdefault(inst, []).append(rest)
+    lines = ["%s %s" % (inst, ", ".join(v)) for inst, v in out.items()]
+    return lines[:5] + (["… %d more in run.h5 (/conditions/start)" % (len(lines) - 5)] if len(lines) > 6 else
+                        lines[5:])
+
+
 def _run_slides(run: RunPart, footer: str, start: int) -> List[Slide]:
     """A run's slides: each plot with its result beside it (the run's first plot also says what to do next), more
     plots together, then its conditions."""
@@ -491,7 +502,8 @@ def _run_slides(run: RunPart, footer: str, start: int) -> List[Slide]:
                start + len(slides), src, kicker)
     left: List[Para] = []
     for label, items in (("Swept", run.sweep), ("Measured", [", ".join(run.measured)] if run.measured else []),
-                         ("Set up", run.setup), ("Left changed", run.changes), ("Not read at the end", run.unread)):
+                         ("Set up", run.setup), ("Also not at safe", _by_instrument(run.elsewhere())),
+                         ("Left changed", run.changes), ("Not read at the end", run.unread)):
         if items:
             left.append([(label, {"bold": True, "color": MUTED})])
             left += [_clip(i, 110) for i in items[:6]]
@@ -524,6 +536,13 @@ def write_pptx(report: Report, path: Path, pages: int = 0) -> int:
         report.left_out = [r.plan for r in report.runs[room:]]
     save_slides(slides, path, report.title)
     return len(slides)
+
+
+def every_run(runs: int) -> int:
+    """The fewest slides asked for (write_pptx's pages) that give each of this many runs its result slide: the summary
+    and one each, and never fewer than 3, below which the summary is all (_deck). A one-run deck's answer once
+    suggested 'pages: 2', the very length that had just left its run out (review, 2026-12-22)."""
+    return max(3, runs + 1)
 
 
 def _deck(report: Report, brief: int = 0, title: bool = True) -> List[Slide]:

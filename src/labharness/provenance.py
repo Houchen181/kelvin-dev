@@ -135,20 +135,19 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     return "\n".join(out)
 
 
-def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> List[str]:
-    """The run's own approval (just before it started: a plan's card, or a script's), its queue's (when it was a
-    queue item), saying which one covered it, and every ask, answer, stop, trip and alarm while it ran, each with
-    who. A queued script asks its own card, which covered it: the queue's was once credited (Alex, 2026-12-22)."""
-    from .agent.runtime import event_line
-    t0, t1 = str(meta.get("started") or ""), str(meta.get("finished") or "9999")
+def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
+              ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """(the run's own card, its queue's), each None when there is none: its own a plan's card or a script's, asked in
+    the 15 minutes before it started, and for a queue item only one the queue asked after the queue's yes; its
+    queue's, the last before it started. Its provenance and its reports credit these alike: a queued run's report
+    once credited the card of a direct run of the same plan, before the queue (Sam, review 2026-12-22)."""
+    t0 = str(meta.get("started") or "")
     if not t0:
-        return []
-    name = str(meta.get("plan") or plan.get("plan") or "")
+        return None, None
     try:
         before = (datetime.fromisoformat(t0) - timedelta(minutes=15)).isoformat()
     except ValueError:
         before = t0
-    out: List[Tuple[str, str]] = []
     queued = isinstance(meta.get("queue"), dict)
     queue = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
              and str(e.get("request", "")).startswith("Run the queue")] if queued else []
@@ -156,12 +155,26 @@ def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dic
     own = [e for e in events if e.get("type") == "ask" and before <= str(e.get("wall", "")) <= t0
            and str(e.get("request", "")).startswith(titles)   # a queue item's, asked by the queue after its yes
            and (not queued or "queue" in str(e.get("by") or "") and (not queue or e["wall"] >= queue[-1]["wall"]))]
-    if own:
-        out.append((own[-1]["wall"], "%s: %s" % ("its own card, which covered it" if queue else "its approval",
-                                                 _ask(own[-1]))))
-    if queue:
-        out.append((queue[-1]["wall"], "the queue's approval, which %s: %s" % (
-            "started it" if own else "covered it", _ask(queue[-1]))))
+    return (own[-1] if own else None), (queue[-1] if queue else None)
+
+
+def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> List[str]:
+    """The run's own approval (just before it started: a plan's card, or a script's), its queue's (when it was a
+    queue item), saying which one covered it (run_cards), and every ask, answer, stop, trip and alarm while it ran,
+    each with who. A queued script asks its own card, which covered it: the queue's was once credited (Alex,
+    2026-12-22)."""
+    from .agent.runtime import event_line
+    t0, t1 = str(meta.get("started") or ""), str(meta.get("finished") or "9999")
+    if not t0:
+        return []
+    own, queue = run_cards(meta, str(meta.get("plan") or plan.get("plan") or ""), events)
+    out: List[Tuple[str, str]] = []
+    if own is not None:
+        out.append((own["wall"], "%s: %s" % ("its own card, which covered it" if queue else "its approval",
+                                             _ask(own))))
+    if queue is not None:
+        out.append((queue["wall"], "the queue's approval, which %s: %s" % (
+            "started it" if own else "covered it", _ask(queue))))
     for e in events:
         wall = str(e.get("wall", ""))
         if not (t0 <= wall <= t1) or e.get("type") not in RUN_EVENTS:

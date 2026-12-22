@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import yaml
 
 from ..cards import ParamSpec, num, si, trace_x
+from ..gate import card_said
 from . import numbers
 from .chart import PALETTE, Chart, Series, Table
 from .model import Report, RunPart
@@ -180,11 +181,9 @@ class Collector:
         return num(value) if _numbers(value) else str(value)
 
     def _line(self, e: Dict[str, Any]) -> Tuple[str, str]:
-        if e.get("type") == "ask":   # the request's first line says what was asked; its note, who answered and when
-            lines = str(e.get("request", "")).splitlines()
-            first = lines[0] if lines else ""
-            if first.startswith("Approve drive change") and len(lines) > 1:   # which change: the title says no more
-                first += " " + lines[1].strip(" -").split(";")[0]
+        if e.get("type") == "ask":   # its title, and what it asked where the title says no more (a drive change's
+            title, item = card_said(e.get("request"))   # change, a raw command): its note, who answered and when
+            first = title + (" " + item.split(";")[0] if item else "")
             note = str(e.get("note") or "")
             said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (
                 e.get("answer", "asked"), " (%s)" % note if note else "")
@@ -237,6 +236,7 @@ class Collector:
         part.found = self._found(start, plan)
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
+        part.guards = [str(g) for g in meta.get("guards") or [] if g]   # never its key numbers (picks)
         if isinstance(meta.get("computed"), dict):   # on the run, never the whole report (Priya)
             part.badge = "computed by %s, not measured" % (meta["computed"].get("by") or "code")
         if plan_text.strip():   # a report shows these instruments' states; run.h5 keeps every one's (Tomás)
@@ -247,15 +247,12 @@ class Collector:
         if t0:
             part.events = [self._line(e) for e in events if e.get("type") in RUN_EVENT_TYPES
                            and t0 <= str(e.get("wall", "")) <= (t1 or "9999")]
-            own = ("Run plan %s:" % part.plan, "Run script %s?" % part.plan)   # a plan's card, or a script's
-            asked = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
-                     and str(e.get("request", "")).startswith(own)]
-            if asked and self._line(asked[-1]) not in part.events:   # its approval, just before (or as) it starts
-                part.events.insert(0, self._line(asked[-1]))
-            queue = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
-                     and str(e.get("request", "")).startswith("Run the queue")] if meta.get("queue") else []
-            if queue and self._line(queue[-1]) not in part.events:   # a queue item's: the queue's, which covered it
-                part.events.insert(0, self._line(queue[-1]))
+            from ..provenance import run_cards   # its own card and its queue's, as its provenance credits them
+            own, queue = run_cards(meta, part.plan, events)
+            if own is not None and self._line(own) not in part.events:   # just before (or as) it starts
+                part.events.insert(0, self._line(own))
+            if queue is not None and self._line(queue) not in part.events:   # a queue item's
+                part.events.insert(0, self._line(queue))
         return part
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:

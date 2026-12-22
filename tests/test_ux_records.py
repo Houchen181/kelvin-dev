@@ -348,3 +348,171 @@ def test_a_legends_long_name_is_cut_to_its_plot_and_clear_of_the_top_tick():
     last_row = max(y for _, _, _, (_, y) in geo.legend)
     top_tick = min(y for y, _ in geo.y_ticks)
     assert top_tick - 8.0 * 0.7 > last_row + 8.0 * 0.7, (top_tick, last_row)   # the tick's label clears the legend
+
+
+# ------------------------------------------------------------------ the review of these fixes (2026-12-22)
+
+def test_a_device_report_never_takes_another_projects_sample_description(rt):
+    """An NDA project's update_sample gave its D1 'Acme NDA wafer lot 7', and a General device also named D1 printed
+    it in reports/General/devices/D1.pdf: the description matched by name in any project."""
+    from labharness.reports import kinds
+    from labharness.samples import SampleBook
+    book = SampleBook(rt.data_dir)
+    book.update("nda-d1", "D1", {"description": "Acme NDA wafer lot 7, partner process"}, by="agent",
+                project="p-nda")
+    seen = {}
+    real = kinds.device_document
+
+    def spy(device, *args, **kwargs):
+        seen[device["name"]] = dict(device)
+        return real(device, *args, **kwargs)
+    kinds.device_document = spy
+    try:
+        rt.mount(None, {"id": None, "name": "D1"})
+        assert "done" in rt.run(IV)
+        rt.refresh_reports([None], "pdf")
+    finally:
+        kinds.device_document = real
+    assert seen["D1"].get("description") == "", seen
+    samples = dict(book.all(), **{"name:d1": {"name": "D1", "description": "the General D1"}})   # of no project
+    assert rt._project_sample(samples, {"id": None, "name": "D1"}, None)["description"] == "the General D1"
+    assert rt._project_sample(samples, {"id": None, "name": "d1"}, "p-nda")["description"].startswith("Acme")
+    assert rt._project_sample(samples, {"id": None, "name": "D1"}, "p-other")["description"] == "the General D1"
+    assert rt._project_sample(samples, {"id": "nda-d1", "name": "D1"}, None) == {}   # its id, another project's
+    assert rt._project_sample(samples, {"id": "nda-d1", "name": "D1"}, "p-nda")["description"].startswith("Acme")
+
+
+def test_the_number_check_matches_a_number_as_written_only_in_an_expression():
+    """Mei's run holds points 201: 'gap 201 µeV', 'R = 401 kΩ' and 'T = 20 mK' all passed, a bare count matching a
+    number in any prefixed unit. Kenji's '10 mm' and '6.6713 ps' are the numbers of his fit's x expression."""
+    run = {"points": 201, "planned_points": 201, "V_range": 20, "duration_s": 401.0,
+           "assessment": "R_xx has a peak. All 201 points recorded; no problems found.",
+           "plan": "plan: dirac\nsweep:\n  smu.V: {from: -10, to: 10, step: 0.1}\n"}
+    r = numbercheck.check("gap 201 µeV, R = 401 kΩ, T = 20 mK", [run])
+    assert r["missing"] == ["201 µeV", "401 kΩ", "20 mK"], r
+    fit = {"spec": {"model": "exp_irf", "x": "(stage_position_mm - 10) * 6.6713",
+                    "y": "(delay_scan_1.lockin_x_v + delay_scan_2.lockin_x_v) / 2"},
+           "values": [12.449], "errors": [0.2275], "units": ["ps"], "n": 76}
+    r = numbercheck.check("t = 0 at 10 mm, converted at 6.6713 ps/mm, 6.6713 ps a mm; tau 12.45 ps; 76 µV", [fit])
+    assert r["missing"] == ["76 µV"] and "10 mm" in r["found"] and "6.6713 ps" in r["found"], r
+    assert numbercheck.expression_numbers(["all 201 points recorded", "points: 201", "201", "cm-2", "1/s"]) == []
+    assert numbercheck.expression_numbers({"x": "lockin.X / 1e-7"}) == [1e-7]
+
+
+def test_a_range_with_a_unit_at_each_end_checks_both_ends():
+    """'between 2 mm-4 mm' was read as 2 mm⁻⁴ and 'R 1 kOhm-3 kOhm' as 1 Ohm⁻³: flagged though the records hold
+    them, and the second end never checked."""
+    held = [{"a": {"value": 2, "unit": "mm"}, "b": {"value": 4, "unit": "mm"}, "c": {"value": 1, "unit": "kΩ"},
+             "d": {"value": 3, "unit": "kΩ"}}]
+    r = numbercheck.check("between 2 mm-4 mm, R 1 kOhm-3 kOhm", held)
+    assert r["found"] == ["2 mm", "4 mm", "1 kOhm", "3 kOhm"] and not r["missing"], r
+    assert numbercheck.check("between 2 mm-5 mm", held)["missing"] == ["5 mm"]
+    units = [f[4] for f in numbercheck.numbers_in("n 3.2e10 cm-2 at 4 K, 3e10 cm-2 s-1, 5 m-3, 59100 cm2/Vs")]
+    assert units == ["m-2", "K", "m-2", "m-3", "V-1.m2.s-1"], units   # a length's bare power still reads
+
+
+def test_a_custom_report_says_what_else_was_away_from_safe(rt):
+    """Kenji's t0 search named the lock-in and the stage, so its Run details counted the pump laser, on at 20 mW,
+    among '8 others in run.h5', beside 'No signal: raise the excitation'."""
+    assert "on" in rt.set("laser", "emission", True)
+    assert "done" in rt.run(IV)
+    run = rt.pick_runs(last=1)[-1]
+    part = rt._collector().run(run, [])
+    assert part.used == ["smu"] and "laser.emission on" in part.elsewhere(), part.elsewhere()
+    from test_reports import pdf_strings
+    made = rt.report([run], title="Run", fmt="pdf")
+    words = " ".join(pdf_strings(rt.reports_dir / made[0]["name"]))
+    assert "Also not at safe" in words and "laser.emission on" in words, words
+    from labharness.reports.pptx import _by_instrument
+    assert _by_instrument(["laser.emission on", "laser.power 20 mW", "tc.setpoint 1.6 K"]) == [
+        "laser emission on, power 20 mW", "tc setpoint 1.6 K"]
+
+
+def test_a_one_run_deck_suggests_a_length_that_gives_its_run_a_slide(rt):
+    """make_report {runs: [one], fmt: pptx, pages: 2} said 'pages: 2 gives every run a slide', the length that had
+    just left it out: below 3 slides a deck is its summary alone."""
+    assert "done" in rt.run(IV)
+    run = rt.pick_runs(last=1)
+    deck = rt.make_report(run, fmt="pptx", pages=2)
+    assert "iv has no slide here (pages: 3 gives every run a slide)" in deck, deck
+    deck = rt.make_report(run, fmt="pptx", pages=3)
+    assert "(1 run, 3 slides)" in deck and "no slide" not in deck, deck
+
+
+def test_records_say_what_a_card_asked_where_its_title_doesnt():
+    """The day record, the events feed and the digest read 'Send raw command?' without its command, 'Undo: Approve
+    drive change on smu?' without its change, and 'Keep this notebook entry?' without the entry."""
+    from labharness.agent.runtime import event_line
+    from labharness.reports.collect import Collector
+
+    def ask(request, answer="approved"):
+        return {"type": "ask", "wall": "2026-12-22T09:00:00", "by": "agent", "answer": answer, "request": request}
+    said = lambda r: event_line(ask(r)).split(": ", 1)[1]   # noqa: E731
+    assert said("Send raw command?\n  - smu: OUTP ON") == "Send raw command? smu: OUTP ON"
+    assert said("Undo: Approve drive change on smu?\n  - smu.V 3 V → 0 V; it applies") == "Undo: smu.V 3 V → 0 V; " \
+                                                                                           "it applies"
+    assert said("Change a setting on lockin?\n  - lockin.tc: 100 ms → 1 s") == "Change a setting on lockin? lockin." \
+                                                                               "tc: 100 ms → 1 s"
+    assert said("Keep this notebook entry?\n  - GaAs lifetime\n  - the body") == "Keep this notebook entry? GaAs " \
+                                                                                 "lifetime"
+    assert said("Run plan x: 3 points, ~5 s\n  - smu.output: now off") == "Run plan x: 3 points, ~5 s"
+    line = Collector(None, None, lambda r: None, lambda: [], event_line)._line(
+        ask("Undo: Approve drive change on smu?\n  - smu.V 3 V → 0 V; it applies", "declined"))[1]
+    assert line == "Undo: Approve drive change on smu? smu.V 3 V → 0 V: declined (asked by agent)", line
+
+
+def test_the_digest_cites_a_runs_key_result_as_reports_pick_it_and_lists_a_refused_command(rt):
+    """Adeyemi's digest cited her field sweep by its vertex, 'minimum 9.6908 ± 0.0032 µV', where reports lead with
+    '+108 % at 2 T', and left out her interlock refusal, a 'command' event."""
+    from labharness import protection
+    rt.mount(None, {"id": "d7", "name": "BLG-D7", "protection": protection.normalize(GATE, rt.lab)})
+    assert "done" in rt.run("plan: field\nsetup: {lockin.amplitude: 0.1}\nsweep: {magnet.B: {from: 0, to: 1, step: "
+                            "0.1}}\nmeasure: [lockin.X]\n")
+    assert "done" in rt.run("plan: gate\nsetup: {lockin.amplitude: 0.1, smu.output: true}\nsweep: {smu.V: {from: 0, "
+                            "to: 3, step: 0.1}}\nmeasure: [lockin.X, smu.I]\n")
+    assert rt.set("smu", "V", 1000).startswith("refused")
+    said = rt.digest("7d")
+    field, gate = rt.pick_runs(last=2)
+    assert "[run:%s] field, done: 20.0 %% change at magnet.B = 1 T, lockin.X" % field in said, said
+    assert "[run:%s] gate, done: 1.500 V center, lockin.X" % gate in said, said
+    safety = said.split("- safety and approvals:")[1]
+    assert "refused: smu.V 1 kV is outside" in safety, said
+
+
+def test_a_queued_runs_report_credits_only_the_cards_its_provenance_does(rt):
+    """Sam ran 'gate sweep in field' directly, then queued it: the queued runs' reports listed the direct run's
+    auto-approved card besides the queue's, which run_provenance rightly left out."""
+    assert "done" in rt.run(IV)
+    assert rt.queue_add(IV).startswith("added")
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(120)
+    queued = rt.pick_runs(last=1)[-1]
+    part = rt._collector().run(queued, rt.gate.log.events())
+    asked = [text for _, text in part.events if text.startswith("Run ")]
+    assert asked and all(text.startswith("Run the queue") for text in asked), part.events
+    said = rt.run_provenance(queued)
+    assert "Run plan iv:" not in said, said
+
+
+def test_key_numbers_leave_out_the_reading_a_run_guarded_on():
+    """Mei's Dirac sweep: '1.007 ± 0.002 pA/V slope, smu.I', its gate leakage guard, came second, where the
+    quadrature had been."""
+    from labharness.reports.chart import Table, picks
+    q = ["Quantity", "Value"]
+    peak = Table(q, [["center", "1.500 V"], ["FWHM", "1.600 V"]], "lockin.X vs smu.V (peak)")
+    leak = Table(q, [["slope", "1.007 ± 0.002 pA/V"]], "smu.I vs smu.V (linear)")
+    assert [p[2] for p in picks([peak, leak], ["smu.I"])] == ["lockin.X", "lockin.X"]
+    assert picks([leak], ["smu.I"])[0] == ("1.007 ± 0.002 pA/V", "slope", "smu.I")   # a leakage test's own
+
+
+def test_a_loop_through_both_signs_says_both_extremes(rt):
+    """A hysteresis loop 0 → 3 → -3 → 0 V was still 'smu.V 0→0 V'."""
+    from labharness.agent.runtime import LabRuntime
+    g = lambda v: "%g" % v   # noqa: E731
+    assert LabRuntime._path({"from": 0, "to": 0, "min": -3, "max": 3}, g) == "0 → -3…3 → 0"
+    assert LabRuntime._path({"from": 0, "to": 0, "min": 0, "max": 3}, g, "→") == "0→3→0"
+    assert "done" in rt.run("plan: loop\nsweep: {smu.V: {values: [0, 1.5, 3, 0, -3, 0]}}\nmeasure: [smu.I]\n")
+    run = rt.pick_runs(last=1)[-1]
+    assert "path: 0 → -3…3 → 0 V" in rt.describe_run(run)
+    rt.catalog.add(rt._run_dir(run))
+    assert "swept smu.V 0→-3…3→0 V" in rt.find_runs(text="loop"), rt.find_runs(text="loop")

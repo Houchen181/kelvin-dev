@@ -253,13 +253,15 @@ LEADS = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3
 _TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the accepted fit)?$")
 
 
-def picks(tables: Sequence[Table]) -> List[Tuple[str, str, str]]:
+def picks(tables: Sequence[Table], guards: Sequence[str] = ()) -> List[Tuple[str, str, str]]:
     """A run's key numbers as (value, name, quantity), the main ones first: each fitted quantity's first result (a
     centre, a slope), then their others; a steady signal gives its mean, one with no signal above its noise nothing.
     Only the run's own fits, one curve each: an accepted fit's first, then the most telling curve's (as the
     assessment leads); never a read-back's tracking of its set value, nor a lock-in's Y beside its X (Tomás's '-0.222
     fT largest difference from the set value' and Mei's lockin.Y centre led reports: 2026-12-22). A parabola's
-    change across the sweep leads its vertex (+108 % at 2 T, not the 9.691 µV minimum: Adeyemi)."""
+    change across the sweep leads its vertex (+108 % at 2 T, not the 9.691 µV minimum: Adeyemi). guards: the readings
+    the run guarded on (meta "guards": a gate's leakage), left out unless nothing else has results (Mei's smu.I slope
+    came second, after the Dirac peak's centre: review, 2026-12-22)."""
     def kind(t: Table) -> Tuple[str, str, bool]:
         m = _TITLE.match(t.title)
         return (m.group("y"), m.group("kind"), bool(m.group("accepted"))) if m else \
@@ -268,6 +270,8 @@ def picks(tables: Sequence[Table]) -> List[Tuple[str, str, str]]:
            and not t.title.startswith(("Kept fit", "Other fits")) and kind(t)[1] not in ("flat", "tracking", "none")]
     ys = {kind(t)[0] for t in own}
     own = [t for t in own if not (kind(t)[0].endswith(".Y") and kind(t)[0][:-1] + "X" in ys)]   # X leads Y
+    unguarded = [t for t in own if kind(t)[0] not in guards]
+    own = unguarded or own   # a leakage test's own result is its guard's
     own.sort(key=lambda t: (not kind(t)[2], -LEADS.get(kind(t)[1], 0)))   # stable: the analysis' order otherwise
     firsts: List[Tuple[str, str, str]] = []
     rest: List[Tuple[str, str, str]] = []

@@ -38,6 +38,13 @@ class RunPart:
     changes: List[str] = field(default_factory=list)                  # drives that ended somewhere else
     unread: List[str] = field(default_factory=list)                   # drives the end couldn't read: where, unknown
     events: List[Tuple[str, str]] = field(default_factory=list)       # time, approvals, trips, alarms
+    guards: List[str] = field(default_factory=list)   # the readings it guarded on (a gate's leakage), never its result
+
+    def elsewhere(self) -> List[str]:
+        """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also
+        not at safe', as a scan's one-pager says them. Kenji's pump laser, on at 20 mW, was counted among '8 others
+        in run.h5' beside 'No signal: raise the excitation' (review, 2026-12-22)."""
+        return [a for a in self.away if self.used and a.split(".")[0] not in self.used]
 
 
 @dataclass

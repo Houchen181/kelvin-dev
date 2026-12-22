@@ -3,8 +3,9 @@
 
 A number matches a record's value when it rounds to it as written ("1.5 K" matches 1.4999), in the unit's SI prefix too
 ("50 mV" matches 0.05 V), and in the same unit when the record says its own ("50 mV" never matches 50 V; a record's
-value without a unit matches any, in SI or as written: "10 mm" matches a plan's bare 10). Both ends of a range
-("1.5-9.9 kOhm") and an uncertainty ("4.2 ± 0.1 K") are checked. Compound units are read whole ("59100 cm²/(V·s)" is
+value without a unit matches any, in SI; as written only a number of an expression on named columns: "10 mm" matches a
+fit's "(stage_position_mm - 10) * 6.6713", never a count of 10 points). Both ends of a range ("1.5-9.9 kOhm", "2 mm-4
+mm") and an uncertainty ("4.2 ± 0.1 K") are checked. Compound units are read whole ("59100 cm²/(V·s)" is
 5.91 m²/(V·s), never 59100 cm), a fit's "units" beside its "values" and "errors", and femto too ("513 fs"). A value
 matches by its rounding alone, with no floor: 0.004 ps once matched any 0 the records held (Kenji and Mei, 2026-12-22).
 A whole number's trailing zeros are its rounding after three figures (59100 is 591 hundreds) and in an uncertainty
@@ -23,17 +24,29 @@ UNITS = ("V", "A", "K", "T", "Hz", "W", "s", "Ω", "Ohm", "ohm", "F", "H", "m", 
          "bar", "mbar", "Torr", "S", "G", "Oe")
 SAME_UNIT = {"Ω": "Ohm", "ohm": "Ohm", "°": "deg"}
 _NUM = r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
-# a unit, compound too: cm²/(V·s), cm⁻², F/m2, cm2/Vs, m^-3 (a bare power only on a length: 5 V-3 V is no V⁻³)
+# a unit, compound too: cm²/(V·s), cm⁻², F/m2, cm2/Vs, m^-3 (a bare power only on a length: 5 V-3 V is no V⁻³, nor
+# 1 kOhm-3 kOhm Ohm⁻³; and never a range's next end: 2 mm-4 mm is no mm⁻⁴)
 _SYM = r"[a-zA-Zµμ°Ω%]+"
-_POW = r"(?:\^[-−]?\d|[⁻]?[¹²³⁴⁰]+|(?<=m)-?[1-4](?!\d|[.,]\d))"
+_LENGTH = r"(?:(?<=[^a-zA-Zµμ°Ω%][fpnuµμcmkMG]m)|(?<=[^a-zA-Zµμ°Ω%]m))"   # just after m, cm, mm, µm, nm...
+_BARE_POW = r"-?[1-4](?!\d|[.,]\d|\s*[fpnuµμcmkMG]?m(?![a-zA-Zµμ°Ω%]))"
+_POW = r"(?:\^[-−]?\d|[⁻]?[¹²³⁴⁰]+|%s%s)" % (_LENGTH, _BARE_POW)
 _FACTOR = _SYM + _POW + "?"
-_UNIT = r"((?:%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:[·⋅*]%s)*\)|%s(?:[·⋅*]%s)*))?)?)" % ((_FACTOR,) * 6)
+_UNIT_BODY = r"%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:[·⋅*]%s)*\)|%s(?:[·⋅*]%s)*))?" % ((_FACTOR,) * 6)
+_UNIT = r"((?:%s)?)" % _UNIT_BODY
 _SUP = str.maketrans("⁻¹²³⁴⁰−", "-12340-")
 NUMBER = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")(?:\s*[×x]\s*10\^?([-+−]?\d+))?"
                     r"(?:\s*(±|\+/-)\s*(" + _NUM + r"))?\s*" + _UNIT)
 # a range, its unit after its second end: the number after the hyphen was never looked at, and the first was checked
 # without its unit
 RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|\.\.)\s*(" + _NUM + r")\s*" + _UNIT)
+# a range with its unit at each end: "2 mm-4 mm", "1 kOhm-3 kOhm" (read as mm⁻⁴ and Ohm⁻³, the second end unread)
+SPAN = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(" + _UNIT_BODY + r")\s*(?:-|–|—|\.\.)\s*(" + _NUM +
+                  r")\s*" + _UNIT)
+# an arithmetic expression on named columns, a fit's x or y ("(stage_position_mm - 10) * 6.6713"): its numbers are in
+# its columns' units, which it doesn't write, so a number written in a unit may match one of them as written ("10 mm",
+# "6.6713 ps"). A record's other bare numbers never do: a count of points matched "201 µeV" (review, 2026-12-22)
+_TOKEN = re.compile(r"\s*(?:(?P<num>\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)|(?P<name>[A-Za-z_][\w.]*)|(?P<op>\*\*|[-+*/^])|"
+                    r"(?P<open>\()|(?P<close>\))|(?P<comma>,))")
 # not numbers: citations, run ids, dates, times, list numbers, and ids of hex digits (a run's uuid, a seal's SHA-256),
 # which read as numbers otherwise: a uuid's 2123e834-… as 2123e834, or its 3abcdef0-… as 3
 SKIP = re.compile(r"\[[^\]]*\]|\b\d{8}-\d{6}[\w.-]*|\b\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?|"
@@ -63,7 +76,7 @@ def _factors(text: str, power: int, dims: Dict[str, int]) -> Optional[float]:
     """The SI scale of a product of units ("V·s", "cm²", "Vs"), each power added to dims; None: not all known."""
     scale = 1.0
     for part in re.split(r"[·⋅*]", text.strip("()")):
-        m = re.fullmatch(r"(%s)(%s)?" % (_SYM, _POW.replace("(?<=m)", "")), part)
+        m = re.fullmatch(r"(%s)(%s)?" % (_SYM, _POW.replace(_LENGTH, "")), part)
         if not m:
             return None
         sym, p = m.group(1), int((m.group(2) or "1").translate(_SUP).lstrip("^")) * power
@@ -143,6 +156,16 @@ def numbers_in(text: str, counts: bool = True) -> List[Found]:
         add(("%s %s" % (a, unit)).strip(), a, None, unit)
         add(("%s %s" % (b, unit)).strip(), b, None, unit)
         return " " * len(m.group(0))
+
+    def spans(m: "re.Match[str]") -> str:   # each end in its own unit, of one kind: 2 mm-4 mm, 1 kOhm-3 kOhm
+        a, first, b, unit = m.group(1), m.group(2), m.group(3), m.group(4) or ""
+        one, other = unit_of(first), unit_of(unit)
+        if not (one[0] and other[0] and one[2] == other[2]):   # 3e10 cm-2 s-1, 2 mm-3 points: read one by one
+            return m.group(0)
+        add("%s %s" % (a, first), a, None, first)
+        add(("%s %s" % (b, unit)).strip(), b, None, unit)
+        return " " * len(m.group(0))
+    clean = SPAN.sub(spans, clean)
     clean = RANGE.sub(ranges, clean)
     for m in NUMBER.finditer(clean):
         raw, exp, pm, err, unit = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5) or ""
@@ -194,13 +217,57 @@ def values_in(record: Any) -> List[Tuple[float, Optional[str]]]:
     return out
 
 
+def _expression(text: str) -> List[float]:
+    """The numbers of an arithmetic expression on named columns (_TOKEN), [] for text that is none: prose ("all 201
+    points recorded", two words side by side), a plan's YAML, a lone number, a unit ("cm-2", "1/s": no column)."""
+    text = text.strip()
+    if not text or len(text) > 2000:
+        return []
+    nums: List[float] = []
+    names = ops = pos = 0
+    last = ""   # what came before: num, name, op, open, close, comma
+    while pos < len(text):
+        m = _TOKEN.match(text, pos)
+        if m is None or m.end() == pos:
+            return []
+        pos, kind = m.end(), m.lastgroup or ""
+        if kind in ("num", "name") and last in ("num", "name", "close") or \
+                kind == "open" and last in ("num", "close"):   # side by side: words, not an expression
+            return []
+        if kind == "num":
+            nums.append(float(m.group("num")))
+        names += kind == "name" and not unit_of(m.group("name"))[0]   # a column, not a unit
+        ops += kind == "op"
+        last = kind
+    return nums if names and ops else []
+
+
+def expression_numbers(record: Any) -> List[float]:
+    """The numbers of every arithmetic expression a record holds in its text: a fit's x and y, a computed column's
+    formula. Only these match a number written in a unit as written ("10 mm" a fit's "(stage_position_mm - 10)")."""
+    out: List[float] = []
+
+    def walk(v: Any) -> None:
+        if isinstance(v, str):
+            out.extend(_expression(v))
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+    walk(record)
+    return out
+
+
 def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     """{"checked": how many numbers, "found": [as written], "missing": [as written: no cited record holds it]}."""
+    records = list(records)
     units: Dict[float, Set[Optional[str]]] = {}
-    for x, base in values_in(list(records)):
+    for x, base in values_in(records):
         units.setdefault(x, set()).add(base)
     values = sorted(units)
-    bare = [x for x in values if None in units[x]]
+    written_as = sorted(set(expression_numbers(records)))
     found: List[str] = []
     missing: List[str] = []
     for written, v, scale, step, base in numbers_in(text):
@@ -213,7 +280,9 @@ def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
         def near(xs: List[float], at: float, within: float) -> bool:   # a sign in words too
             return any(abs(abs(x) - abs(at)) <= within and fits(x) for x in _near(xs, at, within) +
                        _near(xs, -at, within))
-        ok = near(values, target, tol) or (scale != 1.0 and near(bare, v, abs(step) * (1 + 1e-9)))
+        within = abs(step) * (1 + 1e-9)   # as written: an expression's number, in its columns' unsaid units
+        ok = near(values, target, tol) or (scale != 1.0 and any(
+            abs(abs(x) - abs(v)) <= within for x in _near(written_as, v, within) + _near(written_as, -v, within)))
         (found if ok else missing).append(written)
     return {"checked": len(found) + len(missing), "found": found, "missing": missing}
 
