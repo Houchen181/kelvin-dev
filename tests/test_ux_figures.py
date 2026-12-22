@@ -81,3 +81,38 @@ def test_a_unit_given_to_a_unitless_expression_is_its_values_unit_as_they_are(rt
     assert "lockin.X + 0 has no unit of its own: its values are taken to be in µV" in text
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X", "unit": "µV"}])   # a column's unit converts
     assert "Plot: lockin.X (µV) vs smu.V (V)" in text and "no unit of its own" not in text
+
+# ------------------------------------------------------------------ F3: repeats and there-and-back sweeps
+
+
+def test_repeats_are_a_curve_each_and_a_there_and_back_sweep_its_way_up_and_down(rt):
+    """Kenji: look_at and the report joined a repeat's sweeps with straight lines back to the start; Adeyemi and Mei:
+    a back: true sweep's way up and way down were one line in one color."""
+    rep = ran(rt, REPEAT)
+    (c,) = [c for c in rt._collector().run(rep, []).charts if c.title == "lockin.X"]
+    curves = [s for s in c.series if not s.fit]
+    assert [s.name for s in curves] == ["repeat 1", "repeat 2", "repeat 3"]
+    assert all(s.xs == curves[0].xs and len(s.xs) == 13 for s in curves)
+    back = ran(rt, BACK)
+    (c,) = [c for c in rt._collector().run(back, []).charts if c.title == "lockin.X"]
+    up, down = [s for s in c.series if not s.fit]
+    assert (up.name, down.name) == ("up", "down")
+    assert up.xs == sorted(up.xs) and down.xs == sorted(down.xs, reverse=True) and up.xs[-1] == down.xs[0] == 3
+    _, caption = rt.look(back)
+    assert "2 curves: up blue, down orange; 13 points per curve" in caption
+
+
+def test_no_stroke_back_to_the_start_in_look_at_reports_or_slides():
+    """The plots of look_at, the PDF and the slides break a curve where x jumps back, as plot_runs does."""
+    xs = [9.0, 13.0, 17.0, 21.0, 25.0] * 3
+    ys = [1.0, 2.0, 3.0, 2.5, 1.5] * 3
+    ch = chart.Chart("lockin.X", "stage.position", "mm", "V", [chart.Series("lockin.X", xs, ys)])
+    ((_, _, segments),) = chart.layout(ch, 400, 300, P.measure).lines   # pictures and pptx draw this
+    assert [len(s) for s in segments] == [5, 5, 5]
+    c = P.Canvas()
+    P.plot(c, ch, 0, 0, 300)
+    strokes = [op for op in c.ops if op.startswith(b"q %s RG" % P._rgb(P.SERIES[0]).encode())]
+    assert len(strokes) == 3
+    down = chart.Chart("x", "smu.V", "V", "V", [chart.Series("x", [4.0, 3.0, 2.0, 1.0, 0.0] * 2, [1.0, 2.0, 3.0, 4.0,
+                                                                                               5.0] * 2)])
+    assert [len(s) for s in chart.layout(down, 400, 300, P.measure).lines[0][2]] == [5, 5]   # a sweep downward too

@@ -297,7 +297,7 @@ def charts_caption(charts: Sequence[Chart]) -> str:
         xs = [x for s in ch.series if not s.fit for x in s.xs]
         ys = [y for s in ch.series if not s.fit for y in s.ys]
         (x0, x1), (y0, y1) = _range(xs), _range(ys)
-        points = max((len(s.xs) for s in ch.series if not s.fit), default=0)
+        points = max((sum(1 for x in s.xs if x is not None) for s in ch.series if not s.fit), default=0)   # not gaps
         text = "%s%s%s vs %s%s" % (where, ch.title, " (%s)" % ch.y_unit if ch.y_unit else "", ch.x_key,
                                    " (%s)" % ch.x_unit if ch.x_unit else "")
         if x0 is not None and y0 is not None:

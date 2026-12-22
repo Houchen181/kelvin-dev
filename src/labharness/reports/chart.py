@@ -107,6 +107,25 @@ def axis_label(key: str, unit: str) -> str:
     return "%s (%s)" % (key, unit) if unit else key
 
 
+def flybacks(points: List[Optional[Point]]) -> List[Optional[Point]]:
+    """The points with a gap (None) where x jumps back against the sweep's way by more than three of its steps: the
+    next sweep of a repeat starts there, and a line back to it would be a flyback stroke, not data (as plot_runs)."""
+    xs = [p[0] for p in points if p]
+    steps = sorted(b - a for a, b in zip(xs, xs[1:]) if b != a)
+    if len(steps) < 2:
+        return points
+    way = 1.0 if steps[len(steps) // 2] > 0 else -1.0
+    typical = sorted(abs(s) for s in steps)[len(steps) // 2]
+    out: List[Optional[Point]] = []
+    last: Optional[Point] = None
+    for p in points:
+        if p is not None and last is not None and (p[0] - last[0]) * way < -3 * typical:
+            out.append(None)
+        out.append(p)
+        last = p or last
+    return out
+
+
 def _thin(points: List[Optional[Point]]) -> List[Optional[Point]]:
     """At most about MAX_POINTS of them, keeping each stretch's lowest and highest (a narrow resonance stays in);
     a gap (None) stays a gap."""
@@ -169,7 +188,7 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             legend.append((name, color if not (s.fit and multi) else FIT, s.fit, (x, y + font * 0.55)))
             x += need
         if multi and any(s.fit for s in chart.series):
-            name = "fits"
+            name = "fits" if sum(s.fit for s in chart.series) > 1 else "fit"   # one: the run's, over its repeats
             need = font * 2.2 + font * 0.5 + measure(name, font * 0.95)
             if x + need > w and x > 0:
                 x, y = 0.0, y + font * 1.4
@@ -190,7 +209,7 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
     for (s, pts), color in zip(data, colors):
         segments: List[List[Point]] = []
         current: List[Point] = []
-        for p in _thin(pts):
+        for p in _thin(flybacks(pts)):
             if p is None:
                 if current:
                     segments.append(current)

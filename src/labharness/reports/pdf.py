@@ -15,8 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .chart import (Chart, Table, _finite, _thin, axis_label, matching, picks, plot_title, scale_of, tick_labels,
-                    ticks)
+from .chart import (Chart, Table, _finite, _thin, axis_label, flybacks, matching, picks, plot_title, scale_of,
+                    tick_labels, ticks)
 from .model import Report, RunPart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
@@ -476,7 +476,7 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     segs: List[List[List[Tuple[float, float]]]] = []
     for _, pts in data:
         runs, current = [], []
-        for p in _thin(pts):
+        for p in _thin(flybacks(pts)):
             if p is None:
                 if current:
                     runs.append(current)
