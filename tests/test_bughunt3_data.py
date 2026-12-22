@@ -233,3 +233,30 @@ def test_two_processes_appending_to_one_record_lose_nothing(tmp_path):
     lines = [json.loads(x) for x in path.read_bytes().splitlines() if x.strip()]
     assert sorted((e["who"], e["i"]) for e in lines) == [(w, i) for w in "AB" for i in range(500)]
     assert verify_chain(path)["breaks"] == []
+
+
+# ------------------------------------------------------------------ imports: review of the dates and TDMS fixes
+
+DAY = 86400.0
+
+
+def test_a_us_log_of_one_row_a_month_stays_month_first(tmp_path):
+    """A helium level written once a month, US style (01/01/26, 02/01/26...): day first moved less, four days in
+    January, so it was read day first and nothing said so. Month first unless the file says otherwise (a 13 where the
+    month would be) or its clock does (a minute apart across midnight day first, a month month first); the notes say
+    when the order is a guess."""
+    p = tmp_path / "he.csv"
+    p.write_text("Date,He level (%)\n01/01/26,80\n02/01/26,71\n03/01/26,62\n04/01/26,55\n")
+    t = imports.read(p)
+    assert t.x == [0.0, 31 * DAY, 59 * DAY, 90 * DAY]
+    assert "he.csv: date, as seconds from 2026-01-01 00:00:00; read month first, a guess: nothing in the file " \
+           "tells day from month" in t.notes, t.notes
+    assert imports.seconds_of(["01/01/26 09:00", "02/01/26 09:00"])[0] == [0.0, 31 * DAY]   # a day apart: no word
+    clocked = tmp_path / "clocked.csv"   # its clock says: a minute on, day first
+    clocked.write_text("Date,T (K)\n01-03-26 23:59:00,4.2\n02-03-26 00:00:00,4.3\n")
+    t = imports.read(clocked)
+    assert t.x == [0.0, 60.0] and not any("guess" in n for n in t.notes), t.notes
+    told = tmp_path / "told.csv"   # a 25th: day first, the file says so
+    told.write_text("Date,V\n25/01/26,1\n26/01/26,2\n")
+    t = imports.read(told)
+    assert t.x == [0.0, DAY] and not any("guess" in n for n in t.notes), t.notes

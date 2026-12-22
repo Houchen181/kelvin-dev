@@ -210,9 +210,10 @@ def parse_time(text: Any) -> Optional[datetime]:
 def seconds_of(cells: Sequence[Any]) -> Tuple[List[Optional[float]], Optional[datetime], str]:
     """A column of dates or times as seconds from its first, that first date (None for times of day or spans), and
     the kind read. Day and month: day first where a day comes first ("25/01/2004", "25.01.2004"), else month first,
-    unless nothing tells and day first has the log run on more evenly (01-03-26 then 02-03-26: a day on, not a
-    month). Times with a UTC offset ("+02:00", "Z") are taken at it: a log across a change of daylight saving runs on,
-    the start said at the first one's offset."""
+    unless nothing tells and the clock says day first: a row a minute on across midnight read day first, a month on
+    read month first (01-03-26 23:59 then 02-03-26 00:00). Month first with nothing to tell is a guess, the kind read
+    then "dmy?". Times with a UTC offset ("+02:00", "Z") are taken at it: a log across a change of daylight saving
+    runs on, the start said at the first one's offset."""
     texts = [c.strip() if isinstance(c, str) else c for c in cells]
     sample = texts[::max(1, len(texts) // 2000)]
     kinds = Counter(k for k in (("dt" if isinstance(c, datetime) else time_kind(c) if isinstance(c, str) else None)
@@ -270,9 +271,14 @@ def seconds_of(cells: Sequence[Any]) -> Tuple[List[Optional[float]], Optional[da
     day_first = kind == "dmy" and any(m.group(2) == "." or int(m.group(1)) > 12 for m in matches if m)
     out, zone = read(day_first)
     if kind == "dmy" and not day_first and not any(int(m.group(3)) > 12 for m in matches if m):
-        other, _ = read(True)   # nothing tells: the order in which the log runs on, not jumps a month at midnight
-        if _travel(other) < _travel(out):
+        # nothing in a date tells: month first, unless the log's clock says day first and never month first. A US
+        # log of one row a month (01/01/26, 02/01/26) moves less read day first, and is month first all the same
+        other, _ = read(True)
+        day, month = _overnight(other, out), _overnight(out, other)
+        if day and not month:
             out = other
+        elif (day or not month) and any(m.group(1) != m.group(3) for m in matches if m):
+            kind = "dmy?"   # a guess, which the import's notes say
     first = next((v for v in out if v is not None), None)
     if first is None:
         return [None] * len(cells), None, kind
@@ -280,10 +286,11 @@ def seconds_of(cells: Sequence[Any]) -> Tuple[List[Optional[float]], Optional[da
     return [None if v is None else v - first for v in out], start, kind
 
 
-def _travel(values: Sequence[Optional[float]]) -> float:
-    """How far a column of times moves in all, from each to the next."""
-    known = [v for v in values if v is not None]
-    return sum(abs(b - a) for a, b in zip(known, known[1:]))
+def _overnight(one: Sequence[Optional[float]], other: Sequence[Optional[float]]) -> bool:
+    """Whether some row is under a day after the one before read one way and a month after it read the other: across
+    midnight (01-03-26 23:59 then 02-03-26 00:00, a minute on day first, a month on month first)."""
+    pairs = [(a, b) for a, b in zip(one, other) if a is not None and b is not None]
+    return any(0 < a2 - a1 < 86400 and b2 - b1 > 27 * 86400 for (a1, b1), (a2, b2) in zip(pairs, pairs[1:]))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -676,9 +683,10 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
                                                                ", ".join(words)))
     for k, (first, how) in starts.items():
         if k in kept:
-            table.notes.append("%s: %s, as seconds from %s" % (
+            table.notes.append("%s: %s, as seconds from %s%s" % (
                 filename, keys[k] + (" and " + keys[joined[k]] if k in joined else ""),
-                first.isoformat(sep=" ", timespec="seconds") if first else "its first time"))
+                first.isoformat(sep=" ", timespec="seconds") if first else "its first time",
+                "; read month first, a guess: nothing in the file tells day from month" if how == "dmy?" else ""))
     return table
 
 
