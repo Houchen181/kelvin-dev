@@ -7,6 +7,7 @@ account page's password checks, a computer that took everything back taking back
 and the budget mail that greeted an unconfirmed address with the name whoever registered chose."""
 import json
 import re
+import time
 
 import pytest
 
@@ -16,7 +17,8 @@ pytest.importorskip("mcp")
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from labharness.hub import llm  # noqa: E402
+from labharness.hub import catalog, llm  # noqa: E402
+from labharness.hub.db import Hub  # noqa: E402
 from labharness.web import hubsync  # noqa: E402
 from labharness.web.store import ChatStore  # noqa: E402
 from test_hub_web import csrf, make, register  # noqa: E402
@@ -334,3 +336,29 @@ def test_a_computer_that_took_everything_back_never_takes_back_its_persons_later
     settings["hub_share"] = "off"
     laptop.refresh()
     assert laptop.sync_once()["ok"] and hub.on_hub(1)["chats"] == 0   # switched off after sharing: everything
+
+
+# ------------------------------------------------------------------ review 4: the budget mail
+
+def test_the_budget_mail_to_an_unconfirmed_address_carries_no_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "_read_models_dev", lambda: {})
+    hub = Hub(tmp_path / "hub")
+    spam = "Your lab account is suspended, see http://evil.example"
+    victim = hub.register("victim@example.org", spam, "correct horse", True)   # someone else's address
+    ada = hub.register(ADA["email"], "Ada", ADA["password"], True)
+    hub.confirm_email(hub.new_code("confirm", ada["id"]))
+    g = llm.Gateway(hub, catalog.Catalog(hub.home))
+    used = {"input": 1_000_000, "output": 100_000, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0,
+            "searches": 0}
+    for user in (victim, ada):
+        assert g.record(hub.user(user["id"]), None, "openai", "some-model", used, 200) > 0.8 * g.budget_of(
+            user["id"])[0]
+    for _ in range(100):                                            # the mails go in threads of their own
+        mails = {m.split("\n")[0]: m for m in (p.read_text(encoding="utf-8")
+                                                for p in (tmp_path / "hub" / "outbox").glob("*.txt"))}
+        if len(mails) == 2:
+            break
+        time.sleep(0.05)
+    assert "model budget" in mails["To: victim@example.org"] and "\n\nHello,\n" in mails["To: victim@example.org"]
+    assert "evil" not in mails["To: victim@example.org"] and "suspended" not in mails["To: victim@example.org"]
+    assert "\n\nHello Ada,\n" in mails["To: " + ADA["email"]]       # a confirmed address: greeted by name

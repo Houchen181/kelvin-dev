@@ -482,11 +482,12 @@ class Gateway:
             fresh = con.execute("INSERT OR IGNORE INTO llm_alerts (scope, ref, month) VALUES ('user', ?, ?)",
                                 (user["id"], month)).rowcount
         if fresh:   # the mail goes in its own thread: SMTP can take seconds
-            threading.Thread(target=self.hub.mail, daemon=True, args=(
+            threading.Thread(target=self.hub.mail, daemon=True, args=(   # the name only once the address is theirs
                 user["email"], "Kelvin: %d%% of this month's model budget used" % round(100 * spent / budget),
-                "Hello %s,\n\nYou have used $%.2f of your $%.2f model budget on the Kelvin hub this month. When it is "
+                "Hello%s,\n\nYou have used $%.2f of your $%.2f model budget on the Kelvin hub this month. When it is "
                 "used up, Kelvin's hub models stop until %s; the hub's owner can raise it.\n" % (
-                    user["name"], spent, budget, renews(month)))).start()
+                    " " + user["name"] if user.get("email_confirmed_at") else "", spent, budget,
+                    renews(month)))).start()
 
     def report(self, month: Optional[str] = None) -> Dict[str, Any]:
         """For the owner console: the month's total, and by person, model and lab."""
