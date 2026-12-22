@@ -125,7 +125,7 @@ def test_the_lab_owners_watch_stops_the_run_and_turns_the_laser_off(runtime):
     runtime.monitor.tick()
     [alarm] = runtime.monitor.active()
     assert gate.stop_generation == generation + 1                 # the running plan (if any) stops
-    assert alarm.actions[0] == "stopped the running plan" and "emission" in alarm.actions[1]
+    assert alarm.actions[0] == "nothing was running to stop" and "emission" in alarm.actions[1]   # none ran
     assert lab.read("laser", "emission") is False
     assert "power ramped to 0 mW first" in alarm.actions[1]       # switching off brings the power down gently
     assert lab.instruments["laser"].backend.state["shutter"] is True  # and nothing it was not told to touch

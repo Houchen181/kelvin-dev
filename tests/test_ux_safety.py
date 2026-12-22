@@ -408,3 +408,21 @@ def test_describe_instrument_says_the_lab_configs_rules_on_each_drive(lab, make_
     assert "a lab watch sets it off when tc.T_sample is above 20 K for 10 s" in line and "auto: never" in line, line
     smu = next(l for l in gate.describe("smu").splitlines() if l.strip().startswith("V "))
     assert "auto: -5 … 5 V" in smu, smu
+
+
+# ------------------------------------------------------------------- S8. a watch's alarm says what it stopped
+
+def test_a_watchs_alarm_says_it_stopped_a_plan_only_when_one_ran(tmp_path):
+    """Sam's alarm said "stopped the running plan" with nothing running."""
+    rt = runtime(tmp_path)
+    lab = rt.lab
+    lab.instruments["laser"].backend.state.update(emission=True, power=10.0)
+    for dt in (0, 10):                                              # above 20 K for 10 s (the cryostat would relax it)
+        lab.clock.sleep(dt)
+        lab.read("tc", "T_sample")
+        lab.instruments["tc"].backend.state["T_sample"] = 25.0
+        rt.monitor.tick()
+    [alarm] = rt.monitor.active()
+    assert alarm.actions[0] == "nothing was running to stop", alarm.actions
+    rt.monitor.in_use = lambda name: True                         # work has the lab: a run, a queue item, a ramp
+    assert rt.monitor._stopped_words() == "stopped the running plan"
