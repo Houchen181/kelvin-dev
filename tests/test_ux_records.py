@@ -116,3 +116,58 @@ def test_a_run_keeps_its_devices_protection_and_the_eln_names_its_device_project
     assert "| Device | BLG-D7 |" in text and "| Project | General |" in text, text
     assert "| Device protection | Gate smu.V within ±6 V (20 nm hBN)" in text
     assert "## Notes on the run" in text and "- [key] use this one for Fig. 2 (" in text
+
+
+# ------------------------------------------------------------------ PROV, R12, R5: which approval covered a run
+
+QUEUE_ASK = {"type": "ask", "wall": "2026-12-22T09:17:30.397", "by": "agent", "answer": "approved",
+             "request": "Run the queue: 1 scan, 2 scripts and 1 step, at least ~11.4 min\n  - tc.heater_range: now off"}
+SCRIPT_ASK = {"type": "ask", "wall": "2026-12-22T09:17:30.582", "by": "queue (started by agent)", "answer": "approved",
+              "request": "Run script iv_sweep.py?\n  - iv_sweep.py runs with this computer's Python; with VMAX = 1.0"}
+
+
+def test_a_queued_scripts_own_card_is_named_as_what_covered_it():
+    """Alex: run_provenance credited 'the queue's approval, which covered it' for a queued script that had its own
+    'Run script iv_sweep.py?' card, and left that card out."""
+    from labharness import provenance
+    meta = {"plan": "iv_sweep.py", "script": "C:/lab/iv_sweep.py", "started": "2026-12-22T09:17:30.585",
+            "finished": "2026-12-22T09:17:32.639", "queue": {"item": "9b958709", "position": 1}}
+    later = dict(SCRIPT_ASK, wall="2026-12-22T09:17:32.957", request=SCRIPT_ASK["request"].replace("1.0", "3.0"))
+    lines = provenance._run_events(meta, {}, [QUEUE_ASK, SCRIPT_ASK, later])
+    assert lines == ["09:17:30 the queue's approval, which started it: Run the queue: 1 scan, 2 scripts and 1 step, "
+                     "at least ~11.4 min: approved; asked by agent",
+                     "09:17:30 its own card, which covered it: Run script iv_sweep.py?: approved; asked by queue "
+                     "(started by agent)"], lines
+    lines = provenance._run_events(dict(meta, plan="gate", script=None), {}, [QUEUE_ASK, SCRIPT_ASK])
+    assert lines == ["09:17:30 the queue's approval, which covered it: Run the queue: 1 scan, 2 scripts and 1 step, "
+                     "at least ~11.4 min: approved; asked by agent"], lines
+
+
+def test_approvals_say_the_cards_title_or_its_change_and_a_mount_its_device_and_protection(rt):
+    """Adeyemi's day record: '09:05:33 approved (asked by agent): smu.output: now off, plan uses off, on; …' for the
+    field sweep's card, and '09:04:59 Folake (portal): mount'. Sam's report listed declined cards as 'Approve drive
+    change on smu?' alone. Jordan's run report left out the queue's card that covered his queued run."""
+    from labharness.agent.runtime import event_line
+    from labharness.reports.collect import Collector
+    plan_ask = {"type": "ask", "wall": "2026-12-22T09:05:33", "by": "agent", "answer": "approved",
+                "request": "Run plan field_sweep_D7_at_peak: 41 points, ~20.8 min\n  - smu.output: now off, plan uses"
+                           " off, on; it applies smu.V"}
+    assert event_line(plan_ask).endswith("approved (asked by agent): Run plan field_sweep_D7_at_peak: 41 points, "
+                                         "~20.8 min")
+    drive = {"type": "ask", "wall": "2026-12-22T09:11:08", "by": "agent", "answer": "declined",
+             "request": "Approve drive change on smu?\n  - smu.output off → on; it applies smu.V at 0 V (its safe "
+                        "value, set first)"}
+    assert event_line(drive).endswith("declined (asked by agent): smu.output off → on; it applies smu.V at 0 V (its "
+                                      "safe value, set first)")
+    line = Collector(rt.data_dir, rt.lab, lambda r: None, lambda: [], event_line)._line(drive)[1]
+    assert line == "Approve drive change on smu? smu.output off → on: declined (asked by agent)", line
+    mount = {"type": "mount", "wall": "2026-12-22T09:04:59", "by": "Folake (portal)", "device": "BLG-D7",
+             "project": "General", "protection": ["Gate smu.V within ±6 V (20 nm hBN), stops above 1 nA on smu.I"]}
+    assert event_line(mount) == ("09:04:59 Folake (portal): mounted BLG-D7 (General); protection: Gate smu.V within "
+                                 "±6 V (20 nm hBN), stops above 1 nA on smu.I")
+    assert rt.queue_add(IV).startswith("added")
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(120)
+    run = rt.pick_runs(last=1)[-1]
+    part = rt._collector().run(run, rt.gate.log.events())
+    assert any(text.startswith("Run the queue: 1 scan") for _, text in part.events), part.events

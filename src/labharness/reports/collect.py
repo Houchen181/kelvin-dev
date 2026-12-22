@@ -173,7 +173,10 @@ class Collector:
 
     def _line(self, e: Dict[str, Any]) -> Tuple[str, str]:
         if e.get("type") == "ask":   # the request's first line says what was asked; its note, who answered and when
-            first = str(e.get("request", "")).splitlines()[0] if e.get("request") else ""
+            lines = str(e.get("request", "")).splitlines()
+            first = lines[0] if lines else ""
+            if first.startswith("Approve drive change") and len(lines) > 1:   # which change: the title says no more
+                first += " " + lines[1].strip(" -").split(";")[0]
             note = str(e.get("note") or "")
             said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (
                 e.get("answer", "asked"), " (%s)" % note if note else "")
@@ -230,10 +233,15 @@ class Collector:
         if t0:
             part.events = [self._line(e) for e in events if e.get("type") in RUN_EVENT_TYPES
                            and t0 <= str(e.get("wall", "")) <= (t1 or "9999")]
+            own = ("Run plan %s:" % part.plan, "Run script %s?" % part.plan)   # a plan's card, or a script's
             asked = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
-                     and "Run plan %s" % part.plan in str(e.get("request", ""))]
+                     and str(e.get("request", "")).startswith(own)]
             if asked and self._line(asked[-1]) not in part.events:   # its approval, just before (or as) it starts
                 part.events.insert(0, self._line(asked[-1]))
+            queue = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
+                     and str(e.get("request", "")).startswith("Run the queue")] if meta.get("queue") else []
+            if queue and self._line(queue[-1]) not in part.events:   # a queue item's: the queue's, which covered it
+                part.events.insert(0, self._line(queue[-1]))
         return part
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:

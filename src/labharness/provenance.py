@@ -136,8 +136,9 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
 
 
 def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> List[str]:
-    """The run's own approval (just before it started), its queue's (when it was a queue item), and every ask,
-    answer, stop, trip and alarm while it ran, each with who."""
+    """The run's own approval (just before it started: a plan's card, or a script's), its queue's (when it was a
+    queue item), saying which one covered it, and every ask, answer, stop, trip and alarm while it ran, each with
+    who. A queued script asks its own card, which covered it: the queue's was once credited (Alex, 2026-12-22)."""
     from .agent.runtime import event_line
     t0, t1 = str(meta.get("started") or ""), str(meta.get("finished") or "9999")
     if not t0:
@@ -148,15 +149,19 @@ def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dic
     except ValueError:
         before = t0
     out: List[Tuple[str, str]] = []
+    queued = isinstance(meta.get("queue"), dict)
+    queue = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
+             and str(e.get("request", "")).startswith("Run the queue")] if queued else []
+    titles = ("Run plan %s:" % name,) + (("Run script %s?" % name,) if meta.get("script") else ())
     own = [e for e in events if e.get("type") == "ask" and before <= str(e.get("wall", "")) <= t0
-           and str(e.get("request", "")).startswith("Run plan %s:" % name)]
+           and str(e.get("request", "")).startswith(titles)   # a queue item's, asked by the queue after its yes
+           and (not queued or "queue" in str(e.get("by") or "") and (not queue or e["wall"] >= queue[-1]["wall"]))]
     if own:
-        out.append((own[-1]["wall"], "its approval: " + _ask(own[-1])))
-    if isinstance(meta.get("queue"), dict):
-        queue = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
-                 and str(e.get("request", "")).startswith("Run the queue")]
-        if queue:
-            out.append((queue[-1]["wall"], "the queue's approval, which covered it: " + _ask(queue[-1])))
+        out.append((own[-1]["wall"], "%s: %s" % ("its own card, which covered it" if queue else "its approval",
+                                                 _ask(own[-1]))))
+    if queue:
+        out.append((queue[-1]["wall"], "the queue's approval, which %s: %s" % (
+            "started it" if own else "covered it", _ask(queue[-1]))))
     for e in events:
         wall = str(e.get("wall", ""))
         if not (t0 <= wall <= t1) or e.get("type") not in RUN_EVENTS:

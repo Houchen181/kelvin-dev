@@ -3,8 +3,8 @@
     <data folder>/eln/<name>/
         <name>.md      the record: what ran, when and who approved it, the conditions at its start and each
                        instrument's calibration then, what it set and swept and measured, the results with their fits,
-                       the assessment and its issues, what it left on, and the plan, its device and project, the device's
-                       protection while it ran and the notes on it; a day's adds the day's lab record
+                       the assessment and its issues, what it left on, and the plan, its device and project, the
+                       device's protection while it ran and the notes on it; a day's adds the day's lab record
         figures/       each run's plots as PNG, linked from the Markdown
 
 Written by code from what Kelvin keeps (the run folders and the lab record, as reports gather them), never through a

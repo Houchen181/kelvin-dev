@@ -245,9 +245,10 @@ def event_line(e: Dict[str, Any]) -> str:
     kind = e.get("type")
     if kind in ("command", "trip"):
         text = e.get("message", "")
-    elif kind == "ask":
+    elif kind == "ask":   # the card's title (Run plan x: 41 points, ~20.8 min), a drive change's change
         lines = str(e.get("request", "")).splitlines()
-        what = lines[1].strip(" -") if len(lines) > 1 else (lines[0] if lines else "")
+        what = lines[1].strip(" -") if len(lines) > 1 and lines[0].startswith("Approve drive change") else (
+            lines[0] if lines else "")
         note = str(e.get("note") or "")
         said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer"), " (%s)" % note if note
                                                                            else "")
@@ -325,6 +326,10 @@ def event_line(e: Dict[str, Any]) -> str:
     elif kind == "chain":
         text = "measurement chain of %s %s" % (e.get("device") or "the setup", "removed" if e.get("removed")
                                                else "recorded")
+    elif kind in ("mount", "unmount"):   # which sample, and what protects it
+        text = "%s %s%s%s" % ("mounted" if kind == "mount" else "took out", e.get("device") or "a sample",
+                              " (%s)" % e["project"] if e.get("project") else "",
+                              "; protection: " + "; ".join(e["protection"]) if e.get("protection") else "")
     elif kind == "lab_memory":
         from ..labmemory import who
         tied = "; " + ", ".join(e["instruments"]) if e.get("instruments") else ""
