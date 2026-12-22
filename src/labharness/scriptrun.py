@@ -2729,7 +2729,14 @@ class ScriptRun:
             except Exception:
                 pass   # a broken display must never stop an experiment
 
+    def _seen(self, key: str, value: Any, how: str) -> None:
+        """A value the script set or read through the gate, as Kelvin's latest of it: a reading from elsewhere while
+        the run has the instrument says that (get_value, lab_status), not the value from before the run."""
+        if self.rec is not None and isinstance(value, (int, float, str, bool)):
+            self._emit(event="value", run_id=self.rec_id, key=key, value=value, how=how)
+
     def _note_set(self, key: str, value: Any) -> None:
+        self._seen(key, value, "set by the run")
         if key in self.state and self.state[key] == value:
             return
         self._flush()
@@ -2754,6 +2761,7 @@ class ScriptRun:
             if not _number(value):
                 return
             key = "%s.%s" % (inst.name, spec.name)
+            self._seen(key, value, "measured by the run")
             if key in self.reading:
                 self._flush()
             if not self.reading:
@@ -3185,6 +3193,9 @@ class ScriptRun:
                   message=r.message)
         if not r.ok:
             raise _Refuse(r.message, stop=r.action in STOPS)
+        spec = self._spec_of(r.target)
+        self._seen(r.target, r.value, "read by the run" if spec is not None and spec.set_cmd is not None
+                   else "measured by the run")
         return {"value": _plain(r.value)}
 
     def _set(self, msg: Dict[str, Any]) -> Dict[str, Any]:

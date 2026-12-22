@@ -1386,6 +1386,9 @@ class LabRuntime:
                 self.live_meta = dict(self.running_meta)   # whose it is, kept after it ends
             elif self.live is None or self.live["run_id"] != event["run_id"]:
                 return
+            elif event["event"] == "value":   # a script's set or reading through the gate, as it comes
+                name, _, param = str(event["key"]).partition(".")
+                self._keep(name, {param: event["value"]}, event["how"])
             elif event["event"] == "point":
                 row = event["row"]
                 if event.get("columns"):   # a script's: what it has changed and read so far
