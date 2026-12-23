@@ -1090,8 +1090,82 @@ def _rehearsing(link, sandbox, pairing, record):
     time.time = lambda: real_time() + skipped[0]
     time.monotonic = lambda: real_monotonic() + skipped[0]
     time.perf_counter = lambda: real_perf() + skipped[0]
-    _fence(os.environ.get("KELVIN_RUN_DIR") or os.getcwd(), sandbox, link, pairing, record=record,
-           words="a rehearsal reaches only the simulated lab")
+    run_dir = os.environ.get("KELVIN_RUN_DIR") or os.getcwd()
+    _keep_writes(run_dir, os.environ.get("KELVIN_REHEARSE_WRITES", ""), os.environ.get("KELVIN_BESIDE", ""))
+    _fence(run_dir, sandbox, link, pairing, record=record, words="a rehearsal reaches only the simulated lab")
+
+
+_ELSEWHERE = []   # what a rehearsal wrote that its real run writes elsewhere (beside the script), said as it ends
+
+
+def _keep_writes(run_dir, where, beside):
+    """A rehearsal's writes that its real run makes (where: "*", anywhere, as a run a person approved; else those
+    folders, os.pathsep between; "": none, as a kept experiment's fenced run) are kept in the rehearsal's own folder
+    instead, and read back from there, so a script that saves its CSV beside itself rehearses to its end as its real
+    run does. A rehearsal failed for it ("writing gate_leak_last.csv, outside its own folders") while the real run
+    wrote it (Alex, 2026-12-23). Only open() (builtins and io: pathlib, csv, numpy's savetxt) and making a folder
+    (os.mkdir, os.makedirs) are turned aside; the fence after it still refuses every other write, and every device.
+    Each file is said to Kelvin as it ends, by its path from the script's folder (beside)."""
+    if not where:
+        return
+    import io
+    anywhere = where == "*"
+    norm = os.path.normcase
+    folders = [] if anywhere else [norm(os.path.abspath(w)) for w in where.split(os.pathsep) if w]
+    own, near = norm(os.path.abspath(run_dir)), norm(os.path.abspath(beside)) if beside else ""
+    kept_in = os.path.join(run_dir, "written-elsewhere")
+    real_open, real_mkdir, moved = io.open, os.mkdir, {}
+
+    def within(key, folder):
+        return key == folder or key.startswith(folder.rstrip("\\/") + os.sep)
+
+    def aside(full):
+        """Where a path the real run may write is kept in the rehearsal (None: it isn't turned aside), and its name."""
+        key = norm(full)
+        if within(key, own) or full == os.devnull or full.startswith(("\\\\.\\", "\\\\?\\", "/dev/")) or \
+                not (anywhere or any(within(key, f) for f in folders)):
+            return None, ""
+        said = os.path.relpath(full, beside) if near and within(key, near) else full
+        drive, rest = os.path.splitdrive(full)
+        rel = said if said != full else drive.replace(":", "") + rest
+        return os.path.join(kept_in, rel.lstrip("\\/")), said
+
+    def mkdir(path, mode=0o777, *args, **kwargs):   # a folder beside the script (os.makedirs too): in the rehearsal's
+        try:
+            full = os.path.abspath(os.fsdecode(os.fspath(path)))
+        except (TypeError, ValueError):
+            return real_mkdir(path, mode, *args, **kwargs)
+        target, _ = aside(full) if kwargs.get("dir_fd") is None else (None, "")
+        if target is None:
+            return real_mkdir(path, mode, *args, **kwargs)
+        os.makedirs(target, exist_ok=True)   # its own folders are made for real (this mkdir again: not aside)
+
+    def opened(file, mode="r", *args, **kwargs):
+        if isinstance(file, int) or not isinstance(mode, str):
+            return real_open(file, mode, *args, **kwargs)
+        try:
+            path = os.fspath(file)
+            if isinstance(path, bytes):
+                path = path.decode("utf-8", "surrogateescape")
+            full = os.path.abspath(path)
+        except (TypeError, ValueError):
+            return real_open(file, mode, *args, **kwargs)
+        key = norm(full)
+        if key in moved:   # written here before: read back from where it was kept
+            return real_open(moved[key], mode, *args, **kwargs)
+        target, said = aside(full) if any(c in mode for c in "wax+") else (None, "")
+        if target is None:
+            return real_open(file, mode, *args, **kwargs)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if ("a" in mode or "+" in mode) and os.path.isfile(full):   # appended to as it was
+            with real_open(full, "rb") as src, real_open(target, "wb") as dst:
+                dst.write(src.read())
+        moved[key] = target
+        if said not in _ELSEWHERE and len(_ELSEWHERE) < 20:
+            _ELSEWHERE.append(said)
+        return real_open(target, mode, *args, **kwargs)
+    builtins.open = io.open = opened
+    os.mkdir = mkdir
 
 
 # ------------------------------------------------------------------ what goes around the stand-ins: guard and fence
@@ -1886,7 +1960,8 @@ def main(argv):
         figures = _save_figures(os.environ.get("KELVIN_RUN_DIR"))
         try:
             link.request("bye", status=status if isinstance(status, int) or status is None else 1, error=error,
-                         figures=figures, refused=list(_REFUSED), restricted=list(_RESTRICTED))
+                         figures=figures, refused=list(_REFUSED), restricted=list(_RESTRICTED),
+                         elsewhere=list(_ELSEWHERE))
         except BaseException:
             pass
     return status

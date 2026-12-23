@@ -3835,7 +3835,8 @@ class ScriptRun:
         from .sandbox import RUNNER   # run_python's sandbox, whose refusals a fenced run shares (KELVIN_SANDBOX)
         if self.rehearsal:   # its own folder for what Matplotlib keeps, and no bytecode written beside the lab's code
             env.update(KELVIN_REHEARSAL="1", PYTHONDONTWRITEBYTECODE="1", MPLCONFIGDIR=str(run_dir / ".matplotlib"),
-                       KELVIN_SANDBOX=str(RUNNER))
+                       KELVIN_SANDBOX=str(RUNNER), KELVIN_REHEARSE_WRITES=self._real_writes(),
+                       KELVIN_BESIDE=str(self.prep.folder))
         elif self.prep.fenced == "auto":   # a run auto mode approved of one of Kelvin's own scripts: fenced, writing in
             own = self.prep.own              # its kelvin_ folder and the run's; its Python's packages loaded first
             env.update(KELVIN_FENCE="auto", PYTHONDONTWRITEBYTECODE="1", MPLCONFIGDIR=str(run_dir / ".matplotlib"),
@@ -3851,6 +3852,17 @@ class ScriptRun:
                        KELVIN_SANDBOX=str(RUNNER))
         env["PYTHONPATH"] = os.pathsep.join([str(SHIM_DIR)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
         return env
+
+    def _real_writes(self) -> str:
+        """Where the real run of this script may write that a rehearsal's own folder isn't, for the rehearsal to keep
+        such writes in its own folder (kelvin_shim._keep_writes): "*" for one of the lab's scripts, which a person
+        approves unfenced; a kept experiment's fenced run writes only in its run's folder (""); one of Kelvin's own
+        only in its kelvin_ folder, as auto mode's fence lets it."""
+        if self.prep.fenced:
+            return ""
+        if self.prep.own is not None:
+            return str(self.prep.own.folder) if self.prep.own.folder is not None else ""
+        return "*"
 
     def _files_now(self) -> Dict[str, float]:
         """The files in the folder the script runs in (to see what it wrote: its own, or the one above its package),
@@ -4556,14 +4568,33 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
     if person_stopped():   # whatever else it did: what it would have done next is not known, and the person wanted it
         ended = "stopped by a person"   # stopped, so it never counts as a clean rehearsal (auto mode, the queue)
         said = stop_said(real)   # who or what it was, never "a person" for stop_run's or an interlock's
-    for refused in job.bye.get("refused") or []:   # what its process refused, also when the experiment carried on
-        line = "its process refused: %s" % refused
+    refused = [str(r) for r in job.bye.get("refused") or []]
+    if refused:   # the error a refusal raised in it says the same: the refusal, said once (Alex, 2026-12-23)
+        problems = [p for p in problems if not any(r in p for r in refused)]
+    for r in refused:   # what its process refused, also when the experiment carried on
+        line = "its process refused: %s" % r
         if line not in problems:
             problems.append(line)
+    problems = [_short_paths(p, prep) for p in problems]   # the script's name, not its folder's whole path, twice
     message = "rehearsal on the simulated lab: %s after %s of lab time, %d commands, %d rows" % (
         said or ENDED[ended], _dur(lab_seconds), len(commands), len(report.rows))
+    kept = [str(f) for f in job.bye.get("elsewhere") or []]
+    if kept:   # the real run writes them; the rehearsal kept them in its own folder (kelvin_shim._keep_writes)
+        message += "; it wrote %s%s, as the real run does (the rehearsal kept %s in its own folder)" % (
+            ", ".join(_short_paths(f, prep) for f in kept[:5]), " and %d more" % (len(kept) - 5) if len(kept) > 5
+            else "", "it" if len(kept) == 1 else "them")
     return Rehearsal(ended in ("by itself", "on Stop") and not problems, ended, message, lab_seconds, problems,
                      [str(r) for r in gate.approver.requests], commands, report.rows, report.columns, said)
+
+
+def _short_paths(text: str, prep: Prepared) -> str:
+    """A rehearsal's words with the script's own folder left out of each path in it (gate_leak_last.csv, beside the
+    script): a queue's card pasted a whole Windows path, twice (Alex, 2026-12-23)."""
+    out = str(text)
+    for folder in {str(prep.folder), str(Path(prep.folder).resolve())}:
+        for sep in ("\\", "/"):
+            out = out.replace(folder.rstrip("\\/") + sep, "")
+    return out
 
 
 def _number(v: Any) -> bool:

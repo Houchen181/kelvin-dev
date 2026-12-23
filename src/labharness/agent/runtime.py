@@ -10819,7 +10819,8 @@ class LabRuntime:
         key = self._text_key(prep)
         if rehearsal is not None:
             kept.pop(key, None)
-            kept[key] = (time.strftime("%H:%M"), str(rehearsal.message).split(": ", 1)[-1])
+            # how it went, its time: what it wrote elsewhere is the rehearsal's own account, not its card's
+            kept[key] = (time.strftime("%H:%M"), str(rehearsal.message).split(": ", 1)[-1].split("; it wrote ")[0])
             while len(kept) > 50:
                 kept.pop(next(iter(kept)))
         return kept.get(key)
