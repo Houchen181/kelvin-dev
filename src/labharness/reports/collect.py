@@ -236,6 +236,7 @@ class Collector:
                        plan_text=plan_text)
         part.assessment = numbers.prose(str(analysis.get("assessment") or ""), [   # rounded as reports show
             r for s in analysis.get("series") or [] for r in s.get("results") or []])
+        part.at = str(dated or meta.get("started") or "")
         part.next = str(analysis.get("next") or "")
         part.device = str(meta.get("device_name") or "")
         part.project = str(meta.get("project_name") or "")
@@ -606,11 +607,14 @@ class Collector:
                lab_name: str = "", simulated: bool = False, references: Iterable[str] = ()) -> Report:
         events = self.events()
         runs = [self.run(r, events) for r in run_ids]
-        days = sorted({r[:8] for r in run_ids if re.match(r"\d{8}-", r)})
+        days = sorted({r[:8] for r in run_ids if re.match(r"\d{8}-", r)})   # the lab record's (its log's)
+        # the data's: an import's by its file (Okafor's 2017 to 2026 read "Dec 22 2026", the day of the import)
+        taken = sorted({p.at[:10].replace("-", "") for p in runs if re.match(r"\d{4}-\d\d-\d\d", p.at)}) or days
 
         def day(s: str) -> str:
             return datetime.strptime(s, "%Y%m%d").strftime("%b %d %Y").replace(" 0", " ")
-        period = (day(days[0]) if len(days) == 1 else "%s to %s" % (day(days[0]), day(days[-1]))) if days else ""
+        period = (day(taken[0]) if len(taken) == 1 else "%s to %s" % (day(taken[0]), day(taken[-1]))) if taken \
+            else ""
         subtitle = "%d run%s%s" % (len(runs), "" if len(runs) == 1 else "s", ", " + period if period else "")
         log: List[Tuple[str, str]] = []
         chosen = set(run_ids)

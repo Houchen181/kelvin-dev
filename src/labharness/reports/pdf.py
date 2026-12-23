@@ -1115,8 +1115,9 @@ def _key_result(run: RunPart) -> str:
 
 
 def _span(runs: Sequence[RunPart]) -> str:
-    """When the runs were measured: Nov 15 2026, 08:06-09:40; over several days, the days."""
-    whens = [r.when for r in runs if r.when]
+    """When the runs were measured: Nov 15 2026, 08:06-09:40; over several days, the days, from the earliest to the
+    latest (an import's by its file: Okafor's header read "Mar 14 2019 to Mar 9 2018", in the runs' order)."""
+    whens = [r.when for r in sorted(runs, key=lambda r: r.at) if r.when]
     if not whens:
         return ""
     day, _, start = whens[0].partition(", ")

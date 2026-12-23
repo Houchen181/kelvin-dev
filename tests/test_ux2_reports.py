@@ -178,3 +178,33 @@ def test_a_kept_fit_has_its_plot_where_the_pages_asked_for_have_room(tmp_path):
     assert write_pdf(report, path, pages=4) <= 4
     text = " ".join(pdf_pages(path))
     assert "6090 ± 40" in text and "vna.S21" in text, text   # its numbers, with its plot (the legend names its curve)
+
+
+# ------------------------------------------------------------------ the header's dates
+
+US_LOG = "Timestamp,Temperature [K],Resistance [kOhm]\n" + "".join(
+    "03/09/2021 11:%02d:00 PM,%.2f,%.4f\n" % (45 + k, 250 - 5 * k, 2.985 / (1 + (250 - 5 * k) / 50.5))
+    for k in range(12))
+OHM_LOG = "Date,Time,T (K),R (Ohm)\n" + "".join(
+    "2009-03-14,23:%02d:00,%.3f,%.2f\n" % (40 + 2 * k, 300 - 20 * k, 2950 / (1 + (300 - 20 * k) / 48))
+    for k in range(10))
+
+
+def test_a_reports_dates_run_from_its_earliest_data_to_its_latest(tmp_path):
+    """Okafor: 'B12: legacy data vs this lab' was headed 'Mar 14 2019 to Mar 9 2018', its first and last runs in the
+    table's order, leaving out the 2017 data, and its subtitle said the day of the imports (2026-12-22)."""
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([]), tmp_path / "data")
+    ids = []
+    for name, text in (("US_partner_log_B7.csv", US_LOG), ("collab_2009_film_B7_RT.csv", OHM_LOG)):   # 2021 first
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        out = rt.import_data(str(path))
+        ids.append(re.search(r" as run (\S+): ", out).group(1))
+    said = rt.make_report(ids, title="B7: legacy data")
+    name = re.search(r"report: (\S+\.pdf)", said).group(1)
+    first = pdf_pages(rt.reports_dir / name)[0]
+    assert "Mar 14 2009 to Mar 9 2021" in first and "Mar 9 2021 to Mar 14 2009" not in first, first
+    assert "2 runs, Mar 14 2009 to Mar 9 2021" in first, first

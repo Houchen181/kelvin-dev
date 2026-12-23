@@ -17,6 +17,7 @@ class RunPart:
     points: str                       # "63 of 63"
     operator: str
     reason: str = ""
+    at: str = ""                      # when its data was taken (ISO): an import's by its file, as when says
     device: str = ""                  # the sample measured, if one was mounted
     project: str = ""                 # its project ("General" outside every project)
     protection: List[str] = field(default_factory=list)   # the device protection in force while it ran, in words
