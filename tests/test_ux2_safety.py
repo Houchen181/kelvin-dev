@@ -124,6 +124,68 @@ def test_a_lasers_guard_trips_while_a_set_point_warms_the_sample_by_itself(lab, 
     assert lab.read("tc", "setpoint") < 21
 
 
+def _overshoot(lab, monkeypatch, hot):
+    """tc.T_sample read at 25 K, past the laser's 20 K guard, while hot() holds: an overshoot over in a few readings."""
+    real = lab.read
+
+    def read(instr, param, *a, **k):
+        return 25.0 if (instr, param) == ("tc", "T_sample") and hot() else real(instr, param, *a, **k)
+    monkeypatch.setattr(lab, "read", read)
+
+
+def test_a_guard_is_read_while_a_stabilize_waits(lab, make_engine, monkeypatch):
+    """A stabilize read only its own reading: tc.T_sample at 25 K six times while it settled, past the laser's 20 K
+    guard, and the run ended "done", the laser at 2 mW (the same overshoot in a plain settle tripped it)."""
+    engine, gate, approver = make_engine([True])
+    waiting, reads = [False], [0]
+    stabilize = engine._stabilize
+
+    def stab(*a, **k):
+        waiting[0] = True
+        try:
+            return stabilize(*a, **k)
+        finally:
+            waiting[0] = False
+
+    def hot():
+        if waiting[0] and reads[0] < 6:
+            reads[0] += 1
+            return True
+        return False
+    monkeypatch.setattr(engine, "_stabilize", stab)
+    _overshoot(lab, monkeypatch, hot)
+    plan = dict(plan="pl_stab", setup={"laser.emission": "on", "laser.power": 2, "tc.heater_range": "high"},
+                sweep={"tc.setpoint": {"values": [5, 8], "stabilize": {"read": "tc.T_sample", "within": 0.5,
+                                                                         "for": 20, "timeout": 300}}},
+                measure=["laser.P_detected"], after={"laser.power": 0, "laser.emission": "off"})
+    report = engine.run(plan)
+    assert report.status == "aborted", report.message
+    assert "laser.power tripped at 2 mW: |tc.T_sample| = 25 K > 20 K" in report.message, report.message
+    assert lab.read("laser", "power") == 0 and lab.read("laser", "emission") is False
+
+
+def test_a_guard_is_read_between_the_points_of_a_ramp_toward_safe(lab, make_engine, monkeypatch):
+    """A ramp's leg toward safe slept its whole every: between its points nothing read the laser's guard."""
+    engine, gate, approver = make_engine([True, True])
+    assert gate.set("magnet", "B", 0.5).ok                              # up, and there
+    first = []
+    emit = engine._emit
+
+    def emitted(**e):
+        if e.get("event") == "point" and not first:
+            first.append(lab.clock.now())
+        return emit(**e)
+    monkeypatch.setattr(engine, "_emit", emitted)
+    _overshoot(lab, monkeypatch, lambda: bool(first) and first[0] + 10 < lab.clock.now() < first[0] + 30)
+    plan = dict(plan="B_down", setup={"laser.emission": "on", "laser.power": 2},
+                sweep={"magnet.B": {"ramp": [{"to": 0}], "every": 60}}, measure=["magnet.B_actual"],
+                after={"laser.power": 0, "laser.emission": "off"})
+    report = engine.run(plan)
+    assert report.status == "aborted", report.message
+    assert "laser.power tripped at 2 mW: |tc.T_sample| = 25 K > 20 K" in report.message, report.message
+    assert len(report.rows) == 1, report.rows
+
+
 def test_a_guard_whose_drive_is_dark_does_not_stop_a_run(lab, make_engine):
     """A guarded drive that doesn't reach the sample (the laser's emission off) is not tripped by its guard's reading:
     the run that warms the sample with the laser off goes on."""

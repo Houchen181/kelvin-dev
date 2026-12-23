@@ -1143,12 +1143,15 @@ class RunEngine:
         return RunReport("refused", name, "refused: %s" % why, dry_run=sim)
 
     def _stabilize(self, st: Stabilize, gen: int, warnings: List[str], target: Any = None,
-                   record: Optional[Callable[[], Any]] = None) -> Dict[str, Any]:
+                   record: Optional[Callable[[], Any]] = None,
+                   guard: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """Wait until st's reading moves by less than st.within over st.duration (or give up at st.timeout, measure
         anyway and say so). With st.near, it must also be that close to its set point: the one its instrument reads
         back, else `target` (a sweep's value in the reading's unit); a steady reading short of it, or a frozen dead
-        sensor, has not settled. record: takes a point, every st.every seconds while it waits. Returns when it
-        settled (or didn't), for the run's record."""
+        sensor, has not settled. record: takes a point, every st.every seconds while it waits. guard: the run's guards,
+        read at each of its readings, which stands in for theirs (an overshoot past the laser's 20 K guard while
+        tc.T_sample settled went unread, the point after it reading only the settled value). Returns when it settled
+        (or didn't), for the run's record."""
         clock, lab = self.lab.clock, self.lab
         t0 = clock.now()
         window: deque = deque()
@@ -1160,6 +1163,8 @@ class RunEngine:
         logged = None
         while True:
             now, value = clock.now(), lab.read(st.instr, st.param)
+            if guard is not None:
+                guard({st.key: value})
             window.append((now, value))
             while window and now - window[0][0] > st.duration:
                 window.popleft()
@@ -1528,7 +1533,8 @@ class RunEngine:
                 st = axis.stabilize
                 if st:
                     log = (lambda: take({**at, axis.key: v, **extra}, waiting=True)) if st.every else None
-                    info = self._stabilize(st, gen, warnings, v if self._same_unit(axis.key, st.key) else None, log)
+                    info = self._stabilize(st, gen, warnings, v if self._same_unit(axis.key, st.key) else None, log,
+                                           guard)
                     settled.append(dict(info, axis=axis.key, value=v, t=round(clock.now() - t0, 3)))
                 hold = axis.settle_first(k)
                 if not rest(hold if hold is not None else plan.settle):
@@ -1637,13 +1643,17 @@ class RunEngine:
                             followed, spec.show(leg.to), _dur(stuck), spec.show(value) if _num(value) else repr(value),
                             "; " + switch if switch else "", "" if switch else ": the instrument may be stuck"))
                     due = max(due + axis.every, clock.now())
-                    while True:
+                    while True:   # a leg toward safe reads the run's other guards meanwhile, as a settle does
                         left = max(0.0, due - clock.now())
-                        if not lab.stops.sleep(clock, min(left, poll) if watch else left, stops):
+                        wake = poll if watch else GUARD_EVERY_S if guarding else left
+                        if not lab.stops.sleep(clock, min(left, wake), stops):
                             raise _Abort(gate.stop_words())   # a stop ends the wait for the next point at once
-                        if not watch or clock.now() >= due - 1e-9:
+                        if clock.now() >= due - 1e-9:
                             break
-                        guarded()
+                        if watch:
+                            guarded()
+                        else:
+                            guard()
                 info["ended_t"] = round(clock.now() - t0, 3)
             return True
 
