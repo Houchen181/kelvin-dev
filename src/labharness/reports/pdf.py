@@ -17,8 +17,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .chart import (FIT, GUARDED, PALETTE, Chart, Table, _finite, _thin, axis_label, clipped, flybacks, matching,
-                    own_results, plot_title, scale_of, table_key, table_weight, tick_labels, ticks, weighed)
+from .chart import (FIT, GUARDED, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_label, clipped, flybacks,
+                    matching, own_results, plot_title, run_headlines, scale_of, table_key, table_weight, tick_labels,
+                    ticks, weighed)
+from .chart import questioned as _questioned
 from .model import Report, RunPart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
@@ -528,11 +530,14 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
         if current:
             runs.append(current)
         segs.append(runs)
-    curves = [i for i, (s, _) in enumerate(data) if not s.fit]
+    curves = [i for i, (s, _) in enumerate(data) if not s.fit and not s.guide]
+    guides = [i for i, (s, _) in enumerate(data) if s.guide]   # a guard's limit, where it tripped: drawn last, in red
     owner: Dict[int, int] = {}            # a fit: the curve it was fitted to (the one before it)
     over: List[int] = []                  # a fit of no one curve: the run's, over its repeats or its way up and down
     last = None
     for i, (s, _) in enumerate(data):
+        if s.guide:
+            continue
         if not s.fit:
             last = i
         elif s.color == FIT:
@@ -560,9 +565,16 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     for i in over:
         for run in segs[i]:
             c.polyline(run, NEAR_BLACK, 0.65, dash=(2.9, 2.2))
+    for i in guides:
+        pts = [p for run in segs[i] for p in run]
+        if len(pts) == 1:
+            c.dots(pts, GUIDE, 2.6, PAPER, 0.9, False)
+        else:
+            for run in segs[i]:
+                c.polyline(run, GUIDE, 0.8, dash=(4.0, 2.2))
 
     entries: List[Tuple[str, str, bool, str]] = []   # how its sample is drawn, colour, hollow, words
-    if len(curves) > 1 or owner or over:
+    if len(curves) > 1 or owner or over or guides:
         for i in curves:
             color, hollow = style[i]
             how = "marker" if i in fitted and count[i] <= 250 else "line+marker" if count[i] <= 60 else "line"
@@ -571,6 +583,8 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
             one = len(owner) + len(over) == 1
             entries.append(("dash", NEAR_BLACK if single or not owner else STONE, False,
                             _fit_name(chart) if one else "fits"))
+        for i in guides:
+            entries.append(("marker" if sum(len(r) for r in segs[i]) == 1 else "dash", GUIDE, False, data[i][0].name))
     if not entries:
         return base + 25 - y0
     y = base + 29
@@ -1073,32 +1087,26 @@ QUESTIONED = 2   # what a result its run's issues question loses of its weight (
 
 
 def questioned(run: RunPart, quantity: str) -> bool:
-    """Whether the run's own issues question a result of this quantity: one about it ("lockin.X: the peak reaches the
-    edge of the sweep"), or one about no reading in particular that names its instrument's settings ("settle 0 s is
-    under 5 × lockin.tc": every reading lags). An issue about another reading ("counter.rate: a possible dip") or an
-    imported file ("scan1.csv: ...") questions nothing else."""
-    inst = quantity.split(".")[0]
-    mine = re.compile(r"(?<![\w.])%s\.\w" % re.escape(inst)) if inst in run.used else None
-    for issue in run.issues:
-        about = re.match(r"([\w.]+):", issue)
-        if about and "." in about.group(1):
-            if about.group(1) == quantity:
-                return True
-        elif mine is not None and mine.search(issue):
-            return True
-    return False
+    """Whether the run's own issues question a result of this quantity (chart.questioned)."""
+    return _questioned(run.issues, run.used, quantity)
+
+
+def headlines(run: RunPart) -> List[Tuple[str, str, str, float]]:
+    """A run's numbers that may head a report (chart.run_headlines, one rule for every chooser)."""
+    return run_headlines(run.results, run.guards, run.settling, run.status, run.flag, run.issues, run.used)
 
 
 def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
-    """The report's key numbers: each run's main result first (its first fitted value, or a steady level), then its
-    others; the most telling first (chart.weighed: an accepted fit's, a line's centre or a frequency, a time constant,
-    a slope, then a steady level, then a poor fit's), a finished run's before a stopped one's, and one its run's
-    issues question (questioned) after those of its kind they don't; a guard's or a read-back's only where no run has
-    another. Erik's failed survey's mean count rate and Mei's dead sweep's gate leakage headed reports above the lines
-    they found; Adeyemi's, the peak at the edge of a sweep that lagged (2026-12-22). A value its measurement's runs
-    share, once ("center, gate_sweep ×3"). Values that differ between runs of one measurement are left to the
-    tables."""
-    found = [(r, weighed(r.results, r.guards, r.settling)) for r in runs]
+    """The report's key numbers: each run's main result first (its first fitted value, or a steady level of a time
+    series), then its others; the most telling first (chart.weighed: an accepted fit's, a kept fit's, a line's centre
+    or a frequency, a time constant, a slope, then a steady level, then a poor fit's); a guard's or a read-back's only
+    where no run has another. Never a stopped run's, a flagged one's, nor one its run's issues question, nor a no-signal
+    mean, an uncertainty column or a curvature against a file's clock (chart.run_headlines): Erik's failed survey's
+    mean count rate and Mei's dead sweep's gate leakage headed reports above the lines they found; Adeyemi's, the peak
+    at the edge of a sweep that lagged (2026-12-22); Mei's dead sweep's mean, Tomás's held field, Okafor's clock
+    curvature (round 3). A value its measurement's runs share, once ("center, gate_sweep ×3"). Values that differ
+    between runs of one measurement are left to the tables."""
+    found = [(r, headlines(r)) for r in runs]
     values: Dict[Tuple[str, str, str], List[str]] = {}
     for r, ps in found:
         for v, name, quantity, _ in ps:
@@ -1109,7 +1117,6 @@ def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
         for j, (v, name, quantity, w) in enumerate(ps):
             if w <= GUARDED and others:   # Mei's dead sweep's leakage
                 continue
-            w -= QUESTIONED if questioned(r, quantity) else 0
             ranked.append(((min(j, 1), r.status != "done", -w, i, j), v, name, quantity, r))
     out: List[Tuple[str, str]] = []
     seen = set()
@@ -1164,8 +1171,8 @@ def _run(flow: Flow, run: RunPart, number: int, detail: int, more: Sequence[int]
     sub = "  ·  ".join(b for b in (run.device, run.badge, run.when + (" (%s)" % run.duration if run.duration
                                                                       else ""), "%s points" % run.points) if b)
     flow.h2("%d. %s" % (number, run.plan), sub, keep=160)
-    if run.reason and run.status != "done":
-        flow.callout("Stopped.", [run.reason])
+    if run.reason and run.status != "done":   # what it shows is part of what was planned (its assessment says where)
+        flow.callout("Stopped: preliminary.", [run.reason])
     said = (run.assessment if detail < 3 else _sentences(run.assessment, 2)) if run.assessment else ""
     if said:
         flow.para(said, 10.5, DARK_WARM, 8)

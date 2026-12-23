@@ -471,10 +471,11 @@ def test_the_digest_cites_a_runs_key_result_as_reports_pick_it_and_lists_a_refus
     pytest.importorskip("numpy")   # the result it cites is the automatic analysis's, which is NumPy's
     from labharness import protection
     rt.mount(None, {"id": "d7", "name": "BLG-D7", "protection": protection.normalize(GATE, rt.lab)})
+    # (settled past 5 × lockin.tc: a run its own issues question heads nothing, chart.run_headlines)
     assert "done" in rt.run("plan: field\nsetup: {lockin.amplitude: 0.1}\nsweep: {magnet.B: {from: 0, to: 1, step: "
-                            "0.1}}\nmeasure: [lockin.X]\n")
+                            "0.1}}\nsettle: 0.6\nmeasure: [lockin.X]\n")
     assert "done" in rt.run("plan: gate\nsetup: {lockin.amplitude: 0.1, smu.output: true}\nsweep: {smu.V: {from: 0, "
-                            "to: 3, step: 0.1}}\nmeasure: [lockin.X, smu.I]\n")
+                            "to: 3, step: 0.1}}\nsettle: 0.6\nmeasure: [lockin.X, smu.I]\n")
     assert rt.set("smu", "V", 1000).startswith("refused")
     said = rt.digest("7d")
     field, gate = rt.pick_runs(last=2)

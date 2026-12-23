@@ -72,7 +72,9 @@ def test_a_reports_headline_leads_with_the_lines_found_not_a_failed_runs_level_o
     survey = part("cw_odmr_survey", [STEADY])
     zoom = part("cw_odmr_zoom", [PEAK])
     rabi = part("rabi_0dBm", [Table(Q, [["frequency", "5.45 ± 0.04 MHz"]], "counter.contrast vs pg.tau (oscillation)")])
-    assert [v for v, _ in key_numbers([survey, zoom, rabi])[:3]] == ["2.870 GHz", "5.45 ± 0.04 MHz", "200100 counts/s"]
+    # the survey that found nothing (steady against the frequency it swept) heads nothing at all (0.3.61)
+    head = [v for v, _ in key_numbers([survey, zoom, rabi])]
+    assert head[:2] == ["2.870 GHz", "5.45 ± 0.04 MHz"] and "200100 counts/s" not in head, head
     leak = Table(Q, [["slope", "1.001 ± 0.003 pA/V"]], "smu.I vs smu.V (linear)")
     dead = part("dirac_sweep", [Table(Q, [["mean", "-400 ± 600 pV"]], "lockin.X vs smu.V (flat)"), leak],
                 guards=["smu.I"], assessment="lockin.X shows no signal above the noise (7.78 nV rms). Settle 0 s.")
@@ -93,7 +95,7 @@ def test_a_result_its_runs_issues_question_or_a_poor_fit_heads_no_report():
                           "lockin.X: the peak reaches the edge of the sweep; widen the range"])
     field = part("field_sweep", [Table(Q, [["change at magnet.B = 1 T", "27.0 %"]],
                                        "lockin.X vs magnet.B (quadratic)")])
-    assert [v for v, _ in key_numbers([flawed, field])[:2]] == ["27.0 %", "1.500 V"]
+    assert [v for v, _ in key_numbers([flawed, field])] == ["27.0 %"]   # a questioned run's: none (0.3.61)
     poor = fit_table([["slope", "-49 ± 8 nV/mm"]], "scan1.y vs stage_position (linear)", 0.12)
     peak = Table(Q, [["maximum", "11.7 µV"]], "scan1.x vs stage_position (non-monotonic)")
     assert key_numbers([part("pp_oldsetup", [poor, peak])])[0] == ("11.7 µV", "maximum, pp_oldsetup")

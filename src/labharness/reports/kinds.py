@@ -17,8 +17,8 @@ import yaml
 
 from ..cards import num
 from . import numbers
-from .chart import Chart, Series, Table, picks
-from .collect import planned_of, points_text
+from .chart import Chart, Series, Table, run_headlines
+from .collect import kept_table, planned_of, points_text, readings_not_results, results_tables, runnotes_flag
 from .document import Document, Section
 from .model import RunPart
 
@@ -108,6 +108,11 @@ class Digest:
     lab: str = ""
     simulated: bool = True
     protection: List[str] = field(default_factory=list)   # the device protection in force while it ran, in words
+    tables: List[Table] = field(default_factory=list)     # its results as reports show them, kept fits too
+    guards: List[str] = field(default_factory=list)       # its guards and read-backs: no results of their own
+    settling: List[str] = field(default_factory=list)     # read-backs of what it held, still settling
+    flag: str = ""                                        # a person's flag on it (bad, check, key)
+    used: List[str] = field(default_factory=list)         # the instruments its plan names
 
     @property
     def day(self) -> str:
@@ -117,13 +122,24 @@ class Digest:
     def ok(self) -> bool:
         return self.status == "done"
 
+    def headlines(self) -> List[Tuple[str, str, str, float]]:
+        """Its numbers that may head a device or master report (chart.run_headlines: the one rule every report and
+        the digest choose by)."""
+        return run_headlines(self.tables, self.guards, self.settling, self.status, self.flag, self.issues, self.used)
+
     def key_result(self) -> str:
-        r = next((r for r in self.results if not r.get("group")), self.results[0] if self.results else None)
-        return "%s %s" % (r["name"], numbers.result(r)) if r else (_first_sentence(self.assessment) or self.reason
-                                                                    or "")
+        """Its key result in an index: its headline number, else its assessment's first sentence (a stopped run's:
+        where it stopped), else why it ended. Priya's index cited a noise row's 'mean -33.04 ± 0.15 dB' and a
+        read-back's 'largest difference from the set value 0 T' (round 3)."""
+        top = self.headlines()
+        if top and top[0][3] >= 0:
+            return "%s %s" % (top[0][1], top[0][0])
+        return _first_sentence(self.assessment) or self.reason or ""
 
 
-def digest(run_dir: Path) -> Optional[Digest]:
+def digest(run_dir: Path, lab: Any = None) -> Optional[Digest]:
+    """What device and master reports need from one run. lab: for its cards, to tell the readings that are no result
+    of it (collect.readings_not_results)."""
     from .. import rundata
     try:
         rec = rundata.load(run_dir, with_rows=False)
@@ -152,6 +168,21 @@ def digest(run_dir: Path) -> Optional[Digest]:
             value, err, unit = result_number(r)
             results.append({"y": s.get("y"), "group": s.get("group"), "name": r.get("name"), "value": r.get("value"),
                             "num": value, "err": err, "unit": unit})
+    # its results as the reports show them, the fits kept with it first among them: one rule picks its headline
+    tables = results_tables(analysis, rec.columns or {}, bool(meta.get("imported")))
+    try:
+        from .. import fitting
+        accepted = (analysis.get("accepted_fit") or {}).get("name") \
+            if isinstance(analysis.get("accepted_fit"), dict) else None
+        for f in reversed(fitting.stored(run_dir)):
+            t = kept_table(f)
+            if accepted and f.get("name") == accepted:   # its numbers are the run's own result's already
+                t.excluded = "the run's accepted result, among its results"
+            tables.append(t)
+    except Exception:   # no h5py, or its fits can't be read now: its own results
+        pass
+    measures = (rec.columns or {}).get("measures") or []
+    used = sorted(set(re.findall(r"(?<![\w.])([A-Za-z_]\w*)\.\w", rec.plan_text or "")))
     return Digest(run_id=run_dir.name, plan=str(plan.get("plan") or meta.get("plan") or run_dir.name.split("-", 2)[-1]),
                   status=str(meta.get("status") or "unfinished"), started=str(meta.get("started") or ""),
                   finished=str(meta.get("finished") or ""),
@@ -166,7 +197,10 @@ def digest(run_dir: Path) -> Optional[Digest]:
                   setup={str(k): v for k, v in (plan.get("setup") or {}).items()}, queue=meta.get("queue"),
                   attributed="project" in meta, lab=str(meta.get("lab") or ""),
                   simulated=bool(meta.get("simulated", True)),
-                  protection=[str(x) for x in meta.get("protection") or [] if x])
+                  protection=[str(x) for x in meta.get("protection") or [] if x],
+                  tables=tables, guards=readings_not_results(lab, meta, plan, measures),
+                  settling=list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled"))),
+                  flag=runnotes_flag(run_dir), used=used)
 
 
 def _period(ds: Sequence[Digest]) -> str:
@@ -228,32 +262,21 @@ def _trends(ds: Sequence[Digest], limit: int = 4) -> Tuple[List[Chart], List[str
 
 
 def _key_numbers(ds: Sequence[Digest], n: int = 6) -> List[Tuple[str, str]]:
-    """The key numbers of the latest finished scan of each measurement, the most frequent measurement first: each
-    one's main result (its first fitted value, or a steady level), then their others."""
-    latest: Dict[str, Digest] = {}
+    """The key numbers of the latest scan of each measurement that may head one (Digest.headlines: finished, not
+    flagged, its numbers no read-back's, no-signal mean, uncertainty column or clock curvature: Mei's device report
+    headed a dead sweep's '300 ± 400 pV mean', Priya's master report a noise row's mean and an error column's slope),
+    the most frequent measurement first: each one's main result (a kept fit's first), then their others."""
+    latest: Dict[str, Tuple[Digest, List[Tuple[str, str, str, float]]]] = {}
     for d in sorted(ds, key=lambda d: d.started):
-        if d.ok:
-            latest[d.plan] = d
-    found = []
-    for plan, _ in Counter(d.plan for d in ds).most_common():
-        if plan not in latest:
-            continue
-        by_y: "OrderedDict[str, List[Dict[str, Any]]]" = OrderedDict()
-        for r in latest[plan].results:
-            if not r.get("group") and r.get("num") is not None:
-                by_y.setdefault(str(r.get("y")), []).append(r)
-        firsts, rest = [], []
-        for rs in by_y.values():
-            main = [r for r in rs if r["name"] not in SECONDARY] or [r for r in rs if r["name"] == "mean"]
-            if main:
-                firsts.append(main[0])
-                rest += main[1:]
-        found.append((plan, firsts + rest))
+        top = [p for p in d.headlines() if p[3] >= 0]   # a guard's alone is no device's key number
+        if top:
+            latest[d.plan] = (d, top)
+    found = [(plan, latest[plan][1]) for plan, _ in Counter(d.plan for d in ds).most_common() if plan in latest]
     out = []
     for level in (0, 1):
-        for plan, rs in found:
-            for r in rs[:1] if level == 0 else rs[1:]:
-                out.append((numbers.result(r), "%s, %s" % (r["name"], plan)))
+        for plan, ps in found:
+            for value, name, _, _ in (ps[:1] if level == 0 else ps[1:]):
+                out.append((value, "%s, %s" % (name, plan)))
     return out[:n]
 
 
@@ -330,8 +353,8 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
                     "  ·  ".join(bits), _now(), lab, simulated, [], [result, conditions, timing, events], compact=True,
                     note=note, measured=part.when + (" (%s)" % part.duration if part.duration else ""),
                     source=source, byline="  ·  ".join(bits[:1] + bits[2:]),   # when: in the header's corner
-                    metrics=[(v, "%s, %s" % (name, quantity))
-                             for v, name, quantity in picks(part.results, part.guards, part.settling)[:6]])
+                    metrics=[(v, "%s, %s" % (name, quantity)) for v, name, quantity, _ in run_headlines(
+                        part.results, part.guards, part.settling, part.status, part.flag, part.issues, part.used)[:6]])
 
 
 # ------------------------------------------------------------------ the device report
