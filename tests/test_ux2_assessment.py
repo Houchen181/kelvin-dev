@@ -342,6 +342,24 @@ def test_an_imported_tables_swept_field_is_its_axis_not_the_clock(rt, tmp_path):
     b = next(s for s in a["series"] if s["y"] == "messung_b12_mr_4k2_juelich.b")
     assert b["kind"] == "tracking" and "is the sweep: from -2 T to 2 T in 40 steps of 100 mT" in b["summary"], b
 
+
+def test_an_imported_tables_row_counter_is_never_its_sweep(rt, tmp_path):
+    """A log whose rows are numbered (Nr 1, 2, 3 ... beside B from -2000 to 2000 mT) took the counter, the first
+    column to step evenly, for the sweep: 'mr_log.r rises quadratically on both sides of a minimum of 2.76 kOhm at
+    mr_log.nr = 21.0012', with the field itself 'linear in' the counter."""
+    lines = ["Datum;Uhrzeit;Nr;B (mT);R (kOhm)"]
+    rng = np.random.default_rng(5)
+    for k in range(41):
+        b = (-2000 + 100 * k) / 1000
+        lines.append("03.04.2017;22:%02d:%02d;%d;%d;%s" % ((10 * k) // 60, (10 * k) % 60, k + 1, -2000 + 100 * k,
+                                                           ("%.6f" % (2.76 * (1 + 0.065 * b * b) +
+                                                                      rng.normal(0, 4e-4))).replace(".", ",")))
+    path = tmp_path / "mr_log.csv"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    head = assessment(rt.import_data(str(path)))
+    assert re.match(r"mr_log\.r rises as mr_log\.b² from 2\.76 kOhm", head), head
+    assert "mr_log.nr" not in head, head
+
 # ------------------------------------------------------------------ a parabola that doesn't follow the curve
 
 

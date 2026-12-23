@@ -1993,13 +1993,15 @@ def _swept_column(rows: List[Dict[str, Any]], measures: Sequence[Dict[str, str]]
     from -2000 mT to 2000 mT in 41 steps of 100 mT, beside the date and time the file kept), beside other columns to
     tell against it: the sweep, not the clock (an MR file's R was "curvature (1.79466 ± 0.00067)e-5 kOhm/s²; change at
     datum = 400 s 26%"). A column of readings drifts with its noise, never this evenly; a file's only column stays its
-    finding, against the clock."""
+    finding, against the clock. A column that counts the rows (Nr, index) steps evenly too, but is no sweep: the field
+    beside it was "linear in mr_log.nr"."""
+    from .imports import COUNTERS
     np = _np()
     scalars = [m for m in measures if m.get("kind", "scalar") == "scalar"]
     if len(scalars) < 2:
         return None
     for m in scalars:
-        if m.get("unit") == "s":
+        if m.get("unit") == "s" or re.sub(r"[^a-z_]", "", m["key"].rsplit(".", 1)[-1].lower()) in COUNTERS:
             continue
         values = [r.get(m["key"]) for r in rows]
         if len(values) < 6 or not all(_number(v) for v in values):
