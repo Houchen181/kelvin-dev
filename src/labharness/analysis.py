@@ -29,6 +29,8 @@ It says only what the data support:
   of two readings (a contrast) before its parts, a guard reading (a leakage current) only when nothing else shows
   a signal, and a reading the measurement chain turns into the sample's resistance is told in ohms;
 - a first point far outside all the others (a counter read before it settled) is said, and left out;
+- hysteresis needs a way back over the same x (a sweep repeated from its start has none) that differs by more than
+  noise reaches somewhere, told against the reading's change over the sweep; a way back that agrees says so;
 - a run without numbers, or without any signal, says that, never "no problems found"."""
 from __future__ import annotations
 
@@ -1292,30 +1294,80 @@ def _bend(out: Dict[str, Any], res: Callable[..., None], q: Dict[str, Any], xs: 
     out["params"] = {"curvature": [k, ek, curvature], "vertex": [xv, exv, x_unit], turn: [yv, eyv, y_unit]}
 
 
-def hysteresis(xs: Sequence[float], ys: Sequence[float], x_unit: str, y_unit: str) -> Optional[str]:
-    """For a there-and-back sweep: the largest up/down difference at the same x, if any."""
-    if len(xs) < 6:
+def _updown(xs: Sequence[float], ys: Sequence[float]) -> Optional[Tuple[float, float, float, int]]:
+    """A sweep that went out and came back over the same x (back:, a ramp up and down): (the largest difference
+    between its up and down readings at one x, where, the least it must reach to be more than noise, how many x
+    both share); None for one that didn't. Each way is a stretch of three points or more in one direction (a step
+    much smaller than the sweep's own, a read-back's jitter or a hold at the turn, turns none), so a sweep repeated
+    from its start (repeat: without back:) has no way down: its jump back to the start is one step, and paired one
+    repeat with another made "hysteresis ... 78% of the signal" of a flat lock-in's noise."""
+    n = len(xs)
+    if n < 6:
         return None
-    turn = max(range(len(xs)), key=lambda i: xs[i]) if xs[1] >= xs[0] else min(range(len(xs)), key=lambda i: xs[i])
-    if turn in (0, len(xs) - 1):
+    steps = [b - a for a, b in zip(xs, xs[1:])]
+    moving = sorted(abs(s) for s in steps if s)
+    if not moving:
+        return None
+    small = 0.5 * moving[len(moving) // 2]
+    ways: Dict[int, List[int]] = {1: [], -1: []}   # the indices of the points on each way
+    start, sign = 0, 0
+    for i, s in enumerate(steps + [0.0]):
+        here = 0 if abs(s) < small else (1 if s > 0 else -1)
+        if i < len(steps) and (here == 0 or sign in (0, here)):
+            sign = sign or here
+            continue
+        if sign and i - start >= 2:   # three points or more: a way, its turns on both
+            ways[sign] += range(start, i + 1)
+        start, sign = i, here
+    if not ways[1] or not ways[-1]:
         return None
     # up and down matched at the same x to a thousandth of the sweep's finest step, whatever x's size (to 12
-    # decimals, a delay stepped by 20 fs paired each point with another's)
-    steps = [abs(b - a) for a, b in zip(xs, xs[1:]) if b != a]
-    q = min(steps) / 1000 if steps else 1.0
-    up = {round(x / q): y for x, y in zip(xs[:turn + 1], ys[:turn + 1])}
-    down = {round(x / q): y for x, y in zip(xs[turn:], ys[turn:])}
+    # decimals, a delay stepped by 20 fs paired each point with another's); each way's repeats averaged
+    q = moving[0] / 1000
+
+    def mean_at(idx: List[int]) -> Dict[int, float]:
+        at: Dict[int, List[float]] = {}
+        for i in idx:
+            at.setdefault(round(xs[i] / q), []).append(ys[i])
+        return {k: sum(v) / len(v) for k, v in at.items()}
+    up, down = mean_at(ways[1]), mean_at(ways[-1])
     common = [x for x in up if x in down]
     if len(common) < 3:
         return None
-    diffs = [(abs(up[x] - down[x]), x * q) for x in common]
-    d, at = max(diffs)
-    span = max(ys) - min(ys) or 1e-300
-    sigma = noise_estimate([up[x] for x in sorted(up)])
-    if d <= max(5 * sigma, 0.02 * span):
+    d, at = max((abs(up[x] - down[x]), x * q) for x in common)
+    sigma = max(noise_estimate([up[x] for x in sorted(up)]), noise_estimate([down[x] for x in sorted(down)]))
+    # each difference is of two noisy readings (√2 their noise), and the largest of many reaches further by chance
+    # (look-elsewhere): the sim's 2 mK thermometer read "hysteresis ... 8.5 mK (79% of the signal)"
+    floor = (3 + math.sqrt(2 * math.log(len(common)))) * math.sqrt(2) * sigma
+    return d, at, floor, len(common)
+
+
+def hysteresis(xs: Sequence[float], ys: Sequence[float], x_unit: str, y_unit: str) -> Optional[str]:
+    """For a there-and-back sweep: the largest up/down difference at the same x, if more than noise makes, told
+    against how much the reading changes over the sweep (not its level: 15.79 nV was "7% of the signal" of a 1.2 µV
+    reading)."""
+    found = _updown(xs, ys)
+    if found is None:
         return None
-    return "hysteresis: up and down sweeps differ by up to %s (%.0f%% of the signal) at %s" % (
-        si(d, y_unit), 100 * d / span, si(at, x_unit))
+    d, at, floor, _ = found
+    span = max(ys) - min(ys) or 1e-300
+    if d <= max(floor, 0.02 * span):
+        return None
+    return "hysteresis: up and down sweeps differ by up to %s at %s (%.0f%% of the %s it changes over the sweep)" % (
+        si(d, y_unit), si(at, x_unit), 100 * d / span, si(span, y_unit))
+
+
+def _agree(xs: Sequence[float], ys: Sequence[float], y_unit: str) -> str:
+    """For a there-and-back sweep without hysteresis, that it has none, in words for its summary ("" for a sweep that
+    went one way): a sweep with back: was fitted both ways at once and never said whether they agreed."""
+    found = _updown(xs, ys)
+    if found is None:
+        return ""
+    d, _, floor, _ = found
+    if d <= floor:
+        return "its up and down sweeps agree within the noise (largest difference %s)" % si(d, y_unit)
+    return "its up and down sweeps agree to within %s (%.1f%% of the %s it changes over the sweep)" % (
+        si(d, y_unit), 100 * d / (max(ys) - min(ys) or 1e-300), si(max(ys) - min(ys), y_unit))
 
 # ---------------------------------------------------------------------------- a read-back of the swept set point
 
@@ -1975,9 +2027,14 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             if outer is not None:
                 s["group"] = "%s = %s" % (outer["key"], si(gval, outer.get("unit", ""))) if _number(gval) else str(gval)
             pairs = [(x, y) for x, y in zip(xs, ys) if _number(x) and _number(y)]   # kept together: one gap shifts none
-            h = hysteresis([x for x, _ in pairs], [y for _, y in pairs], x_axis.get("unit", ""), unit)
+            px, py = [x for x, _ in pairs], [y for _, y in pairs]
+            h = hysteresis(px, py, x_axis.get("unit", ""), unit)
             if h:
                 s["flags"].append(h)
+            elif s["kind"] not in ("flat", "steady", "none", "no fit"):
+                same = _agree(px, py, unit)
+                if same:
+                    s["summary"] += "; " + same
             return s
         found = [one(k) for k in range(len(items))]
         if outer is not None and force is None:
