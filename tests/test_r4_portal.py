@@ -488,6 +488,9 @@ def test_lab_status_leads_with_its_verdict_and_says_only_what_applies(tmp_path):
             mock.patch.object(sys, "platform", "win32"):
         assert "LightField is installed here" not in rt.lab_status()
         assert "LightField is installed here" in rt.lab_status(detail=True)
+    # and the docs say where it is now (they said every chat's lab status mentions it: review of 0.3.62)
+    [row] = [x for x in (DOCS / "instruments.md").read_text(encoding="utf-8").splitlines() if "`lightfield://" in x]
+    assert "`lab_status` with `detail`" in row and "the plain lab status" in row and "leaves it out" in row, row
     # nothing starred: no legend at all
     from labharness.agent import runtime as rtmod
     rt._status_lines = lambda: ["smu: V 0 V, output off"]
