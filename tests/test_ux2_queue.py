@@ -97,3 +97,71 @@ def test_a_queue_refusal_says_each_line_once_and_numbers_items_as_queue_show_doe
     assert said.startswith("the queue did not start") and line in said, said
     assert said.count("interlock: magnet.B needs") == 1, said
     assert "2. [waiting] step stabilize at 12 K" in rt.queue_show()
+
+
+# ------------------------------------------------------------------ F074, F100, F008: the queue's dry run and its scripts
+
+IV_GATE = """
+from kelvin import lab, record
+
+VMAX = 2.0   # top of the sweep, V
+
+def main():
+    lab.set("smu.output", "on")
+    try:
+        for k in range(5):
+            v = VMAX * k / 4
+            lab.set("smu.V", v)
+            record(V=v, I=lab.get("smu.I"))
+    finally:
+        lab.set("smu.V", 0)
+        lab.set("smu.output", "off")
+
+main()
+"""
+
+VISA = """
+import pyvisa
+smu = pyvisa.ResourceManager().open_resource("GPIB0::24::INSTR")
+smu.write("SOUR:VOLT 0.1")
+smu.write("SOUR:VOLT 0")
+"""
+
+
+def test_the_queues_dry_run_rehearses_its_scripts_and_says_each_items_time(lab, folder, tmp_path):
+    """Alex's case (F074, F100): queue_start's dry run said 'the 4 waiting items would take ~12.3 min without its 2
+    scripts (a script can't be rehearsed)', though run_script's dry_run rehearsed the same iv_gate.py in 19 s of lab
+    time; and nothing item by item to plan a night with. It rehearses each script it can, as run_script's dry_run
+    does, says each item's time, and why a script it can't rehearse wasn't."""
+    from labharness import ScriptedApprover
+    write(folder, "iv_gate.py", IV_GATE)
+    write(folder, "visa.py", VISA)
+    rt = script_runtime(lab, folder, tmp_path)
+    rt.queue_add("script: iv_gate.py\ndrives: {smu.V: [0, 2]}")
+    rt.queue_add("step: settle\nset: {smu.output: on}\nwait: 30")   # a drive: the queue's own card asks for it
+    rt.queue_add("script: visa.py")
+    said = rt.queue_start(dry_run=True)
+    assert "would take ~" in said and "of lab time, without the script it couldn't rehearse:" in said, said
+    lines = said.splitlines()
+    assert any(x.startswith("  #1 iv_gate.py: ~") for x in lines), said          # rehearsed, with its time
+    assert "  #2 settle: ~30 s" in lines, said
+    assert any(x.startswith("  #3 visa.py: not rehearsed: visa.py doesn't use kelvin.lab") for x in lines), said
+    assert "can't be rehearsed)" not in said and "would fail" not in said and rt.queue.state == "idle", said
+    rt.gate.approver = ScriptedApprover([False])
+    assert rt.queue_start().startswith("declined")                                  # its card says why each asks
+    card = "\n".join(rt.gate.approver.requests[0].items)
+    assert "#1 iv_gate.py: a script: it asks you itself when it starts, as a person approves each run of the lab's " \
+           "own scripts; its card asks for smu.V 0 … 2 V (drives given), and more asks again" in card, card
+    assert "can't be rehearsed" not in card, card
+
+
+def test_the_queues_dry_run_says_a_reading_that_would_not_settle(tmp_path):
+    """Tomás's case (F071): a stabilize window of 5 mK on a thermometer with 2 mK of noise waited its whole hour at
+    2 K, 'measured anyway', and nothing said so before the night. The dry run, on the simulated lab, says which
+    item's reading would not settle and how long it would wait."""
+    rt = queue_runtime(tmp_path)
+    rt.queue_add("step: stabilize at 2 K\nset: {tc.heater_range: low, tc.setpoint: 2}\n"
+                 "stabilize: {read: tc.T_sample, within: 0.0005, for: 60, timeout: 600}")
+    said = rt.queue_start(dry_run=True)
+    assert "  #1 stabilize at 2 K: ~10" in said and "tc.T_sample did not settle within 500 µK in 10.0 min" in said, \
+        said

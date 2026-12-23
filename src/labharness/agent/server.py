@@ -1283,7 +1283,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
     def queue_start(dry_run: bool = False) -> str:
         """Start the queue: check every waiting item, ask a person once for every drive range they use, then run
         them one after another in the background. dry_run: true only rehearses the whole queue in order on the
-        simulated lab (when the person asks, or to say how long it takes); the queue does not start."""
+        simulated lab (when the person asks, or to say how long it takes): each item's time, its scripts rehearsed as
+        run_script's dry_run rehearses one, what would fail; the queue does not start."""
         return rt.queue_start(dry_run=bool(dry_run))
 
     @server.tool(annotations=ACT, structured_output=False)

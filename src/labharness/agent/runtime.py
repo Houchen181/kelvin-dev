@@ -6051,10 +6051,15 @@ class LabRuntime:
             out += [p for p in found if p not in out]
         return out
 
-    def _rehearse(self, items: List[Item], since: Optional[int] = None) -> Tuple[float, List[str]]:
+    def _rehearse(self, items: List[Item], since: Optional[int] = None,
+                  each: Optional[List[Tuple[str, bool]]] = None) -> Tuple[float, List[str]]:
         """The whole queue, in order, on a simulated copy of the lab: (lab seconds it takes, what went wrong). A
         person's Stop on the lab since `since` (the gate's stops when the queue was asked to start; else now) ends it:
-        what is left isn't rehearsed, and it is never a clean rehearsal."""
+        what is left isn't rehearsed, and it is never a clean rehearsal. each: the queue's dry run, which also rehearses
+        its scripts as run_script's dry_run does (an experiment that reaches no further than kelvin.lab: the queue's
+        dry run said none could be, Alex 2026-12-22), and gets each item's (its line: the lab time it took and a reading
+        that didn't settle, or why it wasn't rehearsed; whether it was). Without it, only an approved experiment's
+        version is, which the queue's approval covers."""
         from .. import scriptrun
         from ..gate import SimulationApprover
         since = self.gate.stop_generation if since is None else since
@@ -6063,36 +6068,53 @@ class LabRuntime:
                           operator="dry-run")
         engine = RunEngine(gate, RunStore(None))
         engine.analyze = False
-        t0, problems, warnings = twin.clock.now(), [], []
+        t0, problems = twin.clock.now(), []
         for n, item in enumerate(items, 1):
             if self.gate.stop_generation != since:
                 problems.append("a person pressed Stop, so the rehearsal ended before %s"
                                 % self._item_line(n, item))
                 break
+            began, why, warnings = twin.clock.now(), "", []
             if item.kind == "plan":
                 r = engine.run(self._plan(item.text), dry_run=False)
                 if r.status != "done":
                     problems.append(self._item_line(n, item, r.message))
-                continue
-            if item.kind == "script":   # a script can't be rehearsed; an approved experiment's version is
+                warnings += [w for w in r.warnings if "did not settle" in w]
+            elif item.kind == "script":
                 covered = self._covered_item(item)
-                if covered is not None:
+                prep = covered[0] if covered is not None else None
+                if prep is None and each is not None:   # prepared as the queue prepares it to run (_queue_script)
                     try:
-                        r = scriptrun.rehearse(self.lab, covered[0], envelope=self.gate.envelope, twin=twin,
+                        spec = load_script_item(item.text)
+                        prep = self._prepare_script(spec.path, spec.params, spec.args, spec.drives,
+                                                    version=spec.version, python=spec.python, action=spec.action)
+                    except (scriptrun.ScriptError, PlanError, KeyError, OSError, ValueError) as e:
+                        why = str(e.args[0] if e.args else e)
+                if prep is not None:
+                    try:
+                        r = scriptrun.rehearse(self.lab, prep, envelope=self.gate.envelope, twin=twin,
                                                real=self.gate, since=since)
                         if not r.ok:
                             problems.append(self._item_line(n, item, "; ".join(r.problems) or r.message))
-                    except scriptrun.ScriptError as e:
-                        problems.append(self._item_line(n, item, str(e)))
-                continue
-            step = load_step(item.text)
-            for instr, param, value in step.sets:
-                r = gate._set(instr, param, value, True, "dry-run")
-                if not r.ok:
-                    problems.append(self._item_line(n, item, r.message))
-            if step.stabilize:
-                engine._stabilize(step.stabilize, gate.stop_generation, warnings)
-            twin.clock.sleep(step.wait)
+                    except scriptrun.ScriptError as e:   # one the queue's approval covers: never a clean rehearsal
+                        if covered is not None:
+                            problems.append(self._item_line(n, item, str(e)))
+                        else:
+                            why = str(e)
+            else:
+                step = load_step(item.text)
+                for instr, param, value in step.sets:
+                    r = gate._set(instr, param, value, True, "dry-run")
+                    if not r.ok:   # it ends there, as the queue's step does (_queue_step): no settle, no wait
+                        problems.append(self._item_line(n, item, r.message))
+                        break
+                else:
+                    if step.stabilize:
+                        engine._stabilize(step.stabilize, gate.stop_generation, warnings)
+                    twin.clock.sleep(step.wait)
+            if each is not None:   # its line as the viewer may read it (unshared work's name left out of its words)
+                each.append((self._item_line(n, item, "not rehearsed: %s" % why if why else "; ".join(
+                    ["~" + _dur(twin.clock.now() - began)] + warnings)), not why))
         return twin.clock.now() - t0, problems
 
     @staticmethod
@@ -6184,17 +6206,20 @@ class LabRuntime:
             problems = check()
             if problems:
                 return REHEARSAL % "queue_start" + "\nnot rehearsed:\n" + "\n".join(problems[:8])
-            duration, failed = self._rehearse(items, since)
+            each: List[Tuple[str, bool]] = []   # item by item: a night is planned from them (Alex, 2026-12-22)
+            duration, failed = self._rehearse(items, since, each)
             if self.gate.stop_generation != since:   # cut short: no forecast from part of it
                 return REHEARSAL % "queue_start" + "\nnot finished: a person pressed Stop while it was rehearsed"
             _, _, refusals = self.gate.plan_approval(self._queue_drives(items), whole_path=True,
                                                      later=self._queue_later(items))
             refusals += [r for r in self._queue_interlocks(items) if r not in refusals]
             self._dry_ran("\n".join(item.text for item in items), failed + refusals)
-            scripts = sum(1 for i in items if i.kind == "script" and self._covered_item(i) is None)
-            return "\n".join([REHEARSAL % "queue_start", "the %d waiting item%s would take ~%s%s" % (
-                len(items), "" if len(items) == 1 else "s", _dur(duration), " without %s (a script can't be "
-                "rehearsed)" % ("its script" if scripts == 1 else "its %d scripts" % scripts) if scripts else "")]
+            skipped = sum(1 for _, rehearsed in each if not rehearsed)
+            return "\n".join([REHEARSAL % "queue_start", "the %d waiting item%s would take ~%s of lab time%s:" % (
+                len(items), "" if len(items) == 1 else "s", _dur(duration), ", without %s it couldn't rehearse" % (
+                    "the script" if skipped == 1 else "the %d scripts" % skipped) if skipped else "")]
+                + ["  " + line for line, _ in each[:40]] + (["  … and %d more" % (len(each) - 40)] if len(each) > 40
+                                                             else [])
                 + ["would fail: " + f for f in failed[:8]] + ["would be refused: " + r for r in refusals[:8]])
 
         if dry_run:
@@ -6284,7 +6309,8 @@ class LabRuntime:
                         "the lab's experiment %s, version %d, approved: this approval covers it, as it covers a "
                         "scan%s%s" % (c[1].name, c[1].number, ", rehearsed with the queue" if self.gate.auto else "",
                                       self._drives_given(i, covered=True)))
-                        if c else "a script: it asks you itself when it starts, as it can't be rehearsed%s%s" % (
+                        if c else "a script: it asks you itself when it starts, as a person approves each run of the "
+                                  "lab's own scripts%s%s" % (
                             ", unless it is one of Kelvin's own and auto mode covers it then, fenced, as it covers "
                             "run_script's" if self.gate.auto else "", self._drives_given(i))))
             pause = ["The queue pauses after %s" % self._item_line(len(items), items[-1])] \
@@ -6730,12 +6756,12 @@ class LabRuntime:
 
     @_lookups_kept
     def _queue_script(self, item: Item, position: int, gen: int, by: str = "agent") -> Tuple[bool, str]:
-        """A script item, run as run_script runs one: it can't be rehearsed, so it asks a person as it starts (the
-        queue's approval doesn't cover it), unless it is one of Kelvin's own and auto mode covers it as it covers
-        run_script's run, fenced (_auto_judged; never one a chat queued after it read text from outside the lab: its
-        item's outside), and its run records its place in the queue. gen: the stop generation when
-        the queue picked it (a stop since then, or while its card waited, is a stop, not a failure). by: who started
-        the queue, its run's operator."""
+        """A script item, run as run_script runs one: a person approves each run of the lab's own scripts, so it asks
+        one as it starts (the queue's approval doesn't cover it), unless it is one of Kelvin's own and auto mode covers
+        it as it covers run_script's run, fenced (_auto_judged; never one a chat queued after it read text from outside
+        the lab: its item's outside), and its run records its place in the queue. gen: the stop generation when the
+        queue picked it (a stop since then, or while its card waited, is a stop, not a failure). by: who started the
+        queue, its run's operator."""
         from .. import scriptrun
         q = self.queue
         try:
