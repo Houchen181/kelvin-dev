@@ -263,6 +263,54 @@ console.log(JSON.stringify(out));
     assert check.index("const seen = ") < check.index('await api("/api/library"') and "Object.assign(c, { seen })" in check
 
 
+@needs_node
+def test_text_kelvin_reads_in_no_unit_and_a_step_of_0_with_its_unit_are_marked(tmp_path):
+    """The F082 fix marked, for "needs from, to and a nonzero step or points", only the boxes still empty, a value Kelvin
+    can't read having a line of its own. One in another unit has (sweep.smu.V.step: 'abc' isn't a number in V); but
+    text in points (a count: 21pts), a step of 0 with its unit (0V) and text in a variable's from (no unit to read it
+    in) come back as only that line, and no box was marked, where before each was."""
+    rt = runtime(tmp_path)
+    base = {"key": "smu.V", "mode": "range", "from": 0, "to": 2, "step": None, "points": None, "by": "points",
+            "measure": ["smu.I"]}
+    cases = [dict(base, points="21pts"), dict(base, by="step", step="0V"), dict(base, by="step", step="0 mV"),
+             dict(base, key="n", by="step", step=0.1, **{"from": "2V"}), dict(base, to="2V")]
+    checks = [rt.scan_check({"name": "t", "loops": [loop]})["problems"] for loop in cases]
+    assert all(len(p) == 1 and "needs from, to and a nonzero step or points" in p[0] for p in checks), checks
+    code = (_between(JS, "  const edNum = ", "  // a range's points as plans.py counts them")
+            + _between(JS, "  function edPlain(text) {", "  function edButtons() {"))
+    out = _node(tmp_path, MORE_DOM + """
+const loop = {};
+const ED = { unitOf: new Map([["smu.V", "V"], ["smu.I", "A"]]), parts: { loops: [loop] } };
+const li = h("li", { class: "ed-loop", "data-i": "0" }, ...["from", "to", "step", "pts"].map((x) => h("input", { "data-f": "l0-" + x })),
+             h("span", { class: "ed-count" }), h("ul", { class: "ed-problems ed-loop-problems" }));
+li.dataset.i = "0";
+$("ed-loops").append(li);
+""" + _scope(code, {"$": "$", "h": "h", "ED": "ED", "loopCount": "() => ''", "edButtons": "() => {}"},
+             ["renderEdCheck", "edBoxes"]) + """
+const marked = () => li.all().filter((e) => e.getAttribute("aria-invalid") === "true").map((e) => e.getAttribute("data-f"));
+const said = () => li.querySelector(".ed-loop-problems").textContent;
+const out = [];
+const look = () => { k.renderEdCheck(); out.push([marked(), said()]); };
+const cases = %s, checks = %s;
+cases.forEach((c, i) => {
+  for (const x of Object.keys(loop)) delete loop[x];
+  Object.assign(loop, c);
+  ED.check = { loads: false, problems: checks[i], seen: [k.edBoxes(loop)] };
+  look();
+});
+Object.assign(loop, cases[0], { points: 21 });   // 21pts typed again as 21: its line goes at once
+ED.check = { loads: false, problems: checks[0], seen: [k.edBoxes(cases[0])] };
+look();
+console.log(JSON.stringify(out));
+""" % (json.dumps(cases), json.dumps(checks)))
+    assert out[0] == [["l0-pts"], "points: a number (not “21pts”)"]
+    assert out[1] == [["l0-step"], "step: not 0"]                           # 0V is 0 V, not "a number in V"
+    assert out[2] == [["l0-step"], "step: not 0"]
+    assert out[3] == [["l0-from"], "from: a number (not “2V”)"]            # a variable has no unit
+    assert out[4] == [["l0-pts"], "points: a number"]                       # 2V is 2 V (F110): still unmarked
+    assert out[5] == [[], ""]
+
+
 # ------------------------------------------------------------------ F083: an edited scan says so in the Scan's list
 
 @needs_node

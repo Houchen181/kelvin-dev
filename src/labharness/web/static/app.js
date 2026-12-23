@@ -7651,13 +7651,19 @@
       || problem.startsWith("sweep: " + l.key + " ") || problem.startsWith(l.key + " is stepped")) || problem.startsWith("loop " + (i + 1) + ":"));
   }
   // the boxes of a range its loop's problems are about: those a problem names (sweep.smu.V.to: …), else, for "needs
-  // from, to and a nonzero step or points", each of from, to and its step or points that holds nothing yet, a step of 0
-  // or too few points (1V typed in to: no box was marked). Text in a box is Kelvin's to read ("2V" is 2 V): one it can't
-  // read gets a line of its own. 2V in to, with points still empty, marked to as "not a number" too
+  // from, to and a nonzero step or points", each of from, to and its step or points that holds nothing yet, text Kelvin
+  // doesn't read, a step of 0 or too few points (1V typed in to: no box was marked). Kelvin reads text in from, to and
+  // step in the unit of the setting the loop changes ("2V" is 2 V; one in another unit gets a line of its own: 2V in to,
+  // with points still empty, was marked "not a number"), never in points (a count) or a variable's (it has no unit):
+  // 21pts in points came back as only that line, no box marked, as did 0V as a step
   const ED_BOX = { from: "-from", to: "-to", step: "-step", points: "-pts" };
   const ED_NEEDS = "needs from, to and a nonzero step or points";
+  const edUnread = (loop, k) => typeof loop[k] === "string" && (k === "points" || !ED.unitOf.get(loop.key));
+  const edZero = (loop) => loop.step === 0
+    || (typeof loop.step === "string" && !edUnread(loop, "step") && parseFloat(loop.step) === 0);
   const edUnfilled = (loop) => ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => loop[k] == null
-    || loop[k] === "" || (k === "step" && loop[k] === 0) || (k === "points" && edNum(loop[k]) && loop[k] < (loop.log ? 2 : 1)));
+    || loop[k] === "" || edUnread(loop, k) || (k === "step" && edZero(loop))
+    || (k === "points" && edNum(loop[k]) && loop[k] < (loop.log ? 2 : 1)));
   function edBadBoxes(loop, problems) {
     if (!loop || loop.mode !== "range" || !problems.length) return [];
     const named = Object.keys(ED_BOX).filter((k) => problems.some((t) => t.startsWith("sweep." + loop.key + "." + k + ":")));
@@ -7676,11 +7682,11 @@
   }
   const edBoxes = (loop) => (loop ? { from: loop.from, to: loop.to, step: loop.step, points: loop.points } : {});
   // what a marked box needs, in place of "needs from, to and a nonzero step or points": from, to and step a number in the
-  // loop's unit, a step not 0 (0 is a number: "a number (not “0”)" said otherwise), points a count (no unit), at least 1
-  // (2 for a log sweep)
+  // loop's unit, a step not 0 (nor 0V: 0 is a number, "a number (not “0”)" said otherwise), points a count (no unit),
+  // at least 1 (2 for a log sweep)
   function edBoxSays(loop, k, unit) {
     const v = loop[k], given = !(v == null || v === ""), not = given ? " (not “" + v + "”)" : "";
-    if (k === "step" && v === 0) return "step: not 0";
+    if (k === "step" && edZero(loop)) return "step: not 0";
     if (k === "points") return "points: " + (edNum(v) ? (loop.log ? "2 or more for a log sweep" : "1 or more") : "a number" + not);
     return k + ": a number" + (unit ? " in " + unit : "") + not;
   }
