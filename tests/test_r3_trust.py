@@ -450,6 +450,23 @@ def test_no_chooser_ever_heads_with_an_excluded_number(table):
     assert [v for v, _ in key_numbers([run])] == ["1.50006 ± 0.00004 V"]
 
 
+def test_an_uncertainty_column_leads_no_assessment():
+    """Priya (F077): her Q-against-photon-number table's assessment led with 'q_vs_n.q_loaded_err is linear in
+    p_vna_dbm: slope -7.1 ± 1.6', its error column, and the master report took that slope as the key result."""
+    np = needs_numpy()
+    from labharness.analysis import analyze_run
+    rng = np.random.default_rng(2)
+    p = np.arange(-80.0, -19.0, 6.0)
+    rows = [{"p_vna_dbm": float(x), "q_vs_n.q_loaded": float(5200 + 4 * x + rng.normal(0, 3)),
+             "q_vs_n.q_loaded_err": float(300 - 3 * x + rng.normal(0, 1))} for x in p]
+    a = analyze_run(rows, [{"key": "p_vna_dbm", "unit": "", "kind": "imported"}],
+                    [{"key": "q_vs_n.q_loaded_err", "unit": "", "kind": "scalar"},
+                     {"key": "q_vs_n.q_loaded", "unit": "", "kind": "scalar"}], {"status": "done", "imported": True})
+    assert a["assessment"].startswith("q_vs_n.q_loaded is"), a["assessment"]
+    from labharness.reports.collect import results_tables
+    assert all(not p[2].endswith("_err") for p in run_headlines(results_tables(a))), run_headlines(results_tables(a))
+
+
 @pytest.mark.parametrize("status, flag, issues, ok", [
     ("done", "", [], True), ("aborted", "", [], False), ("done", "bad", [], False), ("done", "check", [], False),
     ("done", "key", [], True), ("done", "", ["lockin.X: the peak reaches the edge of the sweep"], False),

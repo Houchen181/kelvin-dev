@@ -132,8 +132,9 @@ class Digest:
         where it stopped), else why it ended. Priya's index cited a noise row's 'mean -33.04 ± 0.15 dB' and a
         read-back's 'largest difference from the set value 0 T' (round 3)."""
         top = self.headlines()
-        if top and top[0][3] >= 0:
-            return "%s %s" % (top[0][1], top[0][0])
+        if top and top[0][3] >= 0:   # a kept fit's warning after its number: "mobility 5590 ± 70 (the fit warns: ...)"
+            name, _, warns = top[0][1].partition(" (the fit warns: ")
+            return "%s %s%s" % (name, top[0][0], " (the fit warns: " + warns if warns else "")
         return _first_sentence(self.assessment) or self.reason or ""
 
 

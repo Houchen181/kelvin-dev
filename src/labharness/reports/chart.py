@@ -338,7 +338,7 @@ def warned(text: str) -> str:
     """A fit's warning in a few words, beside its numbers: what it means, after its last colon ('the residuals run in
     long stretches ... (runs test z = -6.2): the model misses part of the shape' -> 'the model misses part of the
     shape')."""
-    short = str(text).rsplit(": ", 1)[-1].strip().rstrip(".")
+    short = str(text).rsplit(": ", 1)[-1].split("; ", 1)[0].strip().rstrip(".")   # its first clause
     return short if len(short) <= 90 else short[:87].rstrip() + "…"
 
 

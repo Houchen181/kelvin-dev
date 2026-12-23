@@ -2606,7 +2606,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         level = 0 if s.get("unsettled") else \
             4 if not still and not guard else 3 if guarded and s["kind"] == "flat" and not guard else \
             2 if not still else 1 if not guard else 0
-        return (r >= 0, s["y"] not in parts, level, not quadrature(s["y"]), r, -k)
+        # an uncertainty or noise column leads nothing it stands beside (Priya's import led with "q_loaded_err is
+        # linear in p_vna_dbm", the reports' choosers likewise: chart.not_a_headline)
+        spread = bool(SPREAD.search(str(s["y"]).rsplit(".", 1)[-1]))
+        return (not spread, r >= 0, s["y"] not in parts, level, not quadrature(s["y"]), r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
     if primary is not None and primary.get("group"):
         # of the leading column's rows that show the same, the one that shows it most against its noise: a gate map's
