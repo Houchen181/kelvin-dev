@@ -6098,6 +6098,8 @@ class LabRuntime:
                     try:
                         r = scriptrun.rehearse(self.lab, prep, envelope=self.gate.envelope, twin=twin,
                                                real=self.gate, since=since)
+                        if each is not None:   # its own card says how long, as it found
+                            self._rehearsed(prep, r)
                         if not r.ok:
                             problems.append(self._item_line(n, item, "; ".join(r.problems) or r.message))
                     except scriptrun.ScriptError as e:   # one the queue's approval covers: never a clean rehearsal
@@ -10231,6 +10233,7 @@ class LabRuntime:
         def run(gate: Any = None) -> str:
             gate = self.gate if gate is None else gate
             request, grants, problems = scriptrun.approval(gate, prep)
+            request.items.insert(len(request.items) - 1, self._how_long(prep))   # as its run's card says it
             refused.extend(problems)
             settings = scriptrun.parameters(prep.original)
             lines = ["%s in %s" % (prep.name, prep.path.parent)]
@@ -10327,6 +10330,36 @@ class LabRuntime:
             return said
         return self._do("running script %s" % prep.name, lambda: self._run_script(prep, mark, since), stoppable=True)
 
+    @staticmethod
+    def _text_key(prep: Any) -> Tuple[str, str, str, Tuple[str, ...]]:
+        """A script's run as it would run: its file, the text that runs (its values set), its action and arguments."""
+        import os
+        from .. import scriptrun
+        return os.path.normcase(str(prep.path)), scriptrun.fingerprint(prep.source), prep.action, tuple(prep.args)
+
+    def _rehearsed(self, prep: Any, rehearsal: Any = None) -> Optional[Tuple[str, str]]:
+        """The latest rehearsal of a script's run as it would run now (run_script's dry_run, the queue's): (when, how
+        it went: "it ended by itself after 19 s of lab time, ..."), or None. rehearsal: one just done, kept (the
+        latest 50) for its run's card."""
+        kept = self.__dict__.setdefault("_rehearsals", {})
+        key = self._text_key(prep)
+        if rehearsal is not None:
+            kept.pop(key, None)
+            kept[key] = (time.strftime("%H:%M"), str(rehearsal.message).split(": ", 1)[-1])
+            while len(kept) > 50:
+                kept.pop(next(iter(kept)))
+        return kept.get(key)
+
+    def _how_long(self, prep: Any) -> str:
+        """A script's card's line on how long its run takes (each card says it: a script's said nothing, Alex
+        2026-12-22): what its rehearsal on the simulated lab found, when this very text was rehearsed; else that it
+        isn't known before it runs."""
+        took = self._rehearsed(prep)
+        if took is not None:
+            return "How long: its rehearsal on the simulated lab at %s: %s" % took
+        return "How long: not known before it runs (a script's time is its own%s)" % (
+            "; run_script with dry_run rehearses it and says" if prep.found.experiment else "")
+
     def rehearse_script(self, prep: Any) -> str:
         """A prepared experiment rehearsed on a simulated copy of the lab (scriptrun.rehearse), in words: how it
         ended, what went wrong, and what a person would be asked in the real run. Copying the lab reads its
@@ -10347,6 +10380,7 @@ class LabRuntime:
             r = scriptrun.rehearse(self.lab, prep, envelope=self.gate.envelope, twin=made["twin"], real=self.gate)
         except scriptrun.ScriptError as e:
             return "not rehearsed: %s" % e
+        self._rehearsed(prep, r)
         return "\n".join([r.message] + ["problem: %s" % p for p in r.problems] +
                          ["a person would be asked: %s" % a for a in r.asked])
 
@@ -10482,6 +10516,7 @@ class LabRuntime:
             return "script not run: preflight failed: " + "; ".join(bad), None
         # said right under what runs: the person approves the file, and what it imports beside it, as they are now
         request.items[1:1] = self._changed_since(prep) + ["Can't be read now: %s" % u for u in unread]
+        request.items.insert(len(request.items) - 1, self._how_long(prep))   # before who approves it
         kept = self._kept_version(prep.path)
         if kept is not None:   # one of the lab's experiments: which version, and what changed in a new one
             if not kept.intact:

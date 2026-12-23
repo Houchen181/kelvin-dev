@@ -240,3 +240,30 @@ def test_with_no_scripts_folder_an_agent_over_mcp_is_told_how_one_is_added(lab, 
     assert said.endswith("a person starts kelvin-mcp with --scripts <folder> (again for each other one)"), said
     assert "Settings" not in rt.run_script("sweep.py"), rt.run_script("sweep.py")
     assert "--scripts" in rt.run_script("sweep.py")
+
+
+# ------------------------------------------------------------------ F101: a script's card says how long
+
+def test_a_scripts_card_says_how_long_its_run_takes(lab, folder, tmp_path):
+    """Alex's case (F101): the 'Run script iv_gate.py?' card gave no time, which safety.md says every card gives; its
+    rehearsal had just said 19 s of lab time. (Its SIMULATOR tag is the card's own, shown beside its text.)"""
+    import re
+    from labharness import ScriptedApprover, scriptrun
+    write(folder, "iv_gate.py", IV_GATE)
+    rt = script_runtime(lab, folder, tmp_path)
+    rt.gate.approver = ScriptedApprover([False] * 3)
+    assert rt.run_script("iv_gate.py").startswith("declined")
+    first = rt.gate.approver.requests[0]
+    assert "How long: not known before it runs (a script's time is its own; run_script with dry_run rehearses it " \
+           "and says)" in first.items, first.items
+    assert rt.where(first) == "SIMULATOR"
+    assert "it ended by itself after" in rt.run_script("iv_gate.py", dry_run=True)
+    assert rt.run_script("iv_gate.py").startswith("declined")
+    second = rt.gate.approver.requests[1]
+    line = next(i for i in second.items if i.startswith("How long: "))
+    assert re.match(r"How long: its rehearsal on the simulated lab at \d\d:\d\d: it ended by itself after .+ of lab "
+                    r"time", line), line
+    assert second.items[-1] == scriptrun.EXPERIMENT_ASKS, second.items      # who approves it, last as ever
+    assert rt.run_script("iv_gate.py", params={"VMAX": 1.0}).startswith("declined")   # another text: not rehearsed
+    assert any(i.startswith("How long: not known") for i in rt.gate.approver.requests[2].items)
+    assert "How long: its rehearsal on the simulated lab at " in rt.check_script("iv_gate.py")
