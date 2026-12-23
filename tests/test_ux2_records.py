@@ -110,6 +110,22 @@ def test_a_reading_a_plans_setup_changed_is_no_condition_read_before_it():
     assert engine.drifted(after, held, start, end, False) == {}   # its after: may have moved it
 
 
+# ------------------------------------------------------------------ F019: a setting as it was set
+
+def test_a_precise_set_frequency_is_recorded_as_set(rt):
+    """Erik: his plan set mw.frequency 2.86994 GHz, and run_provenance and report.pdf said 'set by the plan: ...
+    mw.frequency 2.87 GHz'."""
+    said = rt.run("plan: rabi\nsetup: {mw.frequency: 2.86994 GHz}\nsweep: {smu.V: {from: 0, to: 0.2, step: 0.1}}\n"
+                  "measure: [smu.I]\n")
+    run = run_id(said)
+    text = rt.run_provenance(run)
+    assert "set by the plan: mw.frequency 2.86994 GHz" in text, text
+    part = rt._collector().run(run, [])
+    assert "mw.frequency 2.86994 GHz" in part.setup, part.setup
+    c = rt._collector()
+    assert c._show("smu.V", 0.30000000000000004) == "300 mV" and c._show("tc.T_sample", 1.60234) == "1.602 K"
+
+
 # ------------------------------------------------------------------ F037, F069: what a stopped plan's on_abort asked
 
 PUSH = ("plan: push_the_gate_again\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 10, to: 14, step: 0.25}}\n"

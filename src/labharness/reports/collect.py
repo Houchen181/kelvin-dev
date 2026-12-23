@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import yaml
 
-from ..cards import ParamSpec, num, si, trace_x
+from ..cards import ParamSpec, num, si, si_parts, trace_x
 from ..gate import answer_said, card_said
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table
@@ -191,8 +192,13 @@ class Collector:
             return None
 
     def _show(self, key: str, value: Any) -> str:
+        """A value as records say it; a setting's number as it was set, to ten figures, never rounded to four
+        (mw.frequency 2.86994 GHz read 2.87 GHz: Erik, 2026-12-22). A reading keeps the four."""
         spec = self._spec(key)
         if spec is not None:
+            if spec.set_cmd is not None and spec.numeric and _numbers(value) and math.isfinite(value):
+                shown, _, unit = si_parts(value, spec.unit)
+                return "%.10g" % shown + (" " + unit if unit else "")
             try:
                 return spec.show(value)
             except Exception:
