@@ -5169,6 +5169,9 @@
     const body = h("div", { class: "inst-body", id: id + "-body" });
     if (missing) body.append(h("div", { class: "hint" }, "Not connected: plans that use it are refused. Switch it on once it is fixed."));
     else if (off) body.append(h("div", { class: "hint" }, "Off: no commands, readings or alarms."));
+    // said in words where the outputs are read: the switch on beside "Output off" read as the instrument's own power
+    // switch, and its name (Kelvin's connection to …) was for screen readers only
+    else body.append(h("div", { class: "hint inst-link" }, "The switch is Kelvin's connection to " + inst.name + ", not an output."));
     const others = inst.readings.filter((r) => r.name !== inst.headline);
     if (others.length) body.append(h("div", { class: "group" }, h("div", { class: "group-title" }, "Readings"), ...others.map((r) => kv(r))));
     if (inst.drives.length) body.append(h("div", { class: "group" }, h("div", { class: "group-title" }, "Outputs"), ...inst.drives.map((d) => kv(d))));

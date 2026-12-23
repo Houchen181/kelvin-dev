@@ -138,3 +138,33 @@ console.log(JSON.stringify({ did, shown: !$("models-why").hidden }));
     why = why[:why.index("</p>")]
     assert "hidden" in why and "needs a model" in why and "The Lab panel, Runs and Home work without one." in why
     assert HTML.index('id="models-why"') > HTML.index('<section class="set-page" data-page="models" hidden>')
+
+
+# ------------------------------------------------------------------ F050: the row's switch is Kelvin's connection
+
+@needs_node
+def test_an_opened_instrument_row_says_its_switch_is_kelvins_connection_not_an_output(tmp_path):
+    """Jordan (F050): the smu row's switch was on (blue) while the opened row said "Output off"; its only words were
+    the screen reader's label, so it read as the instrument's power switch."""
+    code = (_between(JS, "  function splitValue(text) {", "  function kv(item) {")
+            + _between(JS, "  function instHead(inst) {", "  // everything else a row draws")
+            + _between(JS, "  function instrumentRow(inst) {", "  // an opened instrument's address"))
+    out = _node(tmp_path, MORE_DOM + _scope(code, {
+        "h": "h", "icon": "() => h('i')", "ICONS": "{}", "instId": "(n) => 'inst-' + n", "OPEN": "new Set(['smu'])",
+        "PANEL": "{ switching: new Map(), refused: new Map() }", "FRESH": "new Set()", "pollState": "() => {}",
+        "renderInstruments": "() => {}", "switchInstrument": "() => {}", "installOffer": "() => []",
+        "SHOW_SETTINGS": "new Set()", "instTools": "() => h('div')",
+        "kv": "(d) => h('div', {}, d.label + ' ' + d.value)"}, ["instrumentRow"]) + """
+const smu = (enabled) => ({ name: "smu", model: "Virtual Source-Meter", kind: "smu", state: "safe", enabled, active: 0,
+  readings: [{ name: "I", label: "Current", value: "1.2 pA" }], headline: "I", settings: [], address: "sim://smu",
+  drives: [{ name: "output", label: "Output", value: "off" }] });
+const on = k.instrumentRow(smu(true)), off = k.instrumentRow(smu(false));
+const sw = (card) => card.all().find((e) => e.getAttribute("role") === "switch");
+console.log(JSON.stringify({ on: on.textContent, off: off.textContent, label: sw(on).getAttribute("aria-label"),
+                             checked: sw(on).getAttribute("aria-checked") }));
+""")
+    said = "The switch is Kelvin's connection to smu, not an output."
+    assert said in out["on"] and "Output off" in out["on"]
+    assert out["on"].index(said) < out["on"].index("Output off")   # above the outputs it could be taken for
+    assert said not in out["off"] and "Off: no commands, readings or alarms." in out["off"]
+    assert out["label"] == "Kelvin's connection to smu" and out["checked"] == "true"
