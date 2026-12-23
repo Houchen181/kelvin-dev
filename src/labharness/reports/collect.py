@@ -279,24 +279,53 @@ class Collector:
         return part
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:
+        """What the plan stepped: each loop's own values, then the settings that moved with it (with:) and those
+        sets: worked out at each point. A VNA's ifbw and averages, set per power with with:, were once left out here
+        and listed as found, at their values before the run (Priya, 2026-12-22)."""
         out = []
         for key, spec in (plan.get("sweep") or {}).items():
             if not isinstance(spec, dict):
                 out.append("%s: %s" % (key, spec))
                 continue
             if "values" in spec and isinstance(spec["values"], list):
-                vals = spec["values"]
-                shown = ", ".join(self._show(key, v) for v in vals[:6]) + (", …" if len(vals) > 6 else "")
-                out.append("%s: %s (%d values)" % (key, shown, len(vals)))
+                out.append("%s: %s" % (key, self._values(key, spec["values"])))
             elif "from" in spec and "to" in spec:
                 step = spec.get("step") or spec.get("points")
                 out.append("%s: %s to %s%s" % (key, self._show(key, spec["from"]), self._show(key, spec["to"]),
                                                 (", step %s" % self._show(key, spec["step"])) if spec.get("step")
                                                 else (", %s points" % step if step else "")))
             else:
-                out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items())))
+                out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items() if kv[0] != "with")))
+            for moved, own in (spec["with"].items() if isinstance(spec.get("with"), dict) else ()):
+                values = own.get("values") if isinstance(own, dict) else own
+                if isinstance(values, list):
+                    out.append("%s with %s: %s" % (moved, key, self._values(str(moved), values)))
+                elif isinstance(own, dict) and "from" in own and "to" in own:
+                    out.append("%s with %s: %s to %s" % (moved, key, self._show(str(moved), own["from"]),
+                                                         self._show(str(moved), own["to"])))
+                else:
+                    out.append("%s with %s: %s" % (moved, key, own))
+        for key, text in (plan["sets"].items() if isinstance(plan.get("sets"), dict) else ()):
+            out.append("%s worked out at each point: %s" % (key, text))
         if plan.get("repeat"):
             out.append("repeated %s times" % plan["repeat"])
+        return out
+
+    def _values(self, key: str, vals: List[Any]) -> str:
+        shown = ", ".join(self._show(key, v) for v in vals[:6]) + (", …" if len(vals) > 6 else "")
+        return "%s (%d values)" % (shown, len(vals))
+
+    @staticmethod
+    def _stepped(plan: Dict[str, Any]) -> List[str]:
+        """Every setting the plan sets at each point: its loops' own, what moves with them (with:), what sets: works
+        out."""
+        sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
+        out = [str(k) for k in sweep]
+        for spec in sweep.values():
+            if isinstance(spec, dict) and isinstance(spec.get("with"), dict):
+                out += [str(k) for k in spec["with"]]
+        if isinstance(plan.get("sets"), dict):
+            out += [str(k) for k in plan["sets"]]
         return out
 
     @staticmethod
@@ -518,13 +547,16 @@ class Collector:
         return out
 
     def _found(self, snapshot: Dict[str, Any], plan: Dict[str, Any]) -> List[Tuple[str, str]]:
-        """The plan's instruments: each setting the plan neither set nor swept, as Kelvin found it (no readings)."""
-        named: List[str] = []
-        for part in ("setup", "sweep", "after"):
+        """The plan's instruments: each setting the plan neither set nor stepped (its loops, with: and sets:), as
+        Kelvin found it (no readings)."""
+        stepped = self._stepped(plan)
+        named: List[str] = list(stepped)
+        for part in ("setup", "after"):
             if isinstance(plan.get(part), dict):
                 named += [str(k) for k in plan[part]]
         named += [str(m) for m in plan.get("measure") or [] if isinstance(m, str)]
-        touched = {k for part in ("setup", "sweep") if isinstance(plan.get(part), dict) for k in map(str, plan[part])}
+        setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
+        touched = set(stepped) | {str(k) for k in setup}
         out = []
         for inst in dict.fromkeys(k.split(".")[0] for k in named):
             values = snapshot.get(inst)
