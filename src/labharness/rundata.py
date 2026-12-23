@@ -514,6 +514,26 @@ def planned_of(meta: Dict[str, Any], plan: Any) -> Any:
     return None if n == legs else n
 
 
+def kept_beside(folder: Path, meta: Dict[str, Any]) -> List[Tuple[str, str, Dict[str, Any]]]:
+    """The files a run keeps beside its run.h5 that its record names: (what, its path in the run's folder, the record's
+    entry for it), "code" the code that computed it (made_by.py: meta computed.code) and "source" a copy of a file it
+    was imported from (source/...: meta sources' copy). Only those in the run's own folder that are there. What goes
+    with run.h5 wherever it goes, an RO-Crate and a backup alike (a backup left them out: review of 0.3.62)."""
+    folder = Path(folder)
+    out: List[Tuple[str, str, Dict[str, Any]]] = []
+    computed = meta.get("computed") if isinstance(meta.get("computed"), dict) else {}
+    for c in computed.get("code") or []:
+        name = str(c.get("code") or "") if isinstance(c, dict) else ""
+        if name and not any(ch in name for ch in "/\\:") and (folder / name).is_file():
+            out.append(("code", name, c))
+    for s in meta.get("sources") or []:
+        copy = str(s.get("copy") or "") if isinstance(s, dict) else ""
+        if copy.startswith("source/") and ".." not in copy and not any(ch in copy[7:] for ch in "/\\:") and \
+                (folder / copy).is_file():
+            out.append(("source", copy, s))
+    return out
+
+
 def readings(measures: Any) -> List[Dict[str, Any]]:
     """A run's measures that are readings: an import's clock (its file's time kept as a column, marked clock by
     imports.assemble) left out, as a run's own t is, unless it is all there is. What plots and fits take when no y is

@@ -658,6 +658,24 @@ def test_the_rocrate_of_a_computed_run_holds_the_code_that_made_it(rt):
     assert {"@id": "#run-%s" % first} in action["object"] and "#run-%s" % first in graph   # named, not packaged
 
 
+@full
+def test_a_backup_holds_what_a_runs_record_names_beside_it(rt, tmp_path):
+    """Review of 0.3.62 (F022's sibling): Back up copied run.h5, its seal, derived.h5 and notes.jsonl only, so an
+    import's source/ copy and a computed run's made_by.py, both named by the sealed run.h5 beside them, were lost with
+    the lab PC. F022's fix had gone into the RO-Crate alone."""
+    imported = run_of(rt.import_data(str(ppms(tmp_path / "cool.csv"))))
+    computed, _, _, _ = computed_run(rt)
+    nas = tmp_path / "nas"
+    nas.mkdir()
+    said = rt.backup_records(str(nas), "human (portal)")
+    runs = next((nas / "Kelvin backup").iterdir()) / "runs"
+    assert (runs / imported / "source" / "cool.csv").read_bytes() == (tmp_path / "cool.csv").read_bytes(), said
+    assert (runs / computed / "made_by.py").read_bytes() == (rt._run_dir(computed) / "made_by.py").read_bytes()
+    assert (runs / computed / "source" / "diff.csv").is_file() and "could not be read" not in said, said
+    again = rt.backup_records(str(nas), "human (portal)")   # kept as given: never copied again, nor said to differ
+    assert "differs" not in again and "files copied" not in again, again
+
+
 # ------------------------------------------------------------------ class: figure styles (F119)
 
 @full

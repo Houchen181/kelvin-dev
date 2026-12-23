@@ -4,7 +4,8 @@ system"): a NAS, a OneDrive or Dropbox folder, a second disk. Only a person star
 Kelvin's AI can't, nor choose where it goes (a chat copied everyone's unshared work into its own folder: audit 0.3.52,
 R12).
 
-    <folder>/Kelvin backup/<lab>/runs/<run>/       run.h5 with its seal, derived.h5, notes.jsonl
+    <folder>/Kelvin backup/<lab>/runs/<run>/       run.h5 with its seal, derived.h5, notes.jsonl, and what its
+                                                   record names beside it (made_by.py, source/: rundata.kept_beside)
                                  record/           the lab's instrument log, the config history's audit.jsonl
                                  people/<person>/  each person's own: their events.jsonl, the notebook's
                                                    entries.jsonl, samples.json with samples/ (the samples' pictures),
@@ -187,6 +188,15 @@ def backup(runs: Iterable[Path], records: Dict[str, Optional[Path]], folders: Di
                 one(label, lambda: _record(src, dst, begins, label, problems))
             else:
                 one(label, lambda: _changing(src, dst))
+        try:   # what its sealed record names beside it: the code that computed it, the files it was imported from
+            beside = rundata.kept_beside(d, rundata.meta(d))
+        except (OSError, ValueError, KeyError) as e:
+            problems.append("%s: its record could not be read for the files beside it (%s)" % (d.name, e))
+            beside = []
+        for _, rel, _ in beside:
+            src, dst = d / rel, place / rel
+            label = "%s/%s" % (d.name, rel)
+            one(label, lambda: _as_given(src, dst, label, problems))
     for name, src in records.items():
         if src is not None and Path(src).exists():
             one(name, lambda: _record(Path(src), root / "record" / name, begins, name, problems))

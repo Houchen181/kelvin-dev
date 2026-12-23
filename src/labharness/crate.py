@@ -63,12 +63,8 @@ def _computed_code(crate: Path, folder: Path, meta: Dict[str, Any], rel: str, gr
     """A computed run's code (made_by.py, kept beside it when run_python's output was imported) into the crate as
     its SoftwareSourceCode, with the SHA-256 Kelvin recorded before it ran: the crate held only run.h5, and the code
     that made the numbers was left behind (Priya, F022). Returns the code's ids in the crate."""
-    computed = meta.get("computed") if isinstance(meta.get("computed"), dict) else {}
     ids = []
-    for c in computed.get("code") or []:
-        name = c.get("code") if isinstance(c, dict) else None
-        if not name or "/" in str(name) or "\\" in str(name) or not (folder / name).is_file():
-            continue
+    for _, name, c in [k for k in rundata.kept_beside(folder, meta) if k[0] == "code"]:
         shutil.copyfile(str(folder / name), str(crate / "runs" / folder.name / name))
         r = "runs/%s/%s" % (folder.name, name)
         graph.append(_file(crate, r, ["File", "SoftwareSourceCode"], {
@@ -83,10 +79,7 @@ def _computed_code(crate: Path, folder: Path, meta: Dict[str, Any], rel: str, gr
 def _source_copies(crate: Path, folder: Path, meta: Dict[str, Any], rel: str, graph: List[Dict[str, Any]],
                    parts: List[Dict[str, str]]) -> None:
     """An imported run's copies of the files it was read from (source/), each with its SHA-256 as it was read."""
-    for s in meta.get("sources") or []:
-        copy = s.get("copy") if isinstance(s, dict) else None
-        if not copy or not str(copy).startswith("source/") or ".." in str(copy) or not (folder / copy).is_file():
-            continue
+    for _, copy, s in [k for k in rundata.kept_beside(folder, meta) if k[0] == "source"]:
         (crate / "runs" / folder.name / "source").mkdir(exist_ok=True)
         shutil.copyfile(str(folder / copy), str(crate / "runs" / folder.name / copy))
         r = "runs/%s/%s" % (folder.name, copy)
