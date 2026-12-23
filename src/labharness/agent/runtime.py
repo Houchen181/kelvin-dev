@@ -1001,6 +1001,7 @@ class LabRuntime:
                              lambda: self.lab.config.name)
         lab.timing = self.timing
         self.gate = SafetyGate(lab, approver, self._new_log(lab.clock), envelope, operator="agent")
+        self.gate.excitation_words = self._excitation_words   # the chain on record, said on an excitation's card
         self.engine = RunEngine(self.gate, self._store())
         self.engine.progress = self._on_progress
         self.lock = LabLock()   # one change at a time; each instrument's own lock for a reading (lablock.py)
@@ -2893,6 +2894,13 @@ class LabRuntime:
             lines += ["needs approval: " + i for i in asked] or ["no approval needed (measurement only or inside the envelope)"]
             if asked:
                 lines += ["also on its card: " + i for i in items[len(forecast.asked):] + forecast.closing()]
+            try:   # what would leave its readings empty or lagging: said before it runs, as its card says it
+                notes = engine.unexcited(plan, self._attribute(plan).get("chain")) + engine.lags(plan)
+            except Exception:
+                notes = []
+            if gate is None:   # with the lab free: a set point elsewhere still on its way (a field coming down)
+                notes += self._ramping_elsewhere(plan)
+            lines += ["note: " + n for n in notes]
             return "\n".join(lines)
 
         def seen() -> str:
@@ -2927,6 +2935,41 @@ class LabRuntime:
             while len(self._failed_dry_runs) > 20:
                 self._failed_dry_runs.pop(next(iter(self._failed_dry_runs)))
 
+    def _ramping_elsewhere(self, plan: Plan) -> List[str]:
+        """For a run's card and validate_plan: set points on instruments the run doesn't use that are still on their way
+        to where Kelvin set them (a field coming down after Bring to safe, 480 mT still to go, while a gate sweep's card
+        said nothing of it). Each only looked at (left_on's looks): one that doesn't answer now, or whose bus is held,
+        is left out, never waited for."""
+        from ..gate import _unreachable
+        from ..instrument import patience
+        from ..lab import LOOK_S, not_now
+        out: List[str] = []
+        quiet: Dict[str, str] = {}
+        for name, inst in list(self.lab.instruments.items()):
+            if name in plan.requires or not inst.enabled:
+                continue
+            for spec in inst.card.drives:
+                target = inst._last.get(spec.name)
+                if spec.ramp != "instrument" or not spec.readback or not spec.numeric or \
+                        not isinstance(target, (int, float)) or isinstance(target, bool) or \
+                        (_unreachable(spec) and target <= spec.safe):
+                    continue
+                if not_now(inst) or self.lab._bus_held(inst, quiet):
+                    break
+                try:
+                    with patience(LOOK_S):
+                        if self.gate._switched_off(inst, spec):
+                            continue   # nothing brings its reading there
+                        there = inst.read(spec.readback)
+                except Exception:
+                    continue
+                if isinstance(there, (int, float)) and not isinstance(there, bool) and \
+                        abs(there - target) > max(spec.tol, 1e-12):
+                    out.append("%s.%s is still on its way to %s%s (%s.%s %s now)" % (
+                        name, spec.name, spec.show(target), ", its safe value" if spec.distance(target) == 0 else "",
+                        name, spec.readback, inst.spec(spec.readback).show(there)))
+        return ["Meanwhile, outside this run: " + "; ".join(out)] if out else []
+
     def _dry_run_note(self, text: str) -> List[str]:
         """For a run's card: its dry run that just went wrong, briefly."""
         found = self._failed_dry_runs.get(" ".join(text.split()))
@@ -2955,7 +2998,7 @@ class LabRuntime:
             with self._device_protection(meta) as held, \
                     self.lock.only(self._involved(self._uses(plan_text, plan.requires))):   # the rest stay readable
                 report = self.engine.run(plan, dry_run=dry_run, meta=meta, folder=self.attribution.get("folder"),
-                                         notes=self._dry_run_note(plan_text))
+                                         notes=self._dry_run_note(plan_text) + self._ramping_elsewhere(plan))
         except RunFolderError as e:   # nowhere to keep it: said in words, not a bare tool error (l09, l10)
             return "not run: %s" % e, None
         finally:   # one that ended on an error on its way out ends in the live view too, as a script's does
@@ -7872,6 +7915,27 @@ class LabRuntime:
         a request."""
         return [name for name in self.lab.instruments
                 if re.search(r"(?<![\w.])%s(?![\w])" % re.escape(name), str(text or ""))]
+
+    def _excitation_words(self, key: str, value: Any) -> str:
+        """What this level of the measurement chain's excitation drives through the sample, for its card (gate's
+        excitation_words): "lockin.amplitude 100 mV → 1 V" once said nothing of 100 nA rms through the device. "" when
+        the chain on record (the mounted device's, or the setup's) names another excitation, or none; nor is a chain of
+        unshared work read for a chat that may not see it."""
+        from ..chain import Chains, _si, excitation_current
+        from ..engine import canonical
+        m = self.mounted or {}
+        found = Chains(self.data_dir).get(m.get("device"), m.get("device_name"))
+        if not found or found["of"] != "setup" and not self.may_see({"project": m.get("project")}):
+            return ""
+        exc = (found["chain"] or {}).get("excitation") or {}
+        source = exc.get("source")
+        if not source or canonical(self.lab, source) != key:
+            return ""
+        current = excitation_current(found["chain"], lambda k: value if k == source else None)
+        if current is None:
+            return ""
+        return "through the measurement chain on record, that is %s rms through the sample (%s)" % (
+            _si(current[0], "A"), current[1])
 
     def _chain_line(self) -> str:
         """The measurement chain of the mounted device (or the setup's), in one line, for every chat's brief."""

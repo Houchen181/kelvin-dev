@@ -245,6 +245,78 @@ def test_an_outputs_line_says_its_level_starts_at_safe_whatever_it_was(lab, make
            "100 µA (as it is now)" in line, line
 
 
+# ------------------------------------------------------------------- F029, F055, F115, F116: said before the run
+
+CHAIN = {"excitation": {"source": "lockin.amplitude", "form": "rms", "series_resistor": 1e7},
+         "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}}
+DIRAC = "plan: dirac_sweep\nsetup: {smu.output: on}\nsweep: {smu.V: {from: -1, to: 1, step: 0.5}}\n" \
+        "measure: [lockin.X, lockin.Y, smu.I]"
+
+
+def test_validate_and_the_card_say_the_chains_excitation_is_at_zero(tmp_path):
+    """Mei (F029, F055): the chain named lockin.amplitude as the excitation, at 0 V; validate_plan said "ok" and the
+    card listed only smu.output and smu.V; "lockin.X shows no signal" came after a wasted 77 s run, though the
+    quickstart says an excitation at 0 is among the card's warnings."""
+    rt = runtime(tmp_path, [False])
+    rt.measurement_chain("setup", CHAIN, by="human")
+    assert rt.lab.read("lockin", "amplitude") == 0
+    said = rt.validate(DIRAC)
+    assert "note: the measurement chain's excitation, lockin.amplitude, is 0 V and the plan doesn't set it, so what " \
+           "the run reads through it is noise alone: set it in the plan's setup" in said, said
+    assert rt.run(DIRAC).startswith("declined")
+    assert any("the measurement chain's excitation, lockin.amplitude, is 0 V" in i
+               for i in rt.gate.approver.requests[0].items), rt.gate.approver.requests[0]
+    lit = DIRAC.replace("setup: {smu.output: on}", "setup: {smu.output: on, lockin.amplitude: 0.01}")
+    assert "excitation" not in rt.validate(lit)
+
+
+def test_validate_and_the_card_say_a_settle_shorter_than_the_lockins_time_constant(tmp_path):
+    """Mei (F115): "settle 0 s is under 5 × lockin.tc" came only in the run's result; validate_plan and the card were
+    silent."""
+    rt = runtime(tmp_path, [False])
+    said = rt.validate(DIRAC)
+    assert "note: settle 0 s is under 5 × lockin.tc (5 × 100 ms = 0.5 s): each reading still lags the step before " \
+           "it; settle ≥ 0.5 s" in said, said
+    assert rt.run(DIRAC).startswith("declined")
+    assert any("settle 0 s is under 5 × lockin.tc" in i for i in rt.gate.approver.requests[0].items)
+    assert "lags" not in rt.validate(DIRAC + "\nsettle: 1")
+
+
+def test_an_excitations_card_says_what_the_chain_drives_through_the_sample(tmp_path):
+    """Mei (F116): "lockin.amplitude 100 mV → 1 V ... outside the project envelope" said nothing of 100 nA rms through
+    the device, which the chain on record (10 MΩ in series) told."""
+    rt = runtime(tmp_path, [False, False])
+    rt.measurement_chain("setup", CHAIN, by="human")
+    assert not rt.gate.set("lockin", "amplitude", 1.0).ok
+    card = str(rt.gate.approver.requests[0])
+    assert "through the measurement chain on record, that is 100 nA rms through the sample (lockin.amplitude = 1 V " \
+           "rms through 10 MΩ = 100 nA rms)" in card, card
+    assert rt.run("plan: exc\nsetup: {lockin.amplitude: 0.5}\nsweep: {smu.nplc: {values: [1, 2]}}\n"
+                  "measure: [lockin.X]").startswith("declined")
+    assert "that is 50 nA rms through the sample" in str(rt.gate.approver.requests[1])
+
+
+# ------------------------------------------------------------------- F063: a set point elsewhere still on its way
+
+def test_a_runs_card_says_a_field_still_coming_down_outside_the_run(tmp_path):
+    """Prof. Adeyemi (F063): gate_sweep_D7's card, 44 s after Bring to safe, listed the smu, lockin and envelope lines
+    and nothing of magnet.B_actual, ~480 mT, still ramping to 0 T. The card and validate_plan say it."""
+    rt = runtime(tmp_path, [True, False])
+    assert rt.gate.set("magnet", "B", 0.5).ok                          # up, and there
+    assert rt.gate.set("magnet", "B", 0, wait=False).ok                # on its way down, as Bring to safe leaves it
+    assert rt.lab.read("magnet", "B_actual") > 0.4
+    note = "Meanwhile, outside this run: magnet.B is still on its way to 0 T, its safe value (magnet.B_actual "
+    assert "note: " + note in rt.validate(DIRAC)
+    assert rt.run(DIRAC).startswith("declined")
+    assert any(i.startswith(note) for i in rt.gate.approver.requests[1].items), rt.gate.approver.requests[1]
+
+
+def test_a_set_point_that_got_there_is_not_said(tmp_path):
+    rt = runtime(tmp_path, [True])
+    assert rt.gate.set("magnet", "B", 0.5).ok
+    assert "Meanwhile" not in rt.validate(DIRAC)
+
+
 # ------------------------------------------------------------------- F039: a ramp's legs set their own rates
 
 def test_a_ramp_whose_legs_set_their_own_rates_is_no_level_lost(lab, make_engine):

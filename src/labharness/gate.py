@@ -490,6 +490,9 @@ class SafetyGate:
         self.trip_count = 0     # guard trips so far: an item that trips one pauses the queue, whatever on_error says
         # where each drive last tripped its guard: (at, why, when), for the cards of moves back there (_past_trip)
         self._trip_points: Dict[str, Tuple[Any, str, str]] = {}
+        # excitation_words(key, value): what that level of the measurement chain's excitation drives through the
+        # sample, in words for its card ("" when the chain on record doesn't name it). The runtime sets it; None here
+        self.excitation_words: Optional[Callable[[str, Any], str]] = None
         self._prefixes: Dict[int, Template] = {}
         self._acting = threading.local()   # a person's own (Bring to safe, Hands on, a queue), on this thread only
         self._work = threading.local()     # the stop count as this thread's work began (work_since)
@@ -831,6 +834,7 @@ class SafetyGate:
         self.stop_reason = old.stop_reason
         self.trip_count = max(self.trip_count, old.trip_count)
         self.queue_actions = old.queue_actions
+        self.excitation_words = old.excitation_words
 
     # ------------------------------------------------------------------ auto mode
 
@@ -1153,7 +1157,7 @@ class SafetyGate:
             g = self._guard_text(inst, spec, now=forecast is not None, sets=drive_values)
             if g:
                 bits.append(g)
-            bits += self._past_trip(spec, key, away)
+            bits += self._past_trip(spec, key, away) + self._excites(key, away)
             if forecast is not None:
                 bits += self._interlock_text(key)
             if unsure:
@@ -1329,7 +1333,8 @@ class SafetyGate:
                         ok, why = self.auto_verdict(inst, spec, [target])
                     title, first = self._asking(inst, undo)   # its interlock, read now: a card once said nothing of
                     # T_sample < 10 with the sample at 9.99 K, and the change was refused once it was answered
-                    request = ApprovalRequest(title, first + [move] + again + self._interlock_text(key)
+                    request = ApprovalRequest(title, first + [move] + again + self._excites(key, [target])
+                                              + self._interlock_text(key)
                                               + self._outside_envelope(inst, spec, key, unsure or stopped, asks=not ok,
                                                                        target=target)
                                               + tripped + ([undo] if undo else []))
@@ -2515,6 +2520,19 @@ class SafetyGate:
         # nowhere else, and the morning's account said no alarm was raised
         self._raise_alarm("trip", key, msg)
         return Result(False, "tripped", key, value=at, message=msg)
+
+    def _excites(self, key: str, values: List[Any]) -> List[str]:
+        """What the largest of these levels of the measurement chain's excitation drives through the sample, for its
+        card (excitation_words): "lockin.amplitude 100 mV → 1 V" said nothing of 100 nA rms through the device, which
+        the chain on record told. [] when the chain doesn't name it, or nothing is known."""
+        nums = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0]
+        if self.excitation_words is None or not nums:
+            return []
+        try:
+            words = self.excitation_words(key, max(nums, key=abs))
+        except Exception:   # a card is never lost to it
+            return []
+        return [words] if words else []
 
     def _past_trip(self, spec: ParamSpec, key: str, values: List[Any]) -> List[str]:
         """A move back to or past where this drive last tripped its guard, said on its card: a stopped plan's on_abort

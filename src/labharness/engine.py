@@ -910,6 +910,13 @@ class RunEngine:
         stop += self.read_needed([i for i in needs if i not in plan.requires], needs)
         if stop:
             return "preflight failed: " + "; ".join(stop), told
+        return self._preconditions_problem(plan), list(told) + self.lags(plan)
+
+    def lags(self, plan: Plan) -> List[str]:
+        """A measured instrument's time constant (a lock-in's) that the settle after each step doesn't cover five times
+        over, so each reading still lags the step before it, in words; read now. Said before the run too (validate_plan,
+        its card), not only after it (a beginner's settle 0 under a 100 ms time constant was told after 77 s)."""
+        told: List[str] = []
         # the shortest hold after a step of the inner sweep, as the run takes them (settle_first, else the plan's
         # settle; 0 s, none, is the worst: a plan without a settle line was never told), and a stabilize's least wait
         inner = next((a for a in reversed(plan.axes) if a.kind == "instrument"), None)
@@ -933,10 +940,37 @@ class RunEngine:
             except Exception:   # not read now, or no time it gives: nothing told
                 continue
             if hold < 5 * seconds:
-                told = list(told) + ["%s is under 5 × %s.%s (5 × %s = %s): each reading still lags the step before "
-                                     "it; settle ≥ %s" % (wait % (num(hold) + " s"), name, spec.name, text,
-                                                          num(5 * seconds) + " s", num(5 * seconds) + " s")]
-        return self._preconditions_problem(plan), told
+                told.append("%s is under 5 × %s.%s (5 × %s = %s): each reading still lags the step before it; "
+                            "settle ≥ %s" % (wait % (num(hold) + " s"), name, spec.name, text, num(5 * seconds) + " s",
+                                             num(5 * seconds) + " s"))
+        return told
+
+    def unexcited(self, plan: Plan, chain: Any) -> List[str]:
+        """The measurement chain's excitation at 0 as the run would measure (its setup doesn't set it, nor does it
+        sweep it), in words: a beginner's gate sweep measured lockin.X through an excitation at 0 V for 77 s, and heard
+        of it only after, though the chain named lockin.amplitude. [] otherwise."""
+        exc = (chain.get("excitation") or {}) if isinstance(chain, dict) else {}
+        if not exc.get("source") or not (plan.measure or any(a.measure for a in plan.axes)):
+            return []
+        try:
+            inst, spec = self.lab.resolve(exc["source"])
+        except KeyError:
+            return []
+        key = "%s.%s" % (inst.name, spec.name)
+        swept = {canonical(self.lab, a.key) for a in plan.axes if a.kind in ("instrument", "ramp")} | {
+            canonical(self.lab, k) for k, _ in plan.swept_settings()}
+        if key in swept:
+            return []
+        set_up = {canonical(self.lab, s.key): s.value for s in plan.setup}
+        try:
+            value = spec.coerce(set_up[key]) if key in set_up else self.lab.read(inst.name, spec.name)
+        except Exception:   # it can't be read now: nothing said
+            return []
+        if not _num(value) or value != 0:
+            return []
+        return ["the measurement chain's excitation, %s, is %s%s, so what the run reads through it is noise alone: "
+                "set it in the plan's setup" % (key, spec.show(value), " in the plan's setup" if key in set_up else
+                                                " and the plan doesn't set it")]
 
     def _preconditions_problem(self, plan: Plan) -> Optional[str]:
         """Why the plan's preconditions don't hold now, in words; None when they do."""
@@ -1031,8 +1065,9 @@ class RunEngine:
             items = list(items) + forecast.action_lines(starting)
         if running or (items and plan.techniques):
             items = list(items) + techniques.lines(self.gate, plan)
-        if items:
-            items = list(items) + forecast.closing() + list(notes)
+        if items:   # what would leave its readings empty or lagging, said before the yes, not after the run
+            items = list(items) + forecast.closing() + self.unexcited(plan, (meta or {}).get("chain")) + [
+                t for t in told if " lags the step before it" in t] + list(notes)
         sim = None
         # auto mode needs a clean dry run, unless a drive is on an instrument Kelvin isn't sure about (a person asks)
         could_auto = self.gate.auto and not any(self.gate.unsure(self.lab.resolve(k)[0]) for k in grants)
