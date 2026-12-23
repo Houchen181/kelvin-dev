@@ -186,3 +186,24 @@ def test_the_unlock_says_what_stays_at_safe_in_a_sentence(tmp_path):
                     "smu.compliance_I 1 nA (was 100 µA), vna.power -90 dBm (was -30 dBm)"), said
     # the toast puts it after "Unlocked.", as the Lab panel names the settings
     assert 'toast("Unlocked." + (r.lines.length ? " " + asInPanel(r.lines.join("; ")) : ""));' in JS
+
+
+# ------------------------------------------------------------------ F109: Hands on names what was at safe already
+
+def test_hands_on_the_sample_names_what_was_at_safe_already(tmp_path):
+    """Jordan (F109): the lock's toast named smu and vna (set to safe), tc, magnet, counter (kept) and stage (held), but
+    not the laser, lock-in, pulse generator or microwave source: they were at safe already, and Jordan opened the laser's
+    row to see that its emission was off."""
+    rt = runtime(tmp_path)
+    try:
+        lines = rt.hands_on("Jordan")
+        again = rt.hands_on("Jordan")                                    # nothing left to move: said once, as before
+    finally:
+        rt.close_instruments(5)
+    already = [x for x in lines if x.startswith("already at safe: ")]
+    assert len(already) == 1, lines
+    assert set(already[0][len("already at safe: "):].split(", ")) == {"lockin", "laser", "pg", "mw"}, lines
+    assert lines.index(already[0]) == 2 and lines[0].startswith("smu.compliance_I") and lines[1].startswith("vna.power")
+    assert "kept as they are (they don't touch the sample): tc, magnet, counter" in lines
+    assert again[0] == "everything that reaches the sample was already at safe"
+    assert not any(x.startswith("already at safe: ") for x in again)
