@@ -2534,7 +2534,7 @@
       case "lab_config": return v("Reading", "Read") + " the lab config" + (a.instrument ? " for " + code(a.instrument) : "");
       case "search_manual": return v("Searching", "Searched") + " the " + esc(a.instrument || "") + " manual for " + code(a.query || "");
       case "show_sequence": return v("Drawing", "Drew") + " the " + code(a.protocol || seqName(a.sequence) || "written") + " pulse sequence";
-      case "save_sequence": return v("Saving", "Saved") + " the pulse sequence " + code(seqName(a.text) || "");
+      case "save_sequence": return v("Saving", "Saved") + " the pulse sequence " + code(seqName(a.sequence || a.text) || "");   // text: chats from before 0.3.60
       case "read_examples": return v("Reading", "Read") + " the maker's examples in " + code(a.path || "");
       case "try_card": return v("Trying", "Tried") + " the card on " + code(a.instrument || "");
       case "contribute_card": return v("Offering", "Offered") + " the card " + code(a.card || "") + " to the instrument collection";

@@ -192,3 +192,31 @@ def test_safety_md_opens_with_the_rules_in_short_and_says_guards_are_read_while_
     found = guide.search("Is a guard checked continuously, or only while its own drive ramps?")
     assert found.startswith("[safety.md › Safety › In short"), found[:200]
 
+
+# ------------------------------------------------------------------- F105: show_sequence and save_sequence agree
+
+def test_save_sequence_takes_sequence_as_show_sequence_does(tmp_path):
+    """F105, Erik: show_sequence takes 'sequence', save_sequence took 'text', so the natural call after a clean
+    show_sequence failed: "unknown arguments 'generator', 'sequence' (save_sequence takes: text)"."""
+    rt = runtime(tmp_path)
+    import anyio
+    from mcp import Client
+    from labharness import pulses
+    from labharness.agent.server import build_server
+    echo = ("sequence: echo_ux2\nlet: { half: tau / 2 }\nsteps:\n  - mw: t_pi / 2\n  - wait: half\n  - mw: t_pi\n"
+            "  - wait: half\n  - mw: t_pi / 2\n  - wait: 20 ns\n  - laser: t_laser\n    gate: [{for: t_gate}]\n"
+            "  - wait: t_wait\n")
+    before = dict(pulses.LIBRARY)
+
+    async def call(args):
+        async with Client(build_server(rt)) as client:
+            r = await client.call_tool("save_sequence", args)
+            return r.content[0].text
+    try:
+        assert anyio.run(call, {"sequence": echo}).startswith("saved echo_ux2")
+        assert (tmp_path / "data" / "sequences" / "echo_ux2.yaml").exists()
+        refused = anyio.run(call, {"sequence": echo, "generator": "pg"})
+        assert "unknown argument 'generator' (save_sequence takes: sequence)" in refused
+    finally:
+        pulses.LIBRARY.clear()
+        pulses.LIBRARY.update(before)

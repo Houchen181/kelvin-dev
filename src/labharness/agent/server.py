@@ -535,10 +535,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return [Image(data=png, format="png"), text] if png else [text]
 
     @server.tool(annotations=ACT, structured_output=False)
-    def save_sequence(text: str) -> str:
-        """Keep a written pulse sequence (YAML) under its name, checked, so a generator plays it: set the generator's
-        sequence to that name (none: its protocol), then running on, which a person approves with the timing drawn on
-        the card. The syntax:
+    def save_sequence(sequence: str) -> str:
+        """Keep a written pulse sequence (sequence: its YAML text, as show_sequence takes it) under its name, checked,
+        so a generator plays it (saving names no generator): set the generator's sequence to that name (none: its
+        protocol), then running on, which a person approves with the timing drawn on the card. The syntax:
             sequence: xy4                   # its name
             let: { spacing: tau / 4 }       # names from the generator's times (tau, t_pi, t_laser, t_gate, t_wait)
             steps:                          # in order; each starts where the one before ended
@@ -553,7 +553,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
         Channels are laser, mw, gate and any other the generator's wiring names (mw_x, mw_y for phases through
         their own paths; every mw... channel counts as microwave for heating). A plan sweeps the generator's times
         (tau...) as with a protocol, and every value is checked before the run."""
-        return rt.save_sequence(text)
+        return rt.save_sequence(sequence)   # named as show_sequence's: "text" failed the natural call after it
 
     @server.tool(annotations=READ, structured_output=False)
     def get_value(instrument: str, parameter: str) -> str:
