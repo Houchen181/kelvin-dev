@@ -203,6 +203,21 @@ def test_a_held_set_points_read_back_that_drifts_is_an_issue_not_no_problems_fou
                      r"first point to 4\.(19|20)\d* K at the last: it had not settled", head), head
 
 
+def test_a_held_set_points_read_back_that_the_sweep_drives_is_a_finding_not_unsettled():
+    """The other side of F126: a thermometer the swept laser heats (20 mK per mW, the heater off) was 'the read-back of
+    tc.setpoint, which the run held, went from 1.602 K ... to 2.601 K: it had not settled ...; let it settle', and could
+    no longer lead: waiting settles no reading the sweep itself drives. Settling is a relaxation."""
+    rng = np.random.default_rng(2)
+    rows = [{"laser.power": float(p), "tc.T_sample": 1.6 + 0.02 * p + rng.normal(0, 0.002),
+             "laser.P_detected": 0.5 * p + rng.normal(0, 0.001)} for p in np.arange(0, 50.01, 2.5)]
+    a = analyze_run(rows, [{"key": "laser.power", "unit": "mW", "kind": "instrument"}],
+                    [{"key": "tc.T_sample", "unit": "K", "kind": "scalar"},
+                     {"key": "laser.P_detected", "unit": "mW", "kind": "scalar"}],
+                    {"status": "done", "points": len(rows)}, readbacks={"tc.setpoint": "tc.T_sample"})
+    assert a["assessment"].startswith("tc.T_sample is linear in laser.power: slope 0.0199"), a["assessment"]
+    assert "had not settled" not in a["assessment"] and "no problems found" in a["assessment"], a["assessment"]
+
+
 def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermometer_never_leads(rt):
     """Sam's push_the_gate (F036, F068): 'Issue: smu.I: the step is under-resolved ... use a step <= 62.5 mV between
     11.31 V and 12.81 V' through the gate's breakdown (the docs: the leakage that guards a sweep is never told to go
@@ -230,9 +245,11 @@ def test_a_straight_leakage_at_its_compliance_is_never_told_to_go_further(lock):
     needs', or, with a lock-in's line leading, 'extend the range'."""
     rng = np.random.default_rng(1)
     rows = [{"smu.V": float(v), "smu.I": min(1e-9, 75e-12 * v + rng.normal(0, 2e-12)),
-             "lockin.X": (1e-6 if lock == "flat" else 1e-7 * v) + rng.normal(0, 1e-9)} for v in np.arange(0, 14.01, 0.25)]
+             "lockin.X": (1e-6 if lock == "flat" else 1e-7 * v) + rng.normal(0, 1e-9)}
+            for v in np.arange(0, 14.01, 0.25)]
     a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"}],
-                    [{"key": "smu.I", "unit": "A", "kind": "scalar"}, {"key": "lockin.X", "unit": "V", "kind": "scalar"}],
+                    [{"key": "smu.I", "unit": "A", "kind": "scalar"},
+                     {"key": "lockin.X", "unit": "V", "kind": "scalar"}],
                     {"status": "done", "points": len(rows), "guards": ["smu.I"]})
     assert any("smu.I sits at 1 nA for 3 points: at a limit" in i for i in a["issues"]), a["issues"]
     assert a["next"].startswith("Check the device before going further: smu.I, which guards smu.V, sits at a limit"), \

@@ -9,7 +9,7 @@ that took 11 minutes on a 16 001-point trace once held the lab).
 It says only what the data support:
 - a reading that is the read-back of the swept set point, or of a setting that moved with it (with:, sets:), or the
   swept axis itself, is checked for following it, never "fitted" as a finding ("magnet.B is linear in
-  magnet.B_target"); the read-back of a setting the run held that moved is an issue, and never leads;
+  magnet.B_target"); the read-back of a setting the run held that was still settling is an issue, and never leads;
 - a sweep over two axes is a map, looked at as an image: spots against the map's own noise, with the threshold
   raised for the number of places a spot could have been (look-elsewhere), and the brightest one fitted with a 2-D
   Gaussian, instead of row by row ("no signal" across rows that held a 59k counts/s spot); a "spot" wider than the
@@ -2190,8 +2190,11 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                 same = _agree(px, py, unit)
                 if same:
                     s["summary"] += "; " + same
-            if m["key"] in held and py and s["kind"] not in ("flat", "steady", "none", "no fit") and \
+            # settling is a relaxation; a held read-back the sweep drives (a thermometer a laser's power heats, linear
+            # in it) is a finding like any other, and waiting would not settle it
+            if m["key"] in held and py and s["kind"] == "relaxation" and \
                     x_axis.get("unit") != "s":   # (in time, its settling is what a time series shows)
+                s["unsettled"] = True
                 first, last = next(y for y in ys if _number(y)), [y for y in ys if _number(y)][-1]
                 s["flags"].insert(0, "the read-back of %s, which the run held, went from %s at the first point to %s "
                                      "at the last: it had not settled (or the sweep moved it), so the points were not "
@@ -2235,8 +2238,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         guard, still = s["y"] in guards, s["kind"] in quiet
         # a signal of the measurement's own; then, beside a guard that shows one, a reading of its own that shows
         # none; the guard's signal; a reading that holds still; a guard that shows nothing, or the read-back of a
-        # setting the run held that moved (a thermometer settling "falls exponentially with smu.V" led a gate test)
-        level = 0 if s["y"] in held and not still else \
+        # setting the run held, still settling (a thermometer's "falls exponentially with smu.V" led a gate test)
+        level = 0 if s.get("unsettled") else \
             4 if not still and not guard else 3 if guarded and s["kind"] == "flat" and not guard else \
             2 if not still else 1 if not guard else 0
         return (r >= 0, s["y"] not in parts, level, r, -k)
@@ -2266,8 +2269,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         issues.append("only some curves analysed: %s, spread from the first to the last (fit_run with where fits any "
                       "of the others)" % "; ".join(partly))
     findings = [s for s in series if s["kind"] not in ("tracking", "none")]
-    # the measurement's own readings, beside its guards and the read-backs of what it held
-    mine = [s for s in findings if s["y"] not in guards and s["y"] not in held]
+    # the measurement's own readings, beside its guards and the read-backs of what it held, unless the sweep drove them
+    mine = [s for s in findings if s["y"] not in guards and
+            (s["y"] not in held or (s["kind"] not in quiet and not s.get("unsettled")))]
     own = mine or findings
     lit = list(dict.fromkeys(s["y"] for s in findings if mine and s["y"] in guards and s["kind"] not in quiet and
                              rank.get(s["kind"], 0) >= 0))
