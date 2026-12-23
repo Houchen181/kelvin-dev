@@ -4092,7 +4092,8 @@
     send.classList.toggle("stopping", stopping);
     send.setAttribute("aria-label", stopping ? "Stopping…" : stop ? "Stop" : "Send");
     send.title = stopping ? "Stopping…" : "";
-    send.disabled = !!S.sending || stopping || (!busy && ((!typed && !ATT.items.length) || !$("model").value));
+    send.disabled = !!S.sending || stopping
+      || (!busy && ((!typed && !ATT.items.length) || (!$("model").value && !slashCommand($("input").value))));
   }
   // a chat's Stop: "Stopping…" at once; one that didn't reach Kelvin is said, and tried again (it failed in silence)
   async function stopAnswer(chatId) {
@@ -4133,7 +4134,21 @@
     refreshComposer();
     toast(why);
   }
-  // ------------------------------------------------------------------ /name: start a skill or a recipe
+  // ------------------------------------------------------------------ /name: the portal's own commands, a skill or a recipe
+  // the portal's own, first in the / menu and done here, with or without a model or a chat: "/help" went to the model
+  // as a message, and with none opened Settings on Models (round 3, Jordan)
+  const SLASH_COMMANDS = [
+    { kind: "command", name: "help", description: "Open Help: search Kelvin's documentation, its topics and the getting-started checklist" },
+  ];
+  function slashCommand(text) {   // a command typed ("/help", "/help limits"): [its item, the words after it], else null
+    const m = /^\s*\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(text || "");
+    const it = m && SLASH_COMMANDS.find((c) => c.name === m[1].toLowerCase());
+    return it ? [it, (m[2] || "").trim()] : null;
+  }
+  function runCommand(it, words) {
+    $("input").value = ""; closeSlash(); autosize(); updateSend();
+    if (it.name === "help") openHelp(words);
+  }
   const SLASH = { items: null, shown: [], at: 0, for: null };
   async function slashMenu() {
     const m = /^\/([a-z0-9-]*)$/i.exec($("input").value);
@@ -4141,8 +4156,10 @@
     const project = currentProject() || "";
     if (SLASH.items === null || SLASH.for !== project) {
       SLASH.for = project;
-      try { SLASH.items = (await api("/api/know/menu?project=" + encodeURIComponent(project) + (S.incognito ? "&incognito=1" : ""))).items; }
-      catch (e) { SLASH.items = []; }
+      let kept = [];
+      try { kept = (await api("/api/know/menu?project=" + encodeURIComponent(project) + (S.incognito ? "&incognito=1" : ""))).items; }
+      catch (e) { /* the commands still */ }
+      SLASH.items = SLASH_COMMANDS.concat(kept.filter((i) => !SLASH_COMMANDS.some((c) => c.name === i.name)));
     }
     const typed = m[1].toLowerCase();
     SLASH.shown = SLASH.items.filter((i) => i.name.startsWith(typed)).concat(
@@ -4162,6 +4179,7 @@
     menu.hidden = false;
   }
   function pickSlash(it) {
+    if (it.kind === "command") { runCommand(it, ""); return; }
     $("input").value = "/" + it.name + " ";
     closeSlash(); autosize(); updateSend();
     $("input").focus();
@@ -4355,6 +4373,8 @@
   async function sendMessage(text) {
     text = text.trim();
     if (TYPED_STOP.test(text)) return hardStop();
+    const command = slashCommand(text);
+    if (command) return runCommand(...command);   // never sent: before the model, a chat or an answer going on
     if (answeringHere()) return steerMessage(text);   // here or elsewhere; attachments wait for the next message
     if (S.sending) return;   // the message before is still on its way
     if (!text && ATT.items.length) text = ATT.items.length > 1 ? "Look at the attached files." : "Look at the attached file.";
@@ -9098,7 +9118,7 @@
       const hide = h("button", { class: "link soft", type: "button" }, "Hide");
       hide.addEventListener("click", async () => {
         box.hidden = true;
-        try { await api("/api/checklist", { body: { hidden: true } }); toast("Hidden. Help keeps the checklist."); } catch (e) { toast(e.message); }
+        try { await api("/api/checklist", { body: { hidden: true } }); toast("Hidden. Help, at the bottom of the conversation list (or /help), keeps the checklist."); } catch (e) { toast(e.message); }
       });
       head.append(hide);
     }
@@ -9117,8 +9137,10 @@
     box.hidden = r.hidden || r.done === r.total;
     if (!box.hidden) renderChecklist(box, r, true);
   }
-  async function openHelp() {
-    $("help-dialog").showModal();
+  // Help, the one way in: the sidebar's Help, /help (and /help words, searching them) and its / menu item
+  async function openHelp(query) {
+    if (!$("help-dialog").open) $("help-dialog").showModal();
+    if (query) { $("help-q").value = query; helpShow("q=" + encodeURIComponent(query)); }
     $("help-q").focus();
     try { renderChecklist($("help-checklist"), await api("/api/checklist"), false); }
     catch (e) { $("help-checklist").textContent = e.message; }
@@ -10921,6 +10943,7 @@
     loadNewFolder();
     loadStartChecklist();
 
+    $("open-help").addEventListener("click", () => openHelp());
     $("help-go").addEventListener("click", helpSearch);
     $("help-q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); helpSearch(); } });
     $("owner-pin-set").addEventListener("click", () => ownerPinChange(false));
