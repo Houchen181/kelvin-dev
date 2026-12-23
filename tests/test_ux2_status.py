@@ -95,7 +95,7 @@ def test_an_old_alarm_and_the_after_stop_card_say_when_they_are_from_and_what_th
     assert "lockin.amplitude 10 mV" in away_line(status)                    # the whole picture is the verdict's
 
 
-# ------------------------------------------------------------------- F130, F121: the LightField note says whom it concerns
+# ------------------------------------------------------------------- F130, F121: the LightField note, whom it concerns
 
 def test_the_lightfield_note_says_it_concerns_only_a_lab_with_that_camera(tmp_path, monkeypatch):
     """F130, Priya, and F121, Mei: lab_status in a microwave lab ended with "LightField is installed here ...: Kelvin
