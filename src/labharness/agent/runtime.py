@@ -3448,6 +3448,11 @@ class LabRuntime:
         for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [], _param_units(f)):
             name = str(p) + (" (held)" if p in held else "")
             found.append({"name": name, "value": _fmt_pm(v, e, u or ""), **_numeric(v, e, u or "")})
+        for g in f.get("given") or []:   # what its results rest on, never fitted (a resonator's line_dB): as kept_table
+            if isinstance(g, dict) and g.get("name"):
+                u = str(g.get("unit") or "")
+                found.append({"name": "%s (given)" % g["name"], "value": _fmt_pm(g.get("value"), None, u),
+                              **_numeric(g.get("value"), None, u)})
         for d in f.get("derived") or []:
             if isinstance(d, dict) and d.get("name"):
                 found.append({"name": str(d["name"]), "value": _fmt_pm(d.get("value"), d.get("error"),

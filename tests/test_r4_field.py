@@ -156,6 +156,40 @@ def test_noise_alone_is_neither_peak_nor_dip():
     rng = np.random.default_rng(3)
     assert fitting.peak_or_dip(1 + rng.normal(0, 0.01, 501)) == 0
 
+
+@pytest.mark.parametrize("tilt_db", [-4.0, 4.0])
+def test_a_shallow_notch_on_a_cables_tilted_line_is_a_dip_in_any_order(tilt_db):
+    """0.3.62's review: a 1.6 dB notch (Qi 2e5, Qc 1e6) on a 4 dB tilt read as a peak from the median of both ends, so
+    fit_run marked the notch FAILED "fit transmission_resonator", which the dip itself would have passed. The line's
+    own level is a straight line in dB through both ends."""
+    f = np.linspace(4e9 - 5e6, 4e9 + 5e6, 1001)
+    qi, qc, phi = 2e5, 1e6, 0.2
+    ql = 1 / (1 / qi + math.cos(phi) / qc)
+    z = fitting._notch(np, f, {"fr": 4e9, "Ql": ql, "Qc": qc, "phi": phi, "a": 1.0, "alpha": 0.4, "tau": 40e-9})
+    rng = np.random.default_rng(0)
+    z = z * 10 ** (np.linspace(0, tilt_db, f.size) / 20) + 1e-3 * (rng.normal(0, 1, f.size) +
+                                                                    1j * rng.normal(0, 1, f.size))
+    assert fitting.peak_or_dip(np.abs(z)) == -1
+    order = rng.permutation(f.size)   # a column's points, in whatever order they were measured
+    assert fitting.peak_or_dip(np.abs(z)[order], f[order]) == -1
+    assert fitting.s21_mismatch("resonator", np.abs(z), f) is None
+    assert "fit resonator" in fitting.s21_mismatch("transmission_resonator", np.abs(z), f)
+    peak = np.abs(inline(2e4, 1e4)[0]) * 10 ** (np.linspace(0, tilt_db, F.size) / 20)
+    assert fitting.peak_or_dip(peak, F) == 1
+
+
+def test_a_complex_fit_whose_model_misses_the_shape_says_so():
+    """0.3.62's review: the runs test was skipped for complex residuals, so a transmission fit of the simulated VNA's
+    S21 (a Lorentzian in dB joined to a resonator's phase) at R² 0.98, Ql 30% off, warned of nothing. A complex fit's
+    residuals are tested in their real and imaginary parts; a right model's are not flagged."""
+    z, ql = inline(2e4, 1e4)
+    good = fitting.fit(fitting.s21_model("transmission_resonator", True), F, z, fix={"line_dB": -20}, x_unit="Hz")
+    assert "runs_z" in good and not any("long stretches" in w for w in good["warnings"]), good["warnings"]
+    lorentz_db = -20 - 6 / (1 + (2 * ql * (F / 4e9 - 1)) ** 2)   # a dip's depth in dB, the phase a peak's
+    bent = 10 ** (lorentz_db / 20) * np.exp(1j * np.angle(z))
+    r = fitting.fit(fitting.s21_model("transmission_resonator", True), F, bent, fix={"line_dB": -20}, x_unit="Hz")
+    assert any("the model misses part of the shape" in w for w in r["warnings"]), fitting.fit_text(r)
+
 # ------------------------------------------------------------------ the photon number
 
 
@@ -186,6 +220,34 @@ def test_the_photon_number_takes_fr_in_its_own_unit_and_grows_tenfold_per_10_db(
                         fix={"line_dB": -20, "power_dBm": p, "attenuation_dB": 70})
         got.append(derived(r, "photon number")["value"])
     assert got[1] == pytest.approx(10 * got[0], rel=1e-6) and got[1] == pytest.approx(1334, rel=0.02)
+
+
+def test_a_resonance_whose_x_has_no_unit_gives_no_photon_number_and_no_hertz_guessed():
+    """0.3.62's review: x in GHz without a unit was taken as Hz: "fr = 4.000 Hz", "linewidth 600 µHz" and 1.3e21
+    photons (about 1334 in truth). Without a frequency's unit there is no photon number, and fr is in x's own."""
+    z, _ = inline(2e4, 1e4)
+    knowns = {"line_dB": -20, "power_dBm": -40, "attenuation_dB": 70}
+    bare = fitting.fit(fitting.s21_model("transmission_resonator", True), F / 1e9, z, fix=knowns)
+    assert derived(bare, "photon number") is None and param(bare, "fr")["unit"] == "" and \
+        derived(bare, "linewidth")["unit"] == "", fitting.fit_text(bare)
+    assert any(n.startswith("no photon number: x is in no unit") and "x_unit" in n for n in bare["notes"])
+    ghz = fitting.fit(fitting.s21_model("transmission_resonator", True), F / 1e9, z, fix=knowns, x_unit="GHz")
+    assert derived(ghz, "photon number")["value"] == pytest.approx(1334, rel=0.02)
+
+
+def test_the_photon_numbers_name_and_assumptions_are_drawn_and_printed_as_they_read():
+    """0.3.62's review: "photon number ⟨n⟩" read "photon number ?n?" on each_row's figure (the plot font has no ⟨⟩) and
+    in every PDF report's kept-fit table (cp1252); ħ in its assumptions too."""
+    from labharness import pictures
+    from labharness.reports import pdf
+    face = pictures._face(False)
+    assert all(pictures._char(c, face) != "?" for c in fitting.PHOTONS), fitting.PHOTONS
+    for text in (fitting.PHOTONS, fitting.PHOTON_ASSUMES):
+        assert b"?" not in pdf.encode(text), pdf.encode(text)
+    z, _ = inline(2e4, 1e4)
+    r = fitting.fit(fitting.s21_model("transmission_resonator", True), F, z, x_unit="Hz",
+                    fix={"line_dB": -20, "power_dBm": -40, "attenuation_dB": 70})
+    assert derived(r, "photon number")["name"] == fitting.PHOTONS
 
 
 def test_without_the_attenuation_there_is_no_photon_number_and_the_fit_says_how_to_give_it():
@@ -280,10 +342,34 @@ def test_a_transmission_fit_on_the_simulated_vnas_complex_s21_gives_its_resonanc
                                 keep=False)
     assert "FAILED" not in text and "no phase given" not in text, text
     assert abs(float(re.search(r"fr = ([\d.]+)", text).group(1)) - 4.0) < 1e-4, text
-    for said in ("Qi (internal) = ", "Qc (coupling, both ports) = ", "photon number ⟨n⟩ = ",
+    for said in ("Qi (internal) = ", "Qc (coupling, both ports) = ", "photon number n = ",
                  "power_dBm = -20 dBm (given)", "attenuation_dB = 70 dB (given)",
                  "note: attenuation_dB: the device's measurement chain"):
         assert said in text, (said, text)
+
+def test_a_kept_fits_given_values_and_what_its_photon_number_assumes_go_with_it_everywhere(rt):
+    """0.3.62's review: a kept fit's table in every report, and an accepted fit's results in the catalog and digest,
+    listed Qi, Qc and n without the line_dB, power and attenuation given for them, or what n assumes."""
+    from labharness.reports.collect import kept_table
+    rt.measurement_chain("", {"excitation": {"source": "vna.power", "attenuation_dB": 70}}, by="agent")
+    run = ran(rt.run("plan: c\nsetup: {vna.f_center: 4e9, vna.f_span: 4e6, vna.points: 201, vna.rf: on, "
+                     "vna.power: -20}\nmeasure: [vna.S21, vna.S21_phase]"))
+    _, text = datatools.fit_run(rt, run, "transmission", y="vna.S21", phase="vna.S21_phase", fix={"line_dB": -10},
+                                name="t")
+    (kept,) = fitting.stored(datatools.Source(rt, run).folder, with_data=True)
+    rows = [list(r) for r in kept_table(kept).rows]
+    shown = {r[0]: r[1] for r in rows}
+    for name, value, unit in (("line_dB", -10, "dB"), ("power_dBm", -20, "dBm"), ("attenuation_dB", 70, "dB")):
+        number, said, given = shown[name].split(" ")
+        assert float(number) == value and (said, given) == (unit, "(given)"), (name, rows)
+    assert ["note", fitting.PHOTON_ASSUMES] in rows, rows
+    series = LabRuntime._fit_as_series(kept, fitting)
+    named = {r["name"]: r for r in series["results"]}
+    assert named["line_dB (given)"]["num"] == -10 and named["attenuation_dB (given)"]["unit"] == "dB", named
+    rt.analyze(run, model="transmission_resonator", accept=True)   # the run's result now: what reports headline
+    analysis = datatools.Source(rt, run).rec.analysis
+    assert any(r["name"] == "line_dB (given)" for s in analysis["series"] for r in s.get("results") or []), analysis
+
 
 # ------------------------------------------------------------------ a power sweep: every row, Qi against n
 
@@ -332,7 +418,7 @@ def test_a_power_sweep_fits_every_row_and_gives_qi_against_n_with_its_tls_fit(rt
     png, text = datatools.fit_run(rt, run, "transmission", y="vna.S21", phase="vna.S21_phase",
                                   fix={"line_dB": -10}, each_row=True, name="res")
     assert png and text.startswith("%s: transmission fitted to each of its 9 traces" % run), text
-    assert text.count("photon number ⟨n⟩ = ") == 9 and "FAILED" not in text, text
+    assert text.count("photon number n = ") == 9 and "FAILED" not in text, text
     assert "tls fit (1 / (Fd / (1 + x/n_c)^beta + 1/Q_other))" in text and "Qi vs photon number" in text, text
     kept = {f["name"]: f for f in fitting.stored(datatools.Source(rt, run).folder)}
     assert "res @ vna.power = -90 dBm" in kept and "res Qi vs n" in kept, sorted(kept)
@@ -340,6 +426,22 @@ def test_a_power_sweep_fits_every_row_and_gives_qi_against_n_with_its_tls_fit(rt
     values = dict(zip(tls["params"], tls["values"]))
     errors = dict(zip(tls["params"], tls["errors"]))
     assert abs(values["Fd"] - 4e-5) <= 4 * errors["Fd"] + 1e-6 and abs(values["n_c"] - 100) <= 4 * errors["n_c"] + 5
+
+
+def test_each_rows_tls_fit_takes_fr_from_the_rows_and_t_from_fix_as_its_note_asks(rt, monkeypatch):
+    """0.3.62's review: the tls fit said "give fix: {fr: ..., T: ...}", but each_row gave fix to the resonator, which
+    has no T: every row was refused. T is the tls fit's, fr its rows' own resonance."""
+    physical_vna(monkeypatch)
+    rt.measurement_chain("", {"excitation": {"source": "vna.power", "attenuation_dB": 70}}, by="agent")
+    run = ran(rt.run("plan: ps\nsetup: {vna.f_center: 4e9, vna.f_span: 4e6, vna.points: 201, vna.rf: on}\nsweep:\n"
+                     "  vna.power: {values: [-90, -70, -50, -40, -30, -10]}\nmeasure: [vna.S21, vna.S21_phase]"))
+    _, text = datatools.fit_run(rt, run, "transmission", y="vna.S21", phase="vna.S21_phase",
+                                fix={"line_dB": -10, "T": 0.02}, each_row=True, keep=False)
+    assert "not fitted" not in text and "fr = 4 GHz (given)" in text and "T = 20 mK (given)" in text, text
+    assert "F·δ⁰_TLS (tanh(h·fr/2kB·T) taken out) = " in text and "give fix: {" not in text, text
+    _, alone = datatools.fit_run(rt, run, "transmission", y="vna.S21", phase="vna.S21_phase", fix={"line_dB": -10},
+                                 each_row=True, keep=False)
+    assert "Fd is F·δ⁰_TLS·tanh(h·fr/2kB·T): give fix: {T: ...} (K)" in alone, alone
 
 
 def test_every_row_of_another_model_is_drawn_against_its_swept_setting(rt):
@@ -430,11 +532,79 @@ def test_several_runs_and_several_columns_are_averaged_as_repeats_in_one_unit(rt
     assert again.startswith("rebuilt %s from 2 runs" % record) and "mean of 6 repeats" in again, again
 
 
+TWO_AXES = ("plan: two\nsetup: {smu.output: on, lockin.amplitude: 0.1}\nsweep:\n  magnet.B: {values: [0, 1]}\n"
+            "  smu.V: {from: 0, to: 3, step: 0.5}\nmeasure: [lockin.X, lockin.Y]\nafter: {smu.V: 0, magnet.B: 0}")
+
+
+def test_several_runs_or_columns_are_averaged_per_value_of_their_other_axes_as_one_runs_repeats_are(rt):
+    """0.3.62's review: two runs of a field-and-gate sweep averaged as one curve, "the mean of 4 repeats", B = 0 T's
+    values with B = 1 T's; the same run alone averages per field. Several runs or columns go through the same path."""
+    a, b = ran(rt.run(TWO_AXES)), ran(rt.run(TWO_AXES))
+    picked = datatools.pick(rt, [a, b], "smu.V", "lockin.X", average=True, tool="plot_runs")
+    assert [p.label for p in picked.pieces] == ["magnet.B = 0 T", "magnet.B = 1 T"], picked.notes
+    sa, sb = datatools.Source(rt, a), datatools.Source(rt, b)
+    for p, field in zip(picked.pieces, (0.0, 1.0)):
+        want = [np.mean([s.table.number("lockin.X")[(s.table.number("magnet.B") == field) &
+                                                     np.isclose(s.table.number("smu.V"), v)] for s in (sa, sb)])
+                for v in p.x]
+        assert np.all(p.n == 2) and np.allclose(p.y, want), (field, p.y, want)
+    _, text = datatools.plot_runs(rt, [{"run": a, "x": "smu.V", "y": "lockin.X, lockin.Y", "average": True}])
+    assert "lockin.X, lockin.Y (magnet.B = 0 T): the mean of 2 repeats" in text and \
+        "lockin.X, lockin.Y (magnet.B = 1 T): the mean of 2 repeats" in text, text
+    with pytest.raises(datatools.ToolError, match="fit_run takes one curve; the average makes 2 \\(magnet.B = 0 T"):
+        datatools.fit_run(rt, [a, b], "linear", x="smu.V", y="lockin.X", average=True, keep=False)
+    _, one = datatools.fit_run(rt, [a, b], "linear", x="smu.V", y="lockin.X", where="magnet.B == 1", average=True,
+                               keep=False)
+    assert "lockin.X (magnet.B = 1 T): the mean of 2 repeats" in one, one
+
+
+def test_several_repeated_trace_runs_average_every_repeat_of_each(rt):
+    """0.3.62's review: two VNA runs of 3 repeats each gave "vna.S21 (row 2): the mean of 2 repeats", each run's last
+    row alone; and a trace repeated 60 times was "the mean of 50 repeats", 10 dropped unsaid."""
+    plan = ("plan: v\nrepeat: %d\nsetup: {vna.f_center: 4e9, vna.f_span: 8e6, vna.points: 21, vna.rf: on, "
+            "vna.power: -20}\nmeasure: [vna.S21]")
+    a, b = ran(rt.run(plan % 3)), ran(rt.run(plan % 3))
+    _, text = datatools.plot_runs(rt, [{"run": [a, b], "y": "vna.S21", "average": True}])
+    assert "vna.S21: the mean of 6 repeats at each of its 21 x values" in text, text
+    many = ran(rt.run(plan % 60))
+    _, text = datatools.plot_runs(rt, [{"run": many, "y": "vna.S21", "average": True}])
+    assert "vna.S21: the mean of 60 repeats" in text, text
+
+
+def test_a_run_or_a_column_named_twice_is_no_repeat_of_itself(rt):
+    run = repeated(rt)
+    with pytest.raises(datatools.ToolError, match="run %s named twice" % run):
+        datatools.plot_runs(rt, [{"run": [run, run], "x": "smu.V", "y": "lockin.X", "average": True}])
+    with pytest.raises(datatools.ToolError, match="column lockin.X named twice"):
+        datatools.fit_run(rt, run, "linear", x="smu.V", y="lockin.X, lockin.X", average=True, keep=False)
+
+
+def test_a_fit_averaged_over_several_runs_is_kept_in_no_one_runs_record(rt):
+    """0.3.62's review: fit_run(run_id "A, B", average) kept the fit in A alone: A's report, its result and every
+    viewer of A then showed B's points as A's, B's marks left behind. A kept fit is one run's."""
+    from labharness import fitting as fits
+    a, b = repeated(rt), repeated(rt)
+    _, text = datatools.fit_run(rt, "%s, %s" % (a, b), "linear", x="smu.V", y="lockin.X", average=True, keep=True)
+    assert "the mean of 6 repeats" in text and "not kept: it averages 2 runs (%s, %s)" % (a, b) in text, text
+    assert fits.stored(datatools.Source(rt, a).folder) == [] and fits.stored(datatools.Source(rt, b).folder) == []
+    _, own = datatools.fit_run(rt, a, "linear", x="smu.V", y="lockin.X", average=True, keep=True)
+    assert "kept in" in own and len(fits.stored(datatools.Source(rt, a).folder)) == 1, own
+
+
 def test_an_average_refuses_what_it_cant_average(rt):
     out = rt.run("plan: back\nsetup: {smu.output: on, lockin.amplitude: 0.1}\nrepeat: 2\nsweep:\n"
                  "  smu.V: {from: 0, to: 1, step: 0.25, back: true}\nmeasure: [lockin.X]\nafter: {smu.V: 0}")
     with pytest.raises(datatools.ToolError, match="more than once in one repeat \\(a sweep there and back\\)"):
         datatools.plot_runs(rt, [{"run": ran(out), "x": "smu.V", "y": "lockin.X", "average": True}])
+    # 0.3.62's review: without repeat: its two ways were averaged as 2 repeats, its hysteresis hidden
+    once = ran(rt.run("plan: back1\nsetup: {smu.output: on, lockin.amplitude: 0.1}\nsweep:\n"
+                      "  smu.V: {from: 0, to: 1, step: 0.25, back: true}\nmeasure: [lockin.X]\nafter: {smu.V: 0}"))
+    twice = ran(rt.run("plan: back1\nsetup: {smu.output: on, lockin.amplitude: 0.1}\nsweep:\n"
+                       "  smu.V: {from: 0, to: 1, step: 0.25, back: true}\nmeasure: [lockin.X]\nafter: {smu.V: 0}"))
+    for run in (once, [once, twice]):
+        with pytest.raises(datatools.ToolError, match="more than once in one repeat \\(a sweep there and back; a run "
+                                                      "without repeat: is one repeat\\)"):
+            datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": "lockin.X", "average": True}])
     single = ran(rt.run("plan: one\nsetup: {smu.output: on}\nsweep:\n  smu.V: {from: 0, to: 1, step: 0.25}\n"
                         "measure: [lockin.X]\nafter: {smu.V: 0}"))
     with pytest.raises(datatools.ToolError, match="no x value measured more than once"):

@@ -304,13 +304,14 @@ def groups(src: Source, group: str, mask: Any) -> List[Tuple[str, Any]]:
     return out
 
 
-MAX_TRACES = 50   # a trace column's rows drawn a curve each
+MAX_TRACES = 50     # a trace column's rows drawn a curve each
+MAX_REPEATS = 2000  # a trace's rows averaged into one curve, at most (more are said, never dropped unsaid)
 
 
 class Piece(NamedTuple):
     """One curve: its label (what sets it apart: "vna.power = -40 dBm", "" for the run's one), x, y, error bars, a
     trace's row, and a column's points (their indices in the run); an averaged curve's repeats at each x (n) and the
-    run's rows or points it was made of (rows)."""
+    rows or points of its first run (Picked.src) it was made of (rows)."""
     label: str
     x: Any
     y: Any
@@ -321,10 +322,22 @@ class Piece(NamedTuple):
     rows: Any = None
 
 
+class Repeats(NamedTuple):
+    """One averaged curve's repeats before they are averaged (resolve's average): what sets the curve apart (key: the
+    other axes' names and values, which match it with the same curve of another run; label), each repeat's x and y,
+    and the run's rows (a trace's) or points they are."""
+    key: Tuple[Any, ...]
+    label: str
+    xs: List[Any]
+    ys: List[Any]
+    rows: List[int]
+
+
 @dataclass
 class Picked:
-    """The curves a spec picks from one run (resolve): its x and y, their units (None: can't be told, why says why)
-    and each curve."""
+    """The curves a spec picks from one run (resolve), or averaged from several (pick): its x and y, their units
+    (None: can't be told, why says why) and each curve; the runs they were taken from, and an average's repeats
+    before _mean averages them."""
     src: Source
     trace: bool
     xn: str
@@ -336,6 +349,8 @@ class Picked:
     why_x: str = ""
     why_y: str = ""
     notes: List[str] = field(default_factory=list)
+    runs: List[str] = field(default_factory=list)
+    repeats: List[Repeats] = field(default_factory=list)
 
 
 def _row_labels(src: Source, rows: Sequence[int], group: str) -> List[str]:
@@ -408,6 +423,40 @@ def _repeats(src: Source) -> List[str]:
     return [a["key"] for a in src.cols.get("axes") or [] if a.get("kind") == "repeat" and a["key"] in src.table.numbers]
 
 
+def _same(v: float) -> float:
+    """A setting's value as it matches the same setting of another run (-0.0 is 0, a last digit's noise none)."""
+    return float("%.12g" % (float(v) + 0.0))
+
+
+def _passes(what: str, src: Source) -> None:
+    """Refused: an average one of whose repeats came by a setting twice (a sweep there and back, or values listed
+    twice): its two ways are no repeats of each other, and averaged they hid a hysteresis and were called repeats. One
+    repeat is the points alike in the run's repeat, the whole run when it has none (back: true without repeat: was
+    averaged as 2 repeats, 0.3.62's review)."""
+    raise ToolError("%s of %s: an x value comes more than once in one repeat (a sweep there and back%s): average each "
+                    "way apart (where)" % (what, src.run_id, "" if _repeats(src) else "; a run without repeat: is one "
+                                           "repeat"))
+
+
+def _one_pass(src: Source, what: str, x: Any, y: Any, idx: Any) -> None:
+    """A column's points of one curve, each x once in each repeat (_passes)."""
+    np = _np()
+    reps = [src.table.numbers[r][idx] for r in _repeats(src)]
+    if reps:
+        _, which = np.unique(np.column_stack(reps) + 0.0, axis=0, return_inverse=True)
+        which = which.reshape(-1)
+    else:
+        which = np.zeros(len(idx), dtype=int)
+    for k in np.unique(which):
+        n = average_points(x[which == k], y[which == k])[3]
+        if n.size and int(n.max()) > 1:
+            _passes(what, src)
+
+
+def _key_of(src: Source, keys: Sequence[str], at: int) -> Tuple[Any, ...]:
+    return tuple((k, _same(src.quantity(k).values[at])) for k in keys)
+
+
 def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = None, group: Optional[str] = "",
             errors: str = "", one: bool = False, tool: str = "", lenient: bool = False, assume: bool = False,
             average: bool = False) -> Picked:
@@ -420,7 +469,15 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
     value of its outer axes: default_group). Error bars are in y's own unit, converted from theirs as fit_run's sigma
     is (in_unit; assume: as they are where they can't be). average: each curve's points averaged at each x
     (average_points), a repeated sweep's repeats together: a column's per value of the outer axes other than the
-    repeat, a trace's rows alike but for their repeat; its error bars the standard error."""
+    repeat, a trace's rows alike but for their repeat; its error bars the standard error (_mean, as pick averages
+    several runs or columns)."""
+    picked = _picked(src, x, y, where, row, group, errors, one, tool, lenient, assume, average)
+    return _mean([picked], one, tool, assume) if average else picked
+
+
+def _picked(src: Source, x: str, y: str, where: str, row: Any, group: Optional[str], errors: str, one: bool,
+            tool: str, lenient: bool, assume: bool, average: bool) -> Picked:
+    """resolve's curves; with average, each curve's repeats, not yet averaged (Picked.repeats)."""
     np = _np()
     x, y, where, errors = (str(v or "").strip() for v in (x, y, where, errors))
     group = None if group is None else str(group).strip()
@@ -464,7 +521,7 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
         else:
             picked = have if group or average else have[-1:]
         if average:
-            return _averaged_rows(src, key, xn, picked, group or "", one, tool, _left_out(src, left))
+            return _trace_repeats(src, key, xn, picked, group or "", _left_out(src, left))
         labels = _row_labels(src, picked[:MAX_TRACES], group or "")
         if one and len(picked) > 1:
             raise ToolError("where %s picks %d rows of %s's %s (%s): %s takes one trace: give row, or a where that "
@@ -483,7 +540,7 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
         if len(pieces) == 1:
             notes.append("%s of %s: the trace at row %d%s" % (key, src.run_id, picked[0], " (%s)" % labels[0]
                                                                if not labels[0].startswith("row ") else ""))
-        return Picked(src, True, xn, key, xu, yu, pieces, group or "", notes=notes)
+        return Picked(src, True, xn, key, xu, yu, pieces, group or "", notes=notes, runs=[src.run_id])
     if row is not None and lenient:
         left.append("row %s" % row)
     elif row is not None:
@@ -512,21 +569,19 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
     if one and len(parts) > 1:
         raise ToolError("%s takes one curve; %s makes %d%s" % (tool, group, len(parts), ": pick one with where"
                                                                  if average else ""))
-    if average:
-        notes = _left_out(src, left)
-        reps = _repeats(src)
-        pieces = []
+    if average:   # each curve's repeats, checked here, averaged by _mean with those of other runs or columns
+        keys = _split_group(group) if group else []
+        sets = []
         for label, idx in parts:
-            p = _averaged(label, [qx.values[idx]], [qy.values[idx]], yn, notes)._replace(rows=list(idx))
-            most = len({tuple(float(src.table.numbers[r][i]) for r in reps) for i in idx}) if reps else 0
-            if reps and len(p.x) and most and _counts_over(qx.values[idx], qy.values[idx], most):
-                raise ToolError("%s: an x value comes more than once in one repeat (a sweep there and back): average "
-                                "each way apart (where)" % yn)
-            pieces.append(p)
-        return Picked(src, False, xn, yn, qx.unit, qy.unit, pieces, group, qx.why, qy.why, notes)
+            _one_pass(src, yn, qx.values[idx], qy.values[idx], idx)
+            sets.append(Repeats(_key_of(src, keys, int(idx[0])) if len(idx) else (), label, [qx.values[idx]],
+                                [qy.values[idx]], list(idx)))
+        return Picked(src, False, xn, yn, qx.unit, qy.unit, [], group, qx.why, qy.why, _left_out(src, left),
+                      [src.run_id], sets)
     pieces = [Piece(label, qx.values[idx], qy.values[idx], err[idx] if err is not None else None, None, idx)
               for label, idx in parts]
-    return Picked(src, False, xn, yn, qx.unit, qy.unit, pieces, group, qx.why, qy.why, _left_out(src, left))
+    return Picked(src, False, xn, yn, qx.unit, qy.unit, pieces, group, qx.why, qy.why, _left_out(src, left),
+                  [src.run_id])
 
 
 def _left_out(src: Source, left: List[str]) -> List[str]:
@@ -534,36 +589,76 @@ def _left_out(src: Source, left: List[str]) -> List[str]:
             ] if left else []
 
 
-def _counts_over(x: Any, y: Any, repeats: int) -> bool:
-    """Whether some x has more points than there are repeats: one repeat came by it twice (there and back)."""
-    _, _, _, n = average_points(x, y)
-    return bool(n.size and int(n.max()) > repeats)
-
-
-def _averaged_rows(src: Source, key: str, xn: str, rows: Sequence[int], group: str, one: bool, tool: str,
-                   notes: List[str]) -> Picked:
-    """A trace's rows averaged: rows alike in the run's swept axes (or in group's columns) but for their repeat are one
-    curve's repeats, sample by sample at matching x."""
+def _trace_repeats(src: Source, key: str, xn: str, rows: Sequence[int], group: str, notes: List[str]) -> Picked:
+    """A trace's rows as an average's repeats: rows alike in the run's swept axes (or in group's columns) but for their
+    repeat are one curve's, sample by sample at matching x; two alike in their repeat too came by one setting twice
+    (_passes). Every repeat is taken, up to MAX_REPEATS, said beyond (the first 50 were, unsaid: 0.3.62's review)."""
     from .cards import si
     keys = _split_group(group) if group and group != "outer" else src.axes
     named = [(k, src.quantity(k)) for k in keys]
+    reps = [src.table.numbers[r] for r in _repeats(src)]
     by: Dict[Tuple[float, ...], List[int]] = {}
     for i in rows:
         by.setdefault(tuple(float(q.values[i]) for _, q in named), []).append(i)
-    if one and len(by) > 1:
-        raise ToolError("%s's rows of %s make %d averaged curves (%s): %s takes one: pick its rows with where" % (
-            src.run_id, key, len(by), "; ".join(", ".join("%s = %s" % (k, si(v, q.unit or "")) for (k, q), v in
-                                                         zip(named, values)) for values in list(by)[:4]), tool))
-    pieces: List[Piece] = []
+    sets: List[Repeats] = []
     xu: Optional[str] = ""
     yu: Optional[str] = ""
     for values, members in by.items():
         label = ", ".join("%s = %s" % (k, si(v, q.unit or "")) for (k, q), v in zip(named, values))
-        traces = [src.trace(key, i) for i in members[:MAX_TRACES]]
+        passes = [tuple(float(r[i]) for r in reps) for i in members]
+        if len(set(passes)) < len(passes):
+            _passes("%s%s" % (key, " (%s)" % label if label else ""), src)
+        use = members[:MAX_REPEATS]
+        if len(members) > MAX_REPEATS:
+            notes.append("%s%s: the first %d of its %d repeats averaged" % (key, " (%s)" % label if label else "",
+                                                                         MAX_REPEATS, len(members)))
+        traces = [src.trace(key, i) for i in use]
         xu, yu = traces[0][2], traces[0][3]
-        pieces.append(_averaged(label, [t[0] for t in traces], [t[1] for t in traces], key, notes)._replace(
-            rows=list(members)))
-    return Picked(src, True, xn, key, xu, yu, pieces, group, notes=notes)
+        sets.append(Repeats(tuple((k, _same(v)) for k, v in zip(keys, values)), label, [t[0] for t in traces],
+                            [t[1] for t in traces], list(use)))
+    return Picked(src, True, xn, key, xu, yu, [], group, notes=notes, runs=[src.run_id], repeats=sets)
+
+
+def _mean(parts: List[Picked], one: bool, tool: str, assume: bool = False, what: str = "") -> Picked:
+    """The one place an average is made, of one run's repeats or of several runs' or columns' (pick): each part's
+    curves' repeats, in the first part's units (in_unit), put together by what sets each curve apart (its other axes'
+    values: per value of them, never across: two runs of a field sweep once gave B = 0 T and 1 T as repeats), then
+    averaged at each x (average_points) with their standard error."""
+    np = _np()
+    first = parts[0]
+    notes: List[str] = []
+    by: Dict[Tuple[Any, ...], Tuple[str, List[Any], List[Any], List[int]]] = {}
+    for p in parts:
+        if p.trace != first.trace:
+            raise ToolError("%s is a trace and %s a column of numbers: they are no repeats of each other" % (
+                (first.yn, p.yn) if first.trace else (p.yn, first.yn)))
+        if p.xn != first.xn:   # each run's own default x: never one run's points matched on another's axis
+            raise ToolError("%s of %s is against %s, of %s against %s: say x" % (
+                first.yn, first.src.run_id, first.xn, p.src.run_id, p.xn))
+        kx, _ = in_unit(1.0, p.xu, first.xu or "", "%s of %s" % (p.xn, p.src.run_id), notes, assume, p.why_x)
+        ky, _ = in_unit(1.0, p.yu, first.yu or "", "%s of %s" % (p.yn, p.src.run_id), notes, assume, p.why_y)
+        for r in p.repeats:
+            label, xs, ys, rows = by.setdefault(r.key, (r.label, [], [], []))
+            xs += [np.asarray(v, dtype=float) * kx for v in r.xs]
+            ys += [np.asarray(v, dtype=float) * ky for v in r.ys]
+            if p is first:   # Piece.rows: the first run's, at which its columns are read (a power swept)
+                rows += r.rows
+    what = what or first.yn
+    pieces = [_averaged(label, xs, ys, what, notes)._replace(rows=rows) for label, xs, ys, rows in by.values()]
+    if not pieces:
+        raise ToolError("%s: no points to average" % what)
+    if one and len(pieces) > 1:
+        raise ToolError("%s takes one curve; the average makes %d (%s): pick one with where" % (
+            tool, len(pieces), "; ".join(p.label for p in pieces[:4]) + ("; …" if len(pieces) > 4 else "")))
+    runs = list(dict.fromkeys(p.src.run_id for p in parts))
+    said: List[str] = []
+    if len(parts) > 1:
+        columns = len(parts) // len(runs)
+        said.append("averaged: %s, %s together" % (", ".join(runs), "%d columns" % columns if len(runs) == 1 else
+                                                   "%d runs" % len(runs) if columns == 1 else
+                                                   "%d runs of %d columns, %d" % (len(runs), columns, len(parts))))
+    return Picked(first.src, first.trace, first.xn, what, first.xu, first.yu, pieces, first.group, first.why_x,
+                  first.why_y, list(dict.fromkeys(said + [n for p in parts for n in p.notes] + notes)), runs)
 
 
 def _run_names(run: Any) -> List[str]:
@@ -576,7 +671,9 @@ def pick(rt: Any, run: Any, x: str = "", y: str = "", where: str = "", row: Any 
          errors: str = "", one: bool = False, tool: str = "", lenient: bool = False, assume: bool = False,
          average: bool = False) -> Picked:
     """resolve for one run, or, with average, the same column of several runs or several columns of one run (y: a, b,
-    c) averaged at each x: each run or column one repeat, its values in the first's units (in_unit)."""
+    c), each one repeat (a repeated sweep its own several), averaged as one run's repeats are: each picked and checked
+    as resolve picks them, then put together and averaged by _mean, in the first's units. A run or a column named
+    twice is refused: it is no repeat of itself."""
     runs = _run_names(run)
     ys = _split_group(str(y or "")) if average else [y]
     if len(runs) == 1 and len(ys) <= 1:
@@ -585,33 +682,16 @@ def pick(rt: Any, run: Any, x: str = "", y: str = "", where: str = "", row: Any 
         raise ToolError("several runs or columns are averaged (average: true); to overlay them, give a curve each")
     if errors:
         raise ToolError("errors don't go with average: its error bars are the standard error of the mean")
-    np = _np()
-    first: Optional[Picked] = None
-    notes: List[str] = []
-    by: Dict[str, Tuple[List[Any], List[Any]]] = {}
-    count = 0
-    for name in runs:
-        src = Source(rt, name)
-        for one_y in ys or [""]:
-            p = resolve(src, x, one_y, where, row, group, "", False, tool, lenient, assume)
-            if first is None:
-                first = p
-            kx, _ = in_unit(1.0, p.xu, first.xu or "", "%s of %s" % (p.xn, src.run_id), notes, assume, p.why_x)
-            ky, _ = in_unit(1.0, p.yu, first.yu or "", "%s of %s" % (p.yn, src.run_id), notes, assume, p.why_y)
-            for piece in p.pieces:
-                xs, vs = by.setdefault(piece.label if len(runs) > 1 and len(ys) <= 1 else "", ([], []))
-                xs.append(np.asarray(piece.x, dtype=float) * kx)
-                vs.append(np.asarray(piece.y, dtype=float) * ky)
-            count += 1
-    assert first is not None
-    what = ", ".join(ys) if len(ys) > 1 else first.yn
-    pieces = [_averaged(label, xs, vs, what, notes) for label, (xs, vs) in by.items()]
-    notes.insert(0, "averaged: %s, %d %s together" % (", ".join(runs) if len(runs) > 1 else first.src.run_id, count,
-                                                     "runs" if len(runs) > 1 else "columns"))
-    if one and len(pieces) > 1:
-        raise ToolError("%s takes one curve; the average makes %d: pick one with where" % (tool, len(pieces)))
-    return Picked(first.src, first.trace, first.xn, what, first.xu, first.yu, pieces, first.group, first.why_x,
-                  first.why_y, list(dict.fromkeys(first.notes + notes)))
+    sources = [Source(rt, name) for name in runs]
+    ids = [s.run_id for s in sources]
+    for named, what in ((ids, "run"), (ys, "column")):
+        twice = [v for v in dict.fromkeys(named) if named.count(v) > 1]
+        if twice:   # "run: [back, back]" was averaged as 2 to 4 repeats
+            raise ToolError("%s %s named twice: each %s is one repeat (or its own repeats), named once" % (
+                what, ", ".join(map(str, twice)), what))
+    parts = [_picked(s, x, one_y, where, row, group, "", False, tool, lenient, assume, True)
+             for s in sources for one_y in ys or [""]]
+    return _mean(parts, one, tool, assume, ", ".join(ys) if len(ys) > 1 else "")
 
 # ------------------------------------------------------------------ fit_run
 
@@ -622,9 +702,6 @@ def _numbers(v: Any, what: str) -> Any:
         return np.asarray([float("nan") if x is None else float(x) for x in v], dtype=float)
     except (TypeError, ValueError):
         raise ToolError("%s must be a list of numbers" % what)
-
-
-PHOTONS = "photon number ⟨n⟩"
 
 
 @dataclass
@@ -712,13 +789,14 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
     if keep is None and result.get("failed"):
         lines.append("not kept: the fit failed (keep: true keeps it anyway, marked failed)")
     elif keep or keep is None:
-        lines.append(_keep_fit(rt, src, m, result, name, _spec(ask, picked, pts, run_id, notes)))
+        lines.append(_keep_fit(rt, src, m, result, name, _spec(ask, picked, pts, notes)))
     return _fit_picture(m, result, xn, yn, src.run_id, lines), "\n".join(lines)
 
 
-def _spec(ask: _Ask, picked: Picked, pts: _Points, run_id: Any, notes: List[str]) -> Dict[str, Any]:
-    """How a kept fit was asked for, with the factors its points were fitted in (drawn on its column again)."""
-    runs = _run_names(run_id)
+def _spec(ask: _Ask, picked: Picked, pts: _Points, notes: List[str]) -> Dict[str, Any]:
+    """How a kept fit was asked for, with the factors its points were fitted in (drawn on its column again), and the
+    runs its points came from (an average's several: _keep_fit keeps none of those)."""
+    runs = picked.runs or [picked.src.run_id]
     sigma = ask.sigma if isinstance(ask.sigma, (int, float, str)) else None
     return {"model": ask.model, "x": picked.xn, "y": picked.yn, "where": ask.where, "sigma": sigma,
             "start": ask.start, "fix": ask.fix, "bounds": ask.bounds,
@@ -903,7 +981,7 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
     if key in fitting.S21_MODELS:
         # the other resonator's shape: its Qi and Qc mean nothing, whatever its R² (a notch on Priya's transmission
         # peak, with its phase, fitted at R² 0.98 and gave "Qi = 561 ± 499190789")
-        why = fitting.s21_mismatch(key, np.abs(yv))
+        why = fitting.s21_mismatch(key, np.abs(yv), xv)
         if why:
             result["failed"] = why
     return m, result, notes
@@ -1007,12 +1085,20 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
     """fit_run's each_row: the model fitted to each row, a line each; for a resonator, Qi (or Ql) against the photon
     number (or the row's power) with the tls fit of Qi against n when four rows or more give both; the rows' fits kept
     as "<name> @ <row>", the tls fit as "<name> Qi vs n", and the run's report written once."""
+    from dataclasses import replace
     from . import fitting, plotting
     np = _np()
     src = picked.src
     lines = ["%s: %s fitted to each of its %d %s (%s vs %s)" % (
         src.run_id, ask.model, len(picked.pieces), "traces" if picked.trace else "curves", picked.yn, picked.xn)]
     said: List[str] = list(picked.notes)
+    tls_known: Dict[str, Any] = {}
+    if ask.key in fitting.S21_MODELS and isinstance(ask.fix, dict) and "T" in ask.fix:
+        # the sample's temperature, for the tls fit's F·δ⁰_TLS, as its note asks: no resonator's parameter (given to
+        # each row's fit, every row was refused: 0.3.62's review)
+        fix = dict(ask.fix)
+        tls_known["T"] = fix.pop("T")
+        ask = replace(ask, fix=fix)
     done: List[Tuple[Piece, _Points, Any, Dict[str, Any]]] = []
     for piece in picked.pieces:
         label = piece.label or ("row %d" % piece.row if piece.row is not None else src.run_id)
@@ -1029,7 +1115,10 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
     if not done:
         raise ToolError("no row could be fitted: %s" % "; ".join(lines[1:])[:600])
     base = fitting.fit_name(name) or fitting.fit_name("%s %s" % (picked.yn, done[0][3]["model"]))
-    trend, tls = _row_trend(src, picked, ask, done)
+    trend, tls = _row_trend(src, picked, ask, done, tls_known)
+    if tls_known and tls is None:
+        said.append("T (given) is the tls fit's, of Qi against the photon number, which needs four rows or more that "
+                    "give both: none was made")
     picture = None
     if trend is not None:
         xs, ys, es, xname, xunit, yname, yunit = trend
@@ -1044,7 +1133,7 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
                 curve = plotting.Curve(xs, ys, "", plotting.colors_for(1)[0], "both",
                                        es if np.all(np.isfinite(es)) else None)
                 fig = plotting.Figure([plotting.Panel([curve], xname, xunit, yname, yunit,
-                                                      x_log=bool(xname == PHOTONS and np.all(xs > 0)))],
+                                                      x_log=bool(xname == fitting.PHOTONS and np.all(xs > 0)))],
                                       "%s: %s against %s" % (src.run_id, yname, xname))
                 picture = plotting.to_png(fig)
             except Exception as e:   # the numbers stand without the picture
@@ -1059,7 +1148,7 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
             continue
         label = piece.label or ("row %d" % piece.row if piece.row is not None else "")
         said_one = _keep_fit(rt, src, m, result, "%s @ %s" % (base, label) if label else base,
-                             _spec(ask, picked, pts, src.run_id, said), report=False)
+                             _spec(ask, picked, pts, said), report=False)
         if said_one.startswith("kept"):
             kept.append(label)
         else:
@@ -1071,7 +1160,8 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
             "; %d failed, not kept (keep: true keeps them, marked failed)" % failed if failed else ""))
     if tls is not None and kept and (keep or not tls.get("failed")):
         lines.append(_keep_fit(rt, src, fitting.MODELS["tls"](), tls, "%s Qi vs n" % base, {
-            "model": "tls", "x": "photon number", "y": "Qi", "from": "%s @ <row>" % base}, report=False))
+            "model": "tls", "x": fitting.PHOTONS, "y": "Qi", "from": "%s @ <row>" % base,
+            "fix": {g["name"]: g["value"] for g in tls.get("given") or []} or None}, report=False))
     if kept:
         lines.append(_report_again(rt, src.run_id).lstrip("; ") or "")
     return picture, "\n".join(line for line in lines if line)
@@ -1091,11 +1181,12 @@ def _row_line(m: Any, result: Dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
-def _row_trend(src: Source, picked: Picked, ask: _Ask, done: List[Tuple[Piece, _Points, Any, Dict[str, Any]]]
-               ) -> Tuple[Any, Optional[Dict[str, Any]]]:
+def _row_trend(src: Source, picked: Picked, ask: _Ask, done: List[Tuple[Piece, _Points, Any, Dict[str, Any]]],
+               tls_known: Optional[Dict[str, Any]] = None) -> Tuple[Any, Optional[Dict[str, Any]]]:
     """The rows' results against what sets them apart: (x, y, y's errors, x's name, x's unit, y's name) or None, and
-    the tls fit of Qi against the photon number (or None). A resonator's Qi (else Ql) against its photon number (else
-    the power); another model's first result against the row's swept setting. Failed rows are left out."""
+    the tls fit of Qi against the photon number (or None), given the rows' resonance (their median fr, in Hz) and what
+    tls_known gives (T). A resonator's Qi (else Ql) against its photon number (else the power); another model's first
+    result against the row's swept setting. Failed rows are left out."""
     from . import fitting
     np = _np()
     good = [(p, pts, m, r) for p, pts, m, r in done if not r.get("failed")]
@@ -1123,14 +1214,19 @@ def _row_trend(src: Source, picked: Picked, ask: _Ask, done: List[Tuple[Piece, _
             xs.append(n["value"] if use_n else g["power_dBm"])
             ys.append(y["value"])
             es.append(y["error"] if y["error"] is not None else math.nan)
-        trend = (np.asarray(xs), np.asarray(ys), np.asarray(es), PHOTONS if use_n else "power_dBm",
+        trend = (np.asarray(xs), np.asarray(ys), np.asarray(es), fitting.PHOTONS if use_n else "power_dBm",
                  "" if use_n else "dBm", "Qi" if use_qi else "Ql", "")
         tls = None
         e = np.asarray(es)
         if use_qi and use_n and len(xs) >= 4:
             sig = e if np.all(np.isfinite(e) & (e > 0)) else None
+            known = dict(tls_known or {})
+            frs = [param(r, "fr") for _, _, _, r in good]
+            hz = {pts.xu for _, pts, _, _ in good}
+            if len(hz) == 1 and next(iter(hz)) in fitting.HERTZ and all(f is not None for f in frs):
+                known["fr"] = float(np.median([f["value"] for f in frs])) * fitting.HERTZ[next(iter(hz))]
             try:
-                tls = fitting.fit(fitting.MODELS["tls"](), np.asarray(xs), np.asarray(ys), sig)
+                tls = fitting.fit(fitting.MODELS["tls"](), np.asarray(xs), np.asarray(ys), sig, fix=known or None)
             except fitting.FitError:
                 tls = None
         return trend, tls
@@ -1157,6 +1253,12 @@ def _keep_fit(rt: Any, src: Source, model: Any, result: Dict[str, Any], name: st
     after a row's fits are all kept (each_row)."""
     from . import fitting
     folder = src.folder
+    runs = [str(r) for r in spec.get("runs") or []]
+    if len(runs) > 1:   # kept in the first run, it showed the others' points as that run's, in its report and result,
+        # to whoever may see that run but not them (0.3.62's review): a fit kept belongs to one run's record
+        return "not kept: it averages %d runs (%s), and a kept fit is one run's, shown in its report and taken as " \
+               "its result; fit each run (keep), or draw the average with plot_runs, whose record names every run" % (
+                   len(runs), ", ".join(runs))
     if not (folder / rundata.RUN_FILE).exists() or not rundata.have_h5():
         return "not kept: this run has no run.h5 yet (it is still being measured, or this Kelvin has no h5py)"
     if rundata.being_recorded(folder):
