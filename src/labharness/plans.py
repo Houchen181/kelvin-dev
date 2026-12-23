@@ -56,6 +56,10 @@ rest:
 
     sweep: { E: { from: -0.3, to: 0.3, points: 7 }, n: { from: 0, to: 2, points: 101 } }
     sets:  { dac.Vbg: "1.18*n - 8.4*E + 2.4", dac.Vtg: "0.95*n + 7.6*E + 2.6" }
+
+A variable takes the SI unit its values are written in (each converted to the first one's: from: -2 ps, step: 250 fs
+is a step of 0.25 ps), or unit: (ps) beside numbers; its column, fits and plots are in it, and sets: gets its values
+as numbers in it.
 """
 from __future__ import annotations
 
@@ -196,6 +200,7 @@ class Axis:
     measure: List[Tuple[str, str]] = field(default_factory=list)   # read once at each of its values, before the
     # loops inside it, and kept on each point inside (Special Measure's readings in an outer loop)
     first_settle: Optional[float] = None   # the hold after its first value, each time the loop starts again
+    unit: str = ""                      # a variable's own unit (unit:, or the one its values were written in)
 
     @property
     def key(self) -> str:
@@ -611,10 +616,11 @@ def _withs(spec: Any, base: Optional[List[Any]], count: int, back: bool, path: s
     return out
 
 
-def _sets(spec: Any, axes: List[Axis], errors: List[str], make: bool) -> List[Computed]:
+def _sets(spec: Any, axes: List[Axis], errors: List[str], make: bool, written: Any = ()) -> List[Computed]:
     """sets: the settings a plan works out at each point, instrument.parameter: expression (expr.py's language) of
     its variables and the settings it sweeps (each stepped loop's own and its with:). Every value each takes is
-    worked out before the run (Computed.values, made when make), so the run is checked and approved on them."""
+    worked out before the run (Computed.values, made when make), so the run is checked and approved on them.
+    written: the sweep's keys as written; one whose loop was refused has its own error, never "is not swept"."""
     if spec is None:
         return []
     if not isinstance(spec, dict) or not spec:
@@ -645,8 +651,10 @@ def _sets(spec: Any, axes: List[Axis], errors: List[str], make: bool) -> List[Co
             continue
         unknown = [n for n in names if n not in known]
         if unknown:
-            errors.append("%s: %s %s not swept: an expression uses the plan's variables and the settings its loops "
-                          "step" % (where, ", ".join(unknown), "is" if len(unknown) == 1 else "are"))
+            missing = [n for n in unknown if n not in written]
+            if missing:
+                errors.append("%s: %s %s not swept: an expression uses the plan's variables and the settings its "
+                              "loops step" % (where, ", ".join(missing), "is" if len(missing) == 1 else "are"))
             continue
         c = Computed(ip[0], ip[1], str(text), names)
         if make:
@@ -819,17 +827,39 @@ def with_units(data: Any, unit_of: Callable[[str], Optional[str]]) -> Any:
                             if isinstance(leg, dict) and "to" in leg else leg for leg in spec["ramp"]]
         return spec
 
+    def variable(k: Any, spec: Any) -> Any:
+        """A variable of the plan's own, in the unit its first value is written in (from: -2 ps, step: 250 fs is a
+        step of 0.25 in ps), or its unit: beside numbers; -2 ps was refused as "needs from, to and a nonzero step"
+        (Kenji). A value in another unit, or written with one that isn't a unit's, is said with its place."""
+        own = spec.get("unit") if isinstance(spec, dict) else None
+        if own is None:
+            written = [spec.get(p) for p in ("from", "to", "step")] + list(spec.get("values") or []) \
+                if isinstance(spec, dict) else list(spec) if isinstance(spec, list) else []
+            own = next((m.group(2) for m in (_AMOUNT.match(v) for v in written if isinstance(v, str))
+                        if m and _UNIT.match(m.group(2))), None)
+        if not isinstance(own, str) or not own:
+            return values(spec, "", "sweep.%s" % k)
+        done = values(spec if isinstance(spec, dict) else {"values": spec}, own, "sweep.%s" % k)
+        return dict(done, unit=own)
+
+    from .cards import _AMOUNT
     out = dict(data)
     for part in ("setup", "after", "on_abort"):
         if isinstance(out.get(part), dict):
             out[part] = {k: number(v, unit_of(k) if isinstance(k, str) else None, "%s.%s" % (part, k), False)
                          for k, v in out[part].items()}
     if isinstance(out.get("sweep"), dict):
-        out["sweep"] = {k: values(spec, unit_of(k) if isinstance(k, str) else None, "sweep.%s" % k)
+        out["sweep"] = {k: variable(k, spec) if isinstance(k, str) and VARIABLE.match(k) and k not in RESERVED and
+                        unit_of(k) is None and isinstance(spec, (dict, list)) and
+                        not (isinstance(spec, dict) and "ramp" in spec)
+                        else values(spec, unit_of(k) if isinstance(k, str) else None, "sweep.%s" % k)
                         for k, spec in out["sweep"].items()}
     if errors:
         raise PlanError(errors)
     return out
+
+
+_UNIT = re.compile(r"^(?=.*[^\d.\-])[A-Za-zµ°%Ω²³⁻¹·.\-/^*0-9]{1,16}$")   # a unit's few characters: ps, cm^-2
 
 
 def _axes(data: Dict[Any, Any], errors: List[str], make: bool = True) -> Tuple[List[Axis], int]:
@@ -865,9 +895,14 @@ def _axes(data: Dict[Any, Any], errors: List[str], make: bool = True) -> Tuple[L
                 axes.append(axis)
                 points *= axis.count
             continue
-        if isinstance(spec, dict) and set(spec) - _STEPPED:   # a mistyped until: would never end anything
+        allowed = _STEPPED | {"unit"} if variable else _STEPPED   # a variable may say its unit
+        if isinstance(spec, dict) and set(spec) - allowed:   # a mistyped until: would never end anything
             errors.append("%s: unknown %s (a sweep axis has %s; ramp: measures while it ramps)" % (
-                path, ", ".join(map(str, sorted(set(spec) - _STEPPED, key=str))), ", ".join(sorted(_STEPPED))))
+                path, ", ".join(map(str, sorted(set(spec) - allowed, key=str))), ", ".join(sorted(allowed))))
+            continue
+        unit = spec.get("unit") if variable and isinstance(spec, dict) else None
+        if unit is not None and (not isinstance(unit, str) or not _UNIT.match(unit)):
+            errors.append("%s.unit: %r isn't a unit (a few characters of one: ps, mV, cm^-2)" % (path, unit))
             continue
         shape = _axis_shape(spec, path, errors)
         if ip and shape and not shape[0]:   # once dropped without a word: the plan ran one point and said done
@@ -903,7 +938,8 @@ def _axes(data: Dict[Any, Any], errors: List[str], make: bool = True) -> Tuple[L
                 if own.get("first_settle") is not None else None
             axes.append(Axis(ip[0], ip[1], shape[1]() if make else [], settle_s, kind=kind, stabilize=stab,
                              settles=settles, until=until, while_=while_, with_=withs,
-                             measure=_keys(own.get("measure"), path + ".measure", errors), first_settle=first))
+                             measure=_keys(own.get("measure"), path + ".measure", errors), first_settle=first,
+                             unit=unit or ""))
             points *= shape[0]
     if data.get("time") is not None:
         t = _time_axis(data["time"], errors, make) if isinstance(data["time"], dict) else None
@@ -999,7 +1035,8 @@ def load_plan(source: Any, names: Optional[Dict[str, str]] = None,
     settle = _seconds(data.get("settle", 0) or 0, "settle", errors)
     settle = 0.0 if settle is None else settle
 
-    sets = _sets(data.get("sets"), axes, errors, make=points <= MAX_POINTS)
+    sets = _sets(data.get("sets"), axes, errors, make=points <= MAX_POINTS,
+                 written=list(data["sweep"]) if isinstance(data.get("sweep"), dict) else ())
     plan = Plan(name=name, description=str(data.get("description", "")), preconditions=preconditions,
                 setup=setup, axes=axes, measure=measure, trigger=trigger, settle=settle, after=after,
                 on_abort=on_abort,

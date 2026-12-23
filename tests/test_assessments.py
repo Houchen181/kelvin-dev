@@ -10,6 +10,7 @@ a decay's first point left out, hysteresis from readings paired with the wrong x
 end, and a Hall density beside "not significant"."""
 import math
 import random
+import re
 
 import pytest
 
@@ -34,17 +35,24 @@ def resonance(f, f0, noise, rng):
     return (-40 + 25 / (1 + (2 * (f - f0) / 2e6) ** 2) + rng.normal(0, noise, f.size)).tolist()
 
 
-def trace_rows(outer, values, f0s, noise=0.05, span=(3.997e9, 4.003e9), points=1201, seed=0):
+def physical(f, f0, noise, rng):
+    """A resonance as a resonator makes it: a Lorentzian in linear power (25 dB on -40 dB, 1 MHz wide), in dB. The
+    test lab's line, a Lorentzian in dB, is one no line on linear power follows (UX test 2026-12-22, F059)."""
+    power = 1e-4 + (10 ** -1.5 - 1e-4) / (1 + (2 * (f - f0) / 1e6) ** 2)
+    return (10 * np.log10(power) + rng.normal(0, noise, f.size)).tolist()
+
+
+def trace_rows(outer, values, f0s, noise=0.05, span=(3.997e9, 4.003e9), points=1201, seed=0, line=resonance):
     rng = np.random.default_rng(seed)
     f = np.linspace(span[0], span[1], points)
-    return [{"i": i, outer: v, "vna.S21": resonance(f, f0, noise, rng), "vna.S21.axis": list(span)}
+    return [{"i": i, outer: v, "vna.S21": line(f, f0, noise, rng), "vna.S21.axis": list(span)}
             for i, (v, f0) in enumerate(zip(values, f0s))]
 
 # ------------------------------------------------------------------ VNA traces (t04)
 
 
 def test_one_model_for_every_trace_of_a_run_so_q_moves_only_when_the_line_does():
-    rows = trace_rows("tc.setpoint", [2, 5, 10, 20], [4e9] * 4, noise=0.08)
+    rows = trace_rows("tc.setpoint", [2, 5, 10, 20], [4e9] * 4, noise=0.08, line=physical)
     a = analyze_run(rows, [{"key": "tc.setpoint", "unit": "K", "kind": "instrument"}], [S21],
                     {"status": "done", "points": 4})
     assert {s["fit"]["model"] for s in a["series"]} == {a["series"][0]["fit"]["model"]}   # one model, every row
@@ -132,7 +140,7 @@ def test_pulsed_odmr_leads_with_its_contrast_and_leaves_out_a_first_point_of_zer
     assert "counter may not have settled" in a["issues"][0]
     reference = next(s for s in a["series"] if s["y"] == "counter.reference")
     assert reference["kind"] not in ("relaxation", "oscillation") and "τ" not in reference["summary"]
-    assert a["next"].startswith("Set the microwave to a line's center (2.870")
+    assert a["next"].startswith("Use a line's center (2.870"), a["next"]   # its π pulse known (UX test 2026-12-22)
 
 
 @pytest.mark.parametrize("protocol, detuning", [("rabi", 5e6), ("ramsey", 2e6)])
@@ -298,7 +306,9 @@ def test_the_assessment_gives_a_chained_reading_in_ohms(rt):
                                    "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}})
     out = rt.run("plan: gate\nsetup: {lockin.amplitude: 0.01, smu.output: on}\nsweep: {smu.V: {from: 0, to: 3, "
                  "points: 61}}\nsettle: 0.5\nmeasure: [lockin.X, smu.I]\nafter: {smu.V: 0}")
-    assert "assessment: R_xx has a peak at smu.V = 1.50" in out, out
+    # its center, wherever the toy's noise puts it (a run that reads its guards at every point draws other noise)
+    center = out.split("assessment: R_xx has a peak at smu.V = ", 1)[1].split(" ", 1)[0]
+    assert abs(float(center) - 1.5) < 0.002, out
     run_id = rt.pick_runs(last=1)[-1]
     from labharness import rundata
     s = next(s for s in rundata.load(rt._run_dir(run_id), with_rows=False).analysis["series"] if s["y"] == "lockin.X")
@@ -471,7 +481,9 @@ def test_a_swept_excitation_gives_each_point_its_own_current():
             for amp in (0.002, 0.004, 0.008) for b in np.linspace(-1, 1, 21)]   # one current along each curve
     a = analyze_run(rows, axes + [{"key": "magnet.B", "unit": "T", "kind": "instrument"}], measures,
                     {"status": "done", "points": len(rows)}, derive=derive)
-    assert a["assessment"].startswith("R_xx rises as magnet.B² from 1 kΩ") and "does not change" in a["trends"][0]
+    # the row it tells is named (UX test 2026-12-22, F140)
+    assert re.match(r"R_xx \(lockin\.amplitude = \d mV\) rises as magnet\.B² from 1 kΩ", a["assessment"]) and \
+        "does not change" in a["trends"][0], a["assessment"]
 
 
 def test_a_decays_first_point_is_kept_and_said_and_only_an_empty_one_is_left_out():

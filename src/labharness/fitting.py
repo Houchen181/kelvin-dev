@@ -13,8 +13,9 @@ whether those sigma were right).
 
 A fit says when it found nothing: its chi-squared is compared with a flat line's (an F test, times the places a peak
 or a frequency could have been), and below SIGNIFICANT it is "not significant" (a Rabi "π time" of 29.77 ± 0.36 ns
-once came from flat data). A fit that did not converge, whose parameters the data can't tell apart, or that leaves
-what it is for undetermined ("fr = 4 ± 77642376 GHz") is FAILED, in its text and wherever it is kept."""
+once came from flat data). A fit that did not converge, whose parameters the data can't tell apart, that leaves
+what it is for undetermined ("fr = 4 ± 77642376 GHz"), or a line on a dB trace's power that fits a power below zero
+is FAILED, in its text and wherever it is kept."""
 from __future__ import annotations
 
 import ast
@@ -486,9 +487,10 @@ def _same(xu: str, yu: str) -> Callable[[str, str], Dict[str, str]]:
 
 
 def _per(y_unit: str, x_unit: str) -> str:
-    if not y_unit and not x_unit:
-        return ""
-    return "%s/%s" % (y_unit or "1", x_unit or "1")
+    """y's unit per x's; y's own where x has none (never "V/1")."""
+    if not x_unit:
+        return y_unit
+    return "%s/%s" % (y_unit or "1", x_unit)
 
 
 def _q(v: Dict[str, float], x_unit: str, y_unit: str) -> List[Tuple[str, float, str]]:
@@ -600,20 +602,36 @@ def _with_irf(np: Any, t: Any, t0: float, tau: float, fwhm: float) -> Any:
 
 
 def _irf_guess(np: Any, x: Any, y: Any, two: bool) -> Dict[str, float]:
-    k = int(np.argmax(np.abs(y - _median(np, y[: max(2, y.size // 10)]))))
-    base = _median(np, y[: max(2, k // 2)]) if k > 3 else float(y.min())
-    peak = float(y[k] - base)
-    rise = np.flatnonzero((y[:k + 1] - base) * np.sign(peak or 1) < abs(peak) / 2)
-    t_half = float(x[rise[-1]]) if rise.size else float(x[0])
-    fwhm = max(2 * (float(x[k]) - t_half), 2 * _step(np, x))
-    tail = slice(k, y.size)
-    _, _, tau = _decay_guess(np, x[tail] - x[k], y[tail])
-    g = {"y0": base, "t0": t_half + fwhm / 4, "irf": fwhm}
-    if two:
-        g.update(A1=0.7 * peak, tau1=tau * 1.5, A2=0.3 * peak, tau2=max(tau / 5, fwhm / 4))
-    else:
-        g.update(A=peak, tau=tau)
-    return g
+    """Where a decay convolved with the instrument response starts: for each sign the transient could have, its
+    extreme (on the curve averaged over a few points), the level before it as the baseline, the rise's halfway point
+    for t0 and irf and the tail's 1/e for tau; of the two, the start whose curve leaves less behind. The extreme was
+    the point farthest from the median of the trace's first tenth: a scan with 4 % of it before time zero had the peak
+    and the decay's start in that tenth, and the fit started from a step down at the trace's far end ("tau is not
+    determined", Kenji)."""
+    smooth = _smooth(np, y, max(1, y.size // 100))
+    best: Optional[Tuple[float, Dict[str, float]]] = None
+    for sign in (1.0, -1.0):
+        k = int(np.argmax(sign * smooth))
+        base = _median(np, y[: max(2, k // 2)]) if k > 3 else float(y.min() if sign > 0 else y.max())
+        peak = float(y[k] - base)
+        rise = np.flatnonzero((y[:k + 1] - base) * np.sign(peak or 1) < abs(peak) / 2)
+        t_half = float(x[rise[-1]]) if rise.size else float(x[0])
+        fwhm = max(2 * (float(x[k]) - t_half), 2 * _step(np, x))
+        tail = slice(k, y.size)
+        _, _, tau = _decay_guess(np, x[tail] - x[k], y[tail])
+        g = {"y0": base, "t0": t_half + fwhm / 4, "irf": fwhm}
+        if two:
+            g.update(A1=0.7 * peak, tau1=tau * 1.5, A2=0.3 * peak, tau2=max(tau / 5, fwhm / 4))
+            parts = [(g["A1"], g["tau1"]), (g["A2"], g["tau2"])]
+        else:
+            g.update(A=peak, tau=tau)
+            parts = [(peak, tau)]
+        curve = base + sum(a * _with_irf(np, x, g["t0"], t, fwhm) for a, t in parts)
+        with np.errstate(all="ignore"):
+            cost = float(np.sum((curve - y) ** 2))
+        if best is None or (math.isfinite(cost) and not cost >= best[0]):
+            best = (cost, g)
+    return best[1]
 
 
 def _exp_irf() -> Model:
@@ -641,6 +659,27 @@ def _biexp_irf() -> Model:
                  must=("tau1", "tau2"))
 
 
+def rabi_turn(f: float, phi: float, x_start: float, turns: float,
+              first: Optional[Tuple[float, float]] = None) -> float:
+    """Where a Rabi oscillation's fitted cosine, cos(2π f (x - x_start) + phi), has turned by `turns` half periods (1:
+    the π pulse, 0.5: π/2) since the extreme it starts at, the one nearest no pulse (x = 0): the fitted phase counted
+    in, as a pulse's rise shifts it. The half period alone put Erik's π pulse at 91.79 ns, where the fit's first
+    minimum lay at 97.6 ns. first: (x, level) of the shortest pulse, its level from the cosine's midline in amplitudes
+    ((y - y0)/A, 0 when within the noise). Points there over half an amplitude on the other side of the midline from
+    the cosine mean pulses that act late by over a quarter period: it starts at the next extreme of their side the
+    cosine reaches (the nearest to x = 0 was the other state, and a 40 ns π pulse read 14.2 ns, bright again)."""
+    w = 2 * math.pi * f
+    at0 = phi - w * x_start   # the cosine's phase at x = 0
+    k = round(at0 / math.pi)
+    if first is not None and abs(first[1]) > 0.5:
+        at = at0 + w * first[0]   # the cosine's phase at the shortest pulse
+        if first[1] * math.cos(at) <= 0:
+            k = math.ceil(at / math.pi)
+            if (k % 2 == 0) != (first[1] > 0):   # even k: a maximum of the cosine
+                k += 1
+    return ((k + turns) * math.pi - at0) / w
+
+
 def _damped_cosine() -> Model:
     def f(x: Any, p: Dict[str, Any]) -> Any:
         np = _np()
@@ -663,7 +702,11 @@ def _damped_cosine() -> Model:
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
         out = [("period", 1 / v["f"], xu)] if v["f"] else []
         if xu == "s" and v["f"]:
-            out.append(("half period (π time for Rabi)", 0.5 / v["f"], "s"))
+            out.append(("half period", 0.5 / v["f"], "s"))
+            lead = v.get("_y_first", v["y0"]) - v["y0"]   # the shortest pulse's level, from the midline
+            first = (v["_x_start"], lead / v["A"] if v["A"] and abs(lead) > 2 * v.get("_noise", 0.0) else 0.0)
+            out += [("π time for Rabi (the fit's first turn)", rabi_turn(v["f"], v["phi"], v["_x_start"], 1.0, first),
+                     "s"), ("π/2 time for Rabi", rabi_turn(v["f"], v["phi"], v["_x_start"], 0.5, first), "s")]
         return out
     return Model("damped_cosine", ("y0", "A", "f", "phi", "tau", "n"), f,
                  "y0 + A·exp(-((x - x_start)/tau)^n)·cos(2π f (x - x_start) + phi)", guess,
@@ -1034,10 +1077,11 @@ def _as_float(v: Any) -> Optional[float]:
 def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[str, Any]] = None,
         fix: Optional[Dict[str, Any]] = None, bounds: Optional[Dict[str, Any]] = None,
         extra: Optional[Dict[str, Any]] = None, x_unit: str = "", y_unit: str = "",
-        deadline: Optional[float] = None) -> Dict[str, Any]:
+        deadline: Optional[float] = None, power: bool = False) -> Dict[str, Any]:
     """Fit model to the points (x, y), y complex for a complex model; sigma: each point's one-sigma error (or one
-    number for all). start: starting values; fix: values held; bounds: {name: [low, high]}. Returns the result
-    (fit_text writes it out): values, errors, covariance, chi-squared, residuals and what to look out for."""
+    number for all). start: starting values; fix: values held; bounds: {name: [low, high]}. power: y is a line's
+    linear power (a trace in dB, 10^(dB/10)), which is never below zero. Returns the result (fit_text writes it out):
+    values, errors, covariance, chi-squared, residuals and what to look out for."""
     np = _np()
     start, fix, bounds = dict(start or {}), dict(fix or {}), dict(bounds or {})
     unknown = [k for k in list(start) + list(fix) + list(bounds) if k not in model.params]
@@ -1163,7 +1207,14 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     plain = np.abs(res) ** 2 if model.complex else res ** 2
     yy = np.abs(y - y.mean()) ** 2 if model.complex else (y - y.mean()) ** 2
     r2 = 1 - float(plain.sum()) / (float(yy.sum()) or 1e-300)
-    units = model.units(x_unit, y_unit) if model.name != "expression" else {}
+    if model.name != "expression":
+        units = model.units(x_unit, y_unit)
+    else:   # where the expression's form fixes them (x0 and w in x's unit): Priya's 'x0 4.00000e9' had none
+        from .units import model_units
+        try:
+            units = model_units(model.formula, model.params, x_unit or None, y_unit or None)
+        except Exception:   # the fit stands without its units
+            units = {}
     out: Dict[str, Any] = {
         "model": model.name, "formula": model.formula, "n": int(n), "dof": int(dof), "chi2": float(chi2),
         "chi2_red": float(red), "r2": float(r2), "weighted": sig is not None, "converged": bool(sol.converged),
@@ -1179,16 +1230,34 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
             lower[j] if p[j] <= lower[j] else upper[j]))
         out["params"].append({"name": k, "value": float(p[j]), "error": None if not math.isfinite(errs[j]) else
                               float(errs[j]), "unit": units.get(k, ""), "held": k in held, "at_bound": at_bound})
-    _warnings(np, out, sol, model, free, cov, no_start, res, sig)
+    _warnings(np, out, sol, model, free, cov, no_start, res, sig, y)
     _shape(np, out, model, xs)
     if model.derived:
-        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit)
+        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit, {
+            "_x_start": x0, "_y_first": float(np.real(y[0])), "_noise": math.sqrt(float(plain.mean()))})
     _significance(np, out, model, xs, y, sig)
     if model.name == "hall":   # after the significance: the density follows the same test
         _hall_density(out, x_unit, y_unit)
     if model.name in ("gl_hc2", "whh_hc2"):
         _field_unit(out, y_unit)
     out["failed"] = _failed(out, sol, model, xs)
+    if power and model.name in PEAK_MODELS and fitted.size and float(fitted.min()) < 0:
+        # a line's power below zero is no line, as analyze_run says: fit_run kept one without a word ("y0 = (-5.81 ±
+        # 0.37)e-4", Priya); within twice its error, the power there is only unresolved from zero
+        k = int(np.argmin(fitted))
+        lowest, grad = float(fitted[k]), np.zeros(len(free))
+        for col, j in enumerate(free):
+            h = 1e-6 * max(abs(p[j]), scale[j], 1e-300)
+            q = p.copy()
+            q[j] += h
+            grad[col] = (float(np.asarray(evaluate(q, xs[k:k + 1])).ravel()[0]) - lowest) / h
+        err = math.sqrt(max(float(grad @ cov @ grad), 0.0)) if len(free) else 0.0
+        said = "its power fits below zero (%s at x = %s)" % (fmt(lowest, err, y_unit), fmt(float(x[k]), None, x_unit))
+        if lowest < -2 * err:
+            out["failed"] = out["failed"] or "%s: a line's power is never negative, so these points in linear " \
+                                             "power are not this shape" % said
+        else:
+            out["warnings"].append("%s, within twice its error: drawn in dB, the fit has no value there" % said)
     return out
 
 
@@ -1333,7 +1402,7 @@ def _plain(np: Any, a: Any) -> Any:
 
 
 def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: List[int], cov: Any,
-              no_start: List[str], res: Any, sig: Any) -> None:
+              no_start: List[str], res: Any, sig: Any, y: Any) -> None:
     w = out["warnings"]
     if not sol.converged:
         w.append("the fit %s: its numbers are where it stopped, not a minimum" % (sol.message or "did not converge"))
@@ -1356,11 +1425,24 @@ def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: L
                     names[a], names[b], round(100 * abs(rho))))
     if out["weighted"]:
         red = out["chi2_red"]
-        if red > 3:
+        if red > 3:   # the errors stay the sigma's: said how far off they are if the sigma are (Kenji's half as large)
             w.append("reduced chi-squared %.3g: the residuals are larger than the sigma given (or the model misses "
-                     "something)" % red)
+                     "something); the errors above take the sigma as right, and scaled by √(reduced chi-squared), as "
+                     "a fit without sigma scales them, they would be %.2g times larger" % (red, math.sqrt(red)))
         elif red < 0.2:
             w.append("reduced chi-squared %.3g: the sigma given are larger than the scatter" % red)
+        s = np.asarray(sig, dtype=float).ravel() if sig is not None else np.zeros(0)
+        jitter = float(np.median(np.abs(np.diff(np.log(s))))) if s.size > 10 and np.all(s > 0) else 0.0
+        if jitter > 0.3:   # a sigma that follows the values is a relative error, no repeats' scatter: one sigma in dB,
+            with np.errstate(all="ignore"):   # which fit_run makes the power's at each point, was told it scattered
+                relative = float(np.median(np.abs(np.diff(np.log(s / np.abs(np.asarray(y).ravel()))))))
+            if relative <= 0.3:
+                jitter = 0.0
+        if jitter > 0.3:   # a standard deviation of 3 repeats: neighbours' differ by a factor of about 1.8
+            w.append("the sigma given scatter from point to point (neighbours' differ by a factor of %.2g, at the "
+                     "median), as the standard deviation of a few repeats does: the points whose sigma came out "
+                     "smallest weigh most, and the reduced chi-squared runs high; one sigma for all, or sigma "
+                     "smoothed along x, weighs the points fairly" % math.exp(jitter))
     if np.iscomplexobj(res):
         return
     signs = res > np.median(res)
@@ -1376,11 +1458,15 @@ def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: L
                      "misses part of the shape" % z)
 
 
-def _derived(np: Any, model: Model, p: Any, free: List[int], cov: Any, xu: str, yu: str) -> List[Dict[str, Any]]:
-    """The model's derived quantities, their errors propagated through the covariance (a numerical gradient)."""
+def _derived(np: Any, model: Model, p: Any, free: List[int], cov: Any, xu: str, yu: str,
+             points: Optional[Dict[str, float]] = None) -> List[Dict[str, Any]]:
+    """The model's derived quantities, their errors propagated through the covariance (a numerical gradient).
+    points: what of the points one needs besides the parameters: where x is counted from, for one said in the run's
+    own x (_x_start), the level at the first x (_y_first) and the residuals' rms (_noise), for a Rabi's start."""
     def at(q: Any) -> List[Tuple[str, float, str]]:
         try:
-            return model.derived(dict(zip(model.params, q)), xu, yu) if model.derived else []
+            return model.derived(dict(zip(model.params, q), **(points or {"_x_start": 0.0})), xu, yu) \
+                if model.derived else []
         except (ZeroDivisionError, ValueError, OverflowError):
             return []
     base = at(p)

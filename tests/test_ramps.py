@@ -290,8 +290,12 @@ measure: [tc.T_sample]
     assert {r["tc.setpoint"] for r in waiting} == {3, 5}
     rec = rundata.load(tmp_path / "runs" / report.run_id)
     assert [s["settled"] for s in rec.meta["stabilized"]] == [True, True] and rec.meta["stabilized"][1]["after_s"] >= 30
-    # the automatic analysis took the two settled points only: too few for a curve, though many more were logged
-    assert report.analysis["series"][0]["summary"] == "tc.T_sample: too few points to analyse (2 with numbers)"
+    # the automatic analysis took the two settled points only, though many more were logged: T_sample, the card's
+    # read-back of the swept set point, is checked against it there (UX test 2026-12-22: the engine passes the cards'
+    # read-backs), within the 20 mK it settled to, never the kelvins it was off while it waited
+    (s,) = report.analysis["series"]
+    assert s["kind"] == "tracking" and s["summary"].startswith("tc.T_sample is the read-back of tc.setpoint"), s
+    assert abs(s["results"][0]["num"]) < 0.02, s["results"]
 
 
 def test_near_waits_for_the_set_point_not_only_a_steady_reading(lab, make_engine, monkeypatch):

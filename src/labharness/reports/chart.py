@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..cards import thin
@@ -41,6 +41,15 @@ class Chart:
     series: List[Series]
     caption: str = ""          # e.g. "lorentzian fits dashed"
     summary: str = ""          # the plot's own result in words, rounded (a slide shows it beside the plot)
+    y_key: str = ""            # the y axis's quantity where the title names something else (a kept fit: R_xx)
+
+
+def y_title(chart: Chart, unit: str) -> str:
+    """The y axis's words: its quantity in its unit, after the title where that is something else (a kept fit's
+    plot read 'Kept fit "graphene_hBN30nm" (kΩ)', not R_xx: Mei)."""
+    if chart.y_key and chart.y_key != chart.title:
+        return "%s: %s" % (chart.title, axis_label(chart.y_key, unit))
+    return axis_label(chart.title, unit)
 
 
 @dataclass
@@ -105,6 +114,21 @@ def scale_of(values: Sequence[float], unit: str) -> Tuple[float, str]:
         k = math.floor(math.log10(big) + 1e-9)
         factor, shown = 10.0 ** k, ("×10%s %s" % (str(k).translate(_SUPER), unit)).strip()
     return factor, shown
+
+
+# seconds below 1000 stay seconds; more go to the clock's units, each up to twice its next (a cooldown in hours)
+CLOCK = ((2 * 3600.0, "min", 60.0), (2 * 86400.0, "h", 3600.0), (math.inf, "d", 86400.0))
+
+
+def clocked(chart: Chart) -> Chart:
+    """chart, its x axis in minutes, hours or days where it is seconds an SI prefix would show in ks (a 10 h
+    cooldown read 'time (ks)', 0 to 36: Ngozi)."""
+    big = max((abs(x) for s in chart.series for x in s.xs if _finite(x)), default=0.0)
+    if chart.x_unit != "s" or big < 1e3:
+        return chart
+    unit, f = next((u, f) for top, u, f in CLOCK if big < top)
+    return replace(chart, x_unit=unit, series=[replace(s, xs=[x / f if _finite(x) else x for x in s.xs])
+                                               for s in chart.series])
 
 
 def tick_labels(values: List[float], factor: float) -> List[str]:
@@ -200,7 +224,7 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             colors.append(PALETTE[k % len(PALETTE)])
             k += 1
 
-    title = axis_label(chart.title, y_shown)
+    title = y_title(chart, y_shown)
     top = font * 1.8
     legend: List[Tuple[str, str, bool, Point]] = []
     show_legend = multi or any(s.fit for s in chart.series)
@@ -266,6 +290,8 @@ class Table:
     header: List[str]
     rows: List[List[str]] = field(default_factory=list)
     title: str = ""
+    r2: Optional[float] = None   # the fit's R² where a fit gave its values: a poor one leads nothing (picks)
+    key: str = ""              # the reading where the title names it otherwise (a chain's R_xx is lockin.X)
 
 
 def plot_title(chart: Chart) -> str:
@@ -286,38 +312,78 @@ def matching(chart: Chart, tables: List[Table]) -> Optional[Table]:
 # a curve of no shape lead nothing
 LEADS = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3, "dark spot": 3, "relaxation": 2,
          "quadratic": 2, "linear": 1, "structured map": 1}
+ACCEPTED = 4    # an accepted fit's weight: above every kind's (LEADS)
+POOR = 0.5      # a fit's R² below which its values lead nothing, as a steady level doesn't: a line through noise
+GUARDED = -1.0  # the weight of a guard's or a read-back's result, where the run has nothing else (weighed)
 _TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the accepted fit)?$")
 
 
-def picks(tables: Sequence[Table], guards: Sequence[str] = ()) -> List[Tuple[str, str, str]]:
+def picks(tables: Sequence[Table], guards: Sequence[str] = (),
+          settling: Sequence[str] = ()) -> List[Tuple[str, str, str]]:
     """A run's key numbers as (value, name, quantity), the main ones first: each fitted quantity's first result (a
     centre, a slope), then their others; a steady signal gives its mean, one with no signal above its noise nothing.
     Only the run's own fits, one curve each: an accepted fit's first, then the most telling curve's (as the
     assessment leads); never a read-back's tracking of its set value, nor a lock-in's Y beside its X (Tomás's '-0.222
     fT largest difference from the set value' and Mei's lockin.Y centre led reports: 2026-12-22). A parabola's
     change across the sweep leads its vertex (+108 % at 2 T, not the 9.691 µV minimum: Adeyemi). guards: the readings
-    the run guarded on (meta "guards": a gate's leakage), left out unless nothing else has results (Mei's smu.I slope
-    came second, after the Dirac peak's centre: review, 2026-12-22)."""
-    def kind(t: Table) -> Tuple[str, str, bool]:
-        m = _TITLE.match(t.title)
-        return (m.group("y"), m.group("kind"), bool(m.group("accepted"))) if m else \
-            (t.title.split(" (")[0], "", False)
-    own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"]
-           and not t.title.startswith(("Kept fit", "Other fits")) and kind(t)[1] not in ("flat", "tracking", "none")]
-    ys = {kind(t)[0] for t in own}
-    own = [t for t in own if not (kind(t)[0].endswith(".Y") and kind(t)[0][:-1] + "X" in ys)]   # X leads Y
-    unguarded = [t for t in own if kind(t)[0] not in guards]
-    own = unguarded or own   # a leakage test's own result is its guard's
-    own.sort(key=lambda t: (not kind(t)[2], -LEADS.get(kind(t)[1], 0)))   # stable: the analysis' order otherwise
-    firsts: List[Tuple[str, str, str]] = []
-    rest: List[Tuple[str, str, str]] = []
+    the run guarded on (meta "guards": a gate's leakage) or that read back what it set, left out unless nothing else
+    has results (Mei's smu.I slope came second, after the Dirac peak's centre: review, 2026-12-22). settling: the
+    read-backs of settings it held that were still settling (the analysis' unsettled), left out always (a gate test's
+    key result was its cooling thermometer's '1/e over 1.44 V' beside the leakage's step). A fit whose R² is below
+    POOR leads after the others, a steady level's too (Kenji's quadrature slope at R² 0.12)."""
+    return [p[:3] for p in weighed(tables, guards, settling)]
+
+
+def table_kind(t: Table) -> Tuple[str, str, bool]:
+    """A results table's quantity, the analysis' kind of curve and whether it is the accepted fit, by its title
+    ("lockin.X vs smu.V (peak), the accepted fit")."""
+    m = _TITLE.match(t.title)
+    return (m.group("y"), m.group("kind"), bool(m.group("accepted"))) if m else (t.title.split(" (")[0], "", False)
+
+
+def table_weight(t: Table) -> float:
+    """How telling a results table's values are: ACCEPTED for an accepted fit's, its kind's LEADS (3 a line's centre,
+    2 a time constant, 1 a slope), 0 for a steady level, -0.5 for a poor fit's (R² below POOR)."""
+    if table_kind(t)[2]:
+        return ACCEPTED
+    return -0.5 if t.r2 is not None and t.r2 < POOR else LEADS.get(table_kind(t)[1], 0)
+
+
+def table_key(t: Table) -> str:
+    """The reading a results table is of: by the reading, never its chain's name (titled R_xx, a lock-in's X let its Y
+    lead again: review)."""
+    return t.key or table_kind(t)[0]
+
+
+def own_results(t: Table) -> bool:
+    """A table of the run's own analysis that found something: not a kept fit's, nor a curve of no signal or a
+    read-back's tracking."""
+    return not t.title.startswith(("Kept fit", "Other fits")) and table_kind(t)[1] not in ("flat", "tracking", "none")
+
+
+def weighed(tables: Sequence[Table], guards: Sequence[str] = (),
+            settling: Sequence[str] = ()) -> List[Tuple[str, str, str, float]]:
+    """picks, each with how telling it is (table_weight), GUARDED for a guard's or a read-back's (only where nothing
+    else has results), and never a settling read-back's. A report of several runs leads with the heaviest
+    (pdf.key_numbers)."""
+    own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"] and own_results(t)
+           and table_key(t) not in settling]
+    ys = {table_key(t) for t in own}
+    own = [t for t in own if not (table_key(t).endswith(".Y") and table_key(t)[:-1] + "X" in ys)]   # X leads Y
+    unguarded = [t for t in own if table_key(t) not in guards]
+    fallback = not unguarded   # a leakage test's own result is its guard's
+    own = unguarded or own
+    own.sort(key=lambda t: -table_weight(t))   # stable: the analysis' order otherwise
+    firsts: List[Tuple[str, str, str, float]] = []
+    rest: List[Tuple[str, str, str, float]] = []
     for t in own:
         quantity = t.title.split(" vs ")[0].split(" (")[0].strip()
         rows = [r for r in t.rows if len(r) > 1 and r[1] not in ("", "-")]
-        if kind(t)[1] == "quadratic":
+        if table_kind(t)[1] == "quadratic":
             rows.sort(key=lambda r: not str(r[0]).startswith("change at "))
         main = [r for r in rows if r[0] not in SECONDARY] or [r for r in rows if r[0] == "mean"]
+        w = GUARDED if fallback else table_weight(t)
         if main:
-            firsts.append((main[0][1], main[0][0], quantity))
-            rest += [(r[1], r[0], quantity) for r in main[1:]]
+            firsts.append((main[0][1], main[0][0], quantity, w))
+            rest += [(r[1], r[0], quantity, w) for r in main[1:]]
     return firsts + rest

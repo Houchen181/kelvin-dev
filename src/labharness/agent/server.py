@@ -483,13 +483,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         person approves, changes an instrument's limits, marks an instrument Kelvin added or a draft card reviewed,
         protects a device, sets up instruments, queues runs, keeps skills; what auto mode allows; quick starts (a first
         gate sweep with a lock-in, the lab's own scripts, a lab set up by its PI). Look it up before telling a person
-        where to click."""
-        return guide.search(question)
+        where to click. A question naming one of the lab's instruments is pointed to describe_instrument first, which
+        has this lab's own rules for it."""
+        return guide.search(question, instruments=list(rt.lab.instruments))
 
     @server.tool(annotations=READ, structured_output=False)
     def lab_status() -> str:
-        """Every instrument's current values. * marks drives away from their safe value. An instrument a run (or
-        another change in progress) uses isn't asked meanwhile: its latest values, with how old each is."""
+        """Every instrument's current values, after a line that says what is away from safe now (what reaches the
+        sample, then a field, a temperature or a position by its reading) or that nothing is. * marks each setting away
+        from its safe value, also one that acts on nothing now (a rate, a level whose output is off). An instrument a
+        run (or another change in progress) uses isn't asked meanwhile: its latest values, with how old each is."""
         return at_most("the lab's instruments", rt.lab_status)
 
     @server.tool(annotations=READ, structured_output=False)
@@ -532,10 +535,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return [Image(data=png, format="png"), text] if png else [text]
 
     @server.tool(annotations=ACT, structured_output=False)
-    def save_sequence(text: str) -> str:
-        """Keep a written pulse sequence (YAML) under its name, checked, so a generator plays it: set the generator's
-        sequence to that name (none: its protocol), then running on, which a person approves with the timing drawn on
-        the card. The syntax:
+    def save_sequence(sequence: str) -> str:
+        """Keep a written pulse sequence (sequence: its YAML text, as show_sequence takes it) under its name, checked,
+        so a generator plays it (saving names no generator): set the generator's sequence to that name (none: its
+        protocol), then running on, which a person approves with the timing drawn on the card. The syntax:
             sequence: xy4                   # its name
             let: { spacing: tau / 4 }       # names from the generator's times (tau, t_pi, t_laser, t_gate, t_wait)
             steps:                          # in order; each starts where the one before ended
@@ -550,7 +553,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
         Channels are laser, mw, gate and any other the generator's wiring names (mw_x, mw_y for phases through
         their own paths; every mw... channel counts as microwave for heating). A plan sweeps the generator's times
         (tau...) as with a protocol, and every value is checked before the run."""
-        return rt.save_sequence(text)
+        return rt.save_sequence(sequence)   # named as show_sequence's: "text" failed the natural call after it
 
     @server.tool(annotations=READ, structured_output=False)
     def get_value(instrument: str, parameter: str) -> str:
@@ -1283,7 +1286,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
     def queue_start(dry_run: bool = False) -> str:
         """Start the queue: check every waiting item, ask a person once for every drive range they use, then run
         them one after another in the background. dry_run: true only rehearses the whole queue in order on the
-        simulated lab (when the person asks, or to say how long it takes); the queue does not start."""
+        simulated lab (when the person asks, or to say how long it takes): each item's time, its scripts rehearsed as
+        run_script's dry_run rehearses one, what would fail; the queue does not start."""
         return rt.queue_start(dry_run=bool(dry_run))
 
     @server.tool(annotations=ACT, structured_output=False)
@@ -1423,9 +1427,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "parameters; the run's columns may appear too). x, y: columns or expressions of them (default: the "
         "innermost swept axis and the first reading); a trace column fits one point's trace (row, default the "
         "last). where: a condition on the points; x_range: [low, high]; sigma: each point's error (a column, an "
-        "expression or one number), which weights the fit; start: starting values; fix: values held; bounds: "
-        "{name: [low, high]}. phase: the phase column or trace for resonator (y: its magnitude, dB or linear). "
-        "x_values and y_values: numbers you give instead of a run's (Hc2 against T from several runs). A resonance "
+        "expression or one number, in y's own unit), which weights the fit; start: starting values; fix: values "
+        "held; bounds: {name: [low, high]}. phase: the phase column or trace for resonator (y: its magnitude, dB or linear). "
+        "x_values and y_values: numbers you give instead of a run's (Hc2 against T from several runs). x_unit, "
+        "y_unit: their units; for a run's columns, the units to fit them in (converted: mT asked as T is divided by "
+        "1000). A resonance "
         "recorded in dB is fitted on linear power. A fit that finds nothing a flat line doesn't says 'not "
         "significant'; one that failed (no convergence, parameters the data can't fix) says FAILED and is kept only "
         "with keep: true, marked failed. name: what to keep it as; keep: false only looks."
@@ -1523,8 +1529,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         with Kelvin's packages (numpy, h5py; scipy, lmfit and matplotlib only if installed: the answer says), in a
         fresh folder that is the only place it may write. runs: the run ids it may read ('last' by default); in the
         code, runs[id] (or run, the first) gives data[key] (a column, or a trace as points x samples), units, meta,
-        x(key) for a trace's x values and fits; plot((x, y, 'label'), ..., title=..., y_log=True) draws a figure
-        without matplotlib; np is numpy. What it prints, and the PNG pictures it saves, come back. It can't reach
+        x(key) for a trace's x values and fits; plot((x, y, 'label', yerr), ..., title=..., x_label=..., y_label=...,
+        y_log=True) draws a figure without matplotlib (yerr: error bars; name the axes of numbers that aren't a run's
+        own columns); np is numpy. What it prints, and the PNG pictures it saves, come back. It can't reach
         the instruments, the network, other programs or files outside its folder and those runs; it is stopped at
         timeout_s (at most 600) and by Stop. It guards against mistakes, not against code written to get around
         it. Report its numbers, never redo them by hand."""
@@ -1741,7 +1748,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         today, yesterday, or a while ago such as 2h; default the last 24 h), in this computer's wall-clock time,
         never the simulated lab's. Each line says who: a signed-in person and where they answered, Kelvin's AI, a
         queue or a plan. who: only that actor (a name, agent, human, phone...); kinds: approvals, stops, runs,
-        settings, alarms, lab, people, or event types, comma-separated. Use it rather than inferring who did what."""
+        settings, alarms, lab, people, or event types, comma-separated (a sweep's steps are one line, unless kinds
+        is settings alone). Use it rather than inferring who did what."""
         return rt.activity(since, until, who, kinds, limit)
 
     @server.tool(annotations=ACT, structured_output=False)
@@ -1834,6 +1842,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         print("Kelvin: --scripts %s" % note, file=sys.stderr, flush=True)
     runtime.scripts_folders = lambda: list(folders)
     runtime.scripts_python = lambda: args.scripts_python
+    runtime.scripts_added = "a person starts kelvin-mcp with --scripts <folder> (again for each other one)"
     from .. import envs
     envs.cleanup()
     envs.attach(envs.DRIVERS)   # makers' packages Kelvin installed for its built-in drivers (envs.py)

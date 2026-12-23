@@ -64,7 +64,8 @@ def test_the_persons_model_with_a_window_weights_and_a_held_parameter(rt):
                                 start={"y0": 0, "A": 4e-5, "c": 1.4, "w": 1}, fix={"y0": 0}, x_range=[0.5, 2.5],
                                 sigma=2e-7, keep=False)
     assert "expression fit" in text and "window: 41 of 61 points with x in [0.5, 2.5]" in text
-    assert "y0 = 0 (held)" in text and "weighted by the sigma given" in text and "kept" not in text
+    # y0 in y's unit, as the expression's form fixes it (2026-12-22: an expression's parameters had none)
+    assert "y0 = 0 V (held)" in text and "weighted by the sigma given" in text and "kept" not in text
     _, text = datatools.fit_run(rt, "last", "a + b*x", y="smu.I", where="smu.V > 1", keep=False)
     assert "window: 40 of 61 points where smu.V > 1" in text
     with pytest.raises(datatools.ToolError, match="no parameter"):

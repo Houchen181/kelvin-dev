@@ -49,7 +49,7 @@ def test_a_legacy_log_in_kohm_is_drawn_in_ohms_and_found_as_a_resistance(rt, tmp
     assert "%s (Ω)" % r in text and "y from 501.6 to 614" in text, text   # 0.5016 to 0.6140 kOhm
     temp = "collab_2009_film_b7_rt.temperature"   # T (K): not .t, beside Kelvin's own t
     _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "collab_2009_film_b7_rt.r", "unit": "kOhm"}])
-    assert "(kOhm)" in text and "y from 0.4" in text, text
+    assert "(kΩ)" in text and "y from 0.4" in text, text   # asked as kOhm, spelled as kΩ
     _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "collab_2009_film_b7_rt.r"},
                                        {"run": us, "x": "us_partner_log_b7.temperature", "y": r, "unit": "Ω"}])
     assert "different units" not in text, text
@@ -358,7 +358,7 @@ def test_a_temperatures_t_is_temperature_never_t_beside_kelvins_own(rt, tmp_path
     stays t."""
     old = imported(rt, tmp_path, "collab_2009_film_B7_RT.csv", OHM_LOG)
     assert rt.run_data(old, max_rows=3).split("\n")[1] == \
-        "i,t,date,collab_2009_film_b7_rt.temperature,collab_2009_film_b7_rt.r"
+        "i,t,time,collab_2009_film_b7_rt.temperature,collab_2009_film_b7_rt.r"   # Date,Time: named for its clock
     (tmp_path / "cool.csv").write_text("T (K),R (Ohm)\n300,100\n200,80\n100,60\n", encoding="utf-8")
     from labharness import imports
     t = imports.read(tmp_path / "cool.csv")

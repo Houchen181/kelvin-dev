@@ -47,6 +47,7 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     import yaml
     from .agent.runtime import event_line
     from .reports import Collector
+    from .reports.collect import planned_of, points_text
     rec = rundata.load(run_dir, with_rows=False)   # its record without its points: quick for any size of run
     meta = rec.meta
     try:
@@ -63,7 +64,8 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     out.append("when (this computer's clock): %s to %s%s" % (
         _when(meta.get("started")), _when(meta.get("finished")) if meta.get("finished") else "still running",
         ", %s s measured" % meta["duration_s"] if meta.get("duration_s") is not None else ""))
-    out.append("points: %s of %s" % (meta.get("points", "?"), meta.get("planned_points", "?")))
+    # as reports count them: a ramp's with no estimate, a script's, are no count ("51 of 1": Okafor)
+    out.append("points: %s" % points_text(meta.get("points", "?"), planned_of(meta, plan)))
     who = [("started by", meta.get("operator")), ("signed-in person", meta.get("user")),
            ("project", meta.get("project_name")), ("device", meta.get("device_name"))]
     out.append("; ".join("%s %s" % (k, v) for k, v in who if v))
@@ -96,7 +98,7 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
         out.append("  %s (settings the plan left as they were): %s" % (name, values))
     setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
     if setup:
-        out.append("  set by the plan: " + "; ".join("%s %s" % (k, c._show(k, v)) for k, v in setup.items()))
+        out.append("  set by the plan: " + "; ".join("%s %s" % (k, c._show(k, v, True)) for k, v in setup.items()))
     sweep = c._sweep_lines(plan)
     if sweep:
         out.append("  swept: " + "; ".join(sweep))
@@ -177,18 +179,20 @@ def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dic
             "started it" if own else "covered it", _ask(queue))))
     for e in events:
         wall = str(e.get("wall", ""))
-        if not (t0 <= wall <= t1) or e.get("type") not in RUN_EVENTS:
-            continue
+        if not (t0 <= wall <= t1) or e.get("type") not in RUN_EVENTS or e is own or e is queue:
+            continue   # its own card and its queue's once listed again as asked while it ran (Alex, 2026-12-22)
         out.append((wall, _ask(e) if e.get("type") == "ask" else _who(e) + event_line(e)[9:]))
     return ["%s %s" % (_when(w)[11:], text) for w, text in sorted(out, key=lambda x: x[0])]
 
 
 def _ask(e: Dict[str, Any]) -> str:
-    first = str(e.get("request", "")).splitlines()[0] if e.get("request") else "?"
-    note = str(e.get("note") or "")
-    said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer"), " (%s)" % note if note
-                                                                       else "")
-    return "%s: %s; asked by %s" % (first, said, e.get("by") or "?")
+    """A card as the record keeps it: its title and what it asked where the title says no more (gate.card_said: a
+    drive change's change, without its ramp and guard; a stopped plan's on_abort once read 'asks: change smu?' alone:
+    Sam, 2026-12-22), its answer and who asked."""
+    from .gate import answer_said, card_said
+    title, item = card_said(e.get("request")) if e.get("request") else ("?", "")
+    item = item.split("; ")[0]   # a raw command's own ;-chain stays whole
+    return "%s%s: %s; asked by %s" % (title, " " + item if item else "", answer_said(e), e.get("by") or "?")
 
 
 def _who(e: Dict[str, Any]) -> str:
@@ -259,7 +263,8 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     (a name, agent, human, phone...); kinds: groups (approvals, stops, runs, settings, alarms, lab, people,
     computer) or event types, comma-separated. hidden(event): unshared work the reader may not see, left out and
     counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
-    kinds asks for settings: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22)."""
+    kinds asks for settings alone: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22), and
+    asking for approvals, stops, lab, people and settings gave her 118 events, most of them one sweep's steps."""
     from .agent.runtime import event_line
     now = now or datetime.now()
     t0 = when(since, now) or now - timedelta(hours=24)
@@ -288,7 +293,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         t0.strftime("%Y-%m-%d %H:%M"), t1.strftime("%Y-%m-%d %H:%M"), ", by %s" % who if needle else "",
         ", %s" % kinds if wanted else "", len(picked), "" if len(picked) == 1 else "s")
     limit = max(1, min(int(limit or 60), 400))
-    groups = _steps_together(picked) if not wanted & {"command"} else [[e] for e in picked]
+    groups = _steps_together(picked) if wanted != {"command"} else [[e] for e in picked]
     shown = groups[-limit:]
     lines = [head]
     if left:
@@ -319,8 +324,11 @@ _STEP = re.compile(r"^(\S+) (.+?) → (.+?)(?:, [^,(]*)?( \([^)]*\))?$")
 
 
 def _steps_together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
-    """The events, a plan's steps of one drive in a row (a ramp's, a sweep's: set by the same plan, each from where
-    the one before ended, the same way and for the same reason) as one group, each other event alone."""
+    """The events, a plan's (or a script's) steps of one drive in a row (a ramp's, a sweep's: set by the same plan,
+    each from where the one before ended, the same way and for the same reason) as one group, each other event
+    alone. A setting read from a raw command keeps its line, with the command: its words begin with it ("raw 'SOUR:VOLT
+    0.1' → smu.V 0 V → 100 mV"), and a script's ramp so sent read "raw 'SOUR:VOLT 0.1' → smu.V 300 mV → 400 mV in 4
+    steps" for 0 V → 400 mV."""
     def way(e: Dict[str, Any]) -> Any:
         a, b = e.get("before"), e.get("value")
         return (b > a) - (b < a) if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)) \
@@ -329,9 +337,10 @@ def _steps_together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any
     for e in events:
         last = out[-1][-1] if out else None
         step, before = _STEP.match(str(e.get("message") or "")), _STEP.match(str((last or {}).get("message") or ""))
-        if last is not None and step and before and e.get("type") == last.get("type") == "command" and \
+        if last is not None and step and before and not e.get("command") and not last.get("command") and \
+                e.get("type") == last.get("type") == "command" and \
                 e.get("action") == last.get("action") == "set" and e.get("target") == last.get("target") and \
-                e.get("by") == last.get("by") and str(e.get("by") or "").startswith("plan:") and \
+                e.get("by") == last.get("by") and str(e.get("by") or "").startswith(("plan:", "script:")) and \
                 e.get("before") == last.get("value") and way(e) == way(last) is not None and \
                 step.group(4) == before.group(4):
             out[-1].append(e)

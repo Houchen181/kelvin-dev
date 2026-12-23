@@ -1,8 +1,9 @@
 """A run's data as files other programs open, written by code (never copied through a model, which once took 100 s
 for 164 rows, rounded to 6 digits): CSV, Excel and NumPy.
 
-    data.csv        one row per point: i, t, each swept axis and each reading, units in the header ("smu.V (V)");
-                    a trace column gives each point's number of samples, a camera column where its frame is
+    data.csv        one row per point: i, t, each swept axis and each reading, units in the header ("smu.V (V)"),
+                    then the readings the run's measurement chain names (R_xx, in Ω); a trace column gives each
+                    point's number of samples, a camera column where its frame is
     <trace>.csv     each trace column, one line per sample: i, the swept axes, x and y (vna.S21.csv)
     data.xlsx       the same as sheets (data, one per trace, and run: what was swept and measured, units, the
                     assessment)
@@ -81,6 +82,38 @@ class Table:
                        any(isinstance(r.get(k), str) and ("frames/" in r[k]) for r in rows)]
         self.scalars = [k for k in keys if k not in aux and k not in self.traces]
         self.rows = rows
+        self.derived = self._chain(keys)
+        self.scalars += list(self.derived)
+
+    def _chain(self, keys: List[str]) -> Dict[str, List[Optional[float]]]:
+        """The readings the run's measurement chain names (R_xx = lockin.X / gain / I), in ohms at each point, as its
+        reports, fits and plots give them (datatools.chain_columns): a collaborator's data.csv once lacked the R_xx
+        every figure showed, and they redid the V/I by hand (Ngozi)."""
+        from .chain import derived_readings
+        meta = self.rec.meta
+        try:
+            derive = derived_readings(meta.get("chain"), meta.get("setup"), (self.rec.snapshots or {}).get("start"),
+                                      self.rec.columns.get("measures"))
+        except (TypeError, ValueError, KeyError):
+            return {}
+        out: Dict[str, List[Optional[float]]] = {}
+        for key, d in derive.items():
+            factor, name, unit, how = d
+            if key not in self.scalars or name in keys or name in out:
+                continue
+            source, used = getattr(d, "source", ""), getattr(d, "value", 0.0)
+            own = [_number(r.get(source)) for r in self.rows]
+            swept = bool(used) and len({v for v in own if v is not None}) > 1   # each point over its own current
+            values: List[Optional[float]] = []
+            for r, o in zip(self.rows, own):
+                v = _number(r.get(key))
+                if v is None or (swept and not o):
+                    values.append(None)
+                else:
+                    values.append(v * factor * (used / o if swept else 1.0))
+            out[name] = values
+            self.info[name] = {"unit": unit, "role": "derived", "quantity": "resistance", "how": how}
+        return out
 
     def unit(self, key: str) -> str:
         return (self.info.get(key) or {}).get("unit", "")
@@ -91,12 +124,16 @@ class Table:
             return "%s (samples)" % key
         return "%s (%s)" % (key, unit) if unit else key
 
+    def value(self, n: int, key: str) -> Any:
+        """Point n's value of a scalar column: its own, or the chain's reading worked out from it."""
+        return self.derived[key][n] if key in self.derived else self.rows[n].get(key)
+
     def cells(self) -> Iterator[List[Any]]:
         """Each point's scalar values (a trace as its length)."""
-        for r in self.rows:
+        for n in range(len(self.rows)):
             out = []
             for k in self.scalars:
-                v = r.get(k)
+                v = self.value(n, k)
                 out.append(len(v) if isinstance(v, list) else v)
             yield out
 
@@ -131,7 +168,9 @@ class Table:
             out.append(("column " + k, ", ".join(x for x in (i.get("role"), i.get("unit"), i.get("quantity"),
                                                               "trace" if k in self.traces else "",
                                                               "camera frames (in data.npz and run.h5)"
-                                                              if k in self.frames else "") if x)))
+                                                              if k in self.frames else "",
+                                                              "from the measurement chain: " + i["how"]
+                                                              if i.get("how") else "") if x)))
         out.append(("exported", datetime.now().isoformat(timespec="seconds")))
         return out
 
@@ -290,7 +329,7 @@ def write_npz(folder: Path, table: Optional[Table] = None, path: Optional[Path] 
     t = table or Table(folder)
     arrays: Dict[str, Any] = {}
     for k in t.scalars:
-        vals = [r.get(k) for r in t.rows]
+        vals = [t.value(n, k) for n in range(len(t.rows))]
         if all(v is None or isinstance(v, (int, float)) for v in vals):
             arrays[k] = np.array([np.nan if v is None else float(v) for v in vals], dtype=float)
         elif k not in t.frames:

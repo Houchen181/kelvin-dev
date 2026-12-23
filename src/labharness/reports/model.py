@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Tuple
+from typing import Any, List, Optional, Tuple
 
 from .chart import Chart, Table
+
+Drawing = Tuple[float, float, List[Any]]   # a drawing as pulses lays one out: width, height, its operations
 
 
 @dataclass
@@ -17,6 +19,7 @@ class RunPart:
     points: str                       # "63 of 63"
     operator: str
     reason: str = ""
+    at: str = ""                      # when its data was taken (ISO): an import's by its file, as when says
     device: str = ""                  # the sample measured, if one was mounted
     project: str = ""                 # its project ("General" outside every project)
     protection: List[str] = field(default_factory=list)   # the device protection in force while it ran, in words
@@ -35,10 +38,13 @@ class RunPart:
     conditions: List[Tuple[str, str]] = field(default_factory=list)   # instrument, its values at the start
     away: List[str] = field(default_factory=list)                     # drives away from safe at the start
     found: List[Tuple[str, str]] = field(default_factory=list)        # the plan's instruments: settings it left alone
+    timing: List[str] = field(default_factory=list)                   # the pulse sequence it played, every edge
+    drawing: Optional[Drawing] = None                                 # that sequence drawn, as its card drew it
     changes: List[str] = field(default_factory=list)                  # drives that ended somewhere else
     unread: List[str] = field(default_factory=list)                   # drives the end couldn't read: where, unknown
     events: List[Tuple[str, str]] = field(default_factory=list)       # time, approvals, trips, alarms
-    guards: List[str] = field(default_factory=list)   # the readings it guarded on (a gate's leakage), never its result
+    guards: List[str] = field(default_factory=list)   # its guards (a leakage), read-backs of its settings: no results
+    settling: List[str] = field(default_factory=list)   # read-backs of what it held, still settling: never its result
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also

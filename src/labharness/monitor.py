@@ -130,6 +130,14 @@ def _at(t: Optional[float]) -> str:
     return time.strftime("%H:%M", time.localtime(t)) if t else "?"
 
 
+def _day_at(t: Optional[float]) -> str:
+    """A wall time with its day when that isn't today: 23:40, or 2026-12-20 23:40 (an alarm kept across a restart)."""
+    if not t:
+        return "?"
+    today = time.localtime(t)[:3] == time.localtime()[:3]
+    return time.strftime("%H:%M" if today else "%Y-%m-%d %H:%M", time.localtime(t))
+
+
 def switch_words(inst: Any, spec: Any) -> str:
     """The switch a set point reaches the sample through, when it may be why the reading doesn't get there: "tc.
     heater_range is off, so nothing drives T_sample there", or "tc.heater_range is only low: a higher range may be
@@ -420,8 +428,15 @@ class Monitor:
     def lines(self, most: int = 5) -> List[str]:
         """The alarms a person should hear of, for lab_status and the watches tool: those on, then the latest that went
         up and cleared while nobody looked (at most `most` of them, and how many more)."""
-        out = ["ALARM: %s%s%s" % (a.text, " (%s)" % "; ".join(a.actions) if a.actions else "",
-                                  " (%d times)" % a.count if a.count > 1 else "") for a in self.active()]
+        # when it went up, and why a latched one is still here: a wait that gave up hours before topped every
+        # lab_status, after the queue had gone on and ended cleanly, with nothing to say it was old. Its day, when not
+        # today (one kept across a restart); a repeat, its first time and its last (it may have cleared between)
+        out = ["ALARM: %s%s; %s%s" % (
+            a.text, " (%s)" % "; ".join(a.actions) if a.actions else "",
+            "up since %s" % _day_at(a.raised) if a.count == 1 else "went up %d times, first at %s, last at %s" % (
+                a.count, _day_at(a.raised), _day_at(a.latest)),
+            ", and it stays until a person says Got it (the portal's notice row), whatever the readings "
+            "do now" if a.latched else "") for a in self.active()]
         unseen = self.unseen()
         out += ["ALARM (cleared, nobody has said Got it yet): %s" % a.line() for a in unseen[:most]]
         if len(unseen) > most:

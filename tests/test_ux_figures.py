@@ -94,13 +94,16 @@ def test_a_fit_kept_after_the_analysis_panes_scale_is_drawn_at_its_curves_scale(
 def test_a_unit_given_to_a_unitless_expression_is_its_values_unit_as_they_are(rt):
     """Kenji: unit µV on an average of unitless columns gave a pV axis, off by 10^6, without a word."""
     run = ran(rt, GATE)
-    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X + 0", "unit": "µV"}])
-    assert "Plot: lockin.X + 0 (µV) vs smu.V (V)" in text
-    assert "lockin.X + 0 has no unit of its own: its values are taken to be in µV" in text
-    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X + 0", "unit": "V"}])   # in V: shown in µV
-    assert "Plot: lockin.X + 0 (µV) vs smu.V (V)" in text and "taken to be in V as they are" in text
+    # lockin.X * 1.5: a number that may carry a unit of its own, so its unit can't be told (units.of)
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X * 1.5", "unit": "µV"}])
+    assert "Plot: lockin.X * 1.5 (µV) vs smu.V (V)" in text
+    assert "lockin.X * 1.5 has no unit of its own: its values are taken to be in µV" in text
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X * 1.5", "unit": "V"}])   # in V: shown in µV
+    assert "Plot: lockin.X * 1.5 (µV) vs smu.V (V)" in text and "taken to be in V as they are" in text
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X", "unit": "µV"}])   # a column's unit converts
     assert "Plot: lockin.X (µV) vs smu.V (V)" in text and "no unit of its own" not in text
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X + 0", "unit": "µV"}])   # and an expression's own
+    assert "Plot: lockin.X + 0 (µV) vs smu.V (V)" in text and "no unit of its own" not in text
 
 # ------------------------------------------------------------------ F3: repeats and there-and-back sweeps
 
@@ -271,8 +274,9 @@ def test_each_kept_fit_takes_its_curves_color_and_name_and_the_legend_its_style(
     assert curves[1].color == curves[0].color != curves[2].color == curves[3].color
     ops = plotting.layout(drawn[-1])[0]
     at = {op[3]: i for i, op in enumerate(ops) if op[0] == "text"}
-    assert ops[at["first"] - 1][0] == "dots" and ops[at["first lorentzian fit (peak)"] - 1][0] == "line"
-    assert ops[at["first lorentzian fit (peak)"] - 1][4] is True   # dashed
+    # each fit in its curve's color: one dashed "fits" in the legend says them all (Ngozi, 2026-12-22, second round)
+    assert ops[at["first"] - 1][0] == "dots" and ops[at["fits"] - 1][0] == "line"
+    assert ops[at["fits"] - 1][4] is True and "first lorentzian fit (peak)" not in at   # dashed
 
 # ------------------------------------------------------------------ F7, F8: a trace per row; the range asked for
 
