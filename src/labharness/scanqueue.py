@@ -747,13 +747,9 @@ class ScanQueue:
         # a guard's trip is one of them (monitor.Monitor.from_gate); so is an alarm that went up before and again now
         raised = sorted((a for a in alarms if (getattr(a, "last", None) or getattr(a, "raised", 0)) >= started),
                         key=lambda a: a.raised)
-
-        def alarm_said(a: Any) -> str:   # the words an item's line said already: named by that item
-            by = next(((n, i) for n, i in ran + unstarted if a.text and a.text == _why(i.message)), None)
-            return a.text if by is None else "the alarm #%d %s stopped on, as above" % (by[0], by[1].name)
         lines.append("Alarms while it ran: " + "; ".join(
-            "%s %s%s (%s)" % (_at(a.raised), alarm_said(a), " (%d times)" % a.count if getattr(a, "count", 1) > 1
-                              else "", "cleared %s" % _at(a.cleared) if a.cleared else "still on")
+            "%s %s%s (%s)" % (_at(a.raised), a.text, " (%d times)" % a.count if getattr(a, "count", 1) > 1 else "",
+                              "cleared %s" % _at(a.cleared) if a.cleared else "still on")
             for a in raised) if raised else "No alarm was raised while it ran.")
         named = [i for _, i in ran + unstarted + skipped + waiting]
         with self.lock:

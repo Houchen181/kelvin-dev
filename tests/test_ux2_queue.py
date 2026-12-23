@@ -188,7 +188,8 @@ TOO_WARM = ("step: stabilize at 12 K\nset: {tc.heater_range: low, tc.setpoint: 1
 def test_the_queues_replies_say_a_failure_once(tmp_path):
     """Tomás's case (F139): each queue_edit and queue_change 'again' answered with the whole queue and a 'last run'
     block that said the same 12 K alarm sentence three or four times (the queue's state, the account's first line, the
-    item's line, its alarm). queue_show says it on the item's line and in the account; an edit's answer, once."""
+    item's line, its alarm). queue_show says it on the item's line and in the account, where its alarm keeps its own
+    words (an alarm is never only a reference); an edit's answer says it once."""
     rt = queue_runtime(tmp_path, [True] * 3)
     rt.queue_add(TOO_WARM, note="T point 12 K")
     rt.queue_add("step: back to base temperature\nset: {tc.setpoint: 2}")
@@ -198,9 +199,9 @@ def test_the_queues_replies_say_a_failure_once(tmp_path):
     shown = rt.queue_show()
     assert rt.queue.items[0].status == "failed" and words in rt.queue.items[0].message, shown
     assert shown.splitlines()[0] == "queue: paused (at #1 stabilize at 12 K: its line says why)", shown
-    assert shown.count(words) == 2, shown                       # its line, and the account's
+    assert shown.count(words) == 3, shown                       # its line, the account's, and its alarm's
     assert "and paused at #1 stabilize at 12 K, below" in shown, shown
-    assert "the alarm #1 stabilize at 12 K stopped on, as above" in shown, shown   # named by the item it stopped
+    assert "Alarms while it ran: " in shown and shown.split("Alarms while it ran: ")[1].count(words) == 1, shown
     edited = rt.queue_edit(2, "step: back to base temperature\nset: {tc.setpoint: 2}\nwait: 5")
     assert edited.count(words) == 1 and edited.endswith("last run: queue_show has its account"), edited
     again = rt.queue_change("again", 1)
