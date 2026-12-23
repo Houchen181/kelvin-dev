@@ -31,10 +31,15 @@ def imported(rt, tmp_path, name, text):
 
 
 def value(text, name):
-    """A parameter's value as fit_text writes it ('  R0 = 2760.0 ± 0.1 Ω'): the number before ±."""
-    m = re.search(r"^  %s = \(?([-\d.]+)(?: ± [\d.]+\)?(e[-+]?\d+))?" % re.escape(name), text, re.M)
+    """A parameter's value as fit_text writes it ('  R0 = 2.759973 ± 0.000066 kΩ'): the number before ±, in its unit
+    without a prefix (2759.973)."""
+    m = re.search(r"^  %s = \(?([-\d.]+)(?: ± [\d.]+\)?(e[-+]?\d+))?(?: ± [\d.]+)? ?(\S*)" % re.escape(name), text,
+                  re.M)
     assert m, text
-    return float(m.group(1) + (m.group(2) or ""))
+    unit = m.group(3)
+    scale = {"k": 1e3, "M": 1e6, "m": 1e-3, "µ": 1e-6, "n": 1e-9}.get(unit[:1], 1) \
+        if unit[1:] in ("Ω", "V", "A", "T", "s", "Hz") else 1
+    return float(m.group(1) + (m.group(2) or "")) * scale
 
 # ------------------------------------------------------------------ F002, F011: units asked are converted to
 
@@ -63,10 +68,15 @@ def test_fit_run_converts_a_columns_values_to_the_units_asked(rt, tmp_path):
     # a unit the values can't be given in is refused, never written over them
     with pytest.raises(datatools.ToolError, match="mT can't be shown in s"):
         datatools.fit_run(rt, run, "quadratic", x="b", y="mr_juelich.r", x_unit="s")
-    # values with no unit of their own are taken in the one given, and it says so
+    # an expression has the unit its columns give it (b / 1000 is in T), so nothing is taken on trust
     _, text = datatools.fit_run(rt, run, "quadratic", x="b / 1000", y="mr_juelich.r", x_unit="T",
                                 keep=False)
-    assert "b / 1000 has no unit of its own: its values are taken to be in T as they are" in text, text
+    assert abs(value(text, "c") - 2.76 * 0.065) < 0.002 and "no unit of its own" not in text, text
+    # values with no unit of their own are taken in the one given, and it says so
+    bare = imported(rt, tmp_path, "bare.csv", "x,y\n" + "".join("%d,%.4f\n" % (k, 1 + 0.01 * k * k)
+                                                                for k in range(-10, 11)))
+    _, text = datatools.fit_run(rt, bare, "quadratic", x="x", x_unit="T", keep=False)
+    assert "x has no unit of its own: its values are taken to be in T as they are" in text, text
 
 
 def test_a_sigma_given_as_a_number_is_in_ys_own_unit_as_one_given_as_text(rt, tmp_path):

@@ -123,8 +123,11 @@ def noise_estimate(ys: Sequence[float]) -> float:
 
 
 def _per(y_unit: str, x_unit: str, power: str = "") -> str:
-    """A unit per a unit (V/T, counts/s, V/T²); none for two numbers without one (a script's I against V: "1/1")."""
-    return "%s/%s%s" % (y_unit or "1", x_unit or "1", power) if y_unit or x_unit else ""
+    """A unit per a unit (V/T, counts/s, V/T²); none for two numbers without one (a script's I against V: "1/1"),
+    and y's own per an x without one (a delay variable's slope in V, never "V/1")."""
+    if not x_unit:
+        return y_unit
+    return "%s/%s%s" % (y_unit or "1", x_unit, power)
 
 
 def _db(unit: str) -> bool:
@@ -2324,6 +2327,13 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             "quadratic": 2, "linear": 1, "structured map": 1, "tracking": -1, "none": -2, "no fit": -2}
     quiet = ("flat", "steady")
     guarded = any(s["y"] in guards and s["kind"] not in quiet and rank.get(s["kind"], 0) >= 0 for s in series)
+    lit_x = {s["y"] for s in series if s["kind"] not in quiet and rank.get(s["kind"], 0) >= 0}
+
+    def quadrature(y: str) -> bool:
+        """A lock-in's Y beside its X that shows a signal (lockin.Y, or an import's scan1.y beside scan1.x): it never
+        leads over that X, as in the reports' key numbers (Kenji's weak scan1.y line led over scan1.x's transient)."""
+        base, _, last = y.rpartition(".")
+        return bool(base) and last in ("Y", "y") and "%s.%s" % (base, "X" if last == "Y" else "x") in lit_x
 
     def lead(ks: Tuple[int, Dict[str, Any]]) -> Tuple[Any, ...]:
         k, s = ks
@@ -2335,7 +2345,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         level = 0 if s.get("unsettled") else \
             4 if not still and not guard else 3 if guarded and s["kind"] == "flat" and not guard else \
             2 if not still else 1 if not guard else 0
-        return (r >= 0, s["y"] not in parts, level, r, -k)
+        return (r >= 0, s["y"] not in parts, level, not quadrature(s["y"]), r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
     if primary is not None and primary.get("group"):
         # of the leading column's rows that show the same, the one that shows it most against its noise: a gate map's
@@ -2350,9 +2360,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     if primary is not None:
         primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
 
-    def said(of: List[Dict[str, Any]]) -> List[str]:
-        return ["%s%s: %s" % (s["y"], " (" + s["group"] + ")" if s.get("group") else "", f) for s in of
-                for f in s["flags"]]
+    def said(of: List[Dict[str, Any]]) -> List[str]:   # a reading its chain names by its name, in its unit
+        return ["%s%s: %s" % (s.get("name") or s["y"], " (" + s["group"] + ")" if s.get("group") else "", f)
+                for s in of for f in s["flags"]]
     issues += said([s for s in series if s is primary] + [s for s in series if s is not primary and
                                                            s["y"] not in parts])   # the leading curve's first
     if skipped:

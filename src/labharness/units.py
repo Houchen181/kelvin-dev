@@ -479,7 +479,11 @@ def model_units(formula: str, params: Sequence[str], x_unit: Optional[str], y_un
     except (_Unknown, RecursionError, ValueError, ZeroDivisionError):
         return {}
     if root is not None and y_unit is not None:
-        hard.append(_equal(root, (parse(y_unit).atoms, {})))
+        level = _equal(root, (parse(y_unit).atoms, {}))
+        # a level in decibels as 10*log10(...) is a ratio's logarithm, which no multiple of the parameters' units
+        # equals: without y's unit there; a form linear in dB keeps it (c -40.02 dB, a slope in dB/Hz)
+        if _solve(hard + [level], names) is not None or not str(y_unit).strip().startswith("dB"):
+            hard.append(level)
     if _solve(hard, names) is None:   # the model's own form contradicts itself: say nothing
         return {}
     kept = list(hard)

@@ -1525,8 +1525,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         with Kelvin's packages (numpy, h5py; scipy, lmfit and matplotlib only if installed: the answer says), in a
         fresh folder that is the only place it may write. runs: the run ids it may read ('last' by default); in the
         code, runs[id] (or run, the first) gives data[key] (a column, or a trace as points x samples), units, meta,
-        x(key) for a trace's x values and fits; plot((x, y, 'label'), ..., title=..., y_log=True) draws a figure
-        without matplotlib; np is numpy. What it prints, and the PNG pictures it saves, come back. It can't reach
+        x(key) for a trace's x values and fits; plot((x, y, 'label', yerr), ..., title=..., x_label=..., y_label=...,
+        y_log=True) draws a figure without matplotlib (yerr: error bars; name the axes of numbers that aren't a run's
+        own columns); np is numpy. What it prints, and the PNG pictures it saves, come back. It can't reach
         the instruments, the network, other programs or files outside its folder and those runs; it is stopped at
         timeout_s (at most 600) and by Stop. It guards against mistakes, not against code written to get around
         it. Report its numbers, never redo them by hand."""

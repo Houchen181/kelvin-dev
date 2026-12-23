@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..cards import thin
@@ -41,6 +41,15 @@ class Chart:
     series: List[Series]
     caption: str = ""          # e.g. "lorentzian fits dashed"
     summary: str = ""          # the plot's own result in words, rounded (a slide shows it beside the plot)
+    y_key: str = ""            # the y axis's quantity where the title names something else (a kept fit: R_xx)
+
+
+def y_title(chart: Chart, unit: str) -> str:
+    """The y axis's words: its quantity in its unit, after the title where that is something else (a kept fit's
+    plot read 'Kept fit "graphene_hBN30nm" (kΩ)', not R_xx: Mei)."""
+    if chart.y_key and chart.y_key != chart.title:
+        return "%s: %s" % (chart.title, axis_label(chart.y_key, unit))
+    return axis_label(chart.title, unit)
 
 
 @dataclass
@@ -105,6 +114,21 @@ def scale_of(values: Sequence[float], unit: str) -> Tuple[float, str]:
         k = math.floor(math.log10(big) + 1e-9)
         factor, shown = 10.0 ** k, ("×10%s %s" % (str(k).translate(_SUPER), unit)).strip()
     return factor, shown
+
+
+# seconds below 1000 stay seconds; more go to the clock's units, each up to twice its next (a cooldown in hours)
+CLOCK = ((2 * 3600.0, "min", 60.0), (2 * 86400.0, "h", 3600.0), (math.inf, "d", 86400.0))
+
+
+def clocked(chart: Chart) -> Chart:
+    """chart, its x axis in minutes, hours or days where it is seconds an SI prefix would show in ks (a 10 h
+    cooldown read 'time (ks)', 0 to 36: Ngozi)."""
+    big = max((abs(x) for s in chart.series for x in s.xs if _finite(x)), default=0.0)
+    if chart.x_unit != "s" or big < 1e3:
+        return chart
+    unit, f = next((u, f) for top, u, f in CLOCK if big < top)
+    return replace(chart, x_unit=unit, series=[replace(s, xs=[x / f if _finite(x) else x for x in s.xs])
+                                               for s in chart.series])
 
 
 def tick_labels(values: List[float], factor: float) -> List[str]:
@@ -200,7 +224,7 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             colors.append(PALETTE[k % len(PALETTE)])
             k += 1
 
-    title = axis_label(chart.title, y_shown)
+    title = y_title(chart, y_shown)
     top = font * 1.8
     legend: List[Tuple[str, str, bool, Point]] = []
     show_legend = multi or any(s.fit for s in chart.series)
@@ -267,6 +291,7 @@ class Table:
     rows: List[List[str]] = field(default_factory=list)
     title: str = ""
     r2: Optional[float] = None   # the fit's R² where a fit gave its values: a poor one leads nothing (picks)
+    key: str = ""              # the reading where the title names it otherwise (a chain's R_xx is lockin.X)
 
 
 def plot_title(chart: Chart) -> str:
@@ -324,6 +349,12 @@ def table_weight(t: Table) -> float:
     return -0.5 if t.r2 is not None and t.r2 < POOR else LEADS.get(table_kind(t)[1], 0)
 
 
+def table_key(t: Table) -> str:
+    """The reading a results table is of: by the reading, never its chain's name (titled R_xx, a lock-in's X let its Y
+    lead again: review)."""
+    return t.key or table_kind(t)[0]
+
+
 def own_results(t: Table) -> bool:
     """A table of the run's own analysis that found something: not a kept fit's, nor a curve of no signal or a
     read-back's tracking."""
@@ -336,11 +367,10 @@ def weighed(tables: Sequence[Table], guards: Sequence[str] = (),
     else has results), and never a settling read-back's. A report of several runs leads with the heaviest
     (pdf.key_numbers)."""
     own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"] and own_results(t)
-           and table_kind(t)[0] not in settling]
-    ys = {table_kind(t)[0] for t in own}
-    own = [t for t in own if not (table_kind(t)[0].endswith(".Y")   # X leads Y
-                                  and table_kind(t)[0][:-1] + "X" in ys)]
-    unguarded = [t for t in own if table_kind(t)[0] not in guards]
+           and table_key(t) not in settling]
+    ys = {table_key(t) for t in own}
+    own = [t for t in own if not (table_key(t).endswith(".Y") and table_key(t)[:-1] + "X" in ys)]   # X leads Y
+    unguarded = [t for t in own if table_key(t) not in guards]
     fallback = not unguarded   # a leakage test's own result is its guard's
     own = unguarded or own
     own.sort(key=lambda t: -table_weight(t))   # stable: the analysis' order otherwise

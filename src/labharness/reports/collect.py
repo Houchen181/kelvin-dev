@@ -13,7 +13,7 @@ from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said
 from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
 from . import numbers
-from .chart import FIT, PALETTE, Chart, Series, Table
+from .chart import FIT, PALETTE, Chart, Series, Table, clocked
 from .model import Drawing, Report, RunPart
 
 MAX_CHARTS = 5
@@ -164,6 +164,14 @@ def _legs(rows: List[Dict[str, Any]], key: str, name: str) -> List[Tuple[str, Li
     return list(ways.items()) or [(name, list(rows))]
 
 
+def _turns(legs: Any, start: Any) -> bool:
+    """Whether a ramp's legs (from where it started) go one way and then the other: its readings are then a way up
+    and a way down, drawn apart as a back: true sweep's are (Tomás's field to 2 T and back was one curve)."""
+    targets = [leg.get("to") if isinstance(leg, dict) else leg for leg in (legs if isinstance(legs, list) else [legs])]
+    seq = [v for v in [start] + targets if _numbers(v)]
+    return len({b > a for a, b in zip(seq, seq[1:]) if b != a}) > 1
+
+
 def _unread(v: Any) -> bool:
     """A setting the snapshot couldn't read: an instrument that stopped answering leaves "ERROR: ..." in its place."""
     return v is None or isinstance(v, list) or (isinstance(v, str) and v.startswith("ERROR"))
@@ -264,7 +272,7 @@ class Collector:
         part.charts = self._charts(rows, cols, plan, analysis, self._derived(meta, plan, start, rec.columns))
         part.results = self._results(analysis)
         kept_charts, kept_tables = self._kept(d)   # after the run's own result: the fits someone kept besides
-        part.charts += kept_charts
+        part.charts = [clocked(c) for c in part.charts + kept_charts]   # hours of a cooldown in h, never ks
         part.results += kept_tables
         end = rec.snapshots.get("end") or {}
         part.conditions = self._conditions(start)
@@ -399,6 +407,10 @@ class Collector:
             outer = axes[0] if len(axes) > 1 else None
             swept = (plan.get("sweep") or {}).get(xa["key"])
             back = not outer and isinstance(swept, dict) and bool(swept.get("back"))   # its way up and way down
+            if not outer and not back and xa.get("kind") == "ramp":   # a ramp's legs there and back (to 2 T, then 0)
+                ramp = next((s for s in (plan.get("sweep") or {}).values() if isinstance(s, dict) and "ramp" in s),
+                            None)
+                back = ramp is not None and _turns(ramp["ramp"], rows[0].get(xa["key"]))
             passes = list(dict.fromkeys(r.get(repeat) for r in rows)) if repeat and not (outer or back) else []
             each = 1 < len(passes) <= MAX_GROUPS   # a line per repeat (more: one line, broken at each new start)
             for m in [m for m in measures if m.get("kind") not in ("trace", "image")   # frames are files
@@ -483,8 +495,8 @@ class Collector:
         tables: List[Table] = []
         by_y: Dict[str, List[Dict[str, Any]]] = {}
         for s in analysis.get("series") or []:
-            if s.get("results"):
-                by_y.setdefault(s["y"], []).append(s)
+            if s.get("results"):   # a reading its chain names by its name, as its plot (R_xx in kΩ, not lockin.X)
+                by_y.setdefault(s.get("name") or s["y"], []).append(s)
         for y, series in by_y.items():
             if len(series) == 1 and not series[0].get("group"):
                 s = series[0]
@@ -492,7 +504,7 @@ class Collector:
                 tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]],
                                     ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
                                     + (", the accepted fit" if s.get("accepted") else ""),
-                                    r2=float(r2) if _numbers(r2) else None))
+                                    r2=float(r2) if _numbers(r2) else None, key=s["y"]))
                 continue
             # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
             # blank for the rows whose fit gave it at -2 T (2026-12-22)
@@ -513,7 +525,8 @@ class Collector:
             if len(series) > MAX_GROUPS:   # said, never cut silently (Priya)
                 rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
             first = series[0]
-            tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", ""))))
+            tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", "")),
+                                key=first["y"]))
         return tables
 
     def _kept(self, folder: Path) -> Tuple[List[Chart], List[Table]]:
@@ -559,7 +572,7 @@ class Collector:
                       [Series(y_key, xs, ys), Series("fit", fx, fy, fit=True)],
                       "%sDashed: the %s fit “%s”, %s%s." % (
                           "Failed (%s): its numbers are no result. " % failed if failed else "", model, name, who,
-                          "; %s %s" % good if good else ""))
+                          "; %s %s" % good if good else ""), y_key=y_key)
         held = set(f.get("held") or [])
         rows = [["failed", failed]] if failed else []
         rows += [[str(p), _fit_value(v, e, u or "") + (" (held)" if p in held else "")]

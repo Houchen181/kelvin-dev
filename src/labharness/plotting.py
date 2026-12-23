@@ -42,6 +42,7 @@ class Heat:
     label: str = ""
     unit: str = ""
     log: bool = False
+    fixed: bool = False            # the unit as asked (µV), not rescaled to another prefix
 
 
 @dataclass
@@ -79,14 +80,20 @@ def spelled(unit: str) -> str:
     return _name(unit) if unit else unit
 
 
+TIMES = {"min": 60.0, "h": 3600.0, "d": 86400.0}   # a time in minutes, hours or days: in seconds
+
+
 def convert(unit_from: str, unit_to: str) -> float:
-    """The factor taking values in unit_from to unit_to when they differ only by an SI prefix (V -> mV: 1000).
+    """The factor taking values in unit_from to unit_to when they differ only by an SI prefix (V -> mV: 1000), or are
+    both times (s -> min: 1/60; a log in seconds drawn in minutes once had to be faked with timestamp/60: Ngozi).
     ValueError when they don't."""
     if unit_to == unit_from or not unit_to:
         return 1.0
 
     def split(u: str) -> Tuple[float, str]:
         u = spelled(u)
+        if u in TIMES:
+            return TIMES[u], "s"
         if u in SI_UNITS:
             return 1.0, u
         if len(u) > 1 and u[0] in _PREFIX_OF and u[1:] in SI_UNITS:
@@ -167,6 +174,7 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
         if not limits:
             lo, hi = 10.0 ** k0, 10.0 ** k1
         shown = [d for d in decades if lo * 0.999 <= d <= hi * 1.001]
+        unit = spelled(unit)   # kOhm, as a file writes it, is kΩ on the figure (Ngozi)
         return Axis(lo, hi, True, shown, [decade(d) for d in shown], "%s (%s)" % (label, unit) if unit else label,
                     "%s (%s, log)" % (label, unit) if unit else "%s (log)" % label)
     if hi == lo:
@@ -178,12 +186,15 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
     t = ticks(lo, hi, n)
     if not limits and not pad:
         t = [x for x in t if lo - 1e-9 * abs(hi - lo) <= x <= hi + 1e-9 * abs(hi - lo)] or t
-    elif not limits:
-        lo, hi = min(lo, t[0]), max(hi, t[-1])
+    elif not limits:   # out to a round tick where that costs little room: data from -0.66 ran to -5 (Kenji)
+        span = hi - lo
+        lo, hi = (t[0] if lo - t[0] <= 0.1 * span else lo), (t[-1] if t[-1] - hi <= 0.1 * span else hi)
+        t = [x for x in t if lo - 1e-9 * span <= x <= hi + 1e-9 * span] or t
     else:
         t = [x for x in t if lo - 1e-9 * abs(hi - lo) <= x <= hi + 1e-9 * abs(hi - lo)] or [lo, hi]
     factor, shown = (1.0, unit) if fixed else scale_of(t or [lo, hi], unit)
     labels = tick_labels(t, factor) if len(t) > 1 else ["%g" % (x / factor) for x in t]
+    unit, shown = spelled(unit), spelled(shown)   # kOhm, as a file writes it, is kΩ on the figure (Ngozi)
     said = ("%s (%s)" % (label, unit) if unit else label) if shown.startswith("×10") else ""   # its ticks' power of ten
     return Axis(lo, hi, False, t, labels, "%s (%s)" % (label, shown) if shown else label, said)
 
@@ -310,11 +321,17 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
     # the legend above the plot, then the y axis' title, the plot, the x axis under it
     legend: List[Tuple[str, str, str]] = []
     named = [c for c in p.curves if c.label and c.style != "fit"]
+    fits = [c for c in p.curves if c.label and c.style == "fit"]
+    # each fit in its own curve's color: one dashed "fit(s)" says them all, as the reports' legends do (a kept fit's
+    # name beside each curve ran the legend to two rows: Ngozi); the caption names each
+    own = len(named) > 1 and fits and all(f.color and any(f.color == c.color for c in named) for f in fits)
     if len(named) > MAX_LEGEND:
         legend = [(named[0].label, named[0].color, "line"), ("…", MUTED, "none"),
                   (named[-1].label, named[-1].color, "line")]
     else:
-        legend = [(c.label, c.color, c.style) for c in p.curves if c.label]
+        legend = [(c.label, c.color, c.style) for c in p.curves if c.label and not (own and c.style == "fit")]
+    if own:
+        legend.append(("fits" if len(fits) > 1 else "fit", MUTED, "fit"))
     y = y0 + 4
     if legend:   # every curve that has a name (one alone, unnamed, is the axis's)
         x = x0
@@ -400,9 +417,9 @@ def _heat_labels(np: Any, heat: Heat) -> Tuple[str, str, str]:
     """The color scale's top and bottom labels, and its unit."""
     _, lo, hi = _heat_range(np, heat)
     if heat.log:
-        return "%.3g" % 10 ** hi, "%.3g" % 10 ** lo, heat.unit
-    factor, unit = scale_of([lo, hi], heat.unit)
-    return "%.4g" % (hi / factor), "%.4g" % (lo / factor), unit
+        return "%.3g" % 10 ** hi, "%.3g" % 10 ** lo, spelled(heat.unit)
+    factor, unit = (1.0, heat.unit) if heat.fixed else scale_of([lo, hi], heat.unit)
+    return "%.4g" % (hi / factor), "%.4g" % (lo / factor), spelled(unit)
 
 
 def _heat_ticks(np: Any, heat: Heat) -> List[Tuple[float, str]]:
@@ -417,7 +434,7 @@ def _heat_ticks(np: Any, heat: Heat) -> List[Tuple[float, str]]:
         if len(marks) < 2:
             return [(0.0, "%.3g" % 10 ** lo), (1.0, "%.3g" % 10 ** hi)]
         return [((k - lo) / span, decade(10.0 ** k)) for k in marks[::max(1, math.ceil(len(marks) / 5))]]
-    factor = scale_of([lo, hi], heat.unit)[0]
+    factor = 1.0 if heat.fixed else scale_of([lo, hi], heat.unit)[0]
     t = ticks_inside(lo, hi)
     if len(t) < 2:
         return [(0.0, "%.4g" % (lo / factor)), (1.0, "%.4g" % (hi / factor))]
@@ -448,8 +465,8 @@ def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, b
         ops.append(("text", cx + f * 1.8, py + f * 0.3, label, f * 0.85, MUTED, "left", False))
     missing = int(z.size - np.isfinite(z).sum())
     at = np.unravel_index(int(np.nanargmax(z)), z.shape) if np.isfinite(z).any() else None
-    text = "Heat map: %s%s as color%s (dark purple %s to yellow %s), %d x %d points" % (
-        heat.label, " (%s)" % heat.unit if heat.unit else "", ", log scale" if heat.log else "",
+    text = "Heat map: %s%s as color%s (dark purple %s to yellow %s), %d x %d points" % (   # in its labels' unit
+        heat.label, " (%s)" % unit if unit else "", ", log scale" if heat.log else "",
         bottom_label, top_label, hx.size, hy.size)
     if at is not None:
         text += "; largest at %s = %.6g, %s = %.6g" % (ax.said or ax.title, hx[at[1]], ay.said or ay.title, hy[at[0]])

@@ -440,15 +440,18 @@ def _namespace(job, scratch, have):
     counter = {"n": 0}
 
     def plot(*curves, title="", x_label="", y_label="", x_unit="", y_unit="", x_log=False, y_log=False, name=""):
-        """A figure without Matplotlib, drawn by Kelvin: plot((x, y), (x2, y2, "label"), title=..., y_log=True).
-        An axis drawn from a run's own column (run['smu.V']) is named by it, in its unit, unless x_label or y_label
-        says otherwise. Saved as a PNG in the scratch folder (and shown); returns its path."""
+        """A figure without Matplotlib, drawn by Kelvin: plot((x, y), (x2, y2, "label"), (x3, y3, "label", yerr),
+        title=..., x_label=..., y_label=..., y_log=True); yerr: each point's error bar (Priya's Q against photon number
+        had none, and a flat trend looked like a fall). An axis drawn from a run's own column (run['smu.V']) is named
+        by it, in its unit, unless x_label or y_label says otherwise. Saved as a PNG in the scratch folder (and
+        shown); returns its path."""
         from labharness import plotting
         drawn = []
         for c in curves:
-            if len(c) not in (2, 3):
-                raise ValueError("each curve is (x, y) or (x, y, label)")
-            drawn.append(plotting.Curve(c[0], c[1], c[2] if len(c) == 3 else ""))
+            if len(c) not in (2, 3, 4):
+                raise ValueError("each curve is (x, y), (x, y, label) or (x, y, label, yerr)")
+            drawn.append(plotting.Curve(c[0], c[1], c[2] if len(c) > 2 else "", "", "line",
+                                        c[3] if len(c) == 4 else None))
         for c, color in zip(drawn, plotting.colors_for(len(drawn))):
             c.color = color
 

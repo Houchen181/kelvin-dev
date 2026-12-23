@@ -183,7 +183,8 @@ def _outcomes(ds: Sequence[Digest]) -> str:
 
 
 def _named(chart: Chart, prefix: str) -> Chart:
-    return Chart("%s: %s" % (prefix, chart.title), chart.x_key, chart.x_unit, chart.y_unit, chart.series, chart.caption)
+    return Chart("%s: %s" % (prefix, chart.title), chart.x_key, chart.x_unit, chart.y_unit, chart.series, chart.caption,
+                 y_key=chart.y_key)
 
 
 SECONDARY = numbers.SECONDARY

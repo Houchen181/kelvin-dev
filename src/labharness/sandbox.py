@@ -75,8 +75,11 @@ class Outcome:
         have = [("%s %s" % (k, v)).strip() for k, v in self.available.items() if v is not None]
         missing = [k for k, v in self.available.items() if v is None]
         if have or missing:
-            lines.append("in this Python: %s%s" % (", ".join(have) or "nothing extra",
-                                                    "; not installed: %s" % ", ".join(missing) if missing else ""))
+            lines.append("in this Python: %s%s%s" % (
+                ", ".join(have) or "nothing extra", "; not installed: %s" % ", ".join(missing) if missing else "",
+                # Priya's curve_fit was a NameError: Kelvin's own fits need neither
+                " (fit_run fits Kelvin's models, or an expression of your own, without them)"
+                if {"scipy", "lmfit"} & set(missing) and self.status == "error" else ""))
         lines += self.notes
         return "\n".join(lines)
 

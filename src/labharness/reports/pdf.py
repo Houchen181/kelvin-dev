@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .chart import (FIT, GUARDED, PALETTE, Chart, Table, _finite, _thin, axis_label, clipped, flybacks, matching,
-                    own_results, plot_title, scale_of, table_kind, table_weight, tick_labels, ticks, weighed)
+                    own_results, plot_title, scale_of, table_key, table_weight, tick_labels, ticks, weighed)
 from .model import Report, RunPart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
@@ -505,7 +505,7 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     for v, label in zip(yt, y_labels):
         c.line(left, sy(v), right, sy(v), GRID, 0.58)
         c.text(left - 5.8, sy(v) + 2.9, label, TICK, SERIF, STONE, "right")
-    caption = axis_label(chart.title, y_shown)
+    caption = axis_label(chart.y_key or chart.title, y_shown)   # up the y axis: its quantity (a kept fit's R_xx)
     size = max(6.5, min(TICK, TICK * (ph + 20) / max(1.0, measure(caption, TICK, SERIF))))
     c.text(x0 + 6.4, (top + base) / 2, caption, size, SERIF, STONE, "center", up=True)
     for v, label in zip(xt, x_labels):
@@ -1301,8 +1301,8 @@ def _telling(run: RunPart) -> Tuple[bool, float]:
     """How much a run's results say, to choose the plots a shortened report keeps: a finished one's, then its most
     telling curve's weight (chart.table_weight, less QUESTIONED where its issues question it), a map's curves
     (one fit a row) too, as Tomás's gate map; a guard's or a read-back's only where it has nothing else."""
-    ws = [table_weight(t) - (QUESTIONED if questioned(run, table_kind(t)[0]) else 0) for t in run.results
-          if own_results(t) and table_kind(t)[0] not in run.guards and table_kind(t)[0] not in run.settling]
+    ws = [table_weight(t) - (QUESTIONED if questioned(run, table_key(t)) else 0) for t in run.results
+          if own_results(t) and table_key(t) not in run.guards and table_key(t) not in run.settling]
     return run.status == "done", max(ws, default=GUARDED if weighed(run.results, run.guards, run.settling)
                                      else GUARDED - 1)
 

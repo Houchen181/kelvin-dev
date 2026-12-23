@@ -108,7 +108,8 @@ class Source:
 
     def values(self, text: str) -> Tuple[Any, str]:
         """A column, or an expression of the run's columns (expr.py): its values at every point and its unit (an
-        expression's is unknown: '')."""
+        expression's as units.of works it out, as the Analysis pane's: r - 1849.92 is in Ω, lockin.X / 1e-6 in µV;
+        '' where that can't be told, lockin.X / 2e-8)."""
         np = _np()
         text = str(text or "").strip()
         if text in self.table.numbers:
@@ -122,7 +123,13 @@ class Source:
             v = np.full(self.table.n, float(v))
         if v.shape != (self.table.n,):
             raise ToolError("%s doesn't give one value per point" % text)
-        return v, ""
+        from . import units
+
+        def unit_of(key: str) -> str:
+            if key not in self.table.numbers:
+                raise KeyError(key)
+            return self.units.get(key, "")
+        return v, units.of(text, unit_of) or ""
 
     def mask(self, where: str) -> Any:
         np = _np()
@@ -225,7 +232,8 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         keep = False
     else:
         src = Source(rt, run_id)
-        trace_y = (y or "").strip() in src.traces or (row is not None and not y and src.traces)
+        # a run that measured only a trace (Priya's S21): that trace, not "measured no scalar column: say y"
+        trace_y = (y or "").strip() in src.traces or (not y and src.traces and (row is not None or not src.scalars))
         if trace_y:
             yn = (y or "").strip() or src.traces[0]
             xv, yv, xu, yu0, r = src.trace(yn, row)
@@ -534,7 +542,7 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         row = spec.get("row")
         unit_given = str(spec.get("unit") or y_unit or "")
         group = str(spec.get("group") or "").strip()
-        if (y and y in src.traces) or (row is not None and not y and src.traces):
+        if (y and y in src.traces) or (not y and src.traces and (row is not None or not src.scalars)):
             key = y or src.traces[0]
             named = str(spec.get("label") or ("%s %s" % (src.run_id, key) if several else key))
             if group:   # a curve per row
@@ -641,15 +649,17 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
                                                                                                 if u))))
     heat = None
     if heat_map:
-        heat, hx, hy, hux, huy = _heat(rt, heat_map)
+        heat, hx, hy, hux, huy, more = _heat(rt, heat_map)
+        notes += more
         xs_seen.append(hx)
         ys_seen.append(hy)
         units_x.append(hux)
         units_y.append(huy)
     lim = lambda r: tuple((list(r) + [None, None])[:2]) if r else None   # noqa: E731
-    panel = plotting.Panel(drawn, x_label or " / ".join(dict.fromkeys(xs_seen)), x_unit or (units_x[0] if units_x
-                                                                                             else ""),
-                           y_label or " / ".join(dict.fromkeys(ys_seen)), units_y[0] if units_y else "",
+    # several curves' names side by side, never " / ": "(a + b + c) / 3 / scan1.x" read as a division (Kenji)
+    panel = plotting.Panel(drawn, x_label or "; ".join(dict.fromkeys(xs_seen)), x_unit or (units_x[0] if units_x
+                                                                                            else ""),
+                           y_label or "; ".join(dict.fromkeys(ys_seen)), units_y[0] if units_y else "",
                            bool(x_log), bool(y_log), lim(x_range), lim(y_range), heat, x_fixed=fixed["x"],
                            y_fixed=fixed["y"])
     for c in drawn:
@@ -663,8 +673,12 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         raise ToolError("formats are png, svg and pdf, not %s" % ", ".join(bad))
     folder = Path(rt.data_dir) / "figures"
     folder.mkdir(parents=True, exist_ok=True)
-    base = "%s-%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"),
+    stem = "%s-%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"),
                       _slug(name or title or (ys_seen[0] if ys_seen else "figure")))
+    base, n = stem, 1
+    while any((folder / ("%s.%s" % (base, f))).exists() for f in ("json",) + tuple(plotting.FORMATS)):
+        n += 1   # never over a figure made in the same second under the same name: its files and record were replaced
+        base = "%s-%d" % (stem, n)
     saved = []
     from . import derivations
     sources: List[Dict[str, Any]] = []
@@ -719,9 +733,10 @@ def rebuild_figure(rt: Any, figure: str) -> Tuple[Optional[bytes], str]:
         record.get("figure"), len(record.get("runs") or []), "" if len(record.get("runs") or []) == 1 else "s", text)
 
 
-def _heat(rt: Any, spec: Dict[str, Any]) -> Tuple[Any, str, str, str, str]:
+def _heat(rt: Any, spec: Dict[str, Any]) -> Tuple[Any, str, str, str, str, List[str]]:
+    """A heat map's color, its axes' names and units, and what the caption adds."""
     from . import plotting
-    from .pictures import grid_of
+    from .pictures import grid_binned
     src = Source(rt, str(spec.get("run") or "last"))
     if len(src.axes) < 2 and not (spec.get("x") and spec.get("y")):
         raise ToolError("%s swept one axis: a heat map needs two (give x and y)" % src.run_id)
@@ -732,15 +747,29 @@ def _heat(rt: Any, spec: Dict[str, Any]) -> Tuple[Any, str, str, str, str]:
         raise ToolError("say z, the value to color")
     xv, xu = src.values(xn)
     yv, yu = src.values(yn)
-    zv, zu = src.values(zn)
-    zu = str(spec.get("unit") or zu)
+    zv, own = src.values(zn)
+    notes: List[str] = []
+    zu = str(spec.get("unit") or "") or own
+    if own and zu != own:   # converted, as a curve's y is: the unit's name alone once put V's values on a µV scale
+        try:
+            zv = zv * plotting.convert(own, zu)
+        except ValueError as e:
+            raise ToolError("%s: %s" % (zn, e))
+    elif zu and not own:
+        notes.append("%s has no unit of its own: its values are taken to be in %s as they are (scale the expression "
+                     "to convert them)" % (zn, zu))
+    fixed = bool(spec.get("unit")) and bool(own or plotting.prefixed(zu))   # shown in the unit asked for
     mask = src.mask(str(spec.get("where") or ""))
     rows = [{"x": a, "y": b, "z": c} for a, b, c, m in zip(xv.tolist(), yv.tolist(), zv.tolist(), mask) if m]
-    grid = grid_of(rows, "y", "x", "z")
+    grid = grid_binned(rows, "y", "x", "z")
     if grid is None:
         raise ToolError("the points of %s don't form a grid over %s and %s" % (src.run_id, xn, yn))
-    outs, ins, z = grid
-    return plotting.Heat(ins, outs, z, zn, zu, bool(spec.get("log"))), xn, yn, xu, yu
+    outs, ins, z, step = grid
+    if step is not None:
+        from .cards import si
+        notes.append("%s binned in steps of %s (read as it moved, it never takes the same values at two %s); a "
+                     "cell measured more than once shows its latest point" % (xn, si(step, xu), yn))
+    return plotting.Heat(ins, outs, z, zn, zu, bool(spec.get("log")), fixed), xn, yn, xu, yu, notes
 
 # ------------------------------------------------------------------ export_run
 
