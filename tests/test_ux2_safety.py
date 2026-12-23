@@ -98,3 +98,17 @@ def test_an_outputs_line_says_its_level_starts_at_safe_whatever_it_was(lab, make
     line = next(i for i in approver.requests[1].items if i.startswith("smu.output:"))
     assert "it applies smu.V at 0 V first (its safe value), then as its own line says and smu.compliance_I at " \
            "100 µA (as it is now)" in line, line
+
+
+# ------------------------------------------------------------------- F039: a ramp's legs set their own rates
+
+def test_a_ramp_whose_legs_set_their_own_rates_is_no_level_lost(lab, make_engine):
+    """Tomás (F039): setup magnet.rate 0.05 T/min, then legs at 0.05 and 0.5 T/min: the run warned "magnet.rate reads
+    0.5 T/min, not the 0.05 T/min the plan set: points may not have been measured at the approved level"."""
+    engine, gate, approver = make_engine([True])
+    plan = dict(plan="MR", setup={"magnet.rate": 0.05},
+                sweep={"magnet.B": {"ramp": [{"to": 0.2, "rate": 0.05}, {"to": 0, "rate": 0.5}], "every": 5}},
+                measure=["magnet.B_actual"])
+    report = engine.run(plan)
+    assert report.status == "done", report.message
+    assert not any("magnet.rate" in w for w in report.warnings), report.warnings

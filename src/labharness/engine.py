@@ -1234,10 +1234,16 @@ class RunEngine:
                 return left if left > 0 or done >= plan.points else by_points
             return by_points
 
-        # what the sweep changes again: its axes, and the levels a swept switch parks and puts back
+        # what the sweep changes again: its axes, and the levels a swept switch parks and puts back; a ramp's rate where
+        # its legs set their own (a setup's 0.05 T/min, then a leg's 0.5 T/min, was once taken for a level lost)
         swept = {a.key for a in plan.axes if a.kind in ("instrument", "ramp")} | {k for k, _ in plan.swept_settings()}
         for key in list(swept):
             swept.update("%s.%s" % (key.split(".", 1)[0], d) for d in lab.resolve(key)[1].enables)
+        for a in plan.axes:
+            if a.kind == "ramp" and any(leg.rate is not None for leg in a.segments):
+                rate_param = lab.resolve(a.key)[1].rate_param
+                if rate_param:
+                    swept.add("%s.%s" % (a.key.split(".", 1)[0], rate_param))
         ramp = plan.ramp
         followed = self.followed(ramp) if ramp is not None else None   # the reading a ramp follows: its column
         logs_waits = any(a.stabilize is not None and a.stabilize.every for a in plan.axes)
