@@ -425,6 +425,9 @@ def test_several_runs_and_several_columns_are_averaged_as_repeats_in_one_unit(rt
     second = repeated(rt)
     _, text = datatools.plot_runs(rt, [{"run": [first, second], "x": "smu.V", "y": "lockin.X", "average": True}])
     assert "averaged: %s, %s, 2 runs together" % (first, second) in text and "mean of 6 repeats" in text, text
+    record = re.search(r"its record: (\S+)\.json", text).group(1)   # drawn again from both runs, as kept
+    _, again = datatools.rebuild_figure(rt, record)
+    assert again.startswith("rebuilt %s from 2 runs" % record) and "mean of 6 repeats" in again, again
 
 
 def test_an_average_refuses_what_it_cant_average(rt):
