@@ -483,8 +483,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         person approves, changes an instrument's limits, marks an instrument Kelvin added or a draft card reviewed,
         protects a device, sets up instruments, queues runs, keeps skills; what auto mode allows; quick starts (a first
         gate sweep with a lock-in, the lab's own scripts, a lab set up by its PI). Look it up before telling a person
-        where to click."""
-        return guide.search(question)
+        where to click. A question naming one of the lab's instruments is pointed to describe_instrument first, which
+        has this lab's own rules for it."""
+        return guide.search(question, instruments=list(rt.lab.instruments))
 
     @server.tool(annotations=READ, structured_output=False)
     def lab_status() -> str:

@@ -146,3 +146,30 @@ def test_refusals_fold_only_where_they_say_the_same():
         "a.x, a.y: held", "interlock: b.y needs c.z < 1", "a.z: limits"]
     assert fold_refusals(["smu.V: beyond 5 V"]) == ["smu.V: beyond 5 V"] and fold_refusals([]) == []
 
+
+# ------------------------------------------------------------------- F104: kelvin_help on one of this lab's instruments
+
+def ask_help(rt, question):
+    import anyio
+    from mcp import Client
+    from labharness.agent.server import build_server
+
+    async def ask():
+        async with Client(build_server(rt)) as client:
+            return (await client.call_tool("kelvin_help", {"question": question})).content[0].text
+    return anyio.run(ask)
+
+
+def test_kelvin_help_sends_a_question_about_this_labs_laser_to_its_own_rules(tmp_path):
+    """F104, Erik: kelvin_help('How is the laser protected? Who approves laser changes and what does the lab watch on
+    T_sample do?') gave Protect this device… and the Lab panel, nothing of this lab's auto: never or its watch, which
+    describe_instrument laser lists."""
+    rt = runtime(tmp_path)
+    said = ask_help(rt, "How is the laser protected? Who approves laser changes and what does the lab watch on "
+                        "T_sample do?")
+    first = said.split("\n\n")[0]
+    assert first.startswith("describe_instrument laser gives this lab's own rules for laser")
+    assert "auto: never" in first and "lab watches" in first
+    assert "describe_instrument" not in ask_help(rt, "review a draft card").split("\n\n")[0]   # no instrument named
+    rules = rt.describe("laser")
+    assert "auto: never" in rules and "a lab watch sets it off when tc.T_sample is above 20 K" in rules

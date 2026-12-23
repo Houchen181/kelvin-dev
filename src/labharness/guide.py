@@ -9,7 +9,7 @@ import math
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 HERE = Path(__file__).resolve().parent
 MAP = HERE / "data" / "portal.md"
@@ -201,15 +201,30 @@ def _about_now(question: str) -> bool:
     return bool(_NOW.search(question) or _IS_ON.search(question) and not _HOW_TO.search(question))
 
 
-def search(question: str, limit: int = 4) -> str:
-    """The passages of Kelvin's documentation that bear on the question, best first."""
+def _rules_of(question: str, instruments: Iterable[str]) -> List[str]:
+    """For a question that names some of the lab's instruments by their names: where this lab's own rules for them
+    are. The documentation says how rules work, never how this lab set them: "How is the laser protected? Who approves
+    laser changes and what does the lab watch on T_sample do?" got the page on protecting a device."""
+    words = set(re.findall(r"[\w-]+", str(question or "").lower()))
+    named = [n for n in instruments if str(n).lower() in words]
+    if not named:
+        return []
+    return ["describe_instrument %s gives this lab's own rules for %s: its limits, guards and interlocks, the lab "
+            "watches that act on %s and auto: never (lab_config has them as written); Kelvin's documentation, below, "
+            "says how such rules work." % (named[0] if len(named) == 1 else "(for each of %s)" % ", ".join(named),
+                                           named[0] if len(named) == 1 else "them", "it" if len(named) == 1 else "them")]
+
+
+def search(question: str, limit: int = 4, instruments: Iterable[str] = ()) -> str:
+    """The passages of Kelvin's documentation that bear on the question, best first. instruments: the lab's, so a
+    question that names one is pointed to its own rules (describe_instrument) first."""
     if not any(w not in _STOP and len(w) > 1 for w in _WORD.findall(str(question or "").lower())):
         return "say what to look up, e.g. 'review a draft card' or 'change an instrument's limits'"
     found = passages()
     if not found:
         return "Kelvin's documentation is not on this computer"
     best = _ranked(question, limit, found)
-    now = [NOW] if _about_now(str(question)) else []
+    now = ([NOW] if _about_now(str(question)) else []) + _rules_of(str(question), instruments)
     if not best:
         return "\n\n".join(now + ["nothing in Kelvin's documentation about %r" % question])
     return "\n\n".join(now + ["[%s]\n%s" % (found[i][0], _shown(found[i][0], found[i][1], view)) for i, view in best])
