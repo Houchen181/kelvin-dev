@@ -137,7 +137,9 @@ console.log(JSON.stringify({ did, shown: !$("models-why").hidden }));
     why = HTML[HTML.index('<p id="models-why"'):]
     why = why[:why.index("</p>")]
     assert "hidden" in why and "needs a model" in why and "The Lab panel, Runs and Home work without one." in why
-    assert HTML.index('id="models-why"') > HTML.index('<section class="set-page" data-page="models" hidden>')
+    # on Models, under its card of what acts at once (that stays first under the title: test_settings_pending)
+    assert HTML.index('id="models-why"') > HTML.index('<div id="compare-field" class="field set-now">') > \
+        HTML.index('<section class="set-page" data-page="models" hidden>')
 
 
 # ------------------------------------------------------------------ F050: the row's switch is Kelvin's connection
