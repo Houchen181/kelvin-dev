@@ -49,7 +49,7 @@ def test_a_legacy_log_in_kohm_is_drawn_in_ohms_and_found_as_a_resistance(rt, tmp
     assert "%s (Ω)" % r in text and "y from 501.6 to 614" in text, text   # 0.5016 to 0.6140 kOhm
     temp = "collab_2009_film_b7_rt.temperature"   # T (K): not .t, beside Kelvin's own t
     _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "collab_2009_film_b7_rt.r", "unit": "kOhm"}])
-    assert "(kOhm)" in text and "y from 0.4" in text, text
+    assert "(kΩ)" in text and "y from 0.4" in text, text   # asked as kOhm, spelled as kΩ
     _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "collab_2009_film_b7_rt.r"},
                                        {"run": us, "x": "us_partner_log_b7.temperature", "y": r, "unit": "Ω"}])
     assert "different units" not in text, text

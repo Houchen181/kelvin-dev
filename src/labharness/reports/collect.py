@@ -422,8 +422,8 @@ class Collector:
         tables: List[Table] = []
         by_y: Dict[str, List[Dict[str, Any]]] = {}
         for s in analysis.get("series") or []:
-            if s.get("results"):
-                by_y.setdefault(s["y"], []).append(s)
+            if s.get("results"):   # a reading its chain names by its name, as its plot (R_xx in kΩ, not lockin.X)
+                by_y.setdefault(s.get("name") or s["y"], []).append(s)
         for y, series in by_y.items():
             if len(series) == 1 and not series[0].get("group"):
                 s = series[0]
@@ -496,7 +496,7 @@ class Collector:
                       [Series(y_key, xs, ys), Series("fit", fx, fy, fit=True)],
                       "%sDashed: the %s fit “%s”, %s%s." % (
                           "Failed (%s): its numbers are no result. " % failed if failed else "", model, name, who,
-                          "; %s %s" % good if good else ""))
+                          "; %s %s" % good if good else ""), y_key=y_key)
         held = set(f.get("held") or [])
         rows = [["failed", failed]] if failed else []
         rows += [[str(p), _fit_value(v, e, u or "") + (" (held)" if p in held else "")]

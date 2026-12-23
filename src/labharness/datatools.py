@@ -108,7 +108,8 @@ class Source:
 
     def values(self, text: str) -> Tuple[Any, str]:
         """A column, or an expression of the run's columns (expr.py): its values at every point and its unit (an
-        expression's is unknown: '')."""
+        expression's as units.of works it out, as the Analysis pane's: r - 1849.92 is in Ω, lockin.X / 1e-6 in µV;
+        '' where that can't be told, lockin.X / 2e-8)."""
         np = _np()
         text = str(text or "").strip()
         if text in self.table.numbers:
@@ -122,7 +123,13 @@ class Source:
             v = np.full(self.table.n, float(v))
         if v.shape != (self.table.n,):
             raise ToolError("%s doesn't give one value per point" % text)
-        return v, ""
+        from . import units
+
+        def unit_of(key: str) -> str:
+            if key not in self.table.numbers:
+                raise KeyError(key)
+            return self.units.get(key, "")
+        return v, units.of(text, unit_of) or ""
 
     def mask(self, where: str) -> Any:
         np = _np()
@@ -581,9 +588,10 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         units_x.append(hux)
         units_y.append(huy)
     lim = lambda r: tuple((list(r) + [None, None])[:2]) if r else None   # noqa: E731
-    panel = plotting.Panel(drawn, x_label or " / ".join(dict.fromkeys(xs_seen)), x_unit or (units_x[0] if units_x
-                                                                                             else ""),
-                           y_label or " / ".join(dict.fromkeys(ys_seen)), units_y[0] if units_y else "",
+    # several curves' names side by side, never " / ": "(a + b + c) / 3 / scan1.x" read as a division (Kenji)
+    panel = plotting.Panel(drawn, x_label or "; ".join(dict.fromkeys(xs_seen)), x_unit or (units_x[0] if units_x
+                                                                                            else ""),
+                           y_label or "; ".join(dict.fromkeys(ys_seen)), units_y[0] if units_y else "",
                            bool(x_log), bool(y_log), lim(x_range), lim(y_range), heat, x_fixed=fixed["x"],
                            y_fixed=fixed["y"])
     for c in drawn:

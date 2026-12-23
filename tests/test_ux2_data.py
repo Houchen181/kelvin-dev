@@ -227,3 +227,78 @@ def test_an_expression_fits_parameters_have_the_units_its_form_fixes_also_on_a_d
     from labharness import units
     assert units.model_units("10*log10(p0 + A/(1 + (2*(x - x0)/w)**2))", ["p0", "A", "x0", "w"], "Hz", "dB") == \
         {"p0": "", "A": "", "x0": "Hz", "w": "Hz"}
+
+
+# ------------------------------------------------------------------ F086, F114, F120, F123, F125: labels and units
+
+GATE = ("plan: gate\nsetup: {lockin.amplitude: 0.05, smu.output: on}\nsweep: {smu.V: {from: 0, to: 3, points: 61}}\n"
+        "settle: 0.5\nmeasure: [lockin.X, smu.I]\nafter: {smu.V: 0}")
+
+
+def test_two_curves_names_are_listed_never_divided_and_the_y_axis_stays_near_the_data(rt):
+    """Kenji: curves y '(scan1.x + scan2.x + scan3.x) / 3' and 'scan1.x', no y_label, gave the axis
+    '(scan1.x + scan2.x + scan3.x) / 3 / scan1.x (µV)', which reads as a division by scan1.x; and data from -0.66 to
+    11.7 had an axis from -5 to 15."""
+    run = ran(rt, GATE)
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X / 3", "unit": "µV"},
+                                       {"run": run, "y": "lockin.X", "unit": "µV"}])
+    assert text.startswith("Plot: lockin.X / 3; lockin.X (µV) vs smu.V (V)"), text
+    ax = plotting.axis([-0.66, 11.72], "µV", "y", False, pad=True)
+    assert -1.5 < ax.lo < -0.66 and 11.72 < ax.hi < 13 and ax.ticks == [0, 5, 10], (ax.lo, ax.hi, ax.ticks)
+    ax = plotting.axis([0.1, 0.95], "V", "y", False, pad=True)   # a round end that costs little room: kept
+    assert (ax.lo, ax.hi) == (0.0, pytest.approx(1.0))
+
+
+def test_a_chains_reading_is_said_by_its_name_and_a_kept_fits_axis_by_its_quantity(rt):
+    """Mei: the run's reply said 'lockin.X [peak]: ... height 8.72038 kΩ' (the raw column, the converted unit), the
+    report's tables 'lockin.X vs smu.V' beside the R_xx plot, and its kept fit's y axis read 'Kept fit
+    "graphene_hBN30nm" (kΩ)' instead of R_xx."""
+    from labharness.reports import chart, pdf
+    rt.mount(None, {"id": "gr01", "name": "Gr01"})
+    rt.measurement_chain(chain=CHAIN)
+    out = rt.run(SWEEP)
+    run = re.search(r"run (\S+) done", out).group(1)
+    assert re.search(r"\nR_xx \[\w+\]: .*Ω", out) and "\nlockin.X [" not in out, out
+    part = rt._collector().run(run, [])
+    assert any(t.title.startswith("R_xx vs smu.V") for t in part.results), [t.title for t in part.results]
+    assert not any(t.title.startswith("lockin.X vs") for t in part.results)
+    datatools.fit_run(rt, run, "quadratic", x="smu.V", y="R_xx", name="dirac")
+    (kept,) = [c for c in rt._collector().run(run, []).charts if c.title.startswith("Kept fit")]
+    assert kept.y_key == "R_xx" and chart.y_title(kept, "kΩ") == "Kept fit “dirac”: R_xx (kΩ)"
+    assert chart.layout(kept, 300, 200, pdf.measure).title.startswith("Kept fit “dirac”: R_xx (")
+    c = pdf.Canvas()
+    pdf.plot(c, kept, 0, 0, 300)
+    said = b" ".join(c.ops)
+    assert re.search(rb"Tm /F\d+ [\d.]+ Tf \(R_xx \\\(", said) and b"Kept fit" not in said, said   # up the y axis
+
+
+def test_a_seconds_axis_is_drawn_in_minutes_or_hours_when_asked(rt):
+    """Ngozi: x_unit 'min' on a column in seconds was 'not drawn: timestamp: s can't be shown in min'; she faked it
+    with timestamp/60, which drew a 'no unit of its own' warning for each curve."""
+    run = ran(rt, GATE)
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "t", "y": "lockin.X"}], x_unit="min")
+    m = re.match(r"Plot: lockin\.X \(µV\) vs t \(min\); x from (\S+) to (\S+),", text)
+    from labharness import rundata
+    t = rundata.columns(rt._run_dir(run)).numbers["t"]
+    assert m and float(m.group(2)) == pytest.approx(t.max() / 60, rel=1e-4) and "no unit" not in text, text
+    assert plotting.convert("s", "h") == pytest.approx(1 / 3600) and plotting.convert("min", "ms") == 60000
+    with pytest.raises(ValueError, match="s can't be shown in K"):
+        plotting.convert("s", "K")
+
+
+def test_a_figures_units_are_spelled_and_its_fits_share_one_legend_entry(rt, drawn):
+    """Ngozi: her publication figure's axis read 'Resistance (kOhm)', and its legend ran to two rows with each kept
+    fit's name ('B12, other lab (2019) fit (RT_hyperbolic)'); each fit is drawn in its curve's color, so one dashed
+    'fits' entry says them all (the caption still names each)."""
+    a = ran(rt, GATE)
+    b = ran(rt, GATE.replace("plan: gate", "plan: gate2").replace("to: 3", "to: 2.5"))
+    for run in (a, b):
+        datatools.fit_run(rt, run, "lorentzian", y="lockin.X", name="peak")
+    _, text = datatools.plot_runs(rt, [{"run": a, "y": "lockin.X", "label": "first", "style": "points", "fit": "peak"},
+                                       {"run": b, "y": "lockin.X", "label": "second", "style": "points", "fit": "peak"}],
+                                  y_label="Signal")
+    words = [op[3] for op in plotting.layout(drawn[-1])[0] if op[0] == "text"]
+    assert "first" in words and "second" in words and "fits" in words, words
+    assert not any("lorentzian fit (peak)" in w for w in words) and "first lorentzian fit (peak)" in text
+    _, text = datatools.plot_runs(rt, [{"run": a, "y": "smu.V / smu.I", "unit": "kOhm", "where": "smu.V > 0"}])
+    assert "(kΩ)" in text and "kOhm" not in text, text

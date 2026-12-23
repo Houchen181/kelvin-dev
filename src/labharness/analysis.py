@@ -2023,9 +2023,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     if primary is not None:
         primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
 
-    def said(of: List[Dict[str, Any]]) -> List[str]:
-        return ["%s%s: %s" % (s["y"], " (" + s["group"] + ")" if s.get("group") else "", f) for s in of
-                for f in s["flags"]]
+    def said(of: List[Dict[str, Any]]) -> List[str]:   # a reading its chain names by its name, in its unit
+        return ["%s%s: %s" % (s.get("name") or s["y"], " (" + s["group"] + ")" if s.get("group") else "", f)
+                for s in of for f in s["flags"]]
     issues += said([s for s in series if s is primary] + [s for s in series if s is not primary and
                                                            s["y"] not in parts])   # the leading curve's first
     if skipped:

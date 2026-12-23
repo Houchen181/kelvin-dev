@@ -81,7 +81,7 @@ def _plot_card(chart: Chart) -> "P.Card":
     was measured and, under it, which scan."""
     where, _, what = chart.title.rpartition(": ")
     short = Chart(what or chart.title, chart.x_key, chart.x_unit, chart.y_unit, chart.series, chart.caption,
-                  chart.summary)
+                  chart.summary, chart.y_key)
     title = plot_title(short)
     return P.Card(short, title if len(title) <= 34 else short.title, where)
 

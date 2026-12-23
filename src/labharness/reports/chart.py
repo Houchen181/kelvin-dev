@@ -41,6 +41,15 @@ class Chart:
     series: List[Series]
     caption: str = ""          # e.g. "lorentzian fits dashed"
     summary: str = ""          # the plot's own result in words, rounded (a slide shows it beside the plot)
+    y_key: str = ""            # the y axis's quantity where the title names something else (a kept fit: R_xx)
+
+
+def y_title(chart: Chart, unit: str) -> str:
+    """The y axis's words: its quantity in its unit, after the title where that is something else (a kept fit's
+    plot read 'Kept fit "graphene_hBN30nm" (kΩ)', not R_xx: Mei)."""
+    if chart.y_key and chart.y_key != chart.title:
+        return "%s: %s" % (chart.title, axis_label(chart.y_key, unit))
+    return axis_label(chart.title, unit)
 
 
 @dataclass
@@ -200,7 +209,7 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             colors.append(PALETTE[k % len(PALETTE)])
             k += 1
 
-    title = axis_label(chart.title, y_shown)
+    title = y_title(chart, y_shown)
     top = font * 1.8
     legend: List[Tuple[str, str, bool, Point]] = []
     show_legend = multi or any(s.fit for s in chart.series)

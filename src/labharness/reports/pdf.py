@@ -505,7 +505,7 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     for v, label in zip(yt, y_labels):
         c.line(left, sy(v), right, sy(v), GRID, 0.58)
         c.text(left - 5.8, sy(v) + 2.9, label, TICK, SERIF, STONE, "right")
-    caption = axis_label(chart.title, y_shown)
+    caption = axis_label(chart.y_key or chart.title, y_shown)   # up the y axis: its quantity (a kept fit's R_xx)
     size = max(6.5, min(TICK, TICK * (ph + 20) / max(1.0, measure(caption, TICK, SERIF))))
     c.text(x0 + 6.4, (top + base) / 2, caption, size, SERIF, STONE, "center", up=True)
     for v, label in zip(xt, x_labels):

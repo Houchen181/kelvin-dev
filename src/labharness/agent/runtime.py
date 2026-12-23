@@ -3094,8 +3094,9 @@ class LabRuntime:
         if lead is not None and not any(s is lead for s in shown):
             shown = shown[:5] + [lead]
 
-        def label(s: Dict[str, Any]) -> str:
-            return s["y"] + (" (" + s["group"] + ")" if s.get("group") else "")
+        def label(s: Dict[str, Any]) -> str:   # a reading its chain names by its name: "lockin.X [peak]: height 8.72
+            # kΩ" mixed the raw column with the converted unit (Mei)
+            return (s.get("name") or s["y"]) + (" (" + s["group"] + ")" if s.get("group") else "")
         for s in shown:
             lines.append("%s [%s]: %s" % (label(s), s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
                                                                         for r in s["results"][:5])))
