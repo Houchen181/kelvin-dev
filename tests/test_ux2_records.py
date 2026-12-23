@@ -1,6 +1,7 @@
 """What ten simulated researchers found in Kelvin 0.3.59's records (2026-12-22, second round), kept fixed: what a run's
 record, run_provenance, describe_run, reports, the ELN export, the event log and notebook entries say of the
 conditions a run ran under and the approvals it had."""
+import importlib.util
 import re
 
 import pytest
@@ -83,8 +84,9 @@ def test_a_field_still_ramping_down_is_said_to_have_moved_never_held(rt):
     held = next(line for line in text.splitlines() if line.startswith("held while it measured"))
     assert "B_actual" not in held and "warning: magnet.B_actual moved" in text, text
     assert "magnet.B_actual moved" in rt.describe_run(run)
-    part = rt._collector().run(run, [])
-    assert any("magnet.B_actual moved" in i for i in part.issues) and "no problems found" not in part.assessment
+    if importlib.util.find_spec("numpy") is not None:   # a report's issues are its automatic analysis's (NumPy)
+        part = rt._collector().run(run, [])
+        assert any("magnet.B_actual moved" in i for i in part.issues) and "no problems found" not in part.assessment
 
 
 def test_a_field_still_ramping_down_is_said_to_have_moved_when_the_setup_sets_its_rate(rt):
