@@ -1656,8 +1656,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         n = max(1, min(int(request.query_params.get("n") or 50), 500))
         # each person's lines one per decision (a run's steps one line), read from a few times as many events
         events = await asyncio.to_thread(lambda: tail_events(path, n * 8) if path.exists() else [])   # never on the loop
-        out = [{"user": g[0].get("user") or "", "wall": g[0].get("wall", ""), "text": provenance.group_line(g)}
-               for g in provenance.together([e for e in events if not (e.get("type") == "preflight" and e.get("ok"))])]
+        out = [{"user": g[0].get("user") or "", "wall": g[0].get("wall", ""), "text": text}
+               for g, text in provenance.window_lines(events)]
         return JSONResponse({"events": out[::-1][:n]})
 
     async def quit_app(request: Request) -> Response:

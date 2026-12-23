@@ -447,15 +447,38 @@ def test_every_kind_kelvin_records_reads_in_words():
 def test_a_runs_and_a_scripts_steps_are_one_line_with_their_readings_counted():
     """Alex (F093): an hour of a script's sweep was 280 lines, each 'script:gate_leak.py: smu.V 600 mV → 800 mV', its
     readings between the steps; Jordan (F104): every 100 mV step of a sweep down to -1 V and up to 1 V was a line."""
-    script = _steps("script:gate_leak.py", [0.2, 0.4, 0.6, 0.8, 1.0, 0.0], reads=("smu.I", "lockin.X"))
+    started = {"wall": "2026-12-23T10:20:39.6", "type": "run_start", "by": "agent", "run": "r1"}   # before its steps
+    script = [started] + _steps("script:gate_leak.py", [0.2, 0.4, 0.6, 0.8, 1.0, 0.0], reads=("smu.I", "lockin.X"))
     lines = provenance.panel_lines(script)
-    assert lines == ["10:20:39 script gate_leak.py: smu.V 0 V → 1 V → 0 V in 6 steps; 12 readings (smu.I, lockin.X) "
-                     "(queue approval, toward safe)"], lines
-    plan = _steps("plan:first IV", [-1.0, -0.5, 0.0, 0.5, 1.0])
-    assert provenance.panel_lines(plan) == [
-        "10:20:39 plan first IV: smu.V 0 V → -1 V → 1 V in 5 steps (queue approval, toward safe)"]
+    assert lines[0] == ("10:20:39 script gate_leak.py: smu.V 0 V → 1 V → 0 V in 6 steps; 12 readings (smu.I, lockin.X) "
+                        "(queue approval, toward safe)") and len(lines) == 2, lines
+    plan = [started] + _steps("plan:first IV", [-1.0, -0.5, 0.0, 0.5, 1.0])
+    assert provenance.panel_lines(plan)[0] == \
+        "10:20:39 plan first IV: smu.V 0 V → -1 V → 1 V in 5 steps (queue approval, toward safe)"
     said = provenance.activity(script, since="2026-12-23T00:00", until="2026-12-23T23:00")
     assert len([x for x in said.splitlines() if "smu.V" in x]) == 1, said
+
+
+def test_a_run_that_began_before_the_events_read_says_its_latest_steps():
+    """Review of 0.3.62: Activity reads the record's latest 200 events, and the activity tool a stretch of time, so a
+    300-step sweep 0 → 2 V read 'plan X: smu.V 667 mV → 2 V in 200 steps', its start and its count both wrong, with no
+    word that it began earlier. A window that begins with a run's steps (a run's start is recorded before them) says
+    so, and so does the activity tool when the steps before its since are the same run's."""
+    steps = _steps("plan:X", [k / 150 for k in range(1, 301)], reads=("smu.I",))
+    window = steps[-200:]                                                     # the latest 200 events
+    [line] = provenance.panel_lines(window)
+    assert re.match(r"10:20:39 plan X: smu\.V … 1\.333 V → 2 V in its latest 100 steps; its latest 100 readings "
+                    r"\(smu\.I\)", line), line
+    whole = [{"wall": "2026-12-23T10:20:39.6", "type": "run_start", "by": "agent", "run": "r1"}] + steps
+    assert provenance.panel_lines(whole)[0].startswith("10:20:39 plan X: smu.V 0 V → 2 V in 300 steps; 300 readings")
+    # the activity tool: the steps before since are the same run's
+    early = [dict(e, wall="2026-12-23T09:59:00") for e in steps[:100]]            # its first 50 steps
+    said = provenance.activity(early + steps[100:], since="2026-12-23T10:00", until="2026-12-23T23:00")
+    assert ": smu.V … 333.3 mV → 2 V in its latest 250 steps" in said, said
+    said = provenance.activity(steps, since="2026-12-23T10:00", until="2026-12-23T23:00")
+    assert "smu.V 0 V → 2 V in 300 steps" in said and "…" not in said, said
+    assert "provenance.window_lines(events)" in (Path(labharness.__file__).parent / "web" / "app.py").read_text(
+        encoding="utf-8")                                                     # the lab's instrument log too
 
 
 def test_hands_on_is_one_line_with_what_it_set(tmp_path):
