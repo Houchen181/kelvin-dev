@@ -169,8 +169,8 @@ def _si(u: Unit) -> Tuple[float, Dict[str, Fraction], bool]:
 
 def factor(unit_from: str, unit_to: str) -> float:
     """The factor taking values in unit_from to unit_to (V -> mV: 1000; mV/T -> V/T: 1e-3; V/A -> kΩ: 1e-3; s -> min:
-    1/60; Oe -> T: 1e-4, as μ0H). UnitError when they are not one quantity, and for a level in dB (logarithmic: 10^(P/10)
-    is its power, never a factor)."""
+    1/60; Oe -> T: 1e-4, as μ0H). UnitError when they are not one quantity, and for a level in dB (logarithmic:
+    10^(P/10) is its power, never a factor)."""
     a, b = _name(str(unit_from or "").strip()), _name(str(unit_to or "").strip())
     if a == b or not b:
         return 1.0

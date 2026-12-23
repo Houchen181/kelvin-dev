@@ -61,6 +61,8 @@ class Panel:
     zero_line: bool = False        # a line at y = 0 (residuals)
     x_fixed: bool = False          # the unit as asked (mV), not rescaled to another prefix
     y_fixed: bool = False
+    x_given: bool = False          # the label is the person's own: one ending in its unit, or in a bracket of its
+    y_given: bool = False          # own ("R / R(2 K)"), is kept as given (axis)
 
 
 @dataclass
@@ -123,26 +125,35 @@ def decade(v: float) -> str:
 _SUPER = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 
 
-def _titled(label: str, unit: str) -> str:
-    """An axis's title: its label with its unit, unless the label ends in one already ("Pump-probe delay (ps)" was
-    drawn "(ps) (ps)": Kenji, Ngozi, Tomás)."""
-    from .units import label_unit
-    return label if not unit or label_unit(label) else "%s (%s)" % (label, unit)
+def _bracketed(label: str) -> bool:
+    """Whether a label ends in a bracket: the person's own word on its unit ("T (K)", "R / R(2 K)"), kept as given."""
+    return str(label or "").rstrip().endswith((")", "]"))
+
+
+def _titled(label: str, unit: str, kept: bool = False) -> str:
+    """An axis's title: its label with its unit, unless it is a label given that ends in one already, or in a bracket
+    of the person's own ("Pump-probe delay (ps)" was drawn "(ps) (ps)", "R / R(2 K)" given a unit it isn't in: Kenji,
+    Ngozi, Tomás)."""
+    return label if not unit or kept else "%s (%s)" % (label, unit)
 
 
 def axis(values: Sequence[float], unit: str, label: str, log: bool,
          limits: Optional[Tuple[Optional[float], Optional[float]]] = None, pad: bool = False, n: int = 5,
-         fixed: bool = False) -> Axis:
-    """An axis over these values: round ticks, one SI prefix for all of them (µV, not a mix), or decades. A label that
-    ends in a unit ("Delay (ps)") is kept as given, and its axis drawn in that unit where the values' converts."""
+         fixed: bool = False, given: bool = False) -> Axis:
+    """An axis over these values: round ticks, one SI prefix for all of them (µV, not a mix), or decades. A label
+    given (not a column's name) that ends in a unit ("Delay (ps)") is kept as given, and its axis drawn in that unit
+    where the values' converts; one that ends in a bracket of its own ("R / R(2 K)") is kept too, its values as they
+    are."""
     from .units import UnitError, factor as unit_factor, label_unit
     np = _np()
-    said_unit = label_unit(label)
-    if said_unit:
+    own = label_unit(label) if given else None   # the unit the label names, if it names one
+    kept = given and _bracketed(label)   # the person's own word on its unit: the label is kept as given
+    told = (1.0, "")   # a bracket that names no unit ("R / R(2 K)"): the values as they are
+    if own and unit:
         try:   # values in unit, ticks in the label's: its divisor
-            told = (1.0 / unit_factor(unit, said_unit), said_unit) if unit else (1.0, "")
+            told = (1.0 / unit_factor(unit, own), own)
         except UnitError:
-            told = (1.0, "")
+            pass
     unit = unit or ""
     v = np.asarray([x for x in values if x is not None], dtype=float)
     v = v[np.isfinite(v) & ((v > 0) if log else True)]
@@ -164,8 +175,8 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
             lo, hi = 10.0 ** k0, 10.0 ** k1
         shown = [d for d in decades if lo * 0.999 <= d <= hi * 1.001]
         unit = spelled(unit)   # kOhm, as a file writes it, is kΩ on the figure (Ngozi)
-        return Axis(lo, hi, True, shown, [decade(d) for d in shown], _titled(label, unit),
-                    "%s (%s, log)" % (label, unit) if unit and not said_unit else "%s (log)" % label, (1.0, unit))
+        return Axis(lo, hi, True, shown, [decade(d) for d in shown], _titled(label, unit, kept),
+                    "%s (%s, log)" % (label, unit) if unit and not kept else "%s (log)" % label, (1.0, unit))
     if hi == lo:
         d = abs(lo) * 0.05 or 1.0
         lo, hi = lo - d, hi + d
@@ -181,11 +192,11 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
         t = [x for x in t if lo - 1e-9 * span <= x <= hi + 1e-9 * span] or t
     else:
         t = [x for x in t if lo - 1e-9 * abs(hi - lo) <= x <= hi + 1e-9 * abs(hi - lo)] or [lo, hi]
-    factor, shown = told if said_unit else (1.0, unit) if fixed else scale_of(t or [lo, hi], unit)
+    factor, shown = told if kept else (1.0, unit) if fixed else scale_of(t or [lo, hi], unit)
     labels = tick_labels(t, factor) if len(t) > 1 else ["%g" % (x / factor) for x in t]
     unit, shown = spelled(unit), spelled(shown)   # kOhm, as a file writes it, is kΩ on the figure (Ngozi)
-    said = _titled(label, unit) if shown.startswith("×10") else ""   # its ticks' power of ten
-    return Axis(lo, hi, False, t, labels, _titled(label, shown), said,
+    said = _titled(label, unit, kept) if shown.startswith("×10") else ""   # its ticks' power of ten
+    return Axis(lo, hi, False, t, labels, _titled(label, shown, kept), said,
                 (1.0, unit) if shown.startswith("×10") else (factor, shown))
 
 # ------------------------------------------------------------------ the layout: a list of drawing operations
@@ -296,9 +307,9 @@ def _axes(np: Any, p: Panel, h: float) -> Tuple[Axis, Axis]:
         dy = float(np.median(np.abs(np.diff(hy)))) / 2 if hy.size > 1 else 0.5
         xs_all += [float(hx.min()) - dx, float(hx.max()) + dx]
         ys_all += [float(hy.min()) - dy, float(hy.max()) + dy]
-    ax = axis(xs_all, p.x_unit, p.x_label, p.x_log, p.x_range, fixed=p.x_fixed)
+    ax = axis(xs_all, p.x_unit, p.x_label, p.x_log, p.x_range, fixed=p.x_fixed, given=p.x_given)
     ay = axis(ys_all, p.y_unit, p.y_label, p.y_log, p.y_range, pad=heat is None,
-              n=max(2, min(5, int(h / (f * 4.5)))), fixed=p.y_fixed)
+              n=max(2, min(5, int(h / (f * 4.5)))), fixed=p.y_fixed, given=p.y_given)
     return ax, ay
 
 

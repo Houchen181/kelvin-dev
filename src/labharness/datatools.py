@@ -866,7 +866,7 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     panel = plotting.Panel(drawn, x_label or "; ".join(dict.fromkeys(xs_seen)), units_x[0] if units_x else x_unit,
                            y_label or "; ".join(dict.fromkeys(ys_seen)), units_y[0] if units_y else "",
                            bool(x_log), bool(y_log), lim(x_range), lim(y_range), heat, x_fixed=fixed["x"],
-                           y_fixed=fixed["y"])
+                           y_fixed=fixed["y"], x_given=bool(x_label), y_given=bool(y_label))
     for c in drawn:
         if (x_log and np.any(np.asarray(c.xs) <= 0)) or (y_log and np.any(np.asarray(c.ys) <= 0)):
             notes.append("values at or below 0 are left out on a log axis")

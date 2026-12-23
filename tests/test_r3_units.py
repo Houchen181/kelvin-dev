@@ -129,7 +129,8 @@ def test_every_tool_converts_an_expression_the_same_way(rt, family, drawn):
         _, text_out = datatools.plot_runs(rt, [{"run": run, "x": "sw.x", "y": text, "unit": asked}])
         assert np.allclose(drawn[-1].panels[0].curves[0].ys, values * k), (family, form)
         if not own:
-            assert "has no unit of its own: its values are taken to be in %s as they are" % units.spelled(asked) in text_out
+            said = "has no unit of its own: its values are taken to be in %s as they are" % units.spelled(asked)
+            assert said in text_out, text_out
         _, fitted = datatools.fit_run(rt, run, "linear", x="sw.x", y=text, y_unit=asked, keep=False)
         a = np.polyfit(np.arange(N) * 0.1, values, 1)[1] * k   # the intercept, in the unit asked
         m = re.search(r"\n\s*a = \(?(-?[\d.]+)(?: ± [\d.]+\))?(e[-+]?\d+)?(?: ± [\d.]+)?(?: (\S+))?\n", fitted)
@@ -310,7 +311,7 @@ def test_F034_F066_labels_that_name_their_unit_are_kept_as_given(rt, tmp_path, d
     panel = drawn[-1].panels[0]
     ys = panel.curves[0].ys
     assert 4.0 < np.nanmax(ys) < 6.0 and panel.y_unit == "µV", (np.nanmax(ys), panel.y_unit)
-    ax = plotting.axis(ys, panel.y_unit, panel.y_label, False, fixed=panel.y_fixed)
+    ax = plotting.axis(ys, panel.y_unit, panel.y_label, False, fixed=panel.y_fixed, given=panel.y_given)
     assert ax.title == "ΔX (µV)" and 3.0 <= max(float(t) for t in ax.labels) < 7.0, (ax.title, ax.labels)
     with pytest.raises(datatools.ToolError, match="y_label says µV but .* is asked in mV"):
         datatools.plot_runs(rt, [{"run": run, "x": "delay", "y": AVG, "unit": "mV"}], y_label="ΔX (µV)")
@@ -319,11 +320,14 @@ def test_F034_F066_labels_that_name_their_unit_are_kept_as_given(rt, tmp_path, d
 def test_F072_an_x_label_with_its_unit_is_not_given_it_twice(rt, tmp_path):
     """Ngozi (F072): x_label 'T (K)' drew 'T (K) (K)' in the PNG, PDF and SVG; 'R / R(2 K)' holds a number in its
     bracket, so it is no unit."""
-    run = imported(rt, tmp_path, "rt.csv", "T (K),R (Ohm)\n" + "".join("%d,%.1f\n" % (t, 100 + t) for t in range(2, 40)))
+    table = "T (K),R (Ohm)\n" + "".join("%d,%.1f\n" % (t, 100 + t) for t in range(2, 40))
+    run = imported(rt, tmp_path, "rt.csv", table)
     _, text = datatools.plot_runs(rt, [{"run": run, "x": "temperature", "y": "rt.r / 102"}], x_label="T (K)",
                                   y_label="R / R(2 K)", formats=["png", "svg"])
-    assert text.startswith("Plot: R / R(2 K) (Ω) vs T (K);") or text.startswith("Plot: R / R(2 K) vs T (K);"), text
-    assert "(K) (K)" not in text
+    # a bracket of the person's own is their word on the unit: kept as given, never "(Ω)" added to a ratio
+    assert text.startswith("Plot: R / R(2 K) vs T (K);") and "(K) (K)" not in text, text
+    # a column's or an expression's own name still gets its unit: it is no label anyone gave
+    assert plotting.axis([1, 2], "V", "abs(lockin.X)", False).title == "abs(lockin.X) (V)"
     assert units.label_unit("R / R(2 K)") is None and units.label_unit("T (K)") == "K"
 
 
@@ -331,8 +335,8 @@ def test_F089_a_percent_label_is_not_given_its_unit_again(rt):
     """Tomás (F089): y '100 * (lockin.X / min(lockin.X) - 1)' with y_label 'MR (%)' drew 'MR (%) (%)'."""
     run = ran(rt, "plan: mr\nsetup: {lockin.amplitude: 0.05}\nsweep: {magnet.B: {from: 0, to: 1, points: 11}}\n"
                   "measure: [magnet.B_actual, lockin.X]")
-    _, text = datatools.plot_runs(rt, [{"run": run, "x": "magnet.B_actual", "y": "100 * (lockin.X / min(lockin.X) - 1)"}],
-                                  y_label="MR (%)")
+    curve = {"run": run, "x": "magnet.B_actual", "y": "100 * (lockin.X / min(lockin.X) - 1)"}
+    _, text = datatools.plot_runs(rt, [curve], y_label="MR (%)")
     assert text.startswith("Plot: MR (%) vs magnet.B_actual (") and "(%) (%)" not in text, text
 
 
@@ -377,7 +381,8 @@ def test_F085_a_caption_range_has_the_figures_that_tell_its_ends_apart():
     from labharness.pictures import charts_caption
     from labharness.reports.chart import Chart, Series
     ch = Chart("laser.P_detected", "tc.setpoint", "K", "W",
-               [Series("laser.P_detected", [4, 8, 12, 16, 20], [0.0124973, 0.0124991, 0.0125002, 0.0125013, 0.0125021])])
+               [Series("laser.P_detected", [4, 8, 12, 16, 20],
+                       [0.0124973, 0.0124991, 0.0125002, 0.0125013, 0.0125021])])
     said = charts_caption([ch])
     assert "y from 12.497 mW to 12.502 mW" in said and "x from 4 K to 20 K" in said, said
     assert units.ends(1.0, 1.0, "V") == ("1 V", "1 V")
@@ -452,7 +457,8 @@ def test_F080_the_number_check_reads_tera_ohm_as_reports_print_it():
 def test_F124_the_number_check_reads_ranges_and_spans_in_words():
     """Priya (F124): 'from 3.998 to 4.002 GHz' gave 'not found: 3.998 to', and 'over 4 MHz' (the sweep's span) 'not
     found: 4 MHz'."""
-    plan = "plan: s21\nsetup: {vna.f_start: 3.998e9, vna.f_stop: 4.002e9, vna.points: 401, vna.averages: 50}\nmeasure: [vna.S21]"
+    plan = ("plan: s21\nsetup: {vna.f_start: 3.998e9, vna.f_stop: 4.002e9, vna.points: 401, vna.averages: 50}\n"
+            "measure: [vna.S21]")
     assert numbercheck.check("S21 from 3.998 to 4.002 GHz", [plan])["missing"] == []
     assert numbercheck.check("S21 at -40 dBm over 4 MHz with 50 averages", [plan, {"power": -40}])["missing"] == []
     assert numbercheck.check("S21 over 7 MHz", [plan])["missing"] == ["7 MHz"]   # a span nobody swept

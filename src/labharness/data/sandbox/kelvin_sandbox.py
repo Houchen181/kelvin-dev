@@ -468,7 +468,7 @@ def _namespace(job, scratch, have):
         counter["n"] += 1
         fig = plotting.Figure([plotting.Panel(drawn, x_label or named["x"][0], x_unit or named["x"][1],
                                               y_label or named["y"][0], y_unit or named["y"][1], bool(x_log),
-                                              bool(y_log))], title)
+                                              bool(y_log), x_given=bool(x_label), y_given=bool(y_label))], title)
         path = os.path.join(scratch, (name or "plot-%d" % counter["n"]) + ".png")
         with open(path, "wb") as f:
             f.write(plotting.to_png(fig))

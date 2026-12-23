@@ -22,8 +22,8 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-# units the number check knows that take no SI prefix here; the rest are read as every unit is (units.split, units.parse:
-# 1.008 TΩ, cm^2/(V s)), so a number Kelvin's own reports print reads the same here (Adeyemi, Mei: 0.3.60)
+# units the number check knows that take no SI prefix here; the rest are read as every unit is (units.split: 1.008
+# TΩ, cm^2/(V s)), so a number Kelvin's own reports print reads the same here (Adeyemi, Mei: 0.3.60)
 OWN_UNITS = ("dB", "dBm", "rad", "deg", "bar", "mbar", "Torr", "%", "°", "°C")
 SAME_UNIT = {"Ω": "Ohm", "ohm": "Ohm", "°": "deg"}
 _NUM = r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
@@ -321,8 +321,8 @@ def span_values(record: Any) -> List[Tuple[float, Optional[str]]]:
         elif isinstance(v, str) and len(v) < 200000:
             for m in _TEXT_END.finditer(v):
                 head, a = m.group(1), m.group(2)
-                far = re.search(r"(?<![\w.])%s%s\s*:\s*([-+]?%s)(?:[ \t]*%s)?" % (re.escape(head), ends[a], _NUM, _UNIT),
-                                v)
+                far = re.search(r"(?<![\w.])%s%s\s*:\s*([-+]?%s)(?:[ \t]*%s)?" % (
+                    re.escape(head), ends[a], _NUM, _UNIT), v)
                 if far is None:
                     continue
                 one, other = unit_of(m.group(4) or ""), unit_of(far.group(2) or "")
