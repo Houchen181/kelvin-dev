@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -10,7 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import yaml
 
-from ..cards import ParamSpec, num, si, si_parts, trace_x
+from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table
@@ -197,16 +196,14 @@ class Collector:
         except (KeyError, ValueError, AttributeError):
             return None
 
-    def _show(self, key: str, value: Any) -> str:
-        """A value as records say it; a setting's number as it was set, to ten figures, never rounded to four
-        (mw.frequency 2.86994 GHz read 2.87 GHz: Erik, 2026-12-22). A reading keeps the four."""
+    def _show(self, key: str, value: Any, as_set: bool = False) -> str:
+        """A value as records say it. as_set: a number the plan wrote (its setup, its sweep), to ten figures as it was
+        set (mw.frequency 2.86994 GHz read 2.87 GHz: Erik, 2026-12-22); what an instrument read back keeps four, never
+        a float32 register's noise (1.600000024 K)."""
         spec = self._spec(key)
         if spec is not None:
-            if spec.set_cmd is not None and spec.numeric and _numbers(value) and math.isfinite(value):
-                shown, _, unit = si_parts(value, spec.unit)
-                return "%.10g" % shown + (" " + unit if unit else "")
             try:
-                return spec.show(value)
+                return spec.show_set(value) if as_set else spec.show(value)
             except Exception:
                 pass
         if isinstance(value, bool):
@@ -252,7 +249,7 @@ class Collector:
         from .. import runnotes
         part.notes = [runnotes.line(n) for n in runnotes.standing(runnotes.read(d))]
         part.issues = [str(i) for i in analysis.get("issues") or []]
-        part.setup = ["%s %s" % (k, self._show(k, v)) for k, v in (plan.get("setup") or {}).items()]
+        part.setup = ["%s %s" % (k, self._show(k, v, True)) for k, v in (plan.get("setup") or {}).items()]
         part.sweep = self._sweep_lines(plan)
         part.measured = [str(m) for m in plan.get("measure") or []]
         cols = self.columns(run_id)
@@ -300,8 +297,9 @@ class Collector:
                 out.append("%s: %s" % (key, self._values(key, spec["values"])))
             elif "from" in spec and "to" in spec:
                 step = spec.get("step") or spec.get("points")
-                out.append("%s: %s to %s%s" % (key, self._show(key, spec["from"]), self._show(key, spec["to"]),
-                                                (", step %s" % self._show(key, spec["step"])) if spec.get("step")
+                out.append("%s: %s to %s%s" % (key, self._show(key, spec["from"], True),
+                                                self._show(key, spec["to"], True),
+                                                (", step %s" % self._show(key, spec["step"], True)) if spec.get("step")
                                                 else (", %s points" % step if step else "")))
             else:
                 out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items() if kv[0] != "with")))
@@ -310,8 +308,8 @@ class Collector:
                 if isinstance(values, list):
                     out.append("%s with %s: %s" % (moved, key, self._values(str(moved), values)))
                 elif isinstance(own, dict) and "from" in own and "to" in own:
-                    out.append("%s with %s: %s to %s" % (moved, key, self._show(str(moved), own["from"]),
-                                                         self._show(str(moved), own["to"])))
+                    out.append("%s with %s: %s to %s" % (moved, key, self._show(str(moved), own["from"], True),
+                                                         self._show(str(moved), own["to"], True)))
                 else:
                     out.append("%s with %s: %s" % (moved, key, own))
         for key, text in (plan["sets"].items() if isinstance(plan.get("sets"), dict) else ()):
@@ -321,7 +319,7 @@ class Collector:
         return out
 
     def _values(self, key: str, vals: List[Any]) -> str:
-        shown = ", ".join(self._show(key, v) for v in vals[:6]) + (", …" if len(vals) > 6 else "")
+        shown = ", ".join(self._show(key, v, True) for v in vals[:6]) + (", …" if len(vals) > 6 else "")
         return "%s (%d values)" % (shown, len(vals))
 
     @staticmethod

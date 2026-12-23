@@ -345,6 +345,15 @@ class ParamSpec:
             return si(value, self.unit)
         return str(value) + (" " + self.unit if self.unit and self.numeric else "")
 
+    def show_set(self, value: Any) -> str:
+        """A value as a plan set it: its number to ten figures, never show's four (mw.frequency 2.86994 GHz said as
+        2.87 GHz: Erik, 2026-12-22). Only for a plan's own numbers: what an instrument reads back keeps show's four,
+        its last digits its own (a float32 register's 1.600000024 K is 1.6 K)."""
+        if self.numeric and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            v, _, unit = si_parts(value, self.unit)
+            return "%.10g" % v + (" " + unit if unit else "")
+        return self.show(value)
+
     def distance(self, value: Any) -> float:
         """How far a drive value is from safe (0 = at safe). Two values count as safe beside the safe value itself:
         one a hair from it (a read-back's last digits), and one nearer zero than a safe value that is the end of its

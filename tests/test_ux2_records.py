@@ -179,6 +179,21 @@ def test_a_precise_set_frequency_is_recorded_as_set(rt):
     assert c._show("smu.V", 0.30000000000000004) == "300 mV" and c._show("tc.T_sample", 1.60234) == "1.602 K"
 
 
+def test_a_setting_read_back_keeps_four_figures_never_a_float32_registers_noise(rt):
+    """Review: with every setting shown to ten figures, a Modbus controller's set point read back from a float32
+    register (1.600000023841858) said 'setpoint 1.600000024 K' in run_provenance, the report and the ELN."""
+    import struct
+
+    def single(x):
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+    c = rt._collector()
+    start, end = {"tc": {"setpoint": single(1.6)}}, {"tc": {"setpoint": single(2.2)}}
+    assert c._conditions(start) == [("tc", "setpoint 1.6 K*")], c._conditions(start)
+    assert c._found(start, {"measure": ["tc.T_sample"]}) == [("tc", "setpoint 1.6 K")]
+    assert c._away(start) == ["tc.setpoint 1.6 K"] and c._changes(start, end) == ["tc.setpoint 1.6 K → 2.2 K"]
+    assert c._show("tc.setpoint", 1.6234567, True) == "1.6234567 K"   # the plan's own number: as it was set
+
+
 # ------------------------------------------------------------------ F037, F069: what a stopped plan's on_abort asked
 
 PUSH = ("plan: push_the_gate_again\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 10, to: 14, step: 0.25}}\n"
