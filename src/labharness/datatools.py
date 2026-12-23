@@ -102,7 +102,8 @@ class Source:
 
     @property
     def scalars(self) -> List[str]:
-        return [m["key"] for m in self.cols.get("measures") or [] if m.get("kind", "scalar") == "scalar"]
+        """Its readings of one number a point (an import's clock, a column of its own, is none: rundata.readings)."""
+        return [m["key"] for m in rundata.readings(self.cols.get("measures")) if m.get("kind", "scalar") == "scalar"]
 
     @property
     def traces(self) -> List[str]:

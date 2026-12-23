@@ -2459,6 +2459,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     # a reading a loop takes once per value (loop:, a gate's leakage once per line) is the same on every point of its
     # line: no curve along the inner sweep to fit, so it is kept, not fitted
     measures = [m for m in measures if not m.get("loop")]
+    from .rundata import readings
+    measures = readings(measures)   # an import's clock, kept as a column, is no reading to tell against its x
     series: List[Dict[str, Any]] = []
     issues: List[str] = []
     quality: List[str] = []

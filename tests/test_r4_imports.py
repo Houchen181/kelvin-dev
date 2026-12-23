@@ -213,6 +213,60 @@ def test_x_is_what_was_asked_else_the_one_column_a_log_swept_else_its_clock_and_
     _names_hold(out, [t])
 
 
+def test_a_logs_one_reading_moving_one_way_stays_on_its_clock(tmp_path):
+    """Review of 0.3.62: discharge.csv, 'time (s),V (V)' with V = 5 exp(-t/7 s), was imported on v ('time falls
+    exponentially with v toward 2.59 s', 'tau = 841 ± 47 mV'): the clock was then all there was to analyse. On
+    0.3.61, 'discharge.v relaxes exponentially, τ = 7.00000059 s'."""
+    t = table(tmp_path, "discharge.csv", "time (s),V (V)\n" + "".join(
+        "%g,%.6f\n" % (0.5 * k, 5 * math.exp(-0.5 * k / 7.0)) for k in range(60)))
+    out = imports.assemble([t])
+    assert (out.x_key, out.how_x, list(out.columns), out.lead) == ("time", "file", ["v"], [])
+    beside = table(tmp_path, "rt.csv", "time (s),Nr,T (K)\n" + "".join(   # a row count is no reading either
+        "%g,%d,%g\n" % (60 * k, k + 1, 40 - 0.5 * k) for k in range(12)))
+    assert imports.assemble([beside]).x_key == "time"
+    log = table(tmp_path, "log.csv", dated({"T (K)": RISE, "R (Ohm)": R}))   # beside another reading: inferred
+    assert imports.assemble([log]).x_key == "temperature"
+
+
+@pytest.mark.parametrize("cols,x,clocks", [
+    ({"T (K)": RISE, "R (Ohm)": R}, "", ["time"]),                 # inferred: the clock a column
+    ({"T (K)": STEADY, "R (Ohm)": R}, "", []),                     # the clock is x
+    ({"T (K)": RISE, "R (Ohm)": R}, "r", ["time"]),                # asked
+])
+def test_the_columns_that_tell_a_files_time_are_named_as_its_clocks(tmp_path, cols, x, clocks):
+    out = imports.assemble([table(tmp_path, "log.csv", dated(cols))], x=x)
+    assert out.clocks == clocks
+    both = elapsed(tmp_path, "el.csv", COOL, datetime(2019, 3, 14, 23, 40))   # elapsed seconds beside dates and times
+    assert imports.assemble([both], x="temperature").clocks == ["time", "elapsed"]
+
+
+@full
+def test_an_imports_clock_is_never_its_first_reading(rt, tmp_path):
+    """Review of 0.3.62: once Ngozi's PPMS file was on its temperature, its clock was the run's first reading: plot_runs
+    with no y drew 'time (ks) vs temperature (K)', fit_run 'time vs temperature: linear fit', the card's results
+    began 'time: slope -120.0035 ± 0.0035 s/K', the report's first chart was time, and on exactly linear data the
+    assessment led with 'time is linear in temperature'."""
+    from labharness import datatools, rundata, workbench
+    from labharness.web import analyst
+    path = tmp_path / "linear.csv"
+    temps = [40.0 - 0.5 * k for k in range(40)]
+    path.write_text(dated({"T (K)": temps, "R (Ohm)": [5 + 0.25 * t for t in temps]}), encoding="utf-8")
+    for out in (rt.import_data(str(ppms(tmp_path / "sampleA_RT_cooldown_PPMS.csv"))), rt.import_data(str(path))):
+        run = run_of(out)
+        d = rt._run_dir(run)
+        _, text = datatools.plot_runs(rt, [{"run": run}])
+        assert text.startswith("Plot: r (Ω) vs temperature (K)"), text
+        assert re.search(r"assessment: [rR] ", out) and "time is" not in out and "time [" not in out, out
+        assert "time" in rundata.columns(d).numbers   # kept, as a column, marked as the clock
+        assert next(m for m in rundata.load(d, with_rows=False).columns["measures"] if m["key"] == "time")["clock"]
+        assert "r vs temperature: linear fit" in datatools.fit_run(rt, run, "linear")[1]
+        assert all(s["y"] != "time" for s in rundata.load(d, with_rows=False).analysis["series"])
+        assert not any(r.startswith("time:") for r in rundata.card(d)["results"])
+        charts = [c.title for c in rt._collector().run(run, []).charts]
+        assert charts and not any(c.startswith("time") for c in charts), charts
+        assert analyst.as_measured(workbench.columns(rt, run)) == {"y": "r"}
+
+
 def test_x_that_isnt_a_column_is_refused_naming_the_columns(tmp_path):
     t = table(tmp_path, "log.csv", dated({"T (K)": RISE, "R (Ohm)": R}))
     with pytest.raises(imports.DataError, match=r"x: no column field \(x is time; the columns: temperature, r\)"):

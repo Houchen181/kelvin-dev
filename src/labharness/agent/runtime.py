@@ -4884,7 +4884,10 @@ class LabRuntime:
         axes = [{"key": table.x_key, "unit": table.x_unit, "kind": "imported"}]
         if table.outer:   # a 2-D scan: its slow axis first, as a plan's outer sweep
             axes.insert(0, {"key": table.outer[0], "unit": table.outer[1], "kind": "imported"})
-        measures = [{"key": k, "unit": u, "kind": "scalar"} for k, (u, _) in table.columns.items()]
+        # its file's clock, a column of its own, marked: never a reading to plot, fit or analyse first (rundata.readings)
+        clocks = set(getattr(table, "clocks", None) or [])
+        measures = [dict({"key": k, "unit": u, "kind": "scalar"}, **({"clock": True} if k in clocks else {}))
+                    for k, (u, _) in table.columns.items()]
         framed = table.frames[0] if table.frames else None
         if table.frames:
             if rec.path is None:
@@ -4957,7 +4960,7 @@ class LabRuntime:
                          % (rec.run_id, "frames' means and maxima" if table.columns else "frame", framed, framed,
                             "; numbers: get_run_data" if table.columns else ""))
         else:
-            first = next((k for k, (unit, _) in table.columns.items() if unit and k != table.clock),
+            first = next((k for k, (unit, _) in table.columns.items() if unit and k not in clocks),
                          next(iter(table.columns)))
             lines.append("numbers: get_run_data, compute (e.g. %s / max(%s)), look_at; describe_run for its card"
                          % (first, first))

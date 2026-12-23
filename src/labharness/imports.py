@@ -74,6 +74,9 @@ class Table:
     how_x: str = ""
     renamed: Dict[str, str] = field(default_factory=dict)
     paired_on: str = ""
+    # the columns that tell the files' time (a clock, an elapsed time x was moved off), by their names in the run: kept
+    # as columns, never a reading (the run's measures mark them: rundata.readings)
+    clocks: List[str] = field(default_factory=list)
 
 
 def key_of(text: Any, fallback: str) -> str:
@@ -1064,6 +1067,7 @@ class _Col:
     unit: str
     values: List[float]
     name: str = ""
+    clock: bool = False   # its file's time (its clock, or its x in elapsed seconds), not a reading
 
 
 def _taken() -> set:
@@ -1081,7 +1085,8 @@ def series(kind: Any) -> bool:
 
 def _cols(n: int, t: Table) -> List[_Col]:
     prefix = t.name + "."
-    return [_Col(n, k[len(prefix):] if k.startswith(prefix) else k, u, list(v)) for k, (u, v) in t.columns.items()]
+    return [_Col(n, k[len(prefix):] if k.startswith(prefix) else k, u, list(v), clock=k == t.clock)
+            for k, (u, v) in t.columns.items()]
 
 
 def _close(a: Sequence[float], b: Sequence[float]) -> bool:
@@ -1209,7 +1214,7 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
     want = how.lower()
     picked: List[Tuple[str, List[float], List[_Col]]] = []   # each file's pair column: (unit, values, its others)
     for n, t in enumerate(tables):
-        cols = [_Col(n, t.x_key, t.x_unit, list(t.x))] + _cols(n, t)
+        cols = [_Col(n, t.x_key, t.x_unit, list(t.x), clock=_timed(t))] + _cols(n, t)
         hit = [c for c in cols if c.short.lower() == want]
         if not hit:
             raise DataError("pair_on: %s has no column %s (its columns: %s)" % (
@@ -1278,9 +1283,11 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
     - names: each column's own (its header's key), prefixed by its file's only where another file's column, the run's
       x, Kelvin's own i and t, or a word an expression reads as something else has it: 'samplea_rt_cooldown_ppms.r'
       was repeated in every expression (Kenji, Ngozi, F106, F117); rename ({old: new}) then names any as asked;
-    - x: the column asked (by its name before or after rename); else, where the file's x is its clock and one column
-      of a quantity a sweep moves (temperature, field...) moves one way through it, that column, said; two or more
-      such: the clock stays, and lead asks which. time_series: the person said so, and the clock stays.
+    - x: the column asked (by its name before or after rename); else, where the file's x is its time and one column
+      of a quantity a sweep moves (temperature, field...) moves one way through it beside another reading, that
+      column, said; two or more such: the clock stays, and lead asks which; one alone (a discharge's V(t)): the clock
+      stays. time_series: the person said so, and the clock stays;
+    - clocks: the columns that tell the files' time, kept as columns but never a reading (rundata.readings).
     DataError: not imported, saying why."""
     if not tables:
         raise DataError("no file to import")
@@ -1304,6 +1311,7 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
         c.name = name
     frames = first.frames
     on_column = paired not in ("", "x")   # paired on a column: the first file's own x is a column now
+    timed = not on_column and _timed(first)   # x is the files' time: a column of one moving one way may be x
     clock = ""   # the file's clock, by its name in the run
     if first.clock and first.clock == first.x_key and not on_column:
         clock = xk
@@ -1355,19 +1363,21 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
         how = "asked"
         if chosen is None:
             lead.append("x: %s%s, as asked" % (xk, " (%s)" % xu if xu else ""))
-    elif not time_series and outer is None and frames is None and xu == "s" and \
-            (clock == xk or _CLOCK_NAME.search(xk)) and all(t.fits for t in tables):
+    elif not time_series and outer is None and frames is None and timed and all(t.fits for t in tables):
         # (a maker's record, a cycler's or a potentiostat's, runs on its time: its voltage rising is no sweep)
-        moving = [c for c in cols if _sweeps(c)]
-        if len(moving) == 1:
+        readings = [c for c in cols if not c.clock and not counts_rows(c.values, c.short)]
+        moving = [c for c in readings if _sweeps(c)]
+        # one reading alone that moves one way is what the log followed through time (a discharge V(t), a heat
+        # pulse's T(t)): x stays the clock, or the clock was all the analysis had ('time falls exponentially with v')
+        if len(moving) == 1 and len(readings) > 1:
             chosen, how = moving[0], "inferred"
-        elif moving:
+        elif len(moving) > 1:
             lead.append("which column is x? It is the file's clock, %s (s), for now, and %s each move one way through "
                         "it: import it again with x (one of them), or with analysis type 'time series' to keep the "
                         "clock" % (xk, " and ".join("%s%s" % (c.name, " (%s)" % c.unit if c.unit else "")
                                                     for c in moving)))
     if chosen is not None:   # the file's own x becomes a column, by its name, in the chosen one's place
-        cols = [_Col(0, xk, xu, xv, xk) if c is chosen else c for c in cols]
+        cols = [_Col(0, xk, xu, xv, xk, clock=timed) if c is chosen else c for c in cols]
         ok = [i for i, v in enumerate(chosen.values) if v == v]
         lo, hi = chosen.values[ok[0]] if ok else 0.0, chosen.values[ok[-1]] if ok else 0.0
         kept = " (its clock is kept as column %s, in s)" % xk if xk == clock else " (%s is kept as a column)" % xk
@@ -1388,7 +1398,7 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
     ended = [t.ended for t in tables if t.ended is not None]
     out = Table(first.name, xk, xu, xv, {c.name: (c.unit, c.values) for c in cols}, notes, outer, frames,
                 all(t.fits for t in tables), min(started) if started else None, max(ended) if ended else None,
-                clock, lead, how, renamed, paired)
+                clock, lead, how, renamed, paired, clocks=[c.name for c in cols if c.clock])
     return out
 
 
