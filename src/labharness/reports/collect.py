@@ -629,12 +629,15 @@ class Collector:
         """The pulse sequence a generator the run played (running) played, from its settings at the start and the
         plan's: its times, period and duty cycles, every edge, and its drawing, at the last value of a time the plan
         sweeps (Erik's Rabi report had t_pi and t_laser 'as found', t_wait under Set and no timing: 2026-12-22).
-        Nothing for a run that played none, or one whose sequence can't be built again."""
+        Nothing for a run that played none, or one whose sequence can't be built again; only a generator the plan
+        names (a magnet sweep timed the sequence an earlier plan left playing: review)."""
         from .. import pulses
         setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
         sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
+        named = {str(k).split(".")[0] for part in ("setup", "sweep", "after") if isinstance(plan.get(part), dict)
+                 for k in plan[part]} | {str(m).split(".")[0] for m in plan.get("measure") or []}
         for gen, found in start.items():
-            if not isinstance(found, dict) or "protocol" not in found:
+            if not isinstance(found, dict) or "protocol" not in found or gen not in named:
                 continue
             inst = getattr(self.lab, "instruments", {}).get(gen)
             if inst is not None and not pulses.is_generator(inst):
@@ -656,11 +659,18 @@ class Collector:
                 times = {k: float(mine[k]) for k in pulses.TIMES if _numbers(mine.get(k))}
                 seq = pulses.make(str(mine.get("protocol") or ""), mine.get("sequence"), times,
                                   pulses.delays_of(inst) if inst is not None else {})
-                lines = pulses.describe(seq).split("\n")
+                edges = pulses.describe(seq).split("\n")[1:]   # every edge, and what to look at twice
                 w, h, ops, _ = pulses._layout(seq)   # the diagram show_sequence and the run's card draw
             except Exception:   # the words above say what was set; a timing is a convenience
                 return [], None
-            return ["%s: %s%s" % (gen, lines[0], at)] + lines[1:], (float(w), float(h), ops)
+            # its times, then its period, each a line short enough for a slide, in the edges' units (describe's
+            # first line, a model's, says "3 us" and ran past a slide's 140 characters: review)
+            times = ", ".join("%s %s" % (k, pulses.exact(seq.params[k]))
+                              for k in ("t_pi", "tau", "t_laser", "t_gate", "t_wait") if k in seq.params)
+            head = ["%s: %s: %s%s" % (gen, seq.protocol, times, at),
+                    "period %s, MW duty %.1f%%, laser duty %.0f%%" % (pulses.exact(seq.period), 100 * seq.mw_duty(),
+                                                                      100 * seq.duty("laser"))]
+            return head + edges, (float(w), float(h), ops)
         return [], None
 
     # ------------------------------------------------------------------ the whole report

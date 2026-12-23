@@ -1010,8 +1010,9 @@ class Flow:
 
     def drawing(self, w: float, h: float, ops: Sequence[Sequence[object]]) -> None:
         """A drawing as operations (rect, line, text: pulses' timing diagram, as show_sequence and the run's card
-        draw it), scaled to the page's width at most, in Helvetica as the plots Kelvin exports."""
-        k = (min(1.0, WIDTH / w) if w > 0 else 1.0) * (1.0, 0.8, 0.65)[min(self.tight, 2)]
+        draw it), scaled to the page's width at most, in Helvetica as the plots Kelvin exports. Never smaller for a
+        tight page: at 40 % its labels were 4 pt (review); a compact report leaves it out instead (document)."""
+        k = min(1.0, WIDTH / w) if w > 0 else 1.0
         self.need(h * k + 8)
         x0, y0 = MARGIN, self.y
         for op in ops:

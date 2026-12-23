@@ -25,6 +25,16 @@ def pdf_pages(path):
     return out
 
 
+def pptx_slides(path):
+    """The text of each slide, a line a paragraph."""
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        names = sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                       key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
+        return ["\n".join("".join(re.findall(r"<a:t>(.*?)</a:t>", p, re.S))
+                          for p in re.findall(r"<a:p>(.*?)</a:p>", z.read(n).decode("utf-8"), re.S)) for n in names]
+
+
 def part(plan, tables, issues=(), guards=(), charts=1, status="done", next_="", assessment="", used=("lockin",),
          when="Dec 22 2026, 19:50", at="2026-12-22T19:50:00"):
     """A run as reports see it: each chart a peak with its fit, 21 points."""
@@ -353,6 +363,46 @@ def test_a_run_report_shows_its_settings_as_set_and_the_pulse_sequence_it_played
     assert "mw.frequency 2.86994 GHz" in rt.run_provenance(run_id)
     c = rt._collector()
     assert c._setting("mw.frequency", 2.87e9) == "2.87 GHz" and c._setting("smu.V", 1.0) == "1 V"
+
+
+PODMR = """plan: podmr_scan
+setup: {pg.protocol: pulsed_odmr, mw.output: true, pg.running: true}
+sweep: {mw.frequency: {from: 2.86e9, to: 2.88e9, points: 21}}
+measure: [counter.contrast]
+after: {pg.running: false, mw.output: false}
+"""
+FIELD = """plan: field_scan
+sweep: {magnet.B: {from: 0, to: 0.2, points: 5}}
+measure: [lockin.X]
+after: {magnet.B: 0}
+"""
+
+
+def test_a_scan_report_keeps_to_its_page_and_times_only_a_generator_its_plan_ran(tmp_path):
+    """Review: a Rabi's and a pulsed ODMR's scan reports ran to two pages with their Timing rows and diagram, drawn at
+    40 % on a tight page (labels of 4 pt); and a field sweep after a plan that left the generator running got its
+    'Timing pg: pulsed_odmr ...' and a second page (2026-12-22)."""
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from labharness.reports.pdf import TOP, Flow
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 10), tmp_path / "data")
+    left_on = PODMR.replace("podmr_scan", "podmr_left").replace("points: 21", "points: 3").replace("pg.running: false, ",
+                                                                                                    "")
+    ids = [re.search(r"run (\d{8}-\d{6}-%s)" % name, rt.run(text)).group(1)
+           for name, text in (("rabi_short", RABI), ("podmr_scan", PODMR), ("podmr_left", left_on),
+                              ("field_scan", FIELD))]
+    texts = [" ".join(pdf_pages(rt._run_dir(i) / "report.pdf")) for i in ids]
+    assert all("page 1 of 1" in t for t in texts), texts
+    assert "gate: signal 220 ns" in texts[0], texts[0]   # the Rabi's has room for every edge
+    assert "Timing" not in texts[3] and "pulsed_odmr" not in texts[3], texts[3]
+    # its deck: every line of it, none cut (the Conditions slide's tenth fact ended it at 'mw: 0 → 200 ns')
+    deck = "\n".join(pptx_slides(rt._run_dir(ids[0]) / "report.pptx"))
+    assert "(at pg.tau = 200 ns, the sweep's last)\n" in deck and "gate: signal 220 ns → 520 ns" in deck, deck
+    tight, roomy = Flow("t", tight=2), Flow("t")
+    for flow in (tight, roomy):
+        flow.drawing(760.0, 192.0, [])
+    assert tight.y - TOP == roomy.y - TOP > 120
 
 
 def test_a_setting_as_found_reads_as_a_reading(tmp_path):

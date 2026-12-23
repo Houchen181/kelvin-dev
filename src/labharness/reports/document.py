@@ -1,7 +1,7 @@
 """Structured reports: a document is a fixed list of numbered sections, the same for every report of a kind.
 
 The three kinds (kinds.py) follow the project -> device (sample) -> scan hierarchy:
-    scan     one run          Result, Conditions, Approvals and alarms, In the run's folder (compact: one page)
+    scan     one run          Result, Conditions, Timing, Approvals and alarms, In the run's folder (compact: one page)
     device   one sample       The device, Mount history, Results by measurement, Trends, Ranges explored,
                               Problems, Scan index
     project  the whole study  Summary, Goals and decisions, Devices compared, Main results, Timeline,
@@ -12,7 +12,7 @@ A compact document (the scan report) is short instead: no contents, no numbers, 
 something to say. The PDFs have the look the user chose (2026-11-15, option 14): see pdf.py."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import List, Tuple
 
@@ -35,6 +35,7 @@ class Section:
     empty: str = "Nothing yet."                             # said when the section has nothing to show
     callout: bool = False                                   # the PDF sets its words in a box (problems, questions)
     drawings: List[Drawing] = field(default_factory=list)   # the PDF draws them (a pulse sequence)
+    spare: bool = False   # a compact PDF leaves it out (its drawings first) where its one page has no room (timing)
 
     @property
     def is_empty(self) -> bool:
@@ -113,10 +114,12 @@ def _section(flow: "P.Flow", s: Section, title: str) -> None:
         flow.code(s.code)
 
 
-def _compact_flow(doc: Document, tight: int) -> "P.Flow":
+def _compact_flow(doc: Document, tight: int, keep: int = 2) -> "P.Flow":
+    """keep: of the sections it can spare, 2 all of them, 1 without their drawings, 0 none."""
     flow = P.Flow(doc.title, _foot(doc), tight)
     _head(flow, doc)
-    for k, s in enumerate([s for s in doc.sections if not s.is_empty]):
+    shown = [s if not s.spare or keep > 1 else replace(s, drawings=[]) for s in doc.sections if keep or not s.spare]
+    for k, s in enumerate([s for s in shown if not s.is_empty]):
         if k == 0 and (s.paras or s.charts):   # the result: what was found, then each plot with its numbers
             flow.h2(s.title, s.lead, keep=60)
             for j, p in enumerate(s.paras):
@@ -137,12 +140,16 @@ def _compact_flow(doc: Document, tight: int) -> "P.Flow":
 
 
 def _compact_pdf(doc: Document, path: Path) -> int:
-    """The scan report: one page, smaller plots and type if it takes that to fit."""
-    flow = _compact_flow(doc, 0)
-    for tight in (1, 2):
+    """The scan report: one page, smaller plots and type if it takes that to fit. What it can spare (Section.spare:
+    a pulse sequence's timing) never takes it onto a second page: its drawing only where the page has room for it
+    as it is, its words where smaller plots and type make room, else neither (review: a Rabi's and a pulsed ODMR's
+    ran to two pages, the drawing at 40 %)."""
+    tries = [(2, 0)] + [(keep, tight) for keep in (1, 0) for tight in (0, 1, 2)] \
+        if any(s.spare for s in doc.sections) else [(2, tight) for tight in (0, 1, 2)]
+    for keep, tight in tries:
+        flow = _compact_flow(doc, tight, keep)
         if len(flow.pages) == 1:
             break
-        flow = _compact_flow(doc, tight)
     return flow.finish(path, "%s: %s" % (KIND_LABEL.get(doc.kind, "Report"), doc.title))
 
 
