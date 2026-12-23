@@ -6056,7 +6056,7 @@ class LabRuntime:
         return out
 
     def _rehearse(self, items: List[Item], since: Optional[int] = None,
-                  each: Optional[List[Tuple[str, bool, bool]]] = None) -> Tuple[float, List[str]]:
+                  each: Optional[List[Tuple[str, bool, bool]]] = None, twin: Any = None) -> Tuple[float, List[str]]:
         """The whole queue, in order, on a simulated copy of the lab: (lab seconds it takes, what went wrong). A
         person's Stop on the lab since `since` (the gate's stops when the queue was asked to start; else now) ends it:
         what is left isn't rehearsed, and it is never a clean rehearsal. each: the queue's dry run, which also rehearses
@@ -6064,11 +6064,12 @@ class LabRuntime:
         dry run said none could be, Alex 2026-12-22), and gets each item's (its line: the lab time it took and a reading
         that didn't settle, or why it wasn't rehearsed; whether it was; whether it ended by itself: a script's
         rehearsal stopped when its time ran out, one that never ends, was given as its time). Without it, only an
-        approved experiment's version is, which the queue's approval covers."""
+        approved experiment's version is, which the queue's approval covers. twin: the simulated copy, made by the
+        caller while it held the lab (making one reads every instrument); else made here."""
         from .. import scriptrun
         from ..gate import SimulationApprover
         since = self.gate.stop_generation if since is None else since
-        twin = self.lab.make_twin()
+        twin = self.lab.make_twin() if twin is None else twin
         gate = SafetyGate(twin, SimulationApprover(), EventLog(None, twin.clock), envelope=self.gate.envelope,
                           operator="dry-run")
         engine = RunEngine(gate, RunStore(None))
@@ -6212,17 +6213,28 @@ class LabRuntime:
         def check() -> List[str]:
             return self._queue_checked(items)
 
-        def rehearse() -> str:
+        made: Dict[str, Any] = {}
+
+        def copy() -> str:   # with the lab held: the items checked, the lab copied (its instruments read)
             problems = check()
             if problems:
                 return REHEARSAL % "queue_start" + "\nnot rehearsed:\n" + "\n".join(problems[:8])
-            each: List[Tuple[str, bool, bool]] = []   # item by item: a night is planned from them (Alex, 2026-12-22)
-            duration, failed = self._rehearse(items, since, each)
-            if self.gate.stop_generation != since:   # cut short: no forecast from part of it
-                return REHEARSAL % "queue_start" + "\nnot finished: a person pressed Stop while it was rehearsed"
             _, _, refusals = self.gate.plan_approval(self._queue_drives(items), whole_path=True,
                                                      later=self._queue_later(items))
-            refusals += [r for r in self._queue_interlocks(items) if r not in refusals]
+            made["refusals"] = refusals + [r for r in self._queue_interlocks(items) if r not in refusals]
+            made["twin"] = self.lab.make_twin()
+            return ""
+
+        def rehearse() -> str:   # on the copy, the lab not held: a script's rehearsal takes up to a minute of real
+            # time, and the queue's held every chat's work on the lab meanwhile (run_script's dry_run holds it so too)
+            said = self._do("copying the lab to rehearse the queue", copy)
+            if "twin" not in made:
+                return said
+            refusals = made["refusals"]
+            each: List[Tuple[str, bool, bool]] = []   # item by item: a night is planned from them (Alex, 2026-12-22)
+            duration, failed = self._rehearse(items, since, each, made["twin"])
+            if self.gate.stop_generation != since:   # cut short: no forecast from part of it
+                return REHEARSAL % "queue_start" + "\nnot finished: a person pressed Stop while it was rehearsed"
             self._dry_ran("\n".join(item.text for item in items), failed + refusals)
             skipped = sum(1 for _, rehearsed, _ in each if not rehearsed)
             return "\n".join([REHEARSAL % "queue_start", "the %d waiting item%s would take %s~%s of lab time%s:" % (
@@ -6234,7 +6246,7 @@ class LabRuntime:
                 + ["would fail: " + f for f in failed[:8]] + ["would be refused: " + r for r in refusals[:8]])
 
         if dry_run:
-            return self._do("rehearsing the queue", rehearse)
+            return rehearse()
 
         def prepare() -> str:
             with self.queue.lock:   # it may have started meanwhile, from another chat or the Runs panel

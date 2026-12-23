@@ -223,6 +223,28 @@ def test_the_queues_dry_run_says_a_script_whose_rehearsal_was_stopped_before_it_
     assert "  #2 settle: ~30 s" in lines and "would fail" not in said, said
 
 
+def test_the_queues_dry_run_holds_the_lab_only_to_copy_it(lab, folder, tmp_path, monkeypatch):
+    """A review of F074's fix: the queue's dry run rehearsed its scripts with the lab held, up to a minute of real time
+    each, so every chat's and the portal's work on the lab waited (a set asked 1.5 s in answered at 7.1 s, as the dry
+    run ended). run_script's dry_run holds the lab only to copy it, and so does the queue's."""
+    from labharness import scriptrun
+    real, held = scriptrun.rehearse, []
+
+    def rehearse(*a, **k):   # who has the lab while a script is rehearsed: nobody
+        held.append(rt.lock.owner()[0])
+        return real(*a, **k)
+    monkeypatch.setattr(scriptrun, "rehearse", rehearse)
+    write(folder, "iv_gate.py", IV_GATE)
+    rt = script_runtime(lab, folder, tmp_path)
+    assert "it ended by itself" in rt.run_script("iv_gate.py", dry_run=True)
+    rt.queue_add("script: iv_gate.py\ndrives: {smu.V: [0, 2]}")
+    rt.queue_add("step: settle\nset: {smu.output: on}\nwait: 30")
+    said = rt.queue_start(dry_run=True)
+    assert "  #1 iv_gate.py: ~" in said and "  #2 settle: ~30 s" in said, said
+    assert held == [None, None], held
+    assert rt.lock.owner() == (None, None) and rt.queue.state == "idle"
+
+
 def test_the_queues_dry_run_says_a_reading_that_would_not_settle(tmp_path):
     """Tomás's case (F071): a stabilize window of 5 mK on a thermometer with 2 mK of noise waited its whole hour at
     2 K, 'measured anyway', and nothing said so before the night. The dry run, on the simulated lab, says which
