@@ -327,8 +327,9 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
 
 
 _STEP = re.compile(r"^(\S+) (.+?) → (.+?)(?:, [^,(]*)?( \([^)]*\))?$")
-# events that give an account of the safe-state commands just before them (their steps)
-SUMMED = {"hands_on", "bring_to_safe", "idle_off"}
+# events that give an account of the safe-state commands just before them (their steps): the restart card's Bring
+# the outputs to safe too, which once read as five lines beside Bring to safe's one
+SUMMED = {"hands_on", "bring_to_safe", "idle_off", "incident_safe"}
 TOGETHER_S = 3.0   # an answer and its card's record, a stop and its Hands on: written within this of each other
 
 
@@ -357,10 +358,10 @@ def _run_by(by: Any) -> str:
 def together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     """The record's events as people read them, one line per decision: a plan's or a script's commands in a row (its
     readings between its steps too) are one group; a person's answer and the card's own record of it are one (the
-    card's line, which says who asked and what it allowed), with the queue's start declined or approved by it; a stop
-    and the safe-state commands that Hands on the sample, Bring to safe or an idle switch-off gives an account of are
-    that account. One Decline read as three lines, and every 100 mV step of a sweep as its own (Jordan, Alex,
-    2026-12-23)."""
+    card's line, which says who asked and what it allowed), with the queue's start declined or approved by it, and a
+    plan's or a script's own record that its card was declined; a stop and the safe-state commands that Hands on the
+    sample, Bring to safe (the restart card's too) or an idle switch-off gives an account of are that account. One
+    Decline read as three lines, and every 100 mV step of a sweep as its own (Jordan, Alex, 2026-12-23)."""
     out: List[List[Dict[str, Any]]] = []
     for g in _steps_together(events):
         e = g[0]
@@ -374,6 +375,10 @@ def together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
         if kind in ("queue_declined", "queue_approved") and last is not None and last.get("type") == "ask" and \
                 str(last.get("request") or "").startswith("Run the queue") and _near(last, e):
             continue
+        if kind == "run_declined" and last is not None and last.get("type") == "ask" and \
+                last.get("answer") == "declined" and _near(last, e) and str(last.get("request") or "").startswith(
+                    ("Run plan %s:" % e.get("plan"), "Run script %s?" % e.get("plan"))):
+            continue   # the plan's or script's own record of the card's no: its line says it
         if kind in SUMMED and e.get("steps"):
             steps = set(str(s) for s in e["steps"])
             while out and all(x.get("type") == "command" and x.get("method") == "safe" and x.get("by") == e.get("by")

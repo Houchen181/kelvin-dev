@@ -2288,7 +2288,7 @@
     try {
       const r = await api("/api/mount", { body: device ? { project, device } : {} });
       MOUNT.key = "x"; showMounted(r.mounted);
-      if ((r.watches || []).length) toast(r.watches.join(" "));   // the watches made for the sample taken out ended
+      if ((r.watches || []).length) toast(peopleText(r.watches.join(" ")));   // the watches made for the sample taken out ended
     } catch (e) {   // refused (the owner's PIN, a trainee): the select shows what is mounted, as Unlock reads it
       toast(e.message);
       MOUNT.key = "x"; showMounted(PROT.mounted);
@@ -4432,7 +4432,7 @@
   const TYPED_STOP = /^\s*\/?(?:stop|abort|halt)(?:\s+(?:it|now|everything|all|stop|abort))*\s*[.!]*\s*$/i;
   async function hardStop() {   // with no chat open: the Stop for everything ({}), never a chat_id that names none
     $("input").value = ""; autosize(); updateSend();
-    try { const r = await api("/api/stop", { body: S.chatId ? { chat_id: S.chatId, lab: true } : {}, timeout: 10000 }); toast(r.message || "Stopped."); }
+    try { const r = await api("/api/stop", { body: S.chatId ? { chat_id: S.chatId, lab: true } : {}, timeout: 10000 }); toast(peopleText(r.message || "Stopped.")); }
     catch (e) { toast("Stop didn't reach Kelvin (" + e.message + "): type STOP again."); }
     pollState();
   }
@@ -5668,7 +5668,7 @@
       const b = h("button", { class: "btn small" + (primary ? " primary" : ""), type: "button", "data-k": action }, label);
       b.addEventListener("click", async () => {   // waits until the lab's state is back (the card may then be gone)
         b.disabled = true;
-        try { const r = await api("/api/incident", { body: { action } }); if (r.lines) toast(r.lines.join("; ")); }
+        try { const r = await api("/api/incident", { body: { action } }); if (r.lines) toast(peopleText(r.lines.join("; "))); }
         catch (e) { toast(e.message); }
         await pollState();
         b.disabled = false;
@@ -5677,10 +5677,10 @@
     };
     const stop = i.kind === "stop";   // after a person's Stop: what it left on, and Bring to safe
     const on = (stop || i.outputs.length) && !i.safe.length;
-    const at = i.at ? " at " + String(i.at).slice(11, 16) : "";
+    const at = i.at ? " at " + String(i.at).slice(11, 16) : "", seen = new Set();   // each key in full once
     return h("div", { class: "alert incident" }, icon("warn"), h("div", { class: "alert-body" },
       h("b", {}, stop ? "Stopped" + at + ". Check what it left on:" : "Kelvin restarted" + at + ". Check the lab before you go on:"),
-      ...i.lines.map((l) => h("span", {}, l))),
+      ...i.lines.map((l) => h("span", {}, peopleText(l, seen)))),
       on ? act(stop ? "Bring to safe" : "Bring the outputs to safe", "safe", true) : null, act("Dismiss", "dismiss", false));
   }
   const hhmm = (t) => (t ? new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
@@ -5708,7 +5708,7 @@
     const b = h("button", { class: "btn small primary", type: "button", "data-k": "clear-bus" }, "Clear the bus");
     b.addEventListener("click", async () => {
       b.disabled = true;
-      try { const r = await api("/api/bus/clear", { body: { bus: a.bus } }); if (r.said) toast(r.said); }
+      try { const r = await api("/api/bus/clear", { body: { bus: a.bus } }); if (r.said) toast(peopleText(r.said)); }
       catch (e) { toast(e.message); }
       await pollState();
       b.disabled = false;

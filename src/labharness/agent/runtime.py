@@ -390,6 +390,8 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
         text = "after the stop: %s" % ("still on: " + ", ".join(e["left"]) if e.get("left") else "nothing left on")
     elif kind == "bring_to_safe":
         text = "Bring to safe: %s" % "; ".join(e.get("steps") or [])
+    elif kind == "incident_safe":   # the restart card's button, as people pressed it
+        text = "Bring the outputs to safe, after the restart: %s" % "; ".join(e.get("steps") or [])
     elif kind == "idle_off":
         text = "left on for %s with nothing happening, put to safe: %s" % (e.get("idle"),
                                                                           "; ".join(e.get("steps") or []))

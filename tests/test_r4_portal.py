@@ -355,6 +355,40 @@ def test_no_event_reads_as_its_raw_kind(kind):
     assert kind not in line and "human (portal)" not in line, line
 
 
+def test_one_decline_of_a_plan_or_a_scripts_card_is_one_line(tmp_path):
+    """Review of 0.3.62 (F104's siblings): a declined plan card was still two lines, its ask and the plan's own
+    'plan p19 declined'; a script's the same."""
+    rt = runtime(tmp_path, [False])
+    assert rt.run("plan: p19\nsweep: { smu.V: {from: 0, to: 2, step: 1} }\nmeasure: [smu.I]\n").startswith("declined")
+    lines = rt.panel_events(rt.gate.log.events())
+    assert len([x for x in lines if "declined" in x]) == 1 and "Run plan p19:" in lines[0], lines
+    script = [{"wall": "2026-12-23T17:31:03.100", "type": "ask", "by": "agent", "answer": "declined",
+               "request": "Run script gate_leak.py?\n  - smu.V: now 0 V, the script uses 0 … 2 V"},
+              {"wall": "2026-12-23T17:31:03.101", "type": "run_declined", "by": "agent", "plan": "gate_leak.py",
+               "script": "C:/lab/gate_leak.py"}]
+    assert provenance.panel_lines(script) == ["17:31:03 declined (asked by Kelvin's AI): Run script gate_leak.py?"]
+    assert len(provenance.panel_lines(script[1:])) == 1                       # alone, it keeps its line
+
+
+def test_the_restart_cards_bring_to_safe_is_one_line_and_its_text_is_said_in_labels(tmp_path):
+    """Review of 0.3.62 (F030, F104's siblings): after a restart, Bring the outputs to safe was five lines in Activity
+    ('a person (portal): incident safe' and each safe-state command), and its toast and the card's lines named bare
+    keys, as Bring to safe's no longer did."""
+    rt = runtime(tmp_path)
+    assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 0.5).ok
+    rt.incident = {"kind": "restart", "at": "2026-12-23T10:00:00", "outputs": ["smu"], "on": [], "away": [],
+                   "runs": [], "queue": [], "alarms": [], "watches": {}, "unattended": False, "safe": []}
+    steps = rt.incident_safe("human (portal)")
+    lines = rt.panel_events(rt.gate.log.events())
+    assert lines[0].endswith("a person (portal): Bring the outputs to safe, after the restart: " + "; ".join(steps))
+    assert not any("(safe state)" in x for x in lines[1:]) and "incident" not in lines[0], lines
+    card = _between(JS, "  function incidentCard(i) {", "  const hhmm = ")
+    assert "toast(peopleText(r.lines.join(\"; \")))" in card and "h(\"span\", {}, peopleText(l, seen))" in card
+    for said in ('toast(peopleText(r.message || "Stopped."))', "toast(peopleText(r.said))",
+                 'toast(peopleText(r.watches.join(" ")))'):
+        assert said in JS, said
+
+
 def test_through_the_hub_activity_says_no_queue_words_of_unshared_work(tmp_path):
     """Review of 0.3.62: once Activity's queue lines said names, 'named the queue Acme run' and 'duplicated Acme wafer
     IV' went to phones through the Kelvin hub beside an incognito item: a person's queue event about it carried none of
