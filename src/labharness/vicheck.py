@@ -392,8 +392,8 @@ def rehearse_actions(lab: Any, path: Path, source: str, twin_of: Callable[[], An
         out[action] = {"ok": r.ok, "ended": r.ended, "message": r.message, "problems": list(r.problems),
                        "columns": r.columns, "asked": list(r.asked)}
         if r.ended == STOPPED:   # never a passed check: the rest isn't rehearsed, and keeping it waits for a check
-            found.append(Finding("rehearsal", "a person pressed Stop during %s's rehearsal, so it isn't checked: "
-                                              "check it again" % name, True))
+            found.append(Finding("rehearsal", "%s during %s's rehearsal, so it isn't checked: check it again" % (
+                r.stop_said or "the lab was stopped", name), True))   # who did: never "a person" for stop_run's
             found += [Finding("rehearsal", "%s, in its rehearsal: %s" % (name, p), True)
                       for p in r.problems if _is_safety(p)]
             break

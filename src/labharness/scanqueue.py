@@ -688,7 +688,8 @@ class ScanQueue:
         with self.lock:
             running = next((i for i in self.items if i.status == "running"), None)
             starting = next((i for i in self.items if i.id == self.starting and i.status == "waiting"), None)
-            return {"state": self.state, "reason": self.reason, "on_error": self.on_error, "name": self.name,
+            return {"state": self.state, "reason": self.reason, "reason_said": reason_said(self.reason),
+                    "on_error": self.on_error, "name": self.name,
                     "items": [dict(i.view(), status="starting") if i is starting else i.view() for i in self.items],
                     "running": running.id if running else None, "starting": starting.id if starting else None,
                     "waiting": sum(1 for i in self.items if i.status == "waiting" and i is not starting),
@@ -717,7 +718,8 @@ class ScanQueue:
                       None)
         lines = ["The queue ran %s to %s (%s) and %s" % (
             _at(started), _at(end), _span(end - started), "finished" if state == "idle" else
-            "paused at #%d %s, below" % (failed[0], failed[1].name) if failed is not None else "paused: %s" % reason)]
+            "paused at #%d %s, below" % (failed[0], failed[1].name) if failed is not None else
+            "paused: %s" % reason_said(reason))]
         done, partial, empty = [], [], []
         for n, i in ran:
             got = points(i.run_id) if i.run_id else None
@@ -776,6 +778,7 @@ class ScanQueue:
             failed = max(found, key=lambda f: (f[1].finished or 0, f[0])) if found else None
             if failed is not None:
                 reason = "at #%d %s: its line says why" % (failed[0], failed[1].name)
+        reason = reason_said(reason)
         lines = ["queue: %s%s" % (v["state"], " (%s)" % reason if reason else "")]
         if self.name and not out:   # a person's own words, which may name unshared work: only when all is seen
             lines.append("name: %s" % self.name)
@@ -806,6 +809,16 @@ def _at(t: float) -> str:
 
 def _span(seconds: float) -> str:
     return "%.0f min" % (seconds / 60) if seconds < 5400 else "%.1f h" % (seconds / 3600)
+
+
+def reason_said(reason: str) -> str:
+    """The queue's reason as people read it. A pause asked for is kept as "paused by <by>", which the portal's Pausing
+    and the take-back key on (LabRuntime._own_pause): said "paused by Kelvin's AI", "paused by a person (portal)"
+    (the queue once read "paused (paused by agent)": 2026-12-23)."""
+    if reason.startswith("paused by "):
+        from .agent.approval import actor_text
+        return "paused by " + actor_text(reason[len("paused by "):])
+    return reason
 
 
 def _failed_on(reason: str, item: Item) -> bool:

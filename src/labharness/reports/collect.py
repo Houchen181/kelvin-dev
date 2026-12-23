@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import yaml
 
-from ..agent.approval import actor_text, asked_by   # who did it, in words: never the internal "agent"
+from ..agent.approval import actor_text, asked_by, done_by   # who did it, in words: never the internal "agent"
 from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said
 from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
@@ -115,15 +115,15 @@ def points_text(done: Any, planned: Any) -> str:
 
 
 def _stamp(by: Any, account: Any, when: Any) -> str:
-    """Who kept or accepted a run's fit and when: "by agent for ada on Oct 29, 03:12" (account: the person signed in,
-    when people sign in)."""
+    """Who kept or accepted a run's fit and when: "by Kelvin's AI for ada on Oct 29, 03:12" (account: the person
+    signed in, when people sign in; done_by: never the internal "agent", which a run's report once printed)."""
     when = str(when or "")
     try:
         at = datetime.fromisoformat(when)
         when = at.strftime("%b %d").replace(" 0", " ") + at.strftime(", %H:%M")
     except ValueError:
         pass
-    return "by %s%s%s" % (by or "?", " for %s" % account if account else "", " on " + when if when else "")
+    return "by %s%s" % (done_by(by, account), " on " + when if when else "")
 
 
 def _fit_words(s: Dict[str, Any]) -> str:

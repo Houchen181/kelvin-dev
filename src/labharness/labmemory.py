@@ -127,12 +127,14 @@ def ties(instruments: Any) -> List[str]:
 
 def who(by: Any, account: Any = None) -> str:
     """Who wrote or changed a note, as people read it: a person (by their account's name, at the portal or on a
-    phone), Kelvin in someone's chat, or an agent over MCP."""
+    phone), Kelvin's AI in someone's chat, or over MCP: the one name records give it (approval.AI), never a third
+    ("an AI agent over MCP": 2026-12-23)."""
+    from .agent.approval import AI
     by, account = str(by or ""), str(account or "")
     if by.startswith("Kelvin"):
-        return "Kelvin, in %s's chat" % account if account else "Kelvin"
+        return "%s, in %s's chat" % (AI, account) if account else AI
     if by.startswith("agent"):
-        return "an AI agent over MCP"
+        return "%s over MCP" % AI
     phone = re.match(r"human \(phone (.*)\)$", by)
     if account:
         return account + (" (phone %s)" % phone.group(1) if phone else "")

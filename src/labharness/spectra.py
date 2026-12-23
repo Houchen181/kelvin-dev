@@ -176,7 +176,7 @@ def _shamrock_turn() -> Iterator[None]:
     while not SHAMROCK_LOCK.acquire(timeout=0.2):
         if stopped is not None and stopped():
             from .instrument import Stopped
-            raise Stopped("stopped by a person while it waited for Andor's spectrograph library")
+            raise Stopped("stopped while it waited for Andor's spectrograph library")
         if time.monotonic() > end:
             raise AdapterError("Andor's spectrograph library is still in another call after %d s (stuck in its "
                                "driver?): restart Kelvin if it stays so" % round(SHAMROCK_WAIT_S))

@@ -50,7 +50,7 @@ def test_a_note_keeps_who_wrote_it_when_and_what_it_said_before(tmp_path):
     assert what == "saved" and note["text"] == "The mixing chamber thermometer is channel A of the LS350."
     assert note["instruments"] == ["mxc"] and note["by"] == "Kelvin" and note["account"] == "ada"
     assert note["at"][:4].isdigit() and note["id"].startswith("m")
-    assert "(Kelvin, in ada's chat, %s; id %s)" % (note["at"][:10], note["id"]) in lm.line(note)
+    assert "(Kelvin's AI, in ada's chat, %s; id %s)" % (note["at"][:10], note["id"]) in lm.line(note)
 
     fixed = mem.change(note["id"], "human (phone Pixel)", "grace", text="The mixing chamber is channel B of the LS350.")
     assert fixed["text"].endswith("channel B of the LS350.") and fixed["edited"]["account"] == "grace"
@@ -59,7 +59,7 @@ def test_a_note_keeps_who_wrote_it_when_and_what_it_said_before(tmp_path):
     assert "changed by grace (phone Pixel)" in lm.line(fixed)
     again = mem.change(note["id"], "human (portal)", None, kind="lesson")
     assert again["before"][0]["by"] == "human (phone Pixel)" and len(again["before"]) == 2   # who wrote each version
-    assert lm.who("human (portal)") == "a person at the portal" and lm.who("agent") == "an AI agent over MCP"
+    assert lm.who("human (portal)") == "a person at the portal" and lm.who("agent") == "Kelvin's AI over MCP"
     assert json.loads(mem.path.read_text(encoding="utf-8"))["notes"][0]["kind"] == "lesson"   # kept on disk at once
     gone = mem.remove(note["id"])
     assert gone["id"] == note["id"] and mem.notes() == []
@@ -155,12 +155,12 @@ def test_every_agent_starts_with_the_lab_memory_and_looks_up_the_rest(tmp_path):
     assert "The lab's memory keeps what people and Kelvin learned" in " ".join(instructions.split())
     brief = instructions[instructions.index("# The lab's memory"):]
     assert brief.index("- lesson [laser]") < brief.index("- reference [lockin]")   # lessons first
-    assert "(grace, " in brief and "(Kelvin, in ada's chat, " in brief and "remember_shared, replaces" in brief
-    assert "Measurement chain (the setup's, recorded by agent" in brief and "lockin.X: gain 100" in brief
+    assert "(grace, " in brief and "(Kelvin's AI, in ada's chat, " in brief and "remember_shared, replaces" in brief
+    assert "Measurement chain (the setup's, recorded by Kelvin's AI" in brief and "lockin.X: gain 100" in brief
     looked, on_laser, words = call(rt, ("shared_memory", {}), ("shared_memory", {"instrument": "laser"}),
                                    ("shared_memory", {"query": "where does the lock-in's reference come from?"}))
     assert "this lab (Virtual Lab): 2 notes" in looked and "Measurement chains on record" in looked
-    assert "- the setup (recorded by agent" in looked
+    assert "- the setup (recorded by Kelvin's AI" in looked
     assert "on laser: 1 note" in on_laser and "reference" not in on_laser
     assert words.count("\n- ") == 1 and "chopper" in words
 
@@ -209,7 +209,7 @@ def test_the_lab_record_says_who_changed_the_lab_memory(tmp_path):
     note = rt.lab_notes()[0]
     rt.remove_lab_note(note["id"], "human (portal)", "grace")
     lines = rt.events(5)
-    assert "Kelvin, in ada's chat added a note in the lab's memory (excitation; lockin): The sample sees" in lines
+    assert "Kelvin's AI, in ada's chat added a note in the lab's memory (excitation; lockin): The sample sees" in lines
     assert "grace deleted a note in the lab's memory (excitation; lockin)" in lines
     assert "deleted a note" in activity(rt.gate.log.events(), kinds="lab")
     assert rt.keep_lab_note("fact", "x" * 400)[1]                               # refused, and nothing recorded
@@ -290,7 +290,7 @@ def test_a_fact_one_chat_keeps_for_the_lab_is_in_every_other_chat(tmp_path):
         system = bot.systems[-1]
         assert "# The lab's memory" in system and "remember, scope lab, replaces: its id" in system
         assert "- reference [lockin]: The lock-in takes its reference from the chopper (external, 1170 Hz). " \
-               "(Kelvin, " in system
+               "(Kelvin's AI" in system   # who kept it, in words (labmemory.who)
         loose = client.post("/api/chats", json={"model": "scripted:m1"}, headers=headers).json()
         stream_turn(client, headers, loose["id"], "hello", "scripted:m1")
         assert "from the chopper" in bot.systems[-1]                     # a chat in no project has it too

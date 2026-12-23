@@ -34,7 +34,7 @@ from starlette.websockets import WebSocket, WebSocketClose
 
 from .._version import __version__
 from ..accounts import Accounts, RoleRefused, cipher_for, has_legacy
-from ..configversions import ConfigVersions, widens as config_widens
+from ..configversions import widens as config_widens
 from .. import central, edition
 from ..homeboard import FILE as HOME_FILE, HomeBoard
 from ..agent.approval import WebApprover
@@ -441,11 +441,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     shells = Shells(lambda type_, **fields: runtime.gate.log.write(type_, **fields))
     lab_file = Path(settings.path).parent / "lab.yaml"   # the user's own lab, next to their settings
     home = lab_file.parent
-    runtime.home = home                                   # each instrument's folder: ~/Kelvin/instruments/<name>
     # as kelvin-mcp, the tests and the persona harness are (wiring.py): the lab's cards, experiments, LabVIEW map and
     # memory, the owner's PIN, the roles, the accounts (an operator confirms a trainee's yes with their password) and
-    # the sample in the setup, whoever mounted it; the watches start with the server (lifespan)
-    wiring.wire(runtime, home, accounts, home / "cards")
+    # the sample in the setup, whoever mounted it; and as the tests and the harness are, the lab config it keeps (each
+    # instrument's folder, every version of the config). The watches start with the server (lifespan)
+    wiring.wire(runtime, home, accounts, home / "cards", keeps_config=True)
     runtime.home_board = HomeBoard(lambda: runtime.data_dir / HOME_FILE)   # each person's Home, beside their queue
 
     def queue_now() -> Dict[str, Any]:
@@ -495,8 +495,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     envs.attach(envs.DRIVERS)    # the built-in drivers import their makers' packages from there
     runtime.keep_hands(settings.hands_on())               # a hands-on lock stays on across restarts
     runtime.hands_saved = settings.set_hands_on           # with what it set to safe, once that is done
-    runtime.versions = ConfigVersions(home)               # every version of the lab config and the lab's cards
-    collection = Collection(home)                         # the instrument collection's copy: ~/Kelvin/collection
+    collection = Collection(home)                       # the instrument collection's copy: ~/Kelvin/collection
     collection.notify = lambda title, text: runtime.notifier("setup", title, text)   # an update failing is said
 
     def collection_on() -> Optional[Collection]:

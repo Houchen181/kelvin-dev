@@ -192,13 +192,11 @@ def _ask(e: Dict[str, Any]) -> str:
     drive change's change, without its ramp and guard; a stopped plan's on_abort once read 'asks: change smu?' alone:
     Sam, 2026-12-22), its answer and who asked; and for a yes, the drive ranges its card allowed (a script's once said
     "approved" alone: Alex, 2026-12-23)."""
-    from .agent.approval import asked_by, card_drives
+    from .agent.approval import allowed_text, asked_by
     from .gate import answer_said, card_said
     title, item = card_said(e.get("request")) if e.get("request") else ("?", "")
     item = item.split("; ")[0]   # a raw command's own ;-chain stays whole
-    drives = card_drives(e.get("request")) if str(e.get("answer") or "").endswith("approved") and not item else []
-    return "%s%s: %s; %s%s" % (title, " " + item if item else "", answer_said(e), asked_by(e),
-                               "; it allowed " + " | ".join(drives) if drives else "")
+    return "%s%s: %s; %s%s" % (title, " " + item if item else "", answer_said(e), asked_by(e), allowed_text(e))
 
 
 def _who(e: Dict[str, Any]) -> str:

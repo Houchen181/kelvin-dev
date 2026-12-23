@@ -292,13 +292,16 @@
     let r;
     try { r = await api("/api/config/history?" + q); } catch (e) { $("history-msg").textContent = e.message; return; }
     const who = $("history-who"), chosen = who.value;
-    who.replaceChildren(h("option", { value: "" }, "Anyone"), ...r.people.map((p) => h("option", { value: p }, p)));
+    // filtered by who as kept; shown in words ("Kelvin's AI", never "agent")
+    who.replaceChildren(h("option", { value: "" }, "Anyone"),
+      ...r.people.map((p) => h("option", { value: p }, (r.people_said || {})[p] || p)));
     who.value = chosen;
     $("history-msg").textContent = r.entries.length ? "Kept in " + r.folder : "Nothing kept yet.";
     $("history-list").replaceChildren(...r.entries.map(historyRow));
   }
   function historyRow(e) {
-    const person = e.account ? e.account + (e.role ? ", " + e.role : "") + " (" + e.by + ")" : e.by;
+    const by = e.by_said || e.by;
+    const person = e.account ? e.account + (e.role ? ", " + e.role : "") + " (" + by + ")" : by;
     const what = e.type === "event" ? e.what
       : e.title + (e.kind === "first" ? ", as Kelvin found it" : e.gone ? ", deleted" : "");
     const li = h("li", { class: "hist" + (e.safety ? " widens" : "") },

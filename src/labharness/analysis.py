@@ -2486,7 +2486,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
             "; a jump in leakage can be breakdown" if re.search(r"\d ?[fpnuµm]?A > ", trip.group(3)) else "")
     if "declined" in reason:   # (the reason itself is in the assessment: a step of any kind, a process's start too)
         return "A person declined a step the run asked for: look at the points it took before asking for more."
-    if reason == "stop requested":
+    from .agent.approval import requested_stop   # a person's Stop, or Kelvin's AI's at their request (stop_run)
+    if requested_stop(reason):
         return "Stopped on request after %s points: look at what they show before deciding on another run." \
             % meta.get("points", "its")
     if primary["y"] in (meta.get("guards") or []) and primary["kind"] not in ("linear", "flat", "steady", "none",

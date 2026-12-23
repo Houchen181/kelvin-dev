@@ -43,7 +43,9 @@ class NotHere(KeyError):
 
 
 class Stopped(RuntimeError):
-    """A person's stop ended a wait on the instrument (an acquisition it was still taking)."""
+    """A stop ended a wait on the instrument (an acquisition it was still taking). Its words never say whose: a
+    person's Stop, Kelvin's AI's stop_run, an interlock or a skip all end it, and what reports it says who
+    (approval.stop_said); "stopped by a person" was wrong for all but the first (2026-12-23)."""
 
 
 SCPI_OVERFLOW = 9.9e37   # an SCPI instrument's answer for over range (9.9E37) and not-a-number (9.91E37)
@@ -326,8 +328,8 @@ class Instrument:
         try:
             while not lock.acquire(timeout=STOP_LOOK_S):
                 if stops and (self.stops.since(start) or (also is not None and also())):
-                    raise Stopped("%s: stopped by a person while it waited for its connection, which other work had "
-                                  "(%s)" % (self.name, self.busy_text()))
+                    raise Stopped("%s: stopped while it waited for its connection, which other work had (%s)"
+                                  % (self.name, self.busy_text()))
                 if not stops and time.monotonic() - began > HELD_S:
                     raise Busy("%s is held: another exchange has had its connection for over %d s and hasn't given it "
                                "back (hung in its driver?). Clear its GPIB bus or reconnect it; nothing was sent"
@@ -791,7 +793,7 @@ class Instrument:
             waiting = getattr(self.backend, "query_waiting", None)
             for c in spec.get_before:
                 if stopped():
-                    raise Stopped("%s.%s: stopped by a person before the instrument was done" % (self.name, spec.name))
+                    raise Stopped("%s.%s: stopped before the instrument was done" % (self.name, spec.name))
                 if not is_query(c, bool(self.card.connection.get("enq"))):
                     self._io(self.backend.write, c)
                 elif waiting is not None and spec.wait_s:   # *OPC?: answers when the acquisition is done

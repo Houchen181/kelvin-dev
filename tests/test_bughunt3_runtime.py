@@ -233,7 +233,7 @@ def test_a_measurement_chain_after_outside_text_asks_a_person(runtime, web):
     assert put.startswith("declined") and removed.startswith("declined"), (put, removed)
     assert ap.asked == ["Keep this measurement chain for the setup?", "Forget the measurement chain of the setup?"]
     kept = rt.measurement_chain("setup")
-    assert "stated as rms, through a 1 MΩ series resistor" in kept and "recorded by human" in kept, kept
+    assert "stated as rms, through a 1 MΩ series resistor" in kept and "recorded by a person" in kept, kept
     with rt.viewing(MCP):   # nothing read lately: kept without asking, as before
         rt.gate.outside.clear()
         assert rt.measurement_chain("setup", steered).startswith("recorded")

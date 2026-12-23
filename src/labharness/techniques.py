@@ -809,7 +809,7 @@ def run(gate: Any, inst: Any, tech: Technique, given: Dict[str, Any], stops_sinc
             data = sim(tech, values, env)
         else:
             if not stops.sleep(gate.lab.clock, took, since):
-                raise Stopped("%s: stopped by a person" % key)
+                raise Stopped("%s: stopped" % key)   # whose: the run's reason says (gate.stop_words)
             data = {}
         gate.log.write("technique", by=by, target=key, values=values, simulated=True)
         return data
@@ -828,7 +828,7 @@ def run(gate: Any, inst: Any, tech: Technique, given: Dict[str, Any], stops_sinc
         try:
             for c in sent:
                 if stops.since(since):
-                    raise Stopped("%s: stopped by a person before it started" % key)
+                    raise Stopped("%s: stopped before it started" % key)
                 _send(inst, c)
             _wait(inst, tech, values, env, took, lambda: stops.since(since), gate)
         except Exception as e:
@@ -909,7 +909,7 @@ def _wait(inst: Any, tech: Technique, values: Dict[str, Any], env: Dict[str, flo
         if re.search(match, str(inst._io(backend.query, command))):
             return
         if stopped():
-            raise Stopped("%s: stopped by a person while it was still running" % key)
+            raise Stopped("%s: stopped while it was still running" % key)
         if time.monotonic() > end:
             raise TechniqueError("%s did not finish within %s" % (key, _dur(limit)))
         gate.lab.stops.sleep(gate.lab.clock, POLL_S, gate.lab.stops.count)

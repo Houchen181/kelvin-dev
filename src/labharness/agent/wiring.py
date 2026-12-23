@@ -10,14 +10,22 @@ from typing import Any, Optional
 
 from .. import expstore
 from ..accounts import LabRoles, OwnerPin
+from ..configversions import ConfigVersions
 from .runtime import LabRuntime
 
 
-def wire(rt: LabRuntime, home: Any, accounts: Any = None, cards_dir: Any = None) -> LabRuntime:
+def wire(rt: LabRuntime, home: Any, accounts: Any = None, cards_dir: Any = None,
+         keeps_config: bool = False) -> LabRuntime:
     """What the app and kelvin-mcp both take from Kelvin's own folder (home, ~/Kelvin): the lab's cards, experiments
     and LabVIEW map, its memory, the owner's PIN, the roles on top of it, the accounts (an operator confirms a
-    trainee's yes with their password; None: nobody signs in), and the sample another person left in the setup."""
+    trainee's yes with their password; None: nobody signs in), and the sample another person left in the setup.
+    keeps_config: this Kelvin keeps the lab config, as the app does (kelvin-mcp leaves it to the app): each
+    instrument's folder, add_instrument and change_instrument, calibration notes on cards, and every version of the
+    lab config and cards with the safety changes that are no file (ConfigVersions)."""
     home = Path(home)
+    if keeps_config:
+        rt.home = home                                       # each instrument's folder: ~/Kelvin/instruments/<name>
+        rt.versions = ConfigVersions(home)                   # every version of the lab config and the lab's cards
     rt.cards_dir = Path(cards_dir) if cards_dir is not None else home / "cards"
     rt.experiments = expstore.Store(home / "experiments")   # the lab's experiments, from its VIs: everyone's
     rt.labview_map = home / "labview-map.yaml"               # what the lab's LabVIEW calls become (vimap.py)
@@ -38,11 +46,14 @@ def start(rt: LabRuntime) -> LabRuntime:
 
 
 def build_runtime(lab: Any, approver: Any, data_dir: Any, home: Any, envelope: Any = None, *, accounts: Any = None,
-                  cards_dir: Any = None, lab_info: Optional[dict] = None, watch: bool = True) -> LabRuntime:
-    """A LabRuntime as an installation has it (wire), its watches running unless watch is False (the app starts them
-    once its event loop runs: start). Call stop_watching when done with it."""
+                  cards_dir: Any = None, lab_info: Optional[dict] = None, watch: bool = True,
+                  keeps_config: bool = True) -> LabRuntime:
+    """A LabRuntime as an installation has it (wire): as the app has it unless keeps_config is False (kelvin-mcp's,
+    which leaves the lab config to the app), its watches running unless watch is False (the app starts them once
+    its event loop runs: start). Call stop_watching when done with it. The app's Settings-held parts (a hands-on
+    lock kept across restarts, the instrument collection switched on or off) are the app's own."""
     rt = LabRuntime(lab, approver, data_dir, envelope)
     if lab_info:
         rt.lab_info = lab_info
-    wire(rt, home, accounts, cards_dir)
+    wire(rt, home, accounts, cards_dir, keeps_config)
     return start(rt) if watch else rt

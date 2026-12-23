@@ -4159,10 +4159,11 @@ class Rehearsal:
     commands: List[Dict[str, Any]] = field(default_factory=list)   # its commands.jsonl entries, in order
     rows: List[Dict[str, Any]] = field(default_factory=list)
     columns: Dict[str, Any] = field(default_factory=dict)
+    stop_said: str = ""      # who or what stopped the lab, when its stop ended it (approval.stop_said)
 
 
 ENDED = {"by itself": "it ended by itself", "on Stop": "it ended on Stop", "failed": "it failed",
-         "not on Stop": "it did not end on Stop", "stopped by a person": "a person stopped it"}
+         "not on Stop": "it did not end on Stop"}   # "stopped by a person": who did, said (Rehearsal.stop_said)
 
 
 def _reaches_past(source: str, where: str = "the simulated lab", skip: Sequence[str] = ()) -> Optional[str]:
@@ -4367,12 +4368,17 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
     why = rehearsal_problem(prep)
     if why:
         raise ScriptError("%s can't be rehearsed: %s" % (prep.name, why))
+    from .agent.approval import stop_said
     from .eventlog import EventLog
     from .gate import SimulationApprover
     stops = None if real is None else real.stop_generation if since is None else since
 
     def person_stopped() -> bool:
         return stops is not None and real.stop_generation != stops
+
+    def stopped_said(message: str) -> Rehearsal:   # who stopped the lab, said (any stop: a Stop, stop_run, an interlock)
+        said = stop_said(real)
+        return Rehearsal(False, "stopped by a person", message % said, 0.0, stop_said=said)
     twin = twin if twin is not None else lab.make_twin()
     if wire is not None:
         for name, inst in twin.instruments.items():
@@ -4386,8 +4392,7 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
         return Rehearsal(False, "failed", "rehearsal on the simulated lab: %s before it started" % ENDED["failed"],
                          0.0, problems)
     if person_stopped():   # a Stop while the lab was copied: nothing runs, not even on the simulated lab
-        return Rehearsal(False, "stopped by a person", "rehearsal on the simulated lab: %s before it started"
-                         % ENDED["stopped by a person"], 0.0)
+        return stopped_said("rehearsal on the simulated lab: %s before it started")
     # its own stops from here on: Kelvin's when its time runs out, a person's on the lab
     job = ScriptRun(gate, prep, RunStore(None), grants, set(), rehearsal=True, since=gate.stop_generation)
     t0 = twin.clock.now()
@@ -4399,8 +4404,8 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
 
         def watch() -> None:
             while not watching.wait(0.1):
-                if person_stopped():
-                    gate.request_abort("a person pressed Stop")
+                if person_stopped():   # whose, said once it ended (stop_said): any stop on the lab's own gate
+                    gate.request_abort("a stop on the lab")
                     return
         threading.Thread(target=watch, name="kelvin-rehearsal-stop", daemon=True).start()
     try:
@@ -4428,16 +4433,18 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
         ended = "on Stop"
     else:
         ended, problems = "failed", [job.bye.get("error") or report.message]
+    said = ""
     if person_stopped():   # whatever else it did: what it would have done next is not known, and the person wanted it
         ended = "stopped by a person"   # stopped, so it never counts as a clean rehearsal (auto mode, the queue)
+        said = stop_said(real)   # who or what it was, never "a person" for stop_run's or an interlock's
     for refused in job.bye.get("refused") or []:   # what its process refused, also when the experiment carried on
         line = "its process refused: %s" % refused
         if line not in problems:
             problems.append(line)
     message = "rehearsal on the simulated lab: %s after %s of lab time, %d commands, %d rows" % (
-        ENDED[ended], _dur(lab_seconds), len(commands), len(report.rows))
+        said or ENDED[ended], _dur(lab_seconds), len(commands), len(report.rows))
     return Rehearsal(ended in ("by itself", "on Stop") and not problems, ended, message, lab_seconds, problems,
-                     [str(r) for r in gate.approver.requests], commands, report.rows, report.columns)
+                     [str(r) for r in gate.approver.requests], commands, report.rows, report.columns, said)
 
 
 def _number(v: Any) -> bool:

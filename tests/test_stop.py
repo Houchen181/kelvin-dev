@@ -48,7 +48,7 @@ def test_kelvins_wait_ends_at_a_stop(tmp_path):
     threading.Timer(0.3, rt.stop).start()
     t0 = time.time()
     said = rt.wait(60)
-    assert time.time() - t0 < 3 and said.startswith("stopped after") and "a person pressed stop" in said
+    assert time.time() - t0 < 3 and said.startswith("stopped after") and "a person pressed Stop" in said   # whose
 
 
 # --- stop paths outside the gate (field tests: typed STOP, confirm(), MCP cancel, queued calls, the queue) ------------

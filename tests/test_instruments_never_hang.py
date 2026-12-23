@@ -190,7 +190,7 @@ def test_a_stop_ends_the_wait_for_a_connect():
     card = builtin_registry().get("keithley/2400")
     threading.Timer(0.3, stops.pulse).start()
     t0 = time.monotonic()
-    with pytest.raises(labmod.OpenTimedOut, match="pressed Stop"):
+    with pytest.raises(labmod.OpenTimedOut, match="stopped while it connected"):   # whose: never claimed here
         labmod.open_within(factory, "smu", card, "GPIB0::24::INSTR", 30.0, stops=stops)
     assert time.monotonic() - t0 < 2.0
     free.set()

@@ -1827,10 +1827,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     envelope = load_envelope(args.envelope, lab.config, lab.registry) if args.envelope else None
     approver = WebApprover(timeout=args.approval_timeout)
     # wired as the app is (wiring.py): the owner's PIN, the lab's roles (nobody signs in here, so with roles a yes
-    # takes the PIN), the lab's memory, experiments and the sample the app's people left in the setup
+    # takes the PIN), the lab's memory, experiments and the sample the app's people left in the setup; the lab config
+    # is the app's to keep
     from .wiring import build_runtime, start
     runtime = build_runtime(lab, approver, args.data_dir or home / "agents", home, envelope, lab_info=info,
-                            watch=False)
+                            watch=False, keeps_config=False)
     folders, folded = fold_folders(args.scripts)   # as Settings: one twice kept once, one in another left out
     for note in folded:
         print("Kelvin: --scripts %s" % note, file=sys.stderr, flush=True)

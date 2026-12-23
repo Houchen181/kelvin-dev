@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ..accounts import ROLES as LAB_ROLES
+from ..agent.approval import actor_text
 from .. import carddraft
 from ..configversions import LAB, REVIEWS, Unreadable, widens
 
@@ -32,6 +33,7 @@ def routes(runtime: Any, settings: Any, accounts: Any, needs_owner: Callable[...
         out = {k: v for k, v in e.items() if k != "sha"}
         if e.get("type") == "version":
             out["gone"] = not e.get("sha")
+        out["by_said"] = actor_text(e.get("by"))   # what a row shows: "Kelvin's AI", never the kept "Kelvin (agent)"
         return out
 
     async def history(request: Request) -> Response:
@@ -52,8 +54,10 @@ def routes(runtime: Any, settings: Any, accounts: Any, needs_owner: Callable[...
         everyone = runtime.versions.entries()
         people = sorted({str(e.get("account") or e.get("by") or "") for e in everyone} - {""}, key=str.lower)
         files = sorted({str(e.get("subject")) for e in everyone if e.get("type") == "version"})
-        return JSONResponse({"entries": [entry_view(e) for e in entries], "people": people, "files": files,
-                             "folder": str(runtime.versions.folder), "role": runtime.role()})
+        # the filter's values are as kept (history matches them); what the list shows is in words ("agent": Kelvin's AI)
+        said = {p: p if any(e.get("account") == p for e in everyone) else actor_text(p) for p in people}
+        return JSONResponse({"entries": [entry_view(e) for e in entries], "people": people, "people_said": said,
+                             "files": files, "folder": str(runtime.versions.folder), "role": runtime.role()})
 
     async def version(request: Request) -> Response:
         """GET ?against=m: one version: its changes in words, the diff against the version of the same file before
