@@ -275,8 +275,10 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
                                                                                 [])
     key = picks(part.results, part.guards, part.settling)
     assert key[0][2] == "smu.I" and "tc.T_sample" not in [q for _, _, q in key], key
-    # an aborted run's key result is why it stopped
-    assert _key_result(part).startswith("aborted: smu.V tripped at 12"), _key_result(part)
+    # an aborted run's key result is where and why it stopped, as its assessment says it first: the runs table and
+    # the device and master reports' indexes give its RunResult's alike (0.3.62)
+    assert _key_result(part).startswith("Stopped at smu.V = 12") and "1 nA guard" in _key_result(part), \
+        _key_result(part)
 
 
 @pytest.mark.parametrize("lock", ["flat", "rising"])

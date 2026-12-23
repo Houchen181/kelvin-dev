@@ -105,7 +105,10 @@ def test_an_ro_crate_packages_runs_with_their_seals_samples_procedures_and_entri
     assert f["sha256"] == rundata.sealed(rt._run_dir(run)) and f["identifier"].startswith("urn:uuid:")
     assert {"name": "smu.V", "unitText": "V", "unitCode": "V", "@type": "PropertyValue"} in f["variableMeasured"]
     action = graph["#run-%s" % run]
-    assert action["@type"] == "CreateAction" and action["result"] == {"@id": "runs/%s/run.h5" % run}
+    results = action["result"] if isinstance(action["result"], list) else [action["result"]]
+    assert action["@type"] == "CreateAction" and results[0] == {"@id": "runs/%s/run.h5" % run}
+    for r in results[1:]:   # its headline, as its reports give it (reports.result: 0.3.62)
+        assert graph[r["@id"]]["@type"] == "PropertyValue", graph[r["@id"]]
     assert graph["notebook/%s.json" % eid]["author"] == [{"@id": "https://orcid.org/0000-0002-1825-0097"}]
     assert graph["#sample-D3"]["isBasedOn"] == {"@id": "#sample-chip 2"}
     assert not (rt.data_dir / "exports" / zpath.split(os.sep)[-1].replace(".zip", "")).exists()   # only the zip

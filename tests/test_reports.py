@@ -151,10 +151,11 @@ def test_runs_written_up_as_pdf_and_slides(runtime):
     slides = check_pptx(pdf.with_suffix(".pptx"))
     assert "Stage scans" in slides[0] and "Summary" in slides[1] and "We scanned the stage." in slides[1]
     assert "Project notes" in slides[2]
-    # each plot: the run as a kicker, a short title, when the data was taken, its result beside it (2026-11-15)
-    plot = next(s for s in slides if s.startswith("STAGE_SCAN"))
+    # each plot: the run as a kicker, a short title, when the data was taken, its result beside it (2026-11-15); the
+    # kicker as written, never in capitals (Adeyemi's FA-hBN-07 read FA-HBN-07: round 3)
+    plot = next(s for s in slides if s.startswith("stage_scan"))
     assert "lockin.X vs stage.position" in plot and "Measured " in plot and "Result" in plot
-    assert any(s.startswith("TC_MAP") and "Conditions" in s for s in slides)
+    assert any(s.startswith("tc_map") and "Conditions" in s for s in slides)
     assert "Lab log" in slides[-1]
     assert "report custom/%s (2 runs)" % pdf.name in runtime.events(5)
     assert [r["name"] for r in runtime.reports_index()] == ["custom/" + n for n in sorted([pdf.name, pdf.with_suffix(".pptx").name], reverse=True)]

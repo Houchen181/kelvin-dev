@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .chart import Chart, Table
 
@@ -47,6 +47,10 @@ class RunPart:
     settling: List[str] = field(default_factory=list)   # read-backs of what it held, still settling: never its result
     preliminary: str = ""   # a run that ended before its plan did, where and why (analysis.cut_short): heads nothing
     flag: str = ""          # a person's flag on it (bad, check, key): one flagged bad or to check heads nothing
+    result: Optional[Any] = None   # its RunResult (reports.result): what every writer renders its numbers from
+    # its settings and readings at the start that have a unit: {key: (value, as shown, unit, a setting)}, to tell
+    # repeated runs of one plan apart (result.tell_apart)
+    state: Dict[str, Tuple[float, str, str, bool]] = field(default_factory=dict)
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also
@@ -72,9 +76,15 @@ class Report:
 
     @property
     def run_lines(self) -> List[str]:
-        """One line per run for the summary: name, outcome, first sentence of the assessment."""
+        """One line per run for the summary: name, outcome, first sentence of the assessment, and its headline where
+        that sentence doesn't give it (its RunResult's: a slide deck's summary said '+7%' beside the report's
+        '6.74 %')."""
+        from .result import run_result
         out = []
         for r in self.runs:
             first = r.assessment.split(". ")[0].rstrip(".") if r.assessment else r.reason or r.status
-            out.append("%s (%s): %s." % (r.plan, r.status if r.status != "done" else r.points + " points", first))
+            head = run_result(r).headline
+            key = " Key result: %s." % head.line if head is not None and head.text not in first else ""
+            out.append("%s (%s): %s.%s" % (r.plan, r.status if r.status != "done" else r.points + " points", first,
+                                           key))
         return out

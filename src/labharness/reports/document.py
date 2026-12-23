@@ -233,9 +233,11 @@ def _compact_pptx(doc: Document, path: Path) -> int:
     sections = [sec for sec in doc.sections if not sec.is_empty]
     first = sections[0] if sections else None
     label = KIND_LABEL.get(doc.kind, "Report")
-    words: List[X.Para] = []
+    # its key numbers first, as the PDF's tiles give them (its RunResult's), then the result in words
+    words: List[X.Para] = [[(v, {"bold": True}), ("  " + X._clip(what, 120), {"color": "D7E3F2"})]
+                           for v, what in doc.metrics[:3]]
     if first is not None:
-        words = [X._clip(p, 500) for p in first.paras[:2]] + [X._clip(b, 200) for b in first.bullets[:4]]
+        words += [X._clip(p, 500) for p in first.paras[:2]] + [X._clip(b, 200) for b in first.bullets[:4]]
     lab = "%s%s" % (doc.lab, " (simulated instruments)" if doc.simulated else "")
     slides: List[X.Slide] = [X.title_slide(label, doc.title, [doc.subtitle], words,
                                            [lab] + ([doc.note] if doc.note else []))]
@@ -274,6 +276,8 @@ def write_document_pptx(doc: Document, path: Path) -> int:
     slides: List[X.Slide] = []
     facts: List[X.Para] = [[(k + "  ", {"bold": True, "color": "9CC3F0", "size": 14}), (X._clip(v, 120), {"size": 14})]
                            for k, v in doc.facts[:7]]
+    facts += [[("Key number  ", {"bold": True, "color": "9CC3F0", "size": 14}),
+               (v + "  " + X._clip(what, 100), {"size": 14})] for v, what in doc.metrics[:2]]
     slides.append(X.title_slide(KIND_LABEL.get(doc.kind, "Report"), doc.title, [doc.subtitle], facts,
                                 ["%s%s, made with Kelvin %s" % (doc.lab, " (simulated instruments)" if doc.simulated
                                                                 else "", doc.created)]))

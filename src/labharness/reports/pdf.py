@@ -17,11 +17,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
-from .chart import (FIT, GUARDED, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_label, clipped, flybacks,
-                    key_result, matching, own_results, plot_title, quantities, run_headlines, scale_of, table_key,
-                    table_weight, tick_labels, ticks, weighed)
+from .chart import (FIT, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_names, clipped, flybacks, matching,
+                    plot_title, scale_of, tick_labels, ticks)
 from .chart import questioned as _questioned
 from .model import Report, RunPart
+from .result import key_numbers as _key_numbers
+from .result import run_result, tell_apart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
 _HELV = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278] + [556] * 10 + [
@@ -457,6 +458,7 @@ def draw_line(c: Canvas, line: Sequence[Span], x: float, base: float, size: floa
 TICK = 8.0          # tick labels and axis captions (Kami's 11 units at the one-pager's column width)
 KEY = 8.7           # the legend's words
 PLOT_H = 82.0       # the plot area's height (Kami's 112 units)
+MIN_PLOT = 46.0     # the smallest a plot is drawn to fill a page rather than leave it a third empty
 
 
 def _fit_name(chart: Chart) -> str:
@@ -471,7 +473,8 @@ def caption_of(chart: Chart) -> str:
     return "" if re.fullmatch(r"Dashed: [\w./ -]+ fits? to [^ ]+\.", text) else text
 
 
-def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PLOT_H) -> float:
+def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PLOT_H,
+         said: Optional[List[str]] = None) -> float:
     """A plot in Kami's chart style at (x0, y0), w wide; returns its height. Light grid lines at the ticks (the
     upright ones dashed), a dark base line, the y axis's caption up the left side, the legend in a row under a hairline.
     The first curve is the accent, its markers filled and ringed in the paper; the others in the data palette's colors
@@ -507,14 +510,20 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     for v, label in zip(yt, y_labels):
         c.line(left, sy(v), right, sy(v), GRID, 0.58)
         c.text(left - 5.8, sy(v) + 2.9, label, TICK, SERIF, STONE, "right")
-    caption = axis_label(chart.y_key or chart.title, y_shown)   # up the y axis: its quantity (a kept fit's R_xx)
+    # up the y axis its quantity (a kept fit's R_xx), smaller to fit; one too long even then reads "y (unit)", and
+    # the plot's caption says it in full (said)
+    x_caption, caption, note = axis_names((chart.x_key, x_shown), (chart.y_key or chart.title, y_shown),
+                                          right - left + 20, (ph + 20) * TICK / 6.5,
+                                          lambda t: measure(t, TICK, SERIF))
+    if note and said is not None:
+        said.append(note)
     size = max(6.5, min(TICK, TICK * (ph + 20) / max(1.0, measure(caption, TICK, SERIF))))
     c.text(x0 + 6.4, (top + base) / 2, caption, size, SERIF, STONE, "center", up=True)
     for v, label in zip(xt, x_labels):
         if left + 0.5 < sx(v) < right - 0.5:
             c.line(sx(v), top, sx(v), base, GRID, 0.36, dash=(2.2, 2.9))
         c.text(sx(v), base + 11.6, label, TICK, SERIF, STONE, "center")
-    c.text((left + right) / 2, base + 21.7, axis_label(chart.x_key, x_shown), TICK, SERIF, STONE, "center")
+    c.text((left + right) / 2, base + 21.7, x_caption, TICK, SERIF, STONE, "center")
     c.line(left, base, right, base, NEAR_BLACK, 0.58)
 
     segs: List[List[List[Tuple[float, float]]]] = []
@@ -720,8 +729,9 @@ def _card(c: Canvas, card: Card, x: float, y: float, w: float, side: bool = Fals
     else:
         y += 22
     pw = COL if side else w
-    left = y + plot(c, card.chart, x, y, pw, ph)
-    extra = caption_of(card.chart)
+    long: List[str] = []   # an axis's quantity too long for it, in full
+    left = y + plot(c, card.chart, x, y, pw, ph, long)
+    extra = " ".join(b for b in (caption_of(card.chart), " ".join(long)) if b)
     for line in wrap(extra, pw, 8, SERIF) if extra else []:
         c.text(x, _base(left, 11, 8), line, 8, SERIF, STONE)
         left += 11
@@ -998,24 +1008,39 @@ class Flow:
 
     def cards(self, cards: Sequence[Card]) -> None:
         """Plots two to a row, each with its result in words and its numbers under it; one left over sits with its
-        words and numbers beside it."""
-        for i in range(0, len(cards), 2):
+        words and numbers beside it. A row that would leave a third of the page or more empty goes on it rather than
+        on the next: with smaller plots (as far as MIN_PLOT), else its first plot alone with its numbers beside it
+        (page 1 of Adeyemi's two pages ended half empty, all its figures on page 2: round 3)."""
+        i = 0
+        while i < len(cards):
             pair = list(cards[i:i + 2])
+            ph = self.plot_h
+            hs = [_card(Canvas(), card, 0, 0, WIDTH if len(pair) == 1 else COL, len(pair) == 1, ph) for card in pair]
+            if self.y + max(hs) > BOTTOM and self.y > TOP + 1 and BOTTOM - self.y > (BOTTOM - TOP) / 3:
+                ways = [(pair, smaller) for smaller in (ph * 0.8, ph * 0.65, MIN_PLOT)]
+                if len(pair) == 2:
+                    ways += [(pair[:1], smaller) for smaller in (ph, ph * 0.8, MIN_PLOT)]
+                for few, smaller in ways:
+                    tried = [_card(Canvas(), card, 0, 0, WIDTH if len(few) == 1 else COL, len(few) == 1, smaller)
+                             for card in few]
+                    if self.y + max(tried) <= BOTTOM:
+                        pair, ph, hs = few, smaller, tried
+                        break
             side = len(pair) == 1
-            w = WIDTH if side else COL
-            hs = [_card(Canvas(), card, 0, 0, w, side, self.plot_h) for card in pair]
             self.need(max(hs))
             for k, card in enumerate(pair):
-                _card(self.c, card, MARGIN + k * (COL + GAP), self.y, w, side, self.plot_h)
+                _card(self.c, card, MARGIN + k * (COL + GAP), self.y, WIDTH if side else COL, side, ph)
             self.y += max(hs) + (GAP if not self.tight else 10)
+            i += len(pair)
 
     def steps(self, items: Sequence[Tuple[str, str]], title: str = "What's next", sub: str = "") -> None:
-        """Kami's timeline: up to three steps side by side, each what it comes from, in the accent, and what to do."""
+        """Kami's timeline: up to three steps side by side, each what it comes from, in the accent, and what to do.
+        What it comes from is a plan's name as written, never in capitals (FA-hBN-07 read FA-HBN-07: Adeyemi)."""
         items = [(k, t) for k, t in items if t][:3]
         if not items:
             return
         w = (WIDTH - 12 * (len(items) - 1)) / len(items)
-        laid = [(wrap(k.upper(), w, 11, SERIF)[:2], wrap(t, w, 10, SERIF)) for k, t in items]
+        laid = [(wrap(k, w, 11, SERIF)[:2], wrap(t, w, 10, SERIF)) for k, t in items]
         h = max(16 * len(ks) + 2 + 14.5 * len(ts) for ks, ts in laid)
         self.h2(title, sub, keep=h)
         for n, (ks, ts) in enumerate(laid):
@@ -1090,9 +1115,6 @@ class Flow:
 
 # ------------------------------------------------------------------ the report of runs someone asks for
 
-QUESTIONED = 2   # what a result its run's issues question loses of its weight (chart.weighed): a peak's, a slope's
-
-
 def questioned(run: RunPart, quantity: Union[str, Sequence[str]]) -> bool:
     """Whether the run's own issues question a result of this quantity, or of any of these names of it
     (chart.questioned)."""
@@ -1100,52 +1122,24 @@ def questioned(run: RunPart, quantity: Union[str, Sequence[str]]) -> bool:
 
 
 def headlines(run: RunPart) -> List[Tuple[str, str, str, float]]:
-    """A run's numbers that may head a report (chart.run_headlines, one rule for every chooser)."""
-    return run_headlines(run.results, run.guards, run.settling, run.status, run.flag, run.issues, run.used)
+    """A run's numbers that may head a report, its headline first (its RunResult's: reports.result)."""
+    return run_result(run).picks()
 
 
 def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
-    """The report's key numbers: each run's main result first (its first fitted value, or a steady level of a time
-    series), then its others; the most telling first (chart.weighed: an accepted fit's, a kept fit's, a line's centre
-    or a frequency, a time constant, a slope, then a steady level, then a poor fit's); a guard's or a read-back's only
-    where no run has another. Never a stopped run's, a flagged one's, nor one its run's issues question, nor a no-signal
-    mean, an uncertainty column or a curvature against a file's clock (chart.run_headlines): Erik's failed survey's
-    mean count rate and Mei's dead sweep's gate leakage headed reports above the lines they found; Adeyemi's, the peak
-    at the edge of a sweep that lagged (2026-12-22); Mei's dead sweep's mean, Tomás's held field, Okafor's clock
-    curvature (round 3). A value its measurement's runs share, once ("center, gate_sweep ×3"). Values that differ
-    between runs of one measurement are left to the tables."""
-    found = [(r, headlines(r)) for r in runs]
-    values: Dict[Tuple[str, str, str], List[str]] = {}
-    for r, ps in found:
-        for v, name, quantity, _ in ps:
-            values.setdefault((r.plan, quantity, name), []).append(v)
-    others = any(w >= 0 for _, ps in found for *_, w in ps)
-    ranked: List[Tuple[Tuple[int, bool, float, int, int], str, str, str, RunPart]] = []
-    for i, (r, ps) in enumerate(found):
-        for j, (v, name, quantity, w) in enumerate(ps):
-            if w <= GUARDED and others:   # Mei's dead sweep's leakage
-                continue
-            ranked.append(((min(j, 1), r.status != "done", -w, i, j), v, name, quantity, r))
-    out: List[Tuple[str, str]] = []
-    seen = set()
-    for _, v, name, quantity, r in sorted(ranked, key=lambda e: e[0]):
-        key = (r.plan, quantity, name)
-        if key in seen or len(set(values[key])) > 1:
-            continue
-        seen.add(key)
-        k = len(values[key])
-        out.append((v, "%s, %s%s" % (name, r.plan, " ×%d" % k if k > 1 else "")))
-    return out[:n]
+    """The report's key numbers: each run's headline first, then its others, the most telling first; a guard's or a
+    read-back's only where no run has another; a value its measurement's runs share, once ("center, gate_sweep ×3")
+    (result.key_numbers, over the runs' RunResults). Never a stopped run's, a flagged one's, nor one its run's issues
+    question, nor a no-signal mean, an uncertainty column or a curvature against a file's clock: Erik's failed
+    survey's mean count rate and Mei's dead sweep's gate leakage headed reports above the lines they found."""
+    return _key_numbers([(r.plan, run_result(r)) for r in runs], n)
 
 
 def _key_result(run: RunPart) -> str:
-    """A run's key result in its row of the runs table, as the device and master reports' indexes give it
-    (chart.key_result of its headlines): its most telling number, or what its analysis says where its only numbers
-    are a guard's (Mei's dead sweep showed '1.001 pA/V slope', its gate leakage), or that a person flagged or its
-    issues question (a flagged run's centre stood here, left out of its key numbers)."""
-    if run.status != "done":
-        return run.status + (": " + run.reason if run.reason else "")
-    return key_result(headlines(run), run.assessment, flag=run.flag)
+    """A run's key result in its row of the runs table, as the device and master reports' indexes and the digest
+    give it (RunResult.key_result): its headline, or what its analysis says (a stopped run's says where it stopped),
+    after a person's flag."""
+    return run_result(run).key_result()
 
 
 def _span(runs: Sequence[RunPart]) -> str:
@@ -1172,25 +1166,27 @@ def _plotted(detail: int) -> Optional[int]:
     return None if detail < 2 else 2 if detail == 2 else 1 if detail == 3 else 0
 
 
-def _run(flow: Flow, run: RunPart, number: int, detail: int, more: Sequence[int] = ()) -> None:
+def _run(flow: Flow, run: RunPart, number: int, detail: int, more: Sequence[int] = (), apart: str = "") -> None:
     """A run's results: what it found, each plot with its numbers, its issues. detail: as _layout's; more: its plots
-    (by index) shown besides, the room the pages asked for has for them (_fill), each with its numbers."""
+    (by index) shown besides, the room the pages asked for has for them (_fill), each with its numbers. apart: what
+    tells it from the report's other runs of its plan (result.tell_apart), in its title and its plots'."""
     sub = "  ·  ".join(b for b in (run.device, run.badge, run.when + (" (%s)" % run.duration if run.duration
                                                                       else ""), "%s points" % run.points) if b)
-    flow.h2("%d. %s" % (number, run.plan), sub, keep=160)
+    flow.h2("%d. %s%s" % (number, run.plan, ", " + apart if apart else ""), sub, keep=160)
     if run.reason and run.status != "done":   # what it shows is part of what was planned (its assessment says where)
         flow.callout("Stopped: preliminary.", [run.reason])
     said = (run.assessment if detail < 3 else _sentences(run.assessment, 2)) if run.assessment else ""
     if said:
         flow.para(said, 10.5, DARK_WARM, 8)
     shown = _plotted(detail)
-    tables = list(run.results if detail < 3 else run.results[:1])
-    for k in more:   # a plot put back has its numbers with it
-        t = matching(run.charts[k], [x for x in run.results if x not in tables])
-        if t is not None:
-            tables.append(t)
     charts = [c for k, c in enumerate(run.charts) if shown is None or k < shown or k in more]
-    flow.cards([card_for(chart, tables, said) for chart in charts])
+    # in brief, the numbers of the plots it keeps (its headline's figure first: a kept fit's table, which comes last
+    # among its results, once went without it), else its first table
+    tables = list(run.results)
+    if detail >= 3:
+        kept = [t for t in (matching(c, list(run.results)) for c in charts) if t is not None]
+        tables = kept or run.results[:1]
+    flow.cards([card_for(chart, tables, said, sub=apart) for chart in charts])
     for t in tables:
         flow.table(t)
     if run.issues and detail < 3:
@@ -1263,18 +1259,21 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
     summary = report.summary if detail < 6 else report.summary[:1]
     for k, p in enumerate(summary):
         flow.lead(p if detail < 6 else _sentences(p, 3), last=k == len(summary) - 1)
+    apart = tell_apart(report.runs)   # runs of one plan told apart by what differs: Alex's 1.6 K and 4 K gate_leak.py
     if len(report.runs) > 1 and detail != 4 or detail >= 5:
-        rows = [[str(i), r.plan, r.device or "-", r.when, r.points, _key_result(r)] for i, r in enumerate(report.runs, 1)]
+        rows = [[str(i), r.plan + (" (%s)" % apart[r.run_id] if r.run_id in apart else ""), r.device or "-", r.when,
+                 r.points, _key_result(r)] for i, r in enumerate(report.runs, 1)]
         if detail == DETAILS - 1 and len(rows) > 30:
             rows = rows[:30] + [["", "... and %d more runs" % (len(rows) - 30), "", "", "", ""]]
         flow.h2("Runs", report.subtitle, keep=60)
         flow.table(Table(["#", "Run", "Device", "Measured", "Points", "Key result"], rows), title=False)
     if detail == 4:   # the brief: the plots there is room for, each with its result and numbers
-        flow.cards([card_for(r.charts[k], list(r.results), "", sub=", ".join(b for b in (r.plan, r.device) if b))
+        flow.cards([card_for(r.charts[k], list(r.results), "", sub=", ".join(b for b in (r.plan, apart.get(r.run_id),
+                                                                                         r.device) if b))
                     for r, k in ((report.runs[i], k) for i, k in sorted(more))])
     elif detail < 4:
         for i, run in enumerate(report.runs, 1):
-            _run(flow, run, i, detail, [k for j, k in more if j == i - 1])
+            _run(flow, run, i, detail, [k for j, k in more if j == i - 1], apart.get(run.run_id, ""))
     if detail < 6:
         decisions = [t for k, t in report.notes if k.lower() == "decision"]
         questions = [t for k, t in report.notes if k.lower() == "question"]
@@ -1287,7 +1286,7 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
         for plan, t in latest.items():
             if t and t not in [s for _, s in nexts]:
                 nexts.append((plan, t))
-        steps = [("Decision", t) for t in decisions] + nexts
+        steps = [("DECISION", t) for t in decisions] + nexts   # the label in capitals, a plan's name as written
         whence = " and ".join(w for w, have in (("the project's notes", decisions), ("the runs' suggestions", nexts))
                               if have)
         flow.steps(steps, "What's next", "from " + whence if whence else "")
@@ -1312,13 +1311,8 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
 
 
 def _telling(run: RunPart) -> Tuple[bool, float]:
-    """How much a run's results say, to choose the plots a shortened report keeps: a finished one's, then its most
-    telling curve's weight (chart.table_weight, less QUESTIONED where its issues question it), a map's curves
-    (one fit a row) too, as Tomás's gate map; a guard's or a read-back's only where it has nothing else."""
-    ws = [table_weight(t) - (QUESTIONED if questioned(run, quantities(t)) else 0) for t in run.results
-          if own_results(t) and table_key(t) not in run.guards and table_key(t) not in run.settling]
-    return run.status == "done", max(ws, default=GUARDED if weighed(run.results, run.guards, run.settling)
-                                     else GUARDED - 1)
+    """How much a run's results say, to choose the plots a shortened report keeps (RunResult.telling)."""
+    return run_result(run).telling()
 
 
 def _wanted(report: Report, detail: int) -> List[Tuple[int, int]]:
