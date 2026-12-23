@@ -534,6 +534,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     reach = float(xs_s[-1] - xs_s[0])   # the sweep's own range along x
     sigma = noise_estimate(ys_s)
     out["scatter"] = sigma   # its point-to-point noise as recorded: a row lost in noise, told apart (_trend)
+    out["span"] = span       # and how far it changes: the row that shows most leads a run's assessment
     steps = np.abs(np.diff(xs_s))
     steps = steps[steps > 0]
     step = float(np.median(steps)) if steps.size else 0.0
@@ -2196,6 +2197,11 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             2 if not still else 1 if not guard else 0
         return (r >= 0, s["y"] not in parts, level, r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
+    if primary is not None and primary.get("group"):
+        # of the leading column's rows that show the same, the one that shows it most against its noise: a gate map's
+        # first slice, its dullest ("+7% at 2 T" where the 0 V slice rose 80%), once told the whole map
+        same = [s for s in series if s["y"] == primary["y"] and s.get("group") and s["kind"] == primary["kind"]]
+        primary = max(same, key=lambda s: (s.get("span") or 0.0) / max(s.get("scatter") or 0.0, 1e-300))
     if primary is not None:
         primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
 
@@ -2228,7 +2234,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
 
     sentences = []
     if primary:
-        sentences.append(_cap(primary["summary"]) + ("" if primary["summary"].endswith(".") else "."))
+        head, name = primary["summary"], primary.get("name") or primary["y"]
+        if primary.get("group") and head.startswith(name + " "):   # which row it tells, as its issues name it
+            head = "%s (%s)%s" % (name, primary["group"], head[len(name):])
+        sentences.append(_cap(head) + ("" if head.endswith(".") else "."))
     if trends:
         lead_trend = next((t for t in trends if primary and primary["y"] in t), trends[0])
         sentences.append(_cap(lead_trend) + ".")

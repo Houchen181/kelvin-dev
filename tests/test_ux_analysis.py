@@ -65,7 +65,7 @@ def test_a_forced_lorentzian_on_noise_limited_rows_is_no_result_and_no_trend():
     assert "under-resolved" not in text and "use a step" not in text, text
     assert a["trends"][0].startswith("from vna.power = -40 dBm to -20 dBm"), a["trends"]
     assert "noise-limited at -80 dBm, -70 dBm, -60 dBm: average more" in a["trends"][0], a["trends"]
-    assert a["assessment"].startswith("vna.S21 has a peak"), a["assessment"]
+    assert re.match(r"vna\.S21 \(vna\.power = -\d0 dBm\) has a peak", a["assessment"]), a["assessment"]   # (F140)
 
 def test_a_trend_says_why_each_row_has_no_fit():
     """A T1 against temperature, a forced exponential, tau swept to 100 µs: at 4 K (T1 3 ms) 'no fit (R² 0.485)', and
@@ -326,7 +326,8 @@ def test_a_power_sweeps_resonance_is_never_a_parabola_nor_two_lines_made_of_nois
     a = analyze_run(rows, POWER, [S21], {"status": "done", "points": 8})
     kinds = [s["kind"] for s in a["series"]]
     assert "quadratic" not in kinds and not any(s.get("lines") == 2 for s in a["series"]), kinds
-    assert a["assessment"].startswith("vna.S21 has a peak at frequency = "), a["assessment"]
+    assert re.match(r"vna\.S21 \(vna\.power = -\d0 dBm\) has a peak at frequency = ", a["assessment"]), \
+        a["assessment"]   # the row it tells, named (UX test 2026-12-22, F140)
     lead = next(s for s in a["series"] if s.get("lead"))
     assert lead["params"]["center"][0] == pytest.approx(4e9, abs=50e3)
     # one model, where any: the test lab's line (a Lorentzian in dB) is one no line on linear power follows, so its

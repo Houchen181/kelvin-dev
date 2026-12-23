@@ -10,6 +10,7 @@ a decay's first point left out, hysteresis from readings paired with the wrong x
 end, and a Hall density beside "not significant"."""
 import math
 import random
+import re
 
 import pytest
 
@@ -478,7 +479,9 @@ def test_a_swept_excitation_gives_each_point_its_own_current():
             for amp in (0.002, 0.004, 0.008) for b in np.linspace(-1, 1, 21)]   # one current along each curve
     a = analyze_run(rows, axes + [{"key": "magnet.B", "unit": "T", "kind": "instrument"}], measures,
                     {"status": "done", "points": len(rows)}, derive=derive)
-    assert a["assessment"].startswith("R_xx rises as magnet.B² from 1 kΩ") and "does not change" in a["trends"][0]
+    # the row it tells is named (UX test 2026-12-22, F140)
+    assert re.match(r"R_xx \(lockin\.amplitude = \d mV\) rises as magnet\.B² from 1 kΩ", a["assessment"]) and \
+        "does not change" in a["trends"][0], a["assessment"]
 
 
 def test_a_decays_first_point_is_kept_and_said_and_only_an_empty_one_is_left_out():

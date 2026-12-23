@@ -222,6 +222,28 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
     thermo = next(s for s in a["series"] if s["y"] == "tc.T_sample")
     assert thermo["kind"] == "relaxation" and "the read-back of tc.setpoint" in " ".join(a["issues"]), a["issues"]
 
+# ------------------------------------------------------------------ a run's rows: the one that shows most leads
+
+
+def test_a_gate_maps_headline_is_its_strongest_slice_and_names_it():
+    """Tomás's MR_gate_map_2K (F140): 'lockin.X rises as magnet.B_actual² from 1.022 uV ... +7% at 2 T (quadratic
+    fit, R² 0.9753)', the -8 V slice, the map's dullest; the 0 V slice rose 80%."""
+    rng = np.random.default_rng(5)
+    rows = []
+    for v, share in ((-8, 0.07), (-4, 0.19), (0, 0.8), (4, 0.55), (8, 0.14)):
+        for b in np.linspace(0, 2, 31):
+            level = 1e-6 * (1 + 1.9 * math.exp(-(v / 3) ** 2))
+            rows.append({"smu.V": v, "magnet.B": float(b),
+                         "lockin.X": level * (1 + share * (b / 2) ** 2) + rng.normal(0, 3e-9)})
+    a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"},
+                           {"key": "magnet.B", "unit": "T", "kind": "instrument"}],
+                    [{"key": "lockin.X", "unit": "V", "kind": "scalar"}], {"status": "done", "points": len(rows)})
+    assert a["assessment"].startswith("lockin.X (smu.V = 0 V) rises as magnet.B² from 2.9"), a["assessment"]
+    assert "+80% at magnet.B = 2 T" in a["assessment"], a["assessment"]
+    (lead,) = [s for s in a["series"] if s.get("lead")]
+    assert lead["group"] == "smu.V = 0 V", lead["group"]
+    assert [s["group"] for s in a["series"]][:2] == ["smu.V = -8 V", "smu.V = -4 V"]   # the rows keep their order
+
 # ------------------------------------------------------------------ a parabola that doesn't follow the curve
 
 
