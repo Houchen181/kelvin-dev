@@ -331,9 +331,6 @@ KEPT = 3.5      # a fit someone kept with the run: above every automatic result 
 POOR = 0.5      # a fit's R² below which its values lead nothing, as a steady level doesn't: a line through noise
 GUARDED = -1.0  # the weight of a guard's or a read-back's result, where the run has nothing else (weighed)
 _TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the accepted fit)?$")
-# a column that is an uncertainty or a noise, never a result of its own (Priya's q_loaded_err's "slope -7.1 ± 1.6")
-_SPREAD = re.compile(r"(^|[._ ])(err|errs|error|errors|sigma|std|stdev|stderr|unc|uncertainty|noise)($|[._ ])|"
-                     r"_(err|error|std|sigma|unc)$", re.I)
 KEPT_ROWS = ("failed", "points", "warning", "residual rms", "reduced chi-squared")   # a kept fit's rows of no value
 
 
@@ -360,7 +357,8 @@ def not_a_headline(t: Table) -> str:
         return "no signal"
     if kind == "steady" and x not in ("", "time"):   # a time series by intent may hold steady; a sweep may not
         return "no dependence on %s" % x
-    if _SPREAD.search(table_key(t).rsplit(".", 1)[-1]):
+    from ..analysis import SPREAD   # (Priya's q_loaded_err's "slope -7.1 ± 1.6")
+    if SPREAD.search(table_key(t).rsplit(".", 1)[-1]):
         return "an uncertainty or noise column"
     return ""
 

@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterable, Optional, Tuple
 
 from ..cards import si, si_parts
 
-FIGURES = 15    # most significant figures of a value shown with its uncertainty: a float's, no rounding of its own
+FIGURES = 12    # most significant figures of a value shown with its uncertainty: about a float's; past it, none
 BARE = 3        # significant figures of a value shown without one
 KEPT = FIGURES  # a kept fit's parameter: as any value with its uncertainty
 # results a report lists but does not lead with (its key numbers are centres, widths, slopes, a steady level)
@@ -93,8 +93,8 @@ def shown(value: Optional[float], err: Optional[float] = None, unit: str = "",
         text, top = _bare(v), _bare(v)
     else:
         place = _place(e)
-        if v and _lead(v, figures) - place + 1 > figures:   # the uncertainty is below the last digit shown
-            text = top = _round(v, _lead(v, figures) - figures + 1)
+        if v and _lead(v, figures) - place + 1 > figures:   # an uncertainty below what a float holds is no error
+            text = top = _bare(v)                           # bar: an exact line's 1e-20 ("1.00000000000000e-5")
         else:
             top = _round(v, place)
             text = "%s ± %s" % (top, _round(e, place))

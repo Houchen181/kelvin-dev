@@ -54,6 +54,9 @@ TRACE_ROWS = 12           # a run's traces looked at: spread over its rows, the 
 CURVE_ROWS = 12           # an outer loop's curves looked at: spread over its values, the first and the last among them
 RISE = 2 * math.atanh(0.8)   # a tanh step's rise from 10 % to 90 % of its change, in its widths
 DB_UNITS = ("dB", "dBm", "dBc", "dBV", "dBW")
+# a column that is an uncertainty or a noise (q_loaded_err, R_err, sigma_x): never a sweep, never a report's headline
+SPREAD = re.compile(r"(^|[._ ])(err|errs|error|errors|sigma|std|stdev|stderr|unc|uncertainty|noise)($|[._ ])|"
+                    r"_(err|error|std|sigma|unc)$", re.I)
 PEAKS = ("lorentzian", "gaussian")
 LINES = PEAKS + ("double_lorentzian",)
 # what a pulse protocol (pulses.PROTOCOLS) shows along the axis it sweeps (told by its unit)
@@ -2339,7 +2342,8 @@ def _swept_column(rows: List[Dict[str, Any]], measures: Sequence[Dict[str, str]]
     if len(scalars) < 2:
         return None
     for m in scalars:
-        if m.get("unit") == "s" or re.sub(r"[^a-z_]", "", m["key"].rsplit(".", 1)[-1].lower()) in COUNTERS:
+        if m.get("unit") == "s" or re.sub(r"[^a-z_]", "", m["key"].rsplit(".", 1)[-1].lower()) in COUNTERS or \
+                SPREAD.search(m["key"].rsplit(".", 1)[-1]):   # an uncertainty that grows evenly is no sweep
             continue
         values = [r.get(m["key"]) for r in rows]
         if len(values) < 6 or not all(_number(v) for v in values):
