@@ -1259,9 +1259,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "step: cool to 2 K\nset: {tc.T_set: 2}\nstabilize: {read: tc.T, within: 0.02, for: 120, timeout: 7200}\n
         wait: 600", or one of the lab's own scripts as run_script runs it, e.g. "script: sweep.py\nparams: {VMAX:
         2}\nargs: [--fast]" (version: <run id> runs that run's script.py as it ran then; drives: {smu.V: [0, 3]} as
-        run_script's). A script asks a person
-        itself as it starts; the queue's one approval covers its plans and steps. position: 1 = first; default
-        last. note: a line kept with the run."""
+        run_script's). The queue's one approval at its start covers its plans and steps, and its scripts for that
+        queue run: each by its file as it is then (sha256) and its drives' ranges (from its own settings, or
+        drives:); a changed file or more asks again. position: 1 = first; default last. note: a line kept with the
+        run."""
         return rt.queue_add(item, position, note)
 
     @server.tool(annotations=ACT, structured_output=False)
@@ -1285,8 +1286,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
     def queue_start(dry_run: bool = False) -> str:
-        """Start the queue: check every waiting item, ask a person once for every drive range they use, then run
-        them one after another in the background. dry_run: true only rehearses the whole queue in order on the
+        """Start the queue: check every waiting item, ask a person once for every drive range they use (and for its
+        scripts, each by its file's sha256, for this queue run), then run them one after another in the background,
+        unattended. dry_run: true only rehearses the whole queue in order on the
         simulated lab (when the person asks, or to say how long it takes): each item's time, its scripts rehearsed as
         run_script's dry_run rehearses one, what would fail; the queue does not start."""
         return rt.queue_start(dry_run=bool(dry_run))
