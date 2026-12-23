@@ -309,13 +309,16 @@ MAX_TRACES = 50   # a trace column's rows drawn a curve each
 
 class Piece(NamedTuple):
     """One curve: its label (what sets it apart: "vna.power = -40 dBm", "" for the run's one), x, y, error bars, a
-    trace's row, and a column's points (their indices in the run)."""
+    trace's row, and a column's points (their indices in the run); an averaged curve's repeats at each x (n) and the
+    run's rows or points it was made of (rows)."""
     label: str
     x: Any
     y: Any
     err: Any
     row: Optional[int]
     idx: Any
+    n: Any = None
+    rows: Any = None
 
 
 @dataclass
@@ -358,8 +361,56 @@ def _spread(src: Source, rows: Sequence[int]) -> str:
     return "its rows: %d: %s … %d: %s" % (rows[0], labels[0], rows[-1], labels[-1])
 
 
+def average_points(x: Any, y: Any) -> Tuple[Any, Any, Any, Any]:
+    """The points at each x averaged, as a repeated sweep's repeats are: (each x, the mean there, its standard error,
+    sd/√n with n - 1 in the sd, and n), x ascending. Points are at the same x when they match to 1e-9 of the values'
+    size: a set value repeats exactly, a reading taken as it moved never does (no average there). The one place
+    repeats are averaged: plot_runs and fit_run (average), across a run's repeats, several runs or columns."""
+    np = _np()
+    x, y = np.asarray(x, dtype=float).ravel(), np.asarray(y, dtype=float).ravel()
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if not x.size:
+        return x, y, y, np.zeros(0, dtype=int)
+    order = np.argsort(x, kind="stable")
+    xs, ys = x[order], y[order]
+    tol = 1e-9 * max(float(np.ptp(xs)), float(np.abs(xs).max()), 1e-300)
+    starts = np.r_[0, np.flatnonzero(np.diff(xs) > tol) + 1]
+    counts = np.diff(np.r_[starts, xs.size])
+    mean = np.add.reduceat(ys, starts) / counts
+    ux = np.add.reduceat(xs, starts) / counts
+    ss = np.add.reduceat((ys - np.repeat(mean, counts)) ** 2, starts)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        se = np.where(counts > 1, np.sqrt(ss / np.maximum(counts - 1, 1)) / np.sqrt(counts), np.nan)
+    return ux, mean, se, counts
+
+
+def _averaged(label: str, xs: Sequence[Any], ys: Sequence[Any], what: str, notes: List[str]) -> Piece:
+    """One curve's points (several repeats' together) averaged at each x (average_points), x values only one repeat
+    has left out, said."""
+    np = _np()
+    ux, mean, se, n = average_points(np.concatenate([np.asarray(v, dtype=float).ravel() for v in xs]),
+                                     np.concatenate([np.asarray(v, dtype=float).ravel() for v in ys]))
+    keep = n > 1
+    if not keep.any():
+        raise ToolError("%s%s has no x value measured more than once: nothing to average (a repeated sweep, several "
+                        "runs or several columns at the same x values; a reading taken as it moved never repeats "
+                        "exactly: average against the setting swept)" % (what, " (%s)" % label if label else ""))
+    lo, hi = int(n[keep].min()), int(n[keep].max())
+    notes.append("%s%s: the mean of %s at each of its %d x values, with its standard error (sd/√n) as error bars%s" % (
+        what, " (%s)" % label if label else "", "%d repeats" % lo if lo == hi else "%d to %d repeats" % (lo, hi),
+        int(keep.sum()), "; %d x values only one repeat has are left out" % int((~keep).sum()) if (~keep).any()
+        else ""))
+    return Piece(label, ux[keep], mean[keep], se[keep], None, None, n[keep])
+
+
+def _repeats(src: Source) -> List[str]:
+    return [a["key"] for a in src.cols.get("axes") or [] if a.get("kind") == "repeat" and a["key"] in src.table.numbers]
+
+
 def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = None, group: Optional[str] = "",
-            errors: str = "", one: bool = False, tool: str = "", lenient: bool = False, assume: bool = False) -> Picked:
+            errors: str = "", one: bool = False, tool: str = "", lenient: bool = False, assume: bool = False,
+            average: bool = False) -> Picked:
     """The curves a spec picks from a run, as fit_run, plot_runs, compute's caller and the Analysis pane all pick them:
     the run's rows (where, row, group), then a trace (one curve per row picked) or its columns (one curve per value of
     group), each named. where on a trace picks its rows: a curve each, or, where the tool needs one (one: fit_run), an
@@ -367,7 +418,9 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
     curve, 0.3.60). A key the branch can't use is an error, never ignored (lenient: a saved figure's, drawn again, is
     left out and said: the Kelvin that drew it took no notice of it). group None: the run's default (a map a curve per
     value of its outer axes: default_group). Error bars are in y's own unit, converted from theirs as fit_run's sigma
-    is (in_unit; assume: as they are where they can't be)."""
+    is (in_unit; assume: as they are where they can't be). average: each curve's points averaged at each x
+    (average_points), a repeated sweep's repeats together: a column's per value of the outer axes other than the
+    repeat, a trace's rows alike but for their repeat; its error bars the standard error."""
     np = _np()
     x, y, where, errors = (str(v or "").strip() for v in (x, y, where, errors))
     group = None if group is None else str(group).strip()
@@ -391,6 +444,8 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
         if not have:
             raise ToolError("%s has no %s trace yet" % (src.run_id, key))
         mask = src.mask(where) if where else None
+        if average and row is not None:
+            raise ToolError("average takes a trace's rows together (its repeats): pick them with where, not row")
         if row is not None:
             r = _row_of(row, len(sizes))
             if r not in have:
@@ -407,7 +462,9 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
                 raise ToolError("no row of %s with a %s trace meets where %s (%s)" % (src.run_id, key, where,
                                                                                       _spread(src, have)))
         else:
-            picked = have if group else have[-1:]
+            picked = have if group or average else have[-1:]
+        if average:
+            return _averaged_rows(src, key, xn, picked, group or "", one, tool, _left_out(src, left))
         labels = _row_labels(src, picked[:MAX_TRACES], group or "")
         if one and len(picked) > 1:
             raise ToolError("where %s picks %d rows of %s's %s (%s): %s takes one trace: give row, or a where that "
@@ -445,13 +502,28 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
     mask = src.mask(where)
     if where and not mask.any():
         raise ToolError("no points of %s meet where %s (of %d)" % (src.run_id, where, src.table.n))
+    if average and errors:
+        raise ToolError("errors don't go with average: its error bars are the standard error of the mean")
     if group == "outer":
         group = src.axes[0] if len(src.axes) > 1 else ""
-    elif group is None:
+    elif group is None or (average and not group):   # averaged per setting of the other axes, never across them
         group = default_group(src, xn)
     parts = groups(src, group, mask) if group else [("", np.flatnonzero(mask))]
     if one and len(parts) > 1:
-        raise ToolError("%s takes one curve; %s makes %d" % (tool, group, len(parts)))
+        raise ToolError("%s takes one curve; %s makes %d%s" % (tool, group, len(parts), ": pick one with where"
+                                                                 if average else ""))
+    if average:
+        notes = _left_out(src, left)
+        reps = _repeats(src)
+        pieces = []
+        for label, idx in parts:
+            p = _averaged(label, [qx.values[idx]], [qy.values[idx]], yn, notes)._replace(rows=list(idx))
+            most = len({tuple(float(src.table.numbers[r][i]) for r in reps) for i in idx}) if reps else 0
+            if reps and len(p.x) and most and _counts_over(qx.values[idx], qy.values[idx], most):
+                raise ToolError("%s: an x value comes more than once in one repeat (a sweep there and back): average "
+                                "each way apart (where)" % yn)
+            pieces.append(p)
+        return Picked(src, False, xn, yn, qx.unit, qy.unit, pieces, group, qx.why, qy.why, notes)
     pieces = [Piece(label, qx.values[idx], qy.values[idx], err[idx] if err is not None else None, None, idx)
               for label, idx in parts]
     return Picked(src, False, xn, yn, qx.unit, qy.unit, pieces, group, qx.why, qy.why, _left_out(src, left))
@@ -460,6 +532,86 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
 def _left_out(src: Source, left: List[str]) -> List[str]:
     return ["%s: left out %s, which the Kelvin that drew it first took no notice of" % (src.run_id, ", ".join(left))
             ] if left else []
+
+
+def _counts_over(x: Any, y: Any, repeats: int) -> bool:
+    """Whether some x has more points than there are repeats: one repeat came by it twice (there and back)."""
+    _, _, _, n = average_points(x, y)
+    return bool(n.size and int(n.max()) > repeats)
+
+
+def _averaged_rows(src: Source, key: str, xn: str, rows: Sequence[int], group: str, one: bool, tool: str,
+                   notes: List[str]) -> Picked:
+    """A trace's rows averaged: rows alike in the run's swept axes (or in group's columns) but for their repeat are one
+    curve's repeats, sample by sample at matching x."""
+    from .cards import si
+    keys = _split_group(group) if group and group != "outer" else src.axes
+    named = [(k, src.quantity(k)) for k in keys]
+    by: Dict[Tuple[float, ...], List[int]] = {}
+    for i in rows:
+        by.setdefault(tuple(float(q.values[i]) for _, q in named), []).append(i)
+    if one and len(by) > 1:
+        raise ToolError("%s's rows of %s make %d averaged curves (%s): %s takes one: pick its rows with where" % (
+            src.run_id, key, len(by), "; ".join(", ".join("%s = %s" % (k, si(v, q.unit or "")) for (k, q), v in
+                                                         zip(named, values)) for values in list(by)[:4]), tool))
+    pieces: List[Piece] = []
+    xu: Optional[str] = ""
+    yu: Optional[str] = ""
+    for values, members in by.items():
+        label = ", ".join("%s = %s" % (k, si(v, q.unit or "")) for (k, q), v in zip(named, values))
+        traces = [src.trace(key, i) for i in members[:MAX_TRACES]]
+        xu, yu = traces[0][2], traces[0][3]
+        pieces.append(_averaged(label, [t[0] for t in traces], [t[1] for t in traces], key, notes)._replace(
+            rows=list(members)))
+    return Picked(src, True, xn, key, xu, yu, pieces, group, notes=notes)
+
+
+def _run_names(run: Any) -> List[str]:
+    """A curve's run: one id, or several (a list, or ids separated by commas) to average."""
+    items = run if isinstance(run, (list, tuple)) else str(run or "last").split(",")
+    return [str(r).strip() for r in items if str(r).strip()] or ["last"]
+
+
+def pick(rt: Any, run: Any, x: str = "", y: str = "", where: str = "", row: Any = None, group: Optional[str] = "",
+         errors: str = "", one: bool = False, tool: str = "", lenient: bool = False, assume: bool = False,
+         average: bool = False) -> Picked:
+    """resolve for one run, or, with average, the same column of several runs or several columns of one run (y: a, b,
+    c) averaged at each x: each run or column one repeat, its values in the first's units (in_unit)."""
+    runs = _run_names(run)
+    ys = _split_group(str(y or "")) if average else [y]
+    if len(runs) == 1 and len(ys) <= 1:
+        return resolve(Source(rt, runs[0]), x, y, where, row, group, errors, one, tool, lenient, assume, average)
+    if not average:
+        raise ToolError("several runs or columns are averaged (average: true); to overlay them, give a curve each")
+    if errors:
+        raise ToolError("errors don't go with average: its error bars are the standard error of the mean")
+    np = _np()
+    first: Optional[Picked] = None
+    notes: List[str] = []
+    by: Dict[str, Tuple[List[Any], List[Any]]] = {}
+    count = 0
+    for name in runs:
+        src = Source(rt, name)
+        for one_y in ys or [""]:
+            p = resolve(src, x, one_y, where, row, group, "", False, tool, lenient, assume)
+            if first is None:
+                first = p
+            kx, _ = in_unit(1.0, p.xu, first.xu or "", "%s of %s" % (p.xn, src.run_id), notes, assume, p.why_x)
+            ky, _ = in_unit(1.0, p.yu, first.yu or "", "%s of %s" % (p.yn, src.run_id), notes, assume, p.why_y)
+            for piece in p.pieces:
+                xs, vs = by.setdefault(piece.label if len(runs) > 1 and len(ys) <= 1 else "", ([], []))
+                xs.append(np.asarray(piece.x, dtype=float) * kx)
+                vs.append(np.asarray(piece.y, dtype=float) * ky)
+            count += 1
+    assert first is not None
+    what = ", ".join(ys) if len(ys) > 1 else first.yn
+    pieces = [_averaged(label, xs, vs, what, notes) for label, (xs, vs) in by.items()]
+    notes.insert(0, "averaged: %s, %d %s together" % (", ".join(runs) if len(runs) > 1 else first.src.run_id, count,
+                                                     "runs" if len(runs) > 1 else "columns"))
+    if one and len(pieces) > 1:
+        raise ToolError("%s takes one curve; the average makes %d: pick one with where" % (tool, len(pieces)))
+    return Picked(first.src, first.trace, first.xn, what, first.xu, first.yu, pieces, first.group, first.why_x,
+                  first.why_y, list(dict.fromkeys(first.notes + notes)))
 
 # ------------------------------------------------------------------ fit_run
 
@@ -472,112 +624,246 @@ def _numbers(v: Any, what: str) -> Any:
         raise ToolError("%s must be a list of numbers" % what)
 
 
-def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str = "", where: str = "",
+PHOTONS = "photon number ⟨n⟩"
+
+
+@dataclass
+class _Ask:
+    """What fit_run was asked, as each curve it fits takes it."""
+    model: str
+    key: str
+    sigma: Any
+    start: Optional[Dict[str, Any]]
+    fix: Optional[Dict[str, Any]]
+    bounds: Optional[Dict[str, Any]]
+    x_range: Optional[Sequence[Any]]
+    phase: str
+    where: str
+    x_unit: str
+    y_unit: str
+    assume: bool
+    average: bool
+
+
+@dataclass
+class _Points:
+    """One curve's points as a fit takes them: in the units asked (by the factors kx, ky), windowed, with their sigma
+    and phase; the trace's row, the column's points (idx), the run's columns for an expression model; what was said."""
+    x: Any
+    y: Any
+    sig: Any
+    ph: Any
+    pu: str
+    xu: Optional[str]
+    yu: Optional[str]
+    kx: float
+    ky: float
+    idx: Any
+    row: Optional[int]
+    columns: Sequence[str]
+    notes: List[str]
+
+
+def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str = "", where: str = "",
             sigma: Any = None, start: Optional[Dict[str, Any]] = None, fix: Optional[Dict[str, Any]] = None,
             bounds: Optional[Dict[str, Any]] = None, x_range: Optional[Sequence[Any]] = None,
             row: Optional[int] = None, phase: str = "", name: str = "", keep: Optional[bool] = None,
             x_values: Optional[Sequence[Any]] = None, y_values: Optional[Sequence[Any]] = None,
-            x_unit: str = "", y_unit: str = "", assume_unit: bool = False) -> Tuple[Optional[bytes], str]:
+            x_unit: str = "", y_unit: str = "", assume_unit: bool = False, average: bool = False,
+            each_row: bool = False) -> Tuple[Optional[bytes], str]:
     """The fit_run tool: (a picture of the fit and its residuals, the fit in words). keep: None keeps it unless it
     failed; True keeps even a failed fit (marked failed); False only looks. assume_unit: values whose unit can't be
-    told, or can't be shown in x_unit or y_unit, are taken to be in them as they are (in_unit)."""
+    told, or can't be shown in x_unit or y_unit, are taken to be in them as they are (in_unit). average: the points
+    averaged at each x, a repeated sweep's repeats (or several runs, run_id "a, b", or columns, y "a, b": pick), fitted
+    with their standard error as sigma. each_row: the model fitted to each row picked (a power sweep's traces), the
+    rows' results in a table and, for a resonator, its Qi against its photon number with the tls fit of it."""
     from . import fitting, plotting
-    np = _np()
     if not str(model or "").strip():
         raise ToolError("say which model: %s, or an expression in x such as a*exp(-x/tau) + c" %
                         ", ".join(fitting.MODELS))
     model = str(model).strip()
-    key = fitting.ALIASES.get(model.lower(), model.lower())
-    notes: List[str] = []
-    power = False   # a line in dB, fitted on its linear power
-    src: Optional[Source] = None
-    picked: Optional[Picked] = None
-    idx: Any = None
-    columns: Sequence[str] = ()
+    ask = _Ask(model, fitting.ALIASES.get(model.lower(), model.lower()), sigma, start, fix, bounds, x_range, phase,
+               where, x_unit, y_unit, bool(assume_unit), bool(average))
     if x_values is not None or y_values is not None:   # numbers given, not a run's (Hc2 against T from several runs)
         if x_values is None or y_values is None:
             raise ToolError("give both x_values and y_values")
+        if average or each_row:
+            raise ToolError("average and each_row work on a run's points; x_values and y_values are fitted as given")
         xv, yv = _numbers(x_values, "x_values"), _numbers(y_values, "y_values")
-        xu, yu, xn, yn = x_unit, y_unit, "x", "y"
         sig = _numbers(sigma, "sigma") if isinstance(sigma, (list, tuple)) else sigma
-        ph = None
-        keep = False
+        pts = _Points(xv, yv, sig, None, "", x_unit, y_unit, 1.0, 1.0, None, None, (), [])
+        m, result, notes = _fit_points(rt, ask, None, None, None, pts, "x", "y")
+        lines = fitting.fit_text(result, "y vs x") + ["note: " + n for n in notes]
+        return _fit_picture(m, result, "x", "y", "", lines), "\n".join(lines)
+    if each_row and row is not None:
+        raise ToolError("each_row fits every row: leave row out (where picks some)")
+    # the rows and the curve as plot_runs and the Analysis pane pick them (resolve): a run that measured only a trace
+    # (Priya's S21) fits that trace; where on a trace picks its row, and one that picks several says so
+    picked = pick(rt, run_id, x, y, where, row, "outer" if each_row else "", "", one=not each_row, tool="fit_run",
+                  assume=bool(assume_unit), average=bool(average))
+    if each_row:
+        return _each_row(rt, ask, picked, name, keep)
+    src, piece = picked.src, picked.pieces[0]
+    xn, yn = picked.xn, picked.yn
+    pts = _points(src, picked, piece, ask)
+    m, result, notes = _fit_points(rt, ask, src, picked, piece, pts, xn, yn)
+    notes = picked.notes + notes
+    lines = ["%s:" % src.run_id] + fitting.fit_text(result, "%s vs %s" % (yn, xn)) + ["note: " + n for n in notes]
+    if keep is None and result.get("failed"):
+        lines.append("not kept: the fit failed (keep: true keeps it anyway, marked failed)")
+    elif keep or keep is None:
+        lines.append(_keep_fit(rt, src, m, result, name, _spec(ask, picked, pts, run_id, notes)))
+    return _fit_picture(m, result, xn, yn, src.run_id, lines), "\n".join(lines)
+
+
+def _spec(ask: _Ask, picked: Picked, pts: _Points, run_id: Any, notes: List[str]) -> Dict[str, Any]:
+    """How a kept fit was asked for, with the factors its points were fitted in (drawn on its column again)."""
+    runs = _run_names(run_id)
+    sigma = ask.sigma if isinstance(ask.sigma, (int, float, str)) else None
+    return {"model": ask.model, "x": picked.xn, "y": picked.yn, "where": ask.where, "sigma": sigma,
+            "start": ask.start, "fix": ask.fix, "bounds": ask.bounds,
+            "x_range": list(ask.x_range) if ask.x_range else None, "row": pts.row, "phase": ask.phase,
+            "x_unit": ask.x_unit, "y_unit": ask.y_unit, "x_factor": float(pts.kx), "y_factor": float(pts.ky),
+            "assume_unit": True if ask.assume else None, "average": True if ask.average else None,
+            "runs": runs if len(runs) > 1 else None, "notes": notes or None}
+
+
+def _fit_picture(m: Any, result: Dict[str, Any], xn: str, yn: str, run: str, lines: List[str],
+                 log_x: bool = False) -> Optional[bytes]:
+    """The fit drawn over its points with its residuals; the numbers stand without it (said in lines)."""
+    from . import fitting, plotting
+    try:
+        fig = plotting.fit_figure(result, fitting.curve(m, result), xn, yn,
+                                  "%s%s fit" % ((run + ": ") if run else "", result["model"]))
+        for panel in fig.panels:
+            panel.x_log = log_x
+        return plotting.to_png(fig)
+    except Exception as e:
+        lines.append("(no picture: %s)" % e)
+        return None
+
+
+def _average_sigma(se: Any, n: Any, notes: List[str]) -> Any:
+    """An average's sigma for its fit: its standard error at each x, smoothed along x when there are few repeats,
+    whose own errors scatter so much that the points whose error came out smallest would weigh most (the fit's own
+    warning on sigma that scatter, which Kelvin's own average once drew: Kenji)."""
+    from .expr import moving_average
+    np = _np()
+    se = np.asarray(se, dtype=float)
+    reps = int(np.median(n)) if n is not None and len(n) else 0
+    if 0 < reps < 10 and se.size > 3:
+        sig = np.sqrt(moving_average(np, se * se, 7))
+        notes.append("sigma: the standard error at each x, smoothed over 7 neighbouring x values (the errors of %d "
+                     "repeats scatter too much to weigh points by one at a time)" % reps)
     else:
-        src = Source(rt, run_id)
-        # the rows and the curve as plot_runs and the Analysis pane pick them (resolve): a run that measured only a
-        # trace (Priya's S21) fits that trace; where on a trace picks its row, and one that picks several says so
-        picked = resolve(src, x, y, where, row, "", "", one=True, tool="fit_run")
-        piece = picked.pieces[0]
-        xn, yn, yu0 = picked.xn, picked.yn, picked.yu
-        notes += picked.notes
-        # the factors applied are kept with the fit, so it is drawn on its column again as it was fitted (_own_units)
-        kx, xu = in_unit(1.0, picked.xu, x_unit, xn, notes, assume_unit, picked.why_x)
-        ky, yu = in_unit(1.0, yu0, y_unit, yn, notes, assume_unit, picked.why_y)
-        xv, yv = piece.x * kx, piece.y * ky
-        idx = piece.idx
-        if picked.trace:
-            row = piece.row   # kept with the fit: the point whose trace it was
-            ph = src.trace(phase, piece.row)[1] if phase else None
-            pu = src.units.get(phase, "") if phase else ""
-            sig = sigma if sigma is None or isinstance(sigma, (int, float)) else None
-            if isinstance(sigma, str) and sigma.strip():
-                raise ToolError("a trace's sigma is one number (the same for every sample)")
+        sig = se
+        notes.append("sigma: the standard error of the mean at each x")
+    positive = sig[np.isfinite(sig) & (sig > 0)]
+    if positive.size and (sig <= 0).any():   # repeats that agree exactly: no zero sigma, which no fit can take
+        sig = np.maximum(sig, 1e-3 * float(np.median(positive)))
+    return sig
+
+
+def _points(src: Source, picked: Picked, piece: Piece, ask: _Ask) -> _Points:
+    """A curve's points as its fit takes them (_Points)."""
+    np = _np()
+    notes: List[str] = []
+    xn, yn, yu0 = picked.xn, picked.yn, picked.yu
+    sigma, phase = ask.sigma, ask.phase
+    if ask.average and phase:
+        raise ToolError("phase doesn't go with average: S21's mean is not made of its magnitude's and its phase's "
+                        "means; average the magnitude, or fit one trace with its phase")
+    if ask.average and isinstance(sigma, str) and sigma.strip():
+        raise ToolError("with average, sigma is the standard error of the mean at each x (or give one number)")
+    # the factors applied are kept with the fit, so it is drawn on its column again as it was fitted (_own_units)
+    kx, xu = in_unit(1.0, picked.xu, ask.x_unit, xn, notes, ask.assume, picked.why_x)
+    ky, yu = in_unit(1.0, yu0, ask.y_unit, yn, notes, ask.assume, picked.why_y)
+    xv, yv = piece.x * kx, piece.y * ky
+    idx = piece.idx
+    columns: Sequence[str] = ()
+    row = None
+    if picked.trace:
+        row = piece.row   # kept with the fit: the point whose trace it was
+        ph = src.trace(phase, piece.row)[1] if phase else None
+        pu = src.units.get(phase, "") if phase else ""
+        sig = sigma if sigma is None or isinstance(sigma, (int, float)) else None
+        if isinstance(sigma, str) and sigma.strip():
+            raise ToolError("a trace's sigma is one number (the same for every sample)")
+    else:
+        if isinstance(sigma, str) and sigma.strip():
+            qs = src.quantity(sigma)
+            sig = qs.values[idx]
+            if qs.unit or yu0:   # in y's unit as fitted (a sigma column without a unit is in y's own)
+                sig, _ = in_unit(sig, qs.unit if qs.unit or qs.unit is None else yu0, yu or "", "sigma", [],
+                                 ask.assume, qs.why)
         else:
-            if isinstance(sigma, str) and sigma.strip():
-                qs = src.quantity(sigma)
-                sig = qs.values[idx]
-                if qs.unit or yu0:   # in y's unit as fitted (a sigma column without a unit is in y's own)
-                    sig, _ = in_unit(sig, qs.unit if qs.unit or qs.unit is None else yu0, yu or "", "sigma", [],
-                                     assume_unit, qs.why)
-            else:
-                sig = sigma
-            if phase:
-                qp = src.quantity(phase)
-                ph, pu = qp.values[idx], qp.unit or ""
-            else:
-                ph, pu = None, ""
-            columns = list(src.table.numbers)
-        if isinstance(sig, (int, float)) and not isinstance(sig, bool):
-            # one number is in y's own unit too, as a column or an expression is (and as all were in 0.3.59): left as
-            # it was, a kOhm column's 0.0004 fitted in Ohm read reduced chi-squared 5.06e+05, "0.0004" 0.506
-            sig = in_unit(float(sig), yu0 or "", yu or "", "sigma", [], True)[0]
-        mask = np.ones(np.asarray(xv).size, dtype=bool)
-        if x_range:
-            lo, hi = (list(x_range) + [None, None])[:2]
-            with np.errstate(invalid="ignore"):
-                if lo is not None:
-                    mask &= xv >= float(lo)
-                if hi is not None:
-                    mask &= xv <= float(hi)
-        if not mask.any():
-            raise ToolError("no points of %s are left in the window (where, x_range)" % src.run_id)
-        total = np.asarray(xv).size if picked.trace else src.table.n
-        if mask.sum() < total:
-            notes.append("window: %d of %d points%s%s" % (int(mask.sum()), total, " where " + where if where and not
-                                                          picked.trace else "",
-                                                          " with x in %s" % list(x_range) if x_range else ""))
-        xv, yv = xv[mask], yv[mask]
-        if isinstance(sig, np.ndarray):
-            sig = sig[mask]
-        if ph is not None:
-            ph = np.asarray(ph, dtype=float)[mask]
-        if idx is not None:
-            idx = idx[mask]
-    if key == "resonator":   # S21: magnitude (dB or linear) and, when given, phase
+            sig = sigma
+        if phase:
+            qp = src.quantity(phase)
+            ph, pu = qp.values[idx], qp.unit or ""
+        else:
+            ph, pu = None, ""
+        columns = list(src.table.numbers)
+    if isinstance(sig, (int, float)) and not isinstance(sig, bool):
+        # one number is in y's own unit too, as a column or an expression is (and as all were in 0.3.59): left as
+        # it was, a kOhm column's 0.0004 fitted in Ohm read reduced chi-squared 5.06e+05, "0.0004" 0.506
+        sig = in_unit(float(sig), yu0 or "", yu or "", "sigma", [], True)[0]
+    if ask.average and sig is None and piece.err is not None:
+        sig = _average_sigma(np.asarray(piece.err, dtype=float) * ky, piece.n, notes)
+    mask = np.ones(np.asarray(xv).size, dtype=bool)
+    if ask.x_range:
+        lo, hi = (list(ask.x_range) + [None, None])[:2]
+        with np.errstate(invalid="ignore"):
+            if lo is not None:
+                mask &= xv >= float(lo)
+            if hi is not None:
+                mask &= xv <= float(hi)
+    if not mask.any():
+        raise ToolError("no points of %s are left in the window (where, x_range)" % src.run_id)
+    total = np.asarray(xv).size if picked.trace or ask.average else src.table.n
+    if mask.sum() < total:
+        notes.append("window: %d of %d points%s%s" % (int(mask.sum()), total, " where " + ask.where if ask.where and
+                                                      not picked.trace else "",
+                                                      " with x in %s" % list(ask.x_range) if ask.x_range else ""))
+    xv, yv = xv[mask], yv[mask]
+    if isinstance(sig, np.ndarray):
+        sig = sig[mask]
+    if ph is not None:
+        ph = np.asarray(ph, dtype=float)[mask]
+    if idx is not None:
+        idx = idx[mask]
+    return _Points(xv, yv, sig, ph, pu, xu, yu, float(kx), float(ky), idx, row, columns, notes)
+
+
+def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Picked], piece: Optional[Piece],
+                pts: _Points, xn: str, yn: str) -> Tuple[Any, Dict[str, Any], List[str]]:
+    """The model fitted to a curve's points: (the model, the fit, what was said). A resonator's S21 is fitted on its
+    linear amplitude with its phase when given (fitting.s21_model), with the power and attenuation of the run for its
+    photon number (_drive_knowns); one whose trace is the other shape (a peak for the notch) is FAILED, saying which
+    to fit (fitting.s21_mismatch)."""
+    from . import fitting
+    np = _np()
+    notes = list(pts.notes)
+    key, model = ask.key, ask.model
+    xv, yv, sig, ph, pu, xu, yu = pts.x, pts.y, pts.sig, pts.ph, pts.pu, pts.xu, pts.yu
+    fix = dict(ask.fix or {})
+    power = False   # a line in dB, fitted on its linear power
+    if key in fitting.S21_MODELS:   # S21: magnitude (dB or linear) and, when given, phase
         mag = 10 ** (yv / 20) if yu in DB_UNITS else yv
         if yu in DB_UNITS and sig is not None:   # a sigma in dB, as the amplitude's: d|S21| = |S21|·ln10/20·d(dB)
             sig = np.asarray(sig, dtype=float) * mag * (math.log(10) / 20)
         if ph is not None:
             rad = np.deg2rad(ph) if pu in DEG else ph
             yv = mag * np.exp(1j * rad)
-            m = fitting.MODELS["resonator"]()
         else:
             yv = mag
-            m = fitting._resonator_magnitude()
             notes.append("no phase given: fitted on |S21| alone, so the cable delay and alpha are not fitted")
+        m = fitting.s21_model(key, ph is not None)
         if yu in DB_UNITS:
             notes.append("%s in %s fitted as the linear amplitude 10^(dB/20)" % (yn, yu))
         yu = ""
+        if src is not None and picked is not None and piece is not None:
+            notes += _drive_knowns(rt, src, picked, piece, fix)
     elif key in fitting.MODELS:
         m = fitting.MODELS[key]()
         if yu in DB_UNITS and key in ("lorentzian", "gaussian", "double_lorentzian"):
@@ -588,69 +874,287 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
             notes.append("%s in %s fitted as linear power 10^(dB/10): its widths are linewidths (a fit on dB values "
                          "gives a width of the dB curve, not a linewidth)" % (yn, yu))
             yu = ""
-    elif re.fullmatch(r"[A-Za-z_]\w*", model) and model not in columns:   # a name, not an expression in x
+    elif re.fullmatch(r"[A-Za-z_]\w*", model) and model not in pts.columns:   # a name, not an expression in x
         raise ToolError("no model %r; models: %s, or an expression in x such as a*exp(-x/tau) + c" % (
             model, ", ".join(fitting.MODELS)))
     else:
         try:
-            m = fitting.expression_model(model, [c for c in columns if c not in (xn,)], xn)
+            m = fitting.expression_model(model, [c for c in pts.columns if c not in (xn,)], xn)
         except fitting.FitError as e:
             raise ToolError(str(e))
     extra = None
-    if src is not None and m.columns and idx is not None:
-        extra = {c: src.quantity(c).values[idx] for c in m.columns}
+    if src is not None and m.columns:
+        if pts.idx is None:   # an average's points are no run's points
+            raise ToolError("a model that reads the run's columns (%s) takes the run's own points, not an average"
+                            % ", ".join(m.columns))
+        extra = {c: src.quantity(c).values[pts.idx] for c in m.columns}
     for axis, u, said, why in (("x", xu, xn, picked and picked.why_x), ("y", yu, yn, picked and picked.why_y)):
         if u is None:   # its parameters are given without units rather than in a guessed one
             notes.append("the unit of %s (%s) can't be told (%s): its parameters are given without units" % (
                 axis, said, why or "its parts' units don't make one"))
     try:
-        result = fitting.fit(m, xv, yv, sig, start, fix, bounds, extra, xu or "", yu or "",
+        result = fitting.fit(m, xv, yv, sig, ask.start, fix, ask.bounds, extra, xu or "", yu or "",
                              deadline=time.monotonic() + FIT_S, power=power)
     except fitting.FitError as e:
         raise ToolError(str(e))
     if src is not None and src.rec.meta.get("protocol") in ("cw", "pulsed_odmr"):
         # an ODMR line is told by its FWHM and contrast, never a resonator's Q ("Q (center/FWHM) = 262": Erik)
         result["derived"] = [d for d in result.get("derived") or [] if not str(d.get("name")).startswith("Q ")]
-    if key == "resonator" and result.get("failed") and _rises(np, np.abs(yv)):
-        notes.append("the notch model is for a dip in S21 (a resonator beside the line); this trace rises at its "
-                     "resonance, a transmission peak: fit lorentzian, whose FWHM on the linear power gives the "
-                     "loaded Q only (Kelvin has no model of a transmission resonator's internal and coupling Q, which "
-                     "need its transmission at resonance calibrated, nor of its photon number)")
-    what = "%s vs %s" % (yn, xn)
-    lines = (["%s:" % src.run_id] if src else []) + fitting.fit_text(result, what) + ["note: " + n for n in notes]
-    if keep is None and src is not None and result.get("failed"):
-        lines.append("not kept: the fit failed (keep: true keeps it anyway, marked failed)")
-    elif (keep or keep is None) and src is not None:
-        lines.append(_keep_fit(rt, src, m, result, name, {
-            "model": model, "x": xn, "y": yn, "where": where, "sigma": sigma if isinstance(sigma, (int, float, str))
-            else None, "start": start, "fix": fix, "bounds": bounds, "x_range": list(x_range) if x_range else None,
-            "row": row, "phase": phase, "x_unit": x_unit, "y_unit": y_unit,
-            "x_factor": float(kx), "y_factor": float(ky), "assume_unit": True if assume_unit else None,
-            "notes": notes or None}))
-    picture = None
+    if key in fitting.S21_MODELS:
+        # the other resonator's shape: its Qi and Qc mean nothing, whatever its R² (a notch on Priya's transmission
+        # peak, with its phase, fitted at R² 0.98 and gave "Qi = 561 ± 499190789")
+        why = fitting.s21_mismatch(key, np.abs(yv))
+        if why:
+            result["failed"] = why
+    return m, result, notes
+
+
+def _rows_of(piece: Piece) -> List[int]:
+    """The run's rows (or points) a curve was taken from: a trace's row, a column's points, an average's members."""
+    if piece.row is not None:
+        return [piece.row]
+    if piece.idx is not None:
+        return list(piece.idx)
+    return list(piece.rows or [])
+
+
+def _setting_spec(rt: Any, key: str) -> Any:
+    inst, _, param = key.partition(".")
     try:
-        fig = plotting.fit_figure(result, fitting.curve(m, result), xn, yn,
-                                  "%s%s fit" % ((src.run_id + ": ") if src else "", result["model"]))
-        picture = plotting.to_png(fig)
-    except Exception as e:   # the numbers stand without the picture
-        lines.append("(no picture: %s)" % e)
-    return picture, "\n".join(lines)
+        return rt.gate.lab.instrument(inst).spec(param)
+    except Exception:   # an instrument this lab no longer has: the run's own unit, if any
+        return None
 
 
-def _rises(np: Any, y: Any) -> bool:
-    """Whether a trace's largest excursion from its ends' level is upward (a transmission peak, not a notch)."""
-    y = y[np.isfinite(y)]
-    if y.size < 5:
-        return False
-    edge = max(2, y.size // 10)
-    base = float(np.median(np.concatenate([y[:edge], y[-edge:]])))
-    return float(y.max()) - base > base - float(y.min())
+def _in_dbm(value: Any, unit: str) -> Optional[float]:
+    """A power in dBm, from dBm, dBW or watts (W, mW, µW...); None for anything else."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    if unit == "dBm":
+        return v
+    if unit == "dBW":
+        return v + 30.0
+    try:
+        watts = v * units.factor(unit, "W")
+    except (units.UnitError, ValueError, TypeError):
+        return None
+    return 10 * math.log10(watts / 1e-3) if watts > 0 else None
 
 
-def _keep_fit(rt: Any, src: Source, model: Any, result: Dict[str, Any], name: str, spec: Dict[str, Any]) -> str:
+def _drive_knowns(rt: Any, src: Source, picked: Picked, piece: Piece, fix: Dict[str, Any]) -> List[str]:
+    """The power driving a resonator and the attenuation before it, from the run, for its photon number, where fix
+    doesn't give them (put into fix), each said: the power setting the device's measurement chain names as its
+    excitation (else the analyzer's own power, vna.power beside vna.S21), its value at the fitted row when the run
+    swept it, else as the run set it; the attenuation_dB the chain gives that excitation. Never a guessed one."""
+    from .chain import POWER, setting_in_run
+    meta = src.rec.meta or {}
+    chain = meta.get("chain") if isinstance(meta.get("chain"), dict) else {}
+    exc = chain.get("excitation") if isinstance(chain.get("excitation"), dict) else {}
+    source = str(exc.get("source") or "") if exc.get("form") == POWER else ""
+    if not source and "." in picked.yn:
+        source = picked.yn.split(".", 1)[0] + ".power"
+    notes: List[str] = []
+    spec = _setting_spec(rt, source)
+    if "power_dBm" not in fix:
+        value, how = None, ""
+        if source in src.table.numbers:
+            col = src.table.number(source)
+            at = _rows_of(piece)
+            found = {float(col[i]) for i in at if math.isfinite(float(col[i]))}
+            if len(found) == 1:
+                value, how = found.pop(), "at the fitted %s" % ("row" if piece.row is not None else "points")
+        elif "." in source:   # set once for the run, not a column of it (a swept power's curve without one: none)
+            setup = meta.get("setup") if isinstance(meta.get("setup"), dict) else {}
+            v = setting_in_run(source, {"setup": setup}, (src.rec.snapshots or {}).get("start") or {})
+            if isinstance(v, str) and spec is not None:   # a plan's "-40 dBm"
+                try:
+                    v = spec.coerce(v)
+                except ValueError:
+                    v = None
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                value, how = float(v), "as the run set it"
+        unit = src.units.get(source) if source in src.units else (spec.unit if spec is not None else "")
+        dbm = _in_dbm(value, unit or "") if value is not None else None
+        if dbm is not None:
+            fix["power_dBm"] = dbm
+            notes.append("power_dBm: %s %s" % (source, how))
+    if "attenuation_dB" not in fix and exc.get("form") == POWER and exc.get("source") == source and \
+            exc.get("attenuation_dB") is not None:
+        fix["attenuation_dB"] = float(exc["attenuation_dB"])
+        notes.append("attenuation_dB: the device's measurement chain (%s, attenuated before the sample)" % source)
+    return notes
+
+
+def _row_x(src: Source, picked: Picked, piece: Piece) -> Tuple[str, Optional[float], str]:
+    """What sets a row apart, as a number to draw its results against: the first of the run's swept axes (other than
+    x) whose value is one along the row; (name, value or None, unit)."""
+    for axis in src.axes:
+        if axis == picked.xn:
+            continue
+        values = src.table.number(axis)
+        at = _rows_of(piece)
+        found = {float(values[i]) for i in at if math.isfinite(float(values[i]))}
+        if len(found) == 1:
+            return axis, found.pop(), src.units.get(axis, "")
+    return "", None, ""
+
+
+def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool]) -> Tuple[Optional[bytes], str]:
+    """fit_run's each_row: the model fitted to each row, a line each; for a resonator, Qi (or Ql) against the photon
+    number (or the row's power) with the tls fit of Qi against n when four rows or more give both; the rows' fits kept
+    as "<name> @ <row>", the tls fit as "<name> Qi vs n", and the run's report written once."""
+    from . import fitting, plotting
+    np = _np()
+    src = picked.src
+    lines = ["%s: %s fitted to each of its %d %s (%s vs %s)" % (
+        src.run_id, ask.model, len(picked.pieces), "traces" if picked.trace else "curves", picked.yn, picked.xn)]
+    said: List[str] = list(picked.notes)
+    done: List[Tuple[Piece, _Points, Any, Dict[str, Any]]] = []
+    for piece in picked.pieces:
+        label = piece.label or ("row %d" % piece.row if piece.row is not None else src.run_id)
+        try:
+            pts = _points(src, picked, piece, ask)
+            m, result, notes = _fit_points(rt, ask, src, picked, piece, pts, picked.xn, picked.yn)
+        except ToolError as e:
+            lines.append("  %s: not fitted (%s)" % (label, e))
+            continue
+        # the fit's own notes (what it lacks, what n assumes) and the curve's, each once for every row
+        said += [n for n in (result.get("notes") or []) + notes if n not in said]
+        done.append((piece, pts, m, result))
+        lines.append("  %s: %s" % (label, _row_line(m, result)))
+    if not done:
+        raise ToolError("no row could be fitted: %s" % "; ".join(lines[1:])[:600])
+    base = fitting.fit_name(name) or fitting.fit_name("%s %s" % (picked.yn, done[0][3]["model"]))
+    trend, tls = _row_trend(src, picked, ask, done)
+    picture = None
+    if trend is not None:
+        xs, ys, es, xname, xunit, yname, yunit = trend
+        if tls is not None:
+            lines += fitting.fit_text(tls, "%s vs %s" % (yname, xname))
+            picture = _fit_picture(fitting.MODELS["tls"](), tls, xname, yname, src.run_id, lines, log_x=True)
+        else:
+            lines.append("%s against %s: %s" % (yname, xname, "; ".join(
+                "%s at %s" % (fitting.fmt(float(v), float(e) if math.isfinite(e) else None, yunit),
+                              fitting.fmt(float(x), None, xunit)) for x, v, e in zip(xs, ys, es))))
+            try:
+                curve = plotting.Curve(xs, ys, "", plotting.colors_for(1)[0], "both",
+                                       es if np.all(np.isfinite(es)) else None)
+                fig = plotting.Figure([plotting.Panel([curve], xname, xunit, yname, yunit,
+                                                      x_log=bool(xname == PHOTONS and np.all(xs > 0)))],
+                                      "%s: %s against %s" % (src.run_id, yname, xname))
+                picture = plotting.to_png(fig)
+            except Exception as e:   # the numbers stand without the picture
+                lines.append("(no picture: %s)" % e)
+    lines += ["note: " + n for n in said]
+    if keep is False:
+        return picture, "\n".join(lines)
+    kept, failed = [], 0
+    for piece, pts, m, result in done:
+        if result.get("failed") and not keep:
+            failed += 1
+            continue
+        label = piece.label or ("row %d" % piece.row if piece.row is not None else "")
+        said_one = _keep_fit(rt, src, m, result, "%s @ %s" % (base, label) if label else base,
+                             _spec(ask, picked, pts, src.run_id, said), report=False)
+        if said_one.startswith("kept"):
+            kept.append(label)
+        else:
+            lines.append(said_one)
+            break
+    if kept:
+        lines.append("kept %d fit%s in %s as /fits/%s @ <row> (one per row)%s" % (
+            len(kept), "" if len(kept) == 1 else "s", src.folder / rundata.DERIVED, base,
+            "; %d failed, not kept (keep: true keeps them, marked failed)" % failed if failed else ""))
+    if tls is not None and kept and (keep or not tls.get("failed")):
+        lines.append(_keep_fit(rt, src, fitting.MODELS["tls"](), tls, "%s Qi vs n" % base, {
+            "model": "tls", "x": "photon number", "y": "Qi", "from": "%s @ <row>" % base}, report=False))
+    if kept:
+        lines.append(_report_again(rt, src.run_id).lstrip("; ") or "")
+    return picture, "\n".join(line for line in lines if line)
+
+
+def _row_line(m: Any, result: Dict[str, Any]) -> str:
+    """One row's fit in a line: what it is for (the model's must) and what follows from it."""
+    from . import fitting
+    values = {p["name"]: p for p in result["params"]}
+    parts = ["%s = %s" % (k, fitting.fmt(values[k]["value"], values[k]["error"], values[k]["unit"]))
+             for k in m.must if k in values]
+    parts += ["%s = %s" % (d["name"], fitting.fmt(d["value"], d["error"], d["unit"])) for d in result["derived"]]
+    if result.get("failed"):
+        return "FAILED (%s): %s" % (result["failed"], "; ".join(parts))
+    if (result.get("p_flat") or 0.0) > fitting.SIGNIFICANT:
+        return "not significant (p = %.2g): %s" % (result["p_flat"], "; ".join(parts))
+    return "; ".join(parts)
+
+
+def _row_trend(src: Source, picked: Picked, ask: _Ask, done: List[Tuple[Piece, _Points, Any, Dict[str, Any]]]
+               ) -> Tuple[Any, Optional[Dict[str, Any]]]:
+    """The rows' results against what sets them apart: (x, y, y's errors, x's name, x's unit, y's name) or None, and
+    the tls fit of Qi against the photon number (or None). A resonator's Qi (else Ql) against its photon number (else
+    the power); another model's first result against the row's swept setting. Failed rows are left out."""
+    from . import fitting
+    np = _np()
+    good = [(p, pts, m, r) for p, pts, m, r in done if not r.get("failed")]
+    if len(good) < 2:
+        return None, None
+
+    def derived(r: Dict[str, Any], start: str) -> Optional[Dict[str, Any]]:
+        return next((d for d in r["derived"] if str(d["name"]).startswith(start)), None)
+
+    def param(r: Dict[str, Any], k: str) -> Optional[Dict[str, Any]]:
+        return next((p for p in r["params"] if p["name"] == k), None)
+    xs: List[float] = []
+    ys: List[float] = []
+    es: List[float] = []
+    if ask.key in fitting.S21_MODELS:
+        qi = [derived(r, "Qi") for _, _, _, r in good]
+        ns = [derived(r, "photon number") for _, _, _, r in good]
+        given = [{g["name"]: g["value"] for g in r.get("given") or []} for _, _, _, r in good]
+        use_qi = all(q is not None and math.isfinite(q["value"]) for q in qi)
+        use_n = all(n is not None and math.isfinite(n["value"]) and n["value"] > 0 for n in ns)
+        if not use_n and not all("power_dBm" in g for g in given):
+            return None, None
+        for (p, pts, m, r), q, n, g in zip(good, qi, ns, given):
+            y = q if use_qi else param(r, "Ql")
+            xs.append(n["value"] if use_n else g["power_dBm"])
+            ys.append(y["value"])
+            es.append(y["error"] if y["error"] is not None else math.nan)
+        trend = (np.asarray(xs), np.asarray(ys), np.asarray(es), PHOTONS if use_n else "power_dBm",
+                 "" if use_n else "dBm", "Qi" if use_qi else "Ql", "")
+        tls = None
+        e = np.asarray(es)
+        if use_qi and use_n and len(xs) >= 4:
+            sig = e if np.all(np.isfinite(e) & (e > 0)) else None
+            try:
+                tls = fitting.fit(fitting.MODELS["tls"](), np.asarray(xs), np.asarray(ys), sig)
+            except fitting.FitError:
+                tls = None
+        return trend, tls
+    m0 = good[0][2]
+    lead = next((k for k in m0.must), m0.params[0] if m0.params else "")
+    axis, unit, yunit = "", "", ""
+    for p, pts, m, r in good:
+        name, value, unit = _row_x(src, picked, p)
+        prm = param(r, lead)
+        if value is None or prm is None:
+            return None, None
+        axis, yunit = name, prm["unit"]
+        xs.append(value)
+        ys.append(prm["value"])
+        es.append(prm["error"] if prm["error"] is not None else math.nan)
+    return (np.asarray(xs), np.asarray(ys), np.asarray(es), axis, unit, lead, yunit), None
+
+
+def _keep_fit(rt: Any, src: Source, model: Any, result: Dict[str, Any], name: str, spec: Dict[str, Any],
+              report: bool = True) -> str:
     """The fit into the run's run.h5, where a run that has finished keeps it, with who kept it (the agent, for the
     person signed in) and when; then the run's scan report is written again, so it shows the fit (kept fits are the
-    run's other fits: the accepted one, analyze_run's, is its result)."""
+    run's other fits: the accepted one, analyze_run's, is its result). report False: written once by the caller,
+    after a row's fits are all kept (each_row)."""
     from . import fitting
     folder = src.folder
     if not (folder / rundata.RUN_FILE).exists() or not rundata.have_h5():
@@ -667,7 +1171,8 @@ def _keep_fit(rt: Any, src: Source, model: Any, result: Dict[str, Any], name: st
         return "not kept: %s" % e
     rt.gate.log.write("fit_kept", by="agent", account=account, run=src.run_id, fit=kept, model=result["model"])
     return "kept in %s as /fits/%s (with its covariance and residuals; run.h5 itself never changes); fit_run again " \
-           "with the same name replaces it%s" % (folder / rundata.DERIVED, kept, _report_again(rt, src.run_id))
+           "with the same name replaces it%s" % (folder / rundata.DERIVED, kept,
+                                                 _report_again(rt, src.run_id) if report else "")
 
 
 _REPORTS = threading.Lock()   # a run's scan report, written again by one fit at a time (two may be kept at once)
@@ -692,7 +1197,8 @@ def _slug(text: str) -> str:
     return re.sub(r"[^\w.-]+", "_", text).strip("_")[:40] or "figure"
 
 
-CURVE_KEYS = ("run", "x", "y", "unit", "where", "label", "group", "errors", "row", "fit", "style", "assume_unit")
+CURVE_KEYS = ("run", "x", "y", "unit", "where", "label", "group", "errors", "row", "fit", "style", "assume_unit",
+              "average")
 
 
 def _label_says(label: str, asked: str) -> Optional[str]:
@@ -844,7 +1350,7 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     own): values whose unit can't be told, or can't be shown in the unit asked, are drawn in it as they are. _saved:
     a figure's record drawn again (rebuild_figure), whose keys an earlier Kelvin took no notice of are left out."""
     from . import plotting
-    from .fitting import kept_curve, stored
+    from .fitting import S21_MODELS, kept_curve, stored
     from .reports.chart import FIT
     np = _np()
     curves = list(curves or [])
@@ -875,11 +1381,12 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
             spec = curves[n] = {k: v for k, v in spec.items() if k in CURVE_KEYS}
         elif bad:   # a key no curve takes is never ignored (a where misspelled drew every row)
             raise ToolError("a curve takes %s; not %s" % (", ".join(CURVE_KEYS), ", ".join(bad)))
-        src = Source(rt, str(spec.get("run") or "last"))
         assume = bool(spec.get("assume_unit", assume_unit))
-        picked = resolve(src, spec.get("x"), spec.get("y"), spec.get("where"), spec.get("row"),
-                         str(spec.get("group") or ""), spec.get("errors"), tool="plot_runs", lenient=lenient,
-                         assume=assume)
+        average = bool(spec.get("average"))
+        picked = pick(rt, spec.get("run") or "last", spec.get("x"), spec.get("y"), spec.get("where"), spec.get("row"),
+                      str(spec.get("group") or ""), spec.get("errors"), tool="plot_runs", lenient=lenient,
+                      assume=assume, average=average)
+        src = picked.src
         xn, yn, xu, yu, pieces = picked.xn, picked.yn, picked.xu, picked.yu, picked.pieces
         notes += picked.notes
         unit_given = str(spec.get("unit") or y_unit or "").strip()
@@ -906,11 +1413,12 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         style = str(spec.get("style") or "line")
         if style not in ("line", "points", "both"):
             raise ToolError("style is line, points or both")
-        named = str(spec.get("label") or ("%s %s" % (src.run_id, yn) if several else yn))
+        named = str(spec.get("label") or ("%s %s" % (src.run_id, yn) if several else yn) +
+                    (" (mean ± standard error)" if average else ""))
         for p in pieces:
             if len(pieces) > 1:   # each row or value by what sets it apart, after the label given
                 label = "%s, %s" % (spec["label"], p.label) if spec.get("label") else p.label
-            elif picked.trace and len(src.table.sizes[yn]) > 1 and not spec.get("label"):
+            elif picked.trace and not average and len(src.table.sizes[yn]) > 1 and not spec.get("label"):
                 label = "%s (%s)" % (named, p.label)   # which row: "vna.S21 (vna.power = -40 dBm)"
             else:
                 label = p.label if p.label and not spec.get("label") else named
@@ -932,7 +1440,7 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
                     notes.append("%s fits a power at or below zero over part of its range: in dB it falls away there, "
                                  "and is drawn only where its power is above zero" % f["name"])
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    fy = (20 if f.get("model") == "resonator" else 10) * np.log10(fy)
+                    fy = (20 if f.get("model") in S21_MODELS else 10) * np.log10(fy)   # |S21|: an amplitude
             fitted = f.get("spec") if isinstance(f.get("spec"), dict) else {}   # drawn as the curve scales its x and y
             fx, fy = np.asarray(fx, dtype=float), np.asarray(fy, dtype=float)
             steps = fitted.get("steps") if isinstance(fitted.get("steps"), list) else []
@@ -1006,9 +1514,11 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     asked = [dict(c) for c in curves or [] if isinstance(c, dict)]
     for c in asked:   # each run by its id (not "last"), so the record draws the same figure again
         try:
-            c["run"] = run_id_of(rt, str(c.get("run") or "last"))
-            if c["run"] not in [s["run"] for s in sources]:
-                sources.append(derivations.source(rt, c["run"]))
+            ids = [run_id_of(rt, r) for r in _run_names(c.get("run"))]   # an average's several
+            c["run"] = ids[0] if len(ids) == 1 else ids
+            for rid in ids:
+                if rid not in [s["run"] for s in sources]:
+                    sources.append(derivations.source(rt, rid))
         except (KeyError, ToolError):
             pass
     heat = dict(heat_map) if isinstance(heat_map, dict) else None

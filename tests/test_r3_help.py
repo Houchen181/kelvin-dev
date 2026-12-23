@@ -76,9 +76,10 @@ JOURNEYS = {
               ["A decimal comma is read.", "Cells are split at tabs, commas, semicolons"]),
     "Tomás": ("How do I write a ramped field sweep in a plan, measuring while the magnet ramps at 0.3 T/min?",
               "data.md › Plans, data and reports › Plans › Measuring while it ramps", ["ramp:"]),
+    # since 0.3.62 the fits' own passage, which has her transmission resonator's Qi and Qc (test_r4_field)
     "Priya": ("How do I record a VNA S21 trace and fit a resonator (f0, Qi, Qc), then do a power sweep?",
-              "data.md › Plans, data and reports › Plans › A resonance recorded in dB is fitted on linear power",
-              ["Q the loaded Q"]),
+              "data.md › Plans, data and reports › Your data › Fits, figures, files and Python › Fits (`fit_run`)",
+              ["`transmission_resonator` (or `transmission`, `inline`)", "come only with `fix: {line_dB: ...}`"]),
     "Alex": ("How do I run my own Python measurement script through Kelvin, and where are the lab's scripts folders?",
              "quickstart.md › Quick starts › Your own Python scripts",
              ["**Settings** → **Instruments** → **Your lab's scripts** → **Add folder…**"]),
