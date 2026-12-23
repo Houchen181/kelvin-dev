@@ -1,0 +1,164 @@
+=== scan.pdf, page 1
+SCAN REPORT
+res4G_power_sweep
+General  ·  4 points  ·  started by Kelvin's AI
+Virtual Lab
+<day>, <time> (<duration>)
+SIMULATED DATA
+Result
+vna.S21 (vna.power = -20 dBm) has a peak at frequency =
+3.9999965 ± 0.0000018 GHz
+(213
+s
+), but no Lorentzian,
+Gaussian or pair of Lorentzians on 10^(dB/10) follows its shape (the closest, a gaussian, tells 81% of the curve and
+leaves 18.7 times its noise): its FWHM and Q would be the shape's, not the points'. From vna.power = -40 dBm to
+-20 dBm, the vna.S21 peak does not change within the errors; noise-limited at -80 dBm, -60 dBm: average more.
+vna.S21 (vna.power = -80 dBm): a possible peak at frequency =
+4.00004 ± 0.00003 GHz
+(14.6
+s
+, but it holds only
+43% of the curve's variation): average longer, or sweep finer around it, to tell.
+Issue:
+vna.S21 (vna.power = -80 dBm): a possible peak at frequency = 4.000038 ± 0.000030 GHz (14.6
+s
+, but it
+holds only 43% of the curve's variation): average longer, or sweep finer around it, to tell
+Issue:
+vna.S21 (vna.power = -60 dBm): a possible peak at frequency = 3.999959 ± 0.000028 GHz (14.5
+s
+, but it
+holds only 36% of the curve's variation): average longer, or sweep finer around it, to tell
+vna.S21 (last of 4) vs frequency
+-40
+-35
+-30
+-25
+-20
+-15
+-10
+vna.S21 (last of 4) (dB)
+3.996
+3.998
+4.000
+4.002
+4.004
+frequency (GHz)
+vna.S21 vs frequency (steady)
+
+mean
+noise (rms,
+point to point)
+drift
+(slope)
+center
+vna.power =
+-80 dBm
+-32.8 ±
+0.2 dB
+4.55 dB
+(-3 ±
+15)e-8
+dB/Hz
+—
+vna.power =
+-60 dBm
+-33.5 ±
+0.3 dB
+5.05 dB
+(3 ±
+15)e-8
+dB/Hz
+—
+vna.power =
+-40 dBm
+—
+—
+—
+3.999989 ±
+0.000008 GHz
+vna.power =
+-20 dBm
+—
+—
+—
+3.9999965 ±
+0.0000018 GHz
+Conditions
+Swept
+vna.power: -80 dBm to -20 dBm, step 20 dBm
+Set
+vna.f_start 3.995 GHz; vna.f_stop 4.005 GHz; vna.points 401; vna.ifbw 1 kHz; vna.averages 1; vna.rf on
+Measured
+vna.S21
+Also not at safe
+smu.compliance_I 100 µA; tc.setpoint 1.6 K; magnet.rate 0.2 T/min
+Left changed
+vna.power -30 dBm -> -60 dBm
+Virtual Lab (simulated instruments)  ·  made with Kelvin
+page 1 of 2
+=== scan.pdf, page 2
+Approvals and alarms
+<time>
+Run plan res4G_power_sweep: 4 points, ~21 s: approved (asked by Kelvin's AI)
+In the run's folder: run.h5 (every point, trace and camera frame, every instrument setting at the start and the end, the plan and the fits in full (HDF5)).
+Virtual Lab (simulated instruments)  ·  made with Kelvin
+page 2 of 2
+=== scan.pptx, slide 1
+SCAN REPORT
+res4G_power_sweep
+General  ·  <day>, <time> (<duration>)  ·  4 points  ·  started by Kelvin's AI
+vna.S21 (vna.power = -20 dBm) has a peak at frequency = 3.9999965 ± 0.0000018 GHz (213σ), but no Lorentzian, Gaussian or pair of Lorentzians on 10^(dB/10) follows its shape (the closest, a gaussian, tells 81% of the curve and leaves 18.7 times its noise): its FWHM and Q would be the shape's, not the points'. From vna.power = -40 dBm to -20 dBm, the vna.S21 peak does not change within the errors; noise-limited at -80 dBm, -60 dBm: average more. vna.S21 (vna.power = -80 dBm): a possible peak at f…
+Issue: vna.S21 (vna.power = -80 dBm): a possible peak at frequency = 4.000038 ± 0.000030 GHz (14.6σ, but it holds only 43% of the curve's variation): average longer, or sweep finer around it, to tell
+Issue: vna.S21 (vna.power = -60 dBm): a possible peak at frequency = 3.999959 ± 0.000028 GHz (14.5σ, but it holds only 36% of the curve's variation): average longer, or sweep finer around it, to tell
+Virtual Lab (simulated instruments)
+In the run's folder: run.h5 (every point, trace and camera frame, every instrument setting at the start and the end, the plan and the fits in full (HDF5)).
+=== scan.pptx, slide 2
+res4G_power_sweep
+vna.S21 (last of 4) vs frequency
+Measured <day>, <time> (<duration>)
+Run <run>-res4G_power_sweep  ·  Virtual Lab (simulated instruments)
+2
+vna.S21 (last of 4) (dB)
+-40
+-35
+-30
+-25
+-20
+-15
+-10
+3.996
+3.998
+4.000
+4.002
+4.004
+frequency (GHz)
+Result
+vna.S21 (vna.power = -20 dBm) has a peak at frequency = 3.9999965 ± 0.0000018 GHz (213σ), but no Lorentzian, Gaussian or pair of Lorentzians on 10^(dB/10) follows its shape (the closest, a gaussian, tells 81% of the curve and leaves 18.7 times its noise): its FWHM and Q would be the shape's, not the points'. From vna.…
+
+mean
+noise (rms, point to point)
+vna.power = -80 dBm
+-32.8 ± 0.2 dB
+4.55 dB
+vna.power = -60 dBm
+-33.5 ± 0.3 dB
+5.05 dB
+vna.power = -40 dBm
+—
+—
+vna.power = -20 dBm
+—
+—
+=== scan.pptx, slide 3
+res4G_power_sweep
+Conditions; approvals and alarms
+Run <run>-res4G_power_sweep  ·  Virtual Lab (simulated instruments)
+3
+Swept  vna.power: -80 dBm to -20 dBm, step 20 dBm
+Set  vna.f_start 3.995 GHz; vna.f_stop 4.005 GHz; vna.points 401; vna.ifbw 1 kHz; vna.averages 1; vna.rf on
+Measured  vna.S21
+Also not at safe  smu.compliance_I 100 µA; tc.setpoint 1.6 K; magnet.rate 0.2 T/min
+Left changed  vna.power -30 dBm → -60 dBm
+<time>  Run plan res4G_power_sweep: 4 points, ~21 s: approved (asked by Kelvin's AI)

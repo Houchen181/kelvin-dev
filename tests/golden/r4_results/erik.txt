@@ -1,0 +1,216 @@
+=== report.pdf, page 1
+REPORT
+NV characterisation
+2 runs, <day>
+Virtual Lab
+<day>, <time>
+SIMULATED DATA
+Shortened to fit 2 pages, as asked: each run's own report (report.pdf in its folder) and its data (run.h5) have the rest.
+2.86798 ± 0.00015 GHz
+center 1, cw_odmr_fine
+334 ± 9 ns
+p
+ time (the fit's first turn)…
+Runs
+2 runs, <day>
+#
+Run
+Device
+Measured
+Points
+Key result
+1
+cw_odmr_fine
+-
+<day>, <time>
+37 of 37
+center 1 2.86798 ± 0.00015 GHz
+2
+rabi_lower_line
+-
+<day>, <time>
+51 of 51
+p
+ time (the fit's first turn) 334 ± 9 ns
+1. cw_odmr_fine
+<day>, <time> (<duration>)  ·  37 of 37 points
+counter.contrast has two dips, at mw.frequency = 2.86798 ± 0.00015 GHz and 2.87202 ± 0.00011 GHz (4.05 ± 0.18
+MHz apart, centred at 2.87000 ± 0.00009 GHz; FWHM 4.257 MHz and 3.049 MHz; two Lorentzians, R² 0.963).
+tc.T_sample moved 1.602 K -> 1.729 K while it measured: the run was not taken at a held temperature.
+counter.contrast vs mw.frequency
+0.900
+0.925
+0.950
+0.975
+1.000
+1.025
+counter.contrast
+2.860
+2.865
+2.870
+2.875
+mw.frequency (GHz)
+counter.contrast
+double_lorentzian fit
+center 1
+2.86798 ± 0.00015 GHz
+FWHM 1
+4.3 ± 0.5 MHz
+depth 1
+0.078 ± 0.004
+center 2
+2.87202 ± 0.00011 GHz
+FWHM 2
+3.0 ± 0.4 MHz
+depth 2
+0.077 ± 0.005
+splitting
+4.05 ± 0.18 MHz
+background
+1.000 ± 0.003
+counter.signal vs mw.frequency
+30000
+31000
+32000
+33000
+34000
+counter.signal (counts)
+2.860
+2.865
+2.870
+2.875
+mw.frequency (GHz)
+counter.signal
+double_lorentzian fit
+counter.signal has two dips, at mw.frequency = 2.86793 ±
+0.00014 GHz and 2.87202 ± 0.00011 GHz (4.09 ± 0.18 MHz
+apart, centred at 2.86997 ± 0.00009 GHz; FWHM 4.475
+MHz and 3.421 MHz; two Lorentzians, R² 0.974)
+center 1
+2.86793 ± 0.00014 GHz
+FWHM 1
+4.5 ± 0.5 MHz
+depth 1
+2580 ± 120 counts
+center 2
+2.87202 ± 0.00011 GHz
+FWHM 2
+3.4 ± 0.4 MHz
+depth 2
+2410 ± 140 counts
+splitting
+4.09 ± 0.18 MHz
+background
+33420 ± 80 counts
+Virtual Lab (simulated instruments)  ·  made with Kelvin
+page 1 of 2
+=== report.pdf, page 2
+counter.reference vs mw.frequency
+33000
+33200
+33400
+33600
+33800
+counter.reference (counts)
+2.860
+2.865
+2.870
+2.875
+mw.frequency (GHz)
+counter.reference does not depend on mw.frequency: 33370
+± 30 counts (fluctuations 168 counts rms, point to point)
+mean
+33370 ± 30 counts
+noise (rms, point to point)
+168 counts
+drift (slope)
+(1 ± 5)e-6 counts/Hz
+2. rabi_lower_line
+<day>, <time> (<duration>)  ·  51 of 51 points
+counter.contrast oscillates with pg.tau at 1.47 ± 0.04 MHz (period 680.1 ns) (R² 0.789);
+p
+ time 334 ± 9 ns (the fit's first
+turn). All 51 points recorded.
+counter.contrast vs pg.tau
+0.85
+0.90
+0.95
+1.00
+1.05
+counter.contrast
+0
+0.2
+0.4
+0.6
+0.8
+1.0
+pg.tau (µs)
+counter.contrast
+oscillation fit
+frequency
+1.47 ± 0.04 MHz
+period
+680 ± 20 ns
+half period
+340 ± 10 ns
+p
+ time (the fit's first turn)
+334 ± 9 ns
+p
+/2 time
+164 ± 12 ns
+amplitude
+0.060 ± 0.008
+offset
+0.944 ± 0.003
+counter.signal vs pg.tau
+3500
+4000
+4500
+5000
+5500
+counter.signal (counts)
+0
+0.2
+0.4
+0.6
+0.8
+1.0
+pg.tau (µs)
+counter.signal varies non-monotonically: max 5060 counts at
+pg.tau = 20 ns, min 3540 counts at pg.tau = 1 µs
+maximum
+5060 counts
+at pg.tau
+20.0 ns
+minimum
+3540 counts
+at pg.tau
+1.00 µs
+What's next
+from the runs' suggestions
+cw_odmr_fine
+Set the microwave to a line's center (2.86798 ± 0.00015 GHz
+or 2.87202 ± 0.00011 GHz) and run a Rabi there for its
+p
+pulse.
+rabi_lower_line
+Use the
+p
+ time as the
+p
+ pulse (and the
+p
+/2 time for
+p
+/2), then
+run pulsed ODMR or Ramsey with it.
+Virtual Lab (simulated instruments)  ·  made with Kelvin
+page 2 of 2
+=== report.pptx, slide 1
+Summary
+2 runs, <day>
+NV characterisation
+1
+cw_odmr_fine (37 of 37 points): counter.contrast has two dips, at mw.frequency = 2.86798 ± 0.00015 GHz and 2.87202 ± 0.00011 GHz (4.05 ± 0.18 MHz apart, centred at 2.87000 ± 0.00009 GHz; FWHM 4.257 MHz and 3.049 MHz; two Lorentzians, R² 0.963).
+rabi_lower_line (51 of 51 points): counter.contrast oscillates with pg.tau at 1.47 ± 0.04 MHz (period 680.1 ns) (R² 0.789); π time 334 ± 9 ns (the fit's first turn).

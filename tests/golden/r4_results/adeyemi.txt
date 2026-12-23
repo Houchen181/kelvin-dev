@@ -1,0 +1,192 @@
+=== report.pdf, page 1
+REPORT
+FA-hBN-07: gate and field sweeps
+(group meeting)
+2 runs, <day>  ·  FA-hBN-07 (graphene/hBN, 20 nm hBN gate)
+Virtual Lab
+<day>, <time>
+SIMULATED DATA
+Shortened to fit 2 pages, as asked: each run's own report (report.pdf in its folder) and its data (run.h5) have the rest.
+1.50000 ± 0.00003 V
+center, gate_sweep_FA07
+6.75 %
+change at magnet.B = 500 mT, MR_at…
+First transport check of FA-hBN-07 at
+1.6 K
+: gate sweep and low-field magnetoresistance at the
+charge-neutrality point.
+Runs
+2 runs, <day>
+#
+Run
+Device
+Measured
+Points
+Key result
+1
+gate_sweep_FA07
+FA-hBN-07 (graphene/hBN, 20 nm hBN gate)
+<day>, <time>
+51 of 51
+center 1.50000 ± 0.00003 V
+2
+MR_at_Dirac_FA07
+FA-hBN-07 (graphene/hBN, 20 nm hBN gate)
+<day>, <time>
+11 of 11
+change at magnet.B = 500 mT 6.75 %
+1. gate_sweep_FA07
+FA-hBN-07 (graphene/hBN, 20 nm hBN gate)  ·  <day>, <time> (<duration>)  ·  51 of 51 points
+lockin.X has a peak at smu.V = 1.50000 ± 0.00003 V (FWHM 1.60009 ± 0.00011 V; lorentzian fit, R² 1.000). All 51
+points recorded; no problems found.
+lockin.X vs smu.V
+0
+20
+40
+60
+80
+100
+lockin.X (µV)
+-4
+-2
+0
+2
+4
+smu.V (V)
+lockin.X
+lorentzian fit
+center
+1.50000 ± 0.00003 V
+FWHM
+1.60009 ± 0.00011 V
+height
+87.206 ± 0.003 µV
+background
+9.6918 ± 0.0013 µV
+signal / noise
+1077
+lockin.Y vs smu.V
+0
+0.5
+1.0
+1.5
+2.0
+lockin.Y (µV)
+-4
+-2
+0
+2
+4
+smu.V (V)
+lockin.Y
+lorentzian fit
+lockin.Y has a peak at smu.V = 1.4961 ± 0.0015 V (FWHM
+1.600 ± 0.006 V; lorentzian fit, R² 1.000)
+center
+1.4961 ± 0.0015 V
+FWHM
+1.600 ± 0.006 V
+height
+1.737 ± 0.003 µV
+background
+194.9 ± 1.3 nV
+signal / noise
+151
+Virtual Lab (simulated instruments)  ·  made with Kelvin
+page 1 of 2
+=== report.pdf, page 2
+smu.I vs smu.V
+-6
+-4
+-2
+0
+2
+4
+6
+smu.I (pA)
+-4
+-2
+0
+2
+4
+smu.V (V)
+smu.I
+linear fit
+smu.I is linear in smu.V: slope 999 ± 8 fA/V (R² 0.9966); R
+= 1.001 ± 0.008 T
+W
+slope
+999 ± 8 fA/V
+intercept
+70 ± 20 fA
+resistance (1/slope)
+1.001 ± 0.008 T
+W
+2. MR_at_Dirac_FA07
+FA-hBN-07 (graphene/hBN, 20 nm hBN gate)  ·  <day>, <time> (<duration>)  ·  11 of 11 points
+lockin.X rises as magnet.B² from 96.9 µV at magnet.B = 0: +7% at magnet.B = 500 mT (quadratic fit, R² 1.0000). All 11
+points recorded; no problems found.
+lockin.X vs magnet.B
+96
+98
+100
+102
+104
+lockin.X (µV)
+0
+100
+200
+300
+400
+500
+magnet.B (mT)
+lockin.X
+quadratic fit
+minimum
+96.899 ± 0.003 µV
+at magnet.B
+900 ± 500 µT
+curvature
+26.26 ± 0.05 µV/T²
+change at magnet.B = 500 mT
+6.75 %
+lockin.Y vs magnet.B
+1.90
+1.95
+2.00
+2.05
+2.10
+lockin.Y (µV)
+0
+100
+200
+300
+400
+500
+magnet.B (mT)
+lockin.Y
+linear fit
+lockin.Y is linear in magnet.B: slope 270 ± 20 nV/T (R²
+0.9389)
+slope
+270 ± 20 nV/T
+intercept
+1.919 ± 0.007 µV
+What's next
+from the runs' suggestions
+gate_sweep_FA07
+The peak is well resolved; next, track how it moves with a
+second parameter (field, temperature).
+MR_at_Dirac_FA07
+The response is quadratic in magnet.B; next, see how its
+curvature changes with a second parameter.
+Virtual Lab (simulated instruments)  ·  made with Kelvin
+page 2 of 2
+=== report.pptx, slide 1
+Summary
+2 runs, <day>
+FA-hBN-07: gate and field sweeps (group meeting)
+1
+First transport check of FA-hBN-07 at 1.6 K: gate sweep and low-field magnetoresistance at the charge-neutrality point.
+gate_sweep_FA07 (51 of 51 points): lockin.X has a peak at smu.V = 1.50000 ± 0.00003 V (FWHM 1.60009 ± 0.00011 V; lorentzian fit, R² 1.000).
+MR_at_Dirac_FA07 (11 of 11 points): lockin.X rises as magnet.B² from 96.9 µV at magnet.B = 0: +7% at magnet.B = 500 mT (quadratic fit, R² 1.0000). Key result: change at magnet.B = 500 mT 6.75 %.
