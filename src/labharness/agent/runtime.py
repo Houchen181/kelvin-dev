@@ -2190,10 +2190,12 @@ class LabRuntime:
             if self.gate.auto:
                 lines.append("approvals: auto mode (a person turned it on): low-risk drive changes and runs go ahead "
                              "without asking; the rest still wait for a human")
-            try:   # who may widen the lab: a PI asked lab_status, and nothing said that nothing guards it
-                if self.owner is not None and not self.owner.is_set:
-                    lines.append("no lab owner's PIN: anyone at this computer can widen limits, turn on auto mode or "
-                                 "unlock Hands on the sample (Settings → Instruments → Lab owner's PIN sets one)")
+            try:   # who may widen the lab: a PI asked lab_status, and nothing said that nothing guards it (also where
+                # the runtime has no PIN store at all: a lab_status once said nothing, Sam 2026-12-23)
+                if not self.pin_set():
+                    lines.append("no lab owner's PIN is set: auto mode can't be turned on, and anyone at this computer "
+                                 "can widen limits or unlock Hands on the sample (Settings → Instruments → Lab owner's "
+                                 "PIN sets one)")
                 elif self.roles is not None and self.roles.on:
                     lines.append("lab roles: %s; anyone else is a trainee, whose yes an operator or the owner confirms"
                                  % (", ".join("%s %s" % kv for kv in sorted(self.roles.all().items()))
@@ -5180,6 +5182,13 @@ class LabRuntime:
         if not beside:
             self._look_after(started)
         return lines
+
+    def pin_set(self) -> bool:
+        """Whether the lab owner's PIN is set (a runtime with no PIN store has none)."""
+        try:
+            return self.owner is not None and bool(self.owner.is_set)
+        except Exception:
+            return False
 
     def owner_check(self, pin: Any) -> None:
         """PermissionError (why, in words) unless no owner's PIN is set or this is it (accounts.OwnerPin)."""
@@ -14537,16 +14546,24 @@ class LabRuntime:
             rule += ". Own auto ranges: " + ", ".join(ranges)
         if never:
             rule += ". Never automatic: " + ", ".join(never)
-        return {"mode": "auto" if self.gate.auto else "ask", "fraction": cfg.auto_fraction, "rule": rule + "."}
+        if not self.pin_set():   # said where the person chooses, before they try (set_approval_mode refuses it)
+            rule += ". Auto mode needs the lab owner's PIN, and none is set (Settings → Instruments → Lab owner's PIN)"
+        return {"mode": "auto" if self.gate.auto else "ask", "fraction": cfg.auto_fraction, "rule": rule + ".",
+                "pin_set": self.pin_set()}
 
     def set_approval_mode(self, mode: str, by: str = "human", pin: Any = None) -> Dict[str, Any]:
         """Only the portal and the approval page call this; no agent tool can. It resets to ask on every start.
-        Turning auto mode on needs the owner's PIN when one is set (PermissionError); back to asking never does.
-        With roles, it is not for a trainee (accounts.LabRoles), and the owner is told when it goes on."""
+        Turning auto mode on needs the owner's PIN (PermissionError), and with none set it can't go on at all
+        (accounts.NoOwnerPin: the lab's owner decided so, 2026-12-23: anyone at the computer once turned it on);
+        back to asking never needs one. With roles, it is not for a trainee (accounts.LabRoles), and the owner is told
+        when it goes on."""
         if mode not in ("ask", "auto"):
             raise ValueError("mode must be ask or auto")
         if mode == "auto" and not self.gate.auto:
             self.not_for_trainees("Auto mode")
+            if not self.pin_set():
+                from ..accounts import NO_PIN_AUTO, NoOwnerPin
+                raise NoOwnerPin(NO_PIN_AUTO)
             self.owner_check(pin)
         if (mode == "auto") != self.gate.auto:
             self.gate.auto = mode == "auto"

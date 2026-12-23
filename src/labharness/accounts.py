@@ -353,6 +353,14 @@ class RoleRefused(PermissionError):
     """Not for this person's role in the lab, whatever PIN they give (unlike OwnerPin's refusals)."""
 
 
+class NoOwnerPin(PermissionError):
+    """What needs the lab owner's PIN, with none set: no PIN given could do it (auto mode, decided 2026-12-23)."""
+
+
+NO_PIN_AUTO = ("auto mode needs the lab owner's PIN, and none is set here: set one in Settings → Instruments → Lab "
+               "owner's PIN, then turn auto mode on with it")
+
+
 def trainee_refusal(what: str) -> str:
     """Why a trainee can't do what widens Kelvin's reach, in words for the person."""
     return ("%s is not for a trainee in this lab: an operator or the lab owner signs in to do it (Settings, "

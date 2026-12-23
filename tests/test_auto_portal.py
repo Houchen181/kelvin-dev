@@ -20,24 +20,32 @@ from test_agent import call, http, page, runtime  # noqa: E402,F401  (fixtures a
 from test_web import client_for, stream_turn  # noqa: E402
 
 
-def test_no_agent_tool_can_switch_the_mode(runtime):  # noqa: F811
+def with_pin(rt, tmp_path):
+    """Auto mode needs the lab owner's PIN (decided 2026-12-23): the lab gets one, 2468."""
+    from labharness.accounts import OwnerPin
+    rt.owner = OwnerPin(tmp_path / "Kelvin-home")
+    rt.owner.set("2468")
+    return rt
+
+
+def test_no_agent_tool_can_switch_the_mode(runtime, tmp_path):  # noqa: F811
     async def main():
         async with Client(build_server(runtime)) as client:
             return [t.name for t in (await client.list_tools()).tools]
     names = anyio.run(main)
     assert not [n for n in names if "mode" in n or "auto" in n or "approv" in n]
     (status,) = call(runtime, ("lab_status", {}))
-    assert "auto mode" not in status
-    runtime.set_approval_mode("auto")
+    assert "approvals: auto mode" not in status
+    with_pin(runtime, tmp_path).set_approval_mode("auto", pin="2468")
     (status,) = call(runtime, ("lab_status", {}))
     assert "approvals: auto mode (a person turned it on)" in status
 
 
 def test_mode_starts_as_ask_and_is_logged(tmp_path):
     lab = build_virtual_lab(seed=1)
-    rt = LabRuntime(lab, WebApprover(timeout=5), tmp_path, demo_envelope(lab))
+    rt = with_pin(LabRuntime(lab, WebApprover(timeout=5), tmp_path, demo_envelope(lab)), tmp_path)
     assert rt.approval_mode()["mode"] == "ask" and rt.ui_state()["approval_mode"] == "ask"
-    info = rt.set_approval_mode("auto", "human (test)")
+    info = rt.set_approval_mode("auto", "human (test)", pin="2468")
     assert info["mode"] == "auto" and "25% of the way" in info["rule"]
     assert "smu.V -5 … 5 V" in info["rule"] and "Never automatic: laser" in info["rule"]
     with pytest.raises(ValueError):
@@ -47,10 +55,13 @@ def test_mode_starts_as_ask_and_is_logged(tmp_path):
     assert again.approval_mode()["mode"] == "ask"   # a restart always comes back asking
 
 
-def test_approval_page_switches_the_mode(runtime, page):  # noqa: F811
+def test_approval_page_switches_the_mode(runtime, page, tmp_path):  # noqa: F811
     assert http(page, "/api/mode", {"mode": "auto"}, token=False)[0] == 401
     assert http(page, "/api/mode", {"mode": "maybe"})[0] == 400
-    code, body = http(page, "/api/mode", {"mode": "auto"})
+    code, body = http(page, "/api/mode", {"mode": "auto"})   # no PIN set: said, no PIN asked for
+    assert code == 403 and "none is set" in json.loads(body)["error"] and "pin" not in json.loads(body)
+    with_pin(runtime, tmp_path)
+    code, body = http(page, "/api/mode", {"mode": "auto", "pin": "2468"})
     assert code == 200 and json.loads(body)["mode"] == "auto"
     state = json.loads(http(page, "/api/state")[1])
     assert state["approval_mode"] == "auto" and "lab limit" in state["approval_rule"]
@@ -65,9 +76,10 @@ def test_portal_auto_mode_runs_the_demo_sweep_without_a_human(tmp_path):
     parts = (rt, Settings(tmp_path / "settings.json"), ChatStore(tmp_path / "chats"))
     client, headers = client_for(parts, {"demo": DemoProvider()})
     with client:
+        with_pin(rt, tmp_path)   # the app gives it the lab's (client_for may have given it one of its own)
         assert client.get("/api/mode", headers=headers).json()["mode"] == "ask"
         assert client.post("/api/mode", json={"mode": "auto"}).status_code == 401   # people only, with the key
-        assert client.post("/api/mode", json={"mode": "auto"}, headers=headers).json()["mode"] == "auto"
+        assert client.post("/api/mode", json={"mode": "auto", "pin": "2468"}, headers=headers).json()["mode"] == "auto"
         chat = client.post("/api/chats", json={"model": "demo:demo"}, headers=headers).json()
         events = stream_turn(client, headers, chat["id"], "sweep the gate", "demo:demo")   # nobody answers
         auto = [e for e in events if e["type"] == "approval"]

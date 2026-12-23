@@ -144,12 +144,13 @@ def test_the_plan_format_has_variables_and_sets_and_says_what_on_abort_does(runt
 
 def test_lab_status_says_when_no_owners_pin_guards_the_lab_and_names_the_roles(runtime, tmp_path):
     from labharness.accounts import Accounts, LabRoles, OwnerPin
-    assert "owner's PIN" not in runtime.lab_status()                     # the app gave it none: nothing to say
+    said = ("no lab owner's PIN is set: auto mode can't be turned on, and anyone at this computer can widen limits or "
+            "unlock Hands on the sample (Settings → Instruments → Lab owner's PIN sets one)")
+    assert said in runtime.lab_status()   # the app gave it no PIN store: none is set, said plainly (Sam, 2026-12-23)
     home = tmp_path / "Kelvin"
     runtime.owner, runtime.roles = OwnerPin(home), LabRoles(home)
     status = runtime.lab_status()
-    assert "no lab owner's PIN: anyone at this computer can widen limits, turn on auto mode or unlock Hands on the " \
-           "sample (Settings → Instruments → Lab owner's PIN sets one)" in status
+    assert said in status
     runtime.owner.set("2468")
     assert "owner's PIN" not in runtime.lab_status() and "lab roles" not in runtime.lab_status()
     accounts = Accounts(home)
