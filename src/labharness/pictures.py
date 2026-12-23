@@ -350,17 +350,20 @@ def colormap(t: Any) -> Any:
 
 def grid_of(rows: Sequence[Dict[str, Any]], outer: str, inner: str, key: str) -> Optional[Tuple[List[float], List[float], Any]]:
     """A run's points as a grid: outer values (rows), inner values (columns), the key's value at each (NaN if
-    missing). None when the points do not form a grid of numbers."""
-    found = grid_binned(rows, outer, inner, key)
+    missing). None when the points do not form a grid of numbers. Values one float's rounding apart are one column;
+    a ramp's readings stay as measured: binned, its way up and way down were one map to analyze_map and look_at, and
+    a slow leg's points hid in the fast leg's cells, unsaid (review, 2026-12-22)."""
+    found = grid_binned(rows, outer, inner, key, ramp=False)
     return found[:3] if found else None
 
 
-def grid_binned(rows: Sequence[Dict[str, Any]], outer: str, inner: str, key: str
+def grid_binned(rows: Sequence[Dict[str, Any]], outer: str, inner: str, key: str, ramp: bool = True
                 ) -> Optional[Tuple[List[float], List[float], Any, Optional[float]]]:
     """grid_of, and the step its inner values were put on (None: as measured). Values one float's rounding apart
     are one; and where the rows don't share their inner values once that is done (a ramp's field, read as it moved,
     never lands twice on the same number), they go onto one step, the median between one point and the next: a heat
-    map of a field ramp at five gates was striped gray where nothing was missing (Tomás, 2026-12-22)."""
+    map of a field ramp at five gates was striped gray where nothing was missing (Tomás, 2026-12-22). ramp False:
+    never onto a step (the caller has no caption to say it)."""
     import numpy as np
     def number(v: Any) -> Optional[float]:
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
@@ -375,7 +378,7 @@ def grid_binned(rows: Sequence[Dict[str, Any]], outer: str, inner: str, key: str
     outs, ins = sorted(set(same_o.values())), sorted(set(same_i.values()))
     if len(outs) < 2 or len(ins) < 2:
         return None
-    step = _ramp_step(cells)
+    step = _ramp_step(cells) if ramp else None
     if step is not None:   # bins of one step from the lowest, the empty ones kept: the columns stay evenly spaced
         lo = ins[0]
         k = {i: int(round((i - lo) / step)) for i in ins}

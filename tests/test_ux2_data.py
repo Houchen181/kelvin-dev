@@ -134,6 +134,29 @@ def test_a_heat_map_of_a_field_ramp_has_no_gaps_where_every_point_was_measured(r
     assert pictures.grid_binned(stepped, "g", "b", "z")[1:] == ([0.0, 0.1, 0.5], pytest.approx(np.ones((2, 3))), None)
 
 
+def test_a_ramps_readings_stay_as_measured_where_no_caption_says_they_were_binned():
+    """Review: every grid was binned, so analyze_map and look_at took a field ramp 0 -> 2 -> 0 T at nine gates, read as
+    it moved, as one structured map, each way up hidden under its way down ('a dip at smu.V = 602 ± 129675 µV', no
+    hysteresis said), and said nothing of it. Only plot_runs' heat map bins, and its caption says so."""
+    from labharness import pictures
+    from labharness.analysis import analyze_run
+    rng = np.random.default_rng(3)
+    up = np.linspace(0, 2, 31)
+    rows = []
+    for g in np.linspace(-8, 8, 9):
+        for k, b in enumerate(np.concatenate([up, up[::-1][1:]])):
+            z = 1e-6 * (1 + (0.1 + 0.02 * abs(g)) * b ** 2) + (2e-8 if k >= len(up) else 0.0) + rng.normal(0, 1e-9)
+            rows.append({"i": len(rows), "t": 4.0 * len(rows), "smu.V": float(g),
+                         "magnet.B_actual": float(b + rng.normal(0, 2e-4)), "lockin.X": z})
+    assert len(pictures.grid_of(rows, "smu.V", "magnet.B_actual", "lockin.X")[1]) == len(rows)   # as measured
+    assert pictures.grid_binned(rows, "smu.V", "magnet.B_actual", "lockin.X")[3] == pytest.approx(2 / 30, rel=0.05)
+    a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"},
+                           {"key": "magnet.B_actual", "unit": "T", "kind": "ramp"}],
+                    [{"key": "lockin.X", "unit": "V", "kind": "scalar"}], {"status": "done"})
+    assert "structured map" not in {s["kind"] for s in a["series"]}, a["assessment"]
+    assert any("hysteresis" in i for i in a["issues"]), a["issues"]
+
+
 def test_a_ramp_there_and_back_is_drawn_as_its_way_up_and_its_way_down(rt):
     """Tomás: look_at drew MR_2K_up_down's field ramp to 2 T and back in one color, as one curve (a back: true sweep's
     legs were told apart, a ramp's weren't)."""
