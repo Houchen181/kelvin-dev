@@ -119,9 +119,9 @@ def test_save_script_refuses_what_kelvin_never_saves(lab, folder, tmp_path):
     assert said.startswith("not saved") and "a file it didn't save there" in said, said
     assert (folder / "kelvin_scripts" / "theirs.py").read_text() == "print('mine')\n"
     assert sorted(folderfiles.made(folder / "kelvin_scripts")) == ["odmr_check.py"]
-    rt.scripts_folders = lambda: []
+    rt.scripts_folders = lambda: []   # with none, Kelvin's own folder keeps it (F091, 0.3.62): saved, never refused
     said = rt.save_script("odmr_check", SWEEP)
-    assert said.startswith("not saved: this lab has no scripts folder") and "Settings" in said and "Set up" in said
+    assert said.startswith("saved ") and "in Kelvin's own folder, as this lab has no scripts folder" in said, said
 
 
 def test_write_file_saves_code_and_settings_in_kelvins_own_folders(tmp_path):

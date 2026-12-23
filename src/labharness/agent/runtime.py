@@ -5732,7 +5732,7 @@ class LabRuntime:
         the script in the scripts folders or the library), found once: finding a bare name walks the scripts folders.
         One not found is looked for again only after the queue changed."""
         from .. import scriptrun
-        folders = self.scripts_folders()
+        folders = self._script_folders()
         key = (spec.path, spec.version or "", tuple(folders))
         hit = self._seq_found.get(key)
         if hit is not None and (hit[0] is not None or hit[1] == changed):
@@ -10605,7 +10605,7 @@ class LabRuntime:
             prep.fenced = True   # and its process fenced as a rehearsal's is: kelvin.lab, and nothing past it
             prep.title = kept.name
             return prep
-        folders, chosen = self.scripts_folders(), self.library.chosen()
+        folders, chosen = self._script_folders(), self.library.chosen()
         source = sha = None
         try:
             if version:   # that run's copy runs in the file's folder, under its name, though the file may be gone
@@ -10709,7 +10709,7 @@ class LabRuntime:
             path, text = kept.path, scriptrun.source_of(kept.path)
         else:
             try:
-                path = scriptrun.locate(spec.path, self.scripts_folders(), self.library.chosen(),
+                path = scriptrun.locate(spec.path, self._script_folders(), self.library.chosen(),
                                         missing=bool(spec.version))
             except scriptrun.ScriptError as e:
                 raise self._no_folder(e) from None
@@ -10750,8 +10750,13 @@ class LabRuntime:
     SCRIPTS_ADDED = "a person adds one in Settings (Instruments → Your lab's scripts → Add folder…) or Lab → Set up…"
 
     def _no_folder(self, e: Exception) -> Exception:
-        """A script that can't run for want of a scripts folder, said as this Kelvin adds one (scripts_added)."""
+        """A script that can't run for want of a scripts folder, said as this Kelvin adds one (scripts_added). With
+        none, one not found among Kelvin's own (_script_folders) is said so: Kelvin's own folder is no lab's."""
         from .. import scriptrun
+        own = "the lab's scripts folder (%s)" % self._own_scripts().resolve()
+        if str(e).startswith("no script ") and own in str(e) and not [f for f in self.scripts_folders() if f]:
+            return scriptrun.ScriptError(str(e).replace(own, "the lab's scripts folders (none: %s), nor among "
+                                                             "Kelvin's own" % self.scripts_added))
         if str(e) == scriptrun.NO_FOLDER and self.scripts_added != self.SCRIPTS_ADDED:
             return scriptrun.ScriptError("this lab has no scripts folder: %s; Kelvin runs only the scripts in them"
                                          % self.scripts_added)
@@ -10766,8 +10771,9 @@ class LabRuntime:
         through the gate, after its card (or auto mode, as for a plan)."""
         from .. import folderfiles
         folders = [f for f in self.scripts_folders() if f]
-        if not folders:
-            return "not saved: this lab has no scripts folder, where run_script runs scripts: %s" % self.scripts_added
+        # with no scripts folder, in Kelvin's own (_own_scripts): saving one needed a folder a person adds, so the way
+        # to an unattended run was closed in a lab whose scripts are imported (Alex, 2026-12-23)
+        home = folders[0] if folders else str(self._own_scripts())
         stem = str(name or "").strip()
         stem = stem[:-3] if stem.lower().endswith(".py") else stem
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,63}", stem):
@@ -10785,21 +10791,40 @@ class LabRuntime:
             chosen = list(self.library.chosen())
         except Exception:   # the library can't be read now: the scripts folders still keep what is theirs
             chosen = []
-        try:
-            target, before = folderfiles.save(folders[0], "%s/%s.py" % (self.SCRIPTS, stem), code,
-                                              own=[self.home] if self.home is not None else [], data=self.data_dir,
-                                              kept=folders + chosen)
+        try:   # Kelvin's own folder: only its kelvin_scripts there, made and marked as in a lab's scripts folder
+            if not folders:
+                Path(home).mkdir(parents=True, exist_ok=True)
+            target, before = folderfiles.save(home, "%s/%s.py" % (self.SCRIPTS, stem), code,
+                                              own=[self.home] if self.home is not None and folders else [],
+                                              data=self.data_dir, kept=(folders or [home]) + chosen)
         except folderfiles.FolderError as e:
             return "not saved: %s" % e
+        except OSError as e:
+            return "not saved: Kelvin's own scripts folder %s can't be made (%s)" % (home, e.strerror or e)
         self.gate.log.write("file_saved", by="agent", path=str(target), chars=len(code),
                             kept=str(before) if before else None, tool="save_script")
         count = code.count("\n") + (0 if code.endswith("\n") else 1)
-        return ("saved %s (%d line%s)%s. Run it with run_script (script: %s): every command it sends to a lab "
+        return ("saved %s (%d line%s)%s%s. Run it with run_script (script: %s): every command it sends to a lab "
                 "instrument goes through the gate, and its card shows a person this code, or in auto mode it runs "
                 "without one, fenced (writing only in %s and its run's folder; no programs, network or native code), "
                 "when it stays within auto's ranges (check_script says which)"
                 % (target, count, "" if count == 1 else "s",
+                   "" if folders else " in Kelvin's own folder, as this lab has no scripts folder",
                    "; the version it replaced is kept as %s" % before if before else "", target, self.SCRIPTS))
+
+    def _own_scripts(self) -> Path:
+        """Where Kelvin keeps its own scripts when the lab has no scripts folder: scripts/ in Kelvin's own folder (the
+        data folder when it has none), its scripts in kelvin_scripts/ there as in a lab's (save_script)."""
+        return Path(self.lab_memory_dir or self.home or self.data_dir) / "scripts"
+
+    def _script_folders(self) -> List[str]:
+        """The folders run_script finds a script in: the lab's scripts folders, and Kelvin's own (_own_scripts) once
+        save_script saved one there. Only Kelvin writes in it, and only its kelvin_scripts."""
+        folders = [f for f in self.scripts_folders() if f]
+        own = self._own_scripts()
+        if (own / self.SCRIPTS).is_dir() and str(own) not in folders:
+            folders.append(str(own))
+        return folders
 
     def check_script(self, path: str, params: Optional[Dict[str, Any]] = None, action: str = "", module: str = "",
                      python: str = "") -> str:

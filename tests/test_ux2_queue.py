@@ -363,10 +363,10 @@ def test_with_no_scripts_folder_an_agent_over_mcp_is_told_how_one_is_added(lab, 
     Settings: a person names its scripts folders with --scripts."""
     rt = script_runtime(lab, folder, tmp_path)
     rt.scripts_folders = lambda: []
-    assert "a person adds one in Settings" in rt.save_script("mine", "print(1)\n")      # the app's way
+    assert "in Settings" in rt.run_script("sweep.py")      # the app's way
     rt.scripts_added = "a person starts kelvin-mcp with --scripts <folder> (again for each other one)"
-    said = rt.save_script("mine", "print(1)\n")
-    assert said.endswith("a person starts kelvin-mcp with --scripts <folder> (again for each other one)"), said
+    # save_script saves Kelvin's own in its own folder then (F091, 0.3.62); run_script still says how to add one
+    assert "in Kelvin's own folder, as this lab has no scripts folder" in rt.save_script("mine", "print(1)\n")
     assert "Settings" not in rt.run_script("sweep.py"), rt.run_script("sweep.py")
     assert "--scripts" in rt.run_script("sweep.py")
 
