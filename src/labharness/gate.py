@@ -365,7 +365,7 @@ def reading_away(spec: ParamSpec, reading: Any) -> bool:
     field ramping down after a stop, or held up by a rate of 0): its alarm once cleared, and a stop's account said
     nothing was left on, while the field was 1.5 T. Not one whose safe value no instrument reaches (0 K)."""
     return (follows_reading(spec) and isinstance(reading, (int, float)) and not isinstance(reading, bool)
-            and abs(reading - spec.safe) > max(spec.tol, 1e-12))
+            and (not math.isfinite(reading) or abs(reading - spec.safe) > max(spec.tol, 1e-12)))   # NaN: not known
 
 
 def follows_reading(spec: ParamSpec) -> bool:
@@ -380,7 +380,9 @@ class Place:
     foresight, the cards, a stop's clean-up, lab_status, the monitor and the portal. Its set point and, for a set point
     the instrument ramps to by itself, its reading. At safe only when both are: a field set to 0 T while it read 1.95 T
     was safe to the interlock check and away to lab_status, and a warm-up past "T_sample < 10" was auto-approved there
-    (Sam, 2026-12-23). A set point not known, or a reading that can't be had now, is not known to be at safe: away."""
+    (Sam, 2026-12-23). A set point not known, or a reading that can't be had now, is not known to be at safe: away.
+    So is one that reads what it can't be (NaN): abs(nan - 0) > tol is False, and a field whose reading was NaN once
+    let a warm-up past its interlock through as if it were at 0 T."""
     key: str
     spec: ParamSpec
     set: Any = None
@@ -388,18 +390,24 @@ class Place:
     follows: bool = False   # follows_reading: its reading counts
     unread: str = ""        # why its reading couldn't be had now ("" when it was, or it has none)
 
+    def _set_known(self) -> bool:
+        return self.set is not None and (not self.spec.numeric or _number(self.set))
+
+    def _read(self) -> bool:
+        return not self.unread and _number(self.reading)
+
     @property
     def known(self) -> bool:
-        return self.set is not None and not (self.follows and (self.unread or self.reading is None))
+        return self._set_known() and not (self.follows and not self._read())
 
     def away(self) -> bool:
-        if self.set is None or self.spec.distance(self.set) > 0:
+        if not self._set_known() or self.spec.distance(self.set) > 0:
             return True
-        return self.follows and (bool(self.unread) or self.reading is None or reading_away(self.spec, self.reading))
+        return self.follows and (not self._read() or reading_away(self.spec, self.reading))
 
     def lagging(self) -> bool:
         """Set to safe, its reading not there yet (a field ramping down after Bring to safe), or not read now."""
-        return self.set is not None and self.spec.distance(self.set) == 0 and self.away()
+        return self._set_known() and self.spec.distance(self.set) == 0 and self.away()
 
     def worst(self) -> Any:
         """The one of its set point and its reading further from safe (a number), for a decision that weighs how far."""
@@ -415,18 +423,41 @@ class Place:
         if not self.follows:
             return shown
         instr = self.key.split(".")[0]
-        if self.unread or self.reading is None:
+        if not self._read():
             return "%s, %s.%s can't be read now%s" % (shown, instr, self.spec.readback,
                                                       " (%s)" % self.unread if self.unread else "")
         if not _number(self.set) or abs(self.reading - self.set) > max(self.spec.tol, 1e-12):
             return "%s, %s.%s %s" % (shown, instr, self.spec.readback, self.spec.show(self.reading))
         return shown
 
+    def said(self) -> str:
+        """"magnet.B 0 T (magnet.B_actual 1.95 T)": its key and place, for a list of drives (a stop's account, a
+        report's), where words' comma would run into the next."""
+        words = self.words()
+        if self.set is None or ", " not in words:
+            return "%s %s" % (self.key, words)
+        head, rest = words.split(", ", 1)
+        return "%s %s (%s)" % (self.key, head, rest)
+
 
 def place_of(key: str, spec: ParamSpec, setting: Any, reading: Any = None, unread: str = "") -> Place:
-    """A drive's place from values its caller already has (lab_status's, a look's, the monitor's): the one rule."""
+    """A drive's place from values its caller already has (lab_status's, a look's, the monitor's): the one rule. A
+    reading that isn't a number (NaN, an instrument's "ERROR: ...") is one that can't be had, said so."""
     follows = follows_reading(spec)
+    if follows and not unread and reading is not None and not _number(reading):
+        unread = "it reads %s" % (str(reading).splitlines()[0][:80] if str(reading) else type(reading).__name__)
     return Place(key, spec, setting, reading if follows else None, follows, unread if follows else "")
+
+
+def place_in(key: str, spec: ParamSpec, values: Dict[str, Any]) -> Place:
+    """A drive's place from an instrument's values by name as a look read them (the Lab panel's, lab_status's, a
+    run's snapshot): one missing, or read as an error, is not known. The Lab panel once drew a field set to 0 T at
+    1.95 T as safe, by its set point alone, while lab_status called it away (Sam, 2026-12-23)."""
+    setting = values.get(spec.name)
+    if isinstance(setting, str) and spec.numeric or isinstance(setting, str) and setting.startswith("ERROR"):
+        setting = None
+    there = values.get(spec.readback) if spec.readback else None
+    return place_of(key, spec, setting, there, "" if there is not None else "not read")
 
 
 def drive_place(gate: Any, inst: Any, spec: ParamSpec) -> Place:
@@ -1051,8 +1082,9 @@ class SafetyGate:
 
     def alarm_open(self, inst: Instrument) -> Optional[str]:
         """Why nothing automatic drives this instrument now, in words, or None: an alarm on it or one of its drives that
-        nobody has said Got it to (a guard's trip, an interlock that failed, a wait that gave up: Monitor.open_on), or,
-        where the lab config says auto_after_trip: never, a trip of one of its drives on the sample that is in. Then
+        nobody has said Got it to (a guard's trip, an interlock that failed, a wait that gave up, a lab watch that sent
+        one of its drives to safe: Monitor.open_on), or, where the lab config says auto_after_trip: never, a trip of
+        one of its drives on the sample that is in. Then
         auto mode, the project envelope and a queue's approval don't cover its changes: a person approves each, on a
         card that says which alarm (a trip at 12.05 V, then a plan and a 3 V step on the same gate went unasked, the
         alarm still waiting for a person: Sam, 2026-12-23). The lab owner decided it so (2026-12-23)."""
@@ -1063,8 +1095,10 @@ class SafetyGate:
                 found = list(self.open_alarms(keys))
             except Exception:
                 found = []
-            said += ["%s (%s %s)" % (a.text, "up since" if a.cleared is None else "went up at",
-                                     _day_clock(a.raised)) for a in found]
+            said += ["%s (%s %s%s)" % (a.text, "up since" if a.cleared is None else "went up at", _day_clock(a.raised),
+                                       "; its watch sent %s to safe" % ", ".join(k for k in a.acted if k in keys)
+                                       if a.key not in keys and getattr(a, "acted", None) else "")
+                     for a in found]
         else:
             said += ["%s (%s)" % (text, _day_clock(when)) for k, (kind, text, when) in self._unheard.items()
                      if k in keys]
@@ -1311,8 +1345,13 @@ class SafetyGate:
 
     def action_covered(self, key: str) -> bool:
         """An action that drives the sample (instr.action), started by a scan of the queue running now whose card
-        showed it: the queue's approval covers it, so the scan doesn't ask again in the night."""
-        return getattr(self._queued, "on", False) and key in self.queue_actions
+        showed it: the queue's approval covers it, so the scan doesn't ask again in the night. Not while its instrument
+        has an alarm nobody has said Got it to (alarm_open), as the queue's approval doesn't cover its levels then: a
+        waveform started under it after a trip while each level change asked (review of 0.3.61)."""
+        if not (getattr(self._queued, "on", False) and key in self.queue_actions):
+            return False
+        inst = self.lab.instruments.get(key.split(".")[0])
+        return inst is None or not self.alarm_open(inst)
 
     @contextmanager
     def preapproved(self, grants: Dict[str, Allowed], planned: Iterable[str] = (),
@@ -2012,10 +2051,13 @@ class SafetyGate:
                 if no_further(self.lab, lock, value):
                     continue
                 now = where.words() if where is not None else "unknown"
-                first = ("wait until %s.%s is at %s (it is on its way there)" % (
-                    lock.drive.split(".")[0], where.spec.readback, where.spec.show(where.spec.safe))
-                    if where is not None and where.lagging() and not where.unread
-                    else "bring %s to safe first" % lock.drive)
+                lags = where is not None and where.lagging() and where.known
+                # a field held up by a rate of 0 is never on its way: waiting for it would be waiting for nothing
+                stuck = self._no_rate(self.lab.resolve(lock.drive)[0], where.spec) if lags else None
+                first = ("bring %s to safe first, which it can't come to now: %s" % (lock.drive, stuck) if stuck
+                         else "wait until %s.%s is at %s (it is on its way there)" % (
+                             lock.drive.split(".")[0], where.spec.readback, where.spec.show(where.spec.safe))
+                         if lags else "bring %s to safe first" % lock.drive)
                 if dep is not None:
                     return ("interlock: %s (now %s) needs %s; switching %s to %s would take %s to %s (%s.%s), which "
                             "breaks it, so %s, or set %s.%s where it holds" % (
@@ -2808,11 +2850,17 @@ class SafetyGate:
             if isinstance(reading, (int, float)) and lim is not None and lim[0] > 0 and \
                     abs(reading) < lim[0] * CLIPPED:
                 return None
-            try:   # as the instrument reads it where it can: what Kelvin last set is stale after a raw *RST, and two
-                # lines of one card once said 100 µA and 1 nA for one compliance (Alex, 2026-12-23)
-                level = inst.read(name) if lspec.get_cmd is not None or name not in inst._last else inst._last[name]
+            if isinstance(reading, (int, float)) and abs(reading) < g.max_abs * CLIPPED * CLIPPED:
+                return None   # too far under the guard for any limit near it to hold it there: nothing asked
+            # as the instrument reads it where it can: what Kelvin last set is stale after a raw *RST, and two lines of
+            # one card once said 100 µA and 1 nA for one compliance (Alex, 2026-12-23). A read that fails falls back
+            # on what Kelvin last set, never on no limit: that turned the pinned-at-compliance trip off for the step
+            try:
+                level = inst.read(name)
             except Exception:
-                return None
+                level = None
+            if not _number(level):
+                level = inst._last.get(name)
         if not isinstance(level, (int, float)) or isinstance(level, bool) or not math.isfinite(level) or level <= 0 \
                 or not g.max_abs * CLIPPED <= level <= g.max_abs * (1 + 1e-9):
             return None
@@ -3155,6 +3203,13 @@ class SafetyGate:
         where = self.place(inst, spec)
         if not where.lagging():
             return None
+        there = where.words().split(", ", 1)[-1] + (" now" if where.known else "")
+        stuck = self._no_rate(inst, spec)
+        if stuck:   # held up by a rate of 0, it never gets there: said, never "on its way", nor waited for (a reset
+            # waited for a field that couldn't move, and the interlock's refusal said to wait: review of 0.3.61)
+            return Result(not wait, "no-change" if not wait else "refused", key, value=spec.safe, before=spec.safe,
+                          message="%s already set to %s, its safe value, but %s (%s)" % (
+                              key, spec.show(spec.safe), stuck, there))
         if wait and not where.unread:
             stop = self._wait(inst, spec, where.reading, spec.safe, watch=False, gen=self._stop_gen)
             if stop is not None:
@@ -3162,8 +3217,7 @@ class SafetyGate:
             return Result(True, "set", key, value=spec.safe, before=spec.safe, message="%s.%s reached %s (%s was "
                           "already set there)" % (inst.name, spec.readback, spec.show(spec.safe), key))
         return Result(True, "no-change", key, value=spec.safe, before=spec.safe, message=(
-            "%s already set to %s, its safe value, and on its way there (%s now)" % (
-                key, spec.show(spec.safe), where.words().split(", ", 1)[-1])))
+            "%s already set to %s, its safe value, and on its way there (%s)" % (key, spec.show(spec.safe), there)))
 
     def _hold(self, inst: Instrument, spec: ParamSpec, why: str) -> Optional[Result]:
         """A set point the instrument ramps to by itself stays where its reading is: the ramp stops there. One already

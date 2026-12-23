@@ -2697,6 +2697,9 @@ class ScriptRun:
         # an experiment's rows are its own (kelvin's record), never Kelvin's from its settings and readings
         self.explicit = prep.found.experiment
         self.kinds: Dict[str, str] = {}             # its recorded columns, each scalar, trace, image or text
+        # each recorded column's reading or setting (kelvin's record says which, by the object: lab.get, lab.set), or
+        # None once two rows said two: its assessment reads them against the lab's interlocks and watches (_keyed)
+        self.sourced: Dict[str, Optional[str]] = {}
         self.axes: Optional[List[str]] = None       # its axes, as it named them (kelvin's columns)
         # an experiment's live inputs, as they are now: a person or the chat changes them while it runs (set_live)
         self.live: Dict[str, Any] = dict(prep.live)
@@ -3254,6 +3257,9 @@ class ScriptRun:
                 row[key], kind = value, "text" if isinstance(value, str) else "scalar"
                 if _number(value):
                     self._take_unit(key, sources.get(key))
+                    src = sources.get(key)
+                    if isinstance(src, str) and self.sourced.setdefault(key, src) != src:
+                        self.sourced[key] = None
             self.kinds.setdefault(key, kind)
         if self.rec is not None:
             if self.record_trouble is not None:
@@ -4007,6 +4013,14 @@ class ScriptRun:
             report.warnings.append(self.record_trouble)
         if out.lost():
             report.warnings.append(out.lost())
+        try:   # its own readings against the lab's interlocks and watches, as a plan's (engine.breaches): a held field
+            # past "T_sample < 10" once said nothing here, while the same sweep as a plan warned (review of 0.3.61)
+            from .engine import breaches
+            snaps = getattr(self.rec, "snapshots", None) or {}
+            report.warnings.extend(breaches(lab, self._keyed(), snaps.get("start") or {}, snaps.get("end") or {},
+                                            reason or ""))
+        except Exception:
+            pass
         if self.outlived:
             report.warnings.append(
                 "its process (pid %s) was still there %s after Kelvin ended it: a call stuck in a maker's driver can "
@@ -4090,7 +4104,8 @@ class ScriptRun:
         "its drives ended at safe: smu.output off, smu.V 0 V" only when each was read and is at safe; else those away
         from safe, those the lab holds where they are (safe_actions: hold), and those that couldn't be read, each
         named. A drive Kelvin couldn't read is never called safe ("ended at safe: " once said so of a held smu.V at
-        1 V whose instrument had stopped answering)."""
+        1 V whose instrument had stopped answering). Where each is goes by its place (gate.Place): a field the
+        script's own finally set to 0 T, still at 1.95 T, ended away, never "at safe" (review of 0.3.61)."""
         safe: List[str] = []
         away: List[str] = []
         held: List[str] = []
@@ -4098,19 +4113,22 @@ class ScriptRun:
         for key in self.touched:
             try:
                 inst, spec = self.lab.resolve(key)
-                now = self.gate._current(inst, spec)
+                where = self.gate.place(inst, spec)
             except Exception:
-                now, spec = None, None
-            if now is None or spec is None:
+                where = None
+            if where is None or where.set is None:
                 unread.append(key + (" (held, as the lab says)" if self.lab.config.safe_actions.get(key) == "hold"
                                      else ""))
                 continue
-            if spec.distance(now) <= 0:
-                safe.append("%s %s" % (key, spec.show(now)))
-            elif self.lab.config.safe_actions.get(key) == "hold":
-                held.append("%s held at %s" % (key, spec.show(now)))
+            if not where.away():
+                safe.append(where.said())
+            elif where.lagging() and not where.known:   # set to safe, its reading can't be had: not known
+                unread.append("%s.%s" % (key.split(".")[0], where.spec.readback))
+            elif self.lab.config.safe_actions.get(key) == "hold" and not where.lagging():   # (one on its way to safe
+                # isn't held: the script's own clean-up sent it there)
+                held.append("%s held at %s" % (key, where.said()[len(key) + 1:]))
             else:
-                away.append("%s %s" % (key, spec.show(now)))
+                away.append(where.said())
         if not (away or held or unread):
             return "its drives ended at safe: " + ", ".join(safe) if safe else ""
         parts = ["its drives ended away from safe: " + ", ".join(away)] if away else []
@@ -4123,14 +4141,24 @@ class ScriptRun:
             parts.append("at safe: " + ", ".join(safe))
         return "; ".join(parts)
 
+    def _keyed(self) -> List[Dict[str, Any]]:
+        """Its rows with each recorded column also under the reading or setting it records (sourced): an experiment's
+        T=lab.get("tc.T_sample") is tc.T_sample to the lab's interlocks and watches. Kelvin's own rows are keyed so."""
+        named = {col: src for col, src in self.sourced.items() if src}
+        if not named:
+            return self.rows
+        return [dict(row, **{src: row[col] for col, src in named.items() if col in row and src not in row})
+                for row in self.rows]
+
     def _left_on(self) -> List[str]:
+        """The drives it touched that are away from safe as it ends, by their place (gate.Place): a field its last
+        line set to 0 T, still ramping down, is left on too."""
         out = []
         for key in self.touched:
             try:
-                inst, spec = self.lab.resolve(key)
-                now = self.gate._current(inst, spec)
-                if now is not None and spec.distance(now) > 0:
-                    out.append("%s %s" % (key, spec.show(now)))
+                where = self.gate.place(*self.lab.resolve(key))
+                if where.set is not None and where.away():
+                    out.append(where.said())
             except Exception:
                 continue
         return out

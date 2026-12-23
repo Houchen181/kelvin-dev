@@ -3,17 +3,24 @@
 keep everything automatic off their instrument (gate.alarm_open), each checked on every path a change can take (a
 single change, a raw command and a raw chain, a plan, a queue, auto mode), with the journeys that found them and a
 test per finding."""
+import json
 import re
+import sys
+from pathlib import Path
 
 import pytest
 
 from labharness import EventLog, RunEngine, RunStore, SafetyGate, ScriptedApprover
 from simlab import build_virtual_lab
+from test_script_runs import _python, folder, run, write  # noqa: F401 (fixtures)
 
 WARM = "plan: warm\nsetup: {tc.heater_range: high}\nsweep: {tc.setpoint: {from: 12, to: 15, step: 3}}\nsettle: 1\n" \
        "measure: [tc.T_sample]\n"
 GATE = "plan: recheck_gate\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 0, to: 3, step: 1.5}}\nsettle: 1\n" \
        "measure: [smu.I]\nafter: {smu.V: 0, smu.output: off}\n"
+WARM_SCRIPT = "from kelvin import lab\nlab.set('tc.heater_range', 'high')\nlab.set('tc.setpoint', 15, wait=False)\n"
+GATE_SCRIPT = "from kelvin import lab\nlab.set('smu.output', 'on')\nlab.set('smu.V', 3)\nlab.set('smu.V', 0)\n" \
+              "lab.set('smu.output', 'off')\n"
 
 
 class Recorder:
@@ -36,7 +43,7 @@ def bare(lab, answers=(), tmp_path=None):
     return gate, approver
 
 
-def runtime(tmp_path, approver=None, pin=True):
+def runtime(tmp_path, approver=None, pin=True, scripts=None):
     pytest.importorskip("mcp")
     from labharness.accounts import OwnerPin
     from labharness.agent.runtime import LabRuntime
@@ -44,7 +51,28 @@ def runtime(tmp_path, approver=None, pin=True):
     if pin:
         rt.owner = OwnerPin(tmp_path / "home")
         rt.owner.set("2468")
+    if scripts is not None:   # the test's scripts folder (test_script_runs.folder)
+        rt.scripts_folders = lambda: [str(scripts)]
+        rt.scripts_python = lambda: sys.executable
+        rt.auto_report = "off"
     return rt
+
+
+def script_run(lab, gate, folder, tmp_path, code, name="warm.py"):
+    """A lab script run as run_script runs it, through this gate: (it went, what was said). Refused or declined at
+    its card: it never ran."""
+    from labharness import scriptrun
+    write(folder, name, code)
+    prep = scriptrun.prepare(lab, name, [folder], choose_python=_python)
+    request, grants, problems = scriptrun.approval(gate, prep)
+    if problems:
+        return False, "; ".join(problems)
+    if not gate.ask(request):
+        return False, "declined"
+    job = scriptrun.ScriptRun(gate, prep, RunStore(tmp_path / "runs"), grants,
+                              set(prep.found.unknown) | set(prep.found.libraries))
+    report = job.execute()
+    return report.status == "done", report.message
 
 
 # ------------------------------------------------------------------- the drive states of magnet.B
@@ -131,6 +159,36 @@ def test_one_place_for_the_field_on_every_path(path, state, auto):
         assert not any("tc.setpoint" in str(c) and "15 K" in str(c) for c in cards) or state in SAFE_ONLY, cards
 
 
+@pytest.mark.parametrize("auto", [False, True], ids=["ask", "auto"])
+@pytest.mark.parametrize("state", list(STATES))
+@pytest.mark.parametrize("path", ["queue", "script"])
+def test_one_place_for_the_field_on_the_queue_and_script_paths(tmp_path, folder, path, state, auto):
+    """The same matrix on the two paths a bare gate can't take (review of 0.3.61): a queue, whose card and night
+    decide by the queue's foresight (engine.interlock_problems), and a lab script, each of whose settings goes through
+    the gate. Only a field at 0 T and there lets the warm-up go."""
+    if path == "queue":
+        rt = runtime(tmp_path, Recorder(True))
+        lab, gate = rt.lab, rt.gate
+    else:
+        lab = build_virtual_lab(seed=1)
+        gate, _ = bare(lab, [True] * 20)
+    STATES[state](lab, gate)
+    gate.auto = auto
+    if path == "queue":
+        rt.queue_add(WARM)
+        said = rt.queue_start()
+        if rt._queue_thread is not None:
+            rt._queue_thread.join(120)
+        item = rt.queue.items[0]
+        went, said = item.status == "done", "%s; %s" % (said, item.message)
+    else:
+        went, said = script_run(lab, gate, folder, tmp_path, WARM_SCRIPT)
+    assert went == (state in SAFE_ONLY), (path, state, said)
+    if state not in SAFE_ONLY:
+        assert "interlock" in said and "magnet.B" in said, said
+        assert lab.read("tc", "setpoint") < 10, said
+
+
 def test_sams_journey_bring_to_safe_then_warm_in_auto_mode():
     """F004, F012 (Sam): magnet at 2 T, Bring to safe ('ramping, ~10.0 min'), then in auto mode heater_range low and
     setpoint 15 K: 'auto-approved (auto mode: tc.setpoint stays within 5% of the way from safe to its limit)'. The
@@ -167,8 +225,13 @@ def test_lab_status_the_monitor_and_the_portal_agree_with_the_gate(tmp_path):
     assert where.away() and where.lagging() and where.words() == "0 T, magnet.B_actual 1.95 T"
     status = rt.lab_status()
     assert re.search(r"away from safe now: [^;]*magnet\.B 0 T \(B_actual 1\.95 T", status), status
-    rows = {r["name"]: r for r in rt.ui_state()["status"]["magnet"]}
+    state = rt.ui_state(["magnet"])
+    rows = {r["name"]: r for r in state["status"]["magnet"]}
     assert rows["B"]["away"] and rows["B_actual"]["away"], rows
+    # what the Lab panel and Home draw (instruments): the magnet active, its field away; it showed "safe" (review)
+    magnet = next(i for i in state["instruments"] if i["name"] == "magnet")
+    drives = {d["name"]: d for d in magnet["drives"]}
+    assert magnet["state"] == "active" and magnet["active"] == 1 and drives["B"]["away"], magnet
     assert any(line.startswith("magnet.B 0 T (B_actual 1.95 T") for line in rt.left_on()), rt.left_on()
 
 
@@ -195,6 +258,91 @@ def test_a_reading_that_cant_be_had_is_not_known_at_safe(tmp_path):
     where = rt.gate.place(*rt.lab.resolve("magnet.B"))
     assert where.away() and not where.known and "can't be read now" in where.words()
     assert "magnet.B 0 T (B_actual can't be read now (magnet.B_actual: no answer))" in rt.left_on(), rt.left_on()
+
+
+def test_a_reading_of_nan_is_not_known_at_safe(lab, make_gate):
+    """Review of 0.3.61: a field whose reading was NaN counted as at 0 T (abs(nan - 0) > tol is False), and a warm-up
+    past its interlock went through: 'tc.setpoint 1.6 K → 15 K (approved)'. NaN is a reading that can't be had."""
+    from labharness.gate import place_of
+    spec = lab.resolve("magnet.B")[1]
+    where = place_of("magnet.B", spec, 0.0, float("nan"))
+    assert where.away() and not where.known and where.words() == "0 T, magnet.B_actual can't be read now (it reads nan)"
+    assert place_of("magnet.B", spec, float("nan"), 0.0).away()   # nor a set point that reads NaN
+    gate, approver = make_gate([True] * 3)
+    inst = lab.instruments["magnet"]
+    own = inst.read
+    inst.read = lambda param, *a, **k: float("nan") if param == "B_actual" else own(param, *a, **k)
+    assert gate.set("tc", "heater_range", "high").ok   # its set point (1.6 K) holds the interlock
+    r = gate.set("tc", "setpoint", 15, wait=False)
+    assert r.action == "refused", r.message
+    assert "interlock: magnet.B (now 0 T, magnet.B_actual can't be read now (it reads nan))" in r.message, r.message
+    assert lab.read("tc", "setpoint") < 10
+
+
+def warm_sample(rt, setpoint=30, s=30):
+    """The sample warmed at the front panel (nothing through the gate)."""
+    tc = rt.lab.instrument("tc")
+    tc.write("heater_range", "high")
+    tc.write("setpoint", setpoint)
+    rt.lab.clock.sleep(s)
+
+
+def test_one_failed_read_of_the_field_is_no_interlock_alarm(tmp_path):
+    """Review of 0.3.61: the field never moved (0 T), the sample warm, and one magnet.B_actual read that timed out was
+    taken for a field up: 'Interlock: magnet.B is at 0 T, which needs tc.T_sample < 10', the running work stopped and
+    auto mode kept off the magnet until Got it. A set point read that fails is skipped; a reading that fails, its set
+    point at safe, now waits as a busy condition does, and only one unread past INTERLOCK_UNREAD_S is taken as away,
+    its alarm saying the reading failed."""
+    from labharness.monitor import INTERLOCK_UNREAD_S
+    rt = runtime(tmp_path)
+    warm_sample(rt)
+    assert rt.lab.read("tc", "T_sample") > 10 and rt.lab.read("magnet", "B") == 0
+    inst = rt.lab.instruments["magnet"]
+    own, fails = inst.read, {"on": True}
+
+    def read(param, *a, **k):
+        if param == "B_actual" and fails["on"]:
+            raise RuntimeError("timeout")
+        return own(param, *a, **k)
+    inst.read = read
+    gen = rt.gate.stop_generation
+    rt.monitor.tick()
+    assert not [a for a in rt.monitor.alarms if a.kind == "interlock"], [a.text for a in rt.monitor.alarms]
+    assert rt.gate.stop_generation == gen and rt.gate.alarm_open(inst) is None
+    fails["on"] = False   # it reads again: the round after is checked as ever, and the field is at 0 T
+    rt.lab.clock.sleep(INTERLOCK_UNREAD_S / 2)
+    rt.monitor.tick()
+    fails["on"] = True
+    rt.lab.clock.sleep(INTERLOCK_UNREAD_S / 2 + 5)
+    rt.monitor.tick()   # unread again, and only since now: not yet
+    assert not [a for a in rt.monitor.alarms if a.kind == "interlock"], [a.text for a in rt.monitor.alarms]
+    rt.lab.clock.sleep(INTERLOCK_UNREAD_S + 5)
+    rt.monitor.tick()   # unread for longer than the monitor waits: not known to be at safe, so checked
+    alarm = next(a for a in rt.monitor.alarms if a.kind == "interlock")
+    assert alarm.text.startswith("Interlock: magnet.B is at 0 T, its magnet.B_actual not read (timeout for "), \
+        alarm.text
+
+
+def test_a_field_held_up_by_a_rate_of_0_is_never_on_its_way(lab, make_gate):
+    """Review of 0.3.61: with magnet.rate at 0 the field can't come down, yet a second Bring to safe said 'on its way
+    there', the interlock's refusal said to wait for it, and a raw *RST waited for a field that could never arrive."""
+    gate, approver = make_gate([True] * 6)
+    gate.set("magnet", "rate", 0.5)
+    gate.set("magnet", "B", 2.0)
+    assert gate.set("magnet", "rate", 0).ok
+    gate.all_to_safe("human")
+    said = [r.message for r in gate.all_to_safe("human") if r.target == "magnet.B"]
+    assert said == ["magnet.B already set to 0 T, its safe value, but magnet.rate is 0 T/min, so magnet.B can't move: "
+                    "set magnet.rate first (magnet.B_actual 2 T now)"], said
+    assert gate.set("tc", "heater_range", "high").ok
+    r = gate.set("tc", "setpoint", 15, wait=False)
+    assert r.action == "refused" and "on its way" not in r.message, r.message
+    assert r.message.endswith("so bring magnet.B to safe first, which it can't come to now: magnet.rate is 0 T/min, "
+                              "so magnet.B can't move: set magnet.rate first"), r.message
+    t0 = lab.clock.now()
+    r = gate.raw("magnet", "*RST")
+    assert not r.ok and "set magnet.rate first" in r.message and lab.clock.now() - t0 < 60, r.message
+    assert lab.read("magnet", "B_actual") == pytest.approx(2.0, abs=0.01)
 
 
 def test_bring_to_safe_says_the_field_is_still_on_its_way_and_a_reset_waits_for_it(lab):
@@ -237,19 +385,21 @@ def auto_path(path, rt):
         said = rt.queue_start()
         if rt._queue_thread is not None:
             rt._queue_thread.join(120)
+    elif path == "script":   # one of Kelvin's own, which auto mode runs fenced without a card (scriptrun.auto_cover)
+        rt.save_script("gate_step", GATE_SCRIPT)
+        said = rt.run_script("kelvin_scripts/gate_step.py")
     else:
         raise AssertionError(path)
-    gate.auto = gate.auto   # (nothing)
     return len(rt.approver.informed) > informed, said
 
 
 @pytest.mark.parametrize("alarm", ["none", "open trip", "acknowledged"])
-@pytest.mark.parametrize("path", ["set_value", "raw", "raw chain", "plan", "queue"])
-def test_an_open_alarm_keeps_auto_mode_off_its_instrument_on_every_path(tmp_path, path, alarm):
+@pytest.mark.parametrize("path", ["set_value", "raw", "raw chain", "plan", "queue", "script"])
+def test_an_open_alarm_keeps_auto_mode_off_its_instrument_on_every_path(tmp_path, folder, path, alarm):
     """The class of F048 (Sam): after a trip at 12.05 V nobody had said Got it to, a plan and a 3 V step on the same
     gate went auto-approved. Whatever the path, an open alarm leaves the change to a person, on a card that names the
     alarm; once someone says Got it, auto mode covers it again (the owner's decision, 2026-12-23)."""
-    rt = runtime(tmp_path, Recorder(True))
+    rt = runtime(tmp_path, Recorder(True), scripts=folder)
     if alarm != "none":
         trip(rt.gate)
         found = [a for a in rt.monitor.alarms if a.kind == "trip" and a.key == "smu.V"]
@@ -316,6 +466,67 @@ def test_a_queues_approval_and_the_envelope_dont_cover_an_instrument_with_an_ope
     assert r.action == "declined" and "smu has an alarm nobody has said Got it to yet" in str(approver.requests[-1])
 
 
+def test_a_queues_approved_action_asks_on_an_instrument_with_an_open_alarm(lab, make_engine):
+    """Review of 0.3.61: a queue's approval of an action that drives the sample (a waveform started) still started it
+    after a trip on its instrument nobody had said Got it to, while each of its level changes asked. The scan's card
+    asks, naming the alarm; after Got it the queue's approval covers it again."""
+    from labharness.cards import Action
+    engine, gate, approver = make_engine([True, True, False])
+    trip(gate)
+    lab.instruments["smu"].card.actions["arm"] = Action("arm", ["ARM"], "Arm the source's trigger", drives=True)
+    gate.queue_actions = frozenset({"smu.arm"})
+    with gate.standing({}):
+        assert not gate.action_covered("smu.arm")
+        report = engine.run("plan: armed\nsetup: { smu.arm: run }\nmeasure: [smu.I]\n")
+    assert report.status == "declined", report.message
+    card = str(approver.requests[-1])
+    assert "smu.arm" in card and "smu has an alarm nobody has said Got it to yet: smu.V tripped" in card, card
+    gate.got_it()
+    with gate.standing({}):
+        assert gate.action_covered("smu.arm")
+
+
+def test_a_watch_that_sent_a_drive_to_safe_keeps_auto_mode_off_it(tmp_path):
+    """Review of 0.3.61: the lab watch on tc.T_sample switched laser.emission off at 30 K and stopped the run, but its
+    alarm (keyed on the reading) was no open alarm of the laser's: auto mode switched the emission on again at once,
+    'laser.emission off → on (auto-approved)', the alarm still up. The sim lab's 'auto: never' on the laser hid it."""
+    rt = runtime(tmp_path, Recorder(True))
+    laser = rt.lab.instruments["laser"]
+    laser.config.auto.clear()
+    gate = rt.gate
+    assert gate.set("laser", "emission", True).ok and gate.set("laser", "shutter", True).ok
+    assert gate.set("laser", "power", 5).ok
+    warm_sample(rt)
+    rt.monitor.tick()
+    rt.lab.clock.sleep(11)   # the watch's 10 s
+    rt.monitor.tick()
+    assert rt.monitor.safe_done(30)
+    alarm = next(a for a in rt.monitor.alarms if a.kind == "reading" and a.key == "tc.T_sample")
+    assert rt.lab.read("laser", "emission") is False and not alarm.acknowledged
+    opened = gate.alarm_open(laser)
+    assert opened and "tc.T_sample = " in opened and "its watch sent laser.emission to safe" in opened, opened
+    rt.set_approval_mode("auto", "human", pin="2468")
+    asked = len(rt.approver.requests)
+    r = gate.set("laser", "emission", True)
+    assert not r.message.endswith("(auto-approved)"), r.message
+    card = rt.approver.requests[asked]
+    assert "laser has an alarm nobody has said Got it to yet: tc.T_sample = " in str(card), card
+    assert rt.acknowledge_alarm(alarm.id, "Sam")
+    assert gate.alarm_open(laser) is None
+    from labharness.monitor import Alarm   # kept across a restart: alarms.json has what it acted on
+    assert Alarm.restore(alarm.view()).acted == ["laser.emission"]
+
+
+def test_a_queue_card_says_an_open_alarm_takes_its_instrument_from_the_approval(tmp_path):
+    """Review of 0.3.61: an open alarm (a wait that gave up, too) takes an instrument's changes from a queue's
+    approval, so a night's later items on it ask a person; the card said only that a trip or an interlock pauses it."""
+    from labharness.agent.runtime import ALARM_UNCOVERED
+    rt = runtime(tmp_path, Recorder(False))
+    rt.queue_add(GATE)
+    assert rt.queue_start().startswith("declined"), rt.queue.items
+    assert ALARM_UNCOVERED in rt.approver.requests[-1].items, rt.approver.requests[-1]
+
+
 # ------------------------------------------------------------------- the PIN
 
 def test_auto_mode_needs_the_owners_pin_and_lab_status_says_so(tmp_path):
@@ -332,6 +543,18 @@ def test_auto_mode_needs_the_owners_pin_and_lab_status_says_so(tmp_path):
         rt2.set_approval_mode("auto", "human")
     assert rt2.set_approval_mode("auto", "human", pin="2468")["mode"] == "auto"
     assert "owner's PIN" not in rt2.lab_status()
+
+
+def test_removing_the_owners_pin_turns_auto_mode_off(tmp_path):
+    """Review of 0.3.61: the owner set PIN 2468, turned auto mode on, then removed the PIN in Settings; auto mode went
+    on approving with no PIN, and lab_status said both 'approvals: auto mode' and 'auto mode can't be turned on'."""
+    rt = runtime(tmp_path)
+    rt.set_approval_mode("auto", "human", pin="2468")
+    assert rt.set_owner_pin("", old="2468", by="human (portal)") is False
+    assert not rt.gate.auto
+    status = rt.lab_status()
+    assert "approvals: auto mode" not in status and "no lab owner's PIN is set: auto mode can't be turned on" in status
+    assert any(e.get("type") == "approval_mode" and e.get("mode") == "ask" for e in rt.gate.log.events())
 
 
 # ------------------------------------------------------------------- cards
@@ -407,6 +630,30 @@ def test_stale_compliance_after_a_raw_reset_is_never_on_a_card(lab, make_gate):
     assert "holds smu.I there" not in card and "smu.compliance_I at 100 µA (as it is now)" in card, card
 
 
+def test_a_compliance_that_cant_be_read_still_trips_a_guard_pinned_at_it(lab, make_gate):
+    """Review of 0.3.61: the compliance read fresh for each guarded step (F013) turned the pinned-at-compliance trip
+    off for any step whose read failed (a busy GPIB bus): None, no limit. It falls back on what Kelvin last set. And
+    a reading far under the guard asks nothing of the instrument."""
+    gate, approver = make_gate([])
+    smu = lab.instruments["smu"]
+    smu.write("compliance_I", 1e-9)   # under the lab's 1 nA guard on smu.I
+    own, asked = smu.read, []
+
+    def read(param, *a, **k):
+        if param == "compliance_I":
+            asked.append(param)
+            raise TimeoutError("the GPIB bus is busy")
+        return own(param, *a, **k)
+    smu.read = read
+    spec = smu.spec("V")
+    trip = gate._guard_trip(smu, spec, seen={"smu.I": 1e-9})   # pinned at its compliance
+    assert trip is not None and trip[1] == 1e-9, trip
+    from labharness.labconfig import Guard
+    smu.config.guards["V"] = [Guard("smu", "I", 1e-6)]   # 1 µA: 50 nA is far under it, whatever the compliance
+    del asked[:]
+    assert gate._guard_trip(smu, spec, seen={"smu.I": 5e-8}) is None and asked == [], asked
+
+
 def test_a_reset_is_refused_while_only_moves_toward_safe_go(lab, make_gate):
     """F054 (Alex): a script's *RST went out while its run was stopping and raised compliance_I from its safe 1 nA to
     100 µA without asking, though a stopping script's clean-up lets only moves toward safe through."""
@@ -417,6 +664,126 @@ def test_a_reset_is_refused_while_only_moves_toward_safe_go(lab, make_gate):
     assert r.action == "refused" and "only moves toward safe go now" in r.message, r.message
     assert lab.read("smu", "compliance_I") == pytest.approx(1e-9)
     assert gate.raw("smu", "*RST").ok   # otherwise as before
+
+
+STOPPING_RESET = """
+import time
+from kelvin import lab
+
+lab.set("smu.compliance_I", 1e-9)
+try:
+    while True:
+        time.sleep(0.1)
+finally:
+    lab.raw("smu", "*RST")
+"""
+
+
+def test_a_stopping_scripts_own_reset_is_refused(lab, folder, tmp_path):
+    """F054 as Alex met it: the script's own finally sends *RST as a Stop ends its run (ScriptRun._quiet), which let
+    only moves toward safe through, and the reset raised compliance_I to its power-on 100 µA, unasked."""
+    write(folder, "reset_on_stop.py", STOPPING_RESET)
+    gate, request, report = run(lab, folder, tmp_path, "reset_on_stop.py", stop_after=1.5)
+    assert report.status == "aborted" and "stop requested" in report.message, report.message
+    assert lab.read("smu", "compliance_I") == pytest.approx(1e-9)
+    log = [json.loads(x) for x in (Path(report.path) / "commands.jsonl").read_text(encoding="utf-8").splitlines()]
+    reset = [e for e in log if e.get("command") == "*RST"]
+    assert reset and reset[0]["action"] == "refused" and "only moves toward safe go now (the script's run is " \
+        "stopping" in reset[0]["message"], reset
+
+
+LAGGING_SCRIPT = """
+from kelvin import lab
+
+lab.set("magnet.rate", 0.5)
+lab.set("magnet.B", 2.0)
+try:
+    if FAIL:
+        raise RuntimeError("the script failed")
+finally:
+    lab.set("magnet.B", 0, wait=False)
+"""
+
+
+def test_a_scripts_end_takes_a_field_still_ramping_down_for_away(lab, folder, tmp_path):
+    """Review of 0.3.61: a script set magnet.B to 2 T and its own finally set it to 0 T, so Kelvin had nothing to
+    bring back; its end said 'its drives ended at safe: magnet.B 0 T' with the field at ~2 T, and a script ending
+    'done' left the ramping field out of what it left on. Both go by the drive's place, as lab_status does."""
+    write(folder, "lagging.py", "FAIL = True\n" + LAGGING_SCRIPT)
+    gate, request, report = run(lab, folder, tmp_path, "lagging.py")
+    assert report.status == "aborted", report.message
+    assert "its drives ended away from safe: " in report.message, report.message
+    assert re.search(r"magnet\.B 0 T \(magnet\.B_actual 1\.\d+ T\)", report.message), report.message
+    assert not re.search(r"at safe: [^;]*magnet\.B 0 T", report.message), report.message
+    lab.clock.sleep(600)   # it comes down
+    write(folder, "lagging_done.py", "FAIL = False\n" + LAGGING_SCRIPT)
+    gate, request, report = run(lab, folder, tmp_path, "lagging_done.py")
+    assert report.status == "done", report.message
+    assert any(re.match(r"magnet\.B 0 T \(magnet\.B_actual [12](\.\d+)? T\)$", x) for x in report.left), report.left
+
+
+BREACH_SCRIPT = """
+import time
+from kelvin import lab, record
+
+lab.set("magnet.rate", 0.5)
+lab.set("magnet.B", -0.874)
+time.sleep(WARMING)          # the sample warms meanwhile, at the front panel
+lab.set("smu.output", "on")
+for v in (0.1, 0.2, 0.3):
+    record(V=lab.set("smu.V", v), T=lab.get("tc.T_sample"), B=lab.get("magnet.B"))
+lab.set("smu.V", 0)
+lab.set("smu.output", "off")
+"""
+
+
+def test_a_scripts_own_readings_past_an_interlock_are_in_its_assessment(lab, folder, tmp_path):
+    """Review of 0.3.61 (F087 on the script path): a lab script held magnet.B at -874 mT and recorded tc.T_sample past
+    10 K under 'T_sample < 10', no monitor running, and its assessment said nothing; the same sweep as a plan warned."""
+    import threading
+    import time
+
+    def warm(job):   # once the field is held: the sample warms at the front panel
+        end = time.monotonic() + 20
+        while lab.read("magnet", "B") != pytest.approx(-0.874) and time.monotonic() < end:
+            time.sleep(0.05)
+        tc = lab.instrument("tc")
+        tc.write("heater_range", "high")
+        tc.write("setpoint", 15)
+        lab.clock.sleep(30)
+        done.set()
+    done = threading.Event()
+    write(folder, "held_field.py", "WARMING = 3.0\n" + BREACH_SCRIPT)
+    gate, request, report = run(lab, folder, tmp_path, "held_field.py", during=(0.2, warm))
+    assert done.is_set() and report.status == "done", report.message
+    said = [w for w in report.warnings if w.startswith("interlock: magnet.B needs tc.T_sample < 10, but the run "
+                                                        "recorded tc.T_sample ")]
+    assert said and "while magnet.B was -874 mT" in said[0], (report.warnings, report.rows)
+
+
+def test_a_restarts_card_lists_a_field_still_ramping_down(tmp_path):
+    """Review of 0.3.61: after a restart while the magnet ramped down from Bring to safe (B 0 T, B_actual 1.5 T), the
+    incident card's 'as they were' line left magnet.B out (_away read the set point alone)."""
+    rt = runtime(tmp_path)
+    lagging(rt.lab, rt.gate)
+    magnet = rt.lab.instruments["magnet"]
+    assert any(re.match(r"magnet\.B 0 T \(magnet\.B_actual 1\.9\d T\)$", x)
+               for x in rt._away(magnet, magnet.card.drives)), rt._away(magnet, magnet.card.drives)
+
+
+def test_a_runs_report_takes_a_field_still_ramping_down_for_away(lab, tmp_path):
+    """Review of 0.3.61: a report decided 'away from safe' from the recorded set point alone: a sweep right after
+    Bring to safe (B 0 T, B_actual 1.9 T at its start) didn't list the field, and a run that left the field set to 0 T
+    but still at 1 T had nothing under 'Left changed'."""
+    from labharness.reports.collect import Collector
+    c = Collector(tmp_path, lab, lambda run_id: None, lambda: [], str)
+    start = {"magnet": {"B": 0.0, "B_actual": 1.9, "rate": 0.5}}
+    assert "magnet.B 0 T (B_actual 1.9 T)" in c._away(start), c._away(start)
+    there = {"magnet": {"B": 0.0, "B_actual": 0.0, "rate": 0.5}}
+    assert not any(x.startswith("magnet.B") for x in c._away(there)), c._away(there)
+    left = {"magnet": {"B": 0.0, "B_actual": 1.0, "rate": 0.5}}
+    assert c._changes(there, left) == ["magnet.B 0 T (B_actual 1 T)"], c._changes(there, left)
+    assert c._changes(start, left) == []   # it was on its way down when the run began: no change of the run's
 
 
 def test_a_laser_change_behind_a_closed_shutter_says_it_wont_reach_the_sample(lab, make_gate, make_engine):

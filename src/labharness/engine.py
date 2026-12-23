@@ -182,6 +182,72 @@ def rehearse_watches(engine: "RunEngine") -> None:
     engine.progress = look
 
 
+def breaches(lab: Any, rows: List[Dict[str, Any]], start: Dict[str, Any], end: Dict[str, Any],
+             reason: str = "") -> List[str]:
+    """What a run's own recorded readings show of the lab's interlocks and watches, in words for its assessment (a
+    plan's, a lab script's): the first point where an interlock's condition failed while its drive was away from safe
+    (by the drive's place in that row, else at the run's start or end: gate.Place), and the first where a lab watch's
+    reading left its range, unless that watch is what stopped it. A laser warmed the sample to 10.4 K with the field
+    held at -874 mT under "T_sample < 10", and the run said "no problems found" (Tomás, 2026-12-23: no monitor ran);
+    the same sweep as a lab script still did after that was fixed for plans (review of 0.3.61)."""
+    out: List[str] = []
+
+    def at(snap: Dict[str, Any], key: str) -> Any:
+        instr, _, param = key.partition(".")
+        v = (snap.get(instr) or {}).get(param) if isinstance(snap, dict) else None
+        return None if isinstance(v, str) else v
+
+    for lock in lab.config.interlocks:
+        cond = canonical(lab, lock.require.key)
+        if "the interlock on %s" % lock.drive in (reason or ""):
+            continue   # it is what stopped the run: said as such
+        try:
+            inst, spec = lab.resolve(lock.drive)
+        except KeyError:
+            continue
+        back = "%s.%s" % (inst.name, spec.readback) if spec.readback else ""
+        ends = [place_of(lock.drive, spec, at(s, lock.drive), at(s, back) if back else None)
+                for s in (start, end) if at(s, lock.drive) is not None]
+        for k, row in enumerate(rows, 1):
+            value = row.get(cond)
+            if not _num(value) or lock.require.check(lambda _i, _p: value)[0]:
+                continue
+            if lock.drive in row or back in row:
+                where = place_of(lock.drive, spec, row.get(lock.drive, at(start, lock.drive)), row.get(back),
+                                 "" if back in row else "not recorded")
+                up = where.set is not None and where.away()
+            else:
+                where = next((p for p in ends if p.away()), None)
+                up = where is not None
+            if not up:
+                continue
+            # where it was set says it, when that is away and its reading wasn't recorded (a script's own column)
+            shown = spec.show(where.set) if back not in row and lock.drive in row and \
+                spec.distance(where.set) > 0 else where.words()
+            out.append("interlock: %s needs %s, but the run recorded %s %s at point %d while %s was %s: the "
+                       "monitor brings %s to safe when it is watching (is it running?)" % (
+                           lock.drive, lock.require.text, cond, lab.resolve(cond)[1].show(value), k, lock.drive,
+                           shown, lock.drive))
+            break
+    for w in lab.config.watches:
+        key = canonical(lab, w["read"])
+        if "a watch" in (reason or "") and key in reason:
+            continue   # it is what stopped the run: said as such
+        for k, row in enumerate(rows, 1):
+            value = row.get(key)
+            if not _num(value):
+                continue
+            over = w.get("above") is not None and value > w["above"]
+            under = w.get("below") is not None and value < w["below"]
+            if over or under:
+                rspec = lab.resolve(key)[1]
+                out.append("the run recorded %s %s at point %d, %s the lab watch's %s" % (
+                    key, rspec.show(value), k, "above" if over else "below",
+                    rspec.show(w["above"] if over else w["below"])))
+                break
+    return out
+
+
 def _nothing() -> Any:
     import contextlib
     return contextlib.nullcontext()
@@ -1241,6 +1307,13 @@ class RunEngine:
             items = list(items) + forecast.action_lines(starting)
         if running or (items and plan.techniques):
             items = list(items) + techniques.lines(self.gate, plan)
+        # an action that drives the sample on an instrument whose alarm nobody has said Got it to: the card names the
+        # alarm (and a queue's yes doesn't cover it then: action_covered)
+        for name in dict.fromkeys([k.split(".")[0] for k in running + starting] + [
+                i for i, a in plan.trigger if self.lab.instruments[i].card.actions[a].drives]):
+            opened = self.gate.alarm_open(self.lab.instruments[name]) if name in self.lab.instruments else None
+            if opened and not any(opened in str(i) for i in items):
+                items = list(items) + [opened]
         if items:   # what would leave its readings empty or lagging, said before the yes, not after the run
             items = list(items) + forecast.closing() + self.unexcited(plan, (meta or {}).get("chain")) + [
                 t for t in told if " lags the step before it" in t] + list(notes)
@@ -1990,64 +2063,8 @@ class RunEngine:
 
     def breaches(self, rows: List[Dict[str, Any]], start: Dict[str, Any], end: Dict[str, Any],
                  reason: str = "") -> List[str]:
-        """What the run's own recorded readings show of the lab's interlocks and watches, in words for its assessment:
-        the first point where an interlock's condition failed while its drive was away from safe (by the drive's
-        place in that row, else at the run's start or end: gate.Place), and the first where a lab watch's reading
-        left its range, unless that watch is what stopped it. A laser warmed the sample to 10.4 K with the field held
-        at -874 mT under "T_sample < 10", and the run said "no problems found" (Tomás, 2026-12-23: no monitor ran)."""
-        lab = self.lab
-        out: List[str] = []
-
-        def at(snap: Dict[str, Any], key: str) -> Any:
-            instr, _, param = key.partition(".")
-            v = (snap.get(instr) or {}).get(param) if isinstance(snap, dict) else None
-            return None if isinstance(v, str) else v
-
-        for lock in lab.config.interlocks:
-            cond = canonical(lab, lock.require.key)
-            if "the interlock on %s" % lock.drive in (reason or ""):
-                continue   # it is what stopped the run: said as such
-            try:
-                inst, spec = lab.resolve(lock.drive)
-            except KeyError:
-                continue
-            back = "%s.%s" % (inst.name, spec.readback) if spec.readback else ""
-            ends = [place_of(lock.drive, spec, at(s, lock.drive), at(s, back) if back else None)
-                    for s in (start, end) if at(s, lock.drive) is not None]
-            for k, row in enumerate(rows, 1):
-                value = row.get(cond)
-                if not _num(value) or lock.require.check(lambda _i, _p: value)[0]:
-                    continue
-                if lock.drive in row or back in row:
-                    where = place_of(lock.drive, spec, row.get(lock.drive, at(start, lock.drive)), row.get(back))
-                    up = where.set is not None and where.away()
-                else:
-                    where = next((p for p in ends if p.away()), None)
-                    up = where is not None
-                if not up:
-                    continue
-                out.append("interlock: %s needs %s, but the run recorded %s %s at point %d while %s was %s: the "
-                           "monitor brings %s to safe when it is watching (is it running?)" % (
-                               lock.drive, lock.require.text, cond, lab.resolve(cond)[1].show(value), k, lock.drive,
-                               where.words(), lock.drive))
-                break
-        for w in lab.config.watches:
-            key = canonical(lab, w["read"])
-            if "a watch" in (reason or "") and key in reason:
-                continue   # it is what stopped the run: said as such
-            for k, row in enumerate(rows, 1):
-                value = row.get(key)
-                if not _num(value):
-                    continue
-                over = w.get("above") is not None and value > w["above"]
-                under = w.get("below") is not None and value < w["below"]
-                if over or under:
-                    rspec = lab.resolve(key)[1]
-                    out.append("the run recorded %s %s at point %d, %s the lab watch's %s" % (
-                        key, rspec.show(value), k, "above" if over else "below",
-                        rspec.show(w["above"] if over else w["below"])))
-                    break
-        return out
+        """breaches, for this engine's lab."""
+        return breaches(self.lab, rows, start, end, reason)
 
     def _unwritten(self, rec: Any, e: BaseException, ended: bool = False) -> str:
         """A run's data that can't be written (its folder's drive or network share went away, a full disk), in words;

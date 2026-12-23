@@ -53,6 +53,9 @@ _ZH_LINES = _rules([
      r"interlock still pauses it", "若某项失败，队列会继续下一项（失败时：继续）；停止、保护跳闸或联锁仍会让它暂停"),
     (r"This approval covers every item now waiting; anything outside these ranges asks again\.",
      "此批准涵盖队列中现在等待的每一项；超出这些范围的操作会再次询问。"),
+    (r"While an instrument has an alarm nobody has said Got it to \(a guard's trip, an interlock, a wait that gave "
+     r"up, a watch that acted\), this approval doesn't cover its changes: each asks a person first",
+     "某台仪器有尚未确认（Got it）的警报时（保护跳闸、联锁、放弃的等待、已动作的监视），此批准不涵盖它的变更：每一项都会先询问人"),
     (r"You turned Kelvin's connection to it off in the Lab panel\. Connected again, Kelvin reads it; its outputs "
      r"stay as they are, and output changes still ask you as usual\.",
      "你在实验室面板里关闭了 Kelvin 与它的连接。重新连接后，Kelvin 会读取它；它的输出保持原样，输出变更仍会照常询问你。"),
@@ -145,6 +148,7 @@ _ZH_PARTS = _rules([
     (r"this change", "这次变更"),
     (r"Undo of this chat's change at (\S+): " + _K + r" (.+?) → (.+)", "撤销本对话在 {1} 的变更：{2} {3} → {4}"),
     (r"interlock: needs (.+) \(now (.+)\)", "联锁：需要 {1}（当前 {2}）"),
+    (r"held where it is on a stop \(safe_actions\)", "停止时保持原位（safe_actions）"),
     (r"its interlock needs (.+), which doesn't hold now(.*): an item before it works on that, and it is checked "
      r"again before (\S+) moves \(if it still doesn't hold, the queue pauses there\)",
      "它的联锁需要 {1}，目前不满足{2}：前面的条目会处理这一点，{3} 变化前会再检查一次（若仍不满足，队列会在那里暂停）"),

@@ -35,7 +35,7 @@ from ..cards import ParamSpec, num, plot_points, thin, trace_x
 from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
 from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
-                    place_of, reading_away)
+                    place_in, place_of, reading_away)
 from ..instrument import briefly, ended_by
 from ..lab import Lab
 from ..lablock import HELD, LabLock
@@ -93,6 +93,9 @@ RESCUE_MAX_S = 120.0   # and for stopped work still on its way to safe (a ramp),
 SCAN_STALL_S = 120.0   # a scan's step (an address asked, a port opened) that hasn't moved on for this long is hung
 SWITCH_CLOSE_S = 15.0   # how long the old lab's connections may take to close as the lab changes (each on its own thread)
 STILL_CLOSING = "(an earlier closing, still under way)"   # close_instruments' answer while another call closes them
+# a queue card's word on open alarms (gate.alarm_open): its approval doesn't cover an instrument with one
+ALARM_UNCOVERED = ("While an instrument has an alarm nobody has said Got it to (a guard's trip, an interlock, a wait "
+                   "that gave up, a watch that acted), this approval doesn't cover its changes: each asks a person first")
 MAX_CONFIG_CHARS = 30000   # of the lab config shown at once; an instrument's own entry is always shown whole
 SETUP_STEPS = ("connecting", "scanning", "drafting", "reading")   # the instrument setup at work (autosetup.py)
 # a rehearsal is never a run (field tests: run_plan with dry_run: true went on to run for real)
@@ -5197,6 +5200,15 @@ class LabRuntime:
         except Exception:
             return False
 
+    def set_owner_pin(self, pin: Any, old: Any = None, by: str = "human") -> bool:
+        """Set, change or remove the lab owner's PIN (accounts.OwnerPin.set: ValueError for a wrong old one); whether
+        one is set after. Removed, auto mode goes back to asking: it needs the PIN (set_approval_mode), and it once ran
+        on with none, lab_status saying both that it was on and that it couldn't be (review of 0.3.61)."""
+        self.owner.set(pin, old)
+        if not self.pin_set() and self.gate.auto:
+            self.set_approval_mode("ask", by)
+        return self.pin_set()
+
     def owner_check(self, pin: Any) -> None:
         """PermissionError (why, in words) unless no owner's PIN is set or this is it (accounts.OwnerPin)."""
         why = self.owner.check(pin) if self.owner is not None else None
@@ -6573,9 +6585,12 @@ class LabRuntime:
                 if items[-1].then_pause else []
             first = ["These were added to the queue, or changed, after it was approved: it waits for your answer "
                      "before them"] if again else []
+            # what an open alarm takes from it (gate.alarm_open), said: a stall's took the night's set points from an
+            # on_error: continue queue, its card saying only that a trip or an interlock pauses it (review of 0.3.61)
+            alarms = [ALARM_UNCOVERED]
             request = ApprovalRequest(title, first + lines + forecast.action_lines(starting) + technique_lines
                                       + forecast.closing() + going_on + scripts + pause
-                                      + self._dry_run_note("\n".join(item.text for item in items)) + [
+                                      + self._dry_run_note("\n".join(item.text for item in items)) + alarms + [
                 "This approval covers every item now waiting%s; anything outside these ranges asks again." % (
                     " up to there" if pause else "")])
             covered = False
@@ -8431,7 +8446,13 @@ class LabRuntime:
                 item = {"name": pname, "label": spec.title, "value": "no response" if bad else spec.show(value),
                         "error": bad}
                 if spec.is_drive:
-                    off_safe = (not bad) and spec.distance(value) > 0
+                    # by its place (gate.Place), as lab_status and the gate have it: a field set to 0 T still at 1.95 T
+                    # showed here as safe, the magnet "safe", while the gate refused a warm-up (review of 0.3.61)
+                    try:
+                        off_safe = not bad and value is not None and \
+                            place_in("%s.%s" % (name, pname), spec, values).away()
+                    except (TypeError, ValueError):
+                        off_safe = False
                     applied = True
                     if spec.applies_when:  # e.g. a voltage only reaches the sample while the output is on
                         switch, gspec = values.get(spec.applies_when), card.params[spec.applies_when]
@@ -13865,15 +13886,15 @@ class LabRuntime:
                 pass
 
     def _away(self, inst: Any, specs: Iterable[ParamSpec]) -> List[str]:
-        """These drives of an instrument that are away from safe now, as read: ["smu.V 1 V", ...]."""
+        """These drives of an instrument that are away from safe now, as read, by their place (gate.Place): ["smu.V
+        1 V", "magnet.B 0 T (magnet.B_actual 1.5 T)", ...]. A restart's card once left out a field set to 0 T that
+        was still ramping down, while lab_status called it away (review of 0.3.61)."""
         out = []
         for spec in specs:
-            if spec.get_cmd is None and spec.name not in inst._last:
-                continue
             try:
-                v = inst.read(spec.name)
-                if v is not None and not isinstance(v, str) and spec.distance(v) > 0:
-                    out.append("%s.%s %s" % (inst.name, spec.name, spec.show(v)))
+                where = self.gate.place(inst, spec)   # None set: not set since Kelvin connected, no read-back
+                if where.set is not None and not isinstance(where.set, str) and where.away():
+                    out.append(where.said())
             except Exception:
                 continue
         return out
@@ -14600,12 +14621,9 @@ class LabRuntime:
                     continue
                 bad = isinstance(v, str) and v.startswith("ERROR")
                 away = False
-                if not bad and spec.is_drive:
-                    there = values.get(spec.readback) if spec.readback else None
-                    unread = there is None or isinstance(there, str) and there.startswith("ERROR")
-                    try:
-                        away = place_of("%s.%s" % (name, pname), spec, v, None if unread else there,
-                                        "not read" if unread else "").away()
+                if not bad and spec.is_drive and v is not None:
+                    try:   # as the Lab panel's own rows have it (instruments)
+                        away = place_in("%s.%s" % (name, pname), spec, values).away()
                     except (TypeError, ValueError):
                         away = False
                 elif not bad and pname in ramps:

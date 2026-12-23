@@ -141,9 +141,8 @@ def test_sign_in_gives_each_person_their_own_things(tmp_path):
     assert "sk-old" not in (home / "settings.json").read_text()
     if CRYPTO:
         assert "sk-old" not in (home / "users" / "Ada" / "settings.json").read_text()
-    runtime.owner.set("2468")   # auto mode needs the lab owner's PIN (2026-12-23); taken off again after
+    runtime.owner.set("2468")   # auto mode needs the lab owner's PIN (2026-12-23)
     client.post("/api/mode", headers=h, json={"mode": "auto", "pin": "2468"})
-    runtime.owner.set("", old="2468")
     assert runtime.gate.auto
     runtime.gate.log.write("note", text="Ada was here")
 
