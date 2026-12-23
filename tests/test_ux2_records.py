@@ -228,3 +228,20 @@ def test_an_interlock_refusal_is_in_the_days_record_and_a_reports_lab_log(rt):
     assert len(kept) == 1 and kept[0].endswith("agent: " + refused), kept
     log = rt._collector().report([run_id(said)]).log
     assert [text for _, text in log if "refused" in text] == ["agent: " + refused], log
+
+
+# ------------------------------------------------------------------ F092: a number as the report prints it
+
+def test_a_notebook_entry_may_cite_a_result_as_its_report_prints_it():
+    """Adeyemi: 'R about 950 GΩ' was 'not found' for her gate sweep, whose report prints 'resistance (1/slope) 950
+    ± 80 GΩ' (the record holds 952 ± 82 GΩ)."""
+    from labharness import numbercheck
+    from labharness.reports.numbers import result
+    res = {"name": "resistance (1/slope)", "value": "952 ± 82 GΩ", "num": 952.1e9, "err": 82.4e9, "unit": "Ω"}
+    assert result(res) == "950 ± 80 GΩ"
+    r = numbercheck.check("R about 950 GΩ, 952 GΩ; not 960 GΩ nor 1000 GΩ", [{"series": [{"results": [res]}]}])
+    assert r["missing"] == ["960 GΩ", "1000 GΩ"], r
+    fit = {"values": [952.3e9], "errors": [82.4e9], "units": ["Ω"]}   # a kept fit's, as its table shows it
+    assert numbercheck.check("R 950 GΩ", [fit])["missing"] == []
+    assert numbercheck.check("R 950 GΩ", [dict(fit, errors=[0.0])])["missing"] == ["950 GΩ"]
+    assert numbercheck.check("1500 K", [{"T": 1523.0}])["missing"] == ["1500 K"]   # a bare value still as written

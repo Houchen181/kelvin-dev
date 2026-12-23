@@ -51,6 +51,12 @@ def _place(err: float) -> int:
     return int(exp1) - (1 if one == "1" else 0)
 
 
+def at_its_error(value: float, err: float) -> float:
+    """A value rounded where shown() rounds it with its uncertainty: 952 ± 82 GΩ is 950 (± 80), the number a report
+    prints and a notebook entry may cite."""
+    return float(_round(value, _place(err)))
+
+
 def _lead(x: float, figures: int = 0) -> int:
     """The decimal place of x's first significant digit; with figures, of x rounded to that many (0.99996 -> 0)."""
     if figures:
