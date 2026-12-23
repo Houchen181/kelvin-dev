@@ -63,9 +63,29 @@ SPREAD = re.compile(r"(^|[._ ])(err|errs|error|errors|std|stdev|stderr|unc|uncer
 SPREAD_OF = re.compile(r"^(?:sigma[._ ](?P<a>.+)|(?P<b>.+)[._ ](?:sigma|noise))$", re.I)
 PEAKS = ("lorentzian", "gaussian")
 LINES = PEAKS + ("double_lorentzian",)
-# what a pulse protocol (pulses.PROTOCOLS) shows along the axis it sweeps (told by its unit)
+# what a pulse protocol (pulses.PROTOCOLS) shows along the axis it sweeps (told by its unit): its recipe's, kept here
+# for callers of before (analysis_recipes.for_protocol decides it)
 EXPECT = {"cw": ("lines", "Hz"), "pulsed_odmr": ("lines", "Hz"), "rabi": ("oscillation", "s"),
           "ramsey": ("oscillation", "s"), "hahn_echo": ("decay", "s"), "t1": ("decay", "s")}
+# a recipe's protocol name, where its run is a pulse protocol's (the π time is a Rabi's, a T1 a t1's)
+_PROTOCOL_OF = {"cw_odmr": "cw", "pulsed_odmr": "pulsed_odmr", "rabi": "rabi", "ramsey": "ramsey", "t1": "t1",
+                "hahn_echo": "hahn_echo"}
+# a shape in words, for "ambiguous between ..."
+_NOUN = {"lorentzian": "a Lorentzian", "gaussian": "a Gaussian", "double_lorentzian": "two Lorentzians",
+         "step": "a step", "exponential": "an exponential", "oscillation": "a damped cosine", "linear": "a line",
+         "quadratic": "a parabola"}
+
+
+def _family(model: str) -> str:
+    """What a model is a shape of, so a recipe that expects lines weighs lines against lines: lines, decay,
+    oscillation, step, or other (a registry model by its name: exp_irf is a decay, a transmission resonator a line)."""
+    if model in LINES or re.search(r"lorentz|gauss|resonator|transmission|notch|voigt|fano", model):
+        return "lines"
+    if model == "oscillation" or re.search(r"cosine|rabi|ramsey", model):
+        return "oscillation"
+    if model == "exponential" or re.search(r"exp|irf|decay", model):
+        return "decay"
+    return "step" if model == "step" else "other"
 
 # ---------------------------------------------------------------------------- numbers
 
@@ -448,6 +468,57 @@ def _refit(model: str, chosen: Dict[str, Any], x: Any, y: Any, deadline: Optiona
     return fit(model, x, y, p0, deadline, db, steps) or chosen
 
 
+def _registry_fit(name: str, xs: Any, ys: Any, x_unit: str, y_unit: str, db: bool,
+                  deadline: Optional[float]) -> Optional[Dict[str, Any]]:
+    """One of fitting's registry models a recipe names that the analysis has no fitter of its own for (exp_irf, a
+    model the registry gains later), fitted as fit_run fits it (on linear power for a line in dB), in the shape the
+    analysis' own fits have, to weigh against them (AICc on the values as recorded): its free parameters, what it
+    leaves (rms, and rms_db in dB), its curve, and the registry's own result (_result: failed, p_flat, units)."""
+    from . import fitting
+    np = _np()
+    try:
+        model = fitting.MODELS[name]()
+    except Exception:   # a name the registry no longer has
+        return None
+    if model.complex or model.needs:   # a complex S21 or a model that needs values held: never from one real curve
+        return None
+    x, y = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+    data = 10 ** (y / 10) if db else y
+    try:
+        r = fitting.fit(model, x, data, x_unit=x_unit, y_unit="" if db else y_unit, deadline=deadline, power=db)
+    except (fitting.FitError, ValueError, ArithmeticError, ZeroDivisionError, np.linalg.LinAlgError):
+        return None
+    free = [p for p in r["params"] if not p["held"]]
+    if not free or any(p["error"] is None or not math.isfinite(p["value"]) for p in free):
+        return None
+    every = {p["name"]: p["value"] for p in r["params"]}
+    si_ = fitting._si(model, x_unit, "" if db else y_unit)
+    x0 = r.get("x_start") or 0.0
+
+    def at(u: Any) -> Any:   # the model at these x, on the values as recorded (dB for a line on power)
+        v = np.asarray(model.f(np.asarray(u, dtype=float) - x0, dict(every, **si_)), dtype=float)
+        if not db:
+            return v
+        with np.errstate(all="ignore"):
+            return 10 * np.log10(v)
+    grid = np.linspace(float(x.min()), float(x.max()), FIT_POINTS)
+    out: Dict[str, Any] = {"model": name, "registry": True, "names": [p["name"] for p in free],
+                           "values": [float(p["value"]) for p in free], "errors": [float(p["error"]) for p in free],
+                           "units": [p.get("unit") or "" for p in free], "r2": float(r["r2"]),
+                           "rms": math.sqrt(float(np.mean(np.asarray(r["residuals"], dtype=float) ** 2))),
+                           "on_power": db, "physical": not (db and r.get("failed")), "_at": at, "_result": r,
+                           "curve": {"x": grid.tolist(),
+                                     "y": np.asarray(model.f(grid - x0, dict(every, **si_)), dtype=float).tolist()}}
+    if db:
+        with np.errstate(all="ignore"):
+            rest = y - at(x)
+        rest = rest[np.isfinite(rest)]
+        if rest.size:
+            out["rms_db"] = math.sqrt(float(np.mean(rest ** 2)))
+            out["r2_db"] = 1 - float((rest ** 2).sum()) / (float(((y - y.mean()) ** 2).sum()) or 1e-300)
+    return out
+
+
 def _p_flat(f: Optional[Dict[str, Any]], n: int, trials: float = 1.0) -> float:
     """How often noise alone would let this fit beat a flat line by as much (an F test on its R²), times the
     places its feature could have been (look-elsewhere)."""
@@ -473,6 +544,8 @@ def _p_more(simple: Dict[str, Any], rich: Dict[str, Any], n: int) -> float:
 def _fit_at(f: Dict[str, Any], x: Any) -> Any:
     """A fit's model at these x, on the values as recorded (in dB for a line fitted on linear power)."""
     np = _np()
+    if f.get("_at") is not None:   # a registry model's (_registry_fit)
+        return f["_at"](x)
     if f["model"] == "linear":
         return f["values"][0] + f["values"][1] * x
     if f["model"] == "quadratic":
@@ -588,13 +661,24 @@ def _clean(xs: Sequence[Any], ys: Sequence[Any]) -> Tuple[Any, Any, int]:
 def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name: str,
                   x_unit: str = "", y_unit: str = "", force: Optional[str] = None,
                   deadline: Optional[float] = None, protocol: Optional[str] = None,
-                  models: Optional[Sequence[str]] = None, tail: bool = False, cut: bool = False) -> Dict[str, Any]:
+                  models: Optional[Sequence[str]] = None, tail: bool = False, cut: bool = False,
+                  recipe: Optional[Any] = None) -> Dict[str, Any]:
     """Classify one y(x) curve and quantify it. Returns kind, summary, results, fit, flags. force: fit this model
-    whatever the curve shows; models: the only shapes to look for (one model for every row of a run); protocol: the
-    pulse protocol the run played, which says what its sweep shows (EXPECT); tail: the curve after its first point
-    (a decay's slow part, below); cut: a sweep the run stopped before its end (cut_short), which is never told as a
-    decay unless its protocol is one (half a parabola fits an exponential at R² 0.999: Tomás's stopped MR sweep)."""
+    whatever the curve shows; models: the only shapes to look for (one model for every row of a run); recipe: what the
+    run's experiment looks for (analysis_recipes: the shape it shows first, its candidate models, those it never uses,
+    whether two lines are always tried), the run's context's; protocol: the pulse protocol the run played, the recipe's
+    where none is given; tail: the curve after its first point (a decay's slow part, below); cut: a sweep the run
+    stopped before its end (cut_short), which is never told as a decay unless its protocol is one (half a parabola fits
+    an exponential at R² 0.999: Tomás's stopped MR sweep). The candidates that pass their own checks are weighed by
+    AICc: a shape wins by more than AMBIGUOUS_AICC, else the curve is ambiguous between them and only what needs no
+    model is said (its extremum, range and noise)."""
+    from . import analysis_recipes as recipes
     np = _np()
+    if recipe is None:
+        recipe = recipes.for_protocol(protocol, x_unit) or recipes.get("generic")
+    if recipe.name == "generic" and (y_unit or "").strip() == "dB" and x_unit == "Hz":
+        recipe = recipes.get("resonator")   # a transmission in dB along frequency: a resonator, never a Gaussian
+    protocol = _PROTOCOL_OF.get(recipe.name) if recipe.name in _PROTOCOL_OF else protocol
     out: Dict[str, Any] = {"x": x_name, "y": y_name, "kind": "none", "summary": "", "results": [], "flags": [], "fit": None}
     xs_s, ys_s, total = _clean(xs, ys)
     n = xs_s.size
@@ -614,8 +698,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     step = float(np.median(steps)) if steps.size else 0.0
     db = _db(y_unit)
     timed = x_unit == "s"
-    expect, along = EXPECT.get(protocol or "", (None, None))
-    expect = expect if along == x_unit else None
+    expect = recipe.expect if recipe.expect and recipe.along in ("", x_unit) else None
 
     def res(name: str, value: float, err: Optional[float], unit: str) -> None:
         out["results"].append({"name": name, "value": _fmt_pm(value, err, unit), **_numeric(value, err, unit)})
@@ -629,7 +712,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
                                 % (y_name, si(extreme, y_unit), pinned))
     lin = _linear(xs_s, ys_s) if force in (None, "linear") else None
     # a resonance (lines along frequency: a protocol's, or a trace in dB) is never a parabola, its top too noisy to tell
-    resonance = expect == "lines" or (db and x_unit == "Hz")
+    resonance = expect == "lines" or (recipe.resonance and recipe.along in ("", x_unit)) or (db and x_unit == "Hz")
     quad = _quadratic(xs_s, ys_s) if force == "quadratic" or (force is None and models is None and not resonance) \
         else None
 
@@ -654,6 +737,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         depend")."""
         mean = float(ys_s.mean())
         depends = "shows no clear dependence on " if maybe else "does not depend on "
+        if expect == "lines":   # what the run looks for is a line: none above the noise, never "does not depend"
+            depends = "shows no line above the noise along "   # (a 4σ ODMR dip was "does not depend: widen it")
+            out["no_line"] = True
         if abs(mean) > 5 * noise and not db:
             out["kind"] = "steady"
             out["summary"] = "%s %s: %s (fluctuations %s rms, %s)" % (
@@ -684,35 +770,39 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     # a long curve: its model chosen on a decimated copy, then fitted to every point
     xd, yd = _decimate(np, xs_s, ys_s, SELECT_POINTS)
     # a resonance in dB is a Lorentzian in linear power, not in dB: fitted to 10^(dB/10) (fit(db=True))
+    # what is tried: the recipe's candidates (an oscillation's minima are no pair of lines; an ODMR line is a
+    # Lorentzian, power-broadened, or two; a resonator never a Gaussian), and where no trend shows, only its lines
     if force:
         order = [force]
     elif models is not None:
-        order = list(models)
-    elif expect == "oscillation":   # its minima are no pair of lines
-        order = ["oscillation", "lorentzian", "gaussian", "exponential"]
-    elif expect == "decay":
-        order = ["exponential", "oscillation", "lorentzian", "gaussian"]
-    elif expect == "lines":   # an ODMR line is a Lorentzian (power-broadened), or two
-        order = ["lorentzian", "double_lorentzian"]
-    elif level or resonance:
-        order = ["lorentzian", "gaussian", "double_lorentzian"]
+        order = [m for m in models if m not in recipe.never]
     else:
-        order = ["lorentzian", "gaussian", "step", "exponential", "oscillation", "double_lorentzian"]
+        order = recipes.models(recipe)
+        if expect is None and (level or resonance) and any(m in LINES for m in order):
+            order = [m for m in order if m in LINES or _family(m) == "lines"]
     if cut and not force and expect != "decay":
-        order = [m for m in order if m != "exponential"]
+        order = [m for m in order if _family(m) != "decay"]
     candidates: Dict[str, Dict[str, Any]] = {"linear": lin} if lin else {}
     if quad:
         candidates["quadratic"] = quad
     for model in order:
-        if model in candidates or model not in MODELS:
+        if model in candidates or model in ("linear", "quadratic"):
             continue
         if deadline is not None and time.monotonic() > deadline:
             out["flags"].append("the analysis ran out of time before trying every model")
             break
+        if model not in MODELS:   # a registry model the recipe names (exp_irf, one the registry gained later)
+            if not force:
+                found = _registry_fit(model, xd, yd, x_unit, y_unit, db and _family(model) == "lines", deadline)
+                if found is not None:
+                    candidates[model] = found
+            continue
         on_power = db and model in LINES
-        if model == "double_lorentzian" and not force:   # two lines only where one doesn't tell the curve well
+        if model == "double_lorentzian" and not force:   # two lines only where one doesn't tell the curve well, or
+            # where the experiment's lines come in pairs (an ODMR doublet: its contrast got one Lorentzian through two
+            # lines its parts showed, R² 0.920 against two lines' 0.966, Erik)
             single = max((candidates[m] for m in PEAKS if m in candidates), key=lambda f: f["r2"], default=None)
-            if n < 12 or single is None or (single["r2"] >= 0.9 and told(single)):
+            if n < 12 or single is None or (single["r2"] >= 0.9 and told(single) and not recipe.doublet):
                 continue
             starts = _double_starts(np, single, xd, yd)
         elif model == "step":   # a sharp, a middling and a broad start: a sharp one has no slope to follow
@@ -969,6 +1059,63 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     missed = bool(lin) and force is None and xd.size == n and lin["r2"] < 0.98 and \
         any(beats_line(m, f) for m, f in candidates.items())
 
+    def admissible(m: str, f: Optional[Dict[str, Any]]) -> bool:
+        """A candidate that passes its own checks: what it is for stands out and is pinned down, as above; a registry
+        model's fit didn't fail (fitting._failed), beats a flat line by more than noise (its p_flat) and tells the
+        curve as recorded."""
+        if not f:
+            return False
+        if f.get("registry"):
+            r = f["_result"]
+            p = r.get("p_flat")
+            return not r.get("failed") and physical(f) and (p is None or p <= 1e-3) and r2_shown(f) >= 0.5 and \
+                (told(f) or r2_shown(f) >= 0.98)
+        return {"lorentzian": peak_ok, "gaussian": peak_ok, "double_lorentzian": double_ok, "oscillation": osc_ok,
+                "exponential": expo_ok, "step": step_ok}.get(m, lambda g: False)(f)
+
+    def aicc(f: Dict[str, Any]) -> float:
+        """The corrected Akaike criterion of a fit on every point, on the values as recorded (dB too): lower is
+        better, and a model with more parameters pays for them."""
+        with np.errstate(all="ignore"):
+            rest = ys_s - np.asarray(_fit_at(f, xs_s), dtype=float)
+        k, m = len(f["values"]), int(rest.size)
+        if not np.all(np.isfinite(rest)) or m <= k + 1:
+            return math.inf
+        rss = float((rest * rest).sum())
+        return m * math.log(max(rss, 1e-300) / m) + 2 * k + 2.0 * k * (k + 1) / (m - k - 1)
+
+    def weigh(chosen: Optional[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], float]:
+        """The candidates that pass their own checks, by AICc (the experiment's expected shape against its own kind
+        alone: a Rabi's cosine is never weighed against a dip): (the one that wins, a rival within AMBIGUOUS_AICC of
+        it, their difference). Of two shapes one of which is the other with more (two lines for one, a decay with
+        the instrument's response), the simpler stands unless the richer wins clearly; two of a kind as rich as each
+        other (a Lorentzian and a Gaussian) within the margin are ambiguous. A straight line or a parabola chosen is
+        a description, not weighed."""
+        from .analysis_recipes import AMBIGUOUS_AICC
+        if force or models is not None or (chosen is not None and chosen["model"] in ("linear", "quadratic")):
+            return chosen, None, math.inf
+        if chosen is not None and chosen["model"] in PEAKS and chosen["values"][3] > reach:
+            return chosen, None, math.inf   # a line wider than the sweep is told by its centre alone (_wide_line)
+        pool = [(m, f) for m, f in candidates.items() if m not in ("linear", "quadratic") and admissible(m, f)
+                and (not expect or _family(m) == expect)]
+        if chosen is not None and not any(f is chosen for _, f in pool):
+            pool.append((chosen["model"], chosen))
+        scored = sorted(((aicc(f), m, f) for m, f in pool), key=lambda t: t[0])
+        scored = [t for t in scored if math.isfinite(t[0])]
+        if not scored:
+            return chosen, None, math.inf
+        best = scored[0]
+        for t in scored[1:]:   # the simpler of two nested shapes within the margin
+            if t[0] - best[0] > AMBIGUOUS_AICC:
+                break
+            if _family(t[1]) == _family(best[1]) and len(t[2]["values"]) < len(best[2]["values"]):
+                best = t
+        close = [t for t in scored if t[2] is not best[2] and abs(t[0] - best[0]) <= AMBIGUOUS_AICC and
+                 not (_family(t[1]) == _family(best[1]) and len(t[2]["values"]) != len(best[2]["values"]))]
+        if close:
+            return best[2], close[0][2], abs(close[0][0] - best[0])
+        return best[2], None, math.inf
+
     osc, expo = candidates.get("oscillation"), candidates.get("exponential")
     chosen = None
     if force:
@@ -979,7 +1126,8 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         chosen = expo
     elif level and not missed:
         chosen = lines()
-        if chosen is None:
+        if chosen is None and not any(f.get("registry") and _family(m) == "lines" and admissible(m, f)
+                                      for m, f in candidates.items()):
             return constant(*noisiness(), maybe=possible())
     elif lin and (lin["r2"] >= 0.995 or adequate(lin) and not missed):
         chosen = lin
@@ -1004,6 +1152,12 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             if lin["r2"] < 0.98:
                 out["flags"].append("%s deviates from a straight line beyond the noise (R² %.3f): look for curvature, "
                                     "steps or settling transients" % (y_name, lin["r2"]))
+
+    # the shapes that pass their own checks, weighed by AICc: the first that passed once won, and a resonator got a
+    # Gaussian's Q, a doublet one Lorentzian (Priya, Erik)
+    chosen, rival, delta = weigh(chosen)
+    if rival is not None:
+        return _ambiguous(out, res, chosen, rival, delta, xs_s, ys_s, x_name, y_name, x_unit, y_unit, sigma)
 
     if expect == "oscillation" and not force and chosen is not None and chosen["model"] in ("quadratic",) + PEAKS:
         # a protocol's oscillation with too few turns to fit: its first turn, never a parabola or a dip (a Rabi to
@@ -1087,6 +1241,13 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             if rough is not None:
                 return _unfollowed(out, res, rough, order, ys_s, x_name, y_name, x_unit, y_unit, sigma,
                                    expect == "lines")
+            # one far above its noise that every shape tried fits only with its power below zero (a line that is a
+            # Lorentzian in dB): where its extreme is, from the points, never "noise-limited" (25 dB on 0.22 dB
+            # was, once its Gaussian was ruled out)
+            found = _extreme_line(np, xs_s, ys_s, sigma, step)
+            if found is not None:
+                return _no_shape(out, res, found, order, x_name, y_name, x_unit, y_unit, sigma, expect == "lines",
+                                 bool(db))
             constant(*noisiness(), maybe=possible() or "no line stands out of the noise (%s rms): average "
                      "longer to find one" % si(sigma, y_unit))
             out["summary"] = "%s is noise-limited (%s rms): no line clear enough of it to fit" % (y_name,
@@ -1113,8 +1274,8 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         return out
 
     on_power = bool(chosen.get("on_power"))
-    if xd.size < n and chosen["model"] not in ("linear", "quadratic"):   # fitted to every point now
-        chosen = _refit(chosen["model"], chosen, xs_s, ys_s, deadline)
+    if xd.size < n and chosen["model"] not in ("linear", "quadratic") and not chosen.get("registry"):
+        chosen = _refit(chosen["model"], chosen, xs_s, ys_s, deadline)   # fitted to every point now
     fit_y = chosen["curve"]["y"]
     if on_power:   # the model drawn in the curve's own dB
         fit_y = [10 * math.log10(v) if v > 0 else None for v in fit_y]
@@ -1127,7 +1288,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         res("noise (rms, point to point)", sigma, None, y_unit)
         return out
     v, e = chosen["values"], chosen["errors"]
-    if chosen["model"] == "linear":
+    if chosen.get("registry"):
+        _registry_said(out, res, chosen, x_name, y_name, x_unit, y_unit)
+    elif chosen["model"] == "linear":
         out["kind"] = "linear"
         slope_unit = _per(y_unit, x_unit)
         out["summary"] = "%s is linear in %s: slope %s (R² %.4f)" % (
@@ -1278,6 +1441,72 @@ def _step_said(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any],
                                _at(c + 3 * spacing, x_unit, spacing / 4)))
 
 
+def _noun(model: str) -> str:
+    return _NOUN.get(model, "%s (fit_run's model)" % model)
+
+
+def _ambiguous(out: Dict[str, Any], res: Callable[..., None], a: Dict[str, Any], b: Dict[str, Any], delta: float,
+               xs: Any, ys: Any, x_name: str, y_name: str, x_unit: str, y_unit: str, noise: float) -> Dict[str, Any]:
+    """Two shapes that tell the curve about equally well (their AICc within AMBIGUOUS_AICC): which two, and only what
+    needs no model (its largest excursion and where, its range, its noise), no width, Q or time a shape would give,
+    and no fit drawn as if it were the one."""
+    from .analysis_recipes import AMBIGUOUS_AICC
+    np = _np()
+    out["ambiguous"] = [a["model"], b["model"]]
+    why = "%s and %s tell it about equally well (their AICc differ by %.1f, under the %.0f a choice needs)" % (
+        _noun(a["model"]), _noun(b["model"]), delta, AMBIGUOUS_AICC)
+    if a["model"] in PEAKS and b["model"] in PEAKS and (a["values"][1] > 0) == (b["values"][1] > 0):
+        (c1, e1), (c2, e2) = (a["values"][2], a["errors"][2]), (b["values"][2], b["errors"][2])
+        if abs(c1 - c2) <= 3 * math.hypot(e1, e2):   # two symmetric lines agree on where it is, whatever its shape
+            out["kind"] = "peak" if a["values"][1] > 0 else "dip"
+            c, ec = (c1 + c2) / 2, math.hypot(max(e1, e2), (c1 - c2) / 2)
+            what = "FWHM or Q" if x_unit == "Hz" else "FWHM"
+            out["summary"] = "%s has a %s at %s = %s; %s, so its %s would be the shape's, not the points'" % (
+                y_name, out["kind"], x_name, _fmt_pm(c, ec, x_unit), why, what)
+            res("center", c, ec, x_unit)
+            k = int(np.argmax(ys) if out["kind"] == "peak" else np.argmin(ys))
+            res("maximum" if out["kind"] == "peak" else "minimum", float(ys[k]), None, y_unit)
+            res("noise (rms, point to point)", noise, None, y_unit)
+            out["params"] = {"center": [c, ec, x_unit]}
+            return out
+    k_max, k_min = int(np.argmax(ys)), int(np.argmin(ys))
+    out["kind"] = "ambiguous"
+    out["summary"] = "%s is ambiguous: %s. It ranges from %s at %s = %s to %s at %s = %s (noise %s rms)" % (
+        y_name, why, si(float(ys[k_min]), y_unit), x_name, si(float(xs[k_min]), x_unit), si(float(ys[k_max]), y_unit),
+        x_name, si(float(xs[k_max]), x_unit), si(noise, y_unit))
+    res("minimum", float(ys[k_min]), None, y_unit)
+    res("at " + x_name, float(xs[k_min]), None, x_unit)
+    res("maximum", float(ys[k_max]), None, y_unit)
+    res("at " + x_name, float(xs[k_max]), None, x_unit)
+    res("noise (rms, point to point)", noise, None, y_unit)
+    return out
+
+
+def _registry_said(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any], x_name: str, y_name: str,
+                   x_unit: str, y_unit: str) -> None:
+    """A registry model that won (exp_irf on a pump-probe transient, a model the registry gained later): what it is,
+    its parameters with their units as fit_run gives them, and what it works out from them."""
+    r = f["_result"]
+    family = _family(f["model"])
+    out["kind"] = {"decay": "relaxation", "oscillation": "oscillation", "step": "step"}.get(family, "fit")
+    if family == "lines":
+        a = next((p["value"] for p in r["params"] if p["name"] in ("A", "A1")), None)
+        out["kind"] = "dip" if a is not None and a < 0 else "peak"
+    said = []
+    for name, v, e, u in zip(f["names"], f["values"], f["errors"], f["units"]):
+        res(name, v, e, u)
+        said.append("%s = %s" % (name, _fmt_pm(v, e, u)))
+    for d in r.get("derived") or []:
+        if isinstance(d, dict) and _number(d.get("value")):
+            res(str(d.get("name")), float(d["value"]), d.get("error"), d.get("unit") or "")
+    out["summary"] = "%s is told best by %s (%s%s): %s (R² %.3f)" % (
+        y_name, f["model"], r.get("formula") or "", ", on 10^(dB/10)" if f.get("on_power") else "",
+        ", ".join(said[:4]), f.get("r2_db", f["r2"]))
+    out["params"] = {n: [v, e, u] for n, v, e, u in zip(f["names"], f["values"], f["errors"], f["units"])}
+    for w in r.get("warnings") or []:
+        out["flags"].append(str(w))
+
+
 def _wide_line(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any], ys: Any, x_name: str, y_name: str,
                x_unit: str, y_unit: str, reach: float) -> None:
     """A line wider than the sweep: where it is, but no width or Q. Those would come from the shape assumed, not from
@@ -1329,6 +1558,68 @@ def _unfollowed(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any]
     res("maximum" if a > 0 else "minimum", float(ys.max() if a > 0 else ys.min()), None, y_unit)
     res("noise (rms)", noise, None, y_unit)
     out["params"] = {"center": [c, f["errors"][2], x_unit]}
+    return out
+
+
+def _extreme_line(np: Any, xs: Any, ys: Any, noise: float, step: float) -> Optional[Tuple[float, float, float, float]]:
+    """A line far above its noise found without a model: (its centre, that centre's error, its height above the level
+    at the sweep's edges, that height in noise units). The centre is the centroid of the part of it above half its
+    height (the stretch around its extreme where the lightly smoothed curve is past half way), each point weighed by
+    how far past it is, its error from the noise on those weights: a symmetric line's centre whatever its shape (its
+    highest point alone wandered 50 kHz across a 2 MHz top, and made a field's shift a "peak at 100 mT"). None where
+    the extreme is at an edge, or reaches less than 10 times the noise past the edges."""
+    from .expr import moving_average
+    n = ys.size
+    if n < 12 or not noise > 0:
+        return None
+    edge = max(2, n // 10)
+    base = float(np.median(np.concatenate([ys[:edge], ys[-edge:]])))
+    smooth = np.asarray(moving_average(np, ys, max(1, n // 200)), dtype=float)
+    k = int(np.nanargmax(np.abs(smooth - base)))
+    height = float(smooth[k] - base)
+    if not (edge <= k < n - edge) or abs(height) < 6 * noise:   # (noise alone, lightly smoothed, reaches ~2)
+        return None
+    sign = 1.0 if height > 0 else -1.0
+    past = sign * (smooth - base) > 0.5 * abs(height)
+    lo = k
+    while lo > 0 and past[lo - 1]:
+        lo -= 1
+    hi = k
+    while hi < n - 1 and past[hi + 1]:
+        hi += 1
+    if lo == 0 or hi == n - 1:   # half its height reaches an edge: no centre the points pin down
+        return None
+    x, w = xs[lo:hi + 1], np.clip(sign * (ys[lo:hi + 1] - base) - 0.5 * abs(height), 0.0, None)
+    total = float(w.sum())
+    if not total > 0:
+        return None
+    c = float((w * x).sum()) / total
+    err = noise * math.sqrt(float(((x - c) ** 2).sum())) / total
+    return c, err, height, abs(height) / noise
+
+
+def _no_shape(out: Dict[str, Any], res: Callable[..., None], found: Tuple[float, float, float, float],
+              tried: Sequence[str], x_name: str, y_name: str, x_unit: str, y_unit: str, noise: float, lines: bool,
+              db: bool) -> Dict[str, Any]:
+    """A line far above its noise that no shape tried follows (every one fits it only with its power below zero):
+    where its extreme is and how high, from the points, no FWHM or Q (they would be the shape's), and what would help:
+    a model that follows its shape."""
+    c, ec, height, z = found
+    out["kind"] = "peak" if height > 0 else "dip"
+    nouns = {"lorentzian": "Lorentzian", "gaussian": "Gaussian", "double_lorentzian": "pair of Lorentzians"}
+    shapes = [nouns.get(m, m) for m in tried if m in LINES or _family(m) == "lines"]
+    said = ", ".join(shapes[:-1]) + " or " + shapes[-1] if len(shapes) > 1 else (shapes or ["shape tried"])[0]
+    what = "FWHM and Q" if x_unit == "Hz" and not lines else "FWHM"
+    out["summary"] = "%s has a %s at %s = %s (the centroid of its %s half; %s %s the sweep's edges, %.0fσ), but no " \
+                     "%s%s follows its shape: its %s would be the shape's, not the points'" % (
+                         y_name, out["kind"], x_name, _fmt_pm(c, ec, x_unit) if ec else si(c, x_unit),
+                         "upper" if height > 0 else "lower", si(abs(height), y_unit),
+                         "above" if height > 0 else "below", z, said, " on 10^(dB/10)" if db else "", what)
+    out["unfollowed"] = "Fit the %s with a model that follows its shape (fit_run) for its %s." % (out["kind"], what)
+    res("center", c, ec or None, x_unit)
+    res("height" if height > 0 else "depth", abs(height), None, y_unit)
+    res("noise (rms)", noise, None, y_unit)
+    out["params"] = {"center": [c, ec or None, x_unit]}
     return out
 
 
@@ -1496,15 +1787,19 @@ def _updown(xs: Sequence[float], ys: Sequence[float]) -> Optional[Tuple[float, f
         return None
     small = 0.5 * moving[len(moving) // 2]
     ways: Dict[int, List[int]] = {1: [], -1: []}   # the indices of the points on each way
-    start, sign = 0, 0
+    start, sign, moves = 0, 0, 0
     for i, s in enumerate(steps + [0.0]):
         here = 0 if abs(s) < small else (1 if s > 0 else -1)
         if i < len(steps) and (here == 0 or sign in (0, here)):
             sign = sign or here
+            moves += here != 0
             continue
-        if sign and i - start >= 2:   # three points or more: a way, its turns on both
+        # three points or more with two real moves: a way, its turns on both. A repeat's jump back to its start and a
+        # small first step after it (-5 ps to 0 ps, under half the median step) made a "way down" of 1800, -5, 0 ps,
+        # and Kenji's repeated noise "hysteresis ... 72%"
+        if sign and i - start >= 2 and moves >= 2:
             ways[sign] += range(start, i + 1)
-        start, sign = i, here
+        start, sign, moves = i, here, int(here != 0)
     if not ways[1] or not ways[-1]:
         return None
     # up and down matched at the same x to a thousandth of the sweep's finest step, whatever x's size (to 12
@@ -2296,6 +2591,7 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
     what = first.get("name") or key
     moves, still = [], []
     width = next((v for k, v in first["params"].items() if k.startswith("FWHM")), None)   # a line's (the first's)
+    hints: List[str] = []
     for name, (v0, e0, unit) in first["params"].items():
         if name in ("background", "intercept") or e0 is None or \
                 any(name not in s["params"] or s["params"][name][1] is None for s in tracked):
@@ -2343,10 +2639,21 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
         if far is not None and moved(far):   # out and back: a change the ends alone would hide (even in B)
             d, de = change(far)
             moves.append("%s changes by up to %s (at %s)" % (name, _fmt_pm(d, de, unit), far["group"].split(" = ")[-1]))
-        else:
-            still.append(name)
+            continue
+        still.append(name)
+        # short of a change, but past what noise reaches among the parameters and rows compared (look-elsewhere, 1 % in
+        # all): said with its σ, never "within the errors" (a Q that rose by 3.7σ, 4901 ± 520 to 7345 ± 419, "does not
+        # change within the errors", Priya)
+        big = max(tracked[1:], key=lambda s: abs(change(s)[0]) / (change(s)[1] or 1e-300))
+        d, de = change(big)
+        if de > 0 and abs(d) > _z_beyond(0.01 / max(1, len(first["params"]) * (len(tracked) - 1))) * de and \
+                abs(d) > scale:
+            hints.append("%s changes by %s at %s (%.1fσ, short of the 4σ Kelvin calls a change)" % (
+                name, _fmt_pm(d, de, unit), big["group"].split(" = ")[-1], abs(d) / de))
     span = "from %s to %s" % (first["group"], last["group"].split(" = ")[-1])
-    if not moves:
+    if not moves and hints:
+        text = "%s, the %s %s may change: its %s" % (span, what, kind, " and its ".join(hints[:2]))
+    elif not moves:
         text = "%s, the %s %s does not change within the errors" % (span, what, kind)
     else:
         text = "%s, the %s %s %s" % (span, what, kind, " and ".join(moves[:2]))
@@ -2380,6 +2687,15 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
     if at("model"):
         text += "; at %s the %s model doesn't fit" % (at("model"), model or kind)
     return text
+
+
+def _z_beyond(p: float) -> float:
+    """The number of standard errors a normal deviation passes (either way) with chance p: 2.58 for 1 %."""
+    lo, hi = 0.0, 40.0
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if math.erfc(mid / math.sqrt(2)) > p else (lo, mid)
+    return (lo + hi) / 2
 
 
 def spread_column(key: str, keys: Iterable[str] = ()) -> bool:
@@ -2466,25 +2782,34 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     except ImportError:
         return {"series": [], "quality": [], "issues": ["not analysed: the automatic analysis needs NumPy"],
                 "trends": [], "assessment": "Not analysed: the automatic analysis needs NumPy, which this Kelvin does "
-                "not have.", "next": "Look at the data with get_run_data."}
+                "not have.", "next": "Look at the data with get_run_data.", "context": None, "recipe": None,
+                "headline": None}
     deadline = time.monotonic() + time_limit
-    real_axes = [a for a in axes if a["key"] not in ("repeat",) and a.get("kind") != "repeat"]
+    # what the run was, decided once for every caller (context.build_context): its x (an import's swept column, never
+    # its clock), its readings' roles, its experiment type and recipe, whether it ended early
+    from . import analysis_recipes
+    from .context import build_context
+    ctx = build_context(rows, axes, measures, meta, readbacks, moved)
+    recipe = ctx.recipe
+
+    def recipe_of(key: str) -> Any:
+        """What a reading is looked at for: the run's recipe, but a guard, a read-back, a monitor, an uncertainty or a
+        clock only as a sweep (a thermometer in an ODMR run has no line to look for)."""
+        return recipe if ctx.roles.get(key) not in ("guard", "read-back", "monitor", "spread", "clock") else \
+            analysis_recipes.get("generic")
+    real_axes = list(ctx.axes)
     x_axis = real_axes[-1] if real_axes else None
     outer = real_axes[0] if len(real_axes) > 1 else None
-    imported = bool(meta.get("imported")) or any(a.get("kind") == "imported" for a in axes)
-    swept = _swept_column(rows, measures) if imported and outer is None and x_axis is not None and \
-        x_axis.get("unit") == "s" else None
-    if swept is not None:   # an imported table's sweep, beside the clock its file kept: the others told against it
-        series.append(_swept_said(rows, swept, x_axis))
-        x_axis = {"key": swept["key"], "unit": swept.get("unit", ""), "kind": "imported"}
-        real_axes = [x_axis]
-        measures = [m for m in measures if m["key"] != swept["key"]]
-    protocol = meta.get("protocol") if isinstance(meta.get("protocol"), str) else None
-    guards = set(meta.get("guards") or [])
+    imported = ctx.imported
+    measures = list(ctx.measures)
+    if ctx.swept is not None:   # an imported table's sweep, beside the clock its file kept: the others told against it
+        series.append(_swept_said(rows, ctx.swept, {"key": ctx.clock, "unit": "s"}))
+    protocol = ctx.protocol
+    guards = set(ctx.guards)
     # the read-backs of settings the run held (neither swept nor moved with the sweep): a thermometer under a set point
     # in the setup should hold still while the field sweeps; one that drifted was "no problems found"
     swept_keys = {a["key"] for a in real_axes} | {c["key"] for c in moved}
-    held = {rb: s for s, rb in readbacks.items() if s not in swept_keys and rb not in swept_keys}
+    held = dict(ctx.held)
     # what each guard reading is (guard_of), how far it went, whether a guard stopped the run and whether the run ended
     # before its sweep did: decided once, for every sentence below and the reports after it
     units = {m["key"]: m.get("unit", "") for m in measures}
@@ -2493,7 +2818,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         "peaks": {k: max(abs(float(r[k])) for r in rows if _number(r.get(k))) for k in guards
                   if any(_number(r.get(k)) for r in rows)},
         "trip": trip_of(meta, swept_keys, readbacks),
-        "cut": cut_short(meta, rows, x_axis, outer) if rows else None}
+        "cut": ctx.cut, "context": ctx}
     cut = decided["cut"]
     # a sweep cut short is no curve to fit a decay to (its protocol's own decay aside, in analyze_curve): an outer
     # loop's last row, the one the run was cut in
@@ -2513,7 +2838,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         issues.append("nothing was measured: the plan has no measure")
     unsettled, said = _first_point(rows, measures, real_axes) if x_axis is not None else (set(), [])
     issues += said
-    ratios = _ratios(rows, measures) if rows else {}
+    ratios = dict(ctx.ratios)
     parts = {k for pair in ratios.values() for k in pair}
     skipped: List[str] = []
     partly: List[str] = []   # columns whose outer loop had more curves than are looked at
@@ -2527,7 +2852,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             skipped.append(m["key"])
             continue
         if m.get("kind") == "trace":
-            found = _trace_series(rows, m, x_axis, force, deadline, protocol)
+            found = _trace_series(rows, m, x_axis, force, deadline, protocol, recipe)
             if not found:   # a trace with nothing to look at says so, as a reading with no numbers does
                 filled = sum(1 for r in rows if isinstance(r.get(m["key"]), list) and any(
                     v is not None and v == v for v in r[m["key"]]))   # a NaN is kept as None: no data
@@ -2600,7 +2925,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             s = analyze_curve(xs, ys, x_axis["key"], name, x_axis.get("unit", ""), unit, force, deadline, protocol,
                               models,   # an outer loop's last row is the cut; a held read-back's settling is no shape
                               cut=truncated and (outer is None or gval == rows[-1].get(outer["key"]))
-                              and m["key"] not in held)
+                              and m["key"] not in held, recipe=recipe_of(m["key"]))
             s["y"] = m["key"]
             if how:   # told in ohms; drawn over the reading as recorded
                 s["name"], s["chain"] = name, how
@@ -2637,14 +2962,26 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             if trend:
                 trends.append(trend)
 
-    if EXPECT.get(protocol or "", ("", ""))[1] == "s" and x_axis is not None and x_axis.get("unit") == "s":
-        for c, pair in ratios.items():   # a window's counts follow the period's length, not only the spins
+    if ctx.period and x_axis is not None:
+        # a window's counts follow the period's length, not only the spins: a protocol's or a written sequence's whose
+        # waits follow the swept time (Erik's xy4 headed its report with the counts' "relaxation" of 4.6 µs). The
+        # parts are told without a model, and their shapes are no result
+        for c, pair in ratios.items():
             for s in series:
-                if s["y"] in pair and s["kind"] not in ("flat", "steady", "none", "tracking") and \
-                        s is next(t for t in series if t["y"] == s["y"]):
-                    s["flags"].append("its counts fall as the period lengthens with %s (fewer repetitions in each "
-                                      "integration), whatever the spins do: %s, their ratio, is the measurement"
-                                      % (x_axis["key"], c))
+                if s["y"] in pair and s["kind"] not in ("flat", "steady", "none", "tracking"):
+                    if s is next(t for t in series if t["y"] == s["y"]):
+                        s["first_of_part"] = True
+                    _period_part(s, rows, x_axis, c, units.get(s["y"], ""))
+                    s.pop("first_of_part", None)
+    # readings that share their physics tell one story: a doublet in the parts is fitted as one in their ratio, and
+    # centres that disagree are an issue (a contrast's one Lorentzian through its parts' two lines, Erik)
+    if rows and force is None and x_axis is not None and not only:
+        issues += _cross_check(series, ctx, rows, x_axis, recipe, deadline)
+    if ctx.sampled and x_axis is not None and rows:   # a ramp's points fall where its clock put them
+        spread_out = _spacing([r.get(x_axis["key"]) for r in rows], x_axis)
+        if spread_out:
+            issues.append(spread_out)
+            decided["spacing"] = spread_out
     for s in series:   # a guard's flags never take the sweep further (a finer step through a gate's breakdown)
         if s["y"] in guards and x_axis is not None:
             s["flags"] = [_guarded(f, decided["guards"][s["y"]], x_axis["key"]) for f in s["flags"]]
@@ -2655,7 +2992,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     # not depend on smu.V"), never over one of the measurement's own that shows no signal (Mei's dead R_xx, its
     # excitation at 0 V, lost to "smu.I is linear ... no problems found"); among equals, the first measured
     rank = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3, "dark spot": 3, "relaxation": 2,
-            "quadratic": 2, "linear": 1, "structured map": 1, "tracking": -1, "none": -2, "no fit": -2}
+            "quadratic": 2, "ambiguous": 2, "fit": 2, "linear": 1, "structured map": 1, "tracking": -1, "none": -2,
+            "no fit": -2}
     quiet = ("flat", "steady")
     guarded = any(s["y"] in guards and s["kind"] not in quiet and rank.get(s["kind"], 0) >= 0 for s in series)
     lit_x = {s["y"] for s in series if s["kind"] not in quiet and rank.get(s["kind"], 0) >= 0}
@@ -2680,7 +3018,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         # an uncertainty or noise column leads nothing it stands beside (Priya's import led with "q_loaded_err is
         # linear in p_vna_dbm", the reports' choosers likewise: chart.not_a_headline)
         spread = spread_column(s["y"], columns)
-        return (not spread, r >= 0, s["y"] not in parts, level, not quadrature(s["y"]), r, -k)
+        # the reading the run says is its signal (analysis: signal:) leads whatever it shows
+        stated_signal = bool(ctx.signal) and ctx.signal in (s["y"], s.get("name"))
+        return (not spread, stated_signal, r >= 0, s["y"] not in parts, level, not quadrature(s["y"]), r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
     if primary is not None and primary.get("group"):
         # of the leading column's rows that show the same, the one that shows it most against its noise: a gate map's
@@ -2747,11 +3087,16 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         sentences.append("%s%s." % (_cap(quality[0] if quality else "run complete"),
                                     "" if issues else "; no problems found"))
     nxt = _next_step(primary, issues, trends, protocol, meta, imported, decided)
+    better = _no_better(primary, ctx, meta) if primary is not None else ""
+    if better and re.search(r"\b[Aa]verag(e|ing) (longer|more)\b", nxt):   # it was tried, and didn't help
+        nxt = better + "."
     # the leading column's results first, a ratio's parts last: a report's key result is the first (an echo's
     # headline was a window's counts, "11.2 ± 0.5 µs time constant tau (T2), counter.signal")
     series.sort(key=lambda s: (primary is not None and s["y"] != primary["y"], s["y"] in parts))
     out = {"series": series, "quality": quality, "issues": issues, "trends": trends,
-           "assessment": " ".join(sentences), "next": nxt}
+           "assessment": " ".join(sentences), "next": nxt,
+           # what the run was and what its recipe makes of it, for the reports (the results workstream's RunResult)
+           "context": ctx.as_dict(), "recipe": ctx.type, "headline": _headline(primary, ctx)}
     if cut is not None:   # kept with the analysis: the reports mark the run preliminary, and its plots the trip
         out["cut"] = dict(cut, said=first)
     if decided["trip"] is not None:
@@ -2759,10 +3104,194 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     return out
 
 
+def _period_part(s: Dict[str, Any], rows: List[Dict[str, Any]], x_axis: Dict[str, str], ratio: str,
+                 unit: str) -> None:
+    """A ratio's part in a run whose swept time changes the sequence's period: its counts fall as the period
+    lengthens at a fixed integration time, whatever the spins do, so its shape is no result. Told without a model
+    (where it starts and ends), with no fit, numbers to follow or headline; the ratio is the measurement."""
+    key, xk = s["y"], x_axis["key"]
+    pairs = sorted((float(r[xk]), float(r[key])) for r in rows if _number(r.get(xk)) and _number(r.get(key)))
+    flag = "its counts fall as the period lengthens with %s (fewer repetitions in each integration), whatever the " \
+           "spins do: %s, their ratio, is the measurement" % (xk, ratio)
+    # (a decay's "measure ≥ 5 τ" is no advice for counts that follow the period); said once, on its first row
+    s["flags"] = [f for f in s["flags"] if "τ to pin down" not in f]
+    if not s.get("group") or s.get("first_of_part"):
+        s["flags"].append(flag)
+    s["not_a_result"] = "the counts of one window follow the sequence's period"
+    if s.get("group") or len(pairs) < 2:
+        s.pop("params", None)
+        return
+    (x0, y0), (x1, y1) = pairs[0], pairs[-1]
+    what = s.get("name") or key
+    steps = [b[1] - a[1] for a, b in zip(pairs, pairs[1:])]
+    along = sum(1 for d in steps if d * (y1 - y0) > 0) / max(1, len(steps))
+    s["kind"] = "monotonic" if along >= 0.7 else "structured"
+    s["summary"] = "%s %s from %s at %s = %s to %s at %s (the period lengthens with %s: not a %s of the spins; %s, " \
+                   "their ratio, is the measurement)" % (
+                       what, "falls" if y1 < y0 else "rises", si(y0, unit), xk, si(x0, x_axis.get("unit", "")),
+                       si(y1, unit), si(x1, x_axis.get("unit", "")), xk,
+                       "relaxation" if s["kind"] == "monotonic" else "shape", ratio)
+    s["results"] = [{"name": "at %s = %s" % (xk, si(x0, x_axis.get("unit", ""))), "value": si(y0, unit),
+                     **_numeric(y0, None, unit)},
+                    {"name": "at %s = %s" % (xk, si(x1, x_axis.get("unit", ""))), "value": si(y1, unit),
+                     **_numeric(y1, None, unit)}]
+    s.pop("params", None)
+    s["fit"] = None
+
+
+def _lines_of(s: Dict[str, Any]) -> List[Tuple[float, float, Optional[float]]]:
+    """(centre, its error, FWHM) of each line a curve's analysis found, lowest first."""
+    by = {str(r.get("name")): r for r in s.get("results") or []}
+    out = []
+    for k in ("", " 1", " 2"):
+        c = by.get("center" + k)
+        w = next((r for n, r in by.items() if n.startswith("FWHM") and (n.endswith(k) if k else not n[-1].isdigit())),
+                 None)
+        if c is not None and _number(c.get("num")) and _number(c.get("err")):
+            out.append((float(c["num"]), float(c["err"]), float(w["num"]) if w and _number(w.get("num")) else None))
+    return sorted(out)
+
+
+def _cross_check(series: List[Dict[str, Any]], ctx: Any, rows: List[Dict[str, Any]], x_axis: Dict[str, str],
+                 recipe: Any, deadline: Optional[float]) -> List[str]:
+    """Readings that share their physics (context.families: a ratio, its parts and their rate; a lock-in's X and R)
+    tell one story, or the run says they don't. Where a part shows two lines and the lead one, the lead is fitted with
+    the family's two (its single Lorentzian lay between them: Erik's CW ODMR, sent to the midpoint for its Rabi);
+    centres the readings put at different places, beyond their errors and a quarter of a width, are an issue, so
+    never "no problems found". The issues, in words; the lead's series is replaced where two lines tell it."""
+    import dataclasses
+    issues: List[str] = []
+    units = {m["key"]: m.get("unit", "") for m in ctx.measures}
+    for fam in ctx.families:
+        k_lead = next((i for i, s in enumerate(series) if s["y"] == fam[0] and not s.get("group")), None)
+        members = [s for s in series if s["y"] in fam[1:] and not s.get("group") and s["kind"] in ("peak", "dip")
+                   and not s.get("not_a_result")]
+        if k_lead is None or not members:
+            continue
+        lead = series[k_lead]
+        two = [s for s in members if s.get("lines") == 2]
+        if two and lead.get("lines") != 2 and lead["kind"] in ("peak", "dip", "steady", "ambiguous"):
+            xs = [r.get(x_axis["key"]) for r in rows]
+            ys = [r.get(fam[0]) for r in rows]
+            again = analyze_curve(xs, ys, x_axis["key"], lead.get("name") or fam[0], x_axis.get("unit", ""),
+                                  units.get(fam[0], ""), None, deadline, ctx.protocol,
+                                  ("lorentzian", "double_lorentzian"), recipe=dataclasses.replace(recipe, doublet=True))
+            if again.get("lines") == 2:
+                again["y"] = fam[0]
+                for k in ("name", "chain"):
+                    if lead.get(k):
+                        again[k] = lead[k]
+                again["summary"] += " (two lines, as %s shows)" % (two[0].get("name") or two[0]["y"])
+                series[k_lead] = lead = again
+        mine = _lines_of(lead) if lead["kind"] in ("peak", "dip") else []
+        x_unit = x_axis.get("unit", "")
+        for s in members:
+            theirs = _lines_of(s)
+            if not theirs:
+                continue
+            who, them = lead.get("name") or lead["y"], s.get("name") or s["y"]
+            if not mine or len(mine) != len(theirs):
+                said = " and ".join(_fmt_pm(c, e, x_unit) for c, e, _ in theirs)
+                count = {1: "one line", 2: "two lines"}
+                here = "no line above its noise" if not mine else "%s, at %s," % (
+                    count.get(len(mine), "%d lines" % len(mine)),
+                    " and ".join(_fmt_pm(c, e, x_unit) for c, e, _ in mine))
+                issues.append("%s shows %s where %s, which shares its physics, shows %s, at %s: %s" % (
+                    who, here, them, count.get(len(theirs), "%d lines" % len(theirs)), said,
+                    "its one centre lies between them, where neither line is" if mine and len(mine) < len(theirs)
+                    else "the two don't tell one story"))
+                lead.setdefault("family_lines", {"from": s["y"], "lines": [[c, e] for c, e, _ in theirs]})
+                continue
+            for (c1, e1, w1), (c2, e2, w2) in zip(mine, theirs):
+                err = math.hypot(e1, e2)
+                width = min([w for w in (w1, w2) if w] or [0.0])
+                if abs(c1 - c2) > 3 * err and abs(c1 - c2) > 0.25 * width:
+                    issues.append("%s and %s, which share their physics, put a line at different places: %s against "
+                                  "%s (%.1fσ apart)" % (who, them, _fmt_pm(c1, e1, x_unit), _fmt_pm(c2, e2, x_unit),
+                                                       abs(c1 - c2) / (err or 1e-300)))
+                    break
+    return issues
+
+
+def _spacing(xs: Sequence[Any], x_axis: Dict[str, str]) -> str:
+    """Points a ramp put badly along its x: one gap over a third of the range and many times the typical step (a
+    temperature ramp sampled every 10 s: one point between 1.6 K and 9.6 K, seven within 16 K to 18 K, "no problems
+    found", Prof. Adeyemi). In words, with where most of them lie and what would help; "" for points spread well."""
+    v = sorted(float(x) for x in xs if _number(x))
+    if len(v) < 5:
+        return ""
+    span = v[-1] - v[0]
+    gaps = [b - a for a, b in zip(v, v[1:])]
+    if span <= 0:
+        return ""
+    k = max(range(len(gaps)), key=lambda i: gaps[i])
+    typical = sorted(gaps)[len(gaps) // 2]
+    if gaps[k] <= span / 3 or gaps[k] <= 4 * max(typical, 1e-300):
+        return ""
+    unit, key = x_axis.get("unit", ""), x_axis["key"]
+    window = 0.2 * span   # the densest fifth of the range, and how many of the points lie in it
+    best = max(((sum(1 for y in v if x <= y <= x + window), x) for x in v), key=lambda t: t[0])
+    dense = " while %d of the %d lie within %s to %s" % (best[0], len(v), si(best[1], unit),
+                                                          si(min(best[1] + window, v[-1]), unit)) \
+        if best[0] >= len(v) / 2 else ""
+    return "the points are spread badly over %s: none between %s and %s (%.0f%% of the range)%s; take its points by " \
+           "%s (a step in it) or ramp at a steady rate, so the curve is sampled where it changes" % (
+               key, si(v[k], unit), si(v[k + 1], unit), 100 * gaps[k] / span, dense, key)
+
+
+def _headline(primary: Optional[Dict[str, Any]], ctx: Any) -> Optional[Dict[str, Any]]:
+    """The run's headline number by its recipe: {name, value, error, unit, source: "auto", reading} from the leading
+    curve's results, or None where there is none to stand on: a run that ended early, a curve that is ambiguous, no
+    fit, no signal, a ratio's part, or a type whose headline is a ratio's (a T1) on a reading that is no ratio."""
+    from . import analysis_recipes as recipes
+    recipe = ctx.recipe
+    steady = primary is not None and primary["kind"] == "steady" and recipe.name == "time_series"   # a monitor's mean
+    if primary is None or ctx.partial or primary.get("not_a_result") or (primary["kind"] in (
+            "ambiguous", "no fit", "none", "tracking", "flat", "steady", "value", "structured", "monotonic",
+            "structured map") and not steady):
+        return None
+    if recipe.ratio_only and primary["y"] not in ctx.ratios:
+        return None
+    if recipe.headline:
+        found = recipes.headline_of(recipe, primary.get("results") or [])
+    else:   # no recipe of its own: the leading curve's first result with an error (a centre, a slope, a time)
+        r = next((r for r in primary.get("results") or [] if _number(r.get("num")) and _number(r.get("err"))), None)
+        found = (r["name"], r) if r is not None else None
+    if found is None:
+        return None
+    name, r = found
+    out = {"name": name, "value": r["num"], "error": r.get("err"), "unit": r.get("unit") or "", "source": "auto",
+           "reading": primary.get("name") or primary["y"], "result": r["name"], "text": r["value"]}
+    if primary.get("group"):
+        out["group"] = primary["group"]
+    return out
+
+
+def _no_better(primary: Dict[str, Any], ctx: Any, meta: Dict[str, Any]) -> str:
+    """Where the run before this one of the same readings (context.previous) took less time per point and its noise
+    was not higher by enough, averaging longer didn't help: said, in place of "average longer" again (Priya's second
+    trace averaged ten times longer at 1.52 dB against 1.63 dB, and was told "Average longer" again). "" otherwise."""
+    prev = ctx.previous if isinstance(getattr(ctx, "previous", None), dict) else None
+    now = primary.get("scatter")
+    points, took = meta.get("points"), meta.get("duration_s")
+    if not prev or not _number(now) or now <= 0 or not _number(points) or not points or not _number(took):
+        return ""
+    then = (prev.get("noise") or {}).get(primary["y"])
+    longer = float(took) / float(points) / max(float(prev.get("per_point_s") or 0.0), 1e-300)
+    if not _number(then) or longer < 2 or then / now >= 1.4:
+        return ""
+    unit = next((r.get("unit") for r in primary.get("results") or [] if r.get("name", "").startswith("noise")), "")
+    return "Averaging longer didn't lower the noise: %s rms here, with %.0f times the time per point of run %s, " \
+           "which had %s rms. It isn't noise that averages away: raise the signal (the drive or excitation) or find " \
+           "where the noise comes from, rather than averaging longer" % (si(now, unit or ""), longer, prev["run_id"],
+                                                                         si(then, unit or ""))
+
+
 def _trace_series(rows: List[Dict[str, Any]], m: Dict[str, str], x_axis: Optional[Dict[str, str]],
                   force: Optional[str], deadline: Optional[float] = None,
-                  protocol: Optional[str] = None) -> List[Dict[str, Any]]:
-    """A run's traces (one per point), up to TRACE_ROWS of them spread over the run, with one model for all."""
+                  protocol: Optional[str] = None, recipe: Optional[Any] = None) -> List[Dict[str, Any]]:
+    """A run's traces (one per point), up to TRACE_ROWS of them spread over the run, with one model for all. recipe:
+    the run's (a resonator's never takes a Gaussian)."""
     items = []
     for i in _spread(len(rows), TRACE_ROWS):
         ys = rows[i].get(m["key"])
@@ -2773,7 +3302,7 @@ def _trace_series(rows: List[Dict[str, Any]], m: Dict[str, str], x_axis: Optiona
         r, ys = items[k]
         xs = trace_x(r, m["key"], len(ys))
         s = analyze_curve(xs, ys, "frequency" if m.get("x_unit") == "Hz" else "x", m["key"], m.get("x_unit", ""),
-                          m["unit"], force, deadline, protocol, models)
+                          m["unit"], force, deadline, protocol, models, recipe=recipe)
         if x_axis is not None and len(rows) > 1:
             s["group"] = "%s = %s" % (x_axis["key"], si(r.get(x_axis["key"]), x_axis.get("unit", "")))
         # keep curves light for the browser
@@ -2904,6 +3433,16 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return "%s, the %s that guards %s%s, sits at a limit (a range), so it may be larger still there: go no " \
                "further while it reads out of range, never a finer or further sweep toward its limit." % (
                    key, lg["noun"], lg["drive"] or "the run's drives", " (%s)" % lg["within"] if lg["within"] else "")
+    ctx = said.get("context")
+    recipe = ctx.recipe if ctx is not None else None
+    if said.get("spacing"):   # a ramp's points where its clock put them: no shape advice before they are spread
+        x = primary.get("x") or "the swept quantity"
+        return "Take the points again spread over %s (a step in %s, or a ramp at a steady rate), so the curve is " \
+               "sampled where it changes before reading a shape from it." % (x, x)
+    if primary["kind"] == "ambiguous" or primary.get("ambiguous"):   # no shape's advice: what would tell them apart
+        return "Two shapes tell %s about equally well (%s): take more points across the feature, or average longer, " \
+               "to tell them apart, or fit the model its physics gives (fit_run)." % (
+                   primary.get("name") or primary["y"], " and ".join(_noun(m) for m in primary.get("ambiguous") or []))
     # a line no shape tried tells (_unfollowed): what would help it, after what a run's rows say (re-centre, average
     # where the noise hides it), which only they can
     own = primary.get("unfollowed")
@@ -2967,6 +3506,9 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
                    "shape they show." % (lost.group(2), outer, lost.group(1))
         if own:
             return own
+        if trend and "short of the 4σ" in trend and "may change" in trend:   # a hint, not yet a change
+            return "A change short of 4σ isn't established yet: average longer at each %s value (or take more of " \
+                   "them) to tell whether it is real." % outer
         if trend and "does not change" in trend:
             return "Nothing changes with %s over this range: widen it, or try another parameter." % outer
         if trend:
@@ -2978,6 +3520,10 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     unlit = "; ".join(dark_said)
     if dark_said and all(OWN_OUTPUT in d for d in dark_said):   # a lock-in's own output may not be what excites it
         unlit += "; if something else drives the sample (a pump, a current source), average longer or check the wiring"
+    if kind in ("steady", "flat") and primary.get("no_line") and recipe is not None and recipe.no_line and not unlit:
+        # what the run looks for is a line, and the noise hides it: more signal or averaging, never a wider range (an
+        # ODMR dip at 4σ was "does not depend: widen its range", Erik)
+        return recipe.no_line
     if kind == "steady":
         if primary["x"] == "time":
             return "Stable: go ahead with the measurement."
@@ -2989,9 +3535,25 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
             return "No signal: %s." % unlit
         return "No signal: raise the excitation or averaging, or check the wiring, before sweeping again."
     if kind in ("peak", "dip"):
-        if protocol in ("cw", "pulsed_odmr"):   # what comes after it: a CW line wants its π pulse, a pulsed one the rest
+        odmr = recipe.name if recipe is not None and recipe.name in ("cw_odmr", "pulsed_odmr") else \
+            {"cw": "cw_odmr", "pulsed_odmr": "pulsed_odmr"}.get(protocol or "")
+        if odmr:   # what comes after it: a CW line wants its π pulse, a pulsed one the rest; at a line, named, never
+            # between two (a doublet's single Lorentzian sent the Rabi to the midpoint, Erik)
+            lines, source = _lines_of(primary), ""
+            fam = primary.get("family_lines")
+            if fam and len(fam.get("lines") or []) > len(lines):   # its parts' lines: its one centre lies between them
+                lines, source = sorted((c, e, None) for c, e in fam["lines"]), ", as %s shows it" % fam["from"]
+            unit = next((r.get("unit") or "" for r in primary["results"] if r["name"].startswith("center")), "")
+            if len(lines) >= 2:
+                lower, upper = _fmt_pm(lines[0][0], lines[0][1], unit), _fmt_pm(lines[-1][0], lines[-1][1], unit)
+                if odmr == "pulsed_odmr":
+                    return "Use the lower line's centre (%s%s) as the microwave frequency for Ramsey, Hahn echo and " \
+                           "T1, with this run's π pulse; the upper line is at %s (never between them)." % (
+                               lower, source, upper)
+                return "Set the microwave to the lower line's centre (%s%s) and run a Rabi there for its π pulse; the " \
+                       "upper line is at %s (never between them)." % (lower, source, upper)
             centers = " or ".join(r["value"] for r in primary["results"] if r["name"].startswith("center"))
-            if protocol == "pulsed_odmr":
+            if odmr == "pulsed_odmr":
                 return "Use a line's center (%s) as the microwave frequency for Ramsey, Hahn echo and T1, with this " \
                        "run's π pulse." % centers
             return "Set the microwave to a line's center (%s) and run a Rabi there for its π pulse." % centers
@@ -3003,7 +3565,7 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         if g is not None:   # a leakage (any other guard said its own above)
             return "%s, the reading that guards %s, is linear over this range (an ohmic leakage): work within it, " \
                    "and go further only as far as the measurement needs." % (primary["y"], g["drive"] or primary["x"])
-        if EXPECT.get(protocol or "", ("",))[0] == "decay":
+        if (recipe.expect if recipe is not None else EXPECT.get(protocol or "", ("",))[0]) == "decay":
             return "The decay isn't resolved yet (a straight line fits as well): average longer, or extend %s until " \
                    "%s levels off." % (primary["x"], primary["y"])
         return "The response is linear; extend the range to look for where it stops being linear."
