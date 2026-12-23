@@ -1202,6 +1202,9 @@ class LabRuntime:
         self.setup_other: Dict[str, Any] = {}
         # a person's hands on the sample (who, since): every drive held at safe; the app keeps it across restarts
         self.hands: Optional[Dict[str, Any]] = None
+        self.restore_offer: List[List[Any]] = []   # [key, before, at safe] the last Hands on set to safe, offered back
+        self.restore_said: Dict[str, str] = {}     # why one of them is still offered after a Set them back
+        self._restoring = threading.Lock()         # one Set them back at a time: its cards wait for their answers
         self.owner: Any = None   # the lab owner's PIN when one is set (accounts.OwnerPin); set by the app
         # Kelvin's own folder, where the lab's memory is kept for everyone here (labmemory.py); set by the app and the
         # MCP server. None: the data folder (a script, a test)
@@ -2583,13 +2586,20 @@ class LabRuntime:
             return None, ""
 
     def set(self, instrument: str, parameter: str, value: Any) -> str:
+        return self._set(instrument, parameter, value)[0]
+
+    def _set(self, instrument: str, parameter: str, value: Any) -> Tuple[str, Any]:
+        """set's answer, with the gate's result (None: not sent, the lab busy or a Stop while it waited)."""
         chat = self.attribution.get("chat")   # the change goes on this chat's undo list (None: a client's)
         instrument, parameter = self._named_pair(instrument, parameter)
+        got: Dict[str, Any] = {}
 
         def run() -> str:
             with self.gate.undoable(chat):
-                return self.gate.set(instrument, parameter, value).message
-        return self._do("setting %s.%s" % (instrument, parameter), run, stoppable=True, uses=[instrument])
+                got["result"] = self.gate.set(instrument, parameter, value)
+                return got["result"].message
+        said = self._do("setting %s.%s" % (instrument, parameter), run, stoppable=True, uses=[instrument])
+        return said, got.get("result")
 
     def raw(self, instrument: str, command: str) -> str:
         chat = self.attribution.get("chat")
@@ -5474,17 +5484,16 @@ class LabRuntime:
                 offer.append([key, before, value])
             except (KeyError, ValueError):
                 continue
-        self.restore_offer = offer
+        self.restore_offer, self.restore_said = offer, {}
         said = ["Still at safe after Hands on the sample (set again what your next measurement needs, or Set them "
                 "back in the Lab panel): %s" % ", ".join(stays)] if stays else []
         return said + self._write_caps(by)
 
-    restore_offer: List[List[Any]] = []   # [key, before, at safe] that the last Hands on set to safe, offered back
-
     def restore_offer_view(self) -> List[Dict[str, Any]]:
         """What the last Hands on the sample set to safe and a person may set back, for the Lab panel: each still at
-        the value the lock left it at, by what the panel last read (one changed since is no longer offered). Nothing
-        here is restored without a person's press (restore_after_hands), and that is a gated set as any other."""
+        the value the lock left it at, by what the panel last read (one changed since is no longer offered), and why
+        one a Set them back didn't set is still here (said). Nothing here is restored without a person's press
+        (restore_after_hands), and that is a gated set as any other."""
         if self.hands or not self.restore_offer:
             return []
         out = []
@@ -5498,29 +5507,46 @@ class LabRuntime:
             if now != value:
                 continue
             out.append({"key": key, "label": words.label(self.lab.instruments[instr], spec), "now": spec.show(value),
-                        "was": spec.show(before), "drive": spec.is_drive})
+                        "was": spec.show(before), "drive": spec.is_drive, "said": self.restore_said.get(key, "")})
         return out
 
     def restore_after_hands(self, by: str, keys: Optional[Iterable[str]] = None) -> List[str]:
         """A person's Set them back: each setting the last Hands on the sample set to safe (keys: only these) back to
         what it was, one gated set at a time, as that person's (a card asks where it drives the sample harder, as any
-        set does). Each answered is taken off the offer, set or not: a decline keeps it at safe."""
-        wanted = set(keys) if keys is not None else None
-        said = []
-        for key, before, value in list(self.restore_offer):
-            if wanted is not None and key not in wanted:
-                continue
-            self.restore_offer = [x for x in self.restore_offer if x[0] != key]
-            instr, _, param = key.partition(".")
-            with self.gate.acting_as(by):
-                said.append(self.set(instr, param, before))
-        return said
+        set does), in the order that undoes the lock: a switch on before the levels it applies, which the gate parks at
+        safe as it goes on (a source's 500 mV was set back while its output was off, then parked at 0 V as the output
+        went on). One answered leaves the offer: set, or declined. One refused, or not run (the lab busy, a Stop), stays
+        offered with why (restore_offer_view), as does all of it while another Set them back still asks."""
+        if not self._restoring.acquire(blocking=False):
+            return ["Set them back is still asking: answer its cards in the Lab panel"]
+        try:
+            wanted = set(keys) if keys is not None else None
+            said = []
+            for key, before, value in reversed(list(self.restore_offer)):   # Hands on's order, undone
+                if wanted is not None and key not in wanted:
+                    continue
+                instr, _, param = key.partition(".")
+                with self.gate.acting_as(by):
+                    line, result = self._set(instr, param, before)
+                said.append(line)
+                if result is not None and (result.ok or result.action == "declined"):
+                    self.restore_offer = [x for x in self.restore_offer if x[0] != key]
+                    self.restore_said.pop(key, None)
+                else:
+                    self.restore_said[key] = line
+            return said
+        finally:
+            self._restoring.release()
+
+    def restoring(self) -> bool:
+        """Whether a Set them back is under way (its cards may be waiting)."""
+        return self._restoring.locked()
 
     def keep_at_safe(self, by: str) -> None:
         """A person's Keep at safe: the offer goes; what Hands on the sample set to safe stays there."""
         if self.restore_offer:
             self.gate.log.write("hands_restore", by=by, kept=[k for k, _, _ in self.restore_offer])
-        self.restore_offer = []
+        self.restore_offer, self.restore_said = [], {}
 
     # ------------------------------------------------------------------ governance: roles, config history, the owner
 

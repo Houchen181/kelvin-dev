@@ -2427,14 +2427,16 @@
     const said = JSON.stringify(list);
     if (said === $("restore-offer").dataset.said) return;
     $("restore-offer").dataset.said = said;
-    $("restore-lines").replaceChildren(...list.map((o) => h("li", {}, h("b", {}, o.label), " " + o.now + " (was " + o.was + ")")));
+    // one a Set them back didn't set says why beside it (refused, the lab busy): it stays offered, never dropped unsaid
+    $("restore-lines").replaceChildren(...list.map((o) => h("li", {}, h("b", {}, o.label), " " + o.now + " (was " + o.was + ")",
+      o.said ? h("span", { class: "restore-said" }, ": not set back: " + peopleText(o.said)) : null)));
     $("restore-go").disabled = $("restore-keep").disabled = false;
   }
   async function restoreAnswer(restore) {
     $("restore-go").disabled = $("restore-keep").disabled = true;
     try {
       const r = await api("/api/hands", { body: restore ? { restore: true } : { keep: true } });
-      if (restore) toast(r.restoring && r.restoring.length ? "Asking to set back " + r.restoring.length + (r.restoring.length === 1 ? " setting" : " settings") + ": answer each card in the Lab panel." : "Nothing left to set back.");
+      if (restore) toast(r.restoring && r.restoring.length ? "Asking to set back " + r.restoring.length + (r.restoring.length === 1 ? " setting" : " settings") + ": answer each card in the Lab panel." : (r.lines || []).length ? peopleText(r.lines.join("; ")) : "Nothing left to set back.");
       else showRestore(r.restore_offer);
     } catch (e) { toast(e.message); $("restore-go").disabled = $("restore-keep").disabled = false; }
     pollState();

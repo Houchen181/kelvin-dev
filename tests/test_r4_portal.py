@@ -138,7 +138,7 @@ def test_limits_hands_on_set_to_safe_are_offered_back_and_never_restored_by_them
     assert said[0].startswith("Still at safe after Hands on the sample") and "Set them back" in said[0]
     offer = rt.ui_state()["restore_offer"]
     assert {"key": "smu.compliance_I", "label": "smu Compliance", "now": "1 nA", "was": "100 µA",
-            "drive": True} in offer, offer
+            "drive": True, "said": ""} in offer, offer
     assert rt.lab.read("smu", "compliance_I") == pytest.approx(1e-9)       # never restored by itself
     asked = len(rt.gate.approver.requests)
     rt.restore_after_hands("human (portal)", ["smu.compliance_I"])
@@ -155,6 +155,37 @@ def test_limits_hands_on_set_to_safe_are_offered_back_and_never_restored_by_them
     assert rt.gate.set("smu", "compliance_I", 1e-6).ok
     rt.ui_state(fresh=["smu"])
     assert all(o["key"] != "smu.compliance_I" for o in rt.restore_offer_view())
+
+
+def test_set_them_back_undoes_the_lock_in_order_and_keeps_what_it_could_not_set(tmp_path):
+    """Review of 0.3.62 (F031): Set them back replayed Hands on's order, so a source's 500 mV went back while its output
+    was off and was parked at 0 V as the output went on; a set that found the lab busy, or a second press, used the
+    offer up unsaid. Now a switch goes on before the levels it applies, and one not set stays offered, saying why."""
+    rt = runtime(tmp_path)
+    g = rt.gate
+    assert g.set("smu", "compliance_I", 1e-6).ok and g.set("smu", "output", True).ok and g.set("smu", "V", 0.5).ok
+    rt.hands_on("human (portal)")
+    rt.hands_off("human (portal)")
+    rt.ui_state(fresh=["smu"])
+    keys = [o["key"] for o in rt.restore_offer_view()]
+    assert {"smu.V", "smu.output", "smu.compliance_I"} <= set(keys), keys
+    taken = rt._take_lab
+    rt._take_lab = lambda names=None: 0.0                            # a run has the lab: each set answers busy
+    rt.restore_after_hands("human (portal)", keys)
+    rt._take_lab = taken
+    left = rt.restore_offer_view()
+    assert [o["key"] for o in left] == keys and all(o["said"] for o in left), left   # still offered, saying why
+    with rt._restoring:                                              # pressed again while its cards wait
+        assert rt.restore_after_hands("human (portal)", keys) == [
+            "Set them back is still asking: answer its cards in the Lab panel"]
+    said = rt.restore_after_hands("human (portal)", keys)
+    assert rt.lab.read("smu", "output") is True, said
+    assert rt.lab.read("smu", "V") == pytest.approx(0.5), said         # the level set back after its output
+    assert rt.lab.read("smu", "compliance_I") == pytest.approx(1e-6), said
+    assert rt.restore_offer_view() == []
+    js = _between(JS, "  function showRestore(offer) {", "  function pf(label, control) {")
+    assert 'o.said ? h("span", { class: "restore-said" }, ": not set back: " + peopleText(o.said)) : null' in js
+    assert "runtime.restoring()" in (Path(labharness.__file__).parent / "web" / "app.py").read_text(encoding="utf-8")
 
 
 def test_the_portal_keeps_the_offer_in_sight_until_it_is_answered():

@@ -1927,6 +1927,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 return JSONResponse({"restore_offer": runtime.restore_offer_view(), "lines": []})
             keys = [str(x) for x in body.get("keys")] if isinstance(body.get("keys"), list) else None
             offered = [o["key"] for o in runtime.restore_offer_view() if keys is None or o["key"] in keys]
+            if offered and runtime.restoring():   # pressed again while its cards wait: said, never asked twice
+                return JSONResponse({"restoring": [], "lines": ["Set them back is still asking: answer its cards in "
+                                                                "the Lab panel"]})
             if offered:
                 threading.Thread(target=runtime.restore_after_hands, args=(by, offered), daemon=True,
                                  name="kelvin-hands-restore").start()
