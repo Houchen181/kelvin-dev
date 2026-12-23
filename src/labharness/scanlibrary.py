@@ -401,6 +401,20 @@ class Library:
             self._write(found)
             return entry, new
 
+    def replace(self, old_id: str, new_id: str) -> None:
+        """The scan editor's Save: the scan old_id was edited into new_id under the same name. The old entry stays, with
+        its runs, as the version before (replaced_by), out of the list (library_view); new_id is the one shown. Two
+        entries of one name once stood side by side after a Save (Jordan, F062)."""
+        if old_id == new_id:
+            return
+        with _LOCK:
+            found = self._read()
+            if old_id not in found or new_id not in found:
+                return
+            found[old_id]["replaced_by"] = new_id
+            found[new_id].pop("replaced_by", None)
+            self._write(found)
+
     def rename(self, entry_id: str, name: Any) -> Dict[str, Any]:
         text = plain_name(name)
         with _LOCK:

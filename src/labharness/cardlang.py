@@ -92,6 +92,17 @@ _ZH_PARTS = _rules([
     (r"the queue", "队列"),
     (r"stops if (.+)", "若 {t1} 则停止"),
     (r"(\|\S+\| > .+?) or (.+)", "{t1} 或 {t2}"),
+    (r"(\|\S+\| > [^(]+?) \((the lab's|the mounted device's) guard, (" + _K + r" .+? is above it, so the guard stops "
+     r"the run first), (.+)\)", "{1}（{t2}保护，{t3}，{t5}）"),   # {4}: the key inside {3}
+    (r"(\|\S+\| > [^(]+?) \((the lab's|the mounted device's) guard, (" + _K + r" .+? is above it, so the guard stops "
+     r"the run first)\)", "{1}（{t2}保护，{t3}）"),
+    (r"(\|\S+\| > [^(]+?) \((the lab's|the mounted device's) guard, (now .+)\)", "{1}（{t2}保护，{t3}）"),
+    (r"(\|\S+\| > [^(]+?) \((the lab's|the mounted device's) guard\)", "{1}（{t2}保护）"),
+    (_K + r" (.+?) is above it, so the guard stops the run first", "{1} 的 {2} 高于它，所以保护会先停止运行"),
+    (r"the lab's", "实验室的"),
+    (r"the mounted device's", "所装器件的"),
+    (r"now (.+?), past it", "当前 {1}，已超过"),
+    (r"now (.+)", "当前 {1}"),
     (r"(\|\S+\| > [^(]+?) \(now (.+?), past it\)", "{1}（当前 {2}，已超过）"),
     (r"(\|\S+\| > [^(]+?) \(now (.+?)\)", "{1}（当前 {2}）"),
     # a level whose output is off, and what a set point sets off (gate.trips)
@@ -153,7 +164,9 @@ _ZH_PARTS = _rules([
      r"again before (\S+) moves \(if it still doesn't hold, the queue pauses there\)",
      "它的联锁需要 {1}，目前不满足{2}：前面的条目会处理这一点，{3} 变化前会再检查一次（若仍不满足，队列会在那里暂停）"),
     (r"it applies (.+)", "它会施加 {l1}"),
-    (r"(\S+) at (.+) first \(its safe value, then as its own line says\)", "{1} 先为 {2}（其安全值，之后按它自己那一行）"),
+    (r"(\S+) \((.+), its safe value, as (\S+) goes on, then as its own line says\)",
+     "{1}（{3} 打开时为 {2}，其安全值；之后按它自己那一行）"),
+    (r"(\S+) \(as its own line says\)", "{1}（按它自己那一行）"),
     (r"(\S+) at (.+) \(its safe value, set first\)", "{1} 为 {2}（其安全值，先设好）"),
     (_K + r" is (.+?), so (.+) reach(?:es)? the sample", "{1} 为 {2}，所以 {l3} 会作用到样品上"),
     (r"(\S+) at (.+) \(as it is now\)", "{1} 为 {2}（保持现在的值）"),

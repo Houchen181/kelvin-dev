@@ -131,6 +131,12 @@ def who_text(who: Dict[str, Any]) -> str:
     return text
 
 
+def _fix_labels(entry: Dict[str, Any]) -> List[str]:
+    """A card's fixes as the page offers them: their labels, by number (the page sends the number back; what each sets
+    stays with Kelvin). None for unshared work's card, whose names stay with it."""
+    return [] if entry.get("unshared") else [str(f.get("label")) for f in entry.get("fixes") or []]
+
+
 class WebApprover(Approver):
     """Blocks the gate until a human answers on the page, or declines after `timeout` seconds. A request nobody
     answered by then goes to people away from the computer instead (escalate: the phone, email, a webhook) and waits
@@ -205,6 +211,7 @@ class WebApprover(Approver):
                      "created": now, "expires": now + self.timeout, "answer": None, "by": None,
                      "thread": threading.get_ident(), "where": where, "lessons": lessons,
                      "figures": list(getattr(request, "figures", None) or []),   # a generator's timing, drawn
+                     "fixes": list(getattr(request, "fixes", None) or []),   # what a person can fix from it
                      "unshared": unshared, "whose": marks if isinstance(marks, dict) else None}
             if why:   # never shown: nobody is left to act on a yes
                 entry.update(answer=False, by=why, decided=now)
@@ -214,7 +221,7 @@ class WebApprover(Approver):
             self._pending[entry["id"]] = entry
             self._cv.notify_all()
         public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "seconds_left": int(self.timeout),
-                  "where": where, "lessons": lessons, "figures": entry["figures"]}
+                  "where": where, "lessons": lessons, "figures": entry["figures"], "fixes": _fix_labels(entry)}
         if unshared:
             public["unshared"] = True
         for listener in list(self._listeners):
@@ -242,6 +249,8 @@ class WebApprover(Approver):
         elif entry.get("who"):   # the record says who answered, from where, and when (reports print it)
             request.note = "%s by %s at %s" % ("approved" if entry["answer"] else "declined", who_text(entry["who"]),
                                                time.strftime("%H:%M:%S", time.localtime(entry["decided"])))
+            if entry["who"].get("fix"):   # declined to fix what it found first: whoever asked hears what, and asks again
+                request.note += "; to fix it first: %s, then ask again" % entry["who"]["fix"]
         elif entry["by"] != "human":
             request.note = "declined by %s" % entry["by"]
         return bool(entry["answer"])
@@ -297,6 +306,12 @@ class WebApprover(Approver):
             entry["answer"], entry["by"], entry["who"] = bool(approve), by, who
             self._cv.notify_all()
             return True
+
+    def fixes_of(self, request_id: str) -> List[Dict[str, Any]]:
+        """What an open request found that a person can fix from it ({label, key, value}); [] when none, or closed."""
+        with self._cv:
+            entry = self._pending.get(request_id)
+            return list(entry.get("fixes") or []) if entry and entry["answer"] is None else []
 
     def title_of(self, request_id: str) -> Optional[str]:
         with self._cv:
@@ -372,7 +387,8 @@ class WebApprover(Approver):
             return [dict({"id": e["id"], "title": e["title"], "items": e["items"],
                           "seconds_left": max(0, int(e["expires"] - now)), "where": e.get("where"),
                           "escalated": bool(e.get("escalated")), "lessons": e.get("lessons") or [],
-                          "figures": e.get("figures") or []}, **({"unshared": True} if e.get("unshared") else {}))
+                          "figures": e.get("figures") or [], "fixes": _fix_labels(e)},
+                         **({"unshared": True} if e.get("unshared") else {}))
                     for e in self._pending.values() if e["answer"] is None]
 
     def history_list(self) -> List[Dict[str, Any]]:

@@ -299,7 +299,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         t0.strftime("%Y-%m-%d %H:%M"), t1.strftime("%Y-%m-%d %H:%M"), ", by %s" % who if needle else "",
         ", %s" % kinds if wanted else "", len(picked), "" if len(picked) == 1 else "s")
     limit = max(1, min(int(limit or 60), 400))
-    groups = _steps_together(picked) if wanted != {"command"} else [[e] for e in picked]
+    groups = together(picked) if wanted != {"command"} else [[e] for e in picked]
     shown = groups[-limit:]
     lines = [head]
     if left:
@@ -327,36 +327,175 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
 
 
 _STEP = re.compile(r"^(\S+) (.+?) → (.+?)(?:, [^,(]*)?( \([^)]*\))?$")
+# events that give an account of the safe-state commands just before them (their steps)
+SUMMED = {"hands_on", "bring_to_safe", "idle_off"}
+TOGETHER_S = 3.0   # an answer and its card's record, a stop and its Hands on: written within this of each other
+
+
+def _seconds(e: Dict[str, Any]) -> Optional[float]:
+    try:
+        return datetime.fromisoformat(str(e.get("wall"))).timestamp()
+    except ValueError:
+        return None
+
+
+def _near(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    ta, tb = _seconds(a), _seconds(b)
+    return ta is not None and tb is not None and abs(ta - tb) <= TOGETHER_S
+
+
+def _run_by(by: Any) -> str:
+    """Whose commands a run's are, in words: "plan first IV", "script gate_leak.py"."""
+    from .agent.approval import actor_text
+    text = str(by or "")
+    for head in ("plan:", "script:", "abort:"):
+        if text.startswith(head):
+            return "%s %s" % ({"abort:": "after a stop,"}.get(head, head[:-1]), text[len(head):])
+    return actor_text(by)
+
+
+def together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """The record's events as people read them, one line per decision: a plan's or a script's commands in a row (its
+    readings between its steps too) are one group; a person's answer and the card's own record of it are one (the
+    card's line, which says who asked and what it allowed), with the queue's start declined or approved by it; a stop
+    and the safe-state commands that Hands on the sample, Bring to safe or an idle switch-off gives an account of are
+    that account. One Decline read as three lines, and every 100 mV step of a sweep as its own (Jordan, Alex,
+    2026-12-23)."""
+    out: List[List[Dict[str, Any]]] = []
+    for g in _steps_together(events):
+        e = g[0]
+        kind = e.get("type")
+        last = out[-1][0] if out else None
+        if kind == "ask" and last is not None and last.get("type") == "answer" and _near(last, e) and \
+                str(e.get("request") or "").split("\n", 1)[0] == str(last.get("request") or "") and \
+                last.get("answer") == e.get("answer"):
+            out[-1] = [e, last]   # the card's line, the answer kept with it (its account, channel, device)
+            continue
+        if kind in ("queue_declined", "queue_approved") and last is not None and last.get("type") == "ask" and \
+                str(last.get("request") or "").startswith("Run the queue") and _near(last, e):
+            continue
+        if kind in SUMMED and e.get("steps"):
+            steps = set(str(s) for s in e["steps"])
+            while out and all(x.get("type") == "command" and x.get("method") == "safe" and x.get("by") == e.get("by")
+                              and str(x.get("message")) in steps for x in out[-1]):
+                out.pop()
+            if out and len(out[-1]) == 1 and out[-1][0].get("type") == "stop" and \
+                    out[-1][0].get("by") == e.get("by") and not out[-1][0].get("declined") and _near(out[-1][0], e):
+                out.pop()   # the stop it made as it began: its own line says it stopped what ran
+        out.append(g)
+    return out
+
+
+def panel_lines(events: Sequence[Dict[str, Any]], most: int = 25,
+                line: Optional[Callable[[Dict[str, Any]], str]] = None) -> List[str]:
+    """The Lab panel's Activity: the record's latest events (oldest first) as people read them, newest first, at most
+    `most` lines (together: one line per decision). A preflight that passed is no news; one that failed is.
+    line: an event's own line (event_line, or the runtime's for one that names a sample)."""
+    out = [group_line(group, line) for group in together(
+        [e for e in events if not (e.get("type") == "preflight" and e.get("ok"))])]
+    return out[::-1][:most]
+
+
+def group_line(group: Sequence[Dict[str, Any]], line: Optional[Callable[[Dict[str, Any]], str]] = None) -> str:
+    """One of together's groups in a line as the Lab panel shows it: a run's commands by its name ("plan first IV:
+    ..."), a decided card as who answered, how and what (and who asked, when that was someone else)."""
+    from .agent.approval import actor_text
+    from .agent.runtime import event_line
+    line = line or event_line
+    e = group[0]
+    t = str(e.get("wall", ""))[11:19]
+    if e.get("type") == "command" and len(group) > 1:
+        return "%s %s: %s" % (t, _run_by(e.get("by")), _steps_line(group))
+    if e.get("type") == "command" and str(e.get("by") or "").startswith(("plan:", "script:", "abort:")):
+        return "%s %s: %s" % (t, _run_by(e.get("by")), e.get("message", ""))
+    if e.get("type") == "ask":
+        from .gate import card_said
+        title, item = card_said(e.get("request"))
+        m = re.match(r"^(approved|declined) by (.+) at \d\d:\d\d(:\d\d)?$", str(e.get("note") or ""))
+        if m:
+            asker = actor_text(e.get("by"))
+            return "%s %s %s: %s%s%s" % (t, m.group(2), m.group(1), title, " " + item if item else "",
+                                         " (asked by %s)" % asker if asker != m.group(2) else "")
+    return line(e)
+
+
+def _in_steps(e: Dict[str, Any]) -> bool:
+    """A command that is one of a plan's or a script's steps: a set or a reading that went through, by the run. A
+    raw command keeps its line, with the command: its words begin with it ("raw 'SOUR:VOLT 0.1' → smu.V 0 V → 100
+    mV"); a refused or failed one keeps its line too."""
+    return e.get("type") == "command" and not e.get("command") and e.get("ok", True) is not False and \
+        e.get("action") in ("set", "read", "no-change") and \
+        str(e.get("by") or "").startswith(("plan:", "script:", "abort:"))
 
 
 def _steps_together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
-    """The events, a plan's (or a script's) steps of one drive in a row (a ramp's, a sweep's: set by the same plan,
-    each from where the one before ended, the same way and for the same reason) as one group, each other event
-    alone. A setting read from a raw command keeps its line, with the command: its words begin with it ("raw 'SOUR:VOLT
-    0.1' → smu.V 0 V → 100 mV"), and a script's ramp so sent read "raw 'SOUR:VOLT 0.1' → smu.V 300 mV → 400 mV in 4
-    steps" for 0 V → 400 mV."""
-    def way(e: Dict[str, Any]) -> Any:
-        a, b = e.get("before"), e.get("value")
-        return (b > a) - (b < a) if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)) \
-            else None
+    """The events, a plan's (or a script's) commands in a row (its steps of each drive and its readings between them,
+    by the same run) as one group, each other event alone. A script's sweep that read after each step was 280 lines
+    an hour (Alex, 2026-12-23); a sweep that went down to -1 V and back up to 1 V three (Jordan)."""
     out: List[List[Dict[str, Any]]] = []
     for e in events:
         last = out[-1][-1] if out else None
-        step, before = _STEP.match(str(e.get("message") or "")), _STEP.match(str((last or {}).get("message") or ""))
-        if last is not None and step and before and not e.get("command") and not last.get("command") and \
-                e.get("type") == last.get("type") == "command" and \
-                e.get("action") == last.get("action") == "set" and e.get("target") == last.get("target") and \
-                e.get("by") == last.get("by") and str(e.get("by") or "").startswith(("plan:", "script:")) and \
-                e.get("before") == last.get("value") and way(e) == way(last) is not None and \
-                step.group(4) == before.group(4):
+        if last is not None and _in_steps(e) and _in_steps(last) and e.get("by") == last.get("by") and \
+                e.get("run") == last.get("run"):
             out[-1].append(e)
         else:
             out.append([e])
     return out
 
 
+def _number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
 def _steps_line(group: Sequence[Dict[str, Any]]) -> str:
-    """A run of steps in one line: magnet.B 0 T → 2 T in 20 steps (plan approval)."""
-    first, last = _STEP.match(str(group[0].get("message"))), _STEP.match(str(group[-1].get("message")))
-    return "%s %s → %s in %d steps%s" % (first.group(1), first.group(2), last.group(3), len(group),
-                                         last.group(4) or "")
+    """A run's commands in one line: each drive from where it began, by each turn, to where it ended, in how many
+    steps; its readings counted; the reasons once: "magnet.B 0 T → 2 T in 20 steps (plan approval)", "smu.V 0 V → -1
+    V → 1 V in 21 steps; 42 readings (smu.I, lockin.X) (queue approval, toward safe)", "smu.output off → on → off"."""
+    sets: Dict[str, List[Tuple[Dict[str, Any], Any]]] = {}
+    reads: Dict[str, int] = {}
+    reasons: List[str] = []
+    other: List[str] = []
+    same: List[str] = []
+    for e in group:
+        if e.get("action") == "read":
+            reads[str(e.get("target"))] = reads.get(str(e.get("target")), 0) + 1
+            continue
+        if e.get("action") == "no-change":
+            same.append(str(e.get("message") or ""))
+            continue
+        m = _STEP.match(str(e.get("message") or ""))
+        if m is None:
+            other.append(str(e.get("message") or ""))
+            continue
+        sets.setdefault(str(e.get("target") or m.group(1)), []).append((e, m))
+        why = (m.group(4) or "").strip()[1:-1]
+        if why and why not in reasons:
+            reasons.append(why)
+    parts = []
+    for steps in sets.values():
+        first = steps[0][1]
+        # where it was, then each value it turned at (or, for a switch or a word, changed to), then where it ended
+        points = [(steps[0][0].get("before"), first.group(2))] + [(e.get("value"), m.group(3)) for e, m in steps]
+        numeric = all(_number(v) for v, _ in points)
+        way: List[Tuple[Any, str]] = [points[0]]
+        for k in range(1, len(points)):
+            v, shown = points[k]
+            if numeric and v == way[-1][0]:
+                continue
+            if numeric and len(way) > 1:
+                a, b = way[-2][0], way[-1][0]
+                if (b - a) * (v - b) > 0:   # still the same way: the last turn moves on
+                    way[-1] = (v, shown)
+                    continue
+            if not numeric and shown == way[-1][1]:
+                continue
+            way.append((v, shown))
+        text = "%s %s" % (first.group(1), " → ".join(s for _, s in way))
+        parts.append(text + (" in %d steps" % len(steps) if numeric and len(steps) > 1 else ""))
+    parts += other
+    if not parts and not reads:
+        parts += same
+    if reads:
+        n = sum(reads.values())
+        parts.append("%d reading%s (%s)" % (n, "" if n == 1 else "s", ", ".join(reads)))
+    return "; ".join(parts or ["%d commands" % len(group)]) + (" (%s)" % ", ".join(reasons) if reasons else "")

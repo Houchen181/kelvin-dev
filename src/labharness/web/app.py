@@ -1037,9 +1037,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             out["instruments"] = [dict(i, in_use="it is in use (unshared work)") if isinstance(i, dict)
                                   and i.get("in_use") else i for i in data.get("instruments") or []]
         if isinstance(data.get("events"), list):   # the record's lines again, without unshared work's
-            from ..agent.runtime import event_line
             with runtime.viewing(Viewer()):   # the latest the Lab panel read (never held by a stalled data folder)
-                lines = [event_line(e) for e in reversed(runtime.seen_events(runtime.latest_events()))]
+                lines = runtime.panel_events(runtime.seen_events(runtime.latest_events()))
             hidden += max(0, len(data["events"]) - len(lines))
             out["events"] = lines
         if isinstance(data.get("incident"), dict):   # what a restart cut short: unshared work unnamed
@@ -1652,11 +1651,14 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     async def lab_log(request: Request) -> Response:
         """The lab's instrument log: the latest events of everyone who used these instruments, with their names."""
         path = home / "instrument-log.jsonl"
-        from ..agent.runtime import event_line, tail_events
+        from .. import provenance
+        from ..agent.runtime import tail_events
         n = max(1, min(int(request.query_params.get("n") or 50), 500))
-        events = await asyncio.to_thread(lambda: tail_events(path, n) if path.exists() else [])   # never on the loop
-        return JSONResponse({"events": [{"user": e.get("user") or "", "wall": e.get("wall", ""), "text": event_line(e)}
-                                        for e in reversed(events)]})
+        # each person's lines one per decision (a run's steps one line), read from a few times as many events
+        events = await asyncio.to_thread(lambda: tail_events(path, n * 8) if path.exists() else [])   # never on the loop
+        out = [{"user": g[0].get("user") or "", "wall": g[0].get("wall", ""), "text": provenance.group_line(g)}
+               for g in provenance.together([e for e in events if not (e.get("type") == "preflight" and e.get("ok"))])]
+        return JSONResponse({"events": out[::-1][:n]})
 
     async def quit_app(request: Request) -> Response:
         if on_quit is None:
@@ -1914,6 +1916,21 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         k = request.scope.get("kelvin") or {}
         by = "human (phone %s)" % k["device"].get("name") if k.get("device") else "human (portal)"
         lines: List[str] = []
+        if body.get("restore") is True or body.get("keep") is True:
+            # what the last lock set to safe: offered back, never restored by itself. Set them back is a person's own
+            # set of each, through the gate (a card where it drives harder), on a thread of its own: the cards it
+            # asks wait for their answers in the Lab panel, never this request
+            if role_of(request) == "watch":
+                return error(403, "This phone can watch, not change settings. Use the Kelvin computer.")
+            if body.get("keep") is True:
+                await asyncio.to_thread(runtime.keep_at_safe, by)
+                return JSONResponse({"restore_offer": runtime.restore_offer_view(), "lines": []})
+            keys = [str(x) for x in body.get("keys")] if isinstance(body.get("keys"), list) else None
+            offered = [o["key"] for o in runtime.restore_offer_view() if keys is None or o["key"] in keys]
+            if offered:
+                threading.Thread(target=runtime.restore_after_hands, args=(by, offered), daemon=True,
+                                 name="kelvin-hands-restore").start()
+            return JSONResponse({"restoring": offered, "lines": []})
         if body.get("on") is True:   # it only makes the lab safer: never behind other work for a shared thread
             lines = await own_thread(runtime.hands_on, by)
         else:
@@ -4197,6 +4214,15 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         body = await request.json()
         if body.get("approve") and role_of(request) == "watch":
             return error(403, "This phone can watch and decline, not approve. Approve on the Kelvin computer.")
+        if body.get("fix") is not None:   # Fix it: the card declined, then the fix as the person's own gated set
+            if role_of(request) == "watch":
+                return error(403, "This phone can watch and decline, not change settings. Use the Kelvin computer.")
+            try:
+                said = await own_thread(runtime.answer_with_fix, request.path_params["request_id"], body.get("fix"),
+                                        person(request), *channel(request))
+            except ValueError as e:
+                return error(400, str(e))
+            return JSONResponse(said, status_code=200 if said.get("ok") else 409)
         try:
             # on a thread of its own (own_thread): a decline only makes the lab safer, and never waits for one of
             # the server's shared threads (every one of them was once held by polls on a stalled data folder)
@@ -4737,8 +4763,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 return JSONResponse(check if check is not None else {"superseded": True})
             elif op == "text":
                 return JSONResponse({"text": runtime.scan_text(body.get("parts"))})
-            elif op == "save":
-                out = await asyncio.to_thread(runtime.scan_save, body.get("parts"), base, by)
+            elif op == "save":   # Save: in the scan's place; Save as… (as_new): a scan of its own beside it
+                out = await asyncio.to_thread(runtime.scan_save, body.get("parts"), base, by, bool(body.get("as_new")))
             elif op == "meta":   # a function's name, colour and note, each only when given
                 out = {"entry": await asyncio.to_thread(runtime.library_meta, entry_id, body.get("name"),
                                                         body.get("color"), body.get("note"), by)}
