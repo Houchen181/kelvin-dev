@@ -240,3 +240,38 @@ def test_a_ramp_with_no_estimate_has_no_planned_count(tmp_path):
     # a run recorded before: one point a leg is no count
     plan = {"sweep": {"tc.setpoint": {"ramp": [{"to": 19, "hold": 10}], "every": 2}}}
     assert planned_of({"planned_points": 1}, plan) is None and planned_of({"planned_points": 360}, plan) == 360
+
+
+# ------------------------------------------------------------------ a queue's report
+
+SWEEP = """plan: gate_sweep
+setup: { smu.output: on }
+sweep: { smu.V: {from: 0, to: 1, step: 0.5} }
+measure: [lockin.X, smu.I]
+after: { smu.V: 0, smu.output: off }"""
+
+
+def test_a_queues_report_says_how_the_queue_went_and_keeps_only_its_runs_events(tmp_path):
+    """Alex: the 'Queue of 22 Dec 2026' report headed '1 run' and its results; that the queue paused with three items
+    never run showed only in queue_show's account, and its lab log held a script declined at an earlier, separate
+    start of the queue, called 'plan iv_gate.py declined' (2026-12-22)."""
+    pytest.importorskip("mcp")
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime, event_line
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([False, True]), tmp_path / "data")
+    rt.auto_report = "pdf"
+    assert "declined" in rt.run(SWEEP.replace("gate_sweep", "other_sweep"))   # declined just before the queue's start
+    rt.queue_add(SWEEP, then_pause=True)
+    rt.queue_add(SWEEP.replace("to: 1,", "to: 2,"))
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(120)
+    assert [i.status for i in rt.queue.items] == ["done", "waiting"]
+    (name,) = [r["name"] for r in rt.reports_index() if r["name"].startswith("queues/")]
+    text = " ".join(pdf_pages(rt.reports_dir / name))
+    assert "paused" in text and "Not run: #2 gate_sweep" in text, text
+    assert "other_sweep" not in text, text
+    assert event_line({"type": "run_declined", "plan": "iv_gate.py", "wall": "2026-12-22T20:02:26"}).endswith(
+        "script iv_gate.py declined")
+    assert event_line({"type": "run_declined", "plan": "gate_sweep", "wall": "2026-12-22T20:02:26"}).endswith(
+        "plan gate_sweep declined")

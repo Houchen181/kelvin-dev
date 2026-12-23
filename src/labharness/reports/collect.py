@@ -651,6 +651,10 @@ class Collector:
             elif kind == "ask":
                 keep = any((t0 <= wall <= end and "Run plan %s:" % plan in str(e.get("request", "")))
                            or (started <= wall <= end) for t0, started, end, plan in windows)
+            elif kind in ("run_refused", "run_declined"):   # just before a run, only its own plan's: a script an
+                # earlier, separate queue start declined came into a queue's report (Alex, 2026-12-22)
+                keep = any((t0 <= wall <= end and e.get("plan") == plan) or (started <= wall <= end)
+                           for t0, started, end, plan in windows)
             else:
                 keep = any(t0 <= wall <= end for t0, _, end, _ in windows)
             if keep:
