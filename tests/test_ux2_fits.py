@@ -54,23 +54,23 @@ def test_fit_run_converts_a_columns_values_to_the_units_asked(rt, tmp_path):
     as Ω), 'c2 = 6.5e-8' (per mT², said per T²), residuals '0.0005 Ohm rms' and an x axis '(kT)' from -2 to 2.
     datatools relabelled the columns (x_unit or the column's own) without converting them."""
     run = imported(rt, tmp_path, "mr_juelich.csv", MR_LOG)
-    png, text = datatools.fit_run(rt, run, "R0*(1 + c2*x**2)", x="b", y="mr_juelich.r", x_unit="T",
+    png, text = datatools.fit_run(rt, run, "R0*(1 + c2*x**2)", x="b", y="r", x_unit="T",
                                   y_unit="Ohm", name="MR_relative")
     assert abs(value(text, "R0") - 2760) < 1 and abs(value(text, "c2") - 0.065) < 0.001, text
-    assert "b converted from mT to T" in text and "mr_juelich.r converted from kΩ to Ω" in text, text
+    assert "b converted from mT to T" in text and "r converted from kΩ to Ω" in text, text
     # 0.3 Ω, not 0.0003 (Ohm as asked is Ω, and takes its prefix: 0.3.61)
     assert re.search(r"residuals (0\.[0-9]+ Ω|[1-9][0-9]{2}(\.[0-9]+)? mΩ) rms", text), text
     (kept,) = fitting.stored(rt._run_dir(run), with_data=True)
     assert kept["x_unit"] == "T" and kept["y_unit"] == "Ω" and abs(max(kept["x"]) - 2.0) < 1e-9, kept["x_unit"]
     # a model's own units follow: the curvature per T², not per mT² called T²
-    _, text = datatools.fit_run(rt, run, "quadratic", x="b", y="mr_juelich.r", x_unit="T",
+    _, text = datatools.fit_run(rt, run, "quadratic", x="b", y="r", x_unit="T",
                                 y_unit="kOhm", keep=False)
     assert abs(value(text, "c") - 2.76 * 0.065) < 0.002 and "kΩ/T²" in text, text
     # a unit the values can't be given in is refused, never written over them
     with pytest.raises(datatools.ToolError, match="mT can't be shown in s"):
-        datatools.fit_run(rt, run, "quadratic", x="b", y="mr_juelich.r", x_unit="s")
+        datatools.fit_run(rt, run, "quadratic", x="b", y="r", x_unit="s")
     # an expression has the unit its columns give it (b / 1000 is in T), so nothing is taken on trust
-    _, text = datatools.fit_run(rt, run, "quadratic", x="b / 1000", y="mr_juelich.r", x_unit="T",
+    _, text = datatools.fit_run(rt, run, "quadratic", x="b / 1000", y="r", x_unit="T",
                                 keep=False)
     assert abs(value(text, "c") - 2.76 * 0.065) < 0.002 and "no unit of its own" not in text, text
     # values with no unit of their own are taken in the one given, and it says so
@@ -86,7 +86,7 @@ def test_a_sigma_given_as_a_number_is_in_ys_own_unit_as_one_given_as_text(rt, tm
     run = imported(rt, tmp_path, "mr_juelich.csv", MR_LOG)
     reds = []
     for sigma in (0.0004, "0.0004"):
-        _, text = datatools.fit_run(rt, run, "quadratic", x="b", y="mr_juelich.r", x_unit="T", y_unit="Ohm",
+        _, text = datatools.fit_run(rt, run, "quadratic", x="b", y="r", x_unit="T", y_unit="Ohm",
                                     sigma=sigma, keep=False)
         reds.append(float(re.search(r"\(reduced ([\d.e+-]+)\)", text).group(1)))
     assert reds[0] == pytest.approx(reds[1]) and reds[0] < 2, reds
@@ -96,7 +96,7 @@ def test_a_fit_kept_in_converted_units_is_drawn_on_its_column_in_its_own(rt, tmp
     """The fit kept in T and Ω, drawn over the column in mT and kOhm (plot_runs with fit), lies over the points: in
     the column's own units again, not 1000 times off."""
     run = imported(rt, tmp_path, "mr_juelich.csv", MR_LOG)
-    datatools.fit_run(rt, run, "R0*(1 + c2*x**2)", x="b", y="mr_juelich.r", x_unit="T", y_unit="Ohm",
+    datatools.fit_run(rt, run, "R0*(1 + c2*x**2)", x="b", y="r", x_unit="T", y_unit="Ohm",
                       name="MR_relative")
     src = datatools.Source(rt, run)
     (kept,) = fitting.stored(src.folder, with_data=True)
@@ -104,7 +104,7 @@ def test_a_fit_kept_in_converted_units_is_drawn_on_its_column_in_its_own(rt, tmp
     fx, fy = datatools._own_units(kept, fx, fy)
     assert abs(fx.min() + 2000) < 1e-6 and abs(fx.max() - 2000) < 1e-6, (fx.min(), fx.max())
     assert abs(fy.min() - 2.76) < 0.001 and abs(fy.max() - 2.76 * 1.26) < 0.002, (fy.min(), fy.max())
-    _, text = datatools.plot_runs(rt, [{"run": run, "x": "b", "y": "mr_juelich.r", "fit": "MR_relative"}])
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "b", "y": "r", "fit": "MR_relative"}])
     assert "failed" not in text, text
 
 # ------------------------------------------------------------------ F090: residuals under their points

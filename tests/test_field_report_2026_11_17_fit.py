@@ -163,7 +163,7 @@ def test_fit_run_on_an_imported_odmr_run(tmp_path):
     (tmp_path / "odmr.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
     assert rt.import_data(str(tmp_path / "odmr.txt")).startswith("imported odmr.txt as run ")
     run_id = rt.runs_index(1)[0]["run_id"]
-    _, text = datatools.fit_run(rt, run_id, "double_lorentzian", x="x", y="odmr.y3", name="ODMR doublet")
+    _, text = datatools.fit_run(rt, run_id, "double_lorentzian", x="x", y="y3", name="ODMR doublet")
     assert "double_lorentzian fit" in text and "R² 0.907" in text, text
     (kept,) = fitting.stored(rt._run_dir(run_id))
     v = dict(zip(kept["params"], kept["values"]))

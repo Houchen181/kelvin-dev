@@ -1853,8 +1853,8 @@ def _ratios(rows: List[Dict[str, Any]], measures: List[Dict[str, str]]) -> Dict[
     by: Dict[str, List[str]] = {}
     units = {m["key"]: m.get("unit") or "" for m in measures}
     for m in measures:
-        if m.get("kind", "scalar") == "scalar":
-            by.setdefault(m["key"].split(".")[0], []).append(m["key"])
+        if m.get("kind", "scalar") == "scalar":   # an import's columns, named bare, are one file's: one group
+            by.setdefault(m["key"].split(".")[0] if "." in m["key"] else "", []).append(m["key"])
     out: Dict[str, Tuple[str, str]] = {}
     for keys in by.values():
         if len(keys) < 3:
@@ -2271,8 +2271,10 @@ def _unify(found: List[Dict[str, Any]], again: Callable[[int, Sequence[str]], Di
         found[i] = again(i, (shape, "double_lorentzian"))
 
 
-def _cap(s: str) -> str:
-    if not s or "." in s.split(" ", 1)[0]:  # starts with an instrument key such as lockin.X: leave it as written
+def _cap(s: str, keys: Sequence[str] = ()) -> str:
+    first = s.split(" ", 1)[0] if s else ""
+    # starts with an instrument key such as lockin.X, or a column of the run's named bare (an import's r): as written
+    if not s or "." in first or first.rstrip(",:;") in keys:
         return s
     return s[:1].upper() + s[1:]
 
@@ -2664,8 +2666,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     def quadrature(y: str) -> bool:
         """A lock-in's Y beside its X that shows a signal (lockin.Y, or an import's scan1.y beside scan1.x): it never
         leads over that X, as in the reports' key numbers (Kenji's weak scan1.y line led over scan1.x's transient)."""
-        base, _, last = y.rpartition(".")
-        return bool(base) and last in ("Y", "y") and "%s.%s" % (base, "X" if last == "Y" else "x") in lit_x
+        base, dot, last = y.rpartition(".")   # an import's own y beside its x too, named bare since 0.3.62
+        return last in ("Y", "y") and "%s%s%s" % (base, dot, "X" if last == "Y" else "x") in lit_x
 
     def lead(ks: Tuple[int, Dict[str, Any]]) -> Tuple[Any, ...]:
         k, s = ks
@@ -2737,14 +2739,14 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         head, name = primary["summary"], primary.get("name") or primary["y"]
         if primary.get("group") and head.startswith(name + " "):   # which row it tells, as its issues name it
             head = "%s (%s)%s" % (name, primary["group"], head[len(name):])
-        sentences.append(_cap(head) + ("" if head.endswith(".") else "."))
+        sentences.append(_cap(head, columns) + ("" if head.endswith(".") else "."))
     if trends:
         lead_trend = next((t for t in trends if primary and primary["y"] in t), trends[0])
-        sentences.append(_cap(lead_trend) + ".")
+        sentences.append(_cap(lead_trend, columns) + ".")
     if shown:
-        sentences.append(_cap(shown[0]) + ("." if not shown[0].endswith(".") else ""))
+        sentences.append(_cap(shown[0], columns) + ("." if not shown[0].endswith(".") else ""))
     elif not first:
-        sentences.append("%s%s." % (_cap(quality[0] if quality else "run complete"),
+        sentences.append("%s%s." % (_cap(quality[0] if quality else "run complete", columns),
                                     "" if issues else "; no problems found"))
     nxt = _next_step(primary, issues, trends, protocol, meta, imported, decided)
     # the leading column's results first, a ratio's parts last: a report's key result is the first (an echo's

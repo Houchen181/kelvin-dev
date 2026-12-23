@@ -4698,7 +4698,8 @@ class LabRuntime:
         lines.append("numbers: get_run_data (columns, where), compute (expressions), get_trace (one trace)")
         return "\n".join(lines)
 
-    def import_data(self, paths: Any, name: str = "") -> str:
+    def import_data(self, paths: Any, name: str = "", x: str = "", rename: Any = None, analysis: Any = None,
+                    pair_on: str = "", keep_copy: bool = True) -> str:
         """Files Kelvin didn't measure, as a run (imports.py): another program's tables (CSV, TSV, text, Excel),
         makers' files (BioLogic .mpt/.mpr, Gamry .dta, Arbin's exports, LabVIEW .lvm and .tdms, LightField .spe), MATLAB
         .mat files (Special Measure's runs too), NumPy arrays and TIFF images (camera frames); several with the same x
@@ -4706,7 +4707,8 @@ class LabRuntime:
         A folder stands for its data files. What a person put in the data folder's runs is theirs to import
         (issue #6: a collaborator pasted data there); Kelvin's own folders and records, runs the chat may not see
         and files of sign-ins are not (_unreadable). The run goes with this chat's runs, gets the automatic fits,
-        and Kelvin's run tools read it."""
+        and Kelvin's run tools read it. x, rename, pair_on and analysis ({type, x}): imports.assemble, imports.stated;
+        keep_copy: a copy of each file beside the run (imports.keep_copies)."""
         from .. import imports
         given = paths if isinstance(paths, (list, tuple)) else str(paths or "").split(";")
         files = [str(p).strip().strip('"') for p in given if str(p).strip()]
@@ -4731,7 +4733,8 @@ class LabRuntime:
         held = "".join("; %s holds %s" % (f, ", ".join(Path(p).name for p in inside))
                        for f, inside in found if inside != [f])
         try:
-            table = imports.merge([imports.read(p) for p in files])
+            x, stated, series = imports.stated(x, analysis)
+            table, sources = self._assembled([(p, Path(p).name) for p in files], x, rename, pair_on, series)
         except imports.DataError as e:
             return "not imported: %s%s" % (e, held)
         except OSError as e:
@@ -4744,8 +4747,19 @@ class LabRuntime:
                 m = None
             if m is not None and not m.get("problem") and all(m["folder"] != k["folder"] for k in made):
                 made.append(m)
-        return self._do("importing data", lambda: self._imported(table, files, name, self.gate.operator,
-                                                                 made=made)["text"])
+        return self._do("importing data", lambda: self._imported(table, files, name, self.gate.operator, made=made,
+                                                                 sources=sources, keep_copy=keep_copy,
+                                                                 stated=stated)["text"])
+
+    @staticmethod
+    def _assembled(files: Sequence[Tuple[Any, str]], x: str = "", rename: Any = None, pair_on: str = "",
+                   series: bool = False) -> Tuple[Any, List[Dict[str, Any]]]:
+        """Files (path, its name as given or attached) read, and made one table (imports.assemble), with each file's
+        record (imports.source_of: its SHA-256, size and own dates): every import's way in."""
+        from .. import imports
+        tables = [imports.read(p) for p, _ in files]
+        sources = [imports.source_of(p, shown, t) for (p, shown), t in zip(files, tables)]
+        return imports.assemble(tables, x, rename, pair_on, series), sources
 
     def _computed(self, rec: Any, made: List[Dict[str, Any]]) -> str:
         """A run made of run_python's output (_imported): marked computed, never measured. Its record keeps which code
@@ -4765,13 +4779,30 @@ class LabRuntime:
                 copy = None   # said as such: the folder it ran in is named below
             kept.append({"folder": str(m["folder"]), "code": copy, "sha256": m["code_sha256"],
                          "runs": sorted(m["runs"])})
-        rec.meta.update(lab=COMPUTED, computed={"by": "run_python", "from_runs": runs, "code": kept})
+        # simulated when any run it was computed from was: numbers from a simulated lab's runs are no real sample's
+        # (Priya's Q against n of two simulated resonator runs read simulated: False, F076)
+        simulated = sorted(rid for m in made for rid, folder in m["runs"].items()
+                           if self._source_simulated(folder))
+        rec.meta.update(lab=COMPUTED, computed={"by": "run_python", "from_runs": runs, "code": kept,
+                                                "simulated_runs": simulated}, simulated=bool(simulated))
         where = ", ".join(k["code"] or "its folder %s" % k["folder"] for k in kept)
         if runs:
             return ("computed by Python code (run_python) from run%s %s, not measured: the code that made it is kept "
-                    "beside it (%s)" % ("" if len(runs) == 1 else "s", ", ".join(runs), where))
+                    "beside it (%s)%s" % ("" if len(runs) == 1 else "s", ", ".join(runs), where, (
+                        "; SIMULATED DATA: %s %s simulated, so these numbers are too" % (
+                            ", ".join(simulated), "was" if len(simulated) == 1 else "were")) if simulated else ""))
         return ("written by Python code (run_python) that read no run: its numbers are what that code wrote, not "
                 "measured by Kelvin; the code is kept beside it (%s)" % where)
+
+    @staticmethod
+    def _source_simulated(folder: Any) -> bool:
+        """Whether a run a computed run was made from is simulated, as its own record says (an older record without
+        the word: the simulated lab's, as reports read it); False for one that can't be read (gone since)."""
+        try:
+            meta = rundata.meta(Path(folder))
+        except (OSError, ValueError, KeyError):
+            return False
+        return bool(meta.get("simulated", meta.get("lab") not in (None, "imported", COMPUTED))) if meta else False
 
     def _data_files(self, path: str) -> List[str]:
         """What a path given to import_data stands for: a file itself, a folder its data files (by name, at most 20).
@@ -4802,35 +4833,52 @@ class LabRuntime:
         what Kelvin says of it, run: its id, points, frames: whether they are camera frames}. It is made beside
         whatever works the lab, as an import touches no instrument: a file attached while a run holds the lab still
         becomes data. imports.DataError: not imported, saying why. shown: the file's name as the person attached it."""
-        from .. import imports
-        table = imports.read(path)
+        table, sources = self._assembled([(path, shown)])
         with self.attributed(attribution):
-            return self._imported(table, [shown], "", by)
+            return self._imported(table, [shown], "", by, sources=sources)
 
     def _imported(self, table: Any, files: List[str], name: str, by: str, when: Optional[float] = None,
-                  meta: Optional[Dict[str, Any]] = None, made: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-        """An imported table kept as a run: its x (and a 2-D scan's slow axis), its columns, and camera frames as a
-        run keeps a camera's. {text: what Kelvin says of it, run: its id, points, frames}. when: the time the data
-        was taken (old runs imported), for the run's id; meta: what else its record says (where it came from).
-        made: run_python's folders the files came from (_python_made): the run is marked computed (its lab, its
-        record's computed: the code and the runs it read, its first warning), the code that made it is kept beside
-        it, and its card, find_runs and its reports say so: never a run Kelvin measured."""
+                  meta: Optional[Dict[str, Any]] = None, made: Optional[List[Dict[str, Any]]] = None,
+                  sources: Optional[List[Dict[str, Any]]] = None, keep_copy: bool = True,
+                  stated: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """An imported table (imports.assemble's) kept as a run: its x (and a 2-D scan's slow axis), its columns, and
+        camera frames as a run keeps a camera's; no clock of its own (a t of zeros beside the file's own: F075).
+        {text: what Kelvin says of it, run: its id, points, frames}. when: the time the data was taken (old runs
+        imported), for the run's id; meta: what else its record says (where it came from). sources: each file's
+        record (imports.source_of), kept with a copy of it unless keep_copy is false (imports.keep_copies); with when
+        the file says it was measured (measured_at, measured_until; none: unknown) and when it was imported
+        (imported_at), its record's provenance (provenance.imported_lines says it). stated: what the person said of
+        its analysis ({type, x}: imports.stated), kept for the analysis. made: run_python's folders the files came
+        from (_python_made): the run is marked computed (its lab, its record's computed: the code and the runs it
+        read, its first warning), simulated when any of those runs is, the code that made it is kept beside it, and
+        its card, find_runs and its reports say so: never a run Kelvin measured."""
         from types import SimpleNamespace
+        from .. import imports, provenance
         from ..analysis import analyze_run
-        # a run's own i (its points' numbers) and t (its clock): an x named I (a current) or T (a temperature) would
-        # take their place and come back as whole numbers, so it keeps its numbers under another name
-        if table.x_key in ("i", "t"):
-            table.x_key = "x_" + table.x_key
-        if table.outer and table.outer[0] in ("i", "t"):
-            table.outer = ("x_" + table.outer[0],) + tuple(table.outer[1:])
         plan_name = re.sub(r"[^\w.-]+", "_", (name or "").strip() or "imported_" + table.name)[:48]
-        rec = self.engine.store.create(plan_name, {"plan": plan_name, "imported": files}, "import",
-                                       self.attribution.get("folder"), when=when)
+        asked = {"plan": plan_name, "imported": files}
+        asked.update({k: v for k, v in (("x", table.x_key if table.how_x == "asked" else None),
+                                        ("rename", table.renamed or None), ("pair_on", table.paired_on if
+                                                                            table.paired_on not in ("", "x") else None),
+                                        ("analysis", stated)) if v})
+        rec = self.engine.store.create(plan_name, asked, "import", self.attribution.get("folder"), when=when)
         rec.meta.update(meta or {})
         whose = self._attribute(SimpleNamespace(device=None))
         whose.pop("_apart", None)
         rec.meta.update(whose)
         rec.meta.update(lab="imported", simulated=False, imported=files)
+        sources = [dict(s) for s in sources or []]
+        if sources:
+            why = imports.keep_copies(sources, rec.path) if keep_copy else "not asked for"
+            for s in sources:
+                if not s.get("copy"):
+                    s.update(copy=None, no_copy=why or None)
+            rec.meta.update(sources=sources, source_sha256=[s["sha256"] for s in sources])
+        rec.meta["import"] = {"x": table.x_key, "how": table.how_x or "file", "clock": table.clock or None,
+                              "renamed": table.renamed or None,
+                              "paired_on": table.paired_on if table.paired_on not in ("", "x") else None}
+        if stated:   # as the person said it, x by its name in the run (the analysis reads it: RunContext)
+            rec.meta["analysis"] = {"type": stated.get("type") or "", "x": table.x_key if stated.get("x") else ""}
         if made:
             table.notes = [self._computed(rec, made)] + list(table.notes)
         axes = [{"key": table.x_key, "unit": table.x_unit, "kind": "imported"}]
@@ -4845,7 +4893,7 @@ class LabRuntime:
         rec.set_columns({"axes": axes, "measures": measures})
         rows = []
         for i, x in enumerate(table.x):
-            row: Dict[str, Any] = {"i": i, "t": 0.0, table.x_key: x}
+            row: Dict[str, Any] = {"i": i, table.x_key: x}
             if table.outer:
                 row[table.outer[0]] = table.outer[2][i]
             if table.frames:   # each frame a file in the run's folder, as a camera's are, packed into run.h5 at the end
@@ -4853,12 +4901,18 @@ class LabRuntime:
             row.update({k: values[i] for k, (_, values) in table.columns.items()})
             rec.add(row)
             rows.append(row)
-        meta = dict(status="done", reason=None, points=len(rows), planned_points=len(rows), duration_s=0.0,
-                    warnings=list(table.notes))
+        clock = table.x if table.clock == table.x_key else table.columns.get(table.clock, ("", []))[1]
+        clock = [v for v in clock if v == v]
+        # how long it was measured, by its file's clock (none without one: never 0 s for a whole cooldown)
+        meta = dict(status="done", reason=None, points=len(rows), planned_points=len(rows),
+                    duration_s=round(max(clock) - min(clock), 3) if clock else None, warnings=list(table.notes),
+                    imported_at=rec.meta.get("started"), imported=files)
+        if rec.meta.get("analysis"):   # what the analysis below reads of what the person said
+            meta["analysis"] = rec.meta["analysis"]
         if getattr(table, "started", None) is not None:   # dated by its file: find_runs, the catalog and reports
             # take it as when it was measured; started stays when Kelvin made the run (imported_at says it too)
             meta.update(measured_at=table.started.isoformat(timespec="milliseconds"),
-                        imported_at=rec.meta.get("started"))
+                        measured_until=table.ended.isoformat(timespec="milliseconds") if table.ended else None)
         analysis = None
         try:
             if table.fits:   # a maker's electrochemistry, a cycler's record or frames: not the sweeps they are for
@@ -4888,7 +4942,10 @@ class LabRuntime:
                 names, rec.run_id, len(rows), table.x_key, table.x_unit or "no unit", ", ".join(table.columns))]
         if made:   # said first: what it is, before what it holds
             lines[0] = lines[0].replace("imported", "kept run_python's", 1) + "; marked " + COMPUTED
-        lines += ["saved in %s" % rec.path] + ["note: " + n for n in table.notes]
+        # how its x was chosen (or which it should be), then where it is and where it came from, as its provenance
+        # says it (one wording: provenance.imported_lines)
+        lines += list(table.lead) + ["saved in %s" % rec.path] + provenance.imported_lines(rec.meta)
+        lines += ["note: " + n for n in table.notes]
         if analysis:
             lines += self._analysis_lines(analysis)
         elif not table.fits:
@@ -4900,7 +4957,8 @@ class LabRuntime:
                          % (rec.run_id, "frames' means and maxima" if table.columns else "frame", framed, framed,
                             "; numbers: get_run_data" if table.columns else ""))
         else:
-            first = next((k for k, (unit, _) in table.columns.items() if unit), next(iter(table.columns)))
+            first = next((k for k, (unit, _) in table.columns.items() if unit and k != table.clock),
+                         next(iter(table.columns)))
             lines.append("numbers: get_run_data, compute (e.g. %s / max(%s)), look_at; describe_run for its card"
                          % (first, first))
         return {"text": "\n".join(lines), "run": rec.run_id, "points": len(rows), "frames": bool(framed)}
@@ -9790,7 +9848,7 @@ class LabRuntime:
         survey lists them), each imported as a run of its own (importers/specialmeasure.py): its scan's name and run
         number, its comments, the time the file was written as the run's. One imported before (sm-imports.json, by
         its path, size and time) is left. At most MAX_SM_IMPORT at a time: {imported, left, failed, more}."""
-        from .. import specialmeasure
+        from .. import imports, specialmeasure
         from ..importers import specialmeasure as smfiles
         root = Path(folder).expanduser().resolve()
         if not root.is_dir():
@@ -9826,7 +9884,8 @@ class LabRuntime:
             try:
                 table = smfiles.read_run(p)
                 m = specialmeasure.RUN_FILE.match(p.name)
-                got = self._imported(table, [str(p)], (m.group(2) if m else "") or table.name, by, when=mtime,
+                got = self._imported(imports.assemble([table]), [str(p)], (m.group(2) if m else "") or table.name, by,
+                                     when=mtime, sources=[imports.source_of(p, p.name, table)],
                                      meta={"source": "specialmeasure", "sm_run": int(m.group(1)) if m else None})
             except Exception as e:
                 out["failed"].append({"file": p.name, "why": str(e).splitlines()[0][:200] if str(e) else

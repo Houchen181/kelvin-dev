@@ -520,7 +520,8 @@ def test_okafors_curvature_against_a_files_clock_is_never_a_headline(rt, tmp_pat
     column. Kept fits outrank it all."""
     path = tmp_path / "B7_R_T.csv"
     path.write_text(R_T_LOG, encoding="utf-8")
-    got = rt.import_data(str(path))
+    # said to be a time series: its T, moving one way, would else be its x (0.3.62), and nothing against the clock
+    got = rt.import_data(str(path), analysis={"type": "time series"})
     run_id = re.search(r"as run (\S+):", got).group(1)
     part = rt._collector().run(run_id, [])
     told = {t.title: t for t in part.results}
@@ -556,7 +557,7 @@ def test_kenjis_exp_irf_is_accepted_as_the_runs_result_and_headlined(rt, tmp_pat
     path = tmp_path / "pp_sampleB.csv"
     _transient_csv(path)
     run_id = re.search(r"as run (\S+):", rt.import_data(str(path))).group(1)
-    _, text = datatools.fit_run(rt, run_id, "exp_irf", "delay", "pp_sampleb.x_scan1", "", None, None, None, None, None,
+    _, text = datatools.fit_run(rt, run_id, "exp_irf", "delay", "x_scan1", "", None, None, None, None, None,
                                 None, "", "avg_exp_irf", True, None, None, "", "")
     assert "tau" in text, text
     said_ = rt.analyze(run_id, model="exp_irf", accept=True)

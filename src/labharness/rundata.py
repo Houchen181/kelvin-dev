@@ -556,6 +556,10 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
             "points": "%s of %s" % (done, planned) if planned else done,
             "started": meta.get("started"),
             "measured_at": measured_at(meta, swept[-1]["key"] if swept else ""),   # an import's, from its file
+            "measured_until": meta.get("measured_until") if meta.get("imported") else None,
+            "imported_at": meta.get("imported_at") if meta.get("imported") else None,   # beside started, the same
+            "sources": ["%s (SHA-256 %s…)" % (s.get("file"), str(s.get("sha256") or "?")[:16])
+                        for s in meta.get("sources") or [] if isinstance(s, dict)],
             "duration_s": meta.get("duration_s"),
             "device": meta.get("device_name"), "project": meta.get("project_name"),
             "lab": meta.get("lab"), "simulated": meta.get("simulated"),
@@ -710,7 +714,11 @@ def _nexus(f: Any, rec: Recorded, meta: Dict[str, Any]) -> None:
     entry = f.create_group("entry")
     entry.attrs["NX_class"] = "NXentry"
     text = h5py.string_dtype()
-    for name, key in (("title", "plan"), ("start_time", "started"), ("end_time", "finished")):
+    # an import's measurement times are its file's (none when it gives none): never the import's own, which NeXus
+    # readers took for when it was measured (Ngozi, F042)
+    timed = (("start_time", "measured_at"), ("end_time", "measured_until")) if meta.get("imported") else (
+        ("start_time", "started"), ("end_time", "finished"))
+    for name, key in (("title", "plan"),) + timed:
         if meta.get(key):
             entry.create_dataset(name, data=str(meta[key]), dtype=text)
     if meta.get("uuid"):

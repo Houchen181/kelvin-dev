@@ -1041,6 +1041,9 @@ def expression_model(text: str, columns: Sequence[str] = (), x_name: str = "x") 
     text = str(text or "").strip()
     names = _names(text)
     funcs = expr.functions(np)
+    if x_name != "x" and "x" in names and x_name in names:   # an import's field named b, beside a parameter b
+        raise FitError("the model uses x and %s, which is the x column too: write x for the x values and give the "
+                       "parameter %s another name" % (x_name, x_name))
     cols = tuple(n for n in names if n in columns and n != x_name)
     params = tuple(n for n in names if n not in (x_name, "x") and n not in cols and n not in MODEL_CONSTANTS
                    and n not in funcs)

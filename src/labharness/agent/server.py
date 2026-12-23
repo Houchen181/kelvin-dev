@@ -1577,7 +1577,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def import_data(paths: str, name: str = "") -> str:
+    def import_data(paths: str, name: str = "", x: str = "", rename: Optional[Dict[str, str]] = None,
+                    analysis: Optional[Dict[str, str]] = None, pair_on: str = "", keep_copy: bool = True) -> str:
         """Make data Kelvin didn't measure into a run, so the run tools work on it (describe_run, get_run_data,
         compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits): another program's tables
         (CSV, TSV, text, Excel .xlsx; dates become seconds, text columns are left out; a long x, y, value table of a
@@ -1587,9 +1588,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         loop's set channel, its outer loop a 2-D scan's slow axis; another file's numeric variables), NumPy's .npy and
         .npz, and TIFF images (a camera frame, or a stack: a point per frame). paths: the files' full paths, ';'
         between several, or a folder of data files (up to 20); files with the same x values go side by side into
-        one run, to compare, normalise or subtract them with compute. name: the run's name. Only numbers are read.
-        Data files a person attaches in the chat are imported as they attach them."""
-        return rt.import_data(paths, name)
+        one run, to compare, normalise or subtract them with compute; files whose clocks start at different times
+        are refused unless pair_on names a column they share (temperature: the others interpolated onto the first's
+        values) or 'time'. name: the run's name. Columns are named by their headers (temperature, r), with the
+        file's name only where two files share one. x: the column to analyse and plot against (a log's clock is
+        replaced by the one column that moves one way through it, and the reply asks when several do); rename:
+        {old: new}, e.g. {"r": "R_A"}; analysis: {type, x}, what the data are ('R(T)', 'time series'...). Each
+        file's SHA-256 and the times its dates say it was measured are kept, with a copy of it beside the run
+        (keep_copy: false for none). Only numbers are read. Data files a person attaches in the chat are imported
+        as they attach them."""
+        return rt.import_data(paths, name, x, rename, analysis, pair_on, keep_copy)
 
     @server.tool(annotations=READ, structured_output=False)
     def describe_run(run_id: str) -> str:

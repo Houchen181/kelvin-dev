@@ -44,14 +44,14 @@ def test_a_legacy_log_in_kohm_is_drawn_in_ohms_and_found_as_a_resistance(rt, tmp
     quantity resistance missed the kOhm import."""
     us = imported(rt, tmp_path, "US_partner_log_B7.csv", US_LOG)
     old = imported(rt, tmp_path, "collab_2009_film_B7_RT.csv", OHM_LOG)
-    r = "us_partner_log_b7.resistance"
-    _, text = datatools.plot_runs(rt, [{"run": us, "x": "us_partner_log_b7.temperature", "y": r, "unit": "Ω"}])
+    r = "resistance"   # each column by its own name since 0.3.62, the file's only where two files share one
+    _, text = datatools.plot_runs(rt, [{"run": us, "x": "temperature", "y": r, "unit": "Ω"}])
     assert "%s (Ω)" % r in text and "y from 501.6 Ω to 614 Ω" in text, text   # 0.5016 to 0.6140 kOhm
-    temp = "collab_2009_film_b7_rt.temperature"   # T (K): not .t, beside Kelvin's own t
-    _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "collab_2009_film_b7_rt.r", "unit": "kOhm"}])
+    temp = "temperature"   # T (K): not t, Kelvin's own clock's name
+    _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "r", "unit": "kOhm"}])
     assert "(kΩ)" in text and "y from 0.4" in text, text   # asked as kOhm, spelled as kΩ
-    _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "collab_2009_film_b7_rt.r"},
-                                       {"run": us, "x": "us_partner_log_b7.temperature", "y": r, "unit": "Ω"}])
+    _, text = datatools.plot_runs(rt, [{"run": old, "x": temp, "y": "r"},
+                                       {"run": us, "x": "temperature", "y": r, "unit": "Ω"}])
     assert "different units" not in text, text
     found = rt.find_runs(quantity="resistance")
     assert us in found and old in found, found
@@ -357,8 +357,8 @@ def test_a_temperatures_t_is_temperature_never_t_beside_kelvins_own(rt, tmp_path
     t (each point's time, 0 on every row of an import). A T in K, mK or °C is temperature; Gamry's T, in seconds,
     stays t."""
     old = imported(rt, tmp_path, "collab_2009_film_B7_RT.csv", OHM_LOG)
-    assert rt.run_data(old, max_rows=3).split("\n")[1] == \
-        "i,t,time,collab_2009_film_b7_rt.temperature,collab_2009_film_b7_rt.r"   # Date,Time: named for its clock
+    # Date,Time: named for its clock, a column beside the cooldown's T, its x (0.3.62), and no clock of zeros
+    assert rt.run_data(old, max_rows=3).split("\n")[1] == "i,temperature,time,r"
     (tmp_path / "cool.csv").write_text("T (K),R (Ohm)\n300,100\n200,80\n100,60\n", encoding="utf-8")
     from labharness import imports
     t = imports.read(tmp_path / "cool.csv")
