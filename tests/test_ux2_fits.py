@@ -159,3 +159,41 @@ def test_a_forced_exponential_on_a_rise_then_decay_is_no_result():
         a = analyze_curve(t, 1 + 3 * np.exp(-t / 1e-6) + rng.normal(0, 0.3, t.size), "pg.tau", "y", "s", "",
                           force="exponential")
         assert a.get("limited") != "model", a["summary"]
+
+# ------------------------------------------------------------------ F032, F060, F128: a line's power below zero
+
+
+def test_a_lorentzian_whose_power_fits_below_zero_fails_in_fit_run_as_in_analyze_run():
+    """Priya: fit_run lorentzian on the -30 dBm trace kept 'y0 = (-5.81 ± 0.37)e-4' without a word, while analyze_run
+    model lorentzian said of every row, even -20 dBm at 0.16 dB of noise, 'its power fits below zero'. (The virtual
+    VNA's line is a Lorentzian in dB, which no Lorentzian in power follows into its wings.)"""
+    from labharness.analysis import analyze_curve
+    f = np.linspace(3.996e9, 4.004e9, 1601)
+    db = -40 + 25 / (1 + (2 * (f - 4e9) / 2e6) ** 2) + np.random.default_rng(1).normal(0, 0.16, f.size)
+    _, text = datatools.fit_run(None, "", "lorentzian", x_values=f.tolist(), y_values=db.tolist(), x_unit="Hz",
+                                y_unit="dB")
+    assert text.startswith("FAILED: its power fits below zero (") and "a line's power is never negative" in text, text
+    a = analyze_curve(f, db, "frequency", "vna.S21", "Hz", "dB", force="lorentzian")
+    assert a["kind"] == "no fit" and "its power fits below zero" in a["summary"], a["summary"]
+    # a line in power whose wings come near zero is a line: its background is no failure
+    line = 10 * np.log10(1e-6 + 0.03 / (1 + (2 * (f - 4e9) / 0.6e6) ** 2))
+    line += np.random.default_rng(2).normal(0, 0.05, f.size)
+    _, text = datatools.fit_run(None, "", "lorentzian", x_values=f.tolist(), y_values=line.tolist(), x_unit="Hz",
+                                y_unit="dB")
+    assert "FAILED" not in text and "below zero" not in text, text
+
+
+def test_a_kept_fit_whose_power_goes_below_zero_is_failed_and_its_plot_says_why(rt):
+    """Priya's kept lor_m30, drawn over the trace in dB, dropped to -50 dB at ±2.5 MHz from the centre: its fitted
+    power crosses zero there. Such a fit now fails (kept only when asked, marked failed), and the plot says why it
+    falls away."""
+    out = rt.run("plan: vna\nsetup: {vna.rf: on, vna.power: -20, vna.f_start: 3.99e9, vna.f_stop: 4.01e9, "
+                 "vna.points: 401}\nmeasure: [vna.S21]")
+    run = re.search(r"run (\S+) done", out).group(1)
+    _, text = datatools.fit_run(rt, run, "lorentzian", y="vna.S21", name="lor")
+    assert "FAILED: its power fits below zero" in text and "not kept: the fit failed" in text, text
+    _, text = datatools.fit_run(rt, run, "lorentzian", y="vna.S21", name="lor", keep=True)
+    assert "kept in" in text
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "vna.S21", "fit": "lor"}])
+    assert "lor fits a power at or below zero over part of its range: in dB it falls away there" in text, text
+    assert "the kept fit lor failed (its power fits below zero" in text, text

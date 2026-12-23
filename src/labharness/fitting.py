@@ -13,8 +13,9 @@ whether those sigma were right).
 
 A fit says when it found nothing: its chi-squared is compared with a flat line's (an F test, times the places a peak
 or a frequency could have been), and below SIGNIFICANT it is "not significant" (a Rabi "π time" of 29.77 ± 0.36 ns
-once came from flat data). A fit that did not converge, whose parameters the data can't tell apart, or that leaves
-what it is for undetermined ("fr = 4 ± 77642376 GHz") is FAILED, in its text and wherever it is kept."""
+once came from flat data). A fit that did not converge, whose parameters the data can't tell apart, that leaves
+what it is for undetermined ("fr = 4 ± 77642376 GHz"), or a line on a dB trace's power that fits a power below zero
+is FAILED, in its text and wherever it is kept."""
 from __future__ import annotations
 
 import ast
@@ -1050,10 +1051,11 @@ def _as_float(v: Any) -> Optional[float]:
 def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[str, Any]] = None,
         fix: Optional[Dict[str, Any]] = None, bounds: Optional[Dict[str, Any]] = None,
         extra: Optional[Dict[str, Any]] = None, x_unit: str = "", y_unit: str = "",
-        deadline: Optional[float] = None) -> Dict[str, Any]:
+        deadline: Optional[float] = None, power: bool = False) -> Dict[str, Any]:
     """Fit model to the points (x, y), y complex for a complex model; sigma: each point's one-sigma error (or one
-    number for all). start: starting values; fix: values held; bounds: {name: [low, high]}. Returns the result
-    (fit_text writes it out): values, errors, covariance, chi-squared, residuals and what to look out for."""
+    number for all). start: starting values; fix: values held; bounds: {name: [low, high]}. power: y is a line's
+    linear power (a trace in dB, 10^(dB/10)), which is never below zero. Returns the result (fit_text writes it out):
+    values, errors, covariance, chi-squared, residuals and what to look out for."""
     np = _np()
     start, fix, bounds = dict(start or {}), dict(fix or {}), dict(bounds or {})
     unknown = [k for k in list(start) + list(fix) + list(bounds) if k not in model.params]
@@ -1205,6 +1207,23 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     if model.name in ("gl_hc2", "whh_hc2"):
         _field_unit(out, y_unit)
     out["failed"] = _failed(out, sol, model, xs)
+    if power and model.name in PEAK_MODELS and fitted.size and float(fitted.min()) < 0:
+        # a line's power below zero is no line: kept by fit_run and refused by analyze_run alike once ("y0 = (-5.81 ±
+        # 0.37)e-4", Priya); within twice its error, the power there is only unresolved from zero
+        k = int(np.argmin(fitted))
+        lowest, grad = float(fitted[k]), np.zeros(len(free))
+        for col, j in enumerate(free):
+            h = 1e-6 * max(abs(p[j]), scale[j], 1e-300)
+            q = p.copy()
+            q[j] += h
+            grad[col] = (float(np.asarray(evaluate(q, xs[k:k + 1])).ravel()[0]) - lowest) / h
+        err = math.sqrt(max(float(grad @ cov @ grad), 0.0)) if len(free) else 0.0
+        said = "its power fits below zero (%s at x = %s)" % (fmt(lowest, err, y_unit), fmt(float(x[k]), None, x_unit))
+        if lowest < -2 * err:
+            out["failed"] = out["failed"] or "%s: a line's power is never negative, so these points in linear " \
+                                             "power are not this shape" % said
+        else:
+            out["warnings"].append("%s, within twice its error: drawn in dB, the fit has no value there" % said)
     return out
 
 

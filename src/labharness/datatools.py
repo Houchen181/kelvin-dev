@@ -212,6 +212,7 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
     model = str(model).strip()
     key = fitting.ALIASES.get(model.lower(), model.lower())
     notes: List[str] = []
+    power = False   # a line in dB, fitted on its linear power
     src: Optional[Source] = None
     columns: Sequence[str] = ()
     if x_values is not None or y_values is not None:   # numbers given, not a run's (Hc2 against T from several runs)
@@ -294,6 +295,7 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
     elif key in fitting.MODELS:
         m = fitting.MODELS[key]()
         if yu in DB_UNITS and key in ("lorentzian", "gaussian", "double_lorentzian"):
+            power = True
             yv = 10 ** (yv / 10)   # a resonance is a Lorentzian in power, not in dB
             if sig is not None:    # its sigma in dB too, as the power's: dP = P·ln10/10·d(dB)
                 sig = np.asarray(sig, dtype=float) * yv * (math.log(10) / 10)
@@ -310,7 +312,8 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
             raise ToolError(str(e))
     extra = {c: src.values(c)[0][mask] for c in m.columns} if src is not None and m.columns else None
     try:
-        result = fitting.fit(m, xv, yv, sig, start, fix, bounds, extra, xu, yu, deadline=time.monotonic() + FIT_S)
+        result = fitting.fit(m, xv, yv, sig, start, fix, bounds, extra, xu, yu, deadline=time.monotonic() + FIT_S,
+                             power=power)
     except fitting.FitError as e:
         raise ToolError(str(e))
     if key == "resonator" and result.get("failed") and _rises(np, np.abs(yv)):
@@ -583,8 +586,12 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
             if yu in DB_UNITS and f.get("y_unit") not in DB_UNITS:
                 # fitted on the column's linear values (fit_run and the Analysis pane fit a line in dB on its power,
                 # a resonator on its |S21|): drawn in dB again, over the curve, not in linear power along its bottom
+                fy = np.asarray(fy, dtype=float)
+                if np.any(fy <= 0):   # in dB it plunges toward the crossing, then has no value (Priya's "cliff")
+                    notes.append("%s fits a power at or below zero over part of its range: in dB it falls away there, "
+                                 "and is drawn only where its power is above zero" % f["name"])
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    fy = (20 if f.get("model") == "resonator" else 10) * np.log10(np.asarray(fy, dtype=float))
+                    fy = (20 if f.get("model") == "resonator" else 10) * np.log10(fy)
             fitted = f.get("spec") if isinstance(f.get("spec"), dict) else {}   # drawn as the curve scales its x and y
             fx, fy = np.asarray(fx, dtype=float), np.asarray(fy, dtype=float)
             steps = fitted.get("steps") if isinstance(fitted.get("steps"), list) else []
