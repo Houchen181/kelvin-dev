@@ -147,3 +147,35 @@ def test_a_ramp_there_and_back_is_drawn_as_its_way_up_and_its_way_down(rt):
     one_way = ran(rt, UP_DOWN.replace("plan: MR_up_down", "plan: MR_up").replace(", {to: 0, rate: 0.5}", ""))
     (c,) = [c for c in rt._collector().run(one_way, []).charts if c.title == "lockin.X"]
     assert [s.name for s in c.series if not s.fit] == ["lockin.X"]
+
+
+# ------------------------------------------------------------------ F058: the chain's R_xx in the exported files
+
+CHAIN = {"excitation": {"source": "lockin.amplitude", "form": "rms", "series_resistor": 10e6},
+         "readings": {"lockin.X": {"gain": 100, "name": "R_xx"}}}
+SWEEP = ("plan: gate_sweep\nsetup: {lockin.amplitude: 0.05, smu.output: on}\nsweep: {smu.V: {from: 0, to: 2, "
+         "points: 21}}\nmeasure: [lockin.X, smu.I]\nafter: {smu.V: 0}")
+
+
+def test_the_exported_files_hold_the_chains_named_reading_in_ohms(rt):
+    """Ngozi: data.csv's header was 'i,t (s),tc.T_sample (K),lockin.X (V),lockin.Y (V)', though the report and
+    every fit used R_xx in Ω: a collaborator had to redo the V/I conversion by hand."""
+    import csv
+    import zipfile
+    from labharness import rundata
+    rt.mount(None, {"id": "b12", "name": "B12"})
+    rt.measurement_chain(chain=CHAIN)   # 50 mV rms through 10 MΩ: 5 nA; gain 100
+    run = ran(rt, SWEEP)
+    folder = rt._run_dir(run)
+    x = rundata.columns(folder).numbers["lockin.X"]
+    datatools.export_run(rt, run, "csv")
+    rows = list(csv.reader((folder / "data.csv").read_text(encoding="utf-8-sig").splitlines()))
+    assert rows[0][-1] == "R_xx (Ω)" and "lockin.X (V)" in rows[0], rows[0]
+    assert [float(r[-1]) for r in rows[1:]] == pytest.approx(x / 100 / 5e-9, rel=1e-12)
+    datatools.export_run(rt, run, "npz")
+    data = np.load(folder / "data.npz")
+    assert data["R_xx"] == pytest.approx(x / 100 / 5e-9, rel=1e-12)
+    datatools.export_run(rt, run, "xlsx")
+    with zipfile.ZipFile(folder / "data.xlsx") as z:
+        sheet, about = z.read("xl/worksheets/sheet1.xml").decode(), z.read("xl/worksheets/sheet2.xml").decode()
+    assert "R_xx (Ω)" in sheet and "from the measurement chain: R_xx = lockin.X / gain 100 / I" in about
