@@ -2867,7 +2867,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return _trip_next(trip)
     if "declined" in reason:   # (the reason itself is in the assessment: a step of any kind, a process's start too)
         return "A person declined a step the run asked for: look at the points it took before asking for more."
-    if reason == "stop requested":
+    from .agent.approval import requested_stop   # a person's Stop, or Kelvin's AI's at their request (stop_run)
+    if requested_stop(reason):
         return "Stopped on request after %s points: look at what they show before deciding on another run." \
             % meta.get("points", "its")
     cut = said.get("cut")

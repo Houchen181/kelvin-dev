@@ -230,12 +230,12 @@ def test_an_on_abort_card_is_recorded_with_what_it_asked(rt):
     run = run_id(said)
     text = rt.run_provenance(run)
     lines = [line for line in text.splitlines() if "its on_abort asks" in line]
-    assert len(lines) == 2 and any("change smu? smu.V 0 V → 13 V: approved; asked by agent" in line for line in lines) \
-        and any("change smu? smu.output off → on: approved" in line for line in lines), text
+    assert len(lines) == 2 and any("change smu? smu.V 0 V → 13 V: approved; asked by Kelvin's AI" in line
+                                   for line in lines) and any("change smu? smu.output off → on: approved" in line for line in lines), text
     part = rt._collector().run(run, rt.gate.log.events())
     asked = [t for _, t in part.events if "on_abort asks" in t]
     assert "After plan push_the_gate_again stopped, its on_abort asks: change smu? smu.V 0 V → 13 V: approved (asked " \
-           "by agent)" in asked and not any("asks for:" in t for t in asked), asked
+           "by Kelvin's AI)" in asked and not any("asks for:" in t for t in asked), asked
     logged = [event_line(e) for e in rt.gate.log.events()
               if e.get("type") == "ask" and "its on_abort asks" in e["request"]]
     assert len(logged) == 2 and all("asks for:" not in line and ("→ 13 V" in line or "off → on" in line)
@@ -258,9 +258,10 @@ def test_a_scripts_own_card_is_listed_once_and_a_decline_nobody_saw_says_so():
     meta = {"plan": "iv_gate_v2.py", "script": "C:/lab/iv_gate_v2.py", "started": "2026-12-22T20:00:39.925",
             "finished": "2026-12-22T20:00:40.434"}
     lines = provenance._run_events(meta, {}, [own, unshown])
-    assert lines == ["20:00:39 its approval: Run script iv_gate_v2.py?: approved; asked by agent",
+    assert lines == ["20:00:39 its approval: Run script iv_gate_v2.py?: approved; asked by Kelvin's AI",
                      "20:00:40 Approve drive change on smu? smu.V 0 V → 8 V: declined, never shown to anyone (the "
-                     "script's run is stopping (raw 'SOUR:VOLT 9' → declined: smu.V stays 0 V)); asked by agent"], lines
+                     "script's run is stopping (raw 'SOUR:VOLT 9' → declined: smu.V stays 0 V)); asked by "
+                     "Kelvin's AI"], lines
 
 
 def test_the_gate_records_a_decline_it_never_showed():
@@ -294,8 +295,8 @@ def test_a_queue_a_person_started_is_asked_by_them(rt):
     run = rt.queue.items[-1].run_id
     part = rt._collector().run(run, rt.gate.log.events())
     asked = [text for _, text in part.events if text.startswith("Run the queue")]
-    assert asked and asked[0].endswith("(asked by human (portal))"), part.events
-    assert "asked by human (portal)" in rt.run_provenance(run)
+    assert asked and asked[0].endswith("(asked by a person (portal))"), part.events
+    assert "asked by a person (portal)" in rt.run_provenance(run)
 
 
 # ------------------------------------------------------------------ F034, F065: a refused change in the day's records
@@ -312,9 +313,9 @@ def test_an_interlock_refusal_is_in_the_days_record_and_a_reports_lab_log(rt):
     said = rt.run("plan: iv\nsweep: {smu.V: {from: 0, to: 0.5, step: 0.25}}\nmeasure: [smu.I]\n")
     text = Path(eln.export(rt, day="today")["path"]).read_text(encoding="utf-8")
     kept = [line for line in text.splitlines() if "refused" in line]
-    assert len(kept) == 1 and kept[0].endswith("agent: " + refused), kept
+    assert len(kept) == 1 and kept[0].endswith("Kelvin's AI: " + refused), kept
     log = rt._collector().report([run_id(said)]).log
-    assert [text for _, text in log if "refused" in text] == ["agent: " + refused], log
+    assert [text for _, text in log if "refused" in text] == ["Kelvin's AI: " + refused], log
 
 
 def test_the_notebooks_day_record_has_a_refused_change_as_the_eln_does(rt, tmp_path):
@@ -331,7 +332,7 @@ def test_the_notebooks_day_record_has_a_refused_change_as_the_eln_does(rt, tmp_p
     refused = rt.set("tc", "setpoint", 15)
     assert refused.startswith("refused: interlock"), refused
     day = client.get("/api/notebook", headers={"X-Kelvin-Token": settings.access_key}).json()
-    assert any(line.endswith("agent: " + refused) for line in day["record"]), day["record"]
+    assert any(line.endswith("Kelvin's AI: " + refused) for line in day["record"]), day["record"]
 
 
 def test_a_set_to_a_name_mistyped_or_a_value_of_the_wrong_kind_is_no_refusal_to_keep(rt):
@@ -347,9 +348,9 @@ def test_a_set_to_a_name_mistyped_or_a_value_of_the_wrong_kind_is_no_refusal_to_
     said = rt.run("plan: iv\nsweep: {smu.V: {from: 0, to: 0.5, step: 0.25}}\nmeasure: [smu.I]\n")
     text = Path(eln.export(rt, day="today")["path"]).read_text(encoding="utf-8")
     kept = [line for line in text.splitlines() if "refused" in line]
-    assert len(kept) == 1 and kept[0].endswith("agent: " + refused), kept
+    assert len(kept) == 1 and kept[0].endswith("Kelvin's AI: " + refused), kept
     log = rt._collector().report([run_id(said)]).log
-    assert [text for _, text in log if "refused" in text] == ["agent: " + refused], log
+    assert [text for _, text in log if "refused" in text] == ["Kelvin's AI: " + refused], log
 
 
 # ------------------------------------------------------------------ F092: a number as the report prints it
@@ -378,6 +379,7 @@ def test_activity_keeps_a_sweeps_steps_one_line_unless_settings_alone_are_asked(
     mixed = rt.activity(since="today", kinds="approvals,stops,lab,people,settings")
     steps = [line for line in mixed.splitlines() if "smu.V" in line and "→" in line and "plan:gate" in line]
     assert len(steps) == 1 and "smu.V 0 V → 500 mV in 5 steps" in steps[0], mixed
-    assert any("Run plan gate:" in line and "approved; asked by agent" in line for line in mixed.splitlines()), mixed
+    assert any("Run plan gate:" in line and "approved; asked by Kelvin's AI" in line
+               for line in mixed.splitlines()), mixed
     every = rt.activity(since="today", kinds="settings")
     assert len([line for line in every.splitlines() if "plan:gate: smu.V" in line and "→" in line]) == 5, every

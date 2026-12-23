@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import yaml
 
+from ..agent.approval import actor_text
 from ..cards import num
 from . import numbers
 from .chart import Chart, Series, Table, headline_picks, key_result, run_headlines, table_key
@@ -202,7 +203,7 @@ def digest(run_dir: Path, lab: Any = None) -> Optional[Digest]:
                   status=str(meta.get("status") or "unfinished"), started=str(meta.get("started") or ""),
                   finished=str(meta.get("finished") or ""),
                   points=points_text(meta.get("points", "?"), planned_of(meta, plan)),
-                  operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
+                  operator=actor_text(meta.get("operator")), reason=str(meta.get("reason") or ""),
                   project=meta.get("project"), project_name=str(meta.get("project_name") or "General"),
                   device=meta.get("device"), device_name=str(meta.get("device_name") or ""),
                   assessment=numbers.prose(str(analysis.get("assessment") or ""),

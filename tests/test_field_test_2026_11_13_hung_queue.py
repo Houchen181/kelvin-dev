@@ -802,7 +802,7 @@ def test_a_scan_whose_visa_call_never_returns_never_holds_the_lab(tmp_path, boar
         assert wait_until(lambda: rt.lock.owner()[0] is not None, 5)
         rt.stop("human (portal)")
         t.join(3)
-        assert not t.is_alive() and "stopped by a person" in out.get("said", ""), out
+        assert not t.is_alive() and "stopped: a person pressed Stop" in out.get("said", ""), out   # who: stop_said
         assert "GPIB0::5::INSTR" in out["said"] and rt.lock.owner()[0] is None
     finally:
         hang.set()

@@ -89,7 +89,7 @@ def test_a_rehearsal_a_person_stops_is_never_clean_but_one_whose_time_ran_out_is
     real = SafetyGate(lab, ScriptedApprover([]), EventLog(None, lab.clock))   # the lab's own gate
     threading.Timer(1.5, real.request_abort).start()
     r = scriptrun.rehearse(lab, prep, real=real)
-    assert not r.ok and r.ended == "stopped by a person" and "a person stopped it" in r.message, r
+    assert not r.ok and r.ended == "stopped by a person" and "a person pressed Stop" in r.message, r   # stop_said
     timed = scriptrun.rehearse(lab, prep, seconds=1.5, real=real)   # Kelvin's own Stop, as its time ran out
     assert timed.ok and timed.ended == "on Stop", timed
     late = scriptrun.rehearse(lab, prep, real=real, since=real.stop_generation - 1)   # a Stop before it began

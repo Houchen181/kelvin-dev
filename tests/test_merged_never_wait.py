@@ -844,7 +844,7 @@ def test_a_record_of_the_lab_stops_reading_an_instrument_at_a_stop(tmp_path):
         inst.read = reading
         snap = rt.lab.snapshot(needed=())
         assert len(read) == 1, "read on after the Stop: %s" % read
-        assert any("pressed Stop" in str(v) for v in snap["smu"].values()), snap
+        assert any("a stop came meanwhile" in str(v) for v in snap["smu"].values()), snap   # never whose
     finally:
         set_resource_manager(None)
 

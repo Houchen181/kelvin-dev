@@ -26,7 +26,7 @@ Before you touch the sample, press **Hands on the sample**. **Bring to safe** se
 
 ## Your own Python scripts
 
-1. **Where they are.** **Settings** → **Instruments** → **Your lab's scripts** → **Add folder…**. Kelvin runs scripts from these folders, or one you import in the **Runs** pane, and nowhere else.
+1. **Where they are: your lab's scripts folders.** **Settings** → **Instruments** → **Your lab's scripts** → **Add folder…**. Kelvin runs scripts from these folders, or one you import in the **Runs** pane, and nowhere else.
 2. **Run one.** "Run iv_sweep.py with VMAX at 2." Kelvin reads it first, without running it: the instruments it opens and the drives it sets. Its settings are its module constants (`VMAX = 5   # top of the sweep, V`) and its `main()`'s defaults; a value you change goes into a copy for that run, never into your file.
 3. **Approve.** One card for each run, with the drives and their ranges. A drive whose values the script works out as it runs is approved anywhere within its limits, and the card says so: ask Kelvin to narrow it ("smu.V from 0 to 2 V only").
 4. **It runs as it is,** in your lab's Python, and every command to a lab instrument goes through the safety gate. A change beyond what you approved asks again; one beyond the limits is refused, and the script gets an error (`KelvinRefused`; for a Stop, `KeyboardInterrupt`), so its `finally:` still runs. Its readings are the run's rows, plotted and fitted like a plan's.

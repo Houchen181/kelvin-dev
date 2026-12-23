@@ -104,7 +104,7 @@ def test_activity_is_attributed_and_in_wall_clock_time(tmp_path):
     text = rt.activity(since="1h")
     assert "this computer's clock, not the simulated lab's time" in text
     assert "run_start" not in text and "gate_sweep" in text or "started" in text
-    assert "[Ada] " in text and "human (portal): stopped" in text            # who, for the stop
+    assert "[Ada] " in text and "a person (portal): stopped" in text         # who, for the stop, in words
     approvals = rt.activity(since="today", kinds="approvals")
     assert "Run plan gate_sweep" in approvals and "stopped" not in approvals
     assert "0 events" in rt.activity(since="1h", who="nobody-here")

@@ -417,5 +417,5 @@ def test_export_runs_event_names_the_run_and_its_files(rt):
     run_id = rt.pick_runs(last=1)[-1]
     datatools.export_run(rt, run_id, "csv")
     e = [e for e in rt.gate.log.events() if e.get("type") == "export"][-1]
-    assert event_line(e).endswith("agent: exported %s: data.csv" % run_id), event_line(e)
+    assert event_line(e).endswith("Kelvin's AI: exported %s: data.csv" % run_id), event_line(e)
     assert "exported %s" % run_id in rt.events(5)

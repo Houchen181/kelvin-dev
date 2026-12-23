@@ -220,6 +220,7 @@ def summary(eid: str, e: Dict[str, Any]) -> str:
     else:
         who = ", ".join("%s %s" % ("witnessed by" if s["role"] == "witness" else "signed by", s["account"])
                         for s in e["signs"] if s.get("version") == signed_version(e))
-    by = "Kelvin (%s)" % v["ai"]["model"] if v.get("ai") else (v.get("account") or v.get("by"))
+    from .agent.approval import actor_text   # never the internal "agent"
+    by = "Kelvin (%s)" % v["ai"]["model"] if v.get("ai") else (v.get("account") or actor_text(v.get("by")))
     return "%s %s v%d (%s%s): %s, by %s" % (v.get("day"), eid, v.get("version", 0), st, "; " + who if who else "",
                                             v.get("title"), by)

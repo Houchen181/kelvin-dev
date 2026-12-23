@@ -118,7 +118,7 @@ def test_skipping_the_running_item_goes_on_to_the_next(tmp_path):
     rt.queue_add("step: never\nwait: 0.2")
     scan, after, never = rt.queue.items
     assert rt.queue_skip(never.id, "human") == "skipped never"   # a waiting item: it won't run
-    assert never.status == "skipped" and never.message == "skipped by human"
+    assert never.status == "skipped" and never.message == "skipped by a person"
     assert rt.queue.on_error == "pause"
     assert rt.queue_start("human").startswith("queue started")
     progress = until(lambda: (item_view(rt, scan.id).get("progress") or {}).get("done", 0) >= 1 and
@@ -127,7 +127,7 @@ def test_skipping_the_running_item_goes_on_to_the_next(tmp_path):
     assert progress["eta_s"] is None or progress["eta_s"] > 0
     assert rt.queue_skip(scan.id, "human") == "skipping slow_sweep: it ends now, and the queue goes on"
     finish(rt, 30)
-    assert scan.status == "skipped" and scan.message == "skipped by human", (scan.status, scan.message)
+    assert scan.status == "skipped" and scan.message == "skipped by a person", (scan.status, scan.message)
     assert scan.run_id == progress["run_id"]                  # its run keeps the points it took
     assert after.status == "done" and never.status == "skipped"
     assert rt.queue.state == "idle" and rt.queue.reason == "finished"   # no pause, though on a failure: pause
@@ -177,7 +177,7 @@ def test_skipping_a_script_declines_its_own_card(tmp_path, scripts):
     assert script.status == "skipped" and step.status == "done" and rt.queue.state == "idle"
     assert rt.approver.pending_list() == []
     (card,) = rt.approver.history_list()
-    assert card["answer"] == "declined" and card["by"] == "a skip by human"
+    assert card["answer"] == "declined" and card["by"] == "a skip by a person"
 
 
 # ------------------------------------------------------------------ duplicate

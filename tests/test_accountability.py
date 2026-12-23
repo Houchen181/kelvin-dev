@@ -51,9 +51,10 @@ def test_the_record_and_the_report_say_which_person_approved_and_from_where(tmp_
     [stop] = [e for e in events if e["type"] == "stop"]
     assert stop["by"] == "human (phone Pixel 7)" and stop["account"] == "Ada"
     line = event_line(asks[0])
-    assert "approved by Ada (portal)" in line and "(asked by agent)" in line and "agent: approved" not in line
+    assert "approved by Ada (portal)" in line and "(asked by Kelvin's AI)" in line \
+        and "Kelvin's AI: approved" not in line
     report_line = Collector(tmp_path, rt.lab, lambda r: None, lambda: [], event_line)._line(asks[0])[1]
-    assert "approved by Ada (portal) at" in report_line and report_line.endswith("(asked by agent)")
+    assert "approved by Ada (portal) at" in report_line and report_line.endswith("(asked by Kelvin's AI)")
     assert not report_line.startswith("agent approved")
     assert rt.approver.history_list()[0]["by"] == "Ada (phone, Pixel 7)"
 

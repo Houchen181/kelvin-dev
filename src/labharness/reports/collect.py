@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import yaml
 
+from ..agent.approval import actor_text, asked_by, done_by   # who did it, in words: never the internal "agent"
 from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said, follows_reading, place_in
 from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
@@ -121,15 +122,15 @@ def points_text(done: Any, planned: Any) -> str:
 
 
 def _stamp(by: Any, account: Any, when: Any) -> str:
-    """Who kept or accepted a run's fit and when: "by agent for ada on Oct 29, 03:12" (account: the person signed in,
-    when people sign in)."""
+    """Who kept or accepted a run's fit and when: "by Kelvin's AI for ada on Oct 29, 03:12" (account: the person
+    signed in, when people sign in; done_by: never the internal "agent", which a run's report once printed)."""
     when = str(when or "")
     try:
         at = datetime.fromisoformat(when)
         when = at.strftime("%b %d").replace(" 0", " ") + at.strftime(", %H:%M")
     except ValueError:
         pass
-    return "by %s%s%s" % (by or "?", " for %s" % account if account else "", " on " + when if when else "")
+    return "by %s%s" % (done_by(by, account), " on " + when if when else "")
 
 
 def _fit_words(s: Dict[str, Any], x_unit: str = "") -> str:
@@ -239,7 +240,7 @@ class Collector:
         if e.get("type") == "ask":   # its title, and what it asked where the title says no more (a drive change's
             title, item = card_said(e.get("request"))   # change, a raw command): its note, who answered and when
             first = title + (" " + item.split("; ")[0] if item else "")   # a raw command's ;-chain stays whole
-            return str(e.get("wall", ""))[11:19], "%s: %s (asked by %s)" % (first, answer_said(e), e.get("by") or "?")
+            return str(e.get("wall", ""))[11:19], "%s: %s (%s)" % (first, answer_said(e), asked_by(e))
         text = self.event_line(e)
         return text[:8], text[9:]
 
@@ -269,7 +270,7 @@ class Collector:
                        duration=_duration(meta.get("duration_s")),
                        points=points_text(meta.get("points", len(rows)), planned_of(meta, plan)
                                           if "planned_points" in meta else len(rows)),
-                       operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
+                       operator=actor_text(meta.get("operator")), reason=str(meta.get("reason") or ""),
                        plan_text=plan_text)
         part.assessment = numbers.prose(str(analysis.get("assessment") or ""), [   # rounded as reports show
             r for s in analysis.get("series") or [] for r in s.get("results") or []])
@@ -825,7 +826,7 @@ class Collector:
                     e = dict(e, points=None)
                 t, text = self._line(e)
                 if refused:
-                    text = "%s: %s" % (e.get("by") or "?", text)
+                    text = "%s: %s" % (actor_text(e.get("by")), text)
                 log.append((wall[5:10] + " " + t[:5] if len(days) > 1 else t, text))
         return Report(title=title or "Experiment report", subtitle=subtitle,
                       created=datetime.now().strftime("%b %d %Y, %H:%M").replace(" 0", " "),

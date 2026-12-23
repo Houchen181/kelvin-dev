@@ -66,7 +66,9 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
         ", %s s measured" % meta["duration_s"] if meta.get("duration_s") is not None else ""))
     # as reports count them: a ramp's with no estimate, a script's, are no count ("51 of 1": Okafor)
     out.append("points: %s" % points_text(meta.get("points", "?"), planned_of(meta, plan)))
-    who = [("started by", meta.get("operator")), ("signed-in person", meta.get("user")),
+    from .agent.approval import actor_text
+    who = [("started by", actor_text(meta["operator"]) if meta.get("operator") else None),
+           ("signed-in person", meta.get("user")),
            ("project", meta.get("project_name")), ("device", meta.get("device_name"))]
     out.append("; ".join("%s %s" % (k, v) for k, v in who if v))
     q = meta.get("queue")
@@ -188,11 +190,13 @@ def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dic
 def _ask(e: Dict[str, Any]) -> str:
     """A card as the record keeps it: its title and what it asked where the title says no more (gate.card_said: a
     drive change's change, without its ramp and guard; a stopped plan's on_abort once read 'asks: change smu?' alone:
-    Sam, 2026-12-22), its answer and who asked."""
+    Sam, 2026-12-22), its answer and who asked; and for a yes, the drive ranges its card allowed (a script's once said
+    "approved" alone: Alex, 2026-12-23)."""
+    from .agent.approval import allowed_text, asked_by
     from .gate import answer_said, card_said
     title, item = card_said(e.get("request")) if e.get("request") else ("?", "")
     item = item.split("; ")[0]   # a raw command's own ;-chain stays whole
-    return "%s%s: %s; asked by %s" % (title, " " + item if item else "", answer_said(e), e.get("by") or "?")
+    return "%s%s: %s; %s%s" % (title, " " + item if item else "", answer_said(e), asked_by(e), allowed_text(e))
 
 
 def _who(e: Dict[str, Any]) -> str:
@@ -265,6 +269,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
     kinds asks for settings alone: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22), and
     asking for approvals, stops, lab, people and settings gave her 118 events, most of them one sweep's steps."""
+    from .agent.approval import actor_text
     from .agent.runtime import event_line
     now = now or datetime.now()
     t0 = when(since, now) or now - timedelta(hours=24)
@@ -282,7 +287,8 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         wall = str(e.get("wall", ""))
         if not (a <= wall <= b) or (wanted and e.get("type") not in wanted):
             continue
-        actor = " ".join(str(e.get(k) or "") for k in ("by", "account", "user", "channel", "device")).lower()
+        actor = " ".join([str(e.get(k) or "") for k in ("by", "account", "user", "channel", "device")]
+                         + [actor_text(e.get("by"))]).lower()   # as the lines say it too: "Kelvin's AI", "a person"
         if needle and needle not in actor:
             continue
         if hidden is not None and hidden(e):
@@ -313,7 +319,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         if e.get("type") == "ask":   # what was asked (its title), the answer and who asked
             text = text[:8] + " " + _ask(e)
         elif e.get("type") == "command" and e.get("by"):   # who sent it: Kelvin's AI, a plan, a person's Bring to safe
-            text = "%s %s: %s" % (text[:8], e["by"], _steps_line(group) if len(group) > 1 else text[9:])
+            text = "%s %s: %s" % (text[:8], actor_text(e["by"]), _steps_line(group) if len(group) > 1 else text[9:])
         lines.append("  %s %s%s" % (text[:8], _who(e) if e.get("type") != "answer" else "", text[9:]))
     if not picked:
         lines.append("nothing recorded then%s" % (" that matches" if needle or wanted else ""))

@@ -214,7 +214,7 @@ def test_readings_lookups_and_the_queue_go_on_while_a_run_holds_the_lab(tmp_path
     assert said.startswith("stopped the running plan long_sweep (point ") and "go to safe" in said, said
     assert "aborted after" in out["text"] and rt.live["status"] == "aborted"
     assert lab.read("smu", "V") == 0
-    assert "agent: stopped the current ramp or plan (asked: enough for now)" in rt.events(200)
+    assert "Kelvin's AI: stopped the current ramp or plan (asked: enough for now)" in rt.events(200)
 
 
 def test_a_queue_item_is_filed_under_the_chat_that_queued_it_never_the_one_working_the_lab(tmp_path):
@@ -255,7 +255,7 @@ def test_a_stop_from_anywhere_never_waits_for_the_lab(tmp_path):
                                                "it has stopped, lab_status says what is still on")
     release.set()
     t.join(5)
-    assert any("agent (in “fan”)" in line and "stop" in line for line in rt.events(5).splitlines())
+    assert any("Kelvin's AI (in “fan”)" in line and "stop" in line for line in rt.events(5).splitlines())
 
 
 

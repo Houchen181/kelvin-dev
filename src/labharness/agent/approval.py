@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
@@ -29,6 +30,92 @@ MAX_BODY = 16 * 1024
 
 def _minutes(seconds: float) -> str:
     return "%.0f s" % seconds if seconds < 90 else "%.0f min" % (seconds / 60)
+
+
+AI = "Kelvin's AI"   # how records name the model working through Kelvin's tools (the gate's operator "agent")
+AI_STOP = AI + " at a person's request"   # a Stop through stop_run: the gate's stop_reason, said with what it stopped
+REQUESTED_STOPS = ("stop requested", "stopped by " + AI_STOP)   # a run's reason (gate.stop_words) for a stop a person
+# asked for: their own Stop, or Kelvin's AI's at their request (stop_run)
+_ACTOR = re.compile(r"(?<![\w.:/-])(agent|human|kelvin)(?![\w.:/-])")
+_ACTOR_WORDS = {"agent": AI, "human": "a person", "kelvin": "Kelvin"}
+_QUOTED = re.compile(r"(“[^”]*”|\"[^\"]*\")")   # a chat's title, as a portal chat's by names it: never reworded
+_KELVIN_AI = re.compile(r"\b[Kk]elvin \(agent\)")   # the config history's "Kelvin (agent)": Kelvin's AI
+_DRIVE_LINE = re.compile(r"^[A-Za-z_][\w-]*\.[\w.\[\]-]+: now ")
+
+
+def actor_text(by: Any) -> str:
+    """Who did something, as the record's `by` names them, in words people read: the internal operator name "agent" is
+    Kelvin's AI, "human" a person ("human (portal)": "a person (portal)"; "queue (started by agent)": "queue (started
+    by Kelvin's AI)"). A plan's or a script's own name, and a chat's title in quotes ('agent (in “Ask the agent”)'),
+    are never touched. Records keep `by` as it is: only what people read says it so (Adeyemi's records read
+    'approved; asked by agent', 2026-12-23)."""
+    text = str(by or "").strip()
+    if not text:
+        return "?"
+    if text.startswith(("plan:", "script:", "abort:")):
+        return text
+    return "".join(part if n % 2 else _ACTOR.sub(lambda m: _ACTOR_WORDS[m.group(1)], _KELVIN_AI.sub(AI, part))
+                   for n, part in enumerate(_QUOTED.split(text)))
+
+
+def done_by(by: Any, account: Any = None) -> str:
+    """Who did something, in words, with the signed-in person it was done for: "Ada" (a person's own), "Kelvin's AI
+    for Ada", "Kelvin's AI", "a person (portal)". A sample's page read "mounted by agent", a fit's stamp "kept by
+    agent for ada" (2026-12-23)."""
+    said = actor_text(by)
+    if not account:
+        return said
+    return str(account) if said == "?" or said.startswith("a person") else "%s for %s" % (said, account)
+
+
+def stop_said(gate: Any) -> str:
+    """Who or what made the gate's latest stop, in words for what it stopped ("<it> before it started"): the words the
+    runtime that made it kept with its count (LabRuntime.abort, as gate.said_stop: "Ada pressed Stop", "Kelvin's AI
+    stopped the lab at a person's request", "Kelvin's AI skipped the item that was running"), else the gate's own: "it
+    was stopped by the interlock on magnet.B" (a watch, an interlock: monitor.py), or a person's Stop (no why). The one
+    place a reply, a queue's mark, a wait, a rehearsal or a VI's check says who stopped: stop_run's Stop once marked a
+    queue's script "a person pressed Stop", and a skip named whoever had pressed Stop hours before (2026-12-23)."""
+    gen, said = getattr(gate, "said_stop", None) or (None, "")
+    if gen == gate.stop_generation and said:
+        return said
+    why = getattr(gate, "stop_reason", "")
+    return "it was stopped by %s" % why if why else "a person pressed Stop"
+
+
+def requested_stop(reason: Any) -> bool:
+    """A run stopped because a person asked: their Stop, or Kelvin's AI's stop_run at their request. Its next step is
+    never "fix the cause and rerun" (a stop through stop_run once was: 2026-12-23)."""
+    return str(reason or "") in REQUESTED_STOPS
+
+
+def asked_by(e: Dict[str, Any]) -> str:
+    """Who asked a card, from its "ask" event: "asked by Kelvin's AI", "asked by a person (portal)"."""
+    return "asked by %s" % actor_text(e.get("by"))
+
+
+def card_drives(request: Any) -> List[str]:
+    """What a card's yes allowed, as it said it: each drive line of the card (a run's, a script's, the queue's:
+    "smu.V: now 0 V, the script uses 0 … 2 V, as asked (drives)"), up to its ramp, guard and the rest. A script's
+    provenance once said "approved" with none of the range it covered (Alex, 2026-12-23)."""
+    lines = str(request or "").splitlines()[1:]
+    out = []
+    for line in lines:
+        item = line[4:] if line.startswith("  - ") else line.strip()
+        if _DRIVE_LINE.match(item):
+            out.append(item.split("; ")[0])
+    return out
+
+
+def allowed_text(e: Dict[str, Any]) -> str:
+    """What an approved card allowed, after its record line: "; it allowed smu.V: now 0 V, plan uses 0 … 500 mV | ..."
+    ("" for a decline, or a card whose title or change says it all: a drive change). Provenance and the digest say
+    it alike: the digest once listed a run's approval by its title alone (2026-12-23)."""
+    from ..gate import card_said
+    if not str(e.get("answer") or "").endswith("approved") or not e.get("request"):
+        return ""
+    _, item = card_said(e.get("request"))
+    drives = [] if item else card_drives(e.get("request"))
+    return "; it allowed " + " | ".join(drives) if drives else ""
 
 
 def who_text(who: Dict[str, Any]) -> str:

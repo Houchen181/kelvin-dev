@@ -33,14 +33,15 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketClose
 
 from .._version import __version__
-from ..accounts import Accounts, LabRoles, NoOwnerPin, OwnerPin, RoleRefused, cipher_for, has_legacy
-from ..configversions import ConfigVersions, widens as config_widens
-from .. import central, edition, expstore
+from ..accounts import Accounts, NoOwnerPin, RoleRefused, cipher_for, has_legacy
+from ..configversions import widens as config_widens
+from .. import central, edition
 from ..homeboard import FILE as HOME_FILE, HomeBoard
 from ..agent.approval import WebApprover
 from ..agent.runtime import (SETUP_STEPS, WHOSE, KeptAlready, LabBusy, LabRuntime, Underway, Viewer, not_shown,
                              writable_folder)
 from ..agent.server import build_server
+from ..agent import wiring
 from ..adapters import AdapterError
 from ..autosetup import AutoSetup, log as setup_log, reviewed as mark_reviewed
 from ..cards import plot_points, trace_x
@@ -438,14 +439,13 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     # the Terminal's shells (shells.py): the person's own, past the safety gate; each opened and closed is in the record
     # of whoever is signed in then (a sign-out ends them first, below)
     shells = Shells(lambda type_, **fields: runtime.gate.log.write(type_, **fields))
-    runtime.cards_dir = Path(settings.path).parent / "cards"
     lab_file = Path(settings.path).parent / "lab.yaml"   # the user's own lab, next to their settings
     home = lab_file.parent
-    runtime.home = home                                   # each instrument's folder: ~/Kelvin/instruments/<name>
-    runtime.experiments = expstore.Store(home / "experiments")   # the lab's experiments, from its VIs: everyone's
-    runtime.labview_map = home / "labview-map.yaml"       # what the lab's LabVIEW calls become (vimap.py)
-    runtime.lab_memory_dir = home                         # the lab's memory, everyone's (labmemory.py)
-    runtime.sample_in_setup()                             # the sample in the setup, whoever mounted it
+    # as kelvin-mcp, the tests and the persona harness are (wiring.py): the lab's cards, experiments, LabVIEW map and
+    # memory, the owner's PIN, the roles, the accounts (an operator confirms a trainee's yes with their password) and
+    # the sample in the setup, whoever mounted it; and as the tests and the harness are, the lab config it keeps (each
+    # instrument's folder, every version of the config). The watches start with the server (lifespan)
+    wiring.wire(runtime, home, accounts, home / "cards", keeps_config=True)
     runtime.home_board = HomeBoard(lambda: runtime.data_dir / HOME_FILE)   # each person's Home, beside their queue
 
     def queue_now() -> Dict[str, Any]:
@@ -495,12 +495,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     envs.attach(envs.DRIVERS)    # the built-in drivers import their makers' packages from there
     runtime.keep_hands(settings.hands_on())               # a hands-on lock stays on across restarts
     runtime.hands_saved = settings.set_hands_on           # with what it set to safe, once that is done
-    runtime.owner = OwnerPin(home)                        # the lab owner's PIN, when one is set
-    runtime.roles = LabRoles(home)                        # the lab's roles on top of it, if the owner gave any
-    runtime.accounts = accounts                           # an operator confirms a trainee's yes with their password
-    # every version of the lab config and the lab's cards, its ranges in the drives' units
-    runtime.versions = ConfigVersions(home, unit_of=lambda key: getattr(runtime._spec(key), "unit", "") or "")
-    collection = Collection(home)                         # the instrument collection's copy: ~/Kelvin/collection
+    collection = Collection(home)                       # the instrument collection's copy: ~/Kelvin/collection
     collection.notify = lambda title, text: runtime.notifier("setup", title, text)   # an update failing is said
 
     def collection_on() -> Optional[Collection]:
@@ -702,8 +697,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         configure_literature()
         await asyncio.to_thread(runtime.config_noticed)   # the lab config and cards as they are, in their history
         await start_phone()
-        runtime.start_watching()   # the watches; what a restart left; outputs left on idle
-        runtime.tidy_later()   # runs a crash ended, and runs from before run.h5, kept as run.h5 and catalogued
+        wiring.start(runtime)   # the watches; what a restart left; outputs left on idle; runs a crash ended
         if updater is not None:   # look for a newer Kelvin soon after start, then twice a day
             tasks.append(asyncio.ensure_future(update_loop()))
         if auto_setup or runtime.lab.connecting:   # connect the person's lab Kelvin opened before connecting it; find

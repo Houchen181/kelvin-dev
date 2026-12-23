@@ -289,7 +289,7 @@ def test_a_stop_is_not_taken_back(tmp_path):
         until(lambda: one.status == "running")
         rt.queue_pause("human", want="running")
         rt.stop("human", report=False)                                # Stop: its reason replaces the pause's
-        assert rt.queue.reason == "stopped by human"
+        assert rt.queue.reason == "stopped by a person"                 # who, in words (never "human")
         assert rt.queue_pause("human", want="pausing") == "not changed: Stop made this pause"
         runner.end(one)
         until(lambda: rt.queue.state == "paused")
@@ -446,7 +446,8 @@ def test_the_sequences_pause_is_an_armed_action():
     chip = js[js.index("function stateChip(q) {"):js.index("function renderHead() {")]
     assert "ownPause" not in chip
     assert 'if (q.state === "running") {' in chip and '"Running", "run", ""];' in chip
-    assert 'if (q.state === "pausing") return ["Pausing", "warn", q.reason || ""];' in chip
+    assert 'if (q.state === "pausing") return ["Pausing", "warn", why];' in chip
+    assert 'const why = q.reason_said || q.reason || "";' in chip   # why, in words ("paused by Kelvin's AI")
     assert chip.index('if (q.state === "running") {') < chip.index('if (q.state === "pausing")') < chip.index('"paused"')
     # Home's Sequence tile and its state line say it as the bar does: Pausing, amber, for the person's own pause too
     home = (STATIC / "home.js").read_text(encoding="utf-8")
@@ -456,6 +457,7 @@ def test_the_sequences_pause_is_an_armed_action():
     # the tile's tip is why, as the bar's is: of any pause (the person's own too), and of a sequence that ended for one
     assert ('const why = st === "pausing" || st === "paused" ? said : (kind === "ok" || kind === "bad") && '
             'said !== "finished" ? said : "";') in home
+    assert 'const said = String(n.q.reason_said || n.q.reason || "");' in home   # in words, as the bar's
     # the keyboard on Pause as it went: ⋯ holds it (never Stop), then Resume or Retry once offered
     assert "if (held && pause.hidden) pauseFocus = true;" in js
     assert "start.focus({ preventScroll: true })" in js and "more.focus({ preventScroll: true })" in js

@@ -637,10 +637,11 @@
       return [at >= 0 ? "Running " + (at + 1) + " of " + all.length : "Running", "run", ""];
     }
     // any pause that waits for the running block: the person's own (Pausing… takes it back), Kelvin's, a failure's, a
-    // guard's or Stop's; why is the tip
-    if (q.state === "pausing") return ["Pausing", "warn", q.reason || ""];
-    if (q.state === "paused") return ["Paused", "warn", q.reason || ""];
-    if (all.length && !q.waiting && !q.running) return ["Done", "ok", q.reason && q.reason !== "finished" ? q.reason : ""];
+    // guard's or Stop's; why is the tip, in words (reason_said: "paused by Kelvin's AI"; reason is what keys on it)
+    const why = q.reason_said || q.reason || "";
+    if (q.state === "pausing") return ["Pausing", "warn", why];
+    if (q.state === "paused") return ["Paused", "warn", why];
+    if (all.length && !q.waiting && !q.running) return ["Done", "ok", q.reason && q.reason !== "finished" ? why : ""];
     return ["Idle", "line", ""];
   }
   function renderHead() {

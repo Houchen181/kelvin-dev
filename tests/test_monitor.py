@@ -161,7 +161,7 @@ def test_people_and_kelvin_add_notify_only_watches(runtime):
     assert "smu.I above 1e-07 A" in runtime.watches_text() and "[lab, ok]" in runtime.watches_text()
     runtime.remove_watch(view["id"], source="agent")
     assert len(runtime.monitor.list()) == 1
-    assert "person: added watch" in runtime.events(5) and "agent: removed watch" in runtime.events(5)
+    assert "person: added watch" in runtime.events(5) and "Kelvin's AI: removed watch" in runtime.events(5)
 
 
 def test_kelvin_watch_tools(runtime):

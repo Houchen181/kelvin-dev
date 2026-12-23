@@ -358,7 +358,7 @@ class Courier:
                     if job.began is None and not keep:
                         job.taken_back = True
                 from .instrument import Stopped
-                raise Stopped("%s: stopped by a person while it waited for %s" % (self.name, what))
+                raise Stopped("%s: stopped while it waited for %s" % (self.name, what))   # whose: stop_said's
             # a look's patience is for waiting behind the session's earlier calls, never for its own call once that
             # has begun: that one is waited for as any other (its own limit), so a silent instrument is found silent
             if patience is not None and job.began is None and time.monotonic() - waited > patience:
@@ -1649,7 +1649,7 @@ class VisaBackend:
                         log.warning("%s: a late identity came before %s's answer: read on past it", self.name, command)
                     if stopped():
                         self._abandon()
-                        raise Stopped("%s: stopped by a person while it was still working on %s" % (self.name, command))
+                        raise Stopped("%s: stopped while it was still working on %s" % (self.name, command))
                     if time.monotonic() >= end:
                         self._timed_out()   # the answer it still owes is dropped, never taken for a later command's
                         raise AdapterError("%s did not answer %s within %.0f s" % (self.name, command, seconds))

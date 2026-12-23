@@ -399,7 +399,7 @@ def test_a_long_wait_for_a_reply_ends_at_a_persons_stop(tc):
     pressed = threading.Event()
     threading.Timer(0.3, pressed.set).start()
     t0 = time.monotonic()
-    with pytest.raises(Stopped, match=r"stopped by a person while it was still working on \*OPC\?"):
+    with pytest.raises(Stopped, match=r"stopped while it was still working on \*OPC\?"):
         backend.query_waiting("*OPC?", 10.0, pressed.is_set)
     assert time.monotonic() - t0 < 1.5
     assert backend.query("*IDN?") == IDN   # on a new connection: the late "1" is never read as its reply

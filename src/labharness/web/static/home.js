@@ -256,7 +256,7 @@
       : st === "paused" ? ["warn", "Paused"] : !n.total || n.next >= 0 ? ["line", "Idle"]
       : n.items.some((i) => i.status === "failed") ? ["bad", "Failed"] : ["ok", "Done"];
     chip(t, kind, words);
-    const said = String(n.q.reason || "");
+    const said = String(n.q.reason_said || n.q.reason || "");   // in words, as the bar's ("paused by Kelvin's AI")
     const why = st === "pausing" || st === "paused" ? said : (kind === "ok" || kind === "bad") && said !== "finished" ? said : "";
     if (t.chip.title !== why) t.chip.title = why;
     put(t.kpi, n.at + " / " + n.total);

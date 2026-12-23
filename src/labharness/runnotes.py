@@ -111,7 +111,11 @@ def line(note: Dict[str, Any]) -> str:
     head = "[%s] " % note["flag"] if note.get("flag") and note["flag"] != "none" else \
         "[flag cleared] " if note.get("flag") == "none" else ""
     tags = ", ".join("#" + t for t in note.get("tags") or [])
-    who = note.get("account") or ("Kelvin" if note.get("by") == "agent" else "a person")
+    # the person signed in, and whether Kelvin's AI wrote it for them: Adeyemi's own note once read "(Kelvin, ...)"
+    from .agent.approval import AI
+    ai = note.get("by") == "agent"
+    who = ("%s, through %s" % (note["account"], AI) if ai else note["account"]) if note.get("account") else \
+        AI if ai else "a person"
     said = "%s%s%s" % (head, tags + (": " if tags and note.get("text") else ""), note.get("text") or "")
     return "%s (%s, %s%s)" % (said.strip(), who, str(note.get("at", ""))[:16].replace("T", " "),
                               "; corrects %s" % note["corrects"] if note.get("corrects") else "")

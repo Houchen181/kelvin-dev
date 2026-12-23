@@ -198,8 +198,7 @@ class ZmqInstrument:
                     if not link.wait(wait, stopped, STEP_S):
                         self._drop()   # its reply would come on this connection later: never read as another's
                         from .instrument import Stopped
-                        raise Stopped("%s: stopped by a person while it was still working on %s" % (self.name,
-                                                                                                   command))
+                        raise Stopped("%s: stopped while it was still working on %s" % (self.name, command))
                     wait = self.timeout   # its reply has begun: the rest of it comes as any reply's does
                 link.until(wait, LONGEST_S)   # a long reply waited for as long as it keeps coming
                 parts = link.reply(MOST_FRAMES, MOST_REPLY, TOO_LONG)

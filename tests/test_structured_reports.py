@@ -46,7 +46,7 @@ def test_every_run_records_its_project_and_device(tmp_path):
     rt.run(SWEEP)                                                               # outside every project: General
     got = [(d.project_name, d.device_name) for d in rt._digests()]
     assert got == [("Graphene", "D3"), ("Graphene", "D4"), ("Graphene", ""), ("General", "")]
-    assert "mounted by human" in str(rt._mounts(rt.gate.log.events(), "D3"))
+    assert "mounted by a person" in str(rt._mounts(rt.gate.log.events(), "D3"))
     assert rt._load_mounted() == {} and rt.mounted == {}                       # unmounted: nothing kept
 
 
@@ -62,7 +62,7 @@ def test_the_scan_report_is_one_short_page(tmp_path):
         assert want in text, want
     for gone in ("Contents", "1. Result", "Appendix", "plan: gate_sweep", "Next:"):   # the plan is in run.h5
         assert gone not in text, gone
-    assert text.count("Run plan gate_sweep") == 1 and "approved (asked by agent)" in text   # its approval, once,
+    assert text.count("Run plan gate_sweep") == 1 and "approved (asked by Kelvin's AI)" in text   # its approval, once,
     assert "agent approved" not in text                                         # never a person's yes as the agent's
     from labharness import rundata
     kept = rundata.load(folder, with_rows=False).snapshots                      # every setting, start and end
@@ -89,7 +89,7 @@ def test_a_project_folder_with_its_master_and_device_reports(tmp_path):
                  "devices/D3.pdf", "3 scans on 2 devices (D3, D4)"):
         assert want in master, want
     device = " ".join(pdf_strings(folder / "devices" / "D3.pdf"))
-    for want in ("DEVICE REPORT", "1. The device", "Hall bar, 8 contacts", "2. Mount history", "mounted by human",
+    for want in ("DEVICE REPORT", "1. The device", "Hall bar, 8 contacts", "2. Mount history", "mounted by a person",
                  "3. Results by measurement", "4. Trends", "(2 scans)", "5. Ranges explored", "smu.V", "6. Problems",
                  "No problems recorded.", "7. Scan index"):
         assert want in device, want
