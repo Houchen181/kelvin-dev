@@ -257,34 +257,36 @@ def _best(question: str, limit: int, found: List[Tuple[str, str]]) -> List[int]:
 # ------------------------------------------------------------------ what a passage is about, and what the lab has
 
 # Makers and programs Kelvin drives through drivers of their own. A passage is about one when its where or its
-# opening clause names it; the lab has one when an instrument's name, card, maker, model or address names it. A
-# passage about one the lab lacks is left out of an answer unless the question names it: a pump-probe lab's answers
-# ended with LightField and M Squared passages (round 3, Kenji). test_r3_help checks every driver address the docs
-# name is here.
+# opening clause names it; the lab has one when an instrument's name, card, maker, model or address names it; a
+# question names one in the words people use too ("our Zurich MFLI", "a Princeton camera", "the M2", "an NI DAQ"),
+# which the driver addresses and full company names alone missed (round 3's review). A passage about makers the lab
+# lacks, every one of them, is left out of an answer unless the question names one (_left_out): a pump-probe lab's
+# answers ended with LightField and M Squared passages (round 3, Kenji). test_r3_help checks every driver address the
+# docs name is here.
 KITS = (
-    r"lightfield", r"picam|princeton instruments|\bpixis\b|\bproem\b|isoplane",
-    r"zhinst|zurich instruments|\blabone\b",
+    r"lightfield", r"picam|\bprinceton\b|\bpixis\b|\bproem\b|isoplane",
+    r"zhinst|\bzurich\b|\blabone\b|\bmfli\b",
     r"\bqd://|quantum design|multipyvu|multivu|\bppms\b|\bmpms\b",
     r"pulse ?streamer|swabian|time ?tagger",
     r"pulseblaster|spincore",
     r"\bqick\b|rfsoc|\bpynq\b",
-    r"\bm2://|m squared|solstis|ice-bloc",
+    r"\bm2\b|m squared|solstis|ice-bloc",
     r"\bandor\b|shamrock|kymera",
     r"toptica|dlc pro",
     r"attocube|\banc300\b|\banc350\b|attodry|enspire",
-    r"nidaq|daqmx",
-    r"seabreeze|ocean insight",
+    r"nidaq|\bni[- ]daq|daqmx",
+    r"seabreeze|ocean (?:insight|optics)",
     r"basler|\bpylon\b",
     r"genicam",
     r"\buvc://|webcam",
     r"pharos|light conversion",
-    r"\bzmq://|zeromq|\bidq\b|\bid900\b|\bid1000\b",
+    r"\bzmq://|zeromq|\bidq\b|id ?quantique|\bid900\b|\bid1000\b",
     r"jsonrpc://|json-rpc",
     r"modbus",
     r"prologix",
     r"spectrapro|\bacton\b",
     r"\bhinds\b|pem-200",
-    r"kinesis|\bmdt69",
+    r"kinesis|\bmdt69|thorlabs",
 )
 # Programs a lab moves to Kelvin from, named in a section's headings ("From LabVIEW"): never by a point's topic, as
 # `with:` is told "as Special Measure's loops set several channels" in every lab
@@ -311,9 +313,12 @@ def kit(lab: Any) -> List[str]:
 
 
 def _opening(text: str) -> str:
-    """A passage's opening clause: what a point is about ("`zhinst://dev1234` for a Zurich Instruments lock-in")."""
+    """A passage's opening clause: what a point is about ("`zhinst://dev1234` for a Zurich Instruments lock-in"). A
+    bold lead that ends in its own stop ("**The makers' installers stay yours:**") is that clause: what follows is the
+    rule, and a maker it names is an example. Read on past the bold lead, the clause took in "(NI-DAQmx" and left the
+    point out of every lab without a DAQ (round 3's review)."""
     head = re.sub(r"^(- |\d+\. )", "", text.strip())
-    return re.split(r",\s|\.\s|:\s|\n", head, maxsplit=1)[0][:160]
+    return re.split(r"[.:,;]\*\*|,\s|\.\s|:\s|\n", head, maxsplit=1)[0][:160]
 
 
 # ------------------------------------------------------------------ the units an answer leads with, and their titles
@@ -425,6 +430,24 @@ def _about(unit: _Unit) -> FrozenSet[str]:
     the programs (PROGRAMS) its section's headings name."""
     return frozenset(_kits_in(unit.where + " " + ("" if unit.section else _opening(unit.text))) | _kits_in(
         unit.path, PROGRAMS))
+
+
+def _named(kit: Optional[Iterable[str]], question: str) -> Optional[Set[str]]:
+    """The makers and programs the lab has (kit: kit()) or the question names; None where the lab is unknown."""
+    if kit is None:
+        return None
+    return _kits_in(" ".join(kit)) | _kits_in(question) | _kits_in(question, PROGRAMS)
+
+
+def _left_out(unit: _Unit, named: Optional[Set[str]]) -> bool:
+    """Whether an answer leaves a unit out: it is about makers and none of them is named (_named), or about a program
+    that isn't. Left out where the lab lacked any one of its makers, a rule on an ANC300's and an MDT69x's high
+    voltages was kept from the lab with an ANC300 (round 3's review)."""
+    if named is None:
+        return False
+    about = _about(unit)
+    makers, programs = about - set(PROGRAMS), about & set(PROGRAMS)
+    return bool(makers and not makers & named or programs and not programs & named)
 
 
 # ------------------------------------------------------------------ a lead, whole
@@ -616,14 +639,13 @@ def answer(question: str, limit: int = 4, kit: Optional[Iterable[str]] = None,
     """What Kelvin's documentation answers to a question, the one way kelvin_help and the portal's Help give it: the
     unit that fits it best, whole (_lead: {where, title, ref, text, rest, short}), and see_also: at most limit - 1 (and
     SEE_ALSO) pointers to the next best ({where, title, ref}), each scoring at least SEE_ALSO_SHARE of it, none inside
-    or around it. kit: what the lab's instruments are (kit()): a passage about a maker or program it lacks is left out
-    unless the question names it (None: nothing known, nothing left out). people: without the models' map. None:
-    nothing bears on the question."""
+    or around it. kit: what the lab's instruments are (kit()): a passage about makers or a program it lacks is left out
+    unless the question names one (_left_out; None: nothing known, nothing left out). people: without the models' map.
+    None: nothing bears on the question."""
     parts, units = _corpus(people)
     scored, idf = _scored(question, [(u.where, u.text) for u in units], len(parts), [u.head for u in units])
-    has = None if kit is None else (_kits_in(" ".join(kit)) | _kits_in(question)
-                                    | _kits_in(question, PROGRAMS))
-    kept = [(s, units[i]) for s, i, _ in scored if has is None or not _about(units[i]) - has]
+    named = _named(kit, question)
+    kept = [(s, units[i]) for s, i, _ in scored if not _left_out(units[i], named)]
     if not kept:
         return None
     top, lead = kept[0]

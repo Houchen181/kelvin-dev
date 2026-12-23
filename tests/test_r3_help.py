@@ -8,8 +8,14 @@ characters: a laser question got magnet interlocks and dry runs (Erik, F099), a 
 Now one function decides each fact: how Help opens (app.js openHelp, every way in: the sidebar's Help, /help with or
 without a model, /help words, the / menu), and what an answer is (guide.answer, for kelvin_help and the portal's
 search alike: the one passage that fits, whole, then at most three one-line pointers, leaving out makers and programs
-the lab doesn't have unless asked). The tests below check every way in, every passage given whole or cut only between
-its parts, every driver the docs name, and the researchers' own questions."""
+the lab doesn't have unless asked). The tests below check every way in, every passage given whole (or, past a reply's
+length, its other items by their first sentence, then only its parts around what matched), every driver the docs
+name, and the researchers' own questions.
+
+Round 3's review of this: a passage whose bold lead ("**The makers' installers stay yours:**") was followed by a maker
+as an example counted as that maker's and was left out of every lab without it; one naming two makers was left out of
+a lab with one of them; "Zurich", "Princeton" or "M2" in a question didn't count as naming the maker; Erik's question
+in the finding's own words still leads with a passage that only shares its words."""
 import html
 import json
 import re
@@ -50,10 +56,12 @@ JOURNEYS = {
             ["An excitation at 0 measures only noise: once the device's measurement chain names its excitation, the "
              "card and `validate_plan` say when the plan would read one of the chain's readings with it at 0.",
              "6. **The result.**", "Before you touch the sample, press **Hands on the sample**."]),
-    "Erik": ("Is there anything that can turn the laser emission on without a person approving, and what stops it if "
-             "the sample gets too hot?",
-             "safety.md › Safety › Watches and notifications",
-             ["**Light left on with nothing happening goes to safe.**", "then: { laser.emission: off }"]),
+    # his question with the words for what it asked (emission, approving, too hot); in the finding's own words (F099,
+    # ERIK) the lead is still another passage: test_eriks_laser_question_is_one_passage_and_pointers_not_a_stack
+    "Erik, reworded": ("Is there anything that can turn the laser emission on without a person approving, and what "
+                       "stops it if the sample gets too hot?",
+                       "safety.md › Safety › Watches and notifications",
+                       ["**Light left on with nothing happening goes to safe.**", "then: { laser.emission: off }"]),
     "Kenji": ("pump-probe: how do I sweep the delay stage in picoseconds instead of mm, reading the lock-in at each "
               "delay, and average repeated scans?",
               "data.md › Plans, data and reports › Plans",
@@ -77,6 +85,9 @@ JOURNEYS = {
     "Adeyemi": ("Who may widen limits or turn on auto mode?", "safety.md › Safety › In short › Who may widen the lab",
                 ["until a lab owner's PIN is set"]),
 }
+# Erik's question as F099 words it: "Asked whether anything can switch the laser on without a person and what happens
+# if the sample heats"
+ERIK = "Can anything switch the laser on without a person, and what happens if the sample heats?"
 
 
 def reply(said):
@@ -135,25 +146,34 @@ def test_kenjis_lab_hears_of_lightfield_and_m_squared_only_when_it_asks():
 
 
 def test_eriks_laser_question_is_one_passage_and_pointers_not_a_stack(tmp_path):
-    """F099, Erik: "can anything switch the laser on without a person, and what if the sample heats?" got auto mode,
-    In short's gate rule, magnet interlocks and "no routine dry runs", each an excerpt. Through kelvin_help on the
-    simulated lab: this lab's own rules first (describe_instrument laser), then one passage, whole, then pointers."""
+    """F099, Erik, in the finding's own words: "can anything switch the laser on without a person, and what happens if
+    the sample heats?" got auto mode, In short's gate rule, magnet interlocks and "no routine dry runs", each an
+    excerpt, and not the passage that says what happens. Through kelvin_help on the simulated lab: this lab's own rules
+    first (describe_instrument laser: its auto: never, interlocks and the watches that switch it off), then one
+    passage and at most three one-line pointers, the watch that switches the laser off among them, given whole when
+    asked back.
+
+    Not fixed: the lead itself. By its words ("laser", "switch", "person", "sample" and "heat", rarest of them) the
+    pulse sequences' passage fits best: its laser is an AOM's pulses and its heat the microwave's. Reworded with what
+    the question means (emission, approving, too hot), the watch leads (JOURNEYS["Erik, reworded"])."""
     pytest.importorskip("mcp")
     from test_ux2_status import ask_help, runtime
     rt = runtime(tmp_path)
     try:
-        said = ask_help(rt, JOURNEYS["Erik"][0])
+        said = ask_help(rt, ERIK)
     finally:
         rt.close_instruments(5)
     parts = reply(said)
     assert parts["before"] and parts["before"][0].startswith("describe_instrument laser gives this lab's own rules")
-    assert parts["ref"].startswith("[safety.md › Safety › Watches and notifications]")
-    assert "then: { laser.emission: off }" in parts["text"] and not parts["notes"]
     assert 1 <= len(parts["see_also"]) <= 3 and all(p.startswith("- [") and "\n" not in p for p in parts["see_also"])
     assert "Interlocks are foreseen" not in parts["text"] and "No routine dry runs" not in parts["text"]
-    # a pointer asked back gives its passage whole
-    again = reply(guide.search(parts["see_also"][0][2:]))
-    assert again["ref"] == parts["see_also"][0][2:] and again["text"] and not again["see_also"]
+    watch = "[safety.md › Safety › Watches and notifications] Light left on with nothing happening goes to safe"
+    assert watch in [parts["ref"]] + [p[2:] for p in parts["see_also"]], said
+    # a pointer asked back gives its passage whole, the watch that switches the laser off with it
+    again = reply(guide.search(watch))
+    assert again["ref"] == watch and not again["see_also"] and not again["notes"]
+    assert "**Light left on with nothing happening goes to safe.**" in again["text"]
+    assert "then: { laser.emission: off }" in again["text"]
 
 
 def test_meis_quick_start_is_given_whole_through_the_excitation_warning():
@@ -175,9 +195,10 @@ def corpus(people=False):
 
 def test_every_passage_is_given_whole_or_cut_only_between_its_parts_and_says_what_is_left(monkeypatch):
     """Whatever unit leads (a passage, a list with its introduction, a small section), what kelvin_help gives is all
-    of it, or, past MAX_PASSAGE, whole paragraphs, list items, steps and table rows around what matched, saying what
-    it left out; one part longer than all of that is cut at a sentence's end. Never mid-sentence, never mid-list, never
-    a list's introduction without its list. Run at a small MAX_PASSAGE so most units are cut."""
+    of it, or, past MAX_PASSAGE, its lists' other items and tables' other rows by their first sentence (marked …),
+    then whole paragraphs, list items, steps and table rows around what matched, saying what it left out; one part
+    longer than all of that is cut at a sentence's end. Never mid-sentence, never mid-list, never a list's
+    introduction without its list. Run at a small MAX_PASSAGE so most units are cut."""
     for budget in (guide.MAX_PASSAGE, 700):
         monkeypatch.setattr(guide, "MAX_PASSAGE", budget)
         parts, units = corpus()
@@ -245,13 +266,16 @@ def test_nothing_about_a_maker_or_program_the_lab_lacks_unless_the_question_name
     assert about["[instruments.md › Instruments › Connecting instruments › Through LightField]"] and about[
         "[instruments.md › Instruments › Connecting instruments › PICam's errors in words]"]
     assert about["[portal.md › Using Kelvin › From LabVIEW]"]
+    programs = set(guide.PROGRAMS)
     for question in questions():
         got = guide.answer(question, 4, VIRTUAL)
         if got is None:
             continue
         named = guide._kits_in(question) | guide._kits_in(question, guide.PROGRAMS)
-        for ref in [got["ref"]] + [p["ref"] for p in got["see_also"]]:
-            assert not about[ref] - named, (question, ref)
+        for ref in [got["ref"]] + [p["ref"] for p in got["see_also"]]:   # one maker of it named, and its program
+            makers = about[ref] - programs
+            assert not makers or makers & named, (question, ref)
+            assert not about[ref] & programs - named, (question, ref)
     assert guide.answer("Through LightField", 4, VIRTUAL)["where"].endswith("Through LightField")
     assert guide.answer("PICam's errors in words", 4, None)["where"].endswith("PICam's errors in words")
     # a passage that only compares (`with:`, "as Special Measure's loops") is every lab's
@@ -278,6 +302,84 @@ def test_the_virtual_lab_has_none_of_the_kits():
     assert all("sim://" in line for line in kit)
 
 
+# passages for every lab whose rule names a maker as an example after a bold lead, each with a question it answers
+GENERAL = {
+    "NET libraries and COM objects": "How do I write a card for an instrument that has a .NET library or a COM object?",
+    "The makers' installers stay yours": "Does Kelvin install the maker's USB driver, or do I run the installer?",
+    "Scans say what is missing": "Does the scan say when a maker's program is installed but its Python package is "
+                                 "missing?",
+    "The app brings no maker's library": "Does Kelvin bring the makers' libraries with the app?",
+    "Not yet verified on hardware": "Which instrument cards are not yet verified on hardware?",
+}
+
+
+def test_a_passage_is_about_what_it_is_headed_by_so_a_general_one_reaches_every_lab():
+    """Round 3's review: "**The makers' installers stay yours:** a USB driver or a runtime that needs administrator
+    rights (NI-DAQmx, ..." counted as NI's (its opening clause read on past the bold lead into its first example), and
+    so did .NET's (Kinesis), Kelvin's own draft cards (attocube) and three more. Each was left out of kelvin_help and
+    Help in every lab without that maker: the simulated lab, and a lab with nothing set up yet, where people ask how to
+    connect things. A unit is about what its where and its title (topic, bold lead or first sentence) name, nothing
+    more, and a general one answers in any lab."""
+    for people in (False, True):
+        for u in corpus(people)[1]:
+            headed = guide._kits_in(u.where + " " + u.title) | guide._kits_in(u.path, guide.PROGRAMS)
+            assert guide._about(u) <= headed, (u.where, u.title, sorted(guide._about(u) - headed))
+    for title, question in GENERAL.items():
+        for kit in (VIRTUAL, [], None):
+            assert guide.answer(question, 4, kit)["title"] == title, (question, kit)
+            assert guide.lookup(question, 4, kit)["title"] == title, (question, kit)
+    drafts = guide.answer("Which cards that come with Kelvin are drafts I have to review?", 4, [])
+    assert "Kelvin's own draft cards" in [drafts["title"]] + [p["title"] for p in drafts["see_also"]]
+
+
+def test_a_passage_about_two_makers_is_kept_where_the_lab_has_one(tmp_path, monkeypatch):
+    """Round 3's review: a unit was kept only where the lab or the question had every maker it names, so a rule on an
+    ANC300's and an MDT69x's high voltages was kept from a lab with an ANC300, asked by the ANC300's name. Left out
+    only where the lab has none of its makers and the question names none: in Kelvin's documentation, then in a page
+    of its own whose point names both (small sections, which answer by their headings, kept apart)."""
+    anc300 = VIRTUAL + ["piezo attocube/anc300 attocube ANC300 anc300://COM5"]
+    assert guide.answer("Does an ANC300's DC offset voltage need approval to rise?", 4, anc300)["title"] == \
+        "High voltages are drives"
+    (tmp_path / "instruments.md").write_text(
+        "# Instruments\n\n## Piezo controllers\n\n"
+        "- An ANC300's DC offset and an MDT69x's axis voltages rise only with approval, ramped, and go back to 0 V.\n"
+        "- `zhinst://dev1234` for a Zurich Instruments lock-in, through LabOne's Python API.\n"
+        "- A stage's position is part of the measurement, inside the limits the lab sets.\n", encoding="utf-8")
+    monkeypatch.setattr(guide, "MAP", tmp_path / "no-map.md")
+    monkeypatch.setattr(guide, "_folders", lambda: [tmp_path])
+    monkeypatch.setattr(guide, "SECTION_MAX", 50)
+    both = "An ANC300's DC offset and an MDT69x's axis voltages rise only with approval"
+    question = "Does the DC offset voltage need approval to rise?"
+    mdt = VIRTUAL + ["xy thorlabs/mdt69xa Thorlabs MDT693A piezo controller serial://COM6"]
+    for kit, asked in ((anc300, question), (mdt, question), (VIRTUAL, "Does an MDT693's voltage need approval?"),
+                       (None, question)):
+        got = guide.answer(asked, 4, kit)
+        assert got is not None and both in got["text"], (kit, asked)
+    got = guide.answer(question, 4, VIRTUAL)   # neither the lab's nor named
+    assert got is None or both not in got["text"]
+
+
+# makers as people name them, each with the driver address (or card) that is that maker's
+EVERYDAY = {"our Zurich MFLI": "zhinst://dev1234", "a Princeton camera": "picam://0", "the M2": "m2://10.0.0.2:39933",
+            "an Ocean Optics spectrometer": "seabreeze://1", "an NI DAQ": "nidaq://Dev1",
+            "the NI-DAQ card": "nidaq://Dev1", "an ID Quantique time controller": "zmq://10.0.0.3",
+            "a Thorlabs piezo controller": "thorlabs/mdt69xa"}
+
+
+def test_a_question_names_a_maker_in_the_words_people_use():
+    """Round 3's review: KITS knew a maker by its driver address and full name only, so in the simulated lab "How do I
+    connect our Zurich MFLI lock-in amplifier?" didn't name Zurich Instruments: its passage was left out and "Names
+    that differ between installations" led. docs/portal.md says such passages are left out "unless your words name
+    them"; the names people use count."""
+    for said, address in EVERYDAY.items():
+        assert guide._kits_in(said) == guide._kits_in(address) != set(), said
+    for question, passage in (("How do I connect our Zurich MFLI lock-in amplifier?",
+                               "`zhinst://dev1234` for a Zurich Instruments lock-in"),
+                              ("How do I connect our M2 laser?", "`m2://<ip>:<port>` for an M Squared laser")):
+        for kit in (VIRTUAL, None):
+            assert passage in guide.answer(question, 4, kit)["ref"], (question, kit)
+
+
 def test_a_bold_headed_paragraph_and_its_list_are_one_answer():
     """"change an instrument's limits" in the portal's Help gave the list's second point ("Changing them") without
     where the dialog is: "**Limits for one instrument.** In Set up…, each instrument has Limits… on its row" heads
@@ -291,12 +393,21 @@ def test_a_bold_headed_paragraph_and_its_list_are_one_answer():
 
 def test_a_list_too_long_to_give_whole_is_each_item_by_its_first_sentence():
     """Auto mode's rules ended at "goes ahead without asking when all of these hold:", its list left off. The list
-    comes with it: whole where it fits, else every item by its first sentence, saying so."""
+    comes with it: whole where it fits, else every item by its first sentence, saying so. And the documentation says
+    so: it said a passage too long was "cut only between its paragraphs or rows" (round 3's review)."""
     said = reply(guide.search("what does auto mode allow"))
     assert said["ref"].startswith("[safety.md › Safety › The rules › Auto mode]")
     assert "when all of these hold:\n- Every drive stays within `auto_fraction`" in said["text"]
     assert "- The lab config doesn't exclude the instrument." in said["text"]
     assert "- Nothing stopped the work since it began" in said["text"] and said["notes"] == [guide.SHORT]
+    assert re.search(r"\n- [^\n]*\. …\n", said["text"])                    # an item by its first sentence
+    help_line = next(line for line in (DOCS / "portal.md").read_text(encoding="utf-8").splitlines()
+                     if line.startswith("- **Help:**"))
+    tool_line = next(line for line in (DOCS / "agents.md").read_text(encoding="utf-8").splitlines()
+                     if line.startswith("- **Kelvin itself:**"))
+    for line in (help_line, tool_line):
+        assert "cut only between" not in line, line
+        assert "by their first sentence, marked …" in line and "around what matched" in line, line
 
 
 # ------------------------------------------------------------------ the portal: one way into Help
