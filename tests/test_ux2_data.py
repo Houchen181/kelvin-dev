@@ -365,3 +365,30 @@ def test_a_date_and_its_clock_are_one_time_named_for_the_clock(rt, tmp_path):
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "b12_rt_cooldown_oldcryo.r"}])
     assert "vs time (s)" in text and "date" not in text.split("\n")[0], text
     assert "measured_at: '2019-03-14T23:40:00.000'" in rt.describe_run(run)
+
+
+# ------------------------------------------------------------------ F127: run_python's plot()
+
+def test_run_pythons_plot_draws_error_bars_and_a_failed_fit_without_scipy_names_fit_run(tmp_path, monkeypatch):
+    """Priya: run_python had no scipy (curve_fit: NameError), and plot() had no error bars, so a flat Q against
+    photon number looked like it fell. plot() takes (x, y, label, yerr); the answer names fit_run when SciPy is
+    missing and the code failed."""
+    import importlib.util
+    from pathlib import Path
+    from labharness import sandbox
+    path = Path(plotting.__file__).parent / "data" / "sandbox" / "kelvin_sandbox.py"
+    spec = importlib.util.spec_from_file_location("kelvin_sandbox_ux2", path)
+    ks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ks)
+    ns = ks._namespace({"runs": {}}, str(tmp_path), {"numpy": True})
+    figs = []
+    monkeypatch.setattr(plotting, "to_png", lambda fig: figs.append(fig) or b"")
+    ns["plot"](([1e2, 1e3, 1e4], [5000.0, 5100.0, 4950.0], "Ql", [300.0, 250.0, 280.0]), x_label="photons",
+               y_label="Ql", x_log=True)
+    (curve,) = figs[-1].panels[0].curves
+    assert list(curve.yerr) == [300.0, 250.0, 280.0] and figs[-1].panels[0].y_label == "Ql"
+    with pytest.raises(ValueError, match=r"\(x, y, label, yerr\)"):
+        ns["plot"](([1], [2], "a", [0.1], "extra"))
+    failed = sandbox.Outcome("error", 1.0, tmp_path, available={"numpy": "2", "scipy": None, "lmfit": None})
+    assert "(fit_run fits Kelvin's models, or an expression of your own, without them)" in failed.text()
+    assert "fit_run" not in sandbox.Outcome("ok", 1.0, tmp_path, available={"scipy": None}).text()
