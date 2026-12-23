@@ -16,8 +16,8 @@ compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits):
 Several files with the same x values go into one run side by side, to compare, normalise or subtract; files on their
 elapsed seconds whose dates don't say they started together (different, or not given) only on a column they share
 (assemble). Every import's columns are named and its x
-chosen in one place (assemble), and each file it read is kept by its SHA-256, its own dates and a copy (source_of,
-keep_copies).
+chosen in one place (assemble), and each file it read is kept by the SHA-256 of the bytes it was read from, its own
+dates and a copy (read_kept, keep_copies).
 
 Only numbers are read: a file's words never reach the model except as column names (letters, digits and _), and the
 units of its columns (a few characters of a unit's own). What a maker's file says about how it was measured reaches
@@ -374,12 +374,18 @@ def _scan(cell: Any, comma: bool) -> str:
 
 # ------------------------------------------------------------------ reading a file
 
-def read(path: Any) -> Table:
-    """A file as a Table. DataError: not imported, saying why in plain words, also for a file damaged in a way no
-    reader foresaw (never a bare error)."""
+def _found(path: Any) -> Path:
+    """A file to import, or DataError: there is none."""
     p = Path(str(path)).expanduser()
     if not p.is_file():
         raise DataError("there is no file %s" % path)
+    return p
+
+
+def read(path: Any) -> Table:
+    """A file as a Table. DataError: not imported, saying why in plain words, also for a file damaged in a way no
+    reader foresaw (never a bare error)."""
+    p = _found(path)
     if p.stat().st_size > MAX_BYTES:
         raise DataError("%s is bigger than Kelvin imports (%d MB)" % (p.name, MAX_BYTES // 2 ** 20))
     try:
@@ -1457,24 +1463,51 @@ def measured(table: Optional[Table]) -> Dict[str, Optional[str]]:
             "measured_until": stamp(table.ended if table else None)}
 
 
-def source_of(path: Any, shown: str, table: Optional[Table] = None) -> Dict[str, Any]:
-    """One file an import read, as its run records it: its name (as the person gave or attached it), where it was,
-    its SHA-256 and size, and when its own dates say it was measured (measured; None: it gives none)."""
+def _sha256(p: Path) -> Tuple[str, int]:
+    """A file's SHA-256 and size, read as it is now."""
     import hashlib
-    p = Path(str(path)).expanduser()
     h, size = hashlib.sha256(), 0
     with open(p, "rb") as f:
         for block in iter(lambda: f.read(4 << 20), b""):
             h.update(block)
             size += len(block)
-    return dict({"file": str(shown or p.name), "path": str(path), "sha256": h.hexdigest(), "bytes": size},
-                **measured(table))
+    return h.hexdigest(), size
 
 
-def keep_copies(sources: List[Dict[str, Any]], folder: Any, limit: Optional[int] = None) -> str:
+def source_of(path: Any, shown: str, table: Optional[Table] = None, attached: bool = False) -> Dict[str, Any]:
+    """One file an import read, as its run records it: its name (as the person gave or attached it), where it was
+    (none for a file attached in a chat: the folder it was put in for the import is gone with it, and named a place
+    that never held the person's file), its SHA-256 and size, and when its own dates say it was measured (measured;
+    None: it gives none). read_kept takes it of the very bytes read."""
+    p = Path(str(path)).expanduser()
+    sha, size = _sha256(p)
+    return dict({"file": str(shown or p.name), "path": None if attached else str(path), "sha256": sha, "bytes": size},
+                **dict(measured(table), **({"attached": True} if attached else {})))
+
+
+def read_kept(path: Any, shown: str = "", reader: Any = None, attached: bool = False) -> Tuple[Table, Dict[str, Any]]:
+    """A file read for an import (read, or the reader given), with its record (source_of) of the bytes it was read
+    from: hashed before it is read and again after, so the SHA-256, and the copy checked against it (keep_copies), are
+    of what the run holds. A file that changes as it is read (a log still being written) is read again, three times at
+    most, then refused: live.csv's run held 12 points beside a 13-row copy and the 13-row file's SHA-256, unsaid
+    (review of 0.3.62)."""
+    p = _found(path)
+    for _ in range(3):
+        source = source_of(path, shown, attached=attached)
+        table = (reader or read)(p)
+        if _sha256(p)[0] == source["sha256"]:
+            source.update(measured(table))
+            return table, source
+    raise DataError("%s changed each time Kelvin read it (a log still being written?): import it once it is "
+                    "still" % (shown or p.name))
+
+
+def keep_copies(sources: List[Dict[str, Any]], folder: Any, limit: Optional[int] = None,
+                paths: Optional[Sequence[Any]] = None) -> str:
     """A copy of each source file in the run's folder (source/<name>, read-only), checked against the SHA-256 taken as
     it was read; each source's copy says where (None: none kept). Returns what to say of it ("" when all were kept).
-    limit: the bytes kept in all (COPY_MAX)."""
+    limit: the bytes kept in all (COPY_MAX); paths: where each file is read from now, when its record keeps none (a
+    file attached in a chat), else its record's path."""
     import hashlib
     import shutil
     limit = COPY_MAX if limit is None else limit
@@ -1489,7 +1522,7 @@ def keep_copies(sources: List[Dict[str, Any]], folder: Any, limit: Optional[int]
     where = Path(folder) / "source"
     used: set = set()
     changed = []
-    for s in sources:
+    for k, s in enumerate(sources):
         stem, suffix = Path(s["file"]).stem, Path(s["file"]).suffix[:8]
         name = re.sub(r"[^\w.-]+", "_", stem)[:32].strip("._") or "data"
         base, n = name, 2
@@ -1499,7 +1532,10 @@ def keep_copies(sources: List[Dict[str, Any]], folder: Any, limit: Optional[int]
         target = where / (name + suffix)
         try:
             where.mkdir(exist_ok=True)
-            shutil.copyfile(str(Path(s["path"]).expanduser()), str(target))
+            src = paths[k] if paths is not None and k < len(paths) else s.get("path")
+            if not src:
+                raise OSError("Kelvin no longer has %s to copy" % s["file"])
+            shutil.copyfile(str(Path(str(src)).expanduser()), str(target))
             if hashlib.sha256(target.read_bytes()).hexdigest() != s["sha256"]:
                 target.unlink()
                 changed.append(s["file"])

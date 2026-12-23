@@ -89,6 +89,8 @@ def imported_lines(meta: Dict[str, Any], full: bool = False) -> List[str]:
                                                     _size(s.get("bytes")), copy))
         if full and s.get("path"):
             out.append("  it was at %s" % s["path"])
+        elif full and s.get("attached"):   # never the folder it was put in for the import, gone with it
+            out.append("  it was attached in a chat")
     if not sources:   # imported before Kelvin kept its files' records
         out.append("from %s (imported before Kelvin kept each file's SHA-256 and a copy)" % ", ".join(
             Path(str(f)).name for f in meta.get("imported") or []))

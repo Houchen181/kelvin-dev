@@ -506,6 +506,70 @@ def test_a_copy_is_kept_read_only_and_checked_or_said_why_not(tmp_path):
     assert "changed while it was imported" in imports.keep_copies(s, tmp_path / "run3") and s[0]["copy"] is None
 
 
+def live_log(tmp_path):
+    log = tmp_path / "live.csv"
+    log.write_text("V (V),I (A)\n" + "".join("%g,%g\n" % (v / 10, v / 1e3) for v in range(12)), encoding="utf-8")
+    return log
+
+
+def logger_writes(times):
+    """imports.read, with a logger appending its next row to the file just after Kelvin read it, times times."""
+    read, done = imports.read, []
+
+    def reading(p):
+        t = read(p)
+        if len(done) < times:
+            done.append(1)
+            with open(str(p), "a", encoding="utf-8") as f:
+                f.write("%g,%g\n" % (1.2 + 0.1 * len(done), 0.012))
+        return t
+    return reading
+
+
+def test_a_files_sha256_is_of_the_bytes_read_and_one_that_keeps_changing_is_refused(tmp_path):
+    """Review of 0.3.62: live.csv had a row appended just after Kelvin parsed it: its run held 12 points, its 'checked'
+    copy 13 rows, and the SHA-256 recorded was the 13-row file's, without a word."""
+    log = live_log(tmp_path)
+    t, s = imports.read_kept(log, "live.csv", logger_writes(1))   # read again, as it is now
+    assert len(t.x) == 13 and s["sha256"] == hashlib.sha256(log.read_bytes()).hexdigest() and s["path"] == str(log)
+    with pytest.raises(imports.DataError, match=r"live\.csv changed each time Kelvin read it \(a log still being "
+                                                r"written\?\)"):
+        imports.read_kept(log, "live.csv", logger_writes(3))
+    with pytest.raises(imports.DataError, match="there is no file"):
+        imports.read_kept(tmp_path / "gone.csv", "gone.csv")
+
+
+@full
+def test_an_imports_record_and_copy_are_of_the_bytes_its_run_holds(rt, tmp_path, monkeypatch):
+    from labharness import rundata
+    log = live_log(tmp_path)
+    monkeypatch.setattr(imports, "read", logger_writes(1))
+    d = rt._run_dir(run_of(rt.import_data(str(log))))
+    meta = rundata.meta(d)
+    copy = (d / meta["sources"][0]["copy"]).read_bytes()
+    assert meta["points"] == len(copy.decode().splitlines()) - 1 == 13
+    assert meta["sources"][0]["sha256"] == hashlib.sha256(copy).hexdigest() == hashlib.sha256(log.read_bytes()).hexdigest()
+
+
+@full
+def test_an_attached_files_provenance_names_no_folder_kelvin_made_for_it(rt, tmp_path):
+    """Review of 0.3.62: run_provenance of a file attached in a chat said '  it was at C:\\...\\Temp\\kelvin-attached-
+    xxxx\\data.csv', a folder Kelvin made for the upload and deleted straight after."""
+    import shutil
+    from labharness import rundata
+    folder = tmp_path / "kelvin-attached-x"
+    folder.mkdir()
+    path = ppms(folder / "data.csv")
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    run = rt.import_attached(path, "data.csv", {})["run"]
+    shutil.rmtree(str(folder))   # as the portal's upload folder goes
+    prov = rt.run_provenance(run)
+    assert "kelvin-attached" not in prov and "  it was attached in a chat" in prov, prov
+    s = rundata.meta(rt._run_dir(run))["sources"][0]
+    assert (s["path"], s["attached"], s["copy"]) == (None, True, "source/data.csv")
+    assert hashlib.sha256((rt._run_dir(run) / s["copy"]).read_bytes()).hexdigest() == sha
+
+
 # ------------------------------------------------------------------ runtime: every way in
 
 @pytest.fixture

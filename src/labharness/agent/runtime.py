@@ -4753,13 +4753,13 @@ class LabRuntime:
 
     @staticmethod
     def _assembled(files: Sequence[Tuple[Any, str]], x: str = "", rename: Any = None, pair_on: str = "",
-                   series: bool = False) -> Tuple[Any, List[Dict[str, Any]]]:
+                   series: bool = False, attached: bool = False) -> Tuple[Any, List[Dict[str, Any]]]:
         """Files (path, its name as given or attached) read, and made one table (imports.assemble), with each file's
-        record (imports.source_of: its SHA-256, size and own dates): every import's way in."""
+        record of the bytes it was read from (imports.read_kept: its SHA-256, size and own dates): every import's way
+        in. attached: files attached in a chat, whose records keep no path (imports.source_of)."""
         from .. import imports
-        tables = [imports.read(p) for p, _ in files]
-        sources = [imports.source_of(p, shown, t) for (p, shown), t in zip(files, tables)]
-        return imports.assemble(tables, x, rename, pair_on, series), sources
+        kept = [imports.read_kept(p, shown, attached=attached) for p, shown in files]
+        return imports.assemble([t for t, _ in kept], x, rename, pair_on, series), [s for _, s in kept]
 
     def _computed(self, rec: Any, made: List[Dict[str, Any]]) -> str:
         """A run made of run_python's output (_imported): marked computed, never measured. Its record keeps which code
@@ -4833,19 +4833,20 @@ class LabRuntime:
         what Kelvin says of it, run: its id, points, frames: whether they are camera frames}. It is made beside
         whatever works the lab, as an import touches no instrument: a file attached while a run holds the lab still
         becomes data. imports.DataError: not imported, saying why. shown: the file's name as the person attached it."""
-        table, sources = self._assembled([(path, shown)])
-        with self.attributed(attribution):
-            return self._imported(table, [shown], "", by, sources=sources)
+        table, sources = self._assembled([(path, shown)], attached=True)
+        with self.attributed(attribution):   # copied from where it was put for the import, which goes with it
+            return self._imported(table, [shown], "", by, sources=sources, read_from=[str(path)])
 
     def _imported(self, table: Any, files: List[str], name: str, by: str, when: Optional[float] = None,
                   meta: Optional[Dict[str, Any]] = None, made: Optional[List[Dict[str, Any]]] = None,
                   sources: Optional[List[Dict[str, Any]]] = None, keep_copy: bool = True,
-                  stated: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  stated: Optional[Dict[str, Any]] = None, read_from: Optional[List[str]] = None) -> Dict[str, Any]:
         """An imported table (imports.assemble's) kept as a run: its x (and a 2-D scan's slow axis), its columns, and
         camera frames as a run keeps a camera's; no clock of its own (a t of zeros beside the file's own: F075).
         {text: what Kelvin says of it, run: its id, points, frames}. when: the time the data was taken (old runs
         imported), for the run's id; meta: what else its record says (where it came from). sources: each file's
-        record (imports.source_of), kept with a copy of it unless keep_copy is false (imports.keep_copies); with when
+        record (imports.read_kept), kept with a copy of it unless keep_copy is false (imports.keep_copies, from
+        read_from when its record keeps no path: a file attached in a chat); with when
         the file says it was measured (measured_at, measured_until; none: unknown) and when it was imported
         (imported_at), its record's provenance (provenance.imported_lines says it). stated: what the person said of
         its analysis ({type, x}: imports.stated), kept for the analysis. made: run_python's folders the files came
@@ -4869,7 +4870,7 @@ class LabRuntime:
         rec.meta.update(lab="imported", simulated=False, imported=files)
         sources = [dict(s) for s in sources or []]
         if sources:
-            why = imports.keep_copies(sources, rec.path) if keep_copy else "not asked for"
+            why = imports.keep_copies(sources, rec.path, paths=read_from) if keep_copy else "not asked for"
             for s in sources:
                 if not s.get("copy"):
                     s.update(copy=None, no_copy=why or None)
@@ -9885,10 +9886,10 @@ class LabRuntime:
         out["more"] = max(0, len(todo) - self.MAX_SM_IMPORT)
         for p, mtime, stamp in todo[:self.MAX_SM_IMPORT]:
             try:
-                table = smfiles.read_run(p)
+                table, source = imports.read_kept(p, p.name, smfiles.read_run)
                 m = specialmeasure.RUN_FILE.match(p.name)
                 got = self._imported(imports.assemble([table]), [str(p)], (m.group(2) if m else "") or table.name, by,
-                                     when=mtime, sources=[imports.source_of(p, p.name, table)],
+                                     when=mtime, sources=[source],
                                      meta={"source": "specialmeasure", "sm_run": int(m.group(1)) if m else None})
             except Exception as e:
                 out["failed"].append({"file": p.name, "why": str(e).splitlines()[0][:200] if str(e) else
