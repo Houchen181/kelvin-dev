@@ -394,3 +394,33 @@ def test_a_scripts_card_says_how_long_its_run_takes(lab, folder, tmp_path):
     assert rt.run_script("iv_gate.py", params={"VMAX": 1.0}).startswith("declined")   # another text: not rehearsed
     assert any(i.startswith("How long: not known") for i in rt.gate.approver.requests[2].items)
     assert "How long: its rehearsal on the simulated lab at " in rt.check_script("iv_gate.py")
+
+
+OWN = """
+from kelvin import lab, record
+
+
+def main():
+    for k in range(3):
+        record(k=k, I=lab.get("smu.I"))
+
+
+main()
+"""
+
+
+def test_the_card_of_kelvins_own_script_says_nothing_against_its_rehearsal(lab, folder, tmp_path):
+    """A review of F101's fix: the card of one of Kelvin's own scripts, just rehearsed, read 'How long: its rehearsal
+    on the simulated lab at 23:13: it ended by itself after 0 s ...' and then, its last line, 'A script can't be
+    rehearsed on the simulated lab, so a person approves each run', the claim F074 and F008 took off the queue's
+    card."""
+    from labharness import ScriptedApprover, scriptrun
+    rt = script_runtime(lab, folder, tmp_path)
+    assert rt.save_script("mine", OWN).startswith("saved")
+    assert "it ended by itself" in rt.run_script("mine.py", dry_run=True)
+    rt.gate.approver = ScriptedApprover([False])
+    assert rt.run_script("mine.py").startswith("declined")
+    card = rt.gate.approver.requests[0]
+    assert any(i.startswith("How long: its rehearsal on the simulated lab at ") for i in card.items), card.items
+    assert card.items[-1] == scriptrun.OWN_ASKS, card.items                  # who approves it, last as ever
+    assert "can't be rehearsed" not in str(card), card.items

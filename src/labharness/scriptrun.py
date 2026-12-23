@@ -1970,9 +1970,11 @@ SCRIPT_ASKS = ("A script can't be rehearsed on the simulated lab, so a person ap
                "loads on the way comes with it, and anything else beyond this asks again, or is refused")
 EXPERIMENT_ASKS = ("A person approves each run of a script, this experiment too, in auto mode as well; run_script with "
                    "dry_run rehearses it on the simulated lab first")
-OWN_ASKS = ("A script can't be rehearsed on the simulated lab, so a person approves each run, unless auto mode is on "
-            "and covers it: one of Kelvin's own as it saved it, every drive it sets low-risk, run fenced (nothing past "
-            "the gate); anything else beyond this asks again, or is refused")
+# (not "a script can't be rehearsed": Kelvin's own are mostly kelvin.lab experiments, which run_script's dry_run
+# rehearses, and their card's How long line says so just above)
+OWN_ASKS = ("A person approves each run of a script, unless auto mode is on and covers it: one of Kelvin's own as it "
+            "saved it, every drive it sets low-risk, run fenced (nothing past the gate); anything else beyond this asks "
+            "again, or is refused")
 # why auto mode doesn't cover a run of one of the lab's own scripts (asked for 2026-11-15, after a review: the lab's
 # scripts write beside themselves, which a fence would break mid-measurement, so a person approves each run, as ever)
 LAB_SCRIPT = "a script can't be dry-run first, and auto mode runs only Kelvin's own scripts, fenced"
