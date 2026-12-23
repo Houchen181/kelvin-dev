@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import yaml
 
 from ..cards import ParamSpec, num, si, trace_x
-from ..gate import card_said
+from ..gate import answer_said, card_said
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table
 from .model import Report, RunPart
@@ -21,6 +21,16 @@ MAX_KEPT = 4    # kept fits a run's report draws, the newest first; the rest are
 LOG_TYPES = {"ask", "run_start", "run_end", "run_refused", "run_declined", "trip", "alarm", "alarm_cleared", "stop",
              "lab_changed", "approval_mode", "preflight"}
 RUN_EVENT_TYPES = {"ask", "trip", "alarm", "alarm_cleared", "stop"}
+
+
+def refused_command(e: Dict[str, Any]) -> bool:
+    """A change the gate refused (an interlock, a limit, a blocked command): records keep it as they keep a refused
+    plan; the other commands (every step of every sweep, a read of a name mistyped) they leave to events.jsonl. A set
+    refused before any check had a value to weigh (a name mistyped, a read-only reading, a value of the wrong kind:
+    smu.Vg, nplc 'fast') is no such refusal: the gate logs the value it refused only once it has one."""
+    if e.get("type") != "command" or e.get("action") != "refused" or e.get("method") == "get":
+        return False
+    return e.get("method") != "set" or e.get("value") is not None
 
 
 def _read_json(path: Path) -> Any:
@@ -190,11 +200,14 @@ class Collector:
         except (KeyError, ValueError, AttributeError):
             return None
 
-    def _show(self, key: str, value: Any) -> str:
+    def _show(self, key: str, value: Any, as_set: bool = False) -> str:
+        """A value as records say it. as_set: a number the plan wrote (its setup, its sweep), to ten figures as it was
+        set (mw.frequency 2.86994 GHz read 2.87 GHz: Erik, 2026-12-22); what an instrument read back keeps four, never
+        a float32 register's noise (1.600000024 K)."""
         spec = self._spec(key)
         if spec is not None:
             try:
-                return spec.show(value)
+                return spec.show_set(value) if as_set else spec.show(value)
             except Exception:
                 pass
         if isinstance(value, bool):
@@ -204,11 +217,8 @@ class Collector:
     def _line(self, e: Dict[str, Any]) -> Tuple[str, str]:
         if e.get("type") == "ask":   # its title, and what it asked where the title says no more (a drive change's
             title, item = card_said(e.get("request"))   # change, a raw command): its note, who answered and when
-            first = title + (" " + item.split(";")[0] if item else "")
-            note = str(e.get("note") or "")
-            said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (
-                e.get("answer", "asked"), " (%s)" % note if note else "")
-            return str(e.get("wall", ""))[11:19], "%s: %s (asked by %s)" % (first, said, e.get("by") or "?")
+            first = title + (" " + item.split("; ")[0] if item else "")   # a raw command's ;-chain stays whole
+            return str(e.get("wall", ""))[11:19], "%s: %s (asked by %s)" % (first, answer_said(e), e.get("by") or "?")
         text = self.event_line(e)
         return text[:8], text[9:]
 
@@ -243,7 +253,7 @@ class Collector:
         from .. import runnotes
         part.notes = [runnotes.line(n) for n in runnotes.standing(runnotes.read(d))]
         part.issues = [str(i) for i in analysis.get("issues") or []]
-        part.setup = ["%s %s" % (k, self._show(k, v)) for k, v in (plan.get("setup") or {}).items()]
+        part.setup = ["%s %s" % (k, self._show(k, v, True)) for k, v in (plan.get("setup") or {}).items()]
         part.sweep = self._sweep_lines(plan)
         part.measured = [str(m) for m in plan.get("measure") or []]
         cols = self.columns(run_id)
@@ -279,24 +289,54 @@ class Collector:
         return part
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:
+        """What the plan stepped: each loop's own values, then the settings that moved with it (with:) and those
+        sets: worked out at each point. A VNA's ifbw and averages, set per power with with:, were once left out here
+        and listed as found, at their values before the run (Priya, 2026-12-22)."""
         out = []
         for key, spec in (plan.get("sweep") or {}).items():
             if not isinstance(spec, dict):
                 out.append("%s: %s" % (key, spec))
                 continue
             if "values" in spec and isinstance(spec["values"], list):
-                vals = spec["values"]
-                shown = ", ".join(self._show(key, v) for v in vals[:6]) + (", …" if len(vals) > 6 else "")
-                out.append("%s: %s (%d values)" % (key, shown, len(vals)))
+                out.append("%s: %s" % (key, self._values(key, spec["values"])))
             elif "from" in spec and "to" in spec:
                 step = spec.get("step") or spec.get("points")
-                out.append("%s: %s to %s%s" % (key, self._show(key, spec["from"]), self._show(key, spec["to"]),
-                                                (", step %s" % self._show(key, spec["step"])) if spec.get("step")
+                out.append("%s: %s to %s%s" % (key, self._show(key, spec["from"], True),
+                                                self._show(key, spec["to"], True),
+                                                (", step %s" % self._show(key, spec["step"], True)) if spec.get("step")
                                                 else (", %s points" % step if step else "")))
             else:
-                out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items())))
+                out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items() if kv[0] != "with")))
+            for moved, own in (spec["with"].items() if isinstance(spec.get("with"), dict) else ()):
+                values = own.get("values") if isinstance(own, dict) else own
+                if isinstance(values, list):
+                    out.append("%s with %s: %s" % (moved, key, self._values(str(moved), values)))
+                elif isinstance(own, dict) and "from" in own and "to" in own:
+                    out.append("%s with %s: %s to %s" % (moved, key, self._show(str(moved), own["from"], True),
+                                                         self._show(str(moved), own["to"], True)))
+                else:
+                    out.append("%s with %s: %s" % (moved, key, own))
+        for key, text in (plan["sets"].items() if isinstance(plan.get("sets"), dict) else ()):
+            out.append("%s worked out at each point: %s" % (key, text))
         if plan.get("repeat"):
             out.append("repeated %s times" % plan["repeat"])
+        return out
+
+    def _values(self, key: str, vals: List[Any]) -> str:
+        shown = ", ".join(self._show(key, v, True) for v in vals[:6]) + (", …" if len(vals) > 6 else "")
+        return "%s (%d values)" % (shown, len(vals))
+
+    @staticmethod
+    def _stepped(plan: Dict[str, Any]) -> List[str]:
+        """Every setting the plan sets at each point: its loops' own, what moves with them (with:), what sets: works
+        out."""
+        sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
+        out = [str(k) for k in sweep]
+        for spec in sweep.values():
+            if isinstance(spec, dict) and isinstance(spec.get("with"), dict):
+                out += [str(k) for k in spec["with"]]
+        if isinstance(plan.get("sets"), dict):
+            out += [str(k) for k in plan["sets"]]
         return out
 
     @staticmethod
@@ -518,13 +558,16 @@ class Collector:
         return out
 
     def _found(self, snapshot: Dict[str, Any], plan: Dict[str, Any]) -> List[Tuple[str, str]]:
-        """The plan's instruments: each setting the plan neither set nor swept, as Kelvin found it (no readings)."""
-        named: List[str] = []
-        for part in ("setup", "sweep", "after"):
+        """The plan's instruments: each setting the plan neither set nor stepped (its loops, with: and sets:), as
+        Kelvin found it (no readings)."""
+        stepped = self._stepped(plan)
+        named: List[str] = list(stepped)
+        for part in ("setup", "after"):
             if isinstance(plan.get(part), dict):
                 named += [str(k) for k in plan[part]]
         named += [str(m) for m in plan.get("measure") or [] if isinstance(m, str)]
-        touched = {k for part in ("setup", "sweep") if isinstance(plan.get(part), dict) for k in map(str, plan[part])}
+        setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
+        touched = set(stepped) | {str(k) for k in setup}
         out = []
         for inst in dict.fromkeys(k.split(".")[0] for k in named):
             values = snapshot.get(inst)
@@ -608,7 +651,8 @@ class Collector:
                             (t1 + timedelta(minutes=1)).isoformat() if t1 != datetime.max else "9999", part.plan))
         for e in events:
             kind, wall = e.get("type"), str(e.get("wall", ""))
-            if kind not in LOG_TYPES or (kind == "preflight" and e.get("ok")):
+            refused = refused_command(e)   # an interlock's refusal, as a refused plan (Adeyemi, 2026-12-22)
+            if (kind not in LOG_TYPES and not refused) or (kind == "preflight" and e.get("ok")):
                 continue
             if kind in ("run_start", "run_end"):
                 keep = e.get("run") in chosen   # never another project's runs
@@ -619,6 +663,8 @@ class Collector:
                 keep = any(t0 <= wall <= end for t0, _, end, _ in windows)
             if keep:
                 t, text = self._line(e)
+                if refused:
+                    text = "%s: %s" % (e.get("by") or "?", text)
                 log.append((wall[5:10] + " " + t[:5] if len(days) > 1 else t, text))
         return Report(title=title or "Experiment report", subtitle=subtitle,
                       created=datetime.now().strftime("%b %d %Y, %H:%M").replace(" 0", " "),

@@ -10,7 +10,8 @@ mm") and an uncertainty ("4.2 ± 0.1 K") are checked. Compound units are read wh
 matches by its rounding alone, with no floor: 0.004 ps once matched any 0 the records held (Kenji and Mei, 2026-12-22).
 A whole number's trailing zeros are its rounding after three figures (59100 is 591 hundreds) and in an uncertainty
 (± 900), and a value written with an uncertainty rounds where it does (1500 ± 300 K matches 1523 K), as reports write
-them (reports/numbers.py). Dates, times, run ids, citations and list numbers are not checked, nor are a record's own
+them (reports/numbers.py); a result the records hold with its uncertainty holds the value its report prints too (952 ±
+82 GΩ holds 950 GΩ). Dates, times, run ids, citations and list numbers are not checked, nor are a record's own
 bookkeeping fields (an event's line number matched any invented whole number: audit 0.3.52, D5)."""
 from __future__ import annotations
 
@@ -207,12 +208,24 @@ def values_in(record: Any) -> List[Tuple[float, Optional[str]]]:
             for k in paired:
                 for x, u in zip(v[k], units):
                     walk(x, unit_of(u) if isinstance(u, str) and u else (False, 1.0, None))
+            if len(paired) == 2:   # a kept fit's values as its report shows them, at their errors
+                for x, e, u in zip(v["values"], v["errors"], units):
+                    shown(x, e, unit_of(u) if isinstance(u, str) and u else (False, 1.0, None))
+            shown(v.get("num"), v.get("err"), here)   # a result as reports show it: 952 ± 82 GΩ as 950
             for k, x in v.items():
                 if k not in paired:
                     walk(x, here if here[0] else (False, 1.0, None))
         elif isinstance(v, (list, tuple)):
             for x in v:
                 walk(x)
+
+    def shown(x: Any, err: Any, unit: Tuple[bool, float, Optional[str]]) -> None:
+        """A value held with its uncertainty also holds the value a report prints for it (Adeyemi, 2026-12-22: 'R
+        about 950 GΩ' was not found beside the report's 950 ± 80 GΩ, the record's 952 ± 82)."""
+        from .reports.numbers import at_its_error
+        if all(isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n) for n in (x, err)) \
+                and err > 0:
+            out.append((at_its_error(x, err) * unit[1], unit[2]))
     walk(record)
     return out
 

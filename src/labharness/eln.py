@@ -148,8 +148,8 @@ def markdown(report: Any, figures: Dict[str, List[Tuple[str, str, str]]], metas:
         lines += [""] + run_markdown(part, figures.get(part.run_id, []), metas.get(part.run_id, {}),
                                      3 if many else 2, calibration.get(part.run_id, []))
     if day_log:
-        lines += ["", "## The day's lab record", "", "Approvals, runs, stops, alarms and changes to the lab, as "
-                  "Kelvin's record (events.jsonl) keeps them; every command is there too.", ""]
+        lines += ["", "## The day's lab record", "", "Approvals, refusals, runs, stops, alarms and changes to the lab, "
+                  "as Kelvin's record (events.jsonl) keeps them; every command is there too.", ""]
         lines += ["- %s" % line for line in day_log]
     return "\n".join(lines).rstrip() + "\n"
 
@@ -171,10 +171,17 @@ def _figures(part: Any, folder: Path) -> List[Tuple[str, str, str]]:
 
 
 def _day_log(events: Sequence[Dict[str, Any]], day: str, line: Any) -> List[str]:
-    """That day's lab record in words, oldest first."""
+    """That day's lab record in words, oldest first: a command the gate refused too (an interlock, a limit), with who
+    sent it, as a refused plan is (Adeyemi, 2026-12-22: her interlock refusal was left out)."""
+    from .reports.collect import refused_command
     out = []
     for e in events:
-        if not str(e.get("wall", "")).startswith(day) or e.get("type") not in DAY_TYPES:
+        if not str(e.get("wall", "")).startswith(day):
+            continue
+        if refused_command(e):
+            out.append("%s %s: %s" % (str(e.get("wall", ""))[11:19], e.get("by") or "?", e.get("message") or ""))
+            continue
+        if e.get("type") not in DAY_TYPES:
             continue
         if e.get("type") == "preflight" and e.get("ok"):
             continue

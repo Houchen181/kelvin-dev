@@ -34,7 +34,8 @@ from .. import frames, pulses
 from ..cards import ParamSpec, num, plot_points, thin, trace_x
 from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
-from ..gate import DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, asked_because, card_said, reading_away
+from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
+                    reading_away)
 from ..instrument import briefly, ended_by
 from ..lab import Lab
 from ..lablock import HELD, LabLock
@@ -53,7 +54,7 @@ from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, given_name, load_na
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
 from ..reports.pdf import unshown
 from ..reports.pptx import every_run
-from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES
+from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES, refused_command
 from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
 from ..timing import Timing
@@ -262,10 +263,7 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
             what = title[:title.index(DRIVE_CHANGE)] + item
         else:
             what = "%s %s" % (title, item) if item else title
-        note = str(e.get("note") or "")
-        said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer"), " (%s)" % note if note
-                                                                           else "")
-        return "%s %s (asked by %s): %s" % (t, said, e.get("by") or "?", what)
+        return "%s %s (asked by %s): %s" % (t, answer_said(e), e.get("by") or "?", what)
     elif kind == "answer":
         from .approval import who_text
         text = "%s %s: %s" % (who_text({"account": e.get("account"), "channel": e.get("channel"),
@@ -6332,6 +6330,9 @@ class LabRuntime:
                 "This approval covers every item now waiting%s; anything outside these ranges asks again." % (
                     " up to there" if pause else "")])
             covered = False
+            # asked by whoever started it, or the queue they started: a person's Run in the portal once read "asked
+            # by agent" in the run's report (Jordan, 2026-12-22). Only the record's by: every check is as before
+            asker = "queue (started by %s)" % by if again else by
             if self.gate.auto:   # as a run is: rehearsed on the simulated lab, and every range low-risk
                 duration, failed = self._rehearse(items, since)
                 cut = stopped("while it was rehearsed on the simulated lab")   # never auto-approved, nor asked
@@ -6349,11 +6350,16 @@ class LabRuntime:
                     covered, why = False, why + ["its scans run %s, which drive the sample on the instrument's "
                                                  "own clock" % ", ".join(running)]
                 if covered:
-                    self.gate.auto_approve(request, why)
+                    with self.gate.acting_as(asker):
+                        self.gate.auto_approve(request, why)
                 else:
                     request.items.append("Auto mode does not cover this: " + "; ".join(
                         why + ["the dry run: %s" % f for f in failed[:2]]))
-            if not covered and not self.gate.ask(request):
+            yes = covered
+            if not covered:
+                with self.gate.acting_as(asker):
+                    yes = self.gate.ask(request)
+            if not yes:
                 note = " (%s)" % request.note if request.note else ""
                 self.gate.log.write("queue_declined", by=by)
                 return {"ok": False, "said": "declined: %s%s" % (said, note)}
@@ -12747,7 +12753,7 @@ class LabRuntime:
     def _seen_log(self) -> List[Dict[str, Any]]:
         """The lab record's events a report or record made in this thread may hold (the kinds reports read): only
         those the viewer of this thread may see (seen_events), as recent_events shows them."""
-        return self.seen_events(e for e in self.gate.log.events() if e.get("type") in LOG_TYPES)
+        return self.seen_events(e for e in self.gate.log.events() if e.get("type") in LOG_TYPES or refused_command(e))
 
     def _own_events(self, d: Path, events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The lab record's events a run's own report may hold (its scan report, its part of its device's and its

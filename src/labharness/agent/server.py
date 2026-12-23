@@ -1741,7 +1741,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         today, yesterday, or a while ago such as 2h; default the last 24 h), in this computer's wall-clock time,
         never the simulated lab's. Each line says who: a signed-in person and where they answered, Kelvin's AI, a
         queue or a plan. who: only that actor (a name, agent, human, phone...); kinds: approvals, stops, runs,
-        settings, alarms, lab, people, or event types, comma-separated. Use it rather than inferring who did what."""
+        settings, alarms, lab, people, or event types, comma-separated (a sweep's steps are one line, unless kinds
+        is settings alone). Use it rather than inferring who did what."""
         return rt.activity(since, until, who, kinds, limit)
 
     @server.tool(annotations=ACT, structured_output=False)

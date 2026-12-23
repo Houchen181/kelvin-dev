@@ -96,7 +96,7 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
         out.append("  %s (settings the plan left as they were): %s" % (name, values))
     setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
     if setup:
-        out.append("  set by the plan: " + "; ".join("%s %s" % (k, c._show(k, v)) for k, v in setup.items()))
+        out.append("  set by the plan: " + "; ".join("%s %s" % (k, c._show(k, v, True)) for k, v in setup.items()))
     sweep = c._sweep_lines(plan)
     if sweep:
         out.append("  swept: " + "; ".join(sweep))
@@ -177,18 +177,20 @@ def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dic
             "started it" if own else "covered it", _ask(queue))))
     for e in events:
         wall = str(e.get("wall", ""))
-        if not (t0 <= wall <= t1) or e.get("type") not in RUN_EVENTS:
-            continue
+        if not (t0 <= wall <= t1) or e.get("type") not in RUN_EVENTS or e is own or e is queue:
+            continue   # its own card and its queue's once listed again as asked while it ran (Alex, 2026-12-22)
         out.append((wall, _ask(e) if e.get("type") == "ask" else _who(e) + event_line(e)[9:]))
     return ["%s %s" % (_when(w)[11:], text) for w, text in sorted(out, key=lambda x: x[0])]
 
 
 def _ask(e: Dict[str, Any]) -> str:
-    first = str(e.get("request", "")).splitlines()[0] if e.get("request") else "?"
-    note = str(e.get("note") or "")
-    said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer"), " (%s)" % note if note
-                                                                       else "")
-    return "%s: %s; asked by %s" % (first, said, e.get("by") or "?")
+    """A card as the record keeps it: its title and what it asked where the title says no more (gate.card_said: a
+    drive change's change, without its ramp and guard; a stopped plan's on_abort once read 'asks: change smu?' alone:
+    Sam, 2026-12-22), its answer and who asked."""
+    from .gate import answer_said, card_said
+    title, item = card_said(e.get("request")) if e.get("request") else ("?", "")
+    item = item.split("; ")[0]   # a raw command's own ;-chain stays whole
+    return "%s%s: %s; asked by %s" % (title, " " + item if item else "", answer_said(e), e.get("by") or "?")
 
 
 def _who(e: Dict[str, Any]) -> str:
@@ -259,7 +261,8 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     (a name, agent, human, phone...); kinds: groups (approvals, stops, runs, settings, alarms, lab, people,
     computer) or event types, comma-separated. hidden(event): unshared work the reader may not see, left out and
     counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
-    kinds asks for settings: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22)."""
+    kinds asks for settings alone: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22), and
+    asking for approvals, stops, lab, people and settings gave her 118 events, most of them one sweep's steps."""
     from .agent.runtime import event_line
     now = now or datetime.now()
     t0 = when(since, now) or now - timedelta(hours=24)
@@ -288,7 +291,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         t0.strftime("%Y-%m-%d %H:%M"), t1.strftime("%Y-%m-%d %H:%M"), ", by %s" % who if needle else "",
         ", %s" % kinds if wanted else "", len(picked), "" if len(picked) == 1 else "s")
     limit = max(1, min(int(limit or 60), 400))
-    groups = _steps_together(picked) if not wanted & {"command"} else [[e] for e in picked]
+    groups = _steps_together(picked) if wanted != {"command"} else [[e] for e in picked]
     shown = groups[-limit:]
     lines = [head]
     if left:
