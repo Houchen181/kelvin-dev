@@ -1512,6 +1512,7 @@ class LabRuntime:
                         self.live["trace"] = {"key": m["key"], "unit": m["unit"], "x_unit": m.get("x_unit", ""),
                                               "x": xs, "y": ys}
                 self.live["done"], self.live["eta_s"], self.live["phase"] = event["done"], event["eta_s"], "measuring"
+                self.live["lab_eta_s"] = event.get("lab_eta_s")   # on the lab's own clock (_time_left)
             elif event["event"] == "phase":  # after the last point: final values, or the stop/abort steps
                 self.live["phase"], self.live["eta_s"] = event["phase"], event.get("eta_s")
             elif event["event"] == "end":
@@ -1814,13 +1815,12 @@ class LabRuntime:
         live = self.live or {}
         restricted = _VIEWER.get() is not None   # a chat's tool: unshared work it may not see goes unnamed
         if live.get("status") == "running":
-            eta = live.get("eta_s")
             seen = not restricted or self.may_see(self.live_meta)
             return "%s (point %d%s%s)%s" % (
                 "the running %s %s" % ("script" if live.get("script") else "plan", live.get("plan")) if seen
                 else "a running scan of unshared work", live.get("done") or 0,
                 " of %s%d" % ("about " if (live.get("done") or 0) > live["total"] else "", live["total"])
-                if live.get("total") else "", ", ~%s left" % _dur(eta) if eta else "",
+                if live.get("total") else "", self._time_left(live),
                 " in the queue" if self.queue.state in ("running", "pausing") else "")
         pending = getattr(self.approver, "pending_list", lambda: [])()
         if pending:
@@ -1831,6 +1831,17 @@ class LabRuntime:
             hide = restricted and running is not None and not self.may_see(running.whose())
             return "the queue (%s)" % ("an item of unshared work" if hide else self.busy_shown() or "between its items")
         return self.busy_shown() or "an earlier request"
+
+    def _time_left(self, live: Dict[str, Any]) -> str:
+        """", ~3.2 min left" of the running plan (held_by): on the computer's clock, or on the lab's own where that
+        passes at once (a simulated lab's: the computer's read "~0 s left" at point 26 of 122, Tomás 2026-12-23); ""
+        when it is under a second, never "~0 s left"."""
+        clock = self.lab.clock
+        instant = getattr(clock, "simulated", False) and not getattr(clock, "speed", None)   # as _wall_until
+        eta = live.get("lab_eta_s") if instant else live.get("eta_s")
+        if not eta or eta < 0.5:
+            return ""
+        return ", ~%s left%s" % (_dur(eta), " on the simulated lab's clock" if instant else "")
 
     def busy_for(self, seconds: float) -> bool:
         """Whether the lab stays held for longer than this: by a run expected to go on longer, the queue, or an
