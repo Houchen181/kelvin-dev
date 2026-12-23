@@ -339,6 +339,24 @@ def test_files_paired_on_a_shared_column_have_the_others_values_interpolated_ont
         imports.assemble([a, b], pair_on="field")
 
 
+def test_pairing_on_a_column_that_goes_one_way_and_back_is_refused(tmp_path):
+    """Review of 0.3.62: b swept its field from -1 T to 1 T and back, R = 10 Ω on the way up and 20 Ω on the way down;
+    pair_on b gave b.r = 15.0 at every field of a, a value never measured, said only as 'interpolated'."""
+    up = [-1 + 0.1 * k for k in range(21)]
+    a = table(tmp_path, "a.csv", dated({"B (T)": [-0.95 + 0.1 * k for k in range(20)], "R (Ohm)": [1.0] * 20},
+                                       datetime(2020, 1, 2)))
+    b = table(tmp_path, "b.csv", dated({"B (T)": up + up[::-1][1:], "R (Ohm)": [10.0] * 21 + [20.0] * 20},
+                                       datetime(2020, 2, 2)))
+    with pytest.raises(imports.DataError, match=re.escape("pair_on: b's b goes one way and back (from -1 to 1 T and "
+                                                          "back)")):
+        imports.assemble([a, b], pair_on="b")
+    cool = [40 - 0.5 * k + wobble(k, 0.4) for k in range(40)]   # a thermometer's noise is no way back
+    c = table(tmp_path, "c.csv", dated({"T (K)": cool, "R (Ohm)": [1 + 0.1 * t for t in cool]}, datetime(2020, 3, 2)))
+    d = table(tmp_path, "d.csv", dated({"T (K)": [39 - 0.5 * k for k in range(36)], "R (Ohm)": [2.0] * 36},
+                                       datetime(2020, 4, 2)))
+    assert imports.assemble([d, c], pair_on="temperature").paired_on == "temperature"
+
+
 def test_files_on_different_x_values_offer_a_column_to_pair_on(tmp_path):
     a = table(tmp_path, "a.csv", "V (V),r\n0,1\n1,2\n2,3\n")
     b = table(tmp_path, "b.csv", "V (V),r\n0,4\n1.5,5\n2,6\n")

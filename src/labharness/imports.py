@@ -1133,6 +1133,21 @@ def _when(t: Table) -> str:
     return t.started.isoformat(sep=" ", timespec="seconds") if t.started else "no date"
 
 
+def _turns(values: Sequence[float], noise: float = 0.05) -> bool:
+    """Whether a column goes one way and then back by more than its noise (a field swept up and down, a cooldown then
+    a warm-up): the most it ever goes back, whichever its way, over 5 % of its span."""
+    vals = [v for v in values if v == v]
+    span = (max(vals) - min(vals)) if vals else 0.0
+    if span <= 0:
+        return False
+    up = down = 0.0   # the most it falls back from a high on the way up, and rises back from a low on the way down
+    hi = lo = vals[0]
+    for v in vals:
+        hi, lo = max(hi, v), min(lo, v)
+        up, down = max(up, hi - v), max(down, v - lo)
+    return min(up, down) > noise * span
+
+
 def _interp(at: Sequence[float], xs: Sequence[float], ys: Sequence[float]) -> List[float]:
     """ys (at xs) at the values `at`, linearly between neighbours; NaN outside xs' range (never extrapolated). Equal
     xs: their ys' mean."""
@@ -1235,6 +1250,12 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
         if not finite:
             raise DataError("pair_on: %s's %s holds no numbers" % (tables[n].name, how))
         lo, hi = min(finite), max(finite)
+        if _turns(finite):   # two values at one field: interpolated, its way up and way down were averaged, unsaid
+            raise DataError("pair_on: %s's %s goes one way and back (from %g to %g%s and back), so at one %s it has a "
+                            "value on each way, and they can't be put at %s's %s as one: import its ways one at a "
+                            "time (each a file of its own), or pair on a column that runs one way through it" % (
+                                tables[n].name, how, finite[0], hi if abs(hi - finite[0]) > abs(lo - finite[0]) else
+                                lo, " " + unit if unit else "", how, first.name, how))
         outside = sum(1 for v in base if v == v and not lo <= v <= hi)
         for c in cols:
             c.values = _interp(base, values, c.values)
