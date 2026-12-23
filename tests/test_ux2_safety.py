@@ -25,6 +25,22 @@ PL_VS_T = dict(plan="PL_vs_T", setup={"laser.emission": "on", "laser.shutter": "
                       "tc.heater_range": "off"})
 
 
+# ------------------------------------------------------------------- F133: the auto rule as a mounted device has it
+
+def test_the_auto_rule_says_the_range_a_mounted_device_leaves_auto_mode(tmp_path):
+    """Prof. Adeyemi (F133): set_approval_mode said "Own auto ranges: smu.V -5 … 5 V" while D7 held the gate to
+    ±1.5 V, where auto mode went no further than ±0.375 V (25% of the way to the device's limit)."""
+    rt = runtime(tmp_path)
+    assert "smu.V -5 … 5 V." in rt.approval_mode()["rule"] or "smu.V -5 … 5 V," in rt.approval_mode()["rule"]
+    rt.lab.instruments["smu"].device_limits["V"] = (-1.5, 1.5)
+    rule = rt.approval_mode()["rule"]
+    assert "smu.V -5 … 5 V (-375 mV … 375 mV while the mounted device's limits hold: auto mode stays within 25% of " \
+           "the way to them)" in rule, rule
+    rt.gate.auto = True                                                # and that is where auto mode stops
+    assert rt.gate.auto_verdict(rt.lab.instruments["smu"], rt.lab.instruments["smu"].spec("V"), [0.375])[0]
+    assert not rt.gate.auto_verdict(rt.lab.instruments["smu"], rt.lab.instruments["smu"].spec("V"), [0.4])[0]
+
+
 # ------------------------------------------------------------------- F094: an on_abort step on a held drive
 
 def test_a_cards_on_abort_line_says_the_step_the_lab_holds(lab, make_engine):

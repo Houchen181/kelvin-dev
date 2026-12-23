@@ -14149,9 +14149,22 @@ class LabRuntime:
                 if rule == "never":
                     never.append(key)
                 elif isinstance(rule, Allowed):
-                    ranges.append("%s %s" % (key, rule.show(card.params[param])))
+                    spec = card.params[param]
+                    shown = "%s %s" % (key, rule.show(spec))
+                    # a mounted device narrows it (gate.auto_verdict): the rule once quoted ±5 V for a gate its device
+                    # held to ±1.5 V, where auto mode went no further than ±0.375 V
+                    lim = inst.limits(param) if spec.numeric and param in inst.device_limits else None
+                    if lim is not None and rule.values is None and isinstance(spec.safe, (int, float)):
+                        f = cfg.auto_fraction
+                        lo = max(rule.lo, spec.safe - f * (spec.safe - lim[0]))
+                        hi = min(rule.hi, spec.safe + f * (lim[1] - spec.safe))
+                        shown += " (%s while the mounted device's limits hold: auto mode stays within %.0f%% of the " \
+                                 "way to them)" % ("%s … %s" % (spec.show(lo), spec.show(hi)) if lo <= hi
+                                                   else "nothing", 100 * f)
+                    ranges.append(shown)
         rule = ("drive changes, runs and queues go ahead without asking when every drive stays within %.0f%% of the way "
-                "from its safe value to its lab limit and switches move at most one step from safe; runs and queues "
+                "from its safe value to its lab limit (a mounted device's, where tighter) and switches move at most "
+                "one step from safe; runs and queues "
                 "also need a clean dry run. Instruments Kelvin isn't sure about, code on boards, switching an "
                 "instrument on still ask (what drives nothing, such as installs, "
                 "skills and saved files, never waits for you in either mode)"
