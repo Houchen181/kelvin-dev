@@ -411,6 +411,45 @@ def test_a_scan_report_keeps_to_its_page_and_times_only_a_generator_its_plan_ran
         and "(at pg.tau = 200 ns, the sweep's last)" in conditions, conditions
 
 
+SEQ = """sequence: my_seq
+steps:
+  - mw: t_pi
+  - wait: 20 ns
+  - laser: t_laser
+    gate: [{for: t_gate}, {start: t_laser - t_gate, for: t_gate}]
+  - wait: t_wait
+"""
+PLAYED = """plan: my_seq_scan
+setup: {pg.sequence: my_seq, mw.output: true, pg.running: true}
+sweep: {mw.frequency: {from: 2.86e9, to: 2.88e9, points: 3}}
+measure: [counter.contrast]
+after: {pg.running: false, mw.output: false}
+"""
+
+
+def test_a_reports_timing_is_what_the_run_played_not_the_sequence_as_it_reads_now(tmp_path):
+    """Review: a report built the timing again from the lab's written sequence and the generator's delays as they are
+    when it is made, so one made after sequences/my_seq.yaml or the delays changed showed edges the run never played,
+    with nothing saying so (2026-12-22)."""
+    pytest.importorskip("numpy")   # a written sequence's times are expressions
+    from labharness import ScriptedApprover, pulses
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    library = dict(pulses.LIBRARY)
+    try:
+        rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 10), tmp_path / "data")
+        assert rt.save_sequence(SEQ).startswith("saved my_seq")
+        run_id = re.search(r"run (\d{8}-\d{6}-my_seq_scan)", rt.run(PLAYED)).group(1)
+        assert "mw: 0 → 100 ns" in rt._collector().run(run_id, []).timing
+        assert rt.save_sequence(SEQ.replace("mw: t_pi", "mw: 2 * t_pi")).startswith("saved my_seq")
+        rt.lab.instruments["pg"].backend.delays = {"mw": 50e-9, "laser": 0.0, "gate": 0.0}
+        timing = rt._collector().run(run_id, []).timing
+        assert "mw: 0 → 100 ns" in timing and "my_seq" in timing[0], timing
+    finally:
+        pulses.LIBRARY.clear()
+        pulses.LIBRARY.update(library)
+
+
 def test_a_setting_as_found_reads_as_a_reading(tmp_path):
     """Review: a setting as found is read from the instrument, and every digit of a float32 one (Modbus 'READ 40001
     float32') is noise: the scan report and run_provenance said 'tc 100.00000149 ms' and 'setpoint 4.19999980927 K'.

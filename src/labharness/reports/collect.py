@@ -280,7 +280,7 @@ class Collector:
         part.conditions = self._conditions(start)
         part.away = self._away(start)
         part.found = self._found(start, plan)
-        part.timing, part.drawing = self._timing(plan, start)
+        part.timing, part.drawing = self._timing(plan, start, meta.get("played"))
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
         # never its key numbers (picks): what it guarded on, and the read-backs of what it set (stage.position_actual,
@@ -625,19 +625,24 @@ class Collector:
                 out.append("%s %s (%s)" % (inst, ", ".join(n for n, _ in lost), why[:120]))
         return out
 
-    def _timing(self, plan: Dict[str, Any], start: Dict[str, Any]) -> Tuple[List[str], Optional[Drawing]]:
+    def _timing(self, plan: Dict[str, Any], start: Dict[str, Any],
+                played: Any = None) -> Tuple[List[str], Optional[Drawing]]:
         """The pulse sequence a generator the run played (running) played, from its settings at the start and the
         plan's: its times, period and duty cycles, every edge, and its drawing, at the last value of a time the plan
         sweeps (Erik's Rabi report had t_pi and t_laser 'as found', t_wait under Set and no timing: 2026-12-22).
-        Nothing for a run that played none, or one whose sequence can't be built again; only a generator the plan
-        names (a magnet sweep timed the sequence an earlier plan left playing: review)."""
+        played: what the run's record keeps of it (meta, RunEngine.measured_with): its written sequence and its
+        delays as they were, never the lab's now (one edited after the run was drawn as the run never played it:
+        review). Nothing for a run that played none, one recorded before Kelvin kept that, or one whose sequence
+        can't be built again; only a generator the plan names (a magnet sweep timed the sequence an earlier plan
+        left playing: review)."""
         from .. import pulses
         setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
         sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
         named = {str(k).split(".")[0] for part in ("setup", "sweep", "after") if isinstance(plan.get(part), dict)
                  for k in plan[part]} | {str(m).split(".")[0] for m in plan.get("measure") or []}
         for gen, found in start.items():
-            if not isinstance(found, dict) or "protocol" not in found or gen not in named:
+            kept = played.get(gen) if isinstance(played, dict) else None
+            if not isinstance(found, dict) or "protocol" not in found or gen not in named or not isinstance(kept, dict):
                 continue
             inst = getattr(self.lab, "instruments", {}).get(gen)
             if inst is not None and not pulses.is_generator(inst):
@@ -657,8 +662,9 @@ class Collector:
                     at = " (at %s = %s, the sweep's last)" % (key, self._setting(str(key), last))
             try:
                 times = {k: float(mine[k]) for k in pulses.TIMES if _numbers(mine.get(k))}
-                seq = pulses.make(str(mine.get("protocol") or ""), mine.get("sequence"), times,
-                                  pulses.delays_of(inst) if inst is not None else {})
+                delays = {str(k): float(v) for k, v in (kept.get("delays") or {}).items()}
+                seq = pulses.parse(kept["sequence"]).build(times, delays) if kept.get("sequence") else \
+                    pulses.make(str(mine.get("protocol") or ""), None, times, delays)
                 edges = pulses.describe(seq).split("\n")[1:]   # every edge, and what to look at twice
                 w, h, ops, _ = pulses._layout(seq)   # the diagram show_sequence and the run's card draw
             except Exception:   # the words above say what was set; a timing is a convenience

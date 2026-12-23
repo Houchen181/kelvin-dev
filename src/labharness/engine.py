@@ -197,8 +197,7 @@ class RunEngine:
             values = measuring.get(name) if isinstance(measuring.get(name), dict) else {}
             if inst.card.kind != "pulse-generator" or "protocol" not in inst.card.params:
                 continue
-            playing = values.get("running") in (True, 1, "1", "on", "ON", "true") or \
-                any(a.instr == name and a.param == "running" for a in plan.axes)
+            playing = self._plays(name, values, plan)
             written = str(values.get("sequence") or pulses.NONE).strip().lower() not in (pulses.NONE, "")
             if playing and not written and isinstance(values.get("protocol"), str):
                 out["protocol"] = values["protocol"].strip().lower()
@@ -211,6 +210,32 @@ class RunEngine:
             guards.update(g.key for g in inst.guards(spec.name))
         if guards:
             out["guards"] = sorted(guards)
+        return out
+
+    @staticmethod
+    def _plays(name: str, values: Dict[str, Any], plan: Plan) -> bool:
+        """Whether a pulse generator plays while the run measures: running then, or a loop of the plan's runs it."""
+        return values.get("running") in (True, 1, "1", "on", "ON", "true") or \
+            any(a.instr == name and a.param == "running" for a in plan.axes)
+
+    def played(self, plan: Plan, measuring: Dict[str, Any]) -> Dict[str, Any]:
+        """What each pulse generator the run plays played that the lab may change after it, kept with the run for
+        its reports (Collector._timing): its channels' delays and its written sequence. A report drew them as they
+        were when it was made: one made after the sequence was edited showed edges the run never played (review,
+        2026-12-22). measuring: as measured_with's."""
+        out: Dict[str, Any] = {}
+        for name, inst in self.lab.instruments.items():
+            values = measuring.get(name) if isinstance(measuring.get(name), dict) else {}
+            if not pulses.is_generator(inst) or not self._plays(name, values, plan):
+                continue
+            try:   # one whose sequence can't be looked up: its reports go without its timing
+                kept: Dict[str, Any] = {"delays": pulses.delays_of(inst)}
+                written = str(values.get("sequence") or pulses.NONE).strip().lower()
+                if written not in (pulses.NONE, ""):
+                    kept["sequence"] = pulses.program(written).source
+                out[name] = kept
+            except Exception:
+                continue
         return out
 
     def units(self, snapshot: Dict[str, Any]) -> Dict[str, str]:
@@ -1592,6 +1617,12 @@ class RunEngine:
                     known = self.measured_with(plan, measuring)
                 except Exception:   # what the analysis would like to know never stops a run
                     known = {}
+                try:
+                    played = self.played(plan, measuring)
+                except Exception:   # nor what its reports would like to draw
+                    played = {}
+                if played:
+                    known["played"] = played
                 rec.note(held=self.held(plan, measuring),
                          setup={"%s.%s" % (s.instr, s.param): s.value for s in plan.setup}, **known)
                 fixed: Dict[str, Any] = {}   # what sets: works out from no loop: set once, kept on every point
