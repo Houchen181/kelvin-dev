@@ -73,6 +73,37 @@ def test_nothing_away_is_never_said_of_an_instrument_kelvin_did_not_read(tmp_pat
     assert "not known (not read now): smu.output" in line
 
 
+def test_the_verdict_never_reads_an_instrument_a_run_holds_by_its_values_from_before(tmp_path):
+    """Review: during a run lab_status said "nothing is away from safe now" from smu's kept values (output off, read
+    before the run's setup switched it on), while the source was on at 150 mV: an instrument not read now is not
+    known, never all clear."""
+    import threading
+    rt = runtime(tmp_path)
+    rt.lab_status()                                                          # kept: smu's output off
+    holding, done = threading.Event(), threading.Event()
+
+    def run():                                                               # a run's setup, holding smu
+        with rt.lock:
+            with rt.lock.only(["smu"]):
+                rt.lab.instruments["smu"].write("output", True)
+                rt.lab.instruments["smu"].write("V", 0.15)
+                holding.set()
+                done.wait(10)
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    try:
+        assert holding.wait(10)
+        status = rt.lab_status()
+        assert "smu (not read now: it is in use" in status
+        line = away_line(status)
+        assert not line.startswith("nothing is away from safe now: no output reaches the sample, and no set point, "
+                                   "field or position is away from its safe value;"), line
+        assert "by what Kelvin could read; not known (not read now): smu;" in line
+    finally:
+        done.set()
+        worker.join(10)
+
+
 # ------------------------------------------------------------------- F143: the old after-stop card and alarm
 
 def test_an_old_alarm_and_the_after_stop_card_say_when_they_are_from_and_what_they_are(tmp_path):

@@ -2233,9 +2233,13 @@ class LabRuntime:
         unknown: List[str] = []
         with self._status_lock:
             status = dict(self._status)
+            held = set(self._status_held)
         for name, inst in sorted(self.lab.instruments.items(),
                                  key=lambda kv: not protection.applies_to_sample(kv[1].card)):
             if not inst.enabled or not inst.card.drives:
+                continue
+            if name in held:   # not read now (a run's, its bus busy or hung): its kept values may predate the run's
+                unknown.append(name)   # setup (an output kept off that the run switched on): never an all-clear
                 continue
             values = status.get(name) or {}
             hows = {n for p in inst.card.drives for n in (p.rate_param, p.range_param, p.autorange_param,
