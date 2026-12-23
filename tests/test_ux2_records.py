@@ -87,6 +87,16 @@ def test_a_field_still_ramping_down_is_said_to_have_moved_never_held(rt):
     assert any("magnet.B_actual moved" in i for i in part.issues) and "no problems found" not in part.assessment
 
 
+def test_a_field_still_ramping_down_is_said_to_have_moved_when_the_setup_sets_its_rate(rt):
+    """Review: the same gate sweep with magnet.rate in its setup kept no field in held and no drift, warnings []."""
+    assert "approved" in rt.set("magnet", "B", 0.48)
+    rt.bring_to_safe(by="Folake")
+    run = run_id(rt.run(GATE_SWEEP.replace("setup: {", "setup: {magnet.rate: 0.1, ")))
+    meta = meta_of(rt, run)
+    assert set(meta.get("drifted") or {}) == {"magnet.B_actual"} and "magnet.B_actual" not in meta["held"], meta
+    assert any(w.startswith("magnet.B_actual moved ") for w in meta["warnings"]), meta["warnings"]
+
+
 def test_a_reading_a_plans_setup_changed_is_no_condition_read_before_it():
     """With the drift check: a set point the setup changed takes its reading away from where the run's start read
     it, so that start value is never held (nor said to have moved while it measured)."""
@@ -106,8 +116,35 @@ def test_a_reading_a_plans_setup_changed_is_no_condition_read_before_it():
     assert engine.drifted(plan, held, start, end, False) == {}   # within magnet.B's 1 mT
     end["magnet"]["B_actual"] = 0.002
     assert engine.drifted(plan, held, start, end, False) == {"magnet.B_actual": "0 T → 2 mT"}
-    after = load_plan("plan: f\nsweep: {smu.V: {from: 0, to: 1, step: 1}}\nmeasure: [smu.I]\nafter: {magnet.B: 0}\n")
+    after = load_plan("plan: f\nsweep: {smu.V: {from: 0, to: 1, step: 1}}\nmeasure: [smu.I]\nafter: {magnet.B: 0.5}\n")
     assert engine.drifted(after, held, start, end, False) == {}   # its after: may have moved it
+    after = load_plan("plan: f\nsweep: {smu.V: {from: 0, to: 1, step: 1}}\nmeasure: [smu.I]\nafter: {magnet.B: 0}\n")
+    assert set(engine.drifted(after, held, start, end, False)) == {"magnet.B_actual"}   # where it was: not its after:
+
+
+def test_a_setup_that_moves_no_readings_own_drive_keeps_it_held_and_checked():
+    """Review: a setup that set magnet.rate, or heater_range off (YAML's False) with the heater off already, took
+    the field and the temperature off held, and so off the drift check: magnet.B_actual went 460 → 421 mT under
+    Adeyemi's gate sweep (setup {magnet.rate: 0.1, smu.output: true}) and nothing in its record said so."""
+    from labharness.engine import RunEngine
+    from labharness.plans import load_plan
+    from simlab import build_virtual_lab
+    from labharness import SafetyGate, ScriptedApprover
+    engine = RunEngine(SafetyGate(build_virtual_lab(seed=1), ScriptedApprover([])))
+    plan = load_plan("plan: g\nsetup: {magnet.rate: 0.1, tc.heater_range: off, smu.output: true}\nsweep: {smu.V: "
+                     "{from: 0, to: 1, step: 1}}\nmeasure: [smu.I]\n")
+    start = {"tc": {"heater_range": "off", "setpoint": 1.6, "T_sample": 1.6},
+             "magnet": {"B": 0.0, "rate": 0.2, "B_actual": 0.46}}
+    measuring = {"tc": {"heater_range": False, "setpoint": 1.6, "T_sample": 1.6},
+                 "magnet": {"B": 0.0, "rate": 0.1, "B_actual": 0.46}}
+    held = engine.held(plan, measuring, start)
+    assert held.get("magnet.B_actual") == "460 mT" and held.get("tc.T_sample") == "1.6 K", held
+    end = {"tc": {"heater_range": "off", "setpoint": 1.6, "T_sample": 1.6},
+           "magnet": {"B": 0.0, "rate": 0.1, "B_actual": 0.421}}
+    assert engine.drifted(plan, held, start, end, False) == {"magnet.B_actual": "460 mT → 421 mT"}
+    assert engine.moved_readings(load_plan("plan: w\nsetup: {tc.setpoint: 1.6, magnet.B: 0.2}\nsweep: {smu.V: "
+                                           "{from: 0, to: 1, step: 1}}\nmeasure: [smu.I]\n").setup, start) \
+        == {"magnet.B_actual"}
 
 
 # ------------------------------------------------------------------ F019: a setting as it was set

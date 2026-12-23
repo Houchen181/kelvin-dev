@@ -10,7 +10,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import expr, frames, pulses, techniques
 from ._version import __version__
@@ -155,12 +155,34 @@ class RunEngine:
             return None
         return "%s.%s" % (axis.instr, readback) if readback else None
 
+    def moved_readings(self, steps: List[Step], was: Dict[str, Any]) -> Set[str]:
+        """The readings (instr.param) whose own drive these steps take away from where `was` (a snapshot) had it:
+        tc.setpoint 1.6 → 10 K moves tc.T_sample. Compared as the card reads them: magnet.rate moves no reading, nor
+        a heater_range `off` (YAML's False) that was "off" already; both once took the reading off held."""
+        out: Set[str] = set()
+        for s in steps:
+            try:
+                inst, spec = self.lab.resolve(s.key)
+            except (KeyError, ValueError):
+                continue
+            if not spec.readback:
+                continue
+            values = was.get(inst.name) if isinstance(was.get(inst.name), dict) else {}
+            try:
+                a, b = spec.coerce(s.value), spec.coerce(values.get(spec.name))
+                same = abs(a - b) <= max(spec.tol or 0.0, 1e-9 * max(abs(a), abs(b))) if spec.numeric else a == b
+            except Exception:   # not read (an error, none): it may have moved
+                same = False
+            if not same:
+                out.add("%s.%s" % (inst.name, spec.readback))
+        return out
+
     def held(self, plan: Plan, snapshot: Dict[str, Any], before: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
         """The conditions a run was taken in, with units: every drive away from its safe value that the plan
         doesn't sweep, and the temperature and field readings (for the run's card and catalog), never the reading a
         swept drive's readback follows (a set point swept 10 to 300 K held T_sample at its start, 1.6 K: Okafor,
-        2026-12-22). before: the lab as the run started, before its setup; a reading on an instrument the setup
-        changed was read before that change, so it is no condition the run measured in."""
+        2026-12-22). before: the lab as the run started, before its setup; a reading whose own drive the setup
+        moved was read before that move, so it is no condition the run measured in."""
         swept = {a.key for a in plan.axes} | {self.followed(a) for a in plan.axes if a.kind == "ramp"} \
             | {k for k, _ in plan.swept_settings()}
         for key in list(swept):
@@ -170,13 +192,12 @@ class RunEngine:
                 continue
             if spec.readback:
                 swept.add("%s.%s" % (inst.name, spec.readback))
+        moved = self.moved_readings(plan.setup, before) if before is not None else set()
         out: Dict[str, str] = {}
         for name, values in (snapshot or {}).items():
             inst = self.lab.instruments.get(name)
             if inst is None or not isinstance(values, dict):
                 continue
-            was = (before or {}).get(name)
-            set_up = before is not None and isinstance(was, dict) and was != values
             for pname, v in values.items():
                 key = "%s.%s" % (name, pname)
                 if key in swept or isinstance(v, (list, dict)) or v is None:
@@ -184,7 +205,7 @@ class RunEngine:
                 try:
                     spec = inst.spec(pname)
                     if (spec.is_drive and spec.distance(v) > 0) or (not spec.is_drive and spec.unit in ("K", "T")
-                                                                    and not set_up):
+                                                                    and key not in moved):
                         out[key] = spec.show(v)
                 except Exception:
                     continue
@@ -195,16 +216,17 @@ class RunEngine:
         """The readings held() kept from the run's start (a temperature, a field) that its end shows moved: {key:
         "479.8 mT → 406.2 mT"}. A field still ramping down after Bring to safe was "held" at its start value through
         a gate sweep that took it 150 mT lower (Adeyemi, 2026-12-22). Moved means by more than the tolerance of the
-        drive it reads back (magnet.B's 1 mT, tc.setpoint's 50 mK) and 1 % of the reading. A reading on an instrument
-        the plan's after: or a stop's clean-up changed is left out: that, not the run, may have moved it."""
-        skip = {s.instr for s in plan.after}
-        if aborted:
-            skip |= {k.split(".")[0] for k in self.drive_values(plan)} | {s.instr for s in plan.on_abort or []}
+        drive it reads back (magnet.B's 1 mT, tc.setpoint's 50 mK) and 1 % of the reading. Left out: a reading whose
+        own drive the plan's after: moved, or on an instrument a stop's clean-up changed: that, not the run, may have
+        moved it."""
+        skip = self.moved_readings(plan.after, start)
+        cleaned = {k.split(".")[0] for k in self.drive_values(plan)} | {s.instr for s in plan.on_abort or []} \
+            if aborted else set()
         out: Dict[str, str] = {}
         for key in held:
             name, _, pname = key.partition(".")
             inst = self.lab.instruments.get(name)
-            if inst is None or name in skip:
+            if inst is None or key in skip or name in cleaned:
                 continue
             a, b = (start.get(name) or {}).get(pname), (end.get(name) or {}).get(pname)
             if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in (a, b)):
