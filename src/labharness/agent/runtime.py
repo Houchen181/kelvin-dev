@@ -167,6 +167,15 @@ class _Either:
         return any(a.covers(value) for a in self.each)
 
 
+def _when(iso: Any) -> str:
+    """An ISO time as lab_status says it: 19:57 today, 2026-12-21 19:57 another day; "" for none."""
+    try:
+        t = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return ""
+    return t.strftime("%H:%M" if t.date() == datetime.now().date() else "%Y-%m-%d %H:%M")
+
+
 def _plain(value: Any) -> str:
     """A value as a block shows it: 0.6, 2e-06, text as it is, a list as written."""
     if isinstance(value, float):
@@ -2171,8 +2180,14 @@ class LabRuntime:
             except Exception:   # never a reason the look at the lab fails
                 pass
             lines += self.monitor.lines()   # alarms on, and those that cleared before anyone said Got it
-            after = "AFTER THE STOP" if (self.incident or {}).get("kind") == "stop" else "AFTER KELVIN RESTARTED"
-            lines += ["%s (the person sees this in the portal until they dismiss it): %s" % (after, line)
+            stop = (self.incident or {}).get("kind") == "stop"
+            after = "AFTER THE STOP" if stop else "AFTER KELVIN RESTARTED"
+            at = _when((self.incident or {}).get("at"))
+            # when, and that it is the stop's own leftovers: a card from a stop hours ago read as the lab's state now,
+            # missing what later work had switched on (the line "away from safe now", below, has all of it)
+            lines += ["%s%s (the person sees this in the portal until they dismiss it%s): %s%s"
+                      % (after, " at %s" % at if at else "", " or press Bring to safe" if stop else "",
+                         "of what it left on, " if stop else "", line)
                       for line in self.incident_lines()]
             if self.hands:
                 lines.append("HANDS ON THE SAMPLE: %s is handling it (since %s); every drive stays at safe until a "
@@ -2183,6 +2198,7 @@ class LabRuntime:
                 lines.append("not reviewed by a person yet (Kelvin added it or drafted its card): %s. Every output "
                              "change on %s asks the person, auto mode included" % (", ".join(unsure),
                                                                                   "it" if len(unsure) == 1 else "them"))
+            lines.append(self._away_line())
             lines += self._status_lines()
             if self.lab.config.names:   # the lab's own names (its Special Measure channels): plans may use them
                 shown = ["%s = %s" % kv for kv in sorted(self.lab.config.names.items())]
@@ -2192,9 +2208,73 @@ class LabRuntime:
             lines += self._programs_here()
             lines.append("data folder: %s (runs/<run id>/run.h5, catalog.sqlite, reports/, events.jsonl)"
                          % self.data_dir)
-            lines.append("* = drive away from its safe value")
             return "\n".join(lines)
         return run()
+
+    def _away_line(self) -> str:
+        """lab_status's verdict, above the instruments' values: what is away from safe now (_away_now), and what the *
+        on those values marks. A PI read the stars as the lab's state: a field still at 326 mT after Bring to safe had
+        none (its set point was 0 T), while a set point whose heater was off and a rate were starred."""
+        away, unknown = self._away_now()
+        stars = ("a * below marks each setting away from its safe value, also one that acts on nothing now (a rate, a "
+                 "current limit, a level whose output is off), and a set point's reading still away from safe")
+        said = ("away from safe now: %s" % ", ".join(away)) if away else (
+            "nothing is away from safe now: no output reaches the sample, and no set point, field or position is away "
+            "from its safe value" + (" by what Kelvin could read" if unknown else ""))
+        return "%s%s; %s" % (said, "; not known (not read now): %s" % ", ".join(unknown) if unknown else "", stars)
+
+    def _away_now(self) -> Tuple[List[str], List[str]]:
+        """What is away from safe by the values lab_status just read (_status: nothing is asked again), as left_on says
+        it after a stop: each output that reaches the sample with its levels, then a field, a temperature, a position,
+        also one set to safe whose reading is still away (a field ramping down). Not how a drive is applied (a rate, a
+        range, a current limit), nor a level whose switch is off. And the drives it couldn't tell, by name: never
+        "nothing is on" for an instrument it didn't read."""
+        away: List[str] = []
+        unknown: List[str] = []
+        with self._status_lock:
+            status = dict(self._status)
+        for name, inst in sorted(self.lab.instruments.items(),
+                                 key=lambda kv: not protection.applies_to_sample(kv[1].card)):
+            if not inst.enabled or not inst.card.drives:
+                continue
+            values = status.get(name) or {}
+            hows = {n for p in inst.card.drives for n in (p.rate_param, p.range_param, p.autorange_param,
+                                                          p.current_limit) if n}
+            told: List[str] = []   # those of its drives that tell where it is
+            unread: List[str] = []
+            for spec in inst.card.drives:
+                if spec.name in hows or spec.type in ("str", "trace", "image") or \
+                        (spec.get_cmd is None and spec.name not in values):
+                    continue
+                told.append(spec.name)
+                v = values.get(spec.name)
+                if v is None or isinstance(v, str) and v.startswith("ERROR"):
+                    unread.append("%s.%s" % (name, spec.name))
+                    continue
+                there = values.get(spec.readback) if spec.readback and spec.ramp == "instrument" else None
+                try:
+                    if spec.distance(v) == 0 and not reading_away(spec, there):
+                        continue
+                    switch = self.gate._switch_of(inst, spec)
+                    state = values.get(switch.name) if switch is not None else None
+                    if state is not None and not (isinstance(state, str) and state.startswith("ERROR")) and \
+                            switch.distance(state) == 0:
+                        continue   # its switch is off: it doesn't reach the sample (one not read: it may)
+                except (TypeError, ValueError):
+                    unread.append("%s.%s" % (name, spec.name))
+                    continue
+                text = "%s.%s %s" % (name, spec.name, spec.show(v))
+                if spec.readback and spec.readback in values and spec.readback in inst.card.params:
+                    reading = values[spec.readback]
+                    if not (isinstance(reading, str) and reading.startswith("ERROR")):
+                        text += " (%s %s)" % (spec.readback, inst.card.params[spec.readback].show(reading))
+                away.append(text)
+            unknown += [name] if told and len(unread) == len(told) else unread   # none read: the instrument, once
+        for name in list(self.lab.switched_off) + list(self.lab.unavailable):   # Kelvin sends them nothing
+            inst = self.lab.instruments.get(name)
+            if inst is not None and inst.card.drives and name not in unknown:
+                unknown.append(name)
+        return away, unknown
 
     def _programs_here(self) -> List[str]:
         """Makers' programs on this computer that Kelvin drives as instruments, not yet in the lab: told once to each
@@ -2215,9 +2295,11 @@ class LabRuntime:
         if ("program", "lightfield") in told:
             return []
         told.add(("program", "lightfield"))
-        return ["LightField is installed here (%s): Kelvin drives its camera and spectrograph as an instrument, not "
+        # whom it concerns, said: a microwave lab's researchers read it as about their lab (a note about this computer)
+        return ["LightField is installed here (%s), Princeton Instruments' camera and spectrograph software, and no "
+                "instrument of this lab uses it. Only for a lab with that camera: Kelvin drives it as an instrument, not "
                 "through its window: add_instrument with address lightfield:// (or lightfield://<experiment>) and "
-                "card princeton/lightfield" % folder]
+                "card princeton/lightfield; a lab without it can leave this" % folder]
 
     def _protection_lines(self) -> List[str]:
         m = self.sample_held()
@@ -2257,6 +2339,8 @@ class LabRuntime:
             card = self.lab.instruments[name].card
             held = self._status_held.get(name)   # not read now: its latest values, each with how old it is
             kept = self._kept(name) if held else {}
+            # a set point's reading still away from safe is starred too: "B 0 T, B_actual 326.3 mT" had no star at all
+            ramps = {s.readback: s for s in card.drives if s.readback and s.ramp == "instrument"}
             parts = []
             for pname, v in values.items():
                 spec = card.params.get(pname)
@@ -2265,7 +2349,8 @@ class LabRuntime:
                 if isinstance(v, str) and v.startswith("ERROR"):
                     parts.append("%s ERROR" % pname)
                     continue
-                parts.append("%s %s%s%s" % (pname, spec.show(v), "*" if spec.is_drive and spec.distance(v) > 0 else "",
+                star = spec.is_drive and spec.distance(v) > 0 or pname in ramps and reading_away(ramps[pname], v)
+                parts.append("%s %s%s%s" % (pname, spec.show(v), "*" if star else "",
                                             " (%s %s ago)" % (kept[pname][2], _dur(time.time() - kept[pname][1]))
                                             if pname in kept else ""))
             if held:

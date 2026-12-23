@@ -488,8 +488,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=READ, structured_output=False)
     def lab_status() -> str:
-        """Every instrument's current values. * marks drives away from their safe value. An instrument a run (or
-        another change in progress) uses isn't asked meanwhile: its latest values, with how old each is."""
+        """Every instrument's current values, after a line that says what is away from safe now (what reaches the
+        sample, then a field, a temperature or a position by its reading) or that nothing is. * marks each setting away
+        from its safe value, also one that acts on nothing now (a rate, a level whose output is off). An instrument a
+        run (or another change in progress) uses isn't asked meanwhile: its latest values, with how old each is."""
         return at_most("the lab's instruments", rt.lab_status)
 
     @server.tool(annotations=READ, structured_output=False)

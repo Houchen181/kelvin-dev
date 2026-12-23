@@ -420,8 +420,12 @@ class Monitor:
     def lines(self, most: int = 5) -> List[str]:
         """The alarms a person should hear of, for lab_status and the watches tool: those on, then the latest that went
         up and cleared while nobody looked (at most `most` of them, and how many more)."""
-        out = ["ALARM: %s%s%s" % (a.text, " (%s)" % "; ".join(a.actions) if a.actions else "",
-                                  " (%d times)" % a.count if a.count > 1 else "") for a in self.active()]
+        # when it went up, and why a latched one is still here: a wait that gave up hours before topped every
+        # lab_status, after the queue had gone on and ended cleanly, with nothing to say it was old
+        out = ["ALARM: %s%s%s; up since %s%s" % (
+            a.text, " (%s)" % "; ".join(a.actions) if a.actions else "", " (%d times)" % a.count if a.count > 1 else "",
+            _at(a.raised), ", and it stays until a person says Got it (the portal's notice row), whatever the readings "
+            "do now" if a.latched else "") for a in self.active()]
         unseen = self.unseen()
         out += ["ALARM (cleared, nobody has said Got it yet): %s" % a.line() for a in unseen[:most]]
         if len(unseen) > most:

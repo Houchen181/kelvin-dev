@@ -1,0 +1,110 @@
+"""Ten simulated researchers on Kelvin 0.3.59 (2026-12-22), second round, on lab_status, the wording of Hands on the
+sample and Bring to safe, kelvin_help's retrieval, docs/safety.md and tool argument names: a field still ramping down
+after Bring to safe with no mark, stars read as the lab's state, a stale after-stop card and an old alarm on top of
+every lab_status, a host program's note in a microwave lab, a field "that doesn't touch the sample", one refusal
+repeated for each drive, a laser question kelvin_help didn't answer, a dense safety.md, and save_sequence's argument."""
+import re
+
+import pytest
+
+from labharness import ScriptedApprover
+from simlab import build_virtual_lab
+
+
+def runtime(tmp_path, answers=(), lab=None):
+    pytest.importorskip("mcp")
+    from labharness.agent.runtime import LabRuntime
+    return LabRuntime(lab or build_virtual_lab(seed=1), ScriptedApprover(list(answers) or [True] * 50),
+                      tmp_path / "data", None)
+
+
+def away_line(status):
+    """lab_status's verdict line: what is away from safe now, or that nothing is."""
+    [line] = [x for x in status.splitlines() if x.startswith(("away from safe now: ", "nothing is away from safe now"))]
+    return line
+
+
+# ------------------------------------------------------------------- F035, F064, F121: what is away from safe now
+
+def test_a_field_still_ramping_down_after_bring_to_safe_is_said_and_starred(tmp_path):
+    """F035, Prof. Adeyemi: two minutes after Bring to safe said "still on: magnet.B 0 T (B_actual 480 mT)", lab_status
+    showed "magnet: B 0 T, rate 0.2 T/min*, B_actual 326.3 mT" with no star and no "still on" line, as Bring to safe
+    had closed the after-stop card."""
+    rt = runtime(tmp_path)
+    assert rt.gate.set("magnet", "B", 0.5).ok
+    said = rt.bring_to_safe("Folake (portal)")
+    assert said[-1].startswith("still on: magnet.B 0 T (B_actual ") and rt.incident is None   # the card is gone
+    status = rt.lab_status()
+    field = re.search(r"B_actual (\d+(\.\d+)?) mT", status).group(0)
+    assert away_line(status).startswith("away from safe now: magnet.B 0 T (%s)" % field)
+    [magnet] = [x for x in status.splitlines() if x.startswith("magnet: ")]
+    assert field + "*" in magnet and "B 0 T," in magnet                     # the reading is away, its set point at safe
+
+
+def test_the_stars_are_explained_above_the_values_and_settings_that_act_on_nothing_are_not_the_labs_state(tmp_path):
+    """F064, Prof. Adeyemi, and F121, Mei: a PI asking "is anything away from safe?" saw "setpoint 1.6 K*" with the
+    heater off, "compliance_I 100 µA*" with the output off and "rate 0.2 T/min*", but no star on a field still at
+    326 mT; a beginner had no verdict at all, and the stars were explained only on the last line."""
+    rt = runtime(tmp_path)
+    status = rt.lab_status()
+    lines = status.splitlines()
+    line = away_line(status)
+    assert line.startswith("nothing is away from safe now: no output reaches the sample")
+    assert "a * below marks each setting away from its safe value, also one that acts on nothing now" in line
+    assert lines.index(line) < lines.index(next(x for x in lines if x.startswith("smu: ")))   # above the values
+    assert "compliance_I 100 µA*" in status and "setpoint 1.6 K*" in status and "rate 0.2 T/min*" in status
+    assert not lines[-1].startswith("* = ")                                  # no longer only at the bottom
+    assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 0.3).ok
+    assert rt.gate.set("tc", "heater_range", "low").ok
+    line = away_line(rt.lab_status())
+    assert line.startswith("away from safe now: smu.V 300 mV, smu.output on, tc.heater_range low, tc.setpoint 1.6 K")
+    for setting in ("compliance_I", "magnet.rate", "vna.power"):              # how a drive is applied, or its RF off
+        assert setting not in line.partition(";")[0]
+
+
+def test_nothing_away_is_never_said_of_an_instrument_kelvin_did_not_read(tmp_path):
+    """The verdict never says "nothing is on" for drives it couldn't read: those are named as not known."""
+    rt = runtime(tmp_path)
+    rt.lab_status()
+    with rt._status_lock:
+        rt._status["smu"] = dict(rt._status["smu"], output="ERROR: no answer")
+    line = away_line("\n".join([rt._away_line()]))
+    assert line.startswith("nothing is away from safe now") and "by what Kelvin could read" in line
+    assert "not known (not read now): smu.output" in line
+
+
+# ------------------------------------------------------------------- F143: the old after-stop card and alarm
+
+def test_an_old_alarm_and_the_after_stop_card_say_when_they_are_from_and_what_they_are(tmp_path):
+    """F143, Tomás: hours after a wait gave up at 12 K and a Stop, the queue later finished cleanly, yet every
+    lab_status still began with the alarm and "AFTER THE STOP ... still on: tc.heater_range medium, tc.setpoint 2 K",
+    with nothing saying how old either was, while lockin.amplitude 10 mV (switched on later) wasn't on the card."""
+    rt = runtime(tmp_path)
+    rt.monitor.from_gate("stall", "tc.setpoint", "tc.setpoint: T_sample has not got closer to 12 K for 10.0 min")
+    assert rt.gate.set("tc", "heater_range", "low").ok
+    rt.incident = {"kind": "stop", "at": "2026-12-22T19:57:03", "by": "agent", "outputs": [],
+                   "on": ["tc.heater_range low"], "away": [], "runs": [], "queue": [], "alarms": [], "watches": {},
+                   "unattended": False, "safe": []}
+    assert rt.gate.set("lockin", "amplitude", 0.01).ok                       # switched on after the stop
+    status = rt.lab_status()
+    [alarm] = [x for x in status.splitlines() if x.startswith("ALARM: ")]
+    assert re.search(r"; up since \d\d:\d\d, and it stays until a person says Got it", alarm)
+    [card] = [x for x in status.splitlines() if x.startswith("AFTER THE STOP")]
+    assert re.match(r"AFTER THE STOP at (2026-12-22 )?19:57 \(the person sees this in the portal until they dismiss "
+                    r"it or press Bring to safe\): of what it left on, still on: tc.heater_range low$", card)
+    assert "lockin.amplitude 10 mV" in away_line(status)                    # the whole picture is the verdict's
+
+
+# ------------------------------------------------------------------- F130, F121: the LightField note says whom it concerns
+
+def test_the_lightfield_note_says_it_concerns_only_a_lab_with_that_camera(tmp_path, monkeypatch):
+    """F130, Priya, and F121, Mei: lab_status in a microwave lab ended with "LightField is installed here ...: Kelvin
+    drives its camera and spectrograph as an instrument", which meant nothing to them (a note about this computer)."""
+    rt = runtime(tmp_path)
+    monkeypatch.setattr("labharness.lightfield.root", lambda: str(tmp_path / "LightField"))
+    monkeypatch.setattr("labharness.agent.runtime.sys.platform", "win32")
+    status = rt.lab_status()
+    assert "LightField is installed here" in status
+    assert "Princeton Instruments' camera and spectrograph software" in status
+    assert "no instrument of this lab uses it. Only for a lab with that camera" in status
+    assert "a lab without it can leave this" in status
