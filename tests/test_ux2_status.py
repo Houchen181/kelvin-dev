@@ -173,3 +173,22 @@ def test_kelvin_help_sends_a_question_about_this_labs_laser_to_its_own_rules(tmp
     assert "describe_instrument" not in ask_help(rt, "review a draft card").split("\n\n")[0]   # no instrument named
     rules = rt.describe("laser")
     assert "auto: never" in rules and "a lab watch sets it off when tc.T_sample is above 20 K" in rules
+
+
+# ------------------------------------------------------------------- F136: safety.md in short
+
+def test_safety_md_opens_with_the_rules_in_short_and_says_guards_are_read_while_a_drive_moves():
+    """F136, Sam: safety.md is accurate but dense, its rules' bullets 300 words and more; learning that a guard is read
+    only while its drive moves (and that a lab watch is what watches all the time) took long paragraphs."""
+    from pathlib import Path
+    from labharness import guide
+    text = (Path(__file__).resolve().parents[1] / "docs" / "safety.md").read_text(encoding="utf-8")
+    short = text.split("## In short", 1)[1].split("\n## ", 1)[0]
+    assert text.index("## In short") < text.index("## The rules")
+    bullets = [b for b in short.split("\n- ")[1:] if b.strip()]
+    assert len(bullets) >= 5 and all(len(b.split()) <= 90 for b in bullets)
+    assert "A guard is read while its drive moves away from safe" in short
+    assert "Once the drive sits still, its guard isn't read" in short
+    found = guide.search("Is a guard checked continuously, or only while its own drive ramps?")
+    assert found.startswith("[safety.md › Safety › In short"), found[:200]
+

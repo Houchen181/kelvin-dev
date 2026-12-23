@@ -12,6 +12,17 @@ Every command Kelvin sends goes through one safety gate, whoever asks for it: Ke
 | Auto mode | Under the message box | Off at every start; once a PIN is set, only with it ([below](#auto-mode)) |
 | **Lab config history…**, **Where my notifications go** | Settings → **Instruments** | Every change, with who made it; each widening one sent to the owner ([below](#the-lab-configs-history)) |
 
+## In short
+
+The main rules; [The rules](#the-rules) below have every detail.
+
+- **Every command passes the gate,** whoever sends it. Reading and configuring go at once. A change that drives the sample harder (a drive away from its safe value) is checked against the limits and interlocks, then a person approves it on a card, unless the project envelope, a plan or queue a person approved, or auto mode covers it. `auto: never` in the lab config (a laser's, say) keeps auto mode off an instrument. Beyond a limit is refused, whoever asks.
+- **A guard is read while its drive moves away from safe:** at each step of a ramp, during a set point's wait, at every point of a plan's ramp. One past its limit sends the drive back to safe and switches its output off. Once the drive sits still, its guard isn't read: a lab watch or an interlock is what watches all the time.
+- **A lab watch reads its value every few seconds,** all the time, and raises an alarm when the value leaves its range. One in the lab config can also stop the running plan and send named drives to safe (a watch on the sample's temperature that switches a laser's emission off above 20 K).
+- **An interlock holds while its drive is away from safe:** a change that would break it is refused before it is made, and its condition is read every few seconds; when it fails, the running plan stops and the drive goes to safe.
+- **Stop** stops what runs, the queue and the open approvals; the drives a stopped plan touched go to safe (or hold where the lab config says), and Kelvin then says what is still on. **Bring to safe** sets every instrument to its card's safe values. **Hands on the sample** brings what applies something to the sample to safe, outputs off, and keeps every drive there until a person unlocks; temperature, field and positions stay as they are.
+- **Who may widen the lab:** wider limits, auto mode and unlocking **Hands on the sample** go by the lab owner's PIN and the roles (the table above).
+
 ## The rules
 
 Every command passes through the `SafetyGate`, both direct commands (`get`, `set`, `raw`) and the steps of a plan.
