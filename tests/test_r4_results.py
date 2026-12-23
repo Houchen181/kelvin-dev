@@ -504,11 +504,26 @@ def test_f114_repeated_measurements_with_other_plan_names_make_a_trend(tmp_path)
 def test_f129_a_two_page_report_fills_page_one(tmp_path):
     """Prof. Adeyemi (F129): her group-meeting PDF ended page 1 after the gate sweep's sentence, half empty, all its
     figures on page 2."""
+    from labharness.reports import pdf as P
     rt = lab(tmp_path)
     runs = adeyemi_runs(rt)
-    pages = pdf_pages(report_of(rt, rt.make_report(runs=runs, title="FA-hBN-07: gate and field sweeps (group "
-                                                   "meeting)", pages=2, summary=ADEYEMI_SUMMARY)))
-    assert len(pages) <= 2 and re.search(r"lockin\.X vs smu\.V", pages[0]), pages[0][-1200:]
+    path = report_of(rt, rt.make_report(runs=runs, title="FA-hBN-07: gate and field sweeps (group meeting)", pages=2,
+                                        summary=ADEYEMI_SUMMARY))
+    pages = pdf_pages(path)
+    assert len(pages) == 2 and re.search(r"lockin\.X vs smu\.V", "\n".join(pages)), pages
+    # where page 1's last line is (its header's span of times decides how much room the plots find): never a third
+    # of the page or more left empty while page 2 has plots
+    empty = P.BOTTOM - page_end(path, 0)
+    assert empty < (P.BOTTOM - P.TOP) / 3, (empty, pages[0][-600:])
+
+
+def page_end(path, k):
+    """How far down page k (from 0) its content goes, in points from the top, its foot left out."""
+    from labharness.reports import pdf as P
+    streams = [zlib.decompress(m.group(1)) for m in re.finditer(rb"stream\n(.*?)\nendstream", Path(path).read_bytes(),
+                                                               re.S)]
+    ys = [P.PAGE_H - float(y) for y in re.findall(rb"([-\d.]+) Td", streams[k])]
+    return max(y for y in ys if y <= P.BOTTOM)
 
 
 def test_f081_slide_titles_keep_units_and_material_names_as_written(tmp_path):
