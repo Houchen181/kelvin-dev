@@ -813,5 +813,14 @@ def test_safety_md_opens_with_one_short_page_and_keeps_its_incidents_apart():
     assert "[Why these rules](#why-these-rules)" in short and "\n## Why these rules\n" in text
     why = text.split("\n## Why these rules\n", 1)[1]
     rules = text.split("## The rules", 1)[1].split("\n## Why these rules\n", 1)[0]
-    for incident in ("A plan once warmed the sample to 24 K", "GPIB-USB adapter hung", "stopped answering once held"):
+    for incident in ("A plan once warmed the sample to 24 K", "GPIB-USB adapter hung", "stopped answering once held",
+                     # the rest the review of 0.3.62 found still inside the rules
+                     "`OUTP ON;SOUR:VOLT 30`", "on to 25 K past the 20 K", "stayed at -2.5 T", "13 minutes for 0 K",
+                     "swept through breakdown to 14 V", "warmed the sample to 30 K", "81 points, ~8 s", "77 s sweep",
+                     "went \"(envelope)\" unasked", "`SLVL?`", "`env['PYTHONPATH'] = ...`", "went to 5 V unasked",
+                     "12.05 V went unasked", "ten alarms in 90 s", "31 s at a time", "an interlock's reading tripped"):
         assert incident in why and incident not in rules, incident
+    # and no narrative of one is left in a rule: "… once went", "(before, … went through)"
+    told = re.findall(r"[^.;(]*\b(?:once (?:went|stayed|waited|raised|showed|tripped|warmed|heated|quoted|ran|said|"
+                      r"switched|asked|held|left|set its|undone)|was once|\(before, )[^.;)]*", rules)
+    assert told == [], told
