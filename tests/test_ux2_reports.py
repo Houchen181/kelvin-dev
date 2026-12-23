@@ -110,14 +110,15 @@ def test_a_read_back_of_what_a_plan_sets_is_left_out_of_its_key_numbers(tmp_path
     from labharness.reports.chart import picks
     from simlab import build_virtual_lab
     rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 5), tmp_path / "data")
+    plan = {"sweep": {"delay_ps": {"from": 0, "to": 5, "step": 1}}, "sets": {"stage.position": "25 + delay_ps / 6.67"},
+            "setup": {"magnet.B": 0.5, "smu.V": 1}}
+    assert sorted(rt._collector()._readbacks(plan)) == ["magnet.B_actual", "stage.position_actual"]
+    pytest.importorskip("numpy")   # the run's results are its analysis'
     out = rt.run(STAGED)
     run_id = re.search(r"run (\d{8}-\d{6}-gate_at_5mm)", out).group(1)
     run = rt._collector().run(run_id, [])
     assert [q for _, _, q in picks(run.results, run.guards)] and \
         all(q != "stage.position_actual" for _, _, q in picks(run.results, run.guards)), run.results
-    plan = {"sweep": {"delay_ps": {"from": 0, "to": 5, "step": 1}}, "sets": {"stage.position": "25 + delay_ps / 6.67"},
-            "setup": {"magnet.B": 0.5, "smu.V": 1}}
-    assert sorted(rt._collector()._readbacks(plan)) == ["magnet.B_actual", "stage.position_actual"]
 
 
 # ------------------------------------------------------------------ which plots a page limit keeps
