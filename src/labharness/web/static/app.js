@@ -1103,8 +1103,9 @@
   // on the Scan (showScan). Earlier runs are the Analysis pane's (openRun). 0.3.39's Schedule (the scans beside the
   // queue) stays on the page, never shown. A running run is polled from /api/live (so runs started by any agent show
   // up); once it ended the Scan shows its assessment, key results, plots with fits, table and Run again, till the next.
+  // heard: the run the lab state named last (its live view's run), undefined until the first poll
   const RUNS = { open: false, tabs: new Map(), active: null, polling: false, cache: new Map(), dismissed: new Set(),
-                 view: "scan", seqOpen: false, scanOpen: false };
+                 view: "scan", seqOpen: false, scanOpen: false, heard: undefined };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const etaText = (s) => (s ? " · about " + (s < 90 ? Math.max(1, Math.round(s)) + " s" : Math.round(s / 60) + " min") + " left" : "");
   const durText = (s) => (s < 90 ? Math.round(s) + " s" : s < 5400 ? (s / 60).toFixed(1) + " min" : (s / 3600).toFixed(1) + " h");
@@ -1253,6 +1254,15 @@
     setTabStatus(runTab(runId, plan), "running");
     showNewRun(runId, plan);
     pollLive();
+  }
+  // a run that started and ended between two looks at the lab (a short scan, a poll held up), never seen running: the
+  // Scan's run from now on, by the same rule. The Scan kept the run before it, as if the new one had never run
+  function noticeEnded(runId, plan) {
+    if (RUNS.tabs.has(runId) || RUNS.dismissed.has(runId)) return;
+    const tab = runTab(runId, plan);
+    setTabStatus(tab, "finishing");
+    loadFinal(tab);
+    showNewRun(runId, plan);
   }
   // a run the page hears of by itself (it started, or it ended before the Runs pane saw it): the Scan's run from now
   // on. While the pane shows the Sequence the Sequence stays, and Scan's dot says a run is on. Runs opens by itself only
@@ -5513,7 +5523,12 @@
       S.setupState = s.setup && s.setup.state;
       setupWait(s);
     });
-    part("the running run", () => { if (s.live && s.live.status === "running") noticeRun(s.live.run_id, s.live.plan); });  // e.g. a run an external agent started
+    part("the running run", () => {   // e.g. a run an external agent started; or one that ended since the last poll
+      const live = s.live || null, id = (live && live.run_id) || null;
+      if (live && live.status === "running") noticeRun(id, live.plan);
+      else if (id && RUNS.heard !== undefined && id !== RUNS.heard) noticeEnded(id, live.plan);   // not on loading
+      RUNS.heard = id;
+    });
     part("the queue", () => { queueFromState(s.queue); });
     part("the mounted device", () => { showMounted(s.mounted); });
     part("hands on the sample", () => { showHands(s.hands_on); });

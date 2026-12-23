@@ -1,0 +1,80 @@
+"""Ten simulated researchers on Kelvin 0.3.59's portal page (2026-12-22, second round), kept fixed: a run that started
+and ended between two of the page's polls takes its place in the Scan (the Scan kept the run before it); the scan
+editor's × gives Runs back the place the editor took; a message with no model opens Settings on Models saying why; an
+opened instrument row says its switch is Kelvin's connection, not an output; the unlock's words are a sentence; Hands on
+the sample names what was at safe already; a box typed into loses the mark of what it fixed at once, and a value with
+its unit is never marked as no number; an edited scan says "edited from" in the Scan's list."""
+import json
+from pathlib import Path
+
+import pytest
+
+import labharness
+from labharness import ScriptedApprover
+from simlab import build_virtual_lab
+from test_bughunt3_webui import H, JS, _between, _node, _scope, needs_node   # the page's own functions, in node
+
+STATIC = Path(labharness.__file__).parent / "web" / "static"
+SEQ_JS = (STATIC / "seq.js").read_text(encoding="utf-8")
+HTML = (STATIC / "index.html").read_text(encoding="utf-8")
+DOCS = Path(labharness.__file__).parents[2] / "docs"
+
+# what the stand-in DOM lacks for these: one element by a class or an attribute, an attribute taken off; h() itself
+MORE_DOM = r"""
+Element.prototype.querySelector = function (sel) {
+  const a = sel.match(/^\[([\w-]+)="([^"]*)"\]$/), c = sel.match(/^\.([\w-]+)$/);
+  return this.all().find((e) => (a ? e.getAttribute(a[1]) === a[2] : c ? e.classList.contains(c[1]) : false)) || null;
+};
+Element.prototype.removeAttribute = function (k) { delete this.attributes[k]; };
+const h = new Function("document", "Node", %s + "\nreturn h;")(document, Node);
+""" % json.dumps(H)
+
+
+def runtime(tmp_path):
+    pytest.importorskip("mcp")
+    from labharness.agent.runtime import LabRuntime
+    return LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 50), tmp_path / "data")
+
+
+# ------------------------------------------------------------------ F023, F048: the Scan's run is the one that ran last
+
+@needs_node
+def test_a_run_that_ended_between_two_polls_takes_its_place_in_the_scan(tmp_path):
+    """Jordan (F023, F048) ran "my first IV" again with smu.output on: the run took a fraction of a second, between
+    two of the page's looks at the lab, so it was never seen running, and the Runs pane kept showing the run before it
+    (Finished · 21 points · 20261222-195132, "No signal: smu.output was off"). A run the lab state names that the page
+    hasn't shown is now the Scan's, ended; on loading, the last run is only noted (no pane opens for an old run)."""
+    code = (_between(JS, "  function noticeRun(runId, plan) {", "  // a run the page hears of by itself")
+            + "function poll(s) {\n" + _between(JS, '    part("the running run", () => {', '    part("the queue", () => {')
+            + "}\n")
+    out = _node(tmp_path, """
+const RUNS = { tabs: new Map(), dismissed: new Set(), heard: undefined }, did = [];
+const runTab = (id, plan) => { const t = { runId: id, plan }; RUNS.tabs.set(id, t); did.push("tab " + id); return t; };
+""" + _scope(code, {"RUNS": "RUNS", "runTab": "runTab", "part": "(what, fn) => fn()",
+                    "setTabStatus": "(t, st) => did.push(t.runId + ' ' + st)",
+                    "loadFinal": "(t) => did.push('final ' + t.runId)",
+                    "showNewRun": "(id, plan) => did.push('show ' + id + ' ' + plan)",
+                    "pollLive": "() => did.push('poll live')"}, ["poll"]) + """
+const out = [];
+const look = (live) => { did.length = 0; k.poll({ live }); out.push(did.slice()); };
+look({ run_id: "A", plan: "old", status: "done" });             // loading: the last run, as it was
+look({ run_id: "A", plan: "old", status: "done" });
+look({ run_id: "B", plan: "my first IV", status: "done" });     // started and ended between two polls
+look({ run_id: "B", plan: "my first IV", status: "done" });
+look({ run_id: "C", plan: "iv", status: "running" });           // seen running: as before
+look({ run_id: "C", plan: "iv", status: "done" });
+RUNS.dismissed.add("D");
+look({ run_id: "D", plan: "put away", status: "done" });        // its x was pressed: never back
+look(null);
+look({ run_id: "E", plan: "first of a new data folder", status: "aborted" });
+console.log(JSON.stringify(out));
+""")
+    assert out[0] == [] and out[1] == []                                   # no old run pops up on loading
+    assert out[2] == ["tab B", "B finishing", "final B", "show B my first IV"]
+    assert out[3] == []
+    assert out[4] == ["tab C", "C running", "show C iv", "poll live"] and out[5] == []
+    assert out[6] == [] and out[7] == []
+    assert out[8] == ["tab E", "E finishing", "final E", "show E first of a new data folder"]
+    # noticeEnded shows it by the rule a run that starts follows: never a pane put away for it
+    ended = _between(JS, "  function noticeEnded(runId, plan) {", "  // a run the page hears of by itself")
+    assert "showNewRun(runId, plan);" in ended and "paneShow" not in ended and "toggleRuns" not in ended
