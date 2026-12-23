@@ -436,10 +436,14 @@ LONG = "plan: slow_long\nsweep: {smu.V: {from: 0, to: 0.5, points: 200}}\nsettle
 
 
 def plain(tmp_path, answers=20):
+    """A runtime on real time sped up 20x: a slow plan (LONG: 400 s) is still running when a test stops, skips or
+    pauses it, as a person's would be; on the simulated clock it could end first on a slow runner."""
     from labharness import ScriptedApprover
     from labharness.agent.runtime import LabRuntime
+    from labharness.clock import ScaledClock
     from simlab import build_virtual_lab
-    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * answers), tmp_path / "data")
+    rt = LabRuntime(build_virtual_lab(clock=ScaledClock(20), seed=1), ScriptedApprover([True] * answers),
+                    tmp_path / "data")
     rt.auto_report = "off"
     return rt
 
