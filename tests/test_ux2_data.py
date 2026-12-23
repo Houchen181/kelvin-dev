@@ -302,3 +302,25 @@ def test_a_figures_units_are_spelled_and_its_fits_share_one_legend_entry(rt, dra
     assert not any("lorentzian fit (peak)" in w for w in words) and "first lorentzian fit (peak)" in text
     _, text = datatools.plot_runs(rt, [{"run": a, "y": "smu.V / smu.I", "unit": "kOhm", "where": "smu.V > 0"}])
     assert "(kΩ)" in text and "kOhm" not in text, text
+
+
+# ------------------------------------------------------------------ F129: a trace's extremes; a run of a trace alone
+
+RES = ("plan: res\nsetup: {vna.rf: on, vna.f_start: 3.99e9, vna.f_stop: 4.01e9, vna.points: 2001}\n"
+       "sweep: {vna.power: {values: [-30]}}\nmeasure: [vna.S21]")
+
+
+def test_a_traces_extremes_are_said_at_their_frequency_and_a_trace_only_run_is_fitted_on_its_trace(rt):
+    """Priya: get_value vna.S21 said 'min -41.53 dB at #1852; max -14.13 dB at #999' (points, not frequencies), and
+    fit_run with no y on a run that measured only S21 said 'measured no scalar column: say y'."""
+    run = ran(rt, RES)
+    said = rt.get("vna", "S21")
+    m = re.search(r"min \S+ dB at (\d\.\d{5}) GHz \(#(\d+)\); max \S+ dB at (\d\.\d{5}) GHz \(#(\d+)\)", said)
+    assert m, said   # to the step between points: 10 kHz
+    assert float(m.group(1)) == pytest.approx(3.99 + 0.02 * int(m.group(2)) / 2000, abs=1e-5)
+    assert float(m.group(3)) == pytest.approx(3.99 + 0.02 * int(m.group(4)) / 2000, abs=1e-5)
+    assert "GHz (#" in rt.trace(run, 0, "vna.S21", 10).split("\n")[0]
+    _, text = datatools.fit_run(rt, run, "lorentzian", keep=False)
+    assert "vna.S21 vs frequency: lorentzian fit" in text and "say y" not in text, text
+    _, text = datatools.plot_runs(rt, [{"run": run}])
+    assert "vna.S21" in text and "say y" not in text, text

@@ -211,7 +211,8 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         keep = False
     else:
         src = Source(rt, run_id)
-        trace_y = (y or "").strip() in src.traces or (row is not None and not y and src.traces)
+        # a run that measured only a trace (Priya's S21): that trace, not "measured no scalar column: say y"
+        trace_y = (y or "").strip() in src.traces or (not y and src.traces and (row is not None or not src.scalars))
         if trace_y:
             yn = (y or "").strip() or src.traces[0]
             xv, yv, xu, yu, r = src.trace(yn, row)
@@ -479,7 +480,7 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         row = spec.get("row")
         unit_given = str(spec.get("unit") or y_unit or "")
         group = str(spec.get("group") or "").strip()
-        if (y and y in src.traces) or (row is not None and not y and src.traces):
+        if (y and y in src.traces) or (not y and src.traces and (row is not None or not src.scalars)):
             key = y or src.traces[0]
             named = str(spec.get("label") or ("%s %s" % (src.run_id, key) if several else key))
             if group:   # a curve per row

@@ -429,13 +429,27 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     return "%s %s%s" % (t, by + ": " if by and kind != "command" else "", text)
 
 
-def trace_summary(spec: ParamSpec, values: List[float]) -> str:
+def trace_summary(spec: ParamSpec, values: List[float], xs: Optional[Sequence[float]] = None, x_unit: str = "") -> str:
+    """A trace's length and its extremes, each where it is: at its x (a frequency, to the step between points) when
+    xs are known, and its point's number (Priya's S21 'min -41.53 dB at #1852' said no frequency)."""
     if not values:
         return "empty trace"
     lo = min(range(len(values)), key=values.__getitem__)
     hi = max(range(len(values)), key=values.__getitem__)
     u = " " + spec.unit if spec.unit else ""
-    return "%d points; min %s%s at #%d; max %s%s at #%d" % (len(values), num(values[lo]), u, lo, num(values[hi]), u, hi)
+
+    def at(i: int) -> str:
+        if not xs or len(xs) != len(values) or not all(isinstance(x, (int, float)) and math.isfinite(x) for x in
+                                                       (xs[0], xs[-1], xs[i])):
+            return "#%d" % i
+        from ..cards import si_parts
+        _, factor, shown = si_parts(float(xs[i]), x_unit)
+        step = abs(float(xs[-1]) - float(xs[0])) / max(1, len(xs) - 1) / factor
+        places = min(12, max(0, -int(math.floor(math.log10(step))))) if step > 0 else 4
+        return "%s %s (#%d)" % ("%.*f" % (places, float(xs[i]) / factor), shown, i) if shown else \
+            "%s (#%d)" % ("%.*f" % (places, float(xs[i]) / factor), i)
+    return "%d points; min %s%s at %s; max %s%s at %s" % (len(values), num(values[lo]), u, at(lo), num(values[hi]), u,
+                                                          at(hi))
 
 
 def _names_a_secret(address: str) -> Optional[str]:
@@ -2346,9 +2360,35 @@ class LabRuntime:
                 if r.ok:
                     self._keep(instrument, {parameter: r.value}, "read")
                 if r.ok and isinstance(r.value, list):
-                    return "%s.%s: %s" % (instrument, parameter, trace_summary(self._spec(r.target), r.value))
+                    spec = self._spec(r.target)
+                    with self._asked(instrument, parameter):
+                        xs, x_unit = self._trace_axis(instrument, spec, len(r.value))
+                    return "%s.%s: %s" % (instrument, parameter, trace_summary(spec, r.value, xs, x_unit))
                 return r.message
         return self._not_read(instrument, parameter, why)
+
+    def _trace_axis(self, instrument: str, spec: Any, n: int) -> Tuple[Optional[List[float]], str]:
+        """A trace's x values as its instrument gives them now (its start and stop, its origin and step, or its own x
+        trace: what a run records beside it), read through the gate, and their unit; (None, "") where they can't be
+        had, and the trace's points are then said by number."""
+        names = (spec.axis or spec.axis_step or ((spec.x_values,) if spec.x_values else ())) if spec else ()
+        if not names or n < 1:
+            return None, ""
+        try:
+            got = [self.gate.get(instrument, p) for p in names]
+            if not all(g.ok for g in got):
+                return None, ""
+            own = self._spec("%s.%s" % (instrument, names[0]))
+            unit = own.unit if own is not None else ""
+            if spec.x_values:
+                xs = [float(x) for x in got[0].value] if isinstance(got[0].value, list) else []
+                return (xs, unit) if len(xs) == n else (None, "")
+            a, b = float(got[0].value), float(got[1].value)
+            if spec.axis:
+                return [a + (b - a) * i / (n - 1 if n > 1 else 1) for i in range(n)], unit
+            return [a + b * i for i in range(n)], unit
+        except (TypeError, ValueError, IndexError):
+            return None, ""
 
     def set(self, instrument: str, parameter: str, value: Any) -> str:
         chat = self.attribution.get("chat")   # the change goes on this chat's undo list (None: a client's)
@@ -7536,7 +7576,11 @@ class LabRuntime:
         keep = thin(values, max(4, int(max_points)))   # a narrow dip or peak stays in, however few are shown
         axis = rows[row].get(column + ".axis") or rows[row].get(column + ".x")
         spec = self._spec(column)
-        lines = ["%s row %d: %s%s" % (run_id, row, trace_summary(spec, values) if spec else "%d points" % n,
+        named = (spec.axis or spec.axis_step or ((spec.x_values,) if spec.x_values else ())) if spec else ()
+        x_spec = self._spec("%s.%s" % (column.split(".")[0], named[0])) if named else None
+        xs = trace_x(rows[row], column, n) if axis else None
+        lines = ["%s row %d: %s%s" % (run_id, row, trace_summary(spec, values, xs, x_spec.unit if x_spec else "")
+                                      if spec else "%d points" % n,
                                       "" if len(keep) == n else "; %d of them shown: the first, the last and each "
                                       "stretch's lowest and highest" % len(keep))]
 
