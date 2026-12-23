@@ -266,16 +266,19 @@ def layout(fig: Figure) -> Tuple[List[Tuple[Any, ...]], List[str]]:
         top += f * 2.0
     total = sum(p.weight for p in fig.panels) or 1.0
     avail = fig.height - top - 8
+    heights = [avail * p.weight / total for p in fig.panels]
+    # panels stacked over one x axis start their plots where the widest y labels of them all end: each by its own
+    # labels put a fit's residuals 22 px right of their points (Ngozi)
+    gutter = max(max([_measure(t, f) for t in _axes(np, p, h)[1].labels] + [f]) for p, h in zip(fig.panels, heights))
     y0 = top
-    for n, panel in enumerate(fig.panels):
-        h = avail * panel.weight / total
-        caption += _panel(np, ops, panel, 12.0, y0, fig.width - 24.0, h, n == len(fig.panels) - 1)
+    for n, (panel, h) in enumerate(zip(fig.panels, heights)):
+        caption += _panel(np, ops, panel, 12.0, y0, fig.width - 24.0, h, n == len(fig.panels) - 1, gutter)
         y0 += h
     return ops, caption + fig.notes
 
 
-def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, w: float, h: float,
-           last: bool) -> List[str]:
+def _axes(np: Any, p: Panel, h: float) -> Tuple[Axis, Axis]:
+    """A panel's x and y axes over its curves (error bars and a heat map's cells too), for a panel h high."""
     f = FONT
     xs_all = [v for c in p.curves for v in np.asarray(c.xs, dtype=float).ravel().tolist()]
     ys_all = []
@@ -295,6 +298,15 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
     ax = axis(xs_all, p.x_unit, p.x_label, p.x_log, p.x_range, fixed=p.x_fixed)
     ay = axis(ys_all, p.y_unit, p.y_label, p.y_log, p.y_range, pad=heat is None,
               n=max(2, min(5, int(h / (f * 4.5)))), fixed=p.y_fixed)
+    return ax, ay
+
+
+def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, w: float, h: float,
+           last: bool, gutter: float = 0.0) -> List[str]:
+    """One panel drawn in its box; gutter: the room for y labels its plot leaves at least (the figure's widest)."""
+    f = FONT
+    heat = p.heat
+    ax, ay = _axes(np, p, h)
     # the legend above the plot, then the y axis' title, the plot, the x axis under it
     legend: List[Tuple[str, str, str]] = []
     named = [c for c in p.curves if c.label and c.style != "fit"]
@@ -320,7 +332,7 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
         y += f * 1.6
     ops.append(("text", x0, y + f * 0.95, ay.title, f, MUTED, "left", False))
     y += f * 2.0
-    left = x0 + max([_measure(t, f) for t in ay.labels] + [f]) + f * 0.8
+    left = x0 + max([_measure(t, f) for t in ay.labels] + [f, gutter]) + f * 0.8
     right = x0 + w - f * 1.2
     if heat is not None:   # room for the color scale and its labels
         right -= f * 3.2 + max(_measure(t, f * 0.85) for t in [_heat_labels(np, heat)[2]] +

@@ -21,7 +21,8 @@ FIGURES = 4     # most significant figures of a value shown with its uncertainty
 BARE = 3        # significant figures of a value shown without one
 KEPT = 6        # most significant figures of a kept fit's parameter with its uncertainty
 # results a report lists but does not lead with (its key numbers are centres, widths, slopes, a steady level)
-SECONDARY = {"background", "signal / noise", "noise (rms)", "intercept", "drift (slope)", "mean"}
+SECONDARY = {"background", "signal / noise", "noise (rms)", "noise (rms, point to point)",   # bare: older runs'
+             "noise (rms, about the mean)", "noise (rms, about the median)", "intercept", "drift (slope)", "mean"}
 
 
 def prefixed(x: float, unit: str) -> Tuple[float, str]:
@@ -35,8 +36,9 @@ def prefixed(x: float, unit: str) -> Tuple[float, str]:
 
 
 def _round(x: float, place: int) -> str:
-    """x rounded half up at the decimal place 10**place, as text: never "-0" and never an exponent."""
-    d = Decimal(repr(float(x))).quantize(Decimal(1).scaleb(place), rounding=ROUND_HALF_UP)
+    """x rounded half up at the decimal place 10**place, as text: never "-0" and never an exponent. Read to 15
+    figures first: 9.95e-13 / 1e-15 is 994.9999999999999 in a float, which rounded to the tens gave 990."""
+    d = Decimal("%.15g" % float(x)).quantize(Decimal(1).scaleb(place), rounding=ROUND_HALF_UP)
     if d.is_zero():
         d = d.copy_abs()
     return format(d, "f")
@@ -132,18 +134,31 @@ def prose(text: str, results: Iterable[Dict[str, Any]] = ()) -> str:
     """A sentence with its "value ± uncertainty unit" numbers rounded as reports show them; everything else in it,
     settings and counts included, stays as written. results: the analysis's results the sentence was written from;
     its noise, written to four figures ("fluctuations 3.965 nV rms"), is then shown as the results table shows it
-    (3.96 nV, rounded from every digit, never from the four written)."""
+    (3.96 nV, rounded from every digit, never from the four written); so is a number with its uncertainty that is one
+    of those results as written (a slope written "(9.95 ± 0.38)e-13 A/V", 9.9501e-13 kept: 1.00 ± 0.04 pA/V as in
+    the table, not 990 ± 40 fA/V rounded again from the 9.95)."""
+    results = list(results)
+    exact = [(float(r["num"]), float(r["err"])) for r in results if isinstance(r.get("num"), (int, float)) and
+             isinstance(r.get("err"), (int, float)) and math.isfinite(r["num"]) and math.isfinite(r["err"])
+             and r["err"] > 0]
+
+    def kept(value: float, err: float, number: str, scale: float) -> Tuple[float, float]:
+        """The result a number written to its last digit (number, times scale) was written from, else itself."""
+        step = 10.0 ** -len(number.partition(".")[2]) * scale * 0.51
+        return next(((v, e) for v, e in exact if abs(v - value) <= step and abs(e - err) <= step), (value, err))
+
     def one(m: "re.Match[str]") -> str:   # a word after the numbers that is no unit comes back as it was
         written = m.group(4 if m.group(1) is not None else 7) or ""
         stop = "." if written.endswith(".") else ""   # a sentence's end is no part of its unit: "R = 1105 ± 235 GΩ."
         factor, unit = _unprefixed(written[:len(written) - len(stop)])   # was 1100 GΩ beside the table's 1.1 TΩ
         if m.group(1) is not None:
             scale = 10.0 ** int(m.group(3)) * factor
-            return shown(float(m.group(1)) * scale, float(m.group(2)) * scale, unit) + stop
-        return shown(float(m.group(5)) * factor, float(m.group(6)) * factor, unit) + stop
+            return shown(*kept(float(m.group(1)) * scale, float(m.group(2)) * scale, m.group(1), scale), unit) + stop
+        return shown(*kept(float(m.group(5)) * factor, float(m.group(6)) * factor, m.group(5), factor), unit) + stop
     out = _PM.sub(one, text or "")
     for r in results:
         value, unit = r.get("num"), str(r.get("unit") or "")
-        if r.get("name") == "noise (rms)" and isinstance(value, (int, float)) and math.isfinite(value) and value:
+        if str(r.get("name") or "").startswith("noise (rms") and isinstance(value, (int, float)) and \
+                math.isfinite(value) and value:
             out = out.replace(si(value, unit) + " rms", shown(value, None, unit) + " rms")
     return out

@@ -176,6 +176,26 @@ def _numbers(v: Any, what: str) -> Any:
         raise ToolError("%s must be a list of numbers" % what)
 
 
+def _in_unit(values: Any, own: str, asked: str, what: str, notes: List[str]) -> Tuple[Any, str]:
+    """A run's values in the unit a fit asked for them, and that unit: converted where they have one of their own (mT
+    asked as T is divided by 1000; relabelled, an MR in kOhm and mT was kept as "R0 2.76 Ω, c2 per T²"), taken as
+    they are where they have none (said). ToolError for a unit they can't be given in."""
+    from . import plotting
+    if not asked or asked == own:
+        return values, own or asked
+    if not own:
+        notes.append("%s has no unit of its own: its values are taken to be in %s as they are (scale the expression "
+                     "to convert them)" % (what, asked))
+        return values, asked
+    try:
+        factor = plotting.convert(own, asked)
+    except ValueError as e:
+        raise ToolError("%s: %s" % (what, e))
+    if factor != 1.0:
+        notes.append("%s converted from %s to %s" % (what, own, asked))
+    return values * factor, asked
+
+
 def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str = "", where: str = "",
             sigma: Any = None, start: Optional[Dict[str, Any]] = None, fix: Optional[Dict[str, Any]] = None,
             bounds: Optional[Dict[str, Any]] = None, x_range: Optional[Sequence[Any]] = None,
@@ -192,6 +212,7 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
     model = str(model).strip()
     key = fitting.ALIASES.get(model.lower(), model.lower())
     notes: List[str] = []
+    power = False   # a line in dB, fitted on its linear power
     src: Optional[Source] = None
     columns: Sequence[str] = ()
     if x_values is not None or y_values is not None:   # numbers given, not a run's (Hc2 against T from several runs)
@@ -207,9 +228,11 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         trace_y = (y or "").strip() in src.traces or (row is not None and not y and src.traces)
         if trace_y:
             yn = (y or "").strip() or src.traces[0]
-            xv, yv, xu, yu, r = src.trace(yn, row)
+            xv, yv, xu, yu0, r = src.trace(yn, row)
             row = r   # kept with the fit: the point whose trace it was
             xn = "frequency" if xu == "Hz" else "x"
+            xv, xu = _in_unit(xv, xu, x_unit, xn, notes)
+            yv, yu = _in_unit(yv, yu0, y_unit, yn, notes)
             ph = src.trace(phase, r)[1] if phase else None
             pu = src.units.get(phase, "") if phase else ""
             mask = np.ones(xv.size, dtype=bool)
@@ -226,12 +249,14 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
             told = next((s.get("x") for s in (src.rec.analysis or {}).get("series") or [] if s.get("y") == yn
                          and not s.get("group")), None) if src.rec.meta.get("imported") else None
             xn = (x or "").strip() or (told if told in src.table.numbers else src.axes[-1] if src.axes else "t")
-            xv, xu0 = src.values(xn)
+            xv, xu = _in_unit(*src.values(xn), x_unit, xn, notes)
             yv, yu0 = src.values(yn)
-            xu, yu = x_unit or xu0, y_unit or yu0
+            yv, yu = _in_unit(yv, yu0, y_unit, yn, notes)
             mask = src.mask(where)
             if isinstance(sigma, str) and sigma.strip():
-                sig, _ = src.values(sigma)
+                sig, su = src.values(sigma)
+                if su or yu0:   # in y's unit as fitted (a sigma column without a unit is in y's own)
+                    sig, _ = _in_unit(sig, su or yu0, yu, "sigma", [])
             else:
                 sig = sigma
             if phase:
@@ -239,6 +264,10 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
             else:
                 ph, pu = None, ""
             columns = list(src.table.numbers)
+        if isinstance(sig, (int, float)) and not isinstance(sig, bool):
+            # one number is in y's own unit too, as a column or an expression is (and as all were in 0.3.59): left as
+            # it was, a kOhm column's 0.0004 fitted in Ohm read reduced chi-squared 5.06e+05, "0.0004" 0.506
+            sig = _in_unit(float(sig), yu0, yu, "sigma", [])[0]
         if x_range:
             lo, hi = (list(x_range) + [None, None])[:2]
             with np.errstate(invalid="ignore"):
@@ -274,6 +303,7 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
     elif key in fitting.MODELS:
         m = fitting.MODELS[key]()
         if yu in DB_UNITS and key in ("lorentzian", "gaussian", "double_lorentzian"):
+            power = True
             yv = 10 ** (yv / 10)   # a resonance is a Lorentzian in power, not in dB
             if sig is not None:    # its sigma in dB too, as the power's: dP = P·ln10/10·d(dB)
                 sig = np.asarray(sig, dtype=float) * yv * (math.log(10) / 10)
@@ -290,7 +320,8 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
             raise ToolError(str(e))
     extra = {c: src.values(c)[0][mask] for c in m.columns} if src is not None and m.columns else None
     try:
-        result = fitting.fit(m, xv, yv, sig, start, fix, bounds, extra, xu, yu, deadline=time.monotonic() + FIT_S)
+        result = fitting.fit(m, xv, yv, sig, start, fix, bounds, extra, xu, yu, deadline=time.monotonic() + FIT_S,
+                             power=power)
     except fitting.FitError as e:
         raise ToolError(str(e))
     if src is not None and src.rec.meta.get("protocol") in ("cw", "pulsed_odmr"):
@@ -298,7 +329,9 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         result["derived"] = [d for d in result.get("derived") or [] if not str(d.get("name")).startswith("Q ")]
     if key == "resonator" and result.get("failed") and _rises(np, np.abs(yv)):
         notes.append("the notch model is for a dip in S21 (a resonator beside the line); this trace rises at its "
-                     "resonance, a transmission peak: fit lorentzian")
+                     "resonance, a transmission peak: fit lorentzian, whose FWHM on the linear power gives the "
+                     "loaded Q only (Kelvin has no model of a transmission resonator's internal and coupling Q, which "
+                     "need its transmission at resonance calibrated, nor of its photon number)")
     what = "%s vs %s" % (yn, xn)
     lines = (["%s:" % src.run_id] if src else []) + fitting.fit_text(result, what) + ["note: " + n for n in notes]
     if keep is None and src is not None and result.get("failed"):
@@ -307,7 +340,7 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         lines.append(_keep_fit(rt, src, m, result, name, {
             "model": model, "x": xn, "y": yn, "where": where, "sigma": sigma if isinstance(sigma, (int, float, str))
             else None, "start": start, "fix": fix, "bounds": bounds, "x_range": list(x_range) if x_range else None,
-            "row": row, "phase": phase, "notes": notes or None}))
+            "row": row, "phase": phase, "x_unit": x_unit, "y_unit": y_unit, "notes": notes or None}))
     picture = None
     try:
         fig = plotting.fit_figure(result, fitting.curve(m, result), xn, yn,
@@ -429,6 +462,28 @@ def _onto(src: Source, fitted: str, shown: str, axis: str, name: str) -> Tuple[f
         name, axis, fitted, shown, fitted))
 
 
+def _own_units(src: Source, kept: Dict[str, Any], fx: Any, fy: Any, x: Tuple[str, str], y: Tuple[str, str]
+               ) -> Tuple[Any, Any]:
+    """A kept fit's curve in its columns' own units, where fit_run converted them to units asked for (T for a field
+    in mT): x and y are (the curve's column, its unit). A fit kept before fit_run converted (its spec names no unit)
+    was fitted on the values as they are."""
+    from . import plotting
+    np = _np()
+    spec = kept.get("spec") if isinstance(kept.get("spec"), dict) else {}
+    out = []
+    for axis, values, (shown, unit) in (("x", fx, x), ("y", fy, y)):
+        values = np.asarray(values, dtype=float)
+        asked, key = str(spec.get(axis + "_unit") or ""), str(spec.get(axis) or "")
+        own = unit if key in ("", shown) else src.units.get(key, "")
+        if asked and own and asked != own:
+            try:
+                values = values * plotting.convert(asked, own)
+            except ValueError:
+                pass
+        out.append(values)
+    return out[0], out[1]
+
+
 def _before_steps(steps: Sequence[Any]) -> Optional[Tuple[float, float]]:
     """What the Analysis pane's steps did to the values a fit was kept on, where they only cropped, binned, smoothed or
     scaled them: (k, c), the fitted values being k * the column's + c (a scale to µV: 1e6, 0). None after any other
@@ -540,11 +595,16 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
                 raise ToolError("%s keeps no fit %r (it keeps: %s)" % (src.run_id, spec["fit"], ", ".join(fits) or
                                                                        "none"))
             fx, fy = kept_curve(f)
+            fx, fy = _own_units(src, f, fx, fy, (xn, xu), (yn, yu))
             if yu in DB_UNITS and f.get("y_unit") not in DB_UNITS:
                 # fitted on the column's linear values (fit_run and the Analysis pane fit a line in dB on its power,
                 # a resonator on its |S21|): drawn in dB again, over the curve, not in linear power along its bottom
+                fy = np.asarray(fy, dtype=float)
+                if np.any(fy <= 0):   # in dB it plunges toward the crossing, then has no value (Priya's "cliff")
+                    notes.append("%s fits a power at or below zero over part of its range: in dB it falls away there, "
+                                 "and is drawn only where its power is above zero" % f["name"])
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    fy = (20 if f.get("model") == "resonator" else 10) * np.log10(np.asarray(fy, dtype=float))
+                    fy = (20 if f.get("model") == "resonator" else 10) * np.log10(fy)
             fitted = f.get("spec") if isinstance(f.get("spec"), dict) else {}   # drawn as the curve scales its x and y
             fx, fy = np.asarray(fx, dtype=float), np.asarray(fy, dtype=float)
             steps = fitted.get("steps") if isinstance(fitted.get("steps"), list) else []

@@ -200,7 +200,9 @@ def test_a_db_lines_sigma_goes_into_power_and_its_kept_fit_is_drawn_in_db(tmp_pa
     rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 200), tmp_path / "data")
     assert "done" in rt.run("plan: vna\nsetup: {vna.rf: on, vna.power: -20, vna.f_start: 3.99e9, vna.f_stop: 4.01e9, "
                             "vna.points: 401}\nmeasure: [vna.S21]")
-    _, text = datatools.fit_run(rt, "last", "lorentzian", y="vna.S21")
+    # the virtual VNA's line is a Lorentzian in dB, whose power a Lorentzian fits below zero in its wings: failed, and
+    # kept on purpose to be drawn
+    _, text = datatools.fit_run(rt, "last", "lorentzian", y="vna.S21", keep=True)
     assert "kept in" in text
     drawn = []
     real = plotting.Panel

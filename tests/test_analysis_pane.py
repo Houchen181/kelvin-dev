@@ -270,7 +270,9 @@ def test_a_kept_fit_records_linear_power_its_start_values_and_its_row(rt):
     assert s["x_range"] == [3.995e9, None] and s["notes"] == ["fitted on linear power, 10^(dB/10): its widths are "
                                                               "linewidths"]
     assert "fitted on linear power, 10^(dB/10): its widths are linewidths" in kept["warnings"]
-    datatools.fit_run(rt, run, "lorentzian", y="vna.S21", name="by Kelvin")   # fit_run's own: the row it took too
+    # fit_run's own: the row it took too (kept as asked: the virtual VNA's line, a Lorentzian in dB, fits a power below
+    # zero in its wings, so the fit fails)
+    datatools.fit_run(rt, run, "lorentzian", y="vna.S21", name="by Kelvin", keep=True)
     by_kelvin = {f["name"]: f for f in fitting.stored(rt._run_dir(run))}["by Kelvin"]["spec"]
     assert by_kelvin["row"] == 0 and any("linear power" in n for n in by_kelvin["notes"])
 
