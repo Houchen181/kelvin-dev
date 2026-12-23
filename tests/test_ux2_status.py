@@ -138,6 +138,24 @@ def test_an_old_alarm_and_the_after_stop_card_say_when_they_are_from_and_what_th
     assert "lockin.amplitude 10 mV" in away_line(status)                    # the whole picture is the verdict's
 
 
+def test_an_alarm_from_another_day_says_its_day_and_a_repeat_its_first_and_last_time(tmp_path):
+    """Review: a wait that gave up at 23:40 two days before, kept across a restart, read "up since 23:40" (last
+    night?), and an alarm that went up at 02:13, cleared and came back at 02:31 read "(2 times); up since 02:13"."""
+    import time
+    rt = runtime(tmp_path)
+    rt.monitor.from_gate("stall", "tc.setpoint", "tc.setpoint: T_sample has not got closer to 12 K for 10.0 min")
+    [alarm] = rt.monitor.active()
+    day = time.localtime(time.time() - 2 * 86400)
+    alarm.raised = time.mktime(tuple(day[:3]) + (23, 40, 0, 0, 0, -1))      # restored from alarms.json
+    on = time.strftime("%Y-%m-%d", day)
+    [line] = [x for x in rt.lab_status().splitlines() if x.startswith("ALARM: ")]
+    assert "; up since %s 23:40, and it stays until a person says Got it" % on in line, line
+    alarm.count, alarm.last = 2, alarm.raised + 18 * 60
+    [line] = [x for x in rt.lab_status().splitlines() if x.startswith("ALARM: ")]
+    assert "; went up 2 times, first at %s 23:40, last at %s 23:58, and it stays" % (on, on) in line, line
+    assert "up since" not in line
+
+
 # ------------------------------------------------------------------- F130, F121: the LightField note, whom it concerns
 
 def test_the_lightfield_note_says_it_concerns_only_a_lab_with_that_camera(tmp_path, monkeypatch):
