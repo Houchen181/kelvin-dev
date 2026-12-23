@@ -260,7 +260,7 @@ Kelvin keeps it up to date by itself. It lets the AI answer questions across all
 
 **Where a run came from, and who did what.** Kelvin's AI reads these rather than guessing:
 - **`run_provenance`:** the plan as it ran; who started it and when (this computer's clock, never a rehearsal's); the mounted device's protection that held it (its limits, its gates' leakage guards, the caps written); every setting at the start and the end, with what the plan left changed or couldn't read; the measurement chain; each approval it needed and who gave it (their account, and portal or phone); and the stops, trips and alarms while it ran.
-- **`activity`:** the lab record between two times (a date, a time, today, or "2h" ago), each line with who: a signed-in person and where they answered, Kelvin's AI, a queue or a plan. A plan's steps of one ramp or sweep are one line (`magnet.B 0 T → 2 T in 20 steps`); `kinds: settings` lists each. It reads the lab's instrument log, everyone's, where there is one.
+- **`activity`:** the lab record between two times (a date, a time, today, or "2h" ago), each line with who: a signed-in person and where they answered, Kelvin's AI, a queue, a plan, or a script (`script:iv_gate.py`, its commands and the cards it raised as it ran kept with its run's id; a raw command it sent, with the command as it sent it: `raw 'SOUR:VOLT 9' → declined`). A plan's or a script's steps of one ramp or sweep are one line (`magnet.B 0 T → 2 T in 20 steps`); `kinds: settings` lists each. It reads the lab's instrument log, everyone's, where there is one.
 
 **A device's measurement chain** says what sits between the instruments and the sample, so a run says it whatever changes later:
 ```yaml

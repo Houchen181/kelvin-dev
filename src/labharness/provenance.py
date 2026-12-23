@@ -319,8 +319,9 @@ _STEP = re.compile(r"^(\S+) (.+?) → (.+?)(?:, [^,(]*)?( \([^)]*\))?$")
 
 
 def _steps_together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
-    """The events, a plan's steps of one drive in a row (a ramp's, a sweep's: set by the same plan, each from where
-    the one before ended, the same way and for the same reason) as one group, each other event alone."""
+    """The events, a plan's (or a script's) steps of one drive in a row (a ramp's, a sweep's: set by the same plan,
+    each from where the one before ended, the same way and for the same reason) as one group, each other event
+    alone."""
     def way(e: Dict[str, Any]) -> Any:
         a, b = e.get("before"), e.get("value")
         return (b > a) - (b < a) if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)) \
@@ -331,7 +332,7 @@ def _steps_together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any
         step, before = _STEP.match(str(e.get("message") or "")), _STEP.match(str((last or {}).get("message") or ""))
         if last is not None and step and before and e.get("type") == last.get("type") == "command" and \
                 e.get("action") == last.get("action") == "set" and e.get("target") == last.get("target") and \
-                e.get("by") == last.get("by") and str(e.get("by") or "").startswith("plan:") and \
+                e.get("by") == last.get("by") and str(e.get("by") or "").startswith(("plan:", "script:")) and \
                 e.get("before") == last.get("value") and way(e) == way(last) is not None and \
                 step.group(4) == before.group(4):
             out[-1].append(e)

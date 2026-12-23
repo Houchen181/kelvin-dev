@@ -3067,6 +3067,35 @@ class ScriptRun:
         if settle is not None:
             settle()
 
+    def _as_script(self, by: str = "script:") -> Any:
+        """Its commands and cards in the lab's record: the script's, by its name and its run, as a plan's steps are
+        its plan's (they were filed under "agent", with no run); by "abort:", its way back to safe after a stop."""
+        return self.gate.acting_as(by + self.prep.name, run=self.rec_id)
+
+    def _asking(self, instr: str, sends: str, key: str = "") -> Any:
+        """A card its command raises as it runs (beyond what its run's card approved) says first which script and run
+        asks, what it sends and what its card approved for that setting (key; "": on that instrument): "Approve drive
+        change on smu?" read as a stray change, with nothing of the script (Alex, 2026-12-22)."""
+        approved = []
+        for k, allowed in self.grants.items():
+            if k == key or not key and k.split(".", 1)[0] == instr:
+                try:
+                    approved.append("%s %s" % (k, allowed.show(self.lab.resolve(k)[1])))
+                except (KeyError, ValueError, TypeError):
+                    approved.append(k)
+        run = "" if self.rehearsal or not self.rec_id else " (run %s)" % self.rec_id
+        return self.gate.asking_for("Script %s asks as it runs" % self.prep.name, "%s%s %s as it runs, beyond what its "
+                                    "run's card approved (%s)" % (self.prep.name, run, sends, ", ".join(approved)
+                                                                  or "nothing for %s" % (key or instr)))
+
+    def _value_words(self, name: str, param: str, value: Any) -> str:
+        """A value the script sets, in its setting's unit where the lab knows it (9 V), else as it came."""
+        try:
+            spec = self.lab.instrument(name).spec(param)
+            return spec.show(spec.coerce(value))
+        except Exception:   # refused by the gate as it is set: said as it came
+            return repr(value)
+
     def _instrument(self, msg: Dict[str, Any]) -> Any:
         name = str(msg.get("instrument") or "")
         if name not in self.opened:
@@ -3096,8 +3125,10 @@ class ScriptRun:
                 continue
             caught: List[str] = []
             asks = is_query(part, enq)
+            setting, _ = _setter(inst.card, part)   # the setting it sets, when its card says (its card's approval)
             with self._quiet(), self._patience(inst, msg.get("timeout") if asks else None, part if asks else None), \
-                    self._keeping_errors(inst, caught):
+                    self._keeping_errors(inst, caught), self._asking(inst.name, "sends %r" % part, "%s.%s" % (
+                        inst.name, setting.name) if setting is not None else ""):
                 r = self.gate.raw(inst.name, part)
             self._log(instrument=inst.name, command=part, action=r.action, ok=r.ok, message=r.message,
                       reply=r.value if r.action == "read" and isinstance(r.value, str) and len(r.value) < 200
@@ -3324,7 +3355,8 @@ class ScriptRun:
     def _set(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         name, param = self._key(msg)
         self._named(name)
-        with self._quiet():
+        with self._quiet(), self._asking(name, "sets %s.%s to %s" % (name, param, self._value_words(
+                name, param, msg.get("value"))), "%s.%s" % (name, param)):
             r = self.gate.set(name, param, msg.get("value"), bool(msg.get("wait", True)))
         self._log(instrument=name, key=r.target, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message,
                   **({} if r.ok else {"requested": _plain(msg.get("value"))}))   # value: where it stays
@@ -3342,7 +3374,8 @@ class ScriptRun:
         name, act = self._key(msg)
         inst = self._named(name)
         key = "%s.%s" % (name, act)
-        with self._quiet():   # an action read ahead is approved with the run, but never while it stops
+        # an action read ahead is approved with the run, but never while it stops
+        with self._quiet(), self._asking(name, "does %s" % key):
             r = self.gate.act(name, act, in_plan=key in self.prep.found.actions and not self.stopping)
         self._log(instrument=name, key=key, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message)
         if not r.ok:
@@ -3653,7 +3686,7 @@ class ScriptRun:
         try:   # every wait on an instrument in it ends at the script's own Stop (from the moment it lands, and the
             # clean-up's past MAX_GRACE_S), not only at the lab's taken as each exchange begins
             from .instrument import ended_by
-            with ended_by(self._stop_pressed):
+            with ended_by(self._stop_pressed), self._as_script():
                 answer = dict(self.handle(msg), id=rid, ok=True)
         except _Refuse as e:
             answer = {"id": rid, "ok": False, "error": str(e), "stop": e.stop}
@@ -4011,7 +4044,8 @@ class ScriptRun:
         out = []
         from .gate import paces
         from .instrument import unstoppable
-        with unstoppable():   # a second Stop never cuts it short (instrument.unstoppable)
+        # a second Stop never cuts it short (instrument.unstoppable); the record files it under the run, as its stop's
+        with unstoppable(), self._as_script("abort:"):
             for key in self.touched:
                 if self.lab.config.safe_actions.get(key) == "hold":
                     continue

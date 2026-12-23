@@ -487,20 +487,33 @@ class SafetyGate:
         self._work = threading.local()     # the stop count as this thread's work began (work_since)
         self._why = threading.local()      # why this thread's cards ask, said first (asking_for)
         self._chain = threading.local()    # what a raw chain's one card approved, while its parts go (raw)
+        self._raw_said = threading.local()   # the raw command a setting this thread makes was read from (_raw_one)
 
     @contextmanager
-    def acting_as(self, by: str) -> Iterator[None]:
-        """Commands on this thread are a person's, not the agent's: logged as theirs and kept off the agent's undo
-        list. Every check still applies: limits, interlocks, blocked commands, approvals."""
-        old = getattr(self._acting, "by", None)
-        self._acting.by = by
+    def acting_as(self, by: str, run: Optional[str] = None) -> Iterator[None]:
+        """Commands on this thread are by's, not the agent's (a person's, a queue's, a script's run's): logged as
+        theirs and kept off the agent's undo list. run: the run whose commands they are, kept with each command and
+        card in the record (a script's were filed under "agent", with no run). Every check still applies: limits,
+        interlocks, blocked commands, approvals."""
+        old = getattr(self._acting, "by", None), getattr(self._acting, "run", None)
+        self._acting.by, self._acting.run = by, run
         try:
             yield
         finally:
-            self._acting.by = old
+            self._acting.by, self._acting.run = old
 
     def _who(self) -> str:
         return getattr(self._acting, "by", None) or self.operator
+
+    def _logged(self, fields: Dict[str, Any]) -> Dict[str, Any]:
+        """An event's fields with the run this thread's commands are for (acting_as), when they name none."""
+        run = getattr(self._acting, "run", None)
+        return dict(fields, run=run) if run and "run" not in fields else fields
+
+    def _why_first(self) -> List[str]:
+        """The line asking_for says first on this thread's cards ([]: none): a raw command's card too."""
+        said = getattr(self._why, "said", None)
+        return [said[1]] if said else []
 
     @contextmanager
     def asking_for(self, title: str, line: str) -> Iterator[None]:
@@ -567,7 +580,7 @@ class SafetyGate:
         if sum(1 for a in asks if a is not None) > 1:   # one card for the chain, and nothing of it goes without its
             # yes: 'OUTP ON;SOUR:VOLT 3' asked twice, the first card saying nothing of 3 V, and a yes then a no left
             # the output on, "declined"
-            request = ApprovalRequest("Send this chain to %s?" % inst.name, [
+            request = ApprovalRequest("Send this chain to %s?" % inst.name, self._why_first() + [
                 "%r: its %d parts go in order on this one yes; declined, nothing of it is sent" % (command, len(parts))]
                 + ["%r: %s" % (part, a[0] if a is not None else "needs no yes of its own")
                    for part, a in zip(parts, asks)])
@@ -622,7 +635,7 @@ class SafetyGate:
             if hands:
                 return self._done(Result(False, "refused", target, message="refused: %s" % hands), "action")
             if not in_plan:
-                request = ApprovalRequest("%s: %s?" % (instr, action.label), [
+                request = ApprovalRequest("%s: %s?" % (instr, action.label), self._why_first() + [
                     "%s sends %s, which drives the sample" % (target, " then ".join(repr(c) for c in action.send))])
                 if not self.ask(request):
                     note = " (%s)" % request.note if request.note else ""
@@ -983,7 +996,8 @@ class SafetyGate:
     def auto_approve(self, request: ApprovalRequest, reasons: List[str], why: str = "auto mode") -> None:
         """Approve without asking, and say so: in the event log and to the human's screen."""
         request.note = "%s: %s" % (why, "; ".join(reasons))
-        self.log.write("ask", by=self._who(), request=str(request), answer="auto-approved", note=request.note)
+        self.log.write("ask", by=self._who(), request=str(request), answer="auto-approved", note=request.note,
+                       **self._logged({}))
         try:
             self.approver.inform(request, reasons)
         except Exception:
@@ -1015,11 +1029,12 @@ class SafetyGate:
         if since is not None and self.stop_generation != since:   # a Stop came while it was prepared: never shown
             request.note = request.note or "%s while it was being asked" % (   # a watch's or an interlock's stop
                 "it was " + self.stop_words() if self.stop_reason else "a person pressed Stop")   # is never a person's
-            self.log.write("ask", by=self._who(), request=str(request), answer="declined", note=request.note)
+            self.log.write("ask", by=self._who(), request=str(request), answer="declined", note=request.note,
+                           **self._logged({}))
             return False
         answer = bool(self.approver.approve(request))
         self.log.write("ask", by=self._who(), request=str(request), answer="approved" if answer else "declined",
-                       note=request.note or None)
+                       note=request.note or None, **self._logged({}))
         return answer
 
     @contextmanager
@@ -1423,9 +1438,13 @@ class SafetyGate:
         return res
 
     def _done(self, res: Result, method: str, by: Optional[str] = None, **extra: Any) -> Result:
+        message = res.message
+        raw = getattr(self._raw_said, "said", None)   # a setting read from a raw command: the record keeps that too
+        if raw is not None and method == "set" and res.target == raw[0] and "command" not in extra:
+            message, extra = "raw %r → %s" % (raw[1], message), dict(extra, command=raw[1])
         self.log.write("command", by=by or self._who(), method=method, target=res.target, action=res.action,
                        ok=res.ok, value=res.value if not isinstance(res.value, list) else "trace(%d)" % len(res.value),
-                       before=res.before, message=res.message, **extra)
+                       before=res.before, message=message, **self._logged(extra))
         return res
 
     def _current(self, inst: Instrument, spec: ParamSpec) -> Any:
@@ -2448,11 +2467,11 @@ class SafetyGate:
         acting as this thread's person), their results in the jobs' order. One instrument's alone: on this thread."""
         if len(jobs) <= 1:
             return [r for instr, what in jobs for r in one(instr, what)]
-        who = getattr(self._acting, "by", None)
+        who, whose_run = getattr(self._acting, "by", None), getattr(self._acting, "run", None)
         results: Dict[str, List[Result]] = {}
 
         def run(instr: str, what: Any) -> None:
-            with unstoppable(), (self.acting_as(who) if who else contextlib.nullcontext()):
+            with unstoppable(), (self.acting_as(who, whose_run) if who else contextlib.nullcontext()):
                 try:
                     results[instr] = one(instr, what)
                 except Exception as e:   # one() never raises; this is for what it didn't foresee
@@ -2774,7 +2793,7 @@ class SafetyGate:
         def asked(item: str) -> Result:
             if self._chain_approved(("raw", cmd)):
                 return self._send(inst, cmd, target, done, "approved on its chain's card")
-            request = ApprovalRequest("Send raw command?", [item])
+            request = ApprovalRequest("Send raw command?", self._why_first() + [item])
             if not self.ask(request):
                 note = " (%s)" % request.note if request.note else ""
                 return done(Result(False, "declined", target, message="declined: %r not sent%s" % (cmd, note)))
@@ -2791,7 +2810,8 @@ class SafetyGate:
                 if problem is not None and problem[0] == "refused":
                     return refused(problem[1])
                 if problem is not None and not self._chain_approved(("raw", cmd)):   # not on its card: a person
-                    request = ApprovalRequest("Send raw query?", [problem[1]])   # decides, and the reply is theirs
+                    # decides, and the reply is theirs
+                    request = ApprovalRequest("Send raw query?", self._why_first() + [problem[1]])
                     if not self.ask(request):
                         note = " (%s)" % request.note if request.note else ""
                         return done(Result(False, "declined", target, message="declined: %r not sent%s" % (cmd, note)))
@@ -2806,7 +2826,12 @@ class SafetyGate:
                     value = spec.from_wire(text)
                 except ValueError as e:
                     return refused(str(e))
-                res = self._set(inst.name, spec.name, value, True, self._who())
+                was = getattr(self._raw_said, "said", None)
+                self._raw_said.said = ("%s.%s" % (inst.name, spec.name), cmd)   # its record says the command (_done)
+                try:
+                    res = self._set(inst.name, spec.name, value, True, self._who())
+                finally:
+                    self._raw_said.said = was
                 res.message = "raw %r → %s" % (cmd, res.message)
                 return res
             for name, action in card.actions.items():   # the card's own named command: as do_action sends it
