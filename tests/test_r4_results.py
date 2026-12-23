@@ -628,6 +628,8 @@ def normal(text):
     text = re.sub(r"\d{8}-\d{6}", "<run>", text)
     text = re.sub(r"(%s) \d{1,2}(,? \d{4})?" % MONTHS, "<day>", text)
     text = re.sub(r"\b\d{1,2}:\d\d(:\d\d)?\b", "<time>", text)
+    # a span of minutes or days, one minute or day where the runs fell in one
+    text = re.sub(r"<time>(?:–<time>)+", "<time>", re.sub(r"<day>(?: to <day>)+", "<day>", text))
     text = re.sub(r"made with Kelvin[^\n]*", "made with Kelvin", text)
     text = re.sub(r"\d+(?:\.\d+)?", "#", text)
     # where a line breaks follows its numbers' widths, and how many ticks an axis has its data's range: the words in
