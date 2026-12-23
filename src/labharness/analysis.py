@@ -2391,6 +2391,13 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         clipped = " and sits at a limit" if any("at a limit" in f for f in primary["flags"]) else ""
         return "Check the device before going further: %s, which guards %s, %s%s, and a jump in leakage can be " \
                "breakdown; never sweep through it finer or further." % (primary["y"], primary["x"], what, clipped)
+    # a guard at its limit (_guarded), whatever leads: a straight leakage up to its compliance was told "work within
+    # it, and go further only as far as the measurement needs", and a lock-in's line beside it "extend the range"
+    limit = next((g for g in (re.match(r"(\S+)(?: \([^)]*\))?: .*: at a limit \(.*\(it guards (\S+)\)$", i)
+                              for i in issues) if g), None)
+    if limit:
+        return "Check the device before going further: %s, which guards %s, sits at a limit (a compliance or a " \
+               "range), and a jump in leakage can be breakdown; never sweep further." % limit.groups()
     # a line no shape tried tells (_unfollowed): what would help it, after what a run's rows say (re-centre, average
     # where the noise hides it), which only they can
     own = primary.get("unfollowed")

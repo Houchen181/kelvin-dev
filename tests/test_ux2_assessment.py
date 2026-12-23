@@ -222,6 +222,23 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
     thermo = next(s for s in a["series"] if s["y"] == "tc.T_sample")
     assert thermo["kind"] == "relaxation" and "the read-back of tc.setpoint" in " ".join(a["issues"]), a["issues"]
 
+
+@pytest.mark.parametrize("lock", ["flat", "rising"])
+def test_a_straight_leakage_at_its_compliance_is_never_told_to_go_further(lock):
+    """A gate leakage that rises as a line up to its 1 nA compliance and sits there: with its clipping flag reworded
+    for a guard, the next step was the ohmic leakage's 'work within it, and go further only as far as the measurement
+    needs', or, with a lock-in's line leading, 'extend the range'."""
+    rng = np.random.default_rng(1)
+    rows = [{"smu.V": float(v), "smu.I": min(1e-9, 75e-12 * v + rng.normal(0, 2e-12)),
+             "lockin.X": (1e-6 if lock == "flat" else 1e-7 * v) + rng.normal(0, 1e-9)} for v in np.arange(0, 14.01, 0.25)]
+    a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"}],
+                    [{"key": "smu.I", "unit": "A", "kind": "scalar"}, {"key": "lockin.X", "unit": "V", "kind": "scalar"}],
+                    {"status": "done", "points": len(rows), "guards": ["smu.I"]})
+    assert any("smu.I sits at 1 nA for 3 points: at a limit" in i for i in a["issues"]), a["issues"]
+    assert a["next"].startswith("Check the device before going further: smu.I, which guards smu.V, sits at a limit"), \
+        a["next"]
+    assert "further only as far" not in a["next"] and "extend the range" not in a["next"], a["next"]
+
 # ------------------------------------------------------------------ a run's rows: the one that shows most leads
 
 
