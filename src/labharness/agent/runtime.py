@@ -10705,7 +10705,7 @@ class LabRuntime:
         def run(gate: Any = None) -> str:
             gate = self.gate if gate is None else gate
             request, grants, problems = scriptrun.approval(gate, prep)
-            request.items.insert(len(request.items) - 1, self._how_long(prep))   # as its run's card says it
+            request.items.append(self._how_long(prep))   # as its run's card says it
             refused.extend(problems)
             settings = scriptrun.parameters(prep.original)
             lines = ["%s in %s" % (prep.name, prep.path.parent)]
@@ -10732,6 +10732,8 @@ class LabRuntime:
                 self._kept_card(kept, prep, request)
             # each of the card's lines, code (one item of many lines, as the portal shows it) indented as a whole
             lines += ["  " + ln for i in request.items for ln in (str(i).rstrip("\n").split("\n") or [""])]
+            if kept is None:   # what each card would say alike, said here once (scriptrun.closing)
+                lines.append(scriptrun.closing(prep))
             if kept is None and prep.own is not None:   # what auto mode makes of it now, as _script_run judges it
                 ok, why = self._auto_judged(prep, grants, now=False)
                 if self.gate.auto:
@@ -10829,8 +10831,8 @@ class LabRuntime:
         took = self._rehearsed(prep)
         if took is not None:
             return "How long: its rehearsal on the simulated lab at %s: %s" % took
-        return "How long: not known before it runs (a script's time is its own%s)" % (
-            "; run_script with dry_run rehearses it and says" if prep.found.experiment else "")
+        return "How long: not known before it runs%s" % (
+            "; run_script's dry_run rehearses it and says" if prep.found.experiment else "")
 
     def rehearse_script(self, prep: Any) -> str:
         """A prepared experiment rehearsed on a simulated copy of the lab (scriptrun.rehearse), in words: how it
@@ -10989,7 +10991,7 @@ class LabRuntime:
             return "script not run: preflight failed: " + "; ".join(bad), None
         # said right under what runs: the person approves the file, and what it imports beside it, as they are now
         request.items[1:1] = self._changed_since(prep) + ["Can't be read now: %s" % u for u in unread]
-        request.items.insert(len(request.items) - 1, self._how_long(prep))   # before who approves it
+        request.items.append(self._how_long(prep))
         kept = self._kept_version(prep.path)
         if kept is not None:   # one of the lab's experiments: which version, and what changed in a new one
             if not kept.intact:

@@ -1872,13 +1872,23 @@ class Prepared:
             if key in self.declared:
                 continue
             inst, spec = lab.resolve(key)
+            # the range its own settings give (VMAX = 2.0  # top of the sweep, V): the whole limits only when none
+            # does. A read that can't tell once asked for -15 … 15 V of a 0 … 2 V sweep, and a hidden 12 V went
+            # unasked under it (Alex, 2026-12-23)
+            told = suggested_range(lab, self, key) if spec.numeric else None
+            if told is not None:
+                values[key] = told[0]
+                whole[key] = "by its %s, as Kelvin's read of its code can't tell its values; more asks again" \
+                             % told[1]
+                continue
             every = _all_values(spec, inst)
             if every is None:
                 lines.append("%s is %s and has no limits to approve, so each change away from safe asks a person"
                              % (key, why))
                 continue
             values[key] = every
-            whole[key] = ("anywhere within its limits, since it is %s" if spec.numeric else "since it is %s") % why
+            whole[key] = ("anywhere within its limits, since it is %s and no setting of the script gives its range "
+                          "(drives narrows it)" if spec.numeric else "since it is %s") % why
         return values, whole, lines
 
 
@@ -1964,12 +1974,15 @@ def prepare(lab: Any, path: str, folders: Sequence[Any], params: Optional[Dict[s
 
 
 CARD_CODE_CHARS = 200_000   # of code a card shows whole (Kelvin saves no file over a million characters)
-# the card's last line: who approves a run. The lab's own scripts: a person, each run, in auto mode too; Kelvin's own:
-# auto mode may cover one, fenced (auto_cover)
-SCRIPT_ASKS = ("A script can't be rehearsed on the simulated lab, so a person approves each run; a maker's library it "
-               "loads on the way comes with it, and anything else beyond this asks again, or is refused")
-EXPERIMENT_ASKS = ("A person approves each run of a script, this experiment too, in auto mode as well; run_script with "
-                   "dry_run rehearses it on the simulated lab first")
+# who approves a run, said once (closing: check_script), never on each card. The lab's own scripts: a person, each
+# run, in auto mode too (a queue's: at its start, for that queue run); Kelvin's own: auto mode may cover one, fenced
+GATE_SAYS = "Every command it sends goes through the safety gate as it is sent"
+SCRIPT_ASKS = ("A script can't be rehearsed on the simulated lab, so a person approves each run (in the queue, once at "
+               "its start, for that queue run); a maker's library it loads on the way comes with it, and anything else "
+               "beyond this asks again, or is refused")
+EXPERIMENT_ASKS = ("A person approves each run of a script, this experiment too, in auto mode as well (in the queue, "
+                   "once at its start, for that queue run); run_script with dry_run rehearses it on the simulated lab "
+                   "first")
 # (not "a script can't be rehearsed": Kelvin's own are mostly kelvin.lab experiments, which run_script's dry_run
 # rehearses, and their card's How long line says so just above)
 OWN_ASKS = ("A person approves each run of a script, unless auto mode is on and covers it: one of Kelvin's own as it "
@@ -2353,6 +2366,60 @@ def _scale_in(note: str, unit: str) -> Optional[float]:
     return None
 
 
+# words that make a setting's name a drive's level, beside the drive's own name: VMAX, V_STOP, MAX_V, B_TARGET
+_BOUND = ("MAX", "MIN", "START", "STOP", "END", "TOP", "BOTTOM", "HIGH", "LOW", "HI", "LO", "LIMIT", "LIM", "PEAK",
+          "TARGET", "SET", "FROM", "TO")
+
+
+def _named_for(name: str, param: str) -> Optional[bool]:
+    """Whether a setting's name says it is a level of the drive param (VMAX, V_MAX, MAX_V, VMIN_MV for smu.V; VERBOSE
+    isn't): True when its name is only that, None when it says more (VMIN_MV: a unit its comment must give), False."""
+    p = param.upper()
+    parts = [x for x in name.upper().split("_") if x]
+    level = [x for x in parts if x in (p,) + _BOUND or any(x in (p + b, b + p) for b in _BOUND)]
+    if not (p in parts and len(level) > 1 or any(x in (p + b, b + p) for x in parts for b in _BOUND)):
+        return False
+    return True if len(level) == len(parts) else None
+
+
+def suggested_range(lab: Any, prep: Prepared, key: str) -> Optional[Tuple[List[Any], str]]:
+    """For a drive whose values the read of a script can't tell: the values its own settings give, as this run has
+    them (its params set), with what the read did find and the drive's safe value, and those settings in words
+    ("setting VMAX = 2.0 (top of the sweep, V)"); None when none does. A setting counts when its name is the drive's
+    level (VMAX for smu.V) or, failing any such, when its comment gives the drive's unit (VMIN_MV = -500  # mV). The
+    range is only what the card asks for: anything beyond asks again as the script sets it, so a narrow guess costs a
+    question, never a value nobody saw."""
+    _, spec = lab.resolve(key)
+    try:
+        found = parameters(prep.source)
+    except ScriptError:
+        return None
+
+    def numbers(value: Any) -> List[float]:
+        vals = value if isinstance(value, (list, tuple)) else [value]
+        return [float(v) for v in vals if _number(v)]
+    param = key.split(".", 1)[1]
+    named = []   # its own levels: in the unit its comment gives, else the drive's when its name says no more
+    for p in found:
+        if numbers(p.value):
+            is_named, scale = _named_for(p.name, param), _scale_in(p.note, spec.unit)
+            if is_named is not False and (scale is not None or is_named):
+                named.append((p, scale if scale is not None else 1.0))
+    if not named:
+        named = [(p, s) for p, s in ((p, _scale_in(p.note, spec.unit)) for p in found if numbers(p.value))
+                 if s is not None]
+    if not named:
+        return None
+    values: List[Any] = []
+    for p, scale in named:
+        values += [v * scale for v in numbers(p.value)]
+    values += [v for v in prep.found.drives.get(key, []) if _number(v)]
+    if spec.safe is not None and _number(spec.safe):
+        values.append(spec.safe)
+    said = " and ".join("%s = %r%s" % (p.name, p.value, " (%s)" % p.note if p.note else "") for p, _ in named[:3])
+    return values, "setting%s %s" % ("s" if len(named) > 1 else "", said)
+
+
 def _params_beyond(lab: Any, prep: Prepared, key: str) -> str:
     """For a drive whose values the script works out as it runs: a setting changed for this run whose comment says it
     is in the drive's unit and whose value is beyond the drive's limits (iv_sweep.py's VMAX = 20, "# top of the sweep,
@@ -2378,14 +2445,19 @@ def _params_beyond(lab: Any, prep: Prepared, key: str) -> str:
             "script sets it, and the script stops there" % (" and ".join(out), range_text(lim[0], lim[1], spec.unit)))
 
 
-def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[str, Allowed], List[str]]:
+def approval(gate: SafetyGate, prep: Prepared, whole_path: bool = False
+             ) -> Tuple[ApprovalRequest, Dict[str, Allowed], List[str]]:
     """The one request a person answers before the script runs, the drive ranges it grants, and refusals (a drive
     nothing may move now: hands on the sample, an interlock). A script Kelvin wrote says so, with its code and its
     own modules' code, or what changed since a run a person approved (kelvin_wrote); in auto mode its run may go
-    without the card, fenced (auto_cover). The lab's own scripts: a person approves each run, in auto mode too."""
+    without the card, fenced (auto_cover). The lab's own scripts: a person approves each run, in auto mode too. What
+    every card would say alike (each command through the gate, who approves a run) is said once, by check_script
+    (CLOSING) and the docs, never on each card: four such lines closed every run's card (Alex, 2026-12-23).
+    whole_path: for a queue's approval of it, given hours before it runs: every value away from safe counts, wherever
+    the drive is now (gate.plan_approval)."""
     lab = gate.lab
     values, whole, open_lines = prep.drive_values(lab)
-    items, grants, problems = gate.plan_approval(values, noun="the script")
+    items, grants, problems = gate.plan_approval(values, noun="the script", whole_path=whole_path)
     found = prep.found
     for k, item in enumerate(items):   # "smu.V: now 0 V, the script uses -5 … 5 V, anywhere within its limits, …"
         key = item.partition(":")[0]
@@ -2412,11 +2484,9 @@ def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[st
     lines = [head] + kelvin_wrote(prep)
     opened = {n: a for n, a in found.instruments.items() if n not in found.named}
     if opened:
-        lines.append("It opens %s; every command goes through the safety gate as it is sent" % ", ".join(
-            "%s (%s)" % (n, a) for n, a in opened.items()))
+        lines.append("It opens %s" % ", ".join("%s (%s)" % (n, a) for n, a in opened.items()))
     if found.named:
-        lines.append("It uses %s through kelvin.lab; every command goes through the safety gate as it is sent"
-                     % ", ".join(n for n in found.instruments if n in found.named))
+        lines.append("It uses %s through kelvin.lab" % ", ".join(n for n in found.instruments if n in found.named))
     for key in found.actions:
         name, _, act = key.partition(".")
         lines.append("It does %s (%s), which drives the sample: this approval covers it"
@@ -2428,8 +2498,14 @@ def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[st
     if prep.live:
         lines.append("While it runs, these may change (set_live): %s; a change that moves a drive still passes the "
                      "safety gate" % ", ".join(k if v is None else "%s (now %s)" % (k, v) for k, v in prep.live.items()))
-    lines.append(OWN_ASKS if prep.own is not None else EXPERIMENT_ASKS if found.experiment else SCRIPT_ASKS)
     return ApprovalRequest("Run script %s?" % prep.name, lines), grants, problems
+
+
+def closing(prep: Prepared) -> str:
+    """Who approves a run of this script and how its commands go, in words: said once, by check_script and the docs,
+    not on each card (approval)."""
+    return "%s. %s" % (GATE_SAYS, OWN_ASKS if prep.own is not None else EXPERIMENT_ASKS if prep.found.experiment
+                       else SCRIPT_ASKS)
 
 
 # ------------------------------------------------------------------ the run

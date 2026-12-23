@@ -383,8 +383,7 @@ def test_a_scripts_card_says_how_long_its_run_takes(lab, folder, tmp_path):
     rt.gate.approver = ScriptedApprover([False] * 3)
     assert rt.run_script("iv_gate.py").startswith("declined")
     first = rt.gate.approver.requests[0]
-    assert "How long: not known before it runs (a script's time is its own; run_script with dry_run rehearses it " \
-           "and says)" in first.items, first.items
+    assert "How long: not known before it runs; run_script's dry_run rehearses it and says" in first.items, first.items
     assert rt.where(first) == "SIMULATOR"
     assert "it ended by itself after" in rt.run_script("iv_gate.py", dry_run=True)
     assert rt.run_script("iv_gate.py").startswith("declined")
@@ -392,7 +391,8 @@ def test_a_scripts_card_says_how_long_its_run_takes(lab, folder, tmp_path):
     line = next(i for i in second.items if i.startswith("How long: "))
     assert re.match(r"How long: its rehearsal on the simulated lab at \d\d:\d\d: it ended by itself after .+ of lab "
                     r"time", line), line
-    assert second.items[-1] == scriptrun.EXPERIMENT_ASKS, second.items      # who approves it, last as ever
+    assert second.items[-1] == line and scriptrun.EXPERIMENT_ASKS not in second.items, second.items   # said once:
+    assert scriptrun.EXPERIMENT_ASKS in rt.check_script("iv_gate.py")       # by check_script, not each card (F095)
     assert rt.run_script("iv_gate.py", params={"VMAX": 1.0}).startswith("declined")   # another text: not rehearsed
     assert any(i.startswith("How long: not known") for i in rt.gate.approver.requests[2].items)
     assert "How long: its rehearsal on the simulated lab at " in rt.check_script("iv_gate.py")
@@ -424,5 +424,5 @@ def test_the_card_of_kelvins_own_script_says_nothing_against_its_rehearsal(lab, 
     assert rt.run_script("mine.py").startswith("declined")
     card = rt.gate.approver.requests[0]
     assert any(i.startswith("How long: its rehearsal on the simulated lab at ") for i in card.items), card.items
-    assert card.items[-1] == scriptrun.OWN_ASKS, card.items                  # who approves it, last as ever
+    assert scriptrun.OWN_ASKS not in card.items, card.items                   # who approves it: check_script's (F095)
     assert "can't be rehearsed" not in str(card), card.items

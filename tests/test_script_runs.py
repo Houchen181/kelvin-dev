@@ -240,7 +240,8 @@ def test_values_the_script_works_out_as_it_runs_are_approved_up_to_the_limits(la
     (folder / "top.txt").write_text("3")
     gate, request, report = run(lab, folder, tmp_path, "from_file2.py")
     assert "smu.V: now 0 V, the script uses -10 … 10 V, anywhere within its limits, since it is set from values " \
-           "the script works out as it runs; ramp 10 V/s" in str(request)
+           "the script works out as it runs and no setting of the script gives its range (drives narrows it); ramp " \
+           "10 V/s" in str(request)
     assert report.status == "done", report.message
 
 
