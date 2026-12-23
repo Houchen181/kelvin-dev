@@ -19,7 +19,7 @@ measure: [lockin.X, smu.I]
 after: { smu.V: 0 }
 ```
 
-5. **Approve.** One card, with **Approve** and **Decline**, shows each drive the run changes, its range and ramp, and how long it takes. Read its warnings: "smu.output is off, so smu.V won't reach the sample" means the gate never sees a volt. An excitation at 0 measures only noise.
+5. **Approve.** One card, with **Approve** and **Decline**, shows each drive the run changes, its range and ramp, and how long it takes. Read its warnings: "smu.output is off, so smu.V won't reach the sample" means the gate never sees a volt. An excitation at 0 measures only noise: once the device's measurement chain names its excitation, the card and `validate_plan` say when the plan would read one of the chain's readings with it at 0.
 6. **The result.** Kelvin fits what it measured (a peak: its center, width and height, each with its error) and writes the run's report, `report.pdf`, beside its data, `run.h5`. "No signal above the noise": check the excitation and the output first.
 
 Before you touch the sample, press **Hands on the sample**. **Bring to safe** sets every instrument to its safe values. More: [Plans](data.md#plans), [Protecting the sample](safety.md#protecting-the-sample).

@@ -27,7 +27,7 @@ import operator
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from .gate import _dur, _same
+from .gate import _dur, _same, _unreachable
 from .timing import away as away_from_safe, modeled_read_s, steps as timing_steps
 
 # what a plan step that names one of the card's actions says: run it, once (a waveform started, a stage homed)
@@ -167,7 +167,10 @@ def applies(inst: Any, spec: Any, value_of: Callable[[str], Any], set_by: Set[st
     for d in [inst.spec(n) for n in spec.enables] + [p for p in inst.card.drives
                                                      if p.applies_when == spec.name and p.name not in spec.enables]:
         key = "%s.%s" % (inst.name, d.name)
-        if key in set_by:
+        if key in set_by and d.name in spec.enables:   # parked at safe as the switch goes on, whatever it was: a
+            # newcomer read "it applies smu.V" beside "smu.V: now 2 V" as 2 V the moment the output went on
+            bits.append("%s at %s first (its safe value, then as its own line says)" % (key, d.show(d.safe)))
+        elif key in set_by:
             bits.append(key)   # its own line says what the run sets it to
         elif d.name in spec.enables:
             bits.append("%s at %s (its safe value, set first)" % (key, d.show(d.safe)))
@@ -213,7 +216,7 @@ class Forecast:
         # the drives plans' on_abort set away from safe after a failure or a guard trip (never after a Stop), and each
         # plan's in words: a line of their own on the card, never folded into the run's ranges
         self.aborts: Dict[str, List[Any]] = {}
-        self._abort_words: List[Tuple[str, List[str]]] = []
+        self._abort_words: List[Tuple[str, List[str], List[str]]] = []   # (plan, away from safe, held by the lab)
         # each drive the walk sets, as the first plan (or step) that sets it does: (that plan's name, what its setup
         # sets it to, the values its one loop takes its points at), None when not such a sweep. Where a lab watch
         # stops the run is counted in those points (gate.trips): an R(T) card counted its setup's and after's values
@@ -521,7 +524,7 @@ class Forecast:
         from the run's own values, for a queue's card (settings(every=True)), so a stop in the night doesn't ask about
         a draft card's setting in its clean-up. Its drives away from safe (not one the lab holds on a stop), for a
         line of their own (_on_abort). Nothing is walked: a stop is not the run's path."""
-        away = []
+        away, held = [], []
         for step in getattr(plan, "on_abort", None) or []:
             if action_of(self.lab, step.instr, step.param) is not None:
                 continue
@@ -533,11 +536,13 @@ class Forecast:
             if not spec.is_drive:
                 self.start(step.key)
                 self._on_stop.setdefault(step.key, []).append(value)
-            elif spec.distance(value) > 0 and self.lab.config.safe_actions.get(step.key) != "hold":
+            elif self.lab.config.safe_actions.get(step.key) == "hold":   # the run's own on_abort skips it: said so
+                held.append("%s %s" % (step.key, spec.show(value)))   # (a card once dropped magnet.B 2 T unsaid)
+            elif spec.distance(value) > 0:
                 self.aborts.setdefault(step.key, []).append(value)
                 away.append("%s %s" % (step.key, spec.show(value)))
-        if away:
-            self._abort_words.append((self._name, away))
+        if away or held:
+            self._abort_words.append((self._name, away, held))
 
     def _unknown_axis(self, axis: Any) -> None:
         """A kind of sweep this walk doesn't know: the drive it names is shown with its values, its time unknown."""
@@ -793,7 +798,38 @@ class Forecast:
         if spec.is_drive and spec.enables and any(spec.distance(v) > 0 for v in change.values):
             bits.append(applies(inst, spec, self.start, self.set_by))
             bits.append(mode_words(inst, self.value, self.set_by, self.who))
+        elif spec.is_drive and spec.applies_when and spec.type in ("bool", "enum") \
+                and any(spec.distance(v) > 0 for v in change.values):
+            bits.append(self._passes(inst, spec))
         return "; ".join(b for b in bits if b)
+
+    def _passes(self, inst: Any, spec: Any) -> str:
+        """For a shutter the run opens: what passes through it, from the switch it works with that is on already and
+        the run leaves be (a card that opened a shutter said nothing of the laser emitting 2 mW behind it):
+        "laser.emission is on, so laser.power 2 mW reaches the sample". "" when that switch is off or the run sets it
+        (its own line says)."""
+        switch = inst.card.params.get(spec.applies_when)
+        if switch is None:
+            return ""
+        skey = "%s.%s" % (inst.name, switch.name)
+        state = self.start(skey)
+        if skey in self.set_by or state is None or switch.distance(state) == 0:
+            return ""
+        levels = []
+        for d in self.gate._applied_by(inst, switch):
+            dkey = "%s.%s" % (inst.name, d.name)
+            if d.name == spec.name:
+                continue
+            if dkey in self.set_by:
+                levels.append("%s (as %s sets it)" % (dkey, self.who))
+                continue
+            level = self.start(dkey)
+            if level is not None and d.distance(level) > 0:
+                levels.append("%s %s" % (dkey, d.show(level)))
+        if not levels:
+            return ""
+        return "%s is %s, so %s reach%s the sample" % (skey, switch.show(state), _and(levels),
+                                                       "es" if len(levels) == 1 else "")
 
     def _rate_text(self, key: str) -> str:
         """The rates the run moves an instrument-ramped key at, in order, each group with where it comes from: "at
@@ -877,11 +913,46 @@ class Forecast:
             ends = ["it leaves " + _and(away)] + (["back at safe: " + ", ".join(safe)] if safe else [])
         else:
             ends = ["everything it changed is back at safe: " + ", ".join(safe)] if safe else []
+        before = self._left_be()
+        if before:   # "everything it changed is back at safe" once read as all off, a laser still emitting
+            ends.append("as before %s, still on: %s" % (self.who, ", ".join(before)))
         for where, instr, name in self.actions:   # what an action does, Kelvin can't tell: it says which ran last
             if where == "after":
                 label = getattr(action_of(self.lab, instr, name), "label", "") or name
                 ends.append("%sit runs %s.%s (%s)" % ("then " if ends else "", instr, name, label))
         return ["At the end " + "; ".join(ends)] if ends else []
+
+    def _left_be(self) -> List[str]:
+        """The drives on the instruments the run changes that are on before it and that it doesn't change: a laser left
+        emitting behind a shutter the run opens and closes (its card said "everything it changed is back at safe", and
+        only the report's "as found" showed the emission on). Not how a drive is applied (a rate, a range, a current
+        limit), nor a level whose switch is off."""
+        out = []
+        drives = self.drives()
+        for name in dict.fromkeys(key.split(".")[0] for key in drives):
+            inst = self.lab.instruments.get(name)
+            if inst is None:
+                continue
+            hows = {n for p in inst.card.drives for n in (p.rate_param, p.range_param, p.autorange_param,
+                                                          p.current_limit) if n}
+            for spec in inst.card.drives:
+                key = "%s.%s" % (name, spec.name)
+                if key in drives or key in self.set_by or spec.name in hows or spec.type in ("str", "trace", "image") \
+                        or _unreachable(spec):   # a temperature set point is never at its 0 K: not "on"
+                    continue
+                if spec.get_cmd is None and spec.name not in inst._last:
+                    continue   # unknown: Kelvin can't say it is on
+                now = self.start(key)
+                if now is None or spec.distance(now) == 0:
+                    continue
+                switch = self.gate._switch_of(inst, spec)
+                if switch is not None:
+                    skey = "%s.%s" % (name, switch.name)
+                    state = self.now.get(skey, self.start(skey))
+                    if state is not None and switch.distance(state) == 0:
+                        continue   # its switch is off at the end: it doesn't reach the sample
+                out.append("%s %s" % (key, spec.show(now)))
+        return out
 
     def _on_abort(self) -> List[str]:
         """What a plan's on_abort sets away from safe once it fails or a guard trips, a line for each plan: a plan's card
@@ -890,10 +961,16 @@ class Forecast:
         plan's doesn't, so it is a change of its own then."""
         plan = self.who == "the plan"
         counts: Dict[str, int] = {}   # each once, counted: a queue of one plan three times said it three times
-        for name, away in self._abort_words:
-            line = "If %s fails or a guard trips, its on_abort sets %s, away from safe (%s; never after a Stop)" % (
-                "it" if plan else name, _and(away),
-                "a change of its own then: this approval doesn't cover it" if plan else "this approval covers it")
+        for name, away, held in self._abort_words:
+            keep = "not %s, which the lab config holds where %s on a stop" % (
+                _and(held), "it is" if len(held) == 1 else "they are") if held else ""
+            who = "it" if plan else name
+            if away:
+                line = "If %s fails or a guard trips, its on_abort sets %s, away from safe (%s; never after a Stop)%s" \
+                    % (who, _and(away), "a change of its own then: this approval doesn't cover it" if plan else
+                       "this approval covers it", "; " + keep if keep else "")
+            else:
+                line = "If %s fails or a guard trips, its on_abort sets nothing away from safe: %s" % (who, keep)
             counts[line] = counts.get(line, 0) + 1
         return ["%s (×%d)" % (line, n) if n > 1 else line for line, n in counts.items()]
 
