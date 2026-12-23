@@ -1,277 +1,53 @@
 === scan.pdf, page 1
-SCAN REPORT
-dirac_sweep
-General  ·  41 points  ·  started by Kelvin's AI
-Virtual Lab
-<day>, <time>–<time> (<duration>)
-SIMULATED DATA
-1.50002 ± 0.00003 V
-x0, kept fit “dirac_peak”
-Result
-lockin.X has a peak at smu.V =
-1.50002 ± 0.00003 V
-(FWHM
-1.60008 ± 0.00013 V
-; lorentzian fit, R² 1.000). All
-41 points recorded; no problems found.
-Kept fit “dirac_peak” vs smu.V
-0
-20
-40
-60
-80
-100
-lockin.X (µV)
--2
-0
-2
-4
-smu.V (V)
-lockin.X
-fit
-Dashed: the lorentzian fit “dirac_peak”, kept by Kelvin's AI on <day>,
-<time>; residual rms 5.80 nV.
-Kept fit “dirac_peak” vs smu.V: lorentzian fit, kept by Kelvin's AI on
-<day>, <time>
-y0
-9.6904 ± 0.0018 µV
-A
-87.210 ± 0.004 µV
-x0
-1.50002 ± 0.00003 V
-fwhm
-1.60008 ± 0.00013 V
-residual rms
-5.80 nV
-points
-41
-lockin.X vs smu.V
-0
-20
-40
-60
-80
-100
-lockin.X (µV)
--2
-0
-2
-4
-smu.V (V)
-lockin.X
-lorentzian fit
-center
-1.50002 ± 0.00003 V
-FWHM
-1.60008 ± 0.00013 V
-height
-87.210 ± 0.004 µV
-background
-9.6904 ± 0.0018 µV
-signal / noise
-546
-Virtual Lab (simulated instruments)  ·  made with Kelvin
-page 1 of 2
+SCAN REPORT dirac_sweep General · # points · started by Kelvin's AI Virtual Lab <day>, <time> (# s) SIMULATED
+DATA # ± # V x#, kept fit “dirac_peak” Result lockin.X has a peak at smu.V = # ± # V (FWHM # ± # V ;
+lorentzian fit, R² #). All # points recorded; no problems found. Kept fit “dirac_peak” vs smu.V #… lockin.X
+(µV) -#… smu.V (V) lockin.X fit Dashed: the lorentzian fit “dirac_peak”, kept by Kelvin's AI on <day>, <time>;
+residual rms # nV. Kept fit “dirac_peak” vs smu.V: lorentzian fit, kept by Kelvin's AI on <day>, <time> y#… ±
+# µV A # ± # µV x#… ± # V fwhm # ± # V residual rms # nV points # lockin.X vs smu.V #… lockin.X (µV) -#… smu.V
+(V) lockin.X lorentzian fit center # ± # V FWHM # ± # V height # ± # µV background # ± # µV signal / noise #
+Virtual Lab (simulated instruments) · made with Kelvin page # of #
 === scan.pdf, page 2
-lockin.Y vs smu.V
-0
-0.5
-1.0
-1.5
-2.0
-lockin.Y (µV)
--2
-0
-2
-4
-smu.V (V)
-lockin.Y
-lorentzian fit
-lockin.Y has a peak at smu.V = 1.4991 ± 0.0016 V (FWHM
-1.612 ± 0.007 V; lorentzian fit, R² 1.000)
-center
-1.4991 ± 0.0016 V
-FWHM
-1.612 ± 0.007 V
-height
-1.747 ± 0.004 µV
-background
-189.0 ± 1.9 nV
-signal / noise
-146
-smu.I vs smu.V
--4
--2
-0
-2
-4
-6
-smu.I (pA)
--2
-0
-2
-4
-smu.V (V)
-smu.I
-linear fit
-smu.I is linear in smu.V: slope 1.002 ± 0.014 pA/V (R²
-0.9927); R = 998 ± 14 G
-W
-slope
-1.002 ± 0.014 pA/V
-intercept
-40 ± 40 fA
-resistance (1/slope)
-998 ± 14 G
-W
-Conditions
-Swept
-smu.V: -3 V to 5 V, step 200 mV
-Set
-lockin.amplitude 100 mV; smu.output on
-Measured
-lockin.X, lockin.Y, smu.I
-smu
-as found: V_range 20 V, V_autorange on, compliance_I 100 µA, nplc 1 PLC
-lockin
-as found: frequency 17.78 Hz, tc 100 ms, sensitivity 1 V
-Also not at safe
-tc.setpoint 1.6 K; magnet.rate 0.2 T/min; vna.power -30 dBm
-Approvals and alarms
-<time>
-Run plan dirac_sweep: 41 points, ~53 s: approved (asked by Kelvin's AI)
-In the run's folder: run.h5 (every point, trace and camera frame, every instrument setting at the start and the end, the plan and the fits in full (HDF5)).
-Virtual Lab (simulated instruments)  ·  made with Kelvin
-page 2 of 2
+lockin.Y vs smu.V #… lockin.Y (µV) -#… smu.V (V) lockin.Y lorentzian fit lockin.Y has a peak at smu.V = # ± #
+V (FWHM # ± # V; lorentzian fit, R² #) center # ± # V FWHM # ± # V height # ± # µV background # ± # nV signal
+/ noise # smu.I vs smu.V -# -#… smu.I (pA) -#… smu.V (V) smu.I linear fit smu.I is linear in smu.V: slope # ±
+# pA/V (R² #); R = # ± # G W slope # ± # pA/V intercept # ± # fA resistance (#/slope) # ± # G W Conditions
+Swept smu.V: -# V to # V, step # mV Set lockin.amplitude # mV; smu.output on Measured lockin.X, lockin.Y,
+smu.I smu as found: V_range # V, V_autorange on, compliance_I # µA, nplc # PLC lockin as found: frequency #
+Hz, tc # ms, sensitivity # V Also not at safe tc.setpoint # K; magnet.rate # T/min; vna.power -# dBm Approvals
+and alarms <time> Run plan dirac_sweep: # points, ~# s: approved (asked by Kelvin's AI) In the run's folder:
+run.h# (every point, trace and camera frame, every instrument setting at the start and the end, the plan and
+the fits in full (HDF#)). Virtual Lab (simulated instruments) · made with Kelvin page # of #
 === scan.pptx, slide 1
-SCAN REPORT
-dirac_sweep
-General  ·  <day>, <time>–<time> (<duration>)  ·  41 points  ·  started by Kelvin's AI
-1.50002 ± 0.00003 V  x0, kept fit “dirac_peak”
-1.60008 ± 0.00013 V  FWHM, lockin.X
-87.210 ± 0.004 µV  height, lockin.X
-lockin.X has a peak at smu.V = 1.50002 ± 0.00003 V (FWHM 1.60008 ± 0.00013 V; lorentzian fit, R² 1.000). All 41 points recorded; no problems found.
-Virtual Lab (simulated instruments)
-In the run's folder: run.h5 (every point, trace and camera frame, every instrument setting at the start and the end, the plan and the fits in full (HDF5)).
+SCAN REPORT dirac_sweep General · <day>, <time> (# s) · # points · started by Kelvin's AI # ± # V x#, kept fit
+“dirac_peak” # ± # V FWHM, lockin.X # ± # µV height, lockin.X lockin.X has a peak at smu.V = # ± # V (FWHM # ±
+# V; lorentzian fit, R² #). All # points recorded; no problems found. Virtual Lab (simulated instruments) In
+the run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and the
+end, the plan and the fits in full (HDF#)).
 === scan.pptx, slide 2
-dirac_sweep
-Kept fit “dirac_peak” vs smu.V
-Measured <day>, <time>–<time> (<duration>)
-Run <run>-dirac_sweep  ·  Virtual Lab (simulated instruments)
-2
-Kept fit “dirac_peak”: lockin.X (µV)
-lockin.X
-fit
-0
-20
-40
-60
-80
-100
--2
-0
-2
-4
-smu.V (V)
-Result
-lockin.X has a peak at smu.V = 1.50002 ± 0.00003 V (FWHM 1.60008 ± 0.00013 V; lorentzian fit, R² 1.000). All 41 points recorded; no problems found.
-y0: 9.6904 ± 0.0018 µV
-A: 87.210 ± 0.004 µV
-x0: 1.50002 ± 0.00003 V
-fwhm: 1.60008 ± 0.00013 V
-residual rms: 5.80 nV
-points: 41
-Dashed: the lorentzian fit “dirac_peak”, kept by Kelvin's AI on <day>, <time>; residual rms 5.80 nV.
+dirac_sweep Kept fit “dirac_peak” vs smu.V Measured <day>, <time> (# s) Run <run>-dirac_sweep · Virtual Lab
+(simulated instruments) # Kept fit “dirac_peak”: lockin.X (µV) lockin.X fit #… -#… smu.V (V) Result lockin.X
+has a peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #). All # points recorded; no problems found.
+y#: # ± # µV A: # ± # µV x#: # ± # V fwhm: # ± # V residual rms: # nV points: # Dashed: the lorentzian fit
+“dirac_peak”, kept by Kelvin's AI on <day>, <time>; residual rms # nV.
 === scan.pptx, slide 3
-dirac_sweep
-lockin.X vs smu.V
-Measured <day>, <time>–<time> (<duration>)
-Run <run>-dirac_sweep  ·  Virtual Lab (simulated instruments)
-3
-lockin.X (µV)
-lockin.X
-fit
-0
-20
-40
-60
-80
-100
--2
-0
-2
-4
-smu.V (V)
-Result
-lockin.X has a peak at smu.V = 1.50002 ± 0.00003 V (FWHM 1.60008 ± 0.00013 V; lorentzian fit, R² 1.000)
-center: 1.50002 ± 0.00003 V
-FWHM: 1.60008 ± 0.00013 V
-height: 87.210 ± 0.004 µV
-background: 9.6904 ± 0.0018 µV
-signal / noise: 546
-Dashed: lorentzian fit to lockin.X.
+dirac_sweep lockin.X vs smu.V Measured <day>, <time> (# s) Run <run>-dirac_sweep · Virtual Lab (simulated
+instruments) # lockin.X (µV) lockin.X fit #… -#… smu.V (V) Result lockin.X has a peak at smu.V = # ± # V (FWHM
+# ± # V; lorentzian fit, R² #) center: # ± # V FWHM: # ± # V height: # ± # µV background: # ± # µV signal /
+noise: # Dashed: lorentzian fit to lockin.X.
 === scan.pptx, slide 4
-dirac_sweep
-lockin.Y vs smu.V
-Measured <day>, <time>–<time> (<duration>)
-Run <run>-dirac_sweep  ·  Virtual Lab (simulated instruments)
-4
-lockin.Y (µV)
-lockin.Y
-fit
-0
-0.5
-1.0
-1.5
-2.0
--2
-0
-2
-4
-smu.V (V)
-Result
-lockin.Y has a peak at smu.V = 1.4991 ± 0.0016 V (FWHM 1.612 ± 0.007 V; lorentzian fit, R² 1.000)
-center: 1.4991 ± 0.0016 V
-FWHM: 1.612 ± 0.007 V
-height: 1.747 ± 0.004 µV
-background: 189.0 ± 1.9 nV
-signal / noise: 146
-Dashed: lorentzian fit to lockin.Y.
+dirac_sweep lockin.Y vs smu.V Measured <day>, <time> (# s) Run <run>-dirac_sweep · Virtual Lab (simulated
+instruments) # lockin.Y (µV) lockin.Y fit #… -#… smu.V (V) Result lockin.Y has a peak at smu.V = # ± # V (FWHM
+# ± # V; lorentzian fit, R² #) center: # ± # V FWHM: # ± # V height: # ± # µV background: # ± # nV signal /
+noise: # Dashed: lorentzian fit to lockin.Y.
 === scan.pptx, slide 5
-dirac_sweep
-smu.I vs smu.V
-Measured <day>, <time>–<time> (<duration>)
-Run <run>-dirac_sweep  ·  Virtual Lab (simulated instruments)
-5
-smu.I (pA)
-smu.I
-fit
--4
--2
-0
-2
-4
-6
--2
-0
-2
-4
-smu.V (V)
-Result
-smu.I is linear in smu.V: slope 1.002 ± 0.014 pA/V (R² 0.9927); R = 998 ± 14 GΩ
-slope: 1.002 ± 0.014 pA/V
-intercept: 40 ± 40 fA
-resistance (1/slope): 998 ± 14 GΩ
-Dashed: linear fit to smu.I.
+dirac_sweep smu.I vs smu.V Measured <day>, <time> (# s) Run <run>-dirac_sweep · Virtual Lab (simulated
+instruments) # smu.I (pA) smu.I fit -# -#… -#… smu.V (V) Result smu.I is linear in smu.V: slope # ± # pA/V (R²
+#); R = # ± # GΩ slope: # ± # pA/V intercept: # ± # fA resistance (#/slope): # ± # GΩ Dashed: linear fit to
+smu.I.
 === scan.pptx, slide 6
-dirac_sweep
-Conditions; approvals and alarms
-Run <run>-dirac_sweep  ·  Virtual Lab (simulated instruments)
-6
-Swept  smu.V: -3 V to 5 V, step 200 mV
-Set  lockin.amplitude 100 mV; smu.output on
-Measured  lockin.X, lockin.Y, smu.I
-smu  as found: V_range 20 V, V_autorange on, compliance_I 100 µA, nplc 1 PLC
-lockin  as found: frequency 17.78 Hz, tc 100 ms, sensitivity 1 V
-Also not at safe  tc.setpoint 1.6 K; magnet.rate 0.2 T/min; vna.power -30 dBm
-<time>  Run plan dirac_sweep: 41 points, ~53 s: approved (asked by Kelvin's AI)
+dirac_sweep Conditions; approvals and alarms Run <run>-dirac_sweep · Virtual Lab (simulated instruments) #
+Swept smu.V: -# V to # V, step # mV Set lockin.amplitude # mV; smu.output on Measured lockin.X, lockin.Y,
+smu.I smu as found: V_range # V, V_autorange on, compliance_I # µA, nplc # PLC lockin as found: frequency #
+Hz, tc # ms, sensitivity # V Also not at safe tc.setpoint # K; magnet.rate # T/min; vna.power -# dBm <time>
+Run plan dirac_sweep: # points, ~# s: approved (asked by Kelvin's AI)

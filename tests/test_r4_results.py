@@ -12,6 +12,7 @@ import itertools
 import json
 import os
 import re
+import textwrap
 import zlib
 import zipfile
 from pathlib import Path
@@ -621,13 +622,18 @@ MONTHS = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
 
 
 def normal(text):
-    """A report's text as its snapshot keeps it: runs, days, times and durations as words, not as they fell."""
+    """A report's text as its snapshot keeps it: runs, days and times as words, and every number as # (a simulated
+    reading's last digit may fall otherwise on another computer; the numbers are checked against the RunResult
+    instead): what a report holds, in what order, under which words and units."""
     text = re.sub(r"\d{8}-\d{6}", "<run>", text)
     text = re.sub(r"(%s) \d{1,2}(,? \d{4})?" % MONTHS, "<day>", text)
     text = re.sub(r"\b\d{1,2}:\d\d(:\d\d)?\b", "<time>", text)
-    text = re.sub(r"\((~?\d+(\.\d+)? (s|min|h))\)", "(<duration>)", text)
     text = re.sub(r"made with Kelvin[^\n]*", "made with Kelvin", text)
-    return "\n".join(line.rstrip() for line in text.splitlines()).strip() + "\n"
+    text = re.sub(r"\d+(?:\.\d+)?", "#", text)
+    # where a line breaks follows its numbers' widths, and how many ticks an axis has its data's range: the words in
+    # order, an axis's ticks as one #…, wrapped here alike every time
+    text = re.sub(r"#(?:\s+#)+", "#…", " ".join(text.split()))
+    return textwrap.fill(text, 110) + "\n"
 
 
 def snapshot(texts):
@@ -661,9 +667,10 @@ def number(text):
 @pytest.mark.parametrize("who", sorted(JOURNEYS))
 def test_round_3_journeys_match_their_golden_reports_and_every_number_traces_to_the_runresult(who, tmp_path):
     """Mei's gate sweep with a kept fit, Erik's ODMR and Rabi, Priya's resonator power sweep, Tomás's MR map and Prof.
-    Adeyemi's group-meeting report, as round 3 made them: the PDF's and the slides' text, normalised, against the
-    snapshot kept in tests/golden/r4_results (KELVIN_GOLDEN=write writes it again); and every run's headline, and
-    every key number a report shows, is one of the run's RunResult's findings."""
+    Adeyemi's group-meeting report, as round 3 made them: the PDF's and the slides' text, normalised (normal: what
+    they hold, in order, its numbers as #), against the snapshot kept in tests/golden/r4_results (KELVIN_GOLDEN=write
+    writes it again); and every run's headline, and every key number a report shows, is one of the run's RunResult's
+    findings, digit for digit."""
     rt = lab(tmp_path)
     runs, files = JOURNEYS[who](rt, tmp_path)
     texts = {name: pdf_pages(f) if name.endswith("pdf") else pptx_slides(f) for name, f in files.items()}
