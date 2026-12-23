@@ -10,6 +10,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import expr, frames, pulses, techniques
@@ -18,6 +19,7 @@ from .analysis import analyze_run, card_readbacks, dark, guarding as guard_readi
 from .cards import num
 from .chain import derived_readings
 from .conditions import typed
+from .context import previous_run
 from .eventlog import EventLog, RunFolderError, RunStore
 from .forecast import Forecast, action_of, floats, runs
 from .gate import (ApprovalRequest, SafetyGate, SimulationApprover, _dur, applied_by, drive_place, feeds_of, paces,
@@ -399,6 +401,8 @@ class RunEngine:
             out["guards"] = sorted(guards)
             # what each guards and where it trips (a thermometer under a laser's guard is no gate's leakage)
             out["guarding"] = guard_readings(self.lab, self.drive_values(plan))
+        if getattr(plan, "analysis", None):   # the plan's own word on what the run is (its type, x, signal)
+            out["analysis"] = dict(plan.analysis)
         return out
 
     def coverage(self, plan: Plan, cols: Dict[str, List[Dict[str, str]]], rows: List[Dict[str, Any]],
@@ -2044,11 +2048,17 @@ class RunEngine:
                 try:   # with how it measured (protocol, guards), what it knew kept the sample dark as it started (an
                     # output off, the chain's excitation at 0, a lock-in's own output at 0) and the device's
                     # measurement chain (readings in ohms)
-                    known = {k: rec.meta[k] for k in ("protocol", "guards", "guarding") if k in rec.meta}
+                    # (and what it played and said it is, and the run of the same readings before it: context.py)
+                    known = {k: rec.meta[k] for k in ("protocol", "guards", "guarding", "played", "analysis")
+                             if k in rec.meta}
                     unlit = dark(gate, cols["axes"] + cols.get("set", []), rec.meta.get("setup"), start,
                                  rec.meta.get("chain"), [m["key"] for m in cols["measures"]])
                     if unlit:
                         known["dark"] = unlit
+                    if rec.path is not None:
+                        before = previous_run(Path(rec.path).parent, rec.run_id, cols["axes"], cols["measures"])
+                        if before:
+                            known["previous"] = before
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])
                     analysis = analyze_run(points, cols["axes"], cols["measures"], dict(meta, **known), derive=derive,
                                            readbacks=card_readbacks(lab, cols["measures"]), moved=cols.get("set"))

@@ -3381,7 +3381,14 @@ class LabRuntime:
             meta = dict(meta, guarding=guarding(self.gate.lab))
         unlit = dark(self.gate, cols["axes"] + cols.get("set", []), meta.get("setup"), rec.snapshots.get("start"),
                      meta.get("chain"), [m["key"] for m in cols["measures"]] + list(read), set_values)
-        a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
+        if unlit:
+            meta = dict(meta, dark=unlit)
+        if not meta.get("imported"):   # the run of the same readings before it: did averaging longer help? (context)
+            from ..context import previous_run
+            before = previous_run(self.runs, self._run_dir(run_id).name, cols["axes"], cols["measures"])
+            if before:
+                meta = dict(meta, previous=before)
+        a = analyze_run(rows, cols["axes"], cols["measures"], meta, force=model,
                         only=column, derive=derive, moved=cols.get("set"),
                         readbacks={} if meta.get("imported") else card_readbacks(self.gate.lab, cols["measures"]))
         lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a, kept=False)
@@ -4862,7 +4869,9 @@ class LabRuntime:
         analysis = None
         try:
             if table.fits:   # a maker's electrochemistry, a cycler's record or frames: not the sweeps they are for
-                analysis = analyze_run(rows, axes, measures, meta)
+                stated = rec.meta.get("analysis")   # what the import says the table is ({type, x}: context.stated)
+                analysis = analyze_run(rows, axes, measures, dict(meta, imported=files, analysis=stated)
+                                       if isinstance(stated, dict) else dict(meta, imported=files))
                 rec.set_analysis(analysis)
         except Exception:
             analysis = None   # the fits are a convenience; the numbers are kept

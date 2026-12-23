@@ -77,7 +77,7 @@ MAX_POINTS = 1_000_000
 MAX_COMPUTED = 200_000   # the combinations of a plan's values its sets: are worked out at before it runs
 STALL_S = 600.0     # a ramp whose reading stops getting closer to its target for this long stops the run
 _KEYS = {"plan", "description", "device", "requires", "preconditions", "setup", "sweep", "repeat", "time",
-         "settle", "measure", "after", "on_abort", "trigger", "until", "while", "retry", "technique", "sets"}
+         "settle", "measure", "after", "on_abort", "trigger", "until", "while", "retry", "technique", "sets", "analysis"}
 _STEPPED = {"values", "from", "to", "step", "points", "log", "back", "settle", "stabilize", "until", "while", "with",
             "measure", "first_settle"}
 VARIABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -241,6 +241,7 @@ class Plan:
     retry: Optional[Retry] = None
     techniques: List[TechniqueStep] = field(default_factory=list)   # run at every point (techniques.py)
     sets: List[Computed] = field(default_factory=list)   # settings worked out at each point (sets:)
+    analysis: Dict[str, str] = field(default_factory=dict)   # what the run is, for its analysis: {type, x, signal}
 
     def swept_settings(self) -> List[Tuple[str, List[Any]]]:
         """Every setting the stepped sweep moves, with each value it takes: each loop's own (a variable is the plan's,
@@ -951,6 +952,24 @@ def _axes(data: Dict[Any, Any], errors: List[str], make: bool = True) -> Tuple[L
     return axes, points
 
 
+def _analysis(spec: Any, errors: List[str]) -> Dict[str, str]:
+    """A plan's word on what its run is, for the automatic analysis (context.build_context): {type: one of
+    analysis_recipes' types, x: the column its curves are told against, signal: the reading that leads}."""
+    if spec in (None, ""):
+        return {}
+    if not isinstance(spec, dict):
+        errors.append("analysis: a mapping such as {type: cw_odmr, signal: counter.contrast}")
+        return {}
+    from .analysis_recipes import RECIPES
+    unknown = sorted(str(k) for k in spec if k not in ("type", "x", "signal"))
+    if unknown:
+        errors.append("analysis: unknown key %s (it takes type, x and signal)" % ", ".join(unknown))
+    out = {k: str(spec[k]).strip() for k in ("type", "x", "signal") if spec.get(k) not in (None, "")}
+    if out.get("type") and out["type"] not in RECIPES:
+        errors.append("analysis.type: %s is no type Kelvin knows (%s)" % (out["type"], ", ".join(sorted(RECIPES))))
+    return out
+
+
 def _retry(spec: Any, errors: List[str]) -> Optional[Retry]:
     if spec is None or spec is False:
         return None
@@ -1042,7 +1061,8 @@ def load_plan(source: Any, names: Optional[Dict[str, str]] = None,
                 on_abort=on_abort,
                 source=data, device=" ".join(str(data.get("device") or "").split())[:60],
                 until=_rule(data.get("until"), "until", errors), while_=_rule(data.get("while"), "while", errors),
-                retry=_retry(data.get("retry"), errors), techniques=techniques, sets=sets)
+                retry=_retry(data.get("retry"), errors), techniques=techniques, sets=sets,
+                analysis=_analysis(data.get("analysis"), errors))
     if points > MAX_POINTS:
         errors.append("plan has %d points (max %d)" % (points, MAX_POINTS))
     moved: Dict[str, str] = {}   # each setting the sweep moves, and the loop that moves it

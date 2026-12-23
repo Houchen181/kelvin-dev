@@ -248,12 +248,37 @@ def _row_of(row: Any, n: int) -> int:
     return r
 
 
+def _context(src: Source) -> Dict[str, Any]:
+    """The run's context as its analysis kept it (context.RunContext.as_dict): its x and what leads."""
+    c = (src.rec.analysis or {}).get("context") if isinstance(src.rec.analysis, dict) else None
+    return c if isinstance(c, dict) else {}
+
+
 def _default_x(src: Source, y: str) -> str:
     """A curve's x when none is given: an import's y against the column its analysis told it against (its swept
-    field, not the clock its file kept), else the innermost swept axis, else each point's time."""
-    told = next((s.get("x") for s in (src.rec.analysis or {}).get("series") or [] if s.get("y") == y
-                 and not s.get("group")), None) if src.rec.meta.get("imported") else None
-    return told if told in src.table.numbers else src.axes[-1] if src.axes else "t"
+    field or temperature, never the clock its file kept: a "parabola" of an R(T) file's temperature against its time
+    gave a vertex at -54 kK, Ngozi), else the innermost swept axis, else each point's time."""
+    if src.rec.meta.get("imported"):
+        told = next((s.get("x") for s in (src.rec.analysis or {}).get("series") or [] if s.get("y") == y
+                     and not s.get("group") and s.get("kind") != "tracking"), None)
+        x = (_context(src).get("x") or {}).get("key")
+        for c in (told, x):
+            if c and c in src.table.numbers and c != y:
+                return c
+    return src.axes[-1] if src.axes else "t"
+
+
+def _default_y(src: Source) -> str:
+    """A curve's y when none is given: the reading the run's analysis led with where it is a column of numbers that
+    isn't the x (an import's resistance, not the temperature its file listed first), else the first reading."""
+    if not src.rec.meta.get("imported"):
+        return src.scalars[0] if src.scalars else ""
+    lead = next((s.get("y") for s in (src.rec.analysis or {}).get("series") or [] if s.get("lead")), None) \
+        if isinstance(src.rec.analysis, dict) else None
+    x = (_context(src).get("x") or {}).get("key")
+    if lead and lead in src.scalars and lead != x:
+        return lead
+    return next((c for c in src.scalars if c != x), src.scalars[0] if src.scalars else "")
 
 
 def default_group(src: Source, x: str) -> str:
@@ -432,7 +457,7 @@ def resolve(src: Source, x: str = "", y: str = "", where: str = "", row: Any = N
     elif row is not None:
         raise ToolError("row picks a trace's point; %s is a column of numbers: pick its points with where" %
                         (y or src.run_id + "'s first reading"))
-    yn = y or (src.scalars[0] if src.scalars else "")
+    yn = y or _default_y(src)
     if not yn:
         raise ToolError("%s measured no scalar column: say y (a column or an expression)" % src.run_id)
     xn = x or _default_x(src, yn)
