@@ -1725,7 +1725,7 @@ class SafetyGate:
             return "queue approval"
         if envelope and inst.trust == "envelope" and self.envelope is not None and self.envelope.covers(key, target) \
                 and not self._applied_outside(inst, spec, target):
-            return "envelope"
+            return "inside the project envelope"   # a bare "(envelope)" meant nothing to a beginner
         return None
 
     def _applied_outside(self, inst: Instrument, spec: ParamSpec, target: Any) -> List[Tuple[str, ParamSpec, Any]]:

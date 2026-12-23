@@ -143,17 +143,19 @@ def test_the_envelope_covers_an_output_going_on_only_with_what_it_applies(lab, m
     gate, approver = make_gate([True, True])
     assert gate.set("vna", "power", -5).ok
     r = gate.set("vna", "rf", True)
-    assert r.ok and "(envelope)" not in r.message, r.message
+    assert r.ok and "envelope)" not in r.message, r.message
     card = str(approver.requests[1])
     assert "switching vna.rf on applies vna.power -5 dBm, outside the project envelope (vna.power -90 … -10 dBm, " \
            "project demo), so a person approves it" in card, card
 
 
 def test_the_envelope_still_covers_an_output_whose_level_it_covers(lab, make_gate):
+    """And what the envelope covers says so in words (Mei, F117: set_value answered "lockin.amplitude 0 V → 100 mV
+    (envelope)", which meant nothing to her)."""
     gate, approver = make_gate([])
     assert lab.read("vna", "power") == -30                             # inside the envelope's -90 … -10 dBm
     r = gate.set("vna", "rf", True)
-    assert r.ok and r.message.endswith("(envelope)") and not approver.requests, r.message
+    assert r.ok and r.message.endswith("(inside the project envelope)") and not approver.requests, r.message
 
 
 # ------------------------------------------------------------------- F133: the auto rule as a mounted device has it
