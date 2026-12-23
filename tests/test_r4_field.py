@@ -247,9 +247,10 @@ def test_the_simulated_vna_sets_its_sweep_by_center_and_span_and_reads_them_back
     assert lab.read("vna", "f_center") == pytest.approx(4.001e9) and lab.read("vna", "f_span") == pytest.approx(2e6)
     lab.instrument("vna").write("f_start", 3.99e9)   # start and stop move them too
     assert lab.read("vna", "f_center") == pytest.approx(3.996e9) and lab.read("vna", "f_span") == pytest.approx(1.2e7)
-    described = rt.describe_instrument("vna") if hasattr(rt, "describe_instrument") else ""
+    described = rt.describe("vna")   # what describe_instrument answers
     for name in ("f_center", "f_span", "S21_phase"):
-        assert name in lab.instrument("vna").card.params and (not described or name in described)
+        assert name in lab.instrument("vna").card.params and re.search(r"^\s*%s\s" % name, described, re.M), described
+    assert re.search(r"^\s*S21_phase\s+measure\s+deg", described, re.M), described
 
 
 def test_the_vnas_db_trace_is_as_before_and_its_phase_is_the_same_sweeps(tmp_path):
@@ -289,7 +290,7 @@ def test_a_transmission_fit_on_the_simulated_vnas_complex_s21_gives_its_resonanc
 
 def physical_vna(monkeypatch, line_db=-10.0, qc=2e4, att=70.0):
     """The twin made a physical transmission resonator whose internal Q follows the TLS model with its photon number
-    (which depends on Ql, so solved for): what a real power sweep shows, which the toy twin's fixed linewidth doesn't."""
+    (which depends on Ql, so solved for): what a real power sweep shows, and the toy twin's fixed linewidth doesn't."""
     def sweep(self):
         n_pts = self.state["points"]
         f = np.linspace(self.state["f_start"], self.state["f_stop"], n_pts)

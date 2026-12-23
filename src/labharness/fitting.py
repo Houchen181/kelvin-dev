@@ -846,8 +846,8 @@ H_PLANCK = 6.62607015e-34
 HERTZ = {"": 1.0, "Hz": 1.0, "kHz": 1e3, "MHz": 1e6, "GHz": 1e9}   # a resonance's x: Hz when it says none
 # the photon number's assumptions, said with every fit that gives one
 PHOTON_ASSUMES = ("the photon number is ⟨n⟩ = 2·Ql²·P_in/(Qc·ħ·ω0²), on resonance, with P_in = power_dBm - "
-                  "attenuation_dB at the resonator's input (its error leaves out the attenuation's) and Qc the coupling "
-                  "Q (a transmission resonator's two ports coupled alike)")
+                  "attenuation_dB at the resonator's input (its error leaves out the attenuation's) and Qc the "
+                  "coupling Q (a transmission resonator's two ports coupled alike)")
 DRIVE_KNOWNS = {"power_dBm": ("dBm", "the source power driving the resonator"),
                 "attenuation_dB": ("dB", "the attenuation between the source and the resonator's input")}
 

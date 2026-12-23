@@ -13,7 +13,7 @@ dependencies = ["PyYAML>=5.4"]
 [project.optional-dependencies]
 agent = ["mcp>=2.3",           # the MCP server needs Python >= 3.10
          "numpy>=1.21", "h5py>=3.8",   # each run's data file, run.h5 (rundata.py), and compute (expr.py)
-         "scipy>=1.7"]                 # run_python's code (sandbox.py): curve_fit, signal, ... (Kelvin's own fits don't)
+         "scipy>=1.7"]                 # run_python's code (sandbox.py): curve_fit... (Kelvin's own fits need none)
 web = ["mcp>=2.3", "starlette", "uvicorn", "anthropic>=1.15", "openai>=3", "google-genai>=2",
        "cryptography>=3.4",   # a person's API keys, encrypted with their password
        "websockets>=13",      # phones through the Kelvin hub (web/relay.py)

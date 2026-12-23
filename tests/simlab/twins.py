@@ -78,6 +78,12 @@ class VNATwin(Twin):
     def reset(self) -> None:
         super().reset()
         self._sweep: Any = None   # (settings, when it ended, dB values, phases or None, the forms read from it)
+        self._center_span()
+
+    def _center_span(self) -> None:
+        """Center and span as start and stop make them (kept in the state too, for whatever reads it whole)."""
+        self.state["f_center"] = (self.state["f_start"] + self.state["f_stop"]) / 2
+        self.state["f_span"] = self.state["f_stop"] - self.state["f_start"]
 
     def apply(self, param: str, value: Any) -> None:
         if param in ("f_center", "f_span"):   # start and stop follow, as an analyzer's do
@@ -86,8 +92,9 @@ class VNATwin(Twin):
             span = value if param == "f_span" else self.state["f_stop"] - self.state["f_start"]
             self.state["f_start"] = min(max(center - span / 2, lo), hi)
             self.state["f_stop"] = min(max(center + span / 2, lo), hi)
-            return
-        super().apply(param, value)
+        else:
+            super().apply(param, value)
+        self._center_span()
 
     def measure_f_center(self) -> float:
         return (self.state["f_start"] + self.state["f_stop"]) / 2

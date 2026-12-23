@@ -677,7 +677,7 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
     averaged at each x, a repeated sweep's repeats (or several runs, run_id "a, b", or columns, y "a, b": pick), fitted
     with their standard error as sigma. each_row: the model fitted to each row picked (a power sweep's traces), the
     rows' results in a table and, for a resonator, its Qi against its photon number with the tls fit of it."""
-    from . import fitting, plotting
+    from . import fitting
     if not str(model or "").strip():
         raise ToolError("say which model: %s, or an expression in x such as a*exp(-x/tau) + c" %
                         ", ".join(fitting.MODELS))
