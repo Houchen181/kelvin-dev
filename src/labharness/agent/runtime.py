@@ -1838,10 +1838,11 @@ class LabRuntime:
         when it is under a second, never "~0 s left"."""
         clock = self.lab.clock
         instant = getattr(clock, "simulated", False) and not getattr(clock, "speed", None)   # as _wall_until
-        eta = live.get("lab_eta_s") if instant else live.get("eta_s")
+        lab = instant and live.get("lab_eta_s") is not None   # a run that tells it (engine's points)
+        eta = live.get("lab_eta_s") if lab else live.get("eta_s")
         if not eta or eta < 0.5:
             return ""
-        return ", ~%s left%s" % (_dur(eta), " on the simulated lab's clock" if instant else "")
+        return ", ~%s left%s" % (_dur(eta), " on the simulated lab's clock" if lab else "")
 
     def busy_for(self, seconds: float) -> bool:
         """Whether the lab stays held for longer than this: by a run expected to go on longer, the queue, or an
