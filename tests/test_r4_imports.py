@@ -285,10 +285,34 @@ def test_what_a_person_says_of_an_import_is_one_x_and_a_type():
     assert imports.stated("T", None) == ("T", {"type": "", "x": "T"}, False)
     assert imports.stated("", "time series") == ("", {"type": "time series", "x": ""}, True)
     assert imports.stated("", None) == ("", None, False)
-    with pytest.raises(imports.DataError, match="x is T but analysis x is B: say one"):
-        imports.stated("T", {"x": "B"})
+    assert imports.stated("T", {"x": "B"}) == ("T", {"type": "", "x": "B"}, False)   # columns: assemble tells
     with pytest.raises(imports.DataError, match="analysis is {type, x}"):
         imports.stated("", {"kind": "MR"})
+
+
+def test_x_and_analysis_x_are_one_column_by_any_of_its_names_and_two_columns_are_refused(tmp_path):
+    """Review of 0.3.62: import_data(x='temperature', analysis={'type': 'R(T)', 'x': 'T'}) was refused, 'x is
+    temperature but analysis x is T: say one', though both name the column temperature."""
+    t = table(tmp_path, "log.csv", dated({"T (K)": RISE, "B (T)": FIELD, "R (Ohm)": R}))
+    for x, ax in (("temperature", "T"), ("T (K)", "temperature"), ("log.temperature", "T")):
+        out = imports.assemble([t], x=x, analysis_x=ax)
+        assert (out.x_key, out.how_x) == ("temperature", "asked"), (x, ax)
+    assert imports.assemble([t], x="time", analysis_x="Time").x_key == "time"   # the file's own x, said two ways
+    with pytest.raises(imports.DataError, match="x is T but analysis x is B: say one"):
+        imports.assemble([t], x="T", analysis_x="B")
+    with pytest.raises(imports.DataError, match="x is time but analysis x is r: say one"):
+        imports.assemble([t], x="time", analysis_x="r")
+
+
+@full
+def test_import_data_takes_x_and_analysis_x_naming_one_column_two_ways(rt, tmp_path):
+    from labharness import rundata
+    path = tmp_path / "log.csv"
+    path.write_text(dated({"T (K)": RISE, "B (T)": FIELD, "R (Ohm)": R}), encoding="utf-8")
+    out = rt.import_data(str(path), x="temperature", analysis={"type": "R(T)", "x": "T"})
+    meta = rundata.meta(rt._run_dir(run_of(out)))
+    assert meta["analysis"] == {"type": "R(T)", "x": "temperature"} and meta["import"]["x"] == "temperature"
+    assert rt.import_data(str(path), x="T", analysis={"x": "B"}) == "not imported: x is T but analysis x is B: say one"
 
 
 # ------------------------------------------------------------------ class: files side by side (F020, F040)

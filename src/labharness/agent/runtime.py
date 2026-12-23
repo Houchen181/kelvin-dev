@@ -4734,7 +4734,8 @@ class LabRuntime:
                        for f, inside in found if inside != [f])
         try:
             x, stated, series = imports.stated(x, analysis)
-            table, sources = self._assembled([(p, Path(p).name) for p in files], x, rename, pair_on, series)
+            table, sources = self._assembled([(p, Path(p).name) for p in files], x, rename, pair_on, series,
+                                             analysis_x=(stated or {}).get("x") or "")
         except imports.DataError as e:
             return "not imported: %s%s" % (e, held)
         except OSError as e:
@@ -4753,13 +4754,14 @@ class LabRuntime:
 
     @staticmethod
     def _assembled(files: Sequence[Tuple[Any, str]], x: str = "", rename: Any = None, pair_on: str = "",
-                   series: bool = False, attached: bool = False) -> Tuple[Any, List[Dict[str, Any]]]:
+                   series: bool = False, attached: bool = False,
+                   analysis_x: str = "") -> Tuple[Any, List[Dict[str, Any]]]:
         """Files (path, its name as given or attached) read, and made one table (imports.assemble), with each file's
         record of the bytes it was read from (imports.read_kept: its SHA-256, size and own dates): every import's way
         in. attached: files attached in a chat, whose records keep no path (imports.source_of)."""
         from .. import imports
         kept = [imports.read_kept(p, shown, attached=attached) for p, shown in files]
-        return imports.assemble([t for t, _ in kept], x, rename, pair_on, series), [s for _, s in kept]
+        return imports.assemble([t for t, _ in kept], x, rename, pair_on, series, analysis_x), [s for _, s in kept]
 
     def _computed(self, rec: Any, made: List[Dict[str, Any]]) -> str:
         """A run made of run_python's output (_imported): marked computed, never measured. Its record keeps which code

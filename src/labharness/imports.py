@@ -1303,14 +1303,15 @@ def _renames(rename: Any) -> Dict[str, str]:
 
 
 def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str = "",
-             time_series: bool = False) -> Table:
+             time_series: bool = False, analysis_x: str = "") -> Table:
     """An import's table, the one place its columns get their names and its x: import_data, a file attached in a chat
     and Special Measure's runs alike.
     - several files side by side: _pair;
     - names: each column's own (its header's key), prefixed by its file's only where another file's column, the run's
       x, Kelvin's own i and t, or a word an expression reads as something else has it: 'samplea_rt_cooldown_ppms.r'
       was repeated in every expression (Kenji, Ngozi, F106, F117); rename ({old: new}) then names any as asked;
-    - x: the column asked (by its name before or after rename); else, where the file's x is its time and one column
+    - x: the column asked (by its name before or after rename; analysis_x, said too, the same column by any of its
+      names: x temperature and analysis x T are one); else, where the file's x is its time and one column
       of a quantity a sweep moves (temperature, field...) moves one way through it beside another reading, that
       column, said; two or more such: the clock stays, and lead asks which; one alone (a discharge's V(t)): the clock
       stays. time_series: the person said so, and the clock stays;
@@ -1382,12 +1383,15 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
     lead: List[str] = []
     how = "paired" if on_column else "file"
     chosen: Optional[_Col] = None
+    other = analysis_x if analysis_x and analysis_x.strip().lower() != x.strip().lower() else ""
     if x and (outer is not None or frames is not None):
-        if x.strip().lower() not in (xk.lower(), first.x_key.lower()):
+        if any(n.strip().lower() not in (xk.lower(), first.x_key.lower()) for n in [x] + ([other] if other else [])):
             raise DataError("x: a 2-D scan's or a stack of frames' axes are set by its layout: import it without x")
     elif x:
         chosen = find(x, "x")
         how = "asked"
+        if other and find(other, "analysis x") is not chosen:   # one column, said two ways, is one x
+            raise DataError("x is %s but analysis x is %s: say one" % (x, other))
         if chosen is None:
             lead.append("x: %s%s, as asked" % (xk, " (%s)" % xu if xu else ""))
     elif not time_series and outer is None and frames is None and timed and all(t.fits for t in tables):
@@ -1440,9 +1444,9 @@ COPY_MAX = 20 * 2 ** 20   # the files a run keeps copies of, in all: a bigger on
 
 
 def stated(x: Any, analysis: Any) -> Tuple[str, Optional[Dict[str, str]], bool]:
-    """What a person said of an import: (its x, what its run's record keeps of the analysis asked, {type, x}, None
-    when nothing was said; whether it is a time series). analysis: {type, x}, or its type alone. DataError: said two
-    ways, or not as {type, x}."""
+    """What a person said of an import: (its x, the analysis asked, {type, x}, None when nothing was said; whether it
+    is a time series). analysis: {type, x}, or its type alone. x and analysis x name one column, each in its own words
+    (temperature, T): assemble checks they do, as it alone knows the columns. DataError: not as {type, x}."""
     a: Any = analysis or {}
     if isinstance(a, str):
         a = {"type": a}
@@ -1450,10 +1454,7 @@ def stated(x: Any, analysis: Any) -> Tuple[str, Optional[Dict[str, str]], bool]:
         raise DataError("analysis is {type, x}: what the data are (e.g. 'R(T)', 'magnetoresistance', 'time series') "
                         "and the column they are analysed against")
     kind, ax, x = str(a.get("type") or "").strip()[:60], str(a.get("x") or "").strip(), str(x or "").strip()
-    if x and ax and x.lower() != ax.lower():
-        raise DataError("x is %s but analysis x is %s: say one" % (x, ax))
-    x = x or ax
-    return x, ({"type": kind, "x": x} if kind or x else None), series(kind)
+    return x or ax, ({"type": kind, "x": ax or x} if kind or x or ax else None), series(kind)
 
 
 def measured(table: Optional[Table]) -> Dict[str, Optional[str]]:
