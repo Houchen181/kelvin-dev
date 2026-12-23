@@ -351,28 +351,74 @@ def colormap(t: Any) -> Any:
 def grid_of(rows: Sequence[Dict[str, Any]], outer: str, inner: str, key: str) -> Optional[Tuple[List[float], List[float], Any]]:
     """A run's points as a grid: outer values (rows), inner values (columns), the key's value at each (NaN if
     missing). None when the points do not form a grid of numbers."""
+    found = grid_binned(rows, outer, inner, key)
+    return found[:3] if found else None
+
+
+def grid_binned(rows: Sequence[Dict[str, Any]], outer: str, inner: str, key: str
+                ) -> Optional[Tuple[List[float], List[float], Any, Optional[float]]]:
+    """grid_of, and the step its inner values were put on (None: as measured). Values one float's rounding apart
+    are one; and where the rows don't share their inner values once that is done (a ramp's field, read as it moved,
+    never lands twice on the same number), they go onto one step, the median between one point and the next: a heat
+    map of a field ramp at five gates was striped gray where nothing was missing (Tomás, 2026-12-22)."""
     import numpy as np
     def number(v: Any) -> Optional[float]:
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
-    ov: Dict[float, int] = {}
-    iv: Dict[float, int] = {}
     cells = []
     for r in rows:
         o, i, z = number(r.get(outer)), number(r.get(inner)), number(r.get(key))
         if o is None or i is None:
             return None
-        ov.setdefault(o, len(ov))
-        iv.setdefault(i, len(iv))
         cells.append((o, i, z))
-    if len(ov) < 2 or len(iv) < 2:
+    same_o, same_i = _rounded([c[0] for c in cells]), _rounded([c[1] for c in cells])
+    cells = [(same_o[o], same_i[i], z) for o, i, z in cells]
+    outs, ins = sorted(set(same_o.values())), sorted(set(same_i.values()))
+    if len(outs) < 2 or len(ins) < 2:
         return None
-    outs, ins = sorted(ov), sorted(iv)
-    oi, ii = {v: k for k, v in enumerate(outs)}, {v: k for k, v in enumerate(ins)}
+    step = _ramp_step(cells)
+    if step is not None:   # bins of one step from the lowest, the empty ones kept: the columns stay evenly spaced
+        lo = ins[0]
+        k = {i: int(round((i - lo) / step)) for i in ins}
+        ins = [lo + n * step for n in range(max(k.values()) + 1)]
+        cells = [(o, ins[k[i]], z) for o, i, z in cells]
+    oi, ii = {v: n for n, v in enumerate(outs)}, {v: n for n, v in enumerate(ins)}
     z = np.full((len(outs), len(ins)), np.nan)
     for o, i, v in cells:   # a repeated point keeps its latest value
         if v is not None:
             z[oi[o], ii[i]] = v
-    return outs, ins, z
+    return outs, ins, z, step
+
+
+def _rounded(values: Sequence[float]) -> Dict[float, float]:
+    """Each value, as the first of those a float's rounding apart from it (0.0333333333333 and 0.0333333333334)."""
+    ordered = sorted(set(values))
+    tol = 1e-9 * ((ordered[-1] - ordered[0]) if ordered else 0.0)
+    out: Dict[float, float] = {}
+    first = None
+    for v in ordered:
+        if first is None or v - first > tol:
+            first = v
+        out[v] = first
+    return out
+
+
+MAX_BINS = 2000   # a step this fine against the span is no sweep's: the points stay as they are
+
+
+def _ramp_step(cells: Sequence[Tuple[float, float, Any]]) -> Optional[float]:
+    """The step to put a grid's inner values on, where its rows don't share them; None where every row's values are
+    among the fullest row's (a stepped sweep, a run cut short), as measured."""
+    by_row: Dict[float, List[float]] = {}
+    for o, i, _ in cells:
+        by_row.setdefault(o, []).append(i)
+    every = {i for _, i, _ in cells}
+    if len(every) <= max(len(set(v)) for v in by_row.values()):
+        return None
+    steps = sorted(abs(b - a) for v in by_row.values() for a, b in zip(v, v[1:]) if b != a)
+    if not steps:
+        return None
+    step = steps[len(steps) // 2]
+    return step if step > 0 and (max(every) - min(every)) / step <= MAX_BINS else None
 
 
 def map_png(title: str, outs: Sequence[float], ins: Sequence[float], z: Any, x_key: str, x_unit: str, y_key: str,

@@ -42,6 +42,7 @@ class Heat:
     label: str = ""
     unit: str = ""
     log: bool = False
+    fixed: bool = False            # the unit as asked (µV), not rescaled to another prefix
 
 
 @dataclass
@@ -389,7 +390,7 @@ def _heat_labels(np: Any, heat: Heat) -> Tuple[str, str, str]:
     _, lo, hi = _heat_range(np, heat)
     if heat.log:
         return "%.3g" % 10 ** hi, "%.3g" % 10 ** lo, heat.unit
-    factor, unit = scale_of([lo, hi], heat.unit)
+    factor, unit = (1.0, heat.unit) if heat.fixed else scale_of([lo, hi], heat.unit)
     return "%.4g" % (hi / factor), "%.4g" % (lo / factor), unit
 
 
@@ -405,7 +406,7 @@ def _heat_ticks(np: Any, heat: Heat) -> List[Tuple[float, str]]:
         if len(marks) < 2:
             return [(0.0, "%.3g" % 10 ** lo), (1.0, "%.3g" % 10 ** hi)]
         return [((k - lo) / span, decade(10.0 ** k)) for k in marks[::max(1, math.ceil(len(marks) / 5))]]
-    factor = scale_of([lo, hi], heat.unit)[0]
+    factor = 1.0 if heat.fixed else scale_of([lo, hi], heat.unit)[0]
     t = ticks_inside(lo, hi)
     if len(t) < 2:
         return [(0.0, "%.4g" % (lo / factor)), (1.0, "%.4g" % (hi / factor))]
@@ -436,8 +437,8 @@ def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, b
         ops.append(("text", cx + f * 1.8, py + f * 0.3, label, f * 0.85, MUTED, "left", False))
     missing = int(z.size - np.isfinite(z).sum())
     at = np.unravel_index(int(np.nanargmax(z)), z.shape) if np.isfinite(z).any() else None
-    text = "Heat map: %s%s as color%s (dark purple %s to yellow %s), %d x %d points" % (
-        heat.label, " (%s)" % heat.unit if heat.unit else "", ", log scale" if heat.log else "",
+    text = "Heat map: %s%s as color%s (dark purple %s to yellow %s), %d x %d points" % (   # in its labels' unit
+        heat.label, " (%s)" % unit if unit else "", ", log scale" if heat.log else "",
         bottom_label, top_label, hx.size, hy.size)
     if at is not None:
         text += "; largest at %s = %.6g, %s = %.6g" % (ax.said or ax.title, hx[at[1]], ay.said or ay.title, hy[at[0]])

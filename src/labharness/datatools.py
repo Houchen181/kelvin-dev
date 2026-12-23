@@ -574,7 +574,8 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
                                                                                                 if u))))
     heat = None
     if heat_map:
-        heat, hx, hy, hux, huy = _heat(rt, heat_map)
+        heat, hx, hy, hux, huy, more = _heat(rt, heat_map)
+        notes += more
         xs_seen.append(hx)
         ys_seen.append(hy)
         units_x.append(hux)
@@ -652,9 +653,10 @@ def rebuild_figure(rt: Any, figure: str) -> Tuple[Optional[bytes], str]:
         record.get("figure"), len(record.get("runs") or []), "" if len(record.get("runs") or []) == 1 else "s", text)
 
 
-def _heat(rt: Any, spec: Dict[str, Any]) -> Tuple[Any, str, str, str, str]:
+def _heat(rt: Any, spec: Dict[str, Any]) -> Tuple[Any, str, str, str, str, List[str]]:
+    """A heat map's color, its axes' names and units, and what the caption adds."""
     from . import plotting
-    from .pictures import grid_of
+    from .pictures import grid_binned
     src = Source(rt, str(spec.get("run") or "last"))
     if len(src.axes) < 2 and not (spec.get("x") and spec.get("y")):
         raise ToolError("%s swept one axis: a heat map needs two (give x and y)" % src.run_id)
@@ -665,15 +667,29 @@ def _heat(rt: Any, spec: Dict[str, Any]) -> Tuple[Any, str, str, str, str]:
         raise ToolError("say z, the value to color")
     xv, xu = src.values(xn)
     yv, yu = src.values(yn)
-    zv, zu = src.values(zn)
-    zu = str(spec.get("unit") or zu)
+    zv, own = src.values(zn)
+    notes: List[str] = []
+    zu = str(spec.get("unit") or "") or own
+    if own and zu != own:   # converted, as a curve's y is: the unit's name alone once put V's values on a µV scale
+        try:
+            zv = zv * plotting.convert(own, zu)
+        except ValueError as e:
+            raise ToolError("%s: %s" % (zn, e))
+    elif zu and not own:
+        notes.append("%s has no unit of its own: its values are taken to be in %s as they are (scale the expression "
+                     "to convert them)" % (zn, zu))
+    fixed = bool(spec.get("unit")) and bool(own or plotting.prefixed(zu))   # shown in the unit asked for
     mask = src.mask(str(spec.get("where") or ""))
     rows = [{"x": a, "y": b, "z": c} for a, b, c, m in zip(xv.tolist(), yv.tolist(), zv.tolist(), mask) if m]
-    grid = grid_of(rows, "y", "x", "z")
+    grid = grid_binned(rows, "y", "x", "z")
     if grid is None:
         raise ToolError("the points of %s don't form a grid over %s and %s" % (src.run_id, xn, yn))
-    outs, ins, z = grid
-    return plotting.Heat(ins, outs, z, zn, zu, bool(spec.get("log"))), xn, yn, xu, yu
+    outs, ins, z, step = grid
+    if step is not None:
+        from .cards import si
+        notes.append("%s binned in steps of %s (read as it moved, it never takes the same values at two %s); a "
+                     "cell measured more than once shows its latest point" % (xn, si(step, xu), yn))
+    return plotting.Heat(ins, outs, z, zn, zu, bool(spec.get("log")), fixed), xn, yn, xu, yu, notes
 
 # ------------------------------------------------------------------ export_run
 

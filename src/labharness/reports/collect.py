@@ -153,6 +153,14 @@ def _legs(rows: List[Dict[str, Any]], key: str, name: str) -> List[Tuple[str, Li
     return list(ways.items()) or [(name, list(rows))]
 
 
+def _turns(legs: Any, start: Any) -> bool:
+    """Whether a ramp's legs (from where it started) go one way and then the other: its readings are then a way up
+    and a way down, drawn apart as a back: true sweep's are (Tomás's field to 2 T and back was one curve)."""
+    targets = [leg.get("to") if isinstance(leg, dict) else leg for leg in (legs if isinstance(legs, list) else [legs])]
+    seq = [v for v in [start] + targets if _numbers(v)]
+    return len({b > a for a, b in zip(seq, seq[1:]) if b != a}) > 1
+
+
 def _unread(v: Any) -> bool:
     """A setting the snapshot couldn't read: an instrument that stopped answering leaves "ERROR: ..." in its place."""
     return v is None or isinstance(v, list) or (isinstance(v, str) and v.startswith("ERROR"))
@@ -332,6 +340,10 @@ class Collector:
             outer = axes[0] if len(axes) > 1 else None
             swept = (plan.get("sweep") or {}).get(xa["key"])
             back = not outer and isinstance(swept, dict) and bool(swept.get("back"))   # its way up and way down
+            if not outer and not back and xa.get("kind") == "ramp":   # a ramp's legs there and back (to 2 T, then 0)
+                ramp = next((s for s in (plan.get("sweep") or {}).values() if isinstance(s, dict) and "ramp" in s),
+                            None)
+                back = ramp is not None and _turns(ramp["ramp"], rows[0].get(xa["key"]))
             passes = list(dict.fromkeys(r.get(repeat) for r in rows)) if repeat and not (outer or back) else []
             each = 1 < len(passes) <= MAX_GROUPS   # a line per repeat (more: one line, broken at each new start)
             for m in [m for m in measures if m.get("kind") not in ("trace", "image")   # frames are files

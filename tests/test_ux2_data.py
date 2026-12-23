@@ -72,3 +72,78 @@ def test_an_import_whose_x_never_changes_says_its_columns_may_be_misread(rt, tmp
     assert said in out.split("\nassessment: ")[1].split("\n")[0], out
     (tmp_path / "ok.csv").write_text("day,R (Ohm)\n5,100\n6,101\n7,102\n", encoding="utf-8")
     assert not imports.read(tmp_path / "ok.csv").notes
+
+
+# ------------------------------------------------------------------ F038, F098, F142: heat maps and ramps
+
+MAP = ("plan: MR_gate_map\nsetup: {smu.compliance_I: 1.0e-8, smu.output: on, lockin.amplitude: 0.01, magnet.rate: 0.5}"
+       "\nsweep:\n  smu.V: {values: [-8, -4, 0, 4, 8]}\n  magnet.B: {ramp: [{to: 0.4, rate: 0.5}, {to: 0, rate: 0.5}], "
+       "every: 4}\nmeasure: [magnet.B_actual, lockin.X]\nafter: {smu.V: 0}")
+UP_DOWN = ("plan: MR_up_down\nsetup: {lockin.amplitude: 0.01, magnet.rate: 0.5}\nsweep:\n  magnet.B: {ramp: [{to: 0.4, "
+           "rate: 0.5}, {to: 0, rate: 0.5}], every: 4}\nmeasure: [magnet.B_actual, lockin.X]")
+
+
+@pytest.fixture
+def drawn(monkeypatch):
+    figs = []
+    real = plotting.to_png
+    monkeypatch.setattr(plotting, "to_png", lambda fig: figs.append(fig) or real(fig))
+    return figs
+
+
+def test_a_heat_maps_unit_converts_its_values_and_the_caption_says_its_labels_unit(rt, drawn):
+    """Tomás: heat_map unit µV on lockin.X (in V) captioned 'lockin.X (µV) ... 1.016 to 5.179' while the PNG's color
+    bar read pV (uV: '×10⁻⁶ uV'): the unit's name replaced V and the values stayed in volts. Without a unit, the
+    caption said '(V)' beside labels in µV."""
+    run = ran(rt, MAP)
+    _, text = datatools.plot_runs(rt, heat_map={"run": run, "x": "magnet.B_actual", "y": "smu.V", "z": "lockin.X",
+                                                "unit": "µV"})
+    heat = drawn[-1].panels[0].heat
+    top, bottom, unit = plotting._heat_labels(np, heat)
+    assert unit == "µV" and 0.5 < float(bottom) < float(top) < 10, (top, bottom, unit)
+    assert "lockin.X (µV) as color (dark purple %s to yellow %s)" % (bottom, top) in text, text
+    assert all(0.5 < float(label) < 10 for _, label in plotting._heat_ticks(np, heat))
+    _, text = datatools.plot_runs(rt, heat_map={"run": run, "x": "magnet.B_actual", "y": "smu.V", "z": "lockin.X",
+                                                "unit": "nV"})
+    assert plotting._heat_labels(np, drawn[-1].panels[0].heat)[2] == "nV" and "lockin.X (nV)" in text
+    _, text = datatools.plot_runs(rt, heat_map={"run": run, "x": "magnet.B_actual", "y": "smu.V", "z": "lockin.X"})
+    assert "lockin.X (µV) as color" in text and "(V) as color" not in text, text
+    with pytest.raises(datatools.ToolError, match="lockin.X: V can't be shown in K"):
+        datatools.plot_runs(rt, heat_map={"run": run, "x": "magnet.B_actual", "y": "smu.V", "z": "lockin.X",
+                                          "unit": "K"})
+
+
+def test_a_heat_map_of_a_field_ramp_has_no_gaps_where_every_point_was_measured(rt):
+    """Tomás: a heat map of a field ramp at five gates, all 610 points recorded, said '12 points not measured (gray)'
+    in stripes near 0 T: the field read 0.0333333333334 T on one gate's ramp and 0.0333333333333 on the next, each its
+    own column. Values a float's rounding apart are one; readings that never land on the same values twice go onto
+    the ramp's step."""
+    run = ran(rt, "plan: MR_gate_map_2K\nsetup: {smu.compliance_I: 1.0e-8, smu.output: on, lockin.amplitude: 0.01, "
+                  "lockin.tc: 0.3, magnet.rate: 0.5}\nsweep:\n  smu.V: {values: [-8, -4, 0, 4, 8], settle: 5}\n  "
+                  "magnet.B: {ramp: [{to: 2, rate: 0.5}, {to: 0, rate: 0.5}], every: 4}\nmeasure: [magnet.B_actual, "
+                  "lockin.X, lockin.Y, smu.I, tc.T_sample]\nafter: {smu.V: 0}")   # as Tomás ran it: 610 points
+    _, text = datatools.plot_runs(rt, heat_map={"run": run, "x": "magnet.B_actual", "y": "smu.V", "z": "lockin.X"})
+    assert "61 x 5 points" in text, text
+    assert "not measured" not in text, text
+    from labharness import pictures
+    rows = [{"g": g, "b": b + noise, "z": g + b} for g in (0.0, 1.0, 2.0)
+            for b, noise in zip([0.0, 0.1, 0.2, 0.3, 0.2, 0.1, 0.0], np.random.default_rng(int(g)).normal(0, 1e-3, 7))]
+    outs, ins, z, step = pictures.grid_binned(rows, "g", "b", "z")
+    assert step == pytest.approx(0.1, abs=0.01) and len(ins) == 4 and not np.isnan(z).any()
+    stepped = [{"g": g, "b": b, "z": 1.0} for g in (0.0, 1.0) for b in (0.0, 0.1, 0.5)]   # a stepped sweep: as it is
+    assert pictures.grid_binned(stepped, "g", "b", "z")[1:] == ([0.0, 0.1, 0.5], pytest.approx(np.ones((2, 3))), None)
+
+
+def test_a_ramp_there_and_back_is_drawn_as_its_way_up_and_its_way_down(rt):
+    """Tomás: look_at drew MR_2K_up_down's field ramp to 2 T and back in one color, as one curve (a back: true sweep's
+    legs were told apart, a ramp's weren't)."""
+    run = ran(rt, UP_DOWN)
+    (c,) = [c for c in rt._collector().run(run, []).charts if c.title == "lockin.X"]
+    up, down = [s for s in c.series if not s.fit]
+    assert (up.name, down.name) == ("up", "down")
+    assert up.xs == sorted(up.xs) and down.xs == sorted(down.xs, reverse=True)
+    _, caption = rt.look(run)
+    assert "2 curves: up blue, down orange" in caption, caption
+    one_way = ran(rt, UP_DOWN.replace("plan: MR_up_down", "plan: MR_up").replace(", {to: 0, rate: 0.5}", ""))
+    (c,) = [c for c in rt._collector().run(one_way, []).charts if c.title == "lockin.X"]
+    assert [s.name for s in c.series if not s.fit] == ["lockin.X"]
