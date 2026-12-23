@@ -122,7 +122,8 @@ def restore_pair(tmp_path, scripts):
     """sweep.py run once and lockin.tc changed since, a measurement waiting for later (nobody started it), then Run
     again with the restore first: [later, step, script], the script marked to pause after, as Run now leaves it."""
     write(scripts, "sweep.py", SCRIPT)
-    rt = script_runtime(tmp_path, scripts, Person([True]))           # the first run's card: nothing else may ask
+    # the first run's card, and the start's, which approves the script for that queue run (0.3.62): nothing else may
+    rt = script_runtime(tmp_path, scripts, Person([True, True]))
     run_id = run_id_of(rt.run_script("sweep.py"))
     rt.set("lockin", "tc", 0.3)
     rt.queue_add(LATER, by="human")
@@ -146,7 +147,7 @@ def test_a_start_with_a_pause_point_runs_only_what_it_was_started_for(tmp_path, 
     finish(rt)
     assert (step.status, item.status, later.status) == ("failed", "skipped", "waiting"), (step.message, item.message)
     assert rt.queue.state == "paused" and rt.queue.reason == "paused after the items it was started for, as asked"
-    assert len(rt.gate.approver.requests) == 1
+    assert len(rt.gate.approver.requests) == 2   # the first run's, the start's
     assert any(line.startswith("Not run: #3 for_tonight") for line in rt.queue.last["lines"]), rt.queue.last
 
     # B. the restore step put behind its script: the script is skipped, and neither the step nor the later one runs
@@ -157,7 +158,7 @@ def test_a_start_with_a_pause_point_runs_only_what_it_was_started_for(tmp_path, 
     finish(rt)
     assert (item.status, step.status, later.status) == ("skipped", "waiting", "waiting")
     assert "comes after it in the queue now" in item.message and rt.queue.state == "paused"
-    assert len(rt.gate.approver.requests) == 1
+    assert len(rt.gate.approver.requests) == 2   # the first run's, the start's
 
     # C. the item it was started for taken out while the start's card waited: nothing else runs, nor asks
     rt = virtual(tmp_path / "c", [])

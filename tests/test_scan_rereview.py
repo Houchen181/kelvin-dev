@@ -200,7 +200,8 @@ def test_a_version_is_filed_under_its_runs_marks_too(tmp_path, scripts):
 
 def test_an_item_never_starts_before_its_restore_step(tmp_path, scripts):
     write(scripts, "sweep.py", SCRIPT)
-    rt = script_runtime(tmp_path, scripts, ScriptedApprover([True]))   # the first run only: the script never runs
+    # the first run, then each start's card, which approves the script for that queue run (0.3.62): it never runs
+    rt = script_runtime(tmp_path, scripts, ScriptedApprover([True, True, True]))
     run_id = run_id_of(rt.run_script("sweep.py"))
     rt.set("lockin", "tc", 0.3)
     rt.run_again(run_id, restore=True, at_end=True)

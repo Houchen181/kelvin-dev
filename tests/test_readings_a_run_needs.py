@@ -570,8 +570,14 @@ def test_a_queued_script_declined_at_its_card_was_never_running(scripted):
     account says it never started."""
     make, folder, sr = scripted
     sr.write(folder, "read.py", READS)
-    rt = make([False])   # the script's own card: declined
+    rt = make([True, False])   # the queue's card at its start: yes; the script's own card: declined
     item = rt.queue.add("script: read.py")
+    start = rt._queue_script
+
+    def edited_then_started(*a, **k):   # changed after the queue's yes: it asks for itself as it starts (0.3.62)
+        sr.write(folder, "read.py", READS + "\n# edited after the queue's yes\n")
+        return start(*a, **k)
+    rt._queue_script = edited_then_started
     marks, real = [], rt.queue.mark
 
     def mark(it, status, message="", run_id=None):
