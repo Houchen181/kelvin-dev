@@ -211,6 +211,28 @@ def test_the_envelope_covers_an_output_going_on_only_with_what_it_applies(lab, m
            "project demo), so a person approves it" in card, card
 
 
+def test_the_envelope_covers_a_shutter_only_with_what_passes_through_it(lab, tmp_path):
+    """The same through a shutter: laser.power 20 mW, approved while the shutter was closed and outside the envelope's
+    0 … 1 mW, reached the sample as laser.shutter opened "(inside the project envelope)", unasked."""
+    from labharness import EventLog, SafetyGate
+    from labharness.labconfig import Allowed, Envelope
+    lab.instruments["laser"].config.trust = "envelope"
+    env = Envelope(project="p", ranges={"laser.emission": Allowed(values=frozenset([True, False])),
+                                        "laser.shutter": Allowed(values=frozenset([True, False])),
+                                        "laser.power": Allowed(lo=0, hi=1)})
+    approver = ScriptedApprover([True, True])
+    gate = SafetyGate(lab, approver, EventLog(tmp_path / "events.jsonl", lab.clock), envelope=env)
+    assert gate.set("laser", "emission", True).ok and gate.set("laser", "power", 20).ok
+    r = gate.set("laser", "shutter", True)
+    assert r.ok and "envelope)" not in r.message, r.message
+    card = str(approver.requests[1])
+    assert "switching laser.shutter open applies laser.power 20 mW, outside the project envelope (laser.power 0 … " \
+           "1 mW, project p), so a person approves it" in card, card
+    assert gate.set("laser", "shutter", False).ok and gate.set("laser", "power", 0.5).ok   # toward safe
+    r = gate.set("laser", "shutter", True)                             # 0.5 mW: inside the envelope
+    assert r.ok and r.message.endswith("(inside the project envelope)") and len(approver.requests) == 2, r.message
+
+
 def test_the_envelope_still_covers_an_output_whose_level_it_covers(lab, make_gate):
     """And what the envelope covers says so in words (Mei, F117: set_value answered "lockin.amplitude 0 V → 100 mV
     (envelope)", which meant nothing to her)."""

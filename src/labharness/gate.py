@@ -1384,15 +1384,9 @@ class SafetyGate:
         bits: List[str] = []
         trips: List[str] = []
         deps, via = self._applied_by(inst, spec), None
-        if not deps and spec.applies_when and spec.type in ("bool", "enum"):   # a shutter: what the switch it works
-            # with applies passes through it (a shutter's card once didn't say that 20 mW would reach the sample)
-            switch = inst.card.params.get(spec.applies_when)
-            try:
-                state = self._current(inst, switch) if switch is not None else None
-            except Exception:
-                state = None
-            if state is not None and switch.distance(state) > 0:
-                deps, via = [d for d in self._applied_by(inst, switch) if d.name != spec.name], switch
+        switch, state = self._passed(inst, spec)   # a shutter's card once didn't say that 20 mW would reach the sample
+        if switch is not None and state is not None and switch.distance(state) > 0:
+            deps, via = [d for d in self._applied_by(inst, switch) if d.name != spec.name], switch
         asked = self._asked or {}
         for dep in deps:
             key = "%s.%s" % (inst.name, dep.name)
@@ -1413,6 +1407,19 @@ class SafetyGate:
             return ("%s.%s is %s, so %s reach%s the sample" % (inst.name, via.name, via.show(state), ", ".join(bits),
                                                               "es" if len(bits) == 1 else "") if bits else ""), trips
         return ("it applies %s" % ", ".join(bits) if bits else ""), trips
+
+    def _passed(self, inst: Instrument, spec: ParamSpec) -> Tuple[Optional[ParamSpec], Any]:
+        """A shutter's switch (its applies_when, for a switch that applies nothing itself), whose levels pass through
+        the shutter as it opens, and that switch's state now (None: it can't be read). (None, None) otherwise."""
+        if spec.type not in ("bool", "enum") or not spec.applies_when or self._applied_by(inst, spec):
+            return None, None
+        switch = inst.card.params.get(spec.applies_when)
+        if switch is None:
+            return None, None
+        try:
+            return switch, self._current(inst, switch)
+        except Exception:
+            return switch, None
 
     def _changed_while_asked(self, inst: Instrument, spec: ParamSpec, key: str, current: Any,
                              target: Any) -> Optional[Tuple[str, str]]:
@@ -1736,11 +1743,17 @@ class SafetyGate:
     def _applied_outside(self, inst: Instrument, spec: ParamSpec, target: Any) -> List[Tuple[str, ParamSpec, Any]]:
         """What a switch going on applies where it is now (not the levels it parks at safe first) that the project
         envelope doesn't cover: vna.rf went on "(envelope)" into vna.power -5 dBm, approved only while the RF was off,
-        outside the envelope's -90 … -10 dBm. A level that can't be read counts as outside. (key, spec, level) each."""
+        outside the envelope's -90 … -10 dBm. A shutter's, what passes through it while its switch is on (unknown counts
+        as on): it opened "(inside the project envelope)" onto laser.power 20 mW. A level that can't be read counts as
+        outside. (key, spec, level) each."""
         if self.envelope is None or spec.type not in ("bool", "enum") or spec.distance(target) == 0:
             return []
+        deps = self._applied_by(inst, spec)
+        switch, state = self._passed(inst, spec)
+        if switch is not None and (state is None or switch.distance(state) > 0):
+            deps = [d for d in self._applied_by(inst, switch) if d.name != spec.name]
         out = []
-        for dep in self._applied_by(inst, spec):
+        for dep in deps:
             if dep.name in spec.enables:
                 continue   # parked at its safe value as the switch goes on (_move)
             dkey = "%s.%s" % (inst.name, dep.name)
