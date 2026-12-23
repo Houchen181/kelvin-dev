@@ -12,6 +12,7 @@ import yaml
 from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said
 from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
+from ..units import range_ends, range_text
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table, clocked
 from .model import Drawing, Report, RunPart
@@ -125,9 +126,10 @@ def _stamp(by: Any, account: Any, when: Any) -> str:
     return "by %s%s%s" % (by or "?", " for %s" % account if account else "", " on " + when if when else "")
 
 
-def _fit_words(s: Dict[str, Any]) -> str:
-    """A fit's model, and what makes it reproducible where the run kept it: who accepted it and when, its window and
-    its reduced chi-squared (a fit chosen after the run is the one its report shows: F3 P5 P7 P8 P12)."""
+def _fit_words(s: Dict[str, Any], x_unit: str = "") -> str:
+    """A fit's model, and what makes it reproducible where the run kept it: who accepted it and when, its window (in
+    x's unit, as the axis: never 3.998e+09 under a GHz axis) and its reduced chi-squared (a fit chosen after the run is
+    the one its report shows: F3 P5 P7 P8 P12)."""
     fit = s.get("fit") or {}
     bits = [str(fit.get("model") or "model")]
     acc = s.get("accepted")
@@ -135,8 +137,8 @@ def _fit_words(s: Dict[str, Any]) -> str:
         bits.append("accepted " + _stamp(acc.get("by"), acc.get("account"), acc.get("at")))
     window = fit.get("window")
     if isinstance(window, (list, tuple)) and len(window) == 2:
-        bits.append("window %s to %s" % (num(window[0]), num(window[1])) if all(map(_numbers, window)) else
-                    "window %s" % (window,))
+        bits.append("window %s" % range_text(float(window[0]), float(window[1]), x_unit, " to ")
+                    if all(map(_numbers, window)) else "window %s" % (window,))
     good = _goodness(fit)
     if good:
         bits.append("%s %s" % good)
@@ -455,7 +457,7 @@ class Collector:
                     fit = next((f for f in fits if f["y"] == m["key"]
                                 and (f.get("group") == name if outer else not f.get("group"))), None)
                     if fit:
-                        model = _fit_words(fit)
+                        model = _fit_words(fit, xm.get("unit", "") or "")
                         xs = fit["fit"]["x"]
                         own = (xs if source == xm["key"] else
                                [gval] * len(xs) if outer and source == outer["key"] else [None] * len(xs))
@@ -489,7 +491,7 @@ class Collector:
             charts.append(Chart(m["key"] + (" (last of %d)" % len(rows) if len(rows) > 1 else ""),
                                 {"Hz": "frequency", "nm": "wavelength", "s": "delay"}.get(x_unit, "x"), x_unit,
                                 m.get("unit", ""), series,
-                                "Dashed: %s fit to %s." % (_fit_words(fit), m["key"]) if fit else ""))
+                                "Dashed: %s fit to %s." % (_fit_words(fit, x_unit), m["key"]) if fit else ""))
         return charts[:MAX_CHARTS]
 
     def _results(self, analysis: Dict[str, Any]) -> List[Table]:
@@ -586,8 +588,10 @@ class Collector:
         window = ["where %s" % spec["where"]] if spec.get("where") else []
         if isinstance(spec.get("x_range"), list):   # [low, high], either end open
             lo, hi = (list(spec["x_range"]) + [None, None])[:2]
-            window.append("%s from %s to %s" % (x_key, num(lo) if _numbers(lo) else "its start",
-                                                num(hi) if _numbers(hi) else "its end"))
+            xu = str(f.get("x_unit") or "")   # in x's unit, both ends: as its axis reads
+            ends = range_ends(float(lo), float(hi), xu) if _numbers(lo) and _numbers(hi) else (
+                si(lo, xu) if _numbers(lo) else "its start", si(hi, xu) if _numbers(hi) else "its end")
+            window.append("%s from %s to %s" % ((x_key,) + tuple(ends)))
         rows.append(["points", "%s%s" % (f.get("n", len(xs)), " (%s)" % "; ".join(window) if window else "")])
         return chart, Table(["Quantity", "Value"], rows, "%s vs %s: %s fit, %s" % (title, x_key, model, who))
 

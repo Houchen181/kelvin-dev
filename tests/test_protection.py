@@ -101,8 +101,8 @@ def test_caps_wait_until_the_source_is_at_zero(tmp_path):
     assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 3).ok
     m = mount(rt, {"gates": [{"drive": "smu.V", "limit": 1.5}]})
     assert "smu.V_range: set when smu.V is back at 0 V" in m["caps"] and smu.read("V_range") == 20
-    assert "smu.V is at 3 V, outside the device's limits (-1.5 to 1.5): bring it back within them or to 0 V" \
-        in m["caps"] and rt.caps_waiting
+    assert "smu.V is at 3 V, outside the device's limits (-1.5 to 1.5 V): bring it back within them or to 0 V" \
+        in m["caps"] and rt.caps_waiting   # the limits in the value's unit (units.range_text, 0.3.61)
     assert "refused" in rt.set("smu", "V", 2)   # it may only come back within the limits
     rt.set("smu", "V", 0)                       # once Kelvin is idle at 0 V, the range is set
     assert smu.read("V_range") == 2 and not rt.caps_waiting

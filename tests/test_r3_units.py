@@ -621,6 +621,43 @@ def test_review_the_number_check_reads_prefixed_rad_deg_bar_and_torr():
     assert numbercheck.check("rotation 2.5 rad", [{"theta": 0.0025, "unit": "rad"}])["missing"] == ["2.5 rad"]
 
 
+def test_review_every_range_has_the_figures_that_tell_its_ends_apart(rt):
+    """The review: F085's rule reached only two captions: '2.87 … 2.87 GHz' on a card, '12.5 mW to 12.5 mW' in the
+    device report, look_at's map and the Analysis pane's analyst."""
+    from labharness.pictures import map_caption
+    from labharness.reports import kinds
+    from labharness.web import analyst
+    assert units.range_text(2.86994e9, 2.86996e9, "Hz") == "2.8699 … 2.8700 GHz"
+    assert units.range_text(0.0124973, 0.0125021, "W") == "12.497 … 12.502 mW"
+    assert units.range_text(-0.2, 0.6, "V") == "-200 … 600 mV"   # the potentiostat's card (test_techniques)
+    z = np.array([[0.0124973, 0.0125002], [0.0125013, 0.0125021]])
+    said = map_caption("P", [1.0, 2.0], [3.9995e9, 4.0004e9], z, "vna.f", "Hz", "stage.y", "mm", "W")
+    assert "dark purple 12.497 mW to yellow 12.502 mW" in said and "3.999 GHz to 4 GHz" in said, said
+    seen = analyst.seen({"axes": {"x_unit": "K", "y_unit": "W"}, "curves": [
+        {"label": "pl", "x": [4.0, 8.0, 20.0], "y": [0.0124973, 0.0125002, 0.0125021]}]}, lambda r: "P vs T")
+    assert "y from 12.497 mW to 12.502 mW" in seen, seen
+    table = kinds._ranges([type("D", (), {"ranges": {"vna.f": (2.86994e9, 2.86996e9)}, "setup": {},
+                                          "units": {"vna.f": "Hz"}})()])
+    assert table.rows[0][1:3] == ["2.8699 GHz", "2.8700 GHz"], table.rows
+
+
+def test_review_ranges_on_cards_reports_and_the_config_history_say_their_unit(rt):
+    """The review: 'outside the device's limits (-1e-08 to 1e-08)', a fit's 'window 3.998e+09 to 4.002e+09' under a
+    GHz axis, 'limits widened, [1e-09, 0.0001] → [1e-09, 0.001]': bare ends beside values in units."""
+    from labharness import protection
+    from labharness.configversions import card_changes, lab_changes
+    from labharness.reports.collect import _fit_words
+    assert protection.summary({"limits": {"smu.I": [-1e-8, 1e-8]}}, rt.lab) == ["smu.I from -10 to 10 nA"]
+    assert _fit_words({"fit": {"model": "lorentzian", "window": [3.998e9, 4.002e9]}}, "Hz") == \
+        "lorentzian (window 3.998 to 4.002 GHz)"
+    lab = "lab: Bench\ninstruments:\n  smu:\n    card: keithley/2400\n    limits: { compliance_I: [1.0e-9, 1.0e-4] }\n"
+    found = lab_changes(lab, lab.replace("1.0e-4", "1.0e-3"), lambda key: getattr(rt._spec(key), "unit", ""))
+    assert [c["text"] for c in found] == ["smu.compliance_I: limits widened, [1 nA, 100 µA] → [1 nA, 1 mA]"]
+    card = "card: 1\nid: my/h\nparameters:\n  P: {kind: drive, unit: W, limits: [0, 2]}\n"
+    assert [c["text"] for c in card_changes(card, card.replace("[0, 2]", "[0, 20]"))] == [
+        "my/h P: limits widened, [0, 2 W] → [0, 20 W]"]
+
+
 def test_review_error_bars_are_drawn_in_ys_unit_from_their_own(rt, drawn):
     """The review: error bars in µV on a curve in V were drawn 0.2 V long (scaled by y's factor, never converted from
     their own unit, as fit_run's sigma is)."""

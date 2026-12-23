@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .cards import ParamSpec, num, si
 from .labconfig import Guard
+from .units import range_text
 
 FIELD = {"hBN": 0.3, "SiO2": 0.3, "Al2O3": 0.2, "HfO2": 0.2}   # V/nm a gate stays below
 LEAK_MAX = 1e-9      # A: the leakage that stops a gate's ramp, unless the person sets another
@@ -280,8 +281,10 @@ def outside(lab: Any, protection: Dict[str, Any]) -> List[str]:
         except Exception:
             continue
         if isinstance(now, (int, float)) and not isinstance(now, bool) and not lo <= now <= hi:
-            lines.append("%s is at %s, outside the device's limits (%s to %s): bring it back within them or to %s"
-                         % (key, spec.show(now), num(lo), num(hi), spec.show(spec.safe if spec.safe is not None else 0)))
+            # the limits in the unit beside the value ("12 nA, outside (-1e-08 to 1e-08)": 0.3.61's review)
+            lines.append("%s is at %s, outside the device's limits (%s): bring it back within them or to %s"
+                         % (key, spec.show(now), range_text(lo, hi, spec.unit or "", " to "),
+                            spec.show(spec.safe if spec.safe is not None else 0)))
     return lines
 
 
@@ -353,7 +356,7 @@ def summary(protection: Dict[str, Any], lab: Any = None) -> List[str]:
         lines.append(", ".join(bits))
     for key, (lo, hi) in (protection.get("limits") or {}).items():
         u = unit(key)
-        lines.append("%s from %s to %s%s" % (key, num(lo), num(hi), " " + u if u else ""))
+        lines.append("%s from %s" % (key, range_text(lo, hi, u, " to ")))
     if lab is not None:
         held = caps(lab, protection)
         if held:

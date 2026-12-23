@@ -120,7 +120,7 @@ def test_the_subagent_decides_reads_this_dataset_only_and_keeps_what_it_says(rt,
     assert (one["n"], two["n"]) == (1, 2) and two["title"] == "The peak in lockin.X"
     assert one["steps"] == ["Plotted lockin.X (V) against smu.V (V)", "Took the derivative d(lockin.X)/d(smu.V)"]
     assert two["steps"] == ["Plotted lockin.X (V) against smu.V (V)",
-                            "Subtracted a linear background, fitted from 0 V to 500 mV", "Smoothed over 5 points",
+                            "Subtracted a linear background, fitted from 0 mV to 500 mV", "Smoothed over 5 points",
                             "Fitted a Lorentzian"]
     assert two["result"]["curves"][0]["run"] == run and two["result"]["curves"][0]["fit"]["model"] == "lorentzian"
     assert "figure 2: The peak in lockin.X" in provider.results[2]["show"]["content"]
@@ -205,7 +205,7 @@ def test_the_route_streams_the_work_and_the_pane_gets_it_as_it_comes(rt, tmp_pat
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
     events = [json.loads(line) for line in r.text.splitlines() if line.strip()]
     (fig,) = [e for e in events if e["type"] == "figure"]
-    assert fig["steps"][-1] == "Fitted a Lorentzian from 500 mV to 2.5 V"
+    assert fig["steps"][-1] == "Fitted a Lorentzian from 0.5 V to 2.5 V"   # both ends in one prefix (range_ends)
     assert events[-1] == {"type": "done", "figures": [1], "summary": "A peak at 1.5 V.", "complete": True}
     assert store.load(chat["id"])["messages"] == []   # the pane's work, not the chat's: nothing is written there
 

@@ -425,7 +425,8 @@ def test_a_cards_own_check_that_cant_be_made_stops_any_run(tmp_path):
         registry.put(parse_card(data, card.source))
         rt = LabRuntime(build_lab(LAB, registry=registry), ScriptedApprover([]), tmp_path / "data", None)
         result = rt.lab.health_check(["attodry"])[0]
-        assert "its card's check that T_magnet is 0 to 6 can't be made: " in str(result) and not result.ok
+        # its range in the reading's unit (units.range_text, 0.3.61)
+        assert "its card's check that T_magnet is 0 to 6 K can't be made: " in str(result) and not result.ok
         for plan in (PRESSURES, "plan: warm\nsetup: {attodry.T_set: 20}\nmeasure: [attodry.p_dump]"):
             report = rt.engine.run(plan)
             assert report.status == "refused" and "its card's check that T_magnet is 0 to 6" in report.message

@@ -267,8 +267,9 @@ def _scans(ds: Sequence[Digest]) -> str:
 
 def _ranges(ds: Sequence[Digest], unit_of: Optional[Callable[[str], str]] = None) -> Table:
     """The lowest and highest value of each setting swept or set, each with its unit (Mei's device report read
-    'smu.compliance_I 1e-08 1': no unit on either): the run's own record of it, else this lab's (unit_of)."""
-    from ..cards import si
+    'smu.compliance_I 1e-08 1': no unit on either): the run's own record of it, else this lab's (unit_of); to the
+    figures that tell them apart (units.range_ends: never 2.87 GHz beside 2.87 GHz)."""
+    from ..units import range_ends
     seen: Dict[str, List[float]] = {}
     count: Counter = Counter()
     unit: Dict[str, str] = {}
@@ -288,7 +289,7 @@ def _ranges(ds: Sequence[Digest], unit_of: Optional[Callable[[str], str]] = None
                 unit[key] = unit_of(key) or ""
             except (KeyError, ValueError):
                 pass
-    rows = [[k, si(min(v), unit.get(k) or ""), si(max(v), unit.get(k) or ""), str(count[k])]
+    rows = [[k] + list(range_ends(min(v), max(v), unit.get(k) or "")) + [str(count[k])]
             for k, v in sorted(seen.items())]
     return Table(["Quantity", "Lowest", "Highest", "Scans"], rows, "Swept or set")
 
