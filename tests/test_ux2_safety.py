@@ -135,6 +135,27 @@ def test_a_guard_whose_drive_is_dark_does_not_stop_a_run(lab, make_engine):
     assert report.status == "done", report.message
 
 
+# ------------------------------------------------------------------- F033: an output the envelope covers, its level not
+
+def test_the_envelope_covers_an_output_going_on_only_with_what_it_applies(lab, make_gate):
+    """Priya (F033): vna.power -5 dBm was approved on a card that said "vna.rf is off, so vna.power won't reach the
+    sample"; then vna.rf on went "(envelope)", unasked, applying -5 dBm outside the envelope's -90 … -10 dBm."""
+    gate, approver = make_gate([True, True])
+    assert gate.set("vna", "power", -5).ok
+    r = gate.set("vna", "rf", True)
+    assert r.ok and "(envelope)" not in r.message, r.message
+    card = str(approver.requests[1])
+    assert "switching vna.rf on applies vna.power -5 dBm, outside the project envelope (vna.power -90 … -10 dBm, " \
+           "project demo), so a person approves it" in card, card
+
+
+def test_the_envelope_still_covers_an_output_whose_level_it_covers(lab, make_gate):
+    gate, approver = make_gate([])
+    assert lab.read("vna", "power") == -30                             # inside the envelope's -90 … -10 dBm
+    r = gate.set("vna", "rf", True)
+    assert r.ok and r.message.endswith("(envelope)") and not approver.requests, r.message
+
+
 # ------------------------------------------------------------------- F133: the auto rule as a mounted device has it
 
 def test_the_auto_rule_says_the_range_a_mounted_device_leaves_auto_mode(tmp_path):

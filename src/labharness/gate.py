@@ -1144,7 +1144,7 @@ class SafetyGate:
                 continue
             unsure = self.unsure(inst)
             if not unsure and not frozen and inst.trust == "envelope" and self.envelope and all(
-                    self.envelope.covers(key, v) for v in away):
+                    self.envelope.covers(key, v) and not self._applied_outside(inst, spec, v) for v in away):
                 if forecast is not None:
                     lines.append((False, "; ".join(shown(inst, spec, current, values, "inside the project envelope"))))
                 continue
@@ -1330,7 +1330,8 @@ class SafetyGate:
                     title, first = self._asking(inst, undo)   # its interlock, read now: a card once said nothing of
                     # T_sample < 10 with the sample at 9.99 K, and the change was refused once it was answered
                     request = ApprovalRequest(title, first + [move] + again + self._interlock_text(key)
-                                              + self._outside_envelope(inst, spec, key, unsure or stopped, asks=not ok)
+                                              + self._outside_envelope(inst, spec, key, unsure or stopped, asks=not ok,
+                                                                       target=target)
                                               + tripped + ([undo] if undo else []))
                     pulses.illustrate(request, inst, {spec.name: target})   # a generator's timing, if it starts one
                     if unsure:
@@ -1722,19 +1723,49 @@ class SafetyGate:
         standing = self._standing.get(key)
         if standing is not None and standing.covers(target):
             return "queue approval"
-        if envelope and inst.trust == "envelope" and self.envelope is not None and self.envelope.covers(key, target):
+        if envelope and inst.trust == "envelope" and self.envelope is not None and self.envelope.covers(key, target) \
+                and not self._applied_outside(inst, spec, target):
             return "envelope"
         return None
 
+    def _applied_outside(self, inst: Instrument, spec: ParamSpec, target: Any) -> List[Tuple[str, ParamSpec, Any]]:
+        """What a switch going on applies where it is now (not the levels it parks at safe first) that the project
+        envelope doesn't cover: vna.rf went on "(envelope)" into vna.power -5 dBm, approved only while the RF was off,
+        outside the envelope's -90 … -10 dBm. A level that can't be read counts as outside. (key, spec, level) each."""
+        if self.envelope is None or spec.type not in ("bool", "enum") or spec.distance(target) == 0:
+            return []
+        out = []
+        for dep in self._applied_by(inst, spec):
+            if dep.name in spec.enables:
+                continue   # parked at its safe value as the switch goes on (_move)
+            dkey = "%s.%s" % (inst.name, dep.name)
+            try:
+                level = self._current(inst, dep)
+            except Exception:
+                level = None
+            if level is not None and dep.distance(level) == 0:
+                continue
+            if level is None or not self.envelope.covers(dkey, level):
+                out.append((dkey, dep, level))
+        return out
+
     def _outside_envelope(self, inst: Instrument, spec: ParamSpec, key: str, not_it: Any,
-                          asks: bool = True) -> List[str]:
+                          asks: bool = True, target: Any = None) -> List[str]:
         """Why a change on an instrument the project envelope covers asks: it leaves the envelope (-20 dBm went ahead,
-        and the card for -5 dBm didn't say why it asked). not_it: the envelope doesn't stand in now anyway (Kelvin
-        isn't sure about the instrument, a Stop came), which its card says itself. asks: a person is asked; auto mode's
-        yes leaves "so a person approves it" out (an auto-approved card once said it, beside its auto mode note)."""
+        and the card for -5 dBm didn't say why it asked), or a switch it covers would apply a level it doesn't. not_it:
+        the envelope doesn't stand in now anyway (Kelvin isn't sure about the instrument, a Stop came), which its card
+        says itself. asks: a person is asked; auto mode's yes leaves "so a person approves it" out (an auto-approved
+        card once said it, beside its auto mode note)."""
         if not_it or inst.trust != "envelope" or self.envelope is None:
             return []
         then = ", so a person approves it" if asks else ""
+        applied = self._applied_outside(inst, spec, target) if target is not None else []
+        if applied and self.envelope.covers(key, target):
+            return ["switching %s %s applies %s, outside the project envelope (%s, project %s)%s" % (
+                key, spec.show(target), ", ".join("%s %s" % (k, d.show(v) if v is not None else "(can't be read)")
+                                                  for k, d, v in applied),
+                "; ".join("%s %s" % (k, self.envelope.ranges[k].show(d)) if k in self.envelope.ranges else
+                          "%s not in it" % k for k, d, _ in applied), self.envelope.project, then)]
         allowed = self.envelope.ranges.get(key)
         if allowed is None:
             return ["the project envelope (%s) doesn't cover %s%s" % (self.envelope.project, key, then)]
