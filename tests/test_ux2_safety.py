@@ -334,7 +334,8 @@ def test_a_set_point_that_got_there_is_not_said(tmp_path):
     "laser.emission on, laser.power 2 mW",
     "the measurement chain's excitation, lockin.amplitude, is 0 V and the plan doesn't set it, so what the run reads "
     "through it is noise alone: set it in the plan's setup",
-    "settle 0 s is under 5 × lockin.tc (5 × 100 ms = 0.5 s): each reading still lags the step before it; settle ≥ 0.5 s",
+    "settle 0 s is under 5 × lockin.tc (5 × 100 ms = 0.5 s): each reading still lags the step before it; "
+    "settle ≥ 0.5 s",
     "Meanwhile, outside this run: magnet.B is still on its way to 0 T, its safe value (magnet.B_actual 480 mT now)",
     "through the measurement chain on record, that is 100 nA rms through the sample (lockin.amplitude = 1 V rms "
     "through 10 MΩ = 100 nA rms)",

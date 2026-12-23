@@ -2399,12 +2399,14 @@ class SafetyGate:
             return False
         return True
 
-    def _guard_trip(self, inst: Instrument, spec: ParamSpec) -> Optional[Tuple[Guard, Any]]:
+    def _guard_trip(self, inst: Instrument, spec: ParamSpec,
+                    seen: Optional[Dict[str, Any]] = None) -> Optional[Tuple[Guard, Any]]:
         """The first guard reading past its limit. One that can't be read, or isn't a number (NaN), trips too: a ramp
-        nobody can watch doesn't go on (a NaN leakage once let a sweep run unguarded)."""
+        nobody can watch doesn't go on (a NaN leakage once let a sweep run unguarded). seen: readings just taken (a
+        run's point, by instr.param), used rather than asked again."""
         for g in inst.guards(spec.name):
             try:
-                val = self.lab.read(g.instr, g.param)
+                val = seen[g.key] if seen is not None and g.key in seen else self.lab.read(g.instr, g.param)
             except Exception as e:
                 return g, e
             if val is None:  # not readable now (its switch is off), so nothing flows to trip on
@@ -2445,15 +2447,17 @@ class SafetyGate:
             return None
         return "%s.%s" % (inst.name, name), lspec, float(level)
 
-    def run_guard_trip(self, moving: str = "") -> Optional[Result]:
+    def run_guard_trip(self, moving: str = "", seen: Optional[Dict[str, Any]] = None) -> Optional[Result]:
         """The guards of the running plan's drives (_guarding) that are on now, read whichever of its drives moves, at
         its points and while it settles: a run swept tc.setpoint to 30 K with the laser at 20 mW under its 20 K guard
         on tc.T_sample, and ended "no problems found", the guard read only while laser.power itself ramped. One past
         its limit (or that can't be read) trips its drive as its own ramp would: to safe, its switch off. The trip's
-        result, or None. moving: the drive whose own move reads its guards already."""
-        return self._others_trip(self._guarding, moving)
+        result, or None. moving: the drive whose own move reads its guards already. seen: the point's own readings
+        (a gate sweep's smu.I), not asked again."""
+        return self._others_trip(self._guarding, moving, seen)
 
-    def _others_trip(self, keys: Iterable[str], moving: str = "") -> Optional[Result]:
+    def _others_trip(self, keys: Iterable[str], moving: str = "",
+                     seen: Optional[Dict[str, Any]] = None) -> Optional[Result]:
         for key in keys:
             if key == moving:
                 continue
@@ -2463,7 +2467,7 @@ class SafetyGate:
                 continue
             if not inst.enabled or not inst.guards(spec.name):
                 continue
-            trip = self._guard_trip(inst, spec)
+            trip = self._guard_trip(inst, spec, seen)
             if trip is None:
                 continue
             try:   # only a drive that reaches the sample now: away from safe, its switch on (unknown counts as on)

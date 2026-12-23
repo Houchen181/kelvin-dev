@@ -1387,7 +1387,7 @@ class RunEngine:
             state["last"] = row
             self._emit(event="point", run_id=rec.run_id, done=n, total=max(plan.points, n), row=row,
                        eta_s=time_left(n))
-            guard()   # read with the point, so the estimates after it count it
+            guard(row)   # read with the point (its own readings as taken), so the estimates after it count it
             took.point(clock.now() - began)   # recording it, beyond its readings
             if pace is not None:
                 clock.sleep(pace.point_s())
@@ -1395,10 +1395,11 @@ class RunEngine:
                 raise _Abort(gate.stop_words())
             return row
 
-        def guard() -> None:
+        def guard(seen: Optional[Dict[str, Any]] = None) -> None:
             """The guards of the run's drives that are on, whichever drive moves (a laser's on the sample's
-            temperature while a set point warms it): one past its limit trips its drive, and the run stops."""
-            tripped = gate.run_guard_trip(moving=ramp.key if ramp is not None else "") if guarding else None
+            temperature while a set point warms it): one past its limit trips its drive, and the run stops. seen: a
+            point's readings, which a guard reading among them uses rather than asking again."""
+            tripped = gate.run_guard_trip(moving=ramp.key if ramp is not None else "", seen=seen) if guarding else None
             if tripped is not None:
                 raise _Abort(tripped.message)
 
@@ -1578,13 +1579,14 @@ class RunEngine:
             tol = axis.within if axis.within is not None else spec.tol
             own = "%s.%s" % (axis.instr, spec.readback) if spec.readback else None
 
-            def guarded(seen: Any = None) -> None:
+            def guarded(seen: Any = None, point: bool = False) -> None:
                 """A guard past its limit trips as in a set point's wait (the drive to safe, or held), and the run
-                stops. seen: the reading the ramp follows, just taken. The run's other guarded drives too (a laser's
-                guard on the temperature this ramp warms)."""
+                stops. seen: the reading the ramp follows, just taken. Between points, the run's other guarded drives
+                too (a laser's guard on the temperature this ramp warms); at a point (point), take read them."""
                 trip = gate._guard_trip(inst, spec)
                 if trip is None:
-                    guard()
+                    if not point:
+                        guard()
                     return
                 try:   # where the drive's own reading is, for the trip's words and its move to safe
                     where = seen if own == followed and seen is not None else inst.read(spec.readback) if own else None
@@ -1611,7 +1613,7 @@ class RunEngine:
                 while True:
                     row = take(at)
                     if watch:
-                        guarded(row.get(followed))
+                        guarded(row.get(followed), point=True)
                     now, value = clock.now(), row.get(followed)
                     stuck = way.update(value, now)
                     if there is None and way.there(value):
