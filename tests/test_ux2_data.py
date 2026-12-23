@@ -351,3 +351,17 @@ def test_an_imported_lock_ins_x_leads_its_assessment_over_its_quadrature(rt, tmp
                     [{"key": "lockin.X", "unit": "V", "kind": "scalar"}, {"key": "lockin.Y", "unit": "V",
                                                                        "kind": "scalar"}], {"status": "done"})
     assert a["assessment"].startswith("lockin.X "), a["assessment"]   # a line, beside its Y's parabola
+
+
+# ------------------------------------------------------------------ F124: a date and its clock, as one time
+
+def test_a_date_and_its_clock_are_one_time_named_for_the_clock(rt, tmp_path):
+    """Ngozi: B12_RT_cooldown_oldcryo.csv (Date,Time,T (K),R (Ohm)) ran on 'date', so its plots read 'date (ks)' for
+    the seconds of a cooldown. Joined, the two columns are named for the clock; with no header, as before."""
+    log = "Date,Time,T (K),R (Ohm)\n" + "".join("2019-03-14,23:%02d:00,%.2f,%.1f\n" % (40 + k, 40 - k, 1700 + 30 * k)
+                                                 for k in range(10))
+    run, out = imported(rt, tmp_path, "B12_RT_cooldown_oldcryo.csv", log)
+    assert " points of time (s), columns" in out and "date and time, as seconds from 2019-03-14 23:40:00" in out, out
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "b12_rt_cooldown_oldcryo.r"}])
+    assert "vs time (s)" in text and "date" not in text.split("\n")[0], text
+    assert "measured_at: '2019-03-14T23:40:00.000'" in rt.describe_run(run)

@@ -647,6 +647,7 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
         kinds.append("" if not filled else "n" if counts["n"] > filled / 2 else
                      "t" if counts["t"] > filled / 2 else "w")
     joined: Dict[int, int] = {}
+    said = list(keys)   # each column's key as the notes name it (a date and its clock: "date and time")
     for k in range(width - 1):   # a logger's date and clock in columns of their own (Bluefors: 15-03-26,00:00:05) are
         # one time: the date alone was x, the same for a whole day, and the clock a column of values
         if kinds[k] == kinds[k + 1] == "t" and _date_then_clock(cells[k], cells[k + 1]):
@@ -654,6 +655,8 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
                         else None for d, t in zip(cells[k], cells[k + 1])]   # no clock: no time (never midnight)
             kinds[k + 1] = ""
             joined[k] = k + 1
+            if names[k + 1]:   # named for its clock: seconds on, not a date ('date (ks)' on Ngozi's plots)
+                keys[k] = keys[k + 1]
     values: Dict[int, List[Optional[float]]] = {}
     starts: Dict[int, Tuple[Optional[datetime], str]] = {}
     for k in range(width):
@@ -729,7 +732,7 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
     for k, (first, how) in starts.items():
         if k in kept:
             table.notes.append("%s: %s, as seconds from %s%s" % (
-                filename, keys[k] + (" and " + keys[joined[k]] if k in joined else ""),
+                filename, said[k] + (" and " + said[joined[k]] if k in joined else ""),
                 first.isoformat(sep=" ", timespec="seconds") if first else "its first time",
                 "; read month first, a guess: nothing in the file tells day from month" if how == "dmy?" else ""))
     held = {v for v in table.x if v == v}
