@@ -260,3 +260,29 @@ def test_a_weighted_fit_says_when_its_sigma_scatter_and_how_far_its_errors_would
     assert not any("scatter from point to point" in w for w in r["warnings"]), r["warnings"]
     r = fitting.fit(fitting.MODELS["exp_irf"](), x, mean, sigma=0.17 + 0.01 * mean, x_unit="mm", y_unit="µV")
     assert not any("scatter from point to point" in w for w in r["warnings"]), r["warnings"]
+
+# ------------------------------------------------------------------ F073: one slope, one way
+
+
+def test_a_reports_sentence_and_table_give_a_slope_alike():
+    """Alex's I-V report: the headline and the table '1.00 ± 0.04 pA/V', the Result line 'slope 990 ± 40 fA/V (R²
+    0.9594)'. The fit is 9.9501e-13 A/V. The sentence, written '(9.95 ± 0.38)e-13 A/V', was rounded again from its
+    9.95, which in a float scaled to fA was 994.9999999999999: to the tens, 990."""
+    from labharness.analysis import analyze_curve
+    from labharness.reports import numbers
+    v = np.linspace(0, 3, 31)
+    i = 9.9501e-13 * v + np.random.default_rng(4).normal(0, 2e-13, v.size)
+    s = analyze_curve(v, i, "smu.V", "smu.I", "V", "A")
+    slope = next(r for r in s["results"] if r["name"] == "slope")
+    table = numbers.result(slope)
+    m = re.search(r"slope (\S+ ± \S+ \S+)", numbers.prose(s["summary"], s["results"]))
+    assert m and m.group(1) == table, (s["summary"], numbers.prose(s["summary"], s["results"]), table)
+    # as written in the persona's report, and without the results to go by
+    exact = {"name": "slope", "num": 9.9501e-13, "err": 3.8e-14, "unit": "A/V"}
+    said = "smu.I is linear in smu.V: slope (9.95 ± 0.38)e-13 A/V (R² 0.9594)"
+    assert numbers.result(exact) == "1.00 ± 0.04 pA/V"
+    assert numbers.prose(said, [exact]) == numbers.prose(said) == \
+        "smu.I is linear in smu.V: slope 1.00 ± 0.04 pA/V (R² 0.9594)"
+    # a slope the sentence rounded up past the table's: the result it was written from decides
+    near = {"name": "slope", "num": 9.9451e-13, "err": 3.8e-14, "unit": "A/V"}
+    assert numbers.prose("slope (9.95 ± 0.38)e-13 A/V", [near]) == "slope %s" % numbers.result(near)
