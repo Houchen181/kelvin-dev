@@ -174,6 +174,20 @@ def test_a_physical_resonance_is_still_a_lorentzian_with_its_q():
     assert s["params"]["Q"][0] == pytest.approx(5000, rel=0.03) and s["params"]["background"][0] == \
         pytest.approx(-40, abs=1.5), s["params"]
 
+
+@pytest.mark.parametrize("q", [40, 20])
+def test_a_slightly_asymmetric_resonance_keeps_its_q(q):
+    """F059's fix judged a line on its dB values alone (R² 0.98 there), and dropped the Q of a real resonance only a
+    little asymmetric (a Fano q of 40 or 20), a Lorentzian in power to R² 0.999 and 0.995: 'no Lorentzian ... follows
+    its shape (the closest, a lorentzian, tells 98% of the curve ...)'."""
+    f = np.linspace(3.996e9, 4.004e9, 401)
+    e = 2 * (f - 4e9) / 800e3
+    power = 1e-4 + (1e-2 - 1e-4) * (q + e) ** 2 / ((1 + q * q) * (1 + e * e))   # 20 dB on -40 dB, Q 5000
+    y = 10 * np.log10(power) + np.random.default_rng(1).normal(0, 0.05, f.size)
+    s = analyze_curve(f.tolist(), y.tolist(), "frequency", "vna.S21", "Hz", "dB")
+    assert s["kind"] == "peak" and "follows its shape" not in s["summary"], s["summary"]
+    assert s["params"]["Q"][0] == pytest.approx(5000, rel=0.03), s["params"]
+
 # ------------------------------------------------------------------ read-backs and guards
 
 

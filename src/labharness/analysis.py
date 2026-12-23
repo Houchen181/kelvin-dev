@@ -688,12 +688,14 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         """One line inside the sweep that tells the curve: nearly all of it as recorded (a line shape a little off at
         high signal), or with its residuals near the noise. Half a line beside a step, or one across a staircase,
         leaves far more than noise. A line in dB is judged on its dB values too: a Gaussian on 10^(dB/10) held 99 % of
-        the power and 83 % of the trace as recorded, its background 5 dB above the wings it missed. Its width is weighed
-        after the shape that tells the curve best is chosen (lines(), and wide below)."""
+        the power and 83 % of the trace as recorded, its background 5 dB above the wings it missed; a Lorentzian a
+        little asymmetric (a Fano q of 20) holds 99 % of the power and 92 % of the dB trace, its Q right to 1 %. Its
+        width is weighed after the shape that tells the curve best is chosen (lines(), and wide below)."""
         if not f or not physical(f):
             return False
         b, a, c, w = f["values"]
-        good = r2_shown(f) >= 0.98 or near(f) or (told(f) and r2_shown(f) >= 0.75 and abs(a) > 5 * f["errors"][1])
+        good = r2_shown(f) >= 0.98 or (f["r2"] >= 0.98 and r2_shown(f) >= 0.9) or near(f) or \
+            (told(f) and r2_shown(f) >= 0.75 and abs(a) > 5 * f["errors"][1])
         return good and w > 0 and inside(c) and stands_out(a, f["errors"][1], w, c)
 
     def double_ok(f: Optional[Dict[str, Any]]) -> bool:
