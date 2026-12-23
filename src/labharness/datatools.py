@@ -606,8 +606,12 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         raise ToolError("formats are png, svg and pdf, not %s" % ", ".join(bad))
     folder = Path(rt.data_dir) / "figures"
     folder.mkdir(parents=True, exist_ok=True)
-    base = "%s-%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"),
+    stem = "%s-%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"),
                       _slug(name or title or (ys_seen[0] if ys_seen else "figure")))
+    base, n = stem, 1
+    while any((folder / ("%s.%s" % (base, f))).exists() for f in ("json",) + tuple(plotting.FORMATS)):
+        n += 1   # never over a figure made in the same second under the same name: its files and record were replaced
+        base = "%s-%d" % (stem, n)
     saved = []
     from . import derivations
     sources: List[Dict[str, Any]] = []

@@ -465,6 +465,28 @@ def test_a_cooldowns_hours_are_drawn_in_hours(rt, tmp_path):
     assert (chart.clocked(two).x_unit, chart.clocked(two).series[0].xs) == ("min", [0.0, 50.0])
 
 
+def test_two_figures_made_in_one_second_under_one_name_are_both_kept(rt, monkeypatch):
+    """Review: plot_runs named its files by the second and the name, so a second figure 'cmp' made in the same second
+    replaced the first's PNG and record, while both replies named the same file and rebuild_figure drew the second."""
+    from datetime import datetime
+    from pathlib import Path
+
+    class Still(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 22, 12, 0, 0)
+    monkeypatch.setattr(datatools, "datetime", Still)
+    run = ran(rt, GATE)
+    said = [datatools.plot_runs(rt, [{"run": run, "y": y}], name="cmp", formats=["png", "svg"])[1]
+            for y in ("lockin.X", "smu.I")]
+    records = [re.search(r"its record: (\S+)\.json", s).group(1) for s in said]
+    assert records[0] != records[1] and all(r.startswith("20261222-120000-cmp") for r in records), records
+    files = [re.search(r"saved: (.+)\n", s).group(1).split("; ") for s in said]
+    assert not set(files[0]) & set(files[1]) and all(Path(f).is_file() for f in files[0] + files[1]), files
+    _, text = datatools.rebuild_figure(rt, records[0])
+    assert re.search(r"\nPlot: lockin\.X \(", text) and "smu.I" not in text, text
+
+
 # ------------------------------------------------------------------ F127: run_python's plot()
 
 def test_run_pythons_plot_draws_error_bars_and_a_failed_fit_without_scipy_names_fit_run(tmp_path, monkeypatch):
