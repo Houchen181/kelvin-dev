@@ -15,9 +15,8 @@ compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits):
 
 Several files with the same x values go into one run side by side, to compare, normalise or subtract; files on their
 elapsed seconds whose dates don't say they started together (different, or not given) only on a column they share
-(assemble). Every import's columns are named and its x
-chosen in one place (assemble), and each file it read is kept by the SHA-256 of the bytes it was read from, its own
-dates and a copy (read_kept, keep_copies).
+(assemble). Every import's columns are named and its x chosen in one place (assemble), and each file it read is kept
+by the SHA-256 of the bytes it was read from, its own dates and a copy (read_kept, keep_copies).
 
 Only numbers are read: a file's words never reach the model except as column names (letters, digits and _), and the
 units of its columns (a few characters of a unit's own). What a maker's file says about how it was measured reaches

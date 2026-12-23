@@ -4887,7 +4887,7 @@ class LabRuntime:
         axes = [{"key": table.x_key, "unit": table.x_unit, "kind": "imported"}]
         if table.outer:   # a 2-D scan: its slow axis first, as a plan's outer sweep
             axes.insert(0, {"key": table.outer[0], "unit": table.outer[1], "kind": "imported"})
-        # its file's clock, a column of its own, marked: never a reading to plot, fit or analyse first (rundata.readings)
+        # its file's clock, a column of its own, marked: never a reading to plot, fit or analyse (rundata.readings)
         clocks = set(getattr(table, "clocks", None) or [])
         measures = [dict({"key": k, "unit": u, "kind": "scalar"}, **({"clock": True} if k in clocks else {}))
                     for k, (u, _) in table.columns.items()]
