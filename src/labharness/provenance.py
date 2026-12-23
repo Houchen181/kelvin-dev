@@ -321,7 +321,9 @@ _STEP = re.compile(r"^(\S+) (.+?) → (.+?)(?:, [^,(]*)?( \([^)]*\))?$")
 def _steps_together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     """The events, a plan's (or a script's) steps of one drive in a row (a ramp's, a sweep's: set by the same plan,
     each from where the one before ended, the same way and for the same reason) as one group, each other event
-    alone."""
+    alone. A setting read from a raw command keeps its line, with the command: its words begin with it ("raw 'SOUR:VOLT
+    0.1' → smu.V 0 V → 100 mV"), and a script's ramp so sent read "raw 'SOUR:VOLT 0.1' → smu.V 300 mV → 400 mV in 4
+    steps" for 0 V → 400 mV."""
     def way(e: Dict[str, Any]) -> Any:
         a, b = e.get("before"), e.get("value")
         return (b > a) - (b < a) if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)) \
@@ -330,7 +332,8 @@ def _steps_together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any
     for e in events:
         last = out[-1][-1] if out else None
         step, before = _STEP.match(str(e.get("message") or "")), _STEP.match(str((last or {}).get("message") or ""))
-        if last is not None and step and before and e.get("type") == last.get("type") == "command" and \
+        if last is not None and step and before and not e.get("command") and not last.get("command") and \
+                e.get("type") == last.get("type") == "command" and \
                 e.get("action") == last.get("action") == "set" and e.get("target") == last.get("target") and \
                 e.get("by") == last.get("by") and str(e.get("by") or "").startswith(("plan:", "script:")) and \
                 e.get("before") == last.get("value") and way(e) == way(last) is not None and \

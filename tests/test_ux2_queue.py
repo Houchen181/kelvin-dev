@@ -61,6 +61,38 @@ def test_a_card_a_script_raises_as_it_runs_names_the_script_its_run_and_what_it_
     assert "smu.V 800 mV → 9 V" in raw_card.items[1], raw_card.items   # the change itself, as ever
 
 
+RAW_SWEEP = """
+from kelvin import lab
+
+def main():
+    lab.set("smu.output", "on")
+    try:
+        for v in (0.1, 0.2, 0.3, 0.4):
+            lab.raw("smu", "SOUR:VOLT %g" % v)
+    finally:
+        lab.set("smu.V", 0)
+        lab.set("smu.output", "off")
+
+main()
+"""
+
+
+def test_a_scripts_ramp_sent_as_raw_commands_keeps_each_command_in_the_activity_view(lab, folder, tmp_path):
+    """A review of F018's fix: a script's ramp sent as raw commands was folded into one line that joined the first
+    command with the last step's range, "raw 'SOUR:VOLT 0.1' → smu.V 300 mV → 400 mV in 4 steps", for a drive that
+    went from 0 V to 400 mV. Each raw command keeps its own line, with what it set."""
+    from labharness import provenance
+    write(folder, "rawsweep.py", RAW_SWEEP)
+    gate, request, report = run(lab, folder, tmp_path, "rawsweep.py", answers=(True,) * 5,
+                                drives={"smu.V": [0, 0.5]})
+    assert report.status == "done", report.message
+    said = provenance.activity(gate.log.events(), since="1h")
+    assert "in 4 steps" not in said, said
+    for cmd, before, after in (("0.1", "0 V", "100 mV"), ("0.2", "100 mV", "200 mV"), ("0.3", "200 mV", "300 mV"),
+                               ("0.4", "300 mV", "400 mV")):
+        assert "script:rawsweep.py: raw 'SOUR:VOLT %s' → smu.V %s → %s" % (cmd, before, after) in said, said
+
+
 # ------------------------------------------------------------------ F097: a refusal's lines, numbered as queue_show
 
 def queue_runtime(tmp_path, answers=()):
