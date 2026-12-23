@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import expr, frames, pulses, techniques
 from ._version import __version__
-from .analysis import analyze_run, dark
+from .analysis import analyze_run, card_readbacks, dark
 from .cards import num
 from .chain import derived_readings
 from .conditions import typed
@@ -1661,7 +1661,8 @@ class RunEngine:
                     if unlit:
                         known["dark"] = unlit
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])
-                    analysis = analyze_run(points, cols["axes"], cols["measures"], dict(meta, **known), derive=derive)
+                    analysis = analyze_run(points, cols["axes"], cols["measures"], dict(meta, **known), derive=derive,
+                                           readbacks=card_readbacks(lab, cols["measures"]), moved=cols.get("set"))
                     rec.set_analysis(analysis)
                 except Exception as e:  # analysis is a convenience; the data are already safe on disk
                     warnings.append("automatic analysis failed: %s" % e)

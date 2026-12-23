@@ -43,15 +43,17 @@ def next_step(out):
 # ------------------------------------------------------------------ hysteresis
 
 
+PUMP_PROBE = ("plan: pp_delay_nonuniform\nsetup: {laser.power: 20 mW, laser.shutter: open, lockin.tc: 300 ms}\n"
+              "sweep:\n  delay_ps: {values: [-2, -1, -0.5, -0.25, 0, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 10, "
+              "15, 20, 30, 40, 50]}\nsets: {stage.position: \"25 + delay_ps/6.6713\"}\nrepeat: 4\nsettle: 1.5\n"
+              "measure: [lockin.X, lockin.Y, stage.position_actual]\nafter: {laser.shutter: closed, laser.power: 0 mW}\n")
+
+
 def test_a_sweep_repeated_without_back_has_no_hysteresis(rt):
     """Kenji's pp_delay_nonuniform (F025, F051): delay_ps swept 4 times (repeat: 4, no back:) read "lockin.X:
     hysteresis: up and down sweeps differ by up to 13.14 nV (78% of the signal)": the jump back to the start was
     taken for a way down, and one repeat's noise paired with another's."""
-    out, a = ran(rt, "plan: pp_delay_nonuniform\nsetup: {laser.power: 20 mW, laser.shutter: open, lockin.tc: 300 ms}\n"
-                     "sweep:\n  delay_ps: {values: [-2, -1, -0.5, -0.25, 0, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 4, "
-                     "6, 8, 10, 15, 20, 30, 40, 50]}\nsets: {stage.position: \"25 + delay_ps/6.6713\"}\nrepeat: 4\n"
-                     "settle: 1.5\nmeasure: [lockin.X, lockin.Y, stage.position_actual]\n"
-                     "after: {laser.shutter: closed, laser.power: 0 mW}\n")
+    out, a = ran(rt, PUMP_PROBE)
     assert "hysteresis" not in out, out
     x = [-2, -1, 0, 1, 2, 3, 4, 5]   # the same in plain numbers: four repeats of one way, drifting from one to the next
     assert hysteresis(x * 4, [math.exp(-max(v, 0) / 10) + 0.05 * k for k in range(4) for v in x], "ps", "V") is None
@@ -171,3 +173,51 @@ def test_a_physical_resonance_is_still_a_lorentzian_with_its_q():
     assert s["kind"] == "peak" and s["fit"]["model"] == "lorentzian", s["summary"]
     assert s["params"]["Q"][0] == pytest.approx(5000, rel=0.03) and s["params"]["background"][0] == \
         pytest.approx(-40, abs=1.5), s["params"]
+
+# ------------------------------------------------------------------ read-backs and guards
+
+
+def test_the_read_back_of_a_sets_target_is_checked_not_fitted_and_never_leads(rt):
+    """Kenji's pp_delay_nonuniform (F026, F051): 'stage.position_actual is linear in delay_ps: slope 0.149895822 ±
+    0.000000000 mm/1 (R² 1.0000)' led the assessment and the report, next 'The response is linear; extend the range
+    to look for where it stops being linear': the stage's read-back of the position sets: worked out from delay_ps."""
+    out, a = ran(rt, PUMP_PROBE)
+    stage = next(s for s in a["series"] if s["y"] == "stage.position_actual")
+    assert stage["kind"] == "tracking" and "is the read-back of stage.position" in stage["summary"], stage["summary"]
+    assert not assessment(out).startswith("stage.position_actual") and "linear" not in next_step(out), out
+    lead = next(s for s in a["series"] if s.get("lead"))
+    assert lead["y"].startswith("lockin."), lead
+
+
+def test_a_held_set_points_read_back_that_drifts_is_an_issue_not_no_problems_found(rt):
+    """Ngozi's B12_MR_4K2_here (F126): 'tc.T_sample [relaxation]: ... final value 4.20107 K; amplitude -45.7 mK'
+    beside 'All 11 points recorded; no problems found.': the thermometer under the setup's 4.2 K set point was still
+    settling over the first points of the field sweep."""
+    out, a = ran(rt, "plan: B12_MR_4K2_here\nsetup: {lockin.amplitude: 1.0, tc.heater_range: low, tc.setpoint: 4.2, "
+                     "magnet.rate: 0.5}\nsweep:\n  magnet.B: {from: 0, to: 1, step: 0.1}\nsettle: 2\n"
+                     "measure: [lockin.X, tc.T_sample, magnet.B_actual]\n"
+                     "after: {magnet.B: 0, lockin.amplitude: 0, tc.setpoint: 1.6, tc.heater_range: off}\n")
+    head = assessment(out)
+    assert head.startswith("lockin.X rises as magnet.B²") and "no problems found" not in head, head
+    assert re.search(r"tc\.T_sample: the read-back of tc\.setpoint, which the run held, went from 4\.1\d* K at the "
+                     r"first point to 4\.(19|20)\d* K at the last: it had not settled", head), head
+
+
+def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermometer_never_leads(rt):
+    """Sam's push_the_gate (F036, F068): 'Issue: smu.I: the step is under-resolved ... use a step <= 62.5 mV between
+    11.31 V and 12.81 V' through the gate's breakdown (the docs: the leakage that guards a sweep is never told to go
+    further), and the headline 'tc.T_sample falls exponentially with smu.V ... 1/e over 1.42 V' of a thermometer still
+    cooling after the run before."""
+    ran(rt, "plan: warm\nsetup: {tc.heater_range: low, tc.setpoint: 3}\ntime: {every: 5, for: 60}\n"
+            "measure: [tc.T_sample]\n")
+    out, a = ran(rt, "plan: push_the_gate\nsetup: {tc.heater_range: off, smu.compliance_I: 1.0e-9, smu.output: on}\n"
+                     "sweep: {smu.V: {from: 0, to: 14, step: 0.25}}\nsettle: 2\nmeasure: [smu.I, tc.T_sample]\n"
+                     "after: {smu.V: 0, smu.output: off}\n")
+    head, nxt = assessment(out), next_step(out)
+    assert head.startswith("smu.I steps up from "), head
+    text = " ".join([head, nxt] + a["issues"])
+    assert "use a step" not in text and "check range or sensitivity" not in text and "Refine" not in nxt, text
+    assert nxt.startswith("Check the device before going further: smu.I, which guards smu.V, steps up at smu.V = 12"), \
+        nxt
+    thermo = next(s for s in a["series"] if s["y"] == "tc.T_sample")
+    assert thermo["kind"] == "relaxation" and "the read-back of tc.setpoint" in " ".join(a["issues"]), a["issues"]

@@ -7,8 +7,9 @@ shows is then fitted to every point, and the whole analysis of a run stops after
 that took 11 minutes on a 16 001-point trace once held the lab).
 
 It says only what the data support:
-- a reading that is the read-back of the swept set point (or the swept axis itself) is checked for following it,
-  never "fitted" as a finding ("magnet.B is linear in magnet.B_target");
+- a reading that is the read-back of the swept set point, or of a setting that moved with it (with:, sets:), or the
+  swept axis itself, is checked for following it, never "fitted" as a finding ("magnet.B is linear in
+  magnet.B_target"); the read-back of a setting the run held that moved is an issue, and never leads;
 - a sweep over two axes is a map, looked at as an image: spots against the map's own noise, with the threshold
   raised for the number of places a spot could have been (look-elsewhere), and the brightest one fitted with a 2-D
   Gaussian, instead of row by row ("no signal" across rows that held a 59k counts/s spot); a "spot" wider than the
@@ -28,7 +29,8 @@ It says only what the data support:
   rows no trend ("noise-limited at -80 dBm: average more");
 - what the run measured sets what is looked for and what leads: a pulse protocol (rabi, ramsey...) the shape, a ratio
   of two readings (a contrast) before its parts, a guard reading (a leakage current) only when nothing else shows
-  a signal, and a reading the measurement chain turns into the sample's resistance is told in ohms;
+  a signal, never told to go further, and a reading the measurement chain turns into the sample's resistance is told
+  in ohms;
 - a first point far outside all the others (a counter read before it settled) is said, and left out;
 - hysteresis needs a way back over the same x (a sweep repeated from its start has none) that differs by more than
   noise reaches somewhere, told against the reading's change over the sweep; a way back that agrees says so;
@@ -1786,6 +1788,23 @@ def dark(gate: Any, axes: Sequence[Dict[str, str]], setup: Any, start: Any, chai
     return out
 
 
+def card_readbacks(lab: Any, measures: Sequence[Dict[str, str]]) -> Dict[str, str]:
+    """{setting: its read-back} for the readings a run measured that a card names as a setting's read-back (a magnet's
+    B_actual, a stage's position_actual, a temperature controller's T_sample under its set point), for analyze_run:
+    one that follows a setting the run moved is checked against it, and one under a setting it held should hold."""
+    out: Dict[str, str] = {}
+    for m in measures:
+        try:
+            inst, spec = lab.resolve(m["key"])
+            params = list(inst.card.params.values())
+        except Exception:   # a column that is no instrument's (an import's, a variable) or a card this lab lacks
+            continue
+        for p in params:
+            if getattr(p, "readback", None) == spec.name:
+                out["%s.%s" % (inst.name, p.name)] = m["key"]
+    return out
+
+
 def guard_columns(gate: Any, driven: Iterable[str], read: Dict[str, Sequence[Any]], rows: List[Dict[str, Any]],
                   measures: Sequence[Dict[str, str]]) -> List[str]:
     """A lab script's columns that are readings guarding what it drove (a gate's leakage: lab.set("smu.V", v);
@@ -1955,15 +1974,20 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                 meta: Optional[Dict[str, Any]] = None, force: Optional[str] = None,
                 only: Optional[str] = None, readbacks: Optional[Dict[str, str]] = None,
                 time_limit: float = TIME_LIMIT,
-                derive: Optional[Dict[str, Tuple[float, str, str, str]]] = None) -> Dict[str, Any]:
+                derive: Optional[Dict[str, Tuple[float, str, str, str]]] = None,
+                moved: Optional[Sequence[Dict[str, str]]] = None) -> Dict[str, Any]:
     """axes/measures: [{key, unit, kind}] in plan order (kind 'scalar' or 'trace' for measures). readbacks: each set
-    point's read-back reading, where the cards say. meta: the run's, with what it measured with where it says: the
-    pulse protocol a generator played (protocol), the readings that guarded its drives (guards) and what kept the
-    sample from being driven as it started (dark: analysis.dark). derive: the
-    readings its measurement chain makes the sample's resistance ({key: (factor, name, unit, how)},
-    chain.derived_readings). Returns {series: [...], quality: [...], issues: [...], assessment, next}."""
+    point's read-back reading, where the cards say (card_readbacks). moved: the settings that moved with the sweep
+    (with:, sets:: the engine's columns' set), each {key, unit}: a reading that follows one is its read-back, checked
+    against it, never a result ("stage.position_actual is linear in delay_ps"). meta: the run's, with what it measured
+    with where it says: the pulse protocol a generator played (protocol), the readings that guarded its drives (guards)
+    and what kept the sample from being driven as it started (dark: analysis.dark). derive: the readings its
+    measurement chain makes the sample's resistance ({key: (factor, name, unit, how)}, chain.derived_readings). Returns
+    {series: [...], quality: [...], issues: [...], assessment, next}."""
     meta = meta or {}
     derive = derive or {}
+    readbacks = readbacks or {}
+    moved = [c for c in moved or [] if isinstance(c, dict) and c.get("key")]
     # a reading a loop takes once per value (loop:, a gate's leakage once per line) is the same on every point of its
     # line: no curve along the inner sweep to fit, so it is kept, not fitted
     measures = [m for m in measures if not m.get("loop")]
@@ -1983,6 +2007,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     outer = real_axes[0] if len(real_axes) > 1 else None
     protocol = meta.get("protocol") if isinstance(meta.get("protocol"), str) else None
     guards = set(meta.get("guards") or [])
+    # the read-backs of settings the run held (neither swept nor moved with the sweep): a thermometer under a set point
+    # in the setup should hold still while the field sweeps; one that drifted was "no problems found"
+    swept_keys = {a["key"] for a in real_axes} | {c["key"] for c in moved}
+    held = {rb: s for s, rb in readbacks.items() if s not in swept_keys and rb not in swept_keys}
 
     status, done, planned = meta.get("status"), meta.get("points", len(rows)), meta.get("planned_points")
     if not rows:
@@ -2054,8 +2082,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                            "results": [{"name": "mean", "value": _fmt_pm(mean, None, unit),
                                         **_numeric(mean, err, unit)}]})
             continue
-        followed = next((a for a in real_axes if tracks(a, m, [r.get(a["key"]) for r in rows],
-                                                        [r.get(m["key"]) for r in rows], readbacks)), None)
+        followed = next((a for a in list(real_axes) + moved if tracks(a, m, [r.get(a["key"]) for r in rows],
+                                                                      [r.get(m["key"]) for r in rows], readbacks)),
+                        None)
         if followed is not None:   # a set point's read-back: checked for following it, never fitted as a finding
             s = _tracking([r.get(followed["key"]) for r in rows], [r.get(m["key"]) for r in rows], followed, m)
             series.append(s)
@@ -2099,6 +2128,13 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                 same = _agree(px, py, unit)
                 if same:
                     s["summary"] += "; " + same
+            if m["key"] in held and py and s["kind"] not in ("flat", "steady", "none", "no fit") and \
+                    x_axis.get("unit") != "s":   # (in time, its settling is what a time series shows)
+                first, last = next(y for y in ys if _number(y)), [y for y in ys if _number(y)][-1]
+                s["flags"].insert(0, "the read-back of %s, which the run held, went from %s at the first point to %s "
+                                     "at the last: it had not settled (or the sweep moved it), so the points were not "
+                                     "all at one %s; let it settle (stabilize: on it) before the first point"
+                                  % (held[m["key"]], si(first, unit), si(last, unit), m["key"]))
             return s
         found = [one(k) for k in range(len(items))]
         if outer is not None and force is None:
@@ -2117,6 +2153,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                     s["flags"].append("its counts fall as the period lengthens with %s (fewer repetitions in each "
                                       "integration), whatever the spins do: %s, their ratio, is the measurement"
                                       % (x_axis["key"], c))
+    for s in series:   # a guard's flags never take the sweep further (a finer step through a gate's breakdown)
+        if s["y"] in guards and x_axis is not None:
+            s["flags"] = [_guarded(f, x_axis["key"]) for f in s["flags"]]
 
     # the most telling curve leads: a resonance, a spot or an oscillation, then a relaxation, then a line, then the
     # rest; a read-back only when there is nothing else. A ratio leads over its parts; a guard reading (the leakage a
@@ -2133,8 +2172,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         r = rank.get(s["kind"], 0)
         guard, still = s["y"] in guards, s["kind"] in quiet
         # a signal of the measurement's own; then, beside a guard that shows one, a reading of its own that shows
-        # none; the guard's signal; a reading that holds still; a guard that shows nothing
-        level = 4 if not still and not guard else 3 if guarded and s["kind"] == "flat" and not guard else \
+        # none; the guard's signal; a reading that holds still; a guard that shows nothing, or the read-back of a
+        # setting the run held that moved (a thermometer settling "falls exponentially with smu.V" led a gate test)
+        level = 0 if s["y"] in held and not still else \
+            4 if not still and not guard else 3 if guarded and s["kind"] == "flat" and not guard else \
             2 if not still else 1 if not guard else 0
         return (r >= 0, s["y"] not in parts, level, r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
@@ -2153,7 +2194,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         issues.append("only some curves analysed: %s, spread from the first to the last (fit_run with where fits any "
                       "of the others)" % "; ".join(partly))
     findings = [s for s in series if s["kind"] not in ("tracking", "none")]
-    mine = [s for s in findings if s["y"] not in guards]   # the measurement's own readings, beside its guards
+    # the measurement's own readings, beside its guards and the read-backs of what it held
+    mine = [s for s in findings if s["y"] not in guards and s["y"] not in held]
     own = mine or findings
     lit = list(dict.fromkeys(s["y"] for s in findings if mine and s["y"] in guards and s["kind"] not in quiet and
                              rank.get(s["kind"], 0) >= 0))
@@ -2218,6 +2260,30 @@ def _trace_series(rows: List[Dict[str, Any]], m: Dict[str, str], x_axis: Optiona
     return out
 
 
+GUARDED = (   # a flag's advice that would take a sweep further, and what a reading that guards it says instead
+    (re.compile(r"; use a step ≤ .*$"), "; it guards %s: check the device before going further, never with a finer "
+                                        "sweep through it (a jump in leakage can be breakdown)"),
+    (re.compile(r": possibly clipped \(check range or sensitivity\)$"), ": at a limit (a compliance or a range), so "
+                                                                         "larger still there: check the device before "
+                                                                         "going further (it guards %s)"),
+    (re.compile(r"; the feature may extend beyond (.*)$"), " (\\1): go no further without checking the device (it "
+                                                          "guards %s)"),
+    (re.compile(r"; widen the range to see its full shape$"), ""),
+    (re.compile(r": widen the range to measure its width( and Q)?$"), ""),
+    (re.compile(r"; measure ≥ 5 τ to pin down the final value$"), ""),
+)
+
+
+def _guarded(flag: str, axis: str) -> str:
+    """A guard reading's flag (the leakage that guards a gate's sweep) without advice that takes the sweep further: a
+    gate's breakdown was "under-resolved ...: use a step ≤ 62.5 mV between 11.31 V and 12.81 V" (docs: the leakage
+    that guards a sweep is never told to go further)."""
+    for pattern, instead in GUARDED:
+        if pattern.search(flag):
+            return pattern.sub(instead.replace("%s", axis), flag)
+    return flag
+
+
 def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Sequence[str] = (),
                protocol: Optional[str] = None, meta: Optional[Dict[str, Any]] = None, imported: bool = False) -> str:
     """What to try next. Never "rerun" after a guard tripped (a leakage that jumped may be the gate breaking down) or
@@ -2242,6 +2308,15 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     if reason == "stop requested":
         return "Stopped on request after %s points: look at what they show before deciding on another run." \
             % meta.get("points", "its")
+    if primary["y"] in (meta.get("guards") or []) and primary["kind"] not in ("linear", "flat", "steady", "none",
+                                                                             "tracking", "no fit"):
+        # a guard that leads shows more than an ohmic leakage: never a finer or a further sweep through it
+        what = "steps %s at %s = %s" % ("up" if primary["params"]["change"][0] > 0 else "down", primary["x"],
+                                        _fmt_pm(*primary["params"]["center"])) \
+            if primary["kind"] == "step" and "center" in (primary.get("params") or {}) else "changes beyond a leakage"
+        clipped = " and sits at a limit" if any("at a limit" in f for f in primary["flags"]) else ""
+        return "Check the device before going further: %s, which guards %s, %s%s, and a jump in leakage can be " \
+               "breakdown; never sweep through it finer or further." % (primary["y"], primary["x"], what, clipped)
     # a line no shape tried tells (_unfollowed): what would help it, after what a run's rows say (re-centre, average
     # where the noise hides it), which only they can
     own = primary.get("unfollowed")
