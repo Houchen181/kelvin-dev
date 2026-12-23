@@ -62,6 +62,7 @@ SETPOINT_EVERY = 15.0        # lab seconds between the set-point watchdog's look
 FOLD_S = 600.0               # lab seconds: the same alarm again within this of its clearing, unseen, folds into it
 CLEAR_BAND = 0.01            # a watch's alarm clears once back past its threshold by this share of it (or 3x its noise)
 KEEP_SEEN = 50               # alarms people said Got it to that are over: the newest this many are kept (no other goes)
+OPEN_KINDS = ("trip", "interlock", "stall")   # alarms that keep auto mode off their drive until Got it (open_on)
 _ids = itertools.count(1)
 
 
@@ -354,8 +355,9 @@ class Monitor:
         self._back: set = set()   # repeats that came back after people were told their alarm cleared: told again
         # an alarm changed without a notice to people (a repeat folded into it, a Got it): the runtime keeps the history
         self.on_change: Callable[[], None] = lambda: None
-        try:   # the gate's trips and the waits it gave up on are alarms too (from_gate)
-            gate.alarm = self.from_gate
+        try:   # the gate's trips and the waits it gave up on are alarms too (from_gate); and the gate asks which are
+            gate.alarm = self.from_gate   # open before anything automatic drives an instrument (open_on)
+            gate.open_alarms = self.open_on
         except AttributeError:
             pass
 
@@ -420,6 +422,16 @@ class Monitor:
 
     def active(self) -> List[Alarm]:
         return [a for a in self.alarms if a.cleared is None]
+
+    def open_on(self, keys: Any) -> List[Alarm]:
+        """The alarms on these drives or instruments that nobody has said Got it to, of the kinds that keep anything
+        automatic off them (gate.alarm_open): a guard's trip, an interlock that failed, a wait for a set point that
+        gave up (the watchdog's own stall only while it is on). On or cleared: a trip at 12.05 V, then a plan and a
+        3 V step on the same gate, both auto-approved while its alarm waited for a person (Sam, 2026-12-23)."""
+        keys = set(keys)
+        with self._lock:
+            return [a for a in self.alarms if a.key in keys and a.kind in OPEN_KINDS and not a.acknowledged
+                    and (a.kind != "stall" or a.latched or a.cleared is None)]
 
     def unseen(self) -> List[Alarm]:
         """The alarms that cleared before anyone said Got it (overnight, say): shown until someone does."""
@@ -902,7 +914,7 @@ class Monitor:
             self._interlocks_now(now)
 
     def _interlocks_now(self, now: float) -> None:
-        from .gate import _unreachable, interlock_problem, reading_away
+        from .gate import _unreachable, interlock_problem, place_of
         for i, lock in enumerate(self.lab.config.interlocks):
             self._at("checking the interlock on %s" % lock.drive)
             try:
@@ -916,15 +928,16 @@ class Monitor:
                 at, unknown = None, True
             except Exception:
                 continue   # its drive can't be read: silence is the read failures' job
+            unread = ""
             try:   # where it is, not only where it is set to
                 there = self._read(inst.name, spec.readback) if spec.readback and spec.ramp == "instrument" else at
             except Busy:
                 there, unknown = None, True   # not known to be at safe: a field ramping down is up
-            except Exception:
-                there = at   # its reading can't be read: by its set point, as before
+            except Exception as e:   # its reading can't be read: not known to be at safe (gate.Place), so checked
+                there, unread = None, str(e).splitlines()[0][:120] if str(e) else type(e).__name__
             set_safe = at is not None and spec.distance(at) == 0
-            # set to safe, and there: a field ramping down is up
-            safe = set_safe and not reading_away(spec, there) and not unknown
+            # set to safe, and there (the gate's one rule, gate.Place): a field ramping down is up
+            safe = not unknown and not place_of(lock.drive, spec, at, there, unread).away()
             try:
                 broken = None if safe else interlock_problem(self.lab, lock, read=self._read)
             except Busy as e:   # its reading's instrument is busy, and nothing fresh of it: not checked this round

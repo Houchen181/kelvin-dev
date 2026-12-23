@@ -35,7 +35,7 @@ from ..cards import ParamSpec, num, plot_points, thin, trace_x
 from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
 from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
-                    reading_away)
+                    place_of, reading_away)
 from ..instrument import briefly, ended_by
 from ..lab import Lab
 from ..lablock import HELD, LabLock
@@ -2279,8 +2279,14 @@ class LabRuntime:
                     unread.append("%s.%s" % (name, spec.name))
                     continue
                 there = values.get(spec.readback) if spec.readback and spec.ramp == "instrument" else None
+                bad = there is None or isinstance(there, str) and there.startswith("ERROR")
+                where = place_of("%s.%s" % (name, spec.name), spec, v, None if bad else there,
+                                 "not read now" if bad else "")   # the gate's one rule (gate.Place)
                 try:
-                    if spec.distance(v) == 0 and not reading_away(spec, there):
+                    if not where.away():
+                        continue
+                    if not where.known and where.lagging():   # set to safe, its reading not read now: not known
+                        unread.append("%s.%s" % (name, spec.readback))
                         continue
                     switch = self.gate._switch_of(inst, spec)
                     state = values.get(switch.name) if switch is not None else None
@@ -3322,8 +3328,9 @@ class LabRuntime:
             guarded = self._script_guards(commands, rows, cols["measures"])
             if guarded:   # a lab script's run of before it kept them: its columns that guard what it drove
                 meta = dict(meta, guards=guarded)
+        from ..engine import own_chain   # none on record: a measured lock-in's own sine output, as its card said
         unlit = dark(self.gate, cols["axes"] + cols.get("set", []), meta.get("setup"), rec.snapshots.get("start"),
-                     meta.get("chain"))
+                     own_chain(self.lab, [m["key"] for m in cols["measures"]], meta.get("chain")))
         a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
                         only=column, derive=derive, moved=cols.get("set"),
                         readbacks={} if meta.get("imported") else card_readbacks(self.gate.lab, cols["measures"]))
@@ -6295,6 +6302,8 @@ class LabRuntime:
                           operator="dry-run")
         engine = RunEngine(gate, RunStore(None))
         engine.analyze = False
+        from ..engine import rehearse_watches
+        rehearse_watches(engine)   # the lab's watches act on the rehearsal as on the night (its card says where)
         t0, problems = twin.clock.now(), []
         for n, item in enumerate(items, 1):
             if self.gate.stop_generation != since:
@@ -13939,11 +13948,13 @@ class LabRuntime:
                 v = inst.read(spec.name)
                 if v is None:
                     continue
+                unread = ""
                 try:
                     there = inst.read(spec.readback) if spec.readback and spec.ramp == "instrument" else None
-                except Exception:
-                    there = None   # its reading can't be read: by its set point, as before
-                if spec.distance(v) == 0 and not reading_away(spec, there):
+                except Exception as e:   # its reading can't be read: not known to be at safe, said so (gate.Place)
+                    there, unread = None, str(e).splitlines()[0][:100] if str(e) else type(e).__name__
+                where = place_of("%s.%s" % (name, spec.name), spec, v, there, unread)
+                if not where.away():
                     continue
                 switch = self.gate._switch_of(inst, spec)
                 state = self.gate._current(inst, switch) if switch is not None else None
@@ -13972,8 +13983,11 @@ class LabRuntime:
             text = "%s.%s %s" % (name, spec.name, spec.show(v))
             notes = []
             if spec.readback:
+                if where.unread:   # set to safe, maybe: a reading that can't be had is never taken for one at safe
+                    notes.append("%s can't be read now (%s)" % (spec.readback, where.unread))
                 try:
-                    notes.append("%s %s" % (spec.readback, inst.spec(spec.readback).show(inst.read(spec.readback))))
+                    if not where.unread:
+                        notes.append("%s %s" % (spec.readback, inst.spec(spec.readback).show(inst.read(spec.readback))))
                 except Exception:
                     pass
                 stuck = self.gate._no_rate(inst, spec)   # Bring to safe doesn't change a rate: say what does
@@ -14236,7 +14250,9 @@ class LabRuntime:
             there = latest(inst, spec.readback) if spec.readback and spec.ramp == "instrument" else None
             switch = self.gate._switch_of(inst, spec)
             state = latest(inst, switch.name) if switch is not None else None
-            if (spec.distance(v) == 0 and not reading_away(spec, there)) or \
+            # the gate's one rule (gate.Place); a reading Kelvin hasn't seen leaves the entry as it was said
+            if (not place_of("%s.%s" % (inst.name, spec.name), spec, v, there,
+                             "" if there is not None else "not seen").away()) or \
                     (state is not None and switch.distance(state) == 0):
                 continue
             head = "%s.%s %s" % (inst.name, spec.name, spec.show(v))
@@ -14522,19 +14538,9 @@ class LabRuntime:
                 if rule == "never":
                     never.append(key)
                 elif isinstance(rule, Allowed):
-                    spec = card.params[param]
-                    shown = "%s %s" % (key, rule.show(spec))
                     # a mounted device narrows it (gate.auto_verdict): the rule once quoted ±5 V for a gate its device
-                    # held to ±1.5 V, where auto mode went no further than ±0.375 V
-                    lim = inst.limits(param) if spec.numeric and param in inst.device_limits else None
-                    if lim is not None and rule.values is None and isinstance(spec.safe, (int, float)):
-                        f = cfg.auto_fraction
-                        lo = max(rule.lo, spec.safe - f * (spec.safe - lim[0]))
-                        hi = min(rule.hi, spec.safe + f * (lim[1] - spec.safe))
-                        shown += " (%s while the mounted device's limits hold: auto mode stays within %.0f%% of the " \
-                                 "way to them)" % ("%s … %s" % (spec.show(lo), spec.show(hi)) if lo <= hi
-                                                   else "nothing", 100 * f)
-                    ranges.append(shown)
+                    # held to ±1.5 V, where auto mode went no further than ±0.375 V (one wording: describe_instrument's)
+                    ranges.append("%s %s" % (key, self.gate.auto_range_words(inst, card.params[param], rule)))
         rule = ("drive changes, runs and queues go ahead without asking when every drive stays within %.0f%% of the way "
                 "from its safe value to its lab limit (a mounted device's, where tighter) and switches move at most "
                 "one step from safe; runs and queues "
@@ -14585,13 +14591,26 @@ class LabRuntime:
             if inst is None:   # the lab was loaded again with it renamed or taken out: its last readings go
                 continue
             row = []
+            # as lab_status stars them (the gate's one rule, gate.Place): a set point whose reading is still away is
+            # away, and so is that reading (a field set to 0 T at 1.95 T showed as at safe here)
+            ramps = {s.readback: s for s in inst.card.drives if s.readback and s.ramp == "instrument"}
             for pname, v in values.items():
                 spec = inst.card.params.get(pname)
                 if spec is None:
                     continue
                 bad = isinstance(v, str) and v.startswith("ERROR")
-                row.append({"name": pname, "value": "ERROR" if bad else spec.show(v),
-                            "away": (not bad) and spec.is_drive and spec.distance(v) > 0})
+                away = False
+                if not bad and spec.is_drive:
+                    there = values.get(spec.readback) if spec.readback else None
+                    unread = there is None or isinstance(there, str) and there.startswith("ERROR")
+                    try:
+                        away = place_of("%s.%s" % (name, pname), spec, v, None if unread else there,
+                                        "not read" if unread else "").away()
+                    except (TypeError, ValueError):
+                        away = False
+                elif not bad and pname in ramps:
+                    away = reading_away(ramps[pname], v)
+                row.append({"name": pname, "value": "ERROR" if bad else spec.show(v), "away": away})
             status[name] = row
         parts: Dict[str, Callable[[], Any]] = {
             "pending": lambda: getattr(self.approver, "pending_list", lambda: [])(),

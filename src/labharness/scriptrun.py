@@ -2949,8 +2949,9 @@ class ScriptRun:
             return
         approver = self.gate.approver
         self.gate.approver = _Declines("the script's run is stopping (%s)" % self.stopping)
-        try:
-            with self.gate.preapproved({}):
+        try:   # and what the gate sends unasked that could move a drive away from safe (a reset) is refused
+            with self.gate.preapproved({}), self.gate.toward_safe_only("the script's run is stopping (%s)"
+                                                                       % self.stopping):
                 yield
         finally:
             self.gate.approver = approver
