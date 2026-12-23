@@ -17,7 +17,7 @@ import yaml
 
 from ..cards import num
 from . import numbers
-from .chart import Chart, Series, Table, run_headlines
+from .chart import Chart, Series, Table, headline_picks, key_result, run_headlines, table_key
 from .collect import kept_table, planned_of, points_text, readings_not_results, results_tables, runnotes_flag
 from .document import Document, Section
 from .model import RunPart
@@ -125,17 +125,30 @@ class Digest:
     def headlines(self) -> List[Tuple[str, str, str, float]]:
         """Its numbers that may head a device or master report (chart.run_headlines: the one rule every report and
         the digest choose by)."""
-        return run_headlines(self.tables, self.guards, self.settling, self.status, self.flag, self.issues, self.used)
+        return [p[:4] for p in self.picks()]
+
+    def picks(self) -> List[Tuple[str, str, str, float, Table]]:
+        """headlines, each with the table it is from (chart.headline_picks)."""
+        return headline_picks(self.tables, self.guards, self.settling, self.status, self.flag, self.issues, self.used)
+
+    def chosen(self) -> List[Dict[str, Any]]:
+        """Its results (as results keeps them, with their numbers) that the one rule lets head a report, in its
+        order: what the device report follows across scans and the master report compares across devices. They took
+        every result once: an error column's slope, a read-back's '0 T' and a run flagged bad (round 3)."""
+        out = []
+        for _, name, _, w, t in self.picks():
+            if w < 0 or t.kept:   # a guard's alone, or a kept fit (not among results)
+                continue
+            name, _, warns = name.partition(" (the fit warns: ")   # an accepted fit's: said beside its number
+            out += [dict(r, warns=" (the fit warns: " + warns if warns else "") for r in self.results
+                    if not r.get("group") and (str(r["y"]), str(r["name"])) == (table_key(t), name)]
+        return out
 
     def key_result(self) -> str:
         """Its key result in an index: its headline number, else its assessment's first sentence (a stopped run's:
-        where it stopped), else why it ended. Priya's index cited a noise row's 'mean -33.04 ± 0.15 dB' and a
-        read-back's 'largest difference from the set value 0 T' (round 3)."""
-        top = self.headlines()
-        if top and top[0][3] >= 0:   # a kept fit's warning after its number: "mobility 5590 ± 70 (the fit warns: ...)"
-            name, _, warns = top[0][1].partition(" (the fit warns: ")
-            return "%s %s%s" % (name, top[0][0], " (the fit warns: " + warns if warns else "")
-        return _first_sentence(self.assessment) or self.reason or ""
+        where it stopped), else why it ended (chart.key_result, as a report's runs table). Priya's index cited a noise
+        row's 'mean -33.04 ± 0.15 dB' and a read-back's 'largest difference from the set value 0 T' (round 3)."""
+        return key_result(self.headlines(), self.assessment, self.reason, self.flag)
 
 
 def digest(run_dir: Path, lab: Any = None) -> Optional[Digest]:
@@ -226,8 +239,9 @@ SECONDARY = numbers.SECONDARY
 
 
 def _trends(ds: Sequence[Digest], limit: int = 4) -> Tuple[List[Chart], List[str]]:
-    """A fitted quantity followed across repeated scans of the same measurement (finished scans only); the main
-    results first (centre, width, slope, time constants), not backgrounds or noise."""
+    """A fitted quantity followed across repeated scans of the same measurement; the main results first (centre,
+    width, slope, time constants), not backgrounds or noise; only those the one rule lets head a report
+    (Digest.chosen: finished, not flagged, no uncertainty column, read-back or no-signal level)."""
     series: "OrderedDict[Tuple[str, str, str], List[Tuple[datetime, float, str, Optional[float]]]]" = OrderedDict()
     for d in sorted(ds, key=lambda d: d.started):
         if not d.ok:
@@ -236,8 +250,8 @@ def _trends(ds: Sequence[Digest], limit: int = 4) -> Tuple[List[Chart], List[str
             when = datetime.fromisoformat(d.started)
         except ValueError:
             continue
-        for r in d.results:
-            if r.get("group") or r.get("num") is None or not math.isfinite(r["num"]) or r["name"] in SECONDARY:
+        for r in d.chosen():
+            if r.get("num") is None or not math.isfinite(r["num"]) or r["name"] in SECONDARY:
                 continue
             series.setdefault((d.plan, str(r["y"]), str(r["name"])), []).append((when, r["num"], r["unit"],
                                                                                 r.get("err")))
@@ -326,7 +340,10 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
     if d.queue:
         bits.append("queue item %s" % d.queue.get("position", "?"))
     said = (part.assessment or "").lower()   # an issue its result already says word for word, once (no signal)
-    result = Section("Result", paras=[part.assessment] if part.assessment else [],
+    # a run that ended early says so first, where its assessment doesn't (one analysed before Kelvin said it there)
+    first = [part.preliminary[:1].upper() + part.preliminary[1:].rstrip(".") + "."] \
+        if part.preliminary and not said.startswith("stopped") else []
+    result = Section("Result", paras=first + ([part.assessment] if part.assessment else []),
                      bullets=["Issue: " + i for i in part.issues if i.lower().rstrip(".") not in said],
                      charts=list(part.charts), tables=list(part.results))
     used = {name for name, _ in part.found} | {k.split(".")[0] for k in part.measured}
@@ -534,13 +551,14 @@ def _devices_compared(devices: Sequence[Dict[str, Any]], ds: Sequence[Digest]) -
 
 
 def _by_result(ds: Sequence[Digest]) -> Dict[Tuple[str, str, str], Dict[str, str]]:
+    """Each device's latest value of each result the one rule lets head a report (Digest.chosen), with what its fit
+    warns of: Priya's master report compared a read-back's '0 T' and an error column's slope across devices."""
     out: Dict[Tuple[str, str, str], Dict[str, str]] = {}
     for d in sorted(ds, key=lambda d: d.started):
         if not d.ok or not d.device_name:
             continue
-        for r in d.results:
-            if not r.get("group"):
-                out.setdefault((d.plan, str(r["y"]), str(r["name"])), {})[d.device_name] = numbers.result(r)
+        for r in d.chosen():
+            out.setdefault((d.plan, str(r["y"]), str(r["name"])), {})[d.device_name] = numbers.result(r) + r["warns"]
     return out
 
 

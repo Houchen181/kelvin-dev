@@ -13,7 +13,7 @@ from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said
 from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
 from . import numbers
-from .chart import FIT, PALETTE, Chart, Series, Table, clocked, warned
+from .chart import FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, warned
 from .model import Drawing, Report, RunPart
 
 MAX_CHARTS = 5
@@ -866,8 +866,9 @@ def kept_table(f: Dict[str, Any]) -> Table:
         window.append("%s from %s to %s" % (x_key, num(lo) if _numbers(lo) else "its start",
                                             num(hi) if _numbers(hi) else "its end"))
     rows.append(["points", "%s%s" % (f.get("n", 0), " (%s)" % "; ".join(window) if window else "")])
+    # key: the reading it fitted, which the run's issues may question (its points lag: chart.questioned)
     return Table(["Quantity", "Value"], rows, "%s vs %s: %s fit, %s" % (title, x_key, model, who), kept=name,
-                 lead=kept_lead(f), warnings=warns)
+                 lead=kept_lead(f), warnings=warns, key=str(spec.get("y") or ""))
 
 
 def readings_not_results(lab: Any, meta: Dict[str, Any], plan: Any, measures: Sequence[Dict[str, Any]]) -> List[str]:
@@ -916,9 +917,14 @@ def results_tables(analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] =
     (chart.weighed). columns: the run's, to tell a file's clock from a sweep: a slope or a curvature against an
     imported clock is no result of the sample (Okafor's '(2.362 ± 0.002)e-7 Ohm/s² curvature' against a partner lab's
     timestamps headed her report)."""
+    from ..analysis import spread_column
     columns = columns or {}
     clocks = {str(a.get("key")) for a in columns.get("axes") or [] if isinstance(a, dict) and a.get("unit") == "s"
               and (a.get("kind") == "imported" or imported)}
+    # the run's columns, to tell an uncertainty beside the column it is of (sigma_x beside x) from a result (sigma_xy)
+    keys = [str(c.get("key")) for part in ("axes", "measures") for c in columns.get(part) or []
+            if isinstance(c, dict) and c.get("key")] + [str(s.get(k)) for s in analysis.get("series") or []
+                                                         for k in ("x", "y") if s.get(k)]
     tables: List[Table] = []
     by_y: Dict[str, List[Dict[str, Any]]] = {}
     for s in analysis.get("series") or []:
@@ -928,13 +934,15 @@ def results_tables(analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] =
         if len(series) == 1 and not series[0].get("group"):
             s = series[0]
             r2 = (s.get("fit") or {}).get("r2") if isinstance(s.get("fit"), dict) else None
+            why = "a %s against the clock" % ("curvature" if s.get("kind") == "quadratic" else "slope") \
+                if s.get("kind") in ("linear", "quadratic") and s.get("x") in clocks else \
+                SPREAD_WHY if spread_column(s["y"], keys) else ""
+            # a fit kept with the run that is its result (analyze_run with accept) warns where its numbers head
             tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]],
                                 ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
                                 + (", the accepted fit" if s.get("accepted") else ""),
-                                r2=float(r2) if _numbers(r2) else None, key=s["y"],
-                                excluded="a %s against the clock" % ("curvature" if s.get("kind") == "quadratic"
-                                                                      else "slope")
-                                if s.get("kind") in ("linear", "quadratic") and s.get("x") in clocks else ""))
+                                r2=float(r2) if _numbers(r2) else None, key=s["y"], excluded=why,
+                                warnings=[str(w) for w in s.get("warnings") or [] if w]))
             continue
         # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
         # blank for the rows whose fit gave it at -2 T (2026-12-22)
@@ -956,7 +964,7 @@ def results_tables(analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] =
             rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
         first = series[0]
         tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", "")),
-                            key=first["y"]))
+                            key=first["y"], excluded=SPREAD_WHY if spread_column(first["y"], keys) else ""))
     return tables
 
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field, replace
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 from ..cards import thin
 from .numbers import SECONDARY, prefixed
@@ -332,6 +332,7 @@ POOR = 0.5      # a fit's R² below which its values lead nothing, as a steady l
 GUARDED = -1.0  # the weight of a guard's or a read-back's result, where the run has nothing else (weighed)
 _TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the accepted fit)?$")
 KEPT_ROWS = ("failed", "points", "warning", "residual rms", "reduced chi-squared")   # a kept fit's rows of no value
+SPREAD_WHY = "an uncertainty or noise column"
 
 
 def warned(text: str) -> str:
@@ -357,25 +358,35 @@ def not_a_headline(t: Table) -> str:
         return "no signal"
     if kind == "steady" and x not in ("", "time"):   # a time series by intent may hold steady; a sweep may not
         return "no dependence on %s" % x
-    from ..analysis import SPREAD   # (Priya's q_loaded_err's "slope -7.1 ± 1.6")
-    if SPREAD.search(table_key(t).rsplit(".", 1)[-1]):
-        return "an uncertainty or noise column"
+    from ..analysis import spread_column   # (Priya's q_loaded_err's "slope -7.1 ± 1.6"); a sigma_x or an X_noise,
+    if spread_column(table_key(t)):        # which only the run's columns tell, results_tables marks excluded
+        return SPREAD_WHY
     return ""
 
 
-def questioned(issues: Sequence[str], used: Sequence[str], quantity: str) -> bool:
-    """Whether a run's own issues question a result of this quantity: one about it ("lockin.X: the peak reaches the
-    edge of the sweep"), or one about no reading in particular that names its instrument's settings ("settle 0 s is
-    under 5 × lockin.tc": every reading lags). An issue about another reading ("counter.rate: a possible dip") or an
-    imported file ("scan1.csv: ...") questions nothing else. used: the instruments the run's plan names."""
-    inst = quantity.split(".")[0]
-    mine = re.compile(r"(?<![\w.])%s\.\w" % re.escape(inst)) if inst in used else None
+def quantities(t: Table) -> List[str]:
+    """The names a results table's numbers go by in its run's issues: the reading it is of (table_key: lockin.X, a
+    kept fit's y) and the name it is shown by (R_xx, the reading its measurement chain names)."""
+    shown = t.title.split(" vs ")[0].split(" (")[0].strip() if not t.kept else ""
+    return list(dict.fromkeys(q for q in (table_key(t), shown) if q))
+
+
+def questioned(issues: Sequence[str], used: Sequence[str], quantity: Union[str, Sequence[str]]) -> bool:
+    """Whether a run's own issues question a result of this quantity (or any of these names of it: quantities): one
+    about it ("lockin.X: the peak reaches the edge of the sweep", "R_xx: ..."), or one about no reading in particular
+    that names its instrument's settings ("settle 0 s is under 5 × lockin.tc": every reading lags). An issue about
+    another reading ("counter.rate: a possible dip") or an imported file ("scan1.csv: ...") questions nothing else.
+    used: the instruments the run's plan names."""
+    names = [quantity] if isinstance(quantity, str) else list(quantity)
+    insts = {n.split(".")[0] for n in names if "." in n and n.split(".")[0] in used}
+    mine = re.compile(r"(?<![\w.])(%s)\.\w" % "|".join(re.escape(i) for i in sorted(insts))) if insts else None
     for issue in issues:
         about = re.match(r"([\w.]+):", issue)
+        if about and about.group(1) in names:
+            return True
         if about and "." in about.group(1):
-            if about.group(1) == quantity:
-                return True
-        elif mine is not None and mine.search(issue):
+            continue
+        if mine is not None and mine.search(issue):
             return True
     return False
 
@@ -386,11 +397,36 @@ def run_headlines(tables: Sequence[Table], guards: Sequence[str] = (), settling:
     """The numbers of a run that may head a report, a device or master report, a scan report's key numbers or the
     digest, the main ones first (weighed), decided here for all of them: none of a run that didn't finish (stopped,
     tripped, declined, failed: preliminary) or that a person flagged bad or to check, and none its own issues question
-    (questioned). Mei's device report headed a dead sweep's '300 ± 400 pV mean', Tomás's a held field's '-874 mT mean',
-    Okafor's a curvature against a file's clock, Priya's master report an error column's slope (round 3)."""
+    (questioned, by the reading a table is of and the name it is shown by: R_xx, a chain's lockin.X, and a kept fit of
+    a reading whose points lag headed while the automatic centre of the same points was left out). Mei's device report
+    headed a dead sweep's '300 ± 400 pV mean', Tomás's a held field's '-874 mT mean', Okafor's a curvature against a
+    file's clock, Priya's master report an error column's slope (round 3)."""
+    return [p[:4] for p in headline_picks(tables, guards, settling, status, flag, issues, used)]
+
+
+def headline_picks(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequence[str] = (),
+                   status: str = "done", flag: str = "", issues: Sequence[str] = (),
+                   used: Sequence[str] = ()) -> List[Tuple[str, str, str, float, Table]]:
+    """run_headlines, each with the table it is from: what a device report follows across scans (its trends) and
+    compares across devices takes these, never a run's results unchosen (an error column's slope and a read-back's
+    '0 T' filled the master report's Devices compared)."""
     if status != "done" or flag in ("bad", "check"):
         return []
-    return [p for p in weighed(tables, guards, settling) if not questioned(issues, used, p[2])]
+    return [p for p in _weighed(tables, guards, settling) if not questioned(issues, used, quantities(p[4]))]
+
+
+def key_result(heads: Sequence[Tuple[str, str, str, float]], assessment: str, ended: str = "", flag: str = "") -> str:
+    """A run's key result in one line, for a report's runs table and the device and master reports' indexes alike:
+    its headline number (run_headlines), with what its fit warns of after it ("mobility 5590 ± 70 cm²/(V·s) (the fit
+    warns: ...)"); else, or where its only number is a guard's or a read-back's, its assessment's first sentence (a
+    stopped run's says where it stopped), after the flag a person set on it ("flagged bad: ..."); else why it ended.
+    The runs table once gave a flagged run's centre as its key result, which its device's index left out."""
+    said = assessment.split(". ")[0].rstrip(".") if assessment else ""
+    if heads and (heads[0][3] >= 0 or not said):
+        name, _, warns = heads[0][1].partition(" (the fit warns: ")
+        return "%s %s%s" % (name, heads[0][0], " (the fit warns: " + warns if warns else "")
+    flagged = "flagged %s: " % flag if flag in ("bad", "check") else ""
+    return flagged + (said or ended) if said or ended else flagged.rstrip(": ")
 
 
 def picks(tables: Sequence[Table], guards: Sequence[str] = (),
@@ -445,8 +481,14 @@ def weighed(tables: Sequence[Table], guards: Sequence[str] = (),
     """picks, each with how telling it is (table_weight), GUARDED for a guard's or a read-back's (only where nothing
     else has results), and never a settling read-back's nor a table not_a_headline rules out. A fit someone kept with
     the run gives its main parameter (lead) and leads the automatic results, its warning beside its name (Mei's
-    graphene fit's 'the model misses part of the shape'). A report of several runs leads with the heaviest
-    (pdf.key_numbers)."""
+    graphene fit's 'the model misses part of the shape', and an accepted fit_run fit's alike). A report of several
+    runs leads with the heaviest (pdf.key_numbers)."""
+    return [p[:4] for p in _weighed(tables, guards, settling)]
+
+
+def _weighed(tables: Sequence[Table], guards: Sequence[str] = (),
+             settling: Sequence[str] = ()) -> List[Tuple[str, str, str, float, Table]]:
+    """weighed, each with the table it is from (run_headlines asks of it whether the run's issues question it)."""
     own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"]
            and (own_results(t) or t.kept) and not not_a_headline(t) and table_key(t) not in settling]
     ys = {table_key(t) for t in own if not t.kept}
@@ -455,24 +497,25 @@ def weighed(tables: Sequence[Table], guards: Sequence[str] = (),
     fallback = not unguarded   # a leakage test's own result is its guard's
     own = unguarded or own
     own.sort(key=lambda t: -table_weight(t))   # stable: the analysis' order otherwise
-    firsts: List[Tuple[str, str, str, float]] = []
-    rest: List[Tuple[str, str, str, float]] = []
+    firsts: List[Tuple[str, str, str, float, Table]] = []
+    rest: List[Tuple[str, str, str, float, Table]] = []
     for t in own:
         w = GUARDED if fallback else table_weight(t)
         rows = [r for r in t.rows if len(r) > 1 and r[1] not in ("", "-")]
+        said = "; ".join(dict.fromkeys(warned(x) for x in t.warnings[:2]))   # what its fit warns of, beside it
+        warns = " (the fit warns: %s)" % said if said else ""
         if t.kept:   # its main parameter alone, with what the fit warns of
             row = next((r for r in rows if r[0] == t.lead), None) or \
                 next((r for r in rows if r[0] not in KEPT_ROWS and not r[1].endswith("(held)")), None)
             if row is not None:
-                said = "; ".join(dict.fromkeys(warned(x) for x in t.warnings[:2]))
-                firsts.append((row[1], "%s%s" % (row[0], " (the fit warns: %s)" % said if said else ""),
-                               "kept fit “%s”" % t.kept, w))
+                firsts.append((row[1], row[0] + warns, "kept fit “%s”" % t.kept, w, t))
             continue
         quantity = t.title.split(" vs ")[0].split(" (")[0].strip()
         if table_kind(t)[1] == "quadratic":
             rows.sort(key=lambda r: not str(r[0]).startswith("change at "))
-        main = [r for r in rows if r[0] not in SECONDARY] or [r for r in rows if r[0] == "mean"]
+        main = [r for r in rows if r[0] not in SECONDARY and r[0] != "warning"] or \
+            [r for r in rows if r[0] == "mean"]
         if main:
-            firsts.append((main[0][1], main[0][0], quantity, w))
-            rest += [(r[1], r[0], quantity, w) for r in main[1:]]
+            firsts.append((main[0][1], main[0][0] + warns, quantity, w, t))
+            rest += [(r[1], r[0], quantity, w, t) for r in main[1:]]
     return firsts + rest

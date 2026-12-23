@@ -791,3 +791,169 @@ def test_a_column_is_an_uncertainty_only_where_its_name_says_so(key, others, spr
     a sigma or a noise only beside the column it is of."""
     from labharness.analysis import spread_column
     assert spread_column(key, others + [key]) == spread
+
+
+def test_a_hall_conductivity_leads_its_assessment_and_heads_its_report():
+    """Review: an import of σ_xy against B beside a steady thermometer read 'hall.T does not depend on B: 1.59989 ±
+    0.00015 K ... no problems found', and its key numbers were none."""
+    np = needs_numpy()
+    from labharness.analysis import analyze_run
+    from labharness.reports.collect import results_tables
+    rng = np.random.default_rng(1)
+    rows = [{"B": float(b), "hall.sigma_xy": float(3.9 * b + rng.normal(0, 0.01)),
+             "hall.T": float(1.6 + rng.normal(0, 0.001)), "hall.T_noise": float(0.001 + rng.normal(0, 1e-5))}
+            for b in np.linspace(0, 2, 41)]
+    measures = [{"key": k, "unit": u, "kind": "scalar"} for k, u in (("hall.sigma_xy", "S"), ("hall.T", "K"),
+                                                                      ("hall.T_noise", "K"))]
+    columns = {"axes": [{"key": "B", "unit": "T", "kind": "imported"}], "measures": measures}
+    a = analyze_run(rows, columns["axes"], measures, {"status": "done", "imported": True})
+    assert a["assessment"].startswith("hall.sigma_xy is linear in B"), a["assessment"]
+    heads = run_headlines(results_tables(a, columns, True))
+    assert heads and heads[0][2] == "hall.sigma_xy", heads
+    assert all(q != "hall.T_noise" for *_, q, _ in heads), heads   # the thermometer's noise, beside it, is none
+
+
+def test_the_runs_table_gives_the_key_result_the_one_rule_gives():
+    """Review: report.pdf's runs table chose its 'Key result' by its own rule, and gave a run flagged bad, or one
+    whose issues question its peak, '1.50006 ± 0.00004 V' that every other chooser and the device index left out."""
+    from labharness.reports import kinds
+    from labharness.reports.model import RunPart
+    from labharness.reports.pdf import _key_result, key_numbers
+    said_ = "lockin.X has a peak at 1.50006 ± 0.00004 V."
+    for flag, issues in (("bad", []), ("check", []), ("", ["settle 0 s is under 5 × lockin.tc: every reading lags"]),
+                         ("", ["lockin.X: the peak reaches the edge of the sweep"])):
+        run = RunPart("r1", "gate_sweep", "done", "", "", "41 of 41", "agent", results=[GOOD], used=["lockin", "smu"],
+                      issues=issues, assessment=said_, flag=flag)
+        d = kinds.Digest("r1", "gate_sweep", "done", "2026-12-23T10:00:00", "", "41 of 41", "agent", "", None, "P",
+                         None, "", said_, "", issues=issues, tables=[GOOD], flag=flag, used=["lockin", "smu"])
+        assert key_numbers([run]) == [] and _key_result(run) == d.key_result(), (_key_result(run), d.key_result())
+        assert not _key_result(run).startswith("center"), _key_result(run)
+        assert _key_result(run).startswith("flagged %s: " % flag) == bool(flag), _key_result(run)
+    run = RunPart("r1", "gate_sweep", "done", "", "", "41 of 41", "agent", results=[GOOD], used=["lockin", "smu"])
+    assert _key_result(run) == "center 1.50006 ± 0.00004 V"
+
+
+def _digest(run_id, plan, device, analysis, started, flag="", columns=None):
+    """A run's digest as kinds.digest makes it from its analysis (its results, and its tables as reports show them)."""
+    from labharness.reports import kinds
+    from labharness.reports.collect import results_tables
+    results = [{"y": s.get("y"), "group": s.get("group"), "name": r["name"], "value": r.get("value"),
+                "num": r.get("num"), "err": r.get("err"), "unit": r.get("unit", "")}
+               for s in analysis["series"] for r in s.get("results") or []]
+    return kinds.Digest(run_id, plan, "done", started, "", "11", "agent", "", "p1", "P", "d1", device,
+                        analysis.get("assessment", ""), "", results=results, flag=flag,
+                        tables=results_tables(analysis, columns or {}, bool(columns)))
+
+
+def _res(name, num, err, unit):
+    return {"name": name, "value": "", "num": num, "err": err, "unit": unit}
+
+
+def test_the_master_and_device_reports_compare_and_follow_only_what_may_head_one():
+    """Review (F044, F077, F109 in the master report's Devices compared and the device report's Trends): they took
+    every result: Priya's read-back '0 T', the error column's 'slope -7.1 ± 1.6', a run flagged bad."""
+    from labharness.reports import kinds
+    imported = {"axes": [{"key": "p_vna_dbm", "unit": "", "kind": "imported"}], "measures": []}
+    ds = []
+    for k, day in enumerate(("2026-12-21T09:00:00", "2026-12-22T09:00:00")):
+        ds += [_digest("f%d" % k, "res4G_field_check", "Res4G-A", {"series": [
+                   {"x": "magnet.B", "y": "magnet.B_actual", "kind": "tracking",
+                    "results": [_res("largest difference from the set value", 0.0, None, "T")]}]}, day),
+               _digest("q%d" % k, "res4G_Q_vs_n", "Res4G-A", {"series": [
+                   {"x": "p_vna_dbm", "y": "q_vs_n.q_loaded_err", "kind": "linear",
+                    "results": [_res("slope", -7.1 + k, 1.6, "")]},
+                   {"x": "p_vna_dbm", "y": "q_vs_n.q_loaded", "kind": "linear",
+                    "results": [_res("slope", 4.0 + k, 0.3, "")]}]}, day, columns=imported),
+               _digest("p%d" % k, "res4G_power_sweep", "Res4G-A", {"series": [
+                   {"x": "vna.power", "y": "vna.s21", "kind": "dip",
+                    "results": [_res("center", 4.0e9 + 1e3 * k, 7e3, "Hz")]}]}, day, flag="bad")]
+    table = kinds._devices_compared([{"name": "Res4G-A", "material": "Nb"}], ds).tables[0]
+    assert table.header[4:] == ["res4G_Q_vs_n slope"], table.header
+    assert table.rows[0][4:] == ["5.0 ± 0.3"], table.rows
+    charts, lines = kinds._trends(ds)
+    assert [c.title for c in charts] == ["res4G_Q_vs_n: q_vs_n.q_loaded slope"], [c.title for c in charts]
+    assert all("_err" not in line and "B_actual" not in line and "s21" not in line for line in lines), lines
+
+
+def test_a_fit_accepted_as_the_runs_result_heads_with_what_it_warns_of():
+    """Review (F038 through F019/F036): an exp_irf kept with 'the model misses part of the shape' and accepted as the
+    run's result headed report.pdf, the scan report, the indexes and the digest as '23.6 ± 0.3 ps tau', no warning."""
+    from labharness import fitting
+    from labharness.agent.runtime import LabRuntime
+    from labharness.reports.collect import kept_table, results_tables
+    f = {"name": "avg_exp_irf", "model": "exp_irf", "params": ["y0", "A", "tau", "t0", "irf"],
+         "values": [0.0, 5.0, 2.36e-11, 0.0, 8e-13], "errors": [1e-3, 0.05, 3e-13, 1e-14, 2e-14],
+         "units": ["V", "V", "s", "s", "s"], "held": [], "derived": [],
+         "warnings": ["the residuals run in long stretches above and below zero (runs test z = -6.2): the model "
+                      "misses part of the shape"], "n": 124, "stored": "2026-12-23T10:18:00", "by": "agent",
+         "spec": {"x": "delay", "y": "pp.x_scan1"}}
+    series = dict(LabRuntime._fit_as_series(f, fitting), accepted={"by": "agent", "model": "exp_irf"})
+    kept = kept_table(f)
+    kept.excluded = "the run's accepted result, among its results"   # as the reports mark it
+    heads = run_headlines(results_tables({"series": [series], "accepted_fit": {"name": "avg_exp_irf"}}) + [kept])
+    assert heads[0][0] == "23.6 ± 0.3 ps", heads
+    assert heads[0][1] == "tau (the fit warns: the model misses part of the shape)", heads
+
+
+def test_a_result_is_questioned_by_the_reading_it_is_of_whatever_it_is_called():
+    """Review: questioned was keyed on the label a headline shows, so a reading its chain names R_xx, and a kept fit
+    ('kept fit “peak_fit”'), were never questioned: a lagging run headed with R_xx, or with a kept fit of the lagging
+    lockin.X whose automatic centre was left out."""
+    from labharness.reports.collect import kept_table
+    lags = ["settle 0 s is under 5 × lockin.tc: every reading lags the step before it"]
+    chained = Table(Q, [["center", "1.50006 ± 0.00004 V"]], "R_xx vs smu.V (peak)", key="lockin.X")
+    for issues in (lags, ["lockin.X: the peak reaches the edge of the sweep"],
+                   ["R_xx: the peak reaches the edge of the sweep"]):
+        assert run_headlines([chained], issues=issues, used=["lockin", "smu"]) == [], issues
+    f = {"name": "peak_fit", "model": "lorentzian", "params": ["x0", "fwhm", "A", "c"],
+         "values": [1.5, 1.6, 1e-6, 0.0], "errors": [3e-5, 1.5e-4, 1e-9, 1e-10], "units": ["V", "V", "V", "V"],
+         "held": [], "derived": [], "warnings": [], "n": 141, "stored": "2026-12-23T10:18:00", "by": "agent",
+         "spec": {"x": "smu.V", "y": "lockin.X"}}
+    assert run_headlines([GOOD, kept_table(f)], issues=lags, used=["lockin", "smu"]) == []
+    assert run_headlines([GOOD, kept_table(f)], issues=["counter.rate: a possible dip"], used=["lockin", "smu"])
+
+
+def test_a_kept_fit_too_wide_for_its_tile_is_shortened_never_dropped():
+    """Review: a key number too wide for the line was skipped, the next drawn instead: a kept fit's mobility with its
+    two warnings measured 585 pt of 510, and report.pdf's tiles showed the automatic centre alone."""
+    from labharness.reports.pdf import Flow
+    items = [("5590 ± 70 cm²/(V·s)", "mobility (the fit warns: the data can't tell them apart; the model misses part "
+                                     "of the shape), kept fit “graphene_2T”"),
+             ("1.49997 ± 0.00003 V", "center, lockin.X")]
+    flow = Flow("t")
+    drawn = []
+    real = flow.c.text
+    flow.c.text = lambda x, y, s, *a, **k: drawn.append(s) or real(x, y, s, *a, **k)
+    flow.metrics(items)
+    assert drawn[0] == "5590 ± 70 cm²/(V·s)" and drawn[1].startswith("mobility (the fit warns: "), drawn
+
+
+def test_a_stopped_run_analysed_before_says_preliminary_first_in_its_scan_report():
+    """Review: a stopped run analysed by Kelvin before 0.3.61 had no 'Stopped ...: preliminary' in its assessment,
+    and its scan report said so nowhere but 'aborted: stop requested' in its subtitle."""
+    from labharness.reports import kinds
+    from labharness.reports.model import RunPart
+    part = RunPart("r1", "MR_T8K", "aborted", "Dec 23 2026, 10:00", "", "47 of 122", "agent", reason="stop requested",
+                   assessment="lockin.X falls exponentially with magnet.B toward 24.676 Ω.")
+    part.preliminary = "stopped after 47 of 122: preliminary"
+    d = kinds.Digest("r1", "MR_T8K", "aborted", "2026-12-23T10:00:00", "", "47 of 122", "agent", "stop requested",
+                     None, "P", None, "", part.assessment, "")
+    result = kinds.scan_document(part, d, [], "lab", True).sections[0]
+    assert result.paras[0] == "Stopped after 47 of 122: preliminary.", result.paras
+    part.assessment = "Stopped on request at magnet.B = -250 mT (47 of 122 points): preliminary. lockin.X rises."
+    part.preliminary = "Stopped on request at magnet.B = -250 mT (47 of 122 points): preliminary"
+    assert kinds.scan_document(part, d, [], "lab", True).sections[0].paras == [part.assessment]
+
+
+def test_an_accepted_fit_run_model_that_fails_is_never_kept(rt, tmp_path):
+    """Review: analyze_run with accept and no kept fit asked fit_run to keep even a failed fit (keep: true), so
+    'nothing kept as the run's result: the fit failed' came with 'Kept fit “exp_irf result” (failed)' in its report."""
+    from labharness import fitting
+    rng = random.Random(5)
+    path = tmp_path / "noise.csv"
+    path.write_text("delay,x_scan1\n" + "\n".join("%g,%.6f" % (k - 5.0, rng.gauss(0, 1)) for k in range(80)) + "\n",
+                    encoding="utf-8")
+    run_id = re.search(r"as run (\S+):", rt.import_data(str(path))).group(1)
+    reply = rt.analyze(run_id, model="exp_irf", accept=True)
+    assert "nothing kept as the run's result" in reply, reply
+    assert [f.get("name") for f in fitting.stored(rt._run_dir(run_id))] == [], reply

@@ -3365,8 +3365,9 @@ class LabRuntime:
         kept = newest()
         if kept is None:
             try:
+                # kept unless it failed (keep None, as fit_run's own): a failed fit is kept only when a person asks
                 _, text = datatools.fit_run(self, run_id, model, "", column or "", "", None, None, None, None, None,
-                                            None, "", "%s result" % model if accept else "", True if accept else False,
+                                            None, "", "%s result" % model if accept else "", None if accept else False,
                                             None, None, "", "")
             except datatools.ToolError as e:
                 return "not fitted: %s" % e
@@ -3388,7 +3389,8 @@ class LabRuntime:
     def _fit_as_series(f: Dict[str, Any], fitting: Any) -> Dict[str, Any]:
         """A kept fit as a series of the run's analysis, so every path that reads a run's results (reports, the catalog,
         the digest, query_runs) has its parameters: the one it is for first (collect.kept_lead: tau), each with its
-        error and unit, what it warns of as its flags."""
+        error and unit, what it warns of as its flags and its warnings, which go beside its numbers where they head a
+        report or the digest (collect.results_tables: an accepted exp_irf's tau headed without its warning)."""
         from ..analysis import _fmt_pm, _numeric
         from ..reports.collect import _param_units, kept_lead
         spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
@@ -3409,8 +3411,9 @@ class LabRuntime:
         except Exception:   # its numbers stand without the curve
             fx, fy = [], []
         y, x = str(spec.get("y") or f.get("name") or "y"), str(spec.get("x") or "x")
-        return {"x": x, "y": y, "kind": str(f.get("model") or "fit"), "results": found,
-                "flags": [str(w) for w in f.get("warnings") or [] if w],
+        warns = [str(w) for w in f.get("warnings") or [] if w]
+        return {"x": x, "y": y, "kind": str(f.get("model") or "fit"), "results": found, "flags": warns,
+                "warnings": list(warns),
                 "fit": {"model": str(f.get("model") or ""), "r2": f.get("r2"), "x": fx, "y": fy,
                         "name": str(f.get("name") or "")},
                 "summary": "%s: %s fit “%s”, %s" % (y, f.get("model"), f.get("name"),

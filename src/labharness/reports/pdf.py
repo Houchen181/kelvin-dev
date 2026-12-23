@@ -15,11 +15,11 @@ import zlib
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from .chart import (FIT, GUARDED, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_label, clipped, flybacks,
-                    matching, own_results, plot_title, run_headlines, scale_of, table_key, table_weight, tick_labels,
-                    ticks, weighed)
+                    key_result, matching, own_results, plot_title, quantities, run_headlines, scale_of, table_key,
+                    table_weight, tick_labels, ticks, weighed)
 from .chart import questioned as _questioned
 from .model import Report, RunPart
 
@@ -812,15 +812,22 @@ class Flow:
         self.y += 16 if not self.tight else 10
 
     def metrics(self, items: Sequence[Tuple[str, str]]) -> None:
-        """Key numbers in a row, each large in the accent with what it is after it; as many as fit on the line (Kami:
-        shorten, never wrap)."""
+        """Key numbers in a row, each large in the accent with what it is after it; as many as fit on the line, in
+        their order (Kami: shorten, never wrap): what one says is shortened to the room left, and none after one that
+        can't fit is drawn in its place. A kept fit's mobility with its two warnings was too wide, and the automatic
+        centre after it was drawn alone, the fit and its warnings gone (round 3)."""
         chosen: List[Tuple[str, str]] = []
         widths: List[float] = []
-        for v, words in items:   # in order, each that still fits on the line, three at most
-            w = measure(v, 22, SERIF, -0.3) + 5 + measure(words, 9, SERIF)
-            if v and sum(widths) + w + 16 * len(chosen) <= WIDTH:
-                chosen.append((v, words))
-                widths.append(w)
+        least = measure("…", 9, SERIF) + 60   # what it says, shortened no further than a few words
+        for v, words in items:   # in order, three at most
+            if not v:
+                continue
+            room = WIDTH - sum(widths) - 16 * len(chosen) - measure(v, 22, SERIF, -0.3) - 5
+            if room < min(least, measure(words, 9, SERIF)):
+                break
+            words = clipped(words, room, lambda t: measure(t, 9, SERIF))
+            chosen.append((v, words))
+            widths.append(measure(v, 22, SERIF, -0.3) + 5 + measure(words, 9, SERIF))
             if len(chosen) == 3:
                 break
         items = chosen
@@ -1086,8 +1093,9 @@ class Flow:
 QUESTIONED = 2   # what a result its run's issues question loses of its weight (chart.weighed): a peak's, a slope's
 
 
-def questioned(run: RunPart, quantity: str) -> bool:
-    """Whether the run's own issues question a result of this quantity (chart.questioned)."""
+def questioned(run: RunPart, quantity: Union[str, Sequence[str]]) -> bool:
+    """Whether the run's own issues question a result of this quantity, or of any of these names of it
+    (chart.questioned)."""
     return _questioned(run.issues, run.used, quantity)
 
 
@@ -1131,14 +1139,13 @@ def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
 
 
 def _key_result(run: RunPart) -> str:
-    """A run's key result in its row of the runs table: its most telling number, or what its analysis says where its
-    only numbers are a guard's (Mei's dead sweep showed '1.001 pA/V slope', its gate leakage)."""
+    """A run's key result in its row of the runs table, as the device and master reports' indexes give it
+    (chart.key_result of its headlines): its most telling number, or what its analysis says where its only numbers
+    are a guard's (Mei's dead sweep showed '1.001 pA/V slope', its gate leakage), or that a person flagged or its
+    issues question (a flagged run's centre stood here, left out of its key numbers)."""
     if run.status != "done":
         return run.status + (": " + run.reason if run.reason else "")
-    found = weighed(run.results, run.guards, run.settling)
-    if found and (found[0][3] >= 0 or not run.assessment):
-        return "%s %s" % (found[0][1], found[0][0])
-    return run.assessment.split(". ")[0].rstrip(".") if run.assessment else ""
+    return key_result(headlines(run), run.assessment, flag=run.flag)
 
 
 def _span(runs: Sequence[RunPart]) -> str:
@@ -1308,7 +1315,7 @@ def _telling(run: RunPart) -> Tuple[bool, float]:
     """How much a run's results say, to choose the plots a shortened report keeps: a finished one's, then its most
     telling curve's weight (chart.table_weight, less QUESTIONED where its issues question it), a map's curves
     (one fit a row) too, as Tomás's gate map; a guard's or a read-back's only where it has nothing else."""
-    ws = [table_weight(t) - (QUESTIONED if questioned(run, table_key(t)) else 0) for t in run.results
+    ws = [table_weight(t) - (QUESTIONED if questioned(run, quantities(t)) else 0) for t in run.results
           if own_results(t) and table_key(t) not in run.guards and table_key(t) not in run.settling]
     return run.status == "done", max(ws, default=GUARDED if weighed(run.results, run.guards, run.settling)
                                      else GUARDED - 1)
