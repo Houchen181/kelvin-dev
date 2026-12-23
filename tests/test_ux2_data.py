@@ -324,3 +324,30 @@ def test_a_traces_extremes_are_said_at_their_frequency_and_a_trace_only_run_is_f
     assert "vna.S21 vs frequency: lorentzian fit" in text and "say y" not in text, text
     _, text = datatools.plot_runs(rt, [{"run": run}])
     assert "vna.S21" in text and "say y" not in text, text
+
+
+# ------------------------------------------------------------------ F111: a lock-in's X leads over its Y
+
+def test_an_imported_lock_ins_x_leads_its_assessment_over_its_quadrature(rt, tmp_path):
+    """Kenji: three pump-probe scans (X, the transient; Y, 5 % of it and noise) imported with the assessment led by
+    'scan1.y is linear in stage_position (R² 0.1172)', the weak quadrature, rather than the X transient."""
+    import math
+    rng = np.random.default_rng(7)
+    x = np.round(np.arange(24.7, 32.5 + 1e-9, 0.025), 4)
+    sig = 0.35 / (2 * math.sqrt(2 * math.log(2)))
+    t = (x - 25.0) * 6.6713
+    y = np.array([6 * math.exp(sig ** 2 / (2 * 8.5 ** 2) - ti / 8.5) * math.erfc((sig ** 2 / 8.5 - ti) /
+                                                                                (sig * math.sqrt(2))) for ti in t])
+    y = y + 0.2 + rng.normal(0, 0.3, size=y.size)
+    yq = 0.05 * y + rng.normal(0, 0.3, size=y.size)
+    text = "# pump 800 nm, probe 400 nm\nstage position (mm),X (uV),Y (uV)\n" + "".join(
+        "%.4f,%.5f,%.5f\n" % row for row in zip(x, y, yq))
+    _, out = imported(rt, tmp_path, "scan1.csv", text)
+    assert out.split("\nassessment: ")[1].startswith("scan1.x "), out
+    from labharness.analysis import analyze_run
+    rows = [{"i": i, "f.V": v, "lockin.X": 1e-6 * (1 + 0.01 * i), "lockin.Y": 1e-9 * i ** 2 / 50}
+            for i, v in enumerate(np.linspace(0, 1, 21))]
+    a = analyze_run(rows, [{"key": "f.V", "unit": "V", "kind": "instrument"}],
+                    [{"key": "lockin.X", "unit": "V", "kind": "scalar"}, {"key": "lockin.Y", "unit": "V",
+                                                                       "kind": "scalar"}], {"status": "done"})
+    assert a["assessment"].startswith("lockin.X "), a["assessment"]   # a line, beside its Y's parabola
