@@ -107,6 +107,7 @@ class Digest:
     attributed: bool = False         # the run recorded its project (runs before Kelvin 0.3.5 did not)
     lab: str = ""
     simulated: bool = True
+    protection: List[str] = field(default_factory=list)   # the device protection in force while it ran, in words
 
     @property
     def day(self) -> str:
@@ -164,7 +165,8 @@ def digest(run_dir: Path) -> Optional[Digest]:
                   issues=[str(i) for i in analysis.get("issues") or []], results=results, ranges=ranges,
                   setup={str(k): v for k, v in (plan.get("setup") or {}).items()}, queue=meta.get("queue"),
                   attributed="project" in meta, lab=str(meta.get("lab") or ""),
-                  simulated=bool(meta.get("simulated", True)))
+                  simulated=bool(meta.get("simulated", True)),
+                  protection=[str(x) for x in meta.get("protection") or [] if x])
 
 
 def _period(ds: Sequence[Digest]) -> str:
@@ -339,7 +341,8 @@ def device_document(device: Dict[str, Any], project_name: str, ds: Sequence[Dige
              ("Measurements", ", ".join("%s (%d)" % kv for kv in types.most_common()) or "-")]
     about = Section("The device", "material, geometry, contacts and fabrication",
                     paras=[device["description"]] if device.get("description") else [],
-                    facts=[("Material", device["material"])] if device.get("material") else [],
+                    facts=([("Material", device["material"])] if device.get("material") else [])
+                    + _protection(device, ds),
                     empty="No description yet: add it in Project settings, Devices.")
     history = Section("Mount history", "when the sample was put in and taken out of the setup", facts=list(mounts),
                       empty="No mount recorded. Mount the device in the Lab panel so every scan is filed under it.")
@@ -370,6 +373,25 @@ def device_document(device: Dict[str, Any], project_name: str, ds: Sequence[Dige
                     [about, history, by_type, trends, ranges, problems, index],
                     byline="  ·  ".join(b for b in (project_name, device.get("material") or "", _scans(ds)) if b),
                     period=_period(ds), metrics=_key_numbers(ds))
+
+
+def _protection(device: Dict[str, Any], ds: Sequence[Digest]) -> List[Tuple[str, str]]:
+    """What protects the device: as its project's settings keep it, else as its latest scan that had one ran under it
+    (Adeyemi's D7 report left out its gate's ±1.5 V for 5 nm of hBN, 2026-12-22)."""
+    kept = device.get("protection")
+    if isinstance(kept, dict) and kept:
+        from ..protection import summary
+        try:
+            lines = summary(kept)
+        except (KeyError, TypeError, ValueError):   # one that can't be read never loses the report
+            lines = []
+        if lines:
+            return [("Protection", "; ".join(lines))]
+    last = max((d for d in ds if d.protection), key=lambda d: d.started, default=None)
+    if last is None:
+        return []
+    return [("Protection", "%s (in force during its scan of %s)" % ("; ".join(last.protection),
+                                                                     _stamp(last.started)))]
 
 
 def _problems(ds: Sequence[Digest]) -> Section:

@@ -277,6 +277,32 @@ def test_a_queues_report_says_how_the_queue_went_and_keeps_only_its_runs_events(
         "plan gate_sweep declined")
 
 
+# ------------------------------------------------------------------ a device's report
+
+GATE = """plan: gate_sweep_D7
+setup: { lockin.amplitude: 0.01, smu.output: on }
+sweep: { smu.V: {from: 0, to: 0.2, step: 0.1} }
+settle: 0.1
+measure: [lockin.X, smu.I]
+after: { smu.V: 0, smu.output: off, lockin.amplitude: 0 }"""
+
+
+def test_a_device_report_says_what_protects_the_device(tmp_path):
+    """Adeyemi's D7_hBN_graphene.pdf showed its mount history and results, but not 'Gate smu.V within ±1.5 V (5 nm
+    hBN)' (2026-12-22)."""
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 10), tmp_path / "data")
+    rt.mount(None, {"id": "D7", "name": "D7", "protection": {"limits": {}, "gates": [
+        {"drive": "smu.V", "dielectric": "hBN", "thickness_nm": 5.0, "limit": 1.5, "leak": "smu.I", "leak_max": 1e-9,
+         "rate": 0.1}]}}, by="Folake Adeyemi")
+    assert "done" in rt.run(GATE)
+    said = rt.make_report(kind="device", device="D7", fmt="pdf")
+    text = " ".join(pdf_pages(rt.reports_dir / re.search(r"report: (\S+\.pdf)", said).group(1)))
+    assert "Protection" in text and "Gate smu.V within ±1.5 V (5 nm hBN)" in text, text
+
+
 # ------------------------------------------------------------------ settings, and the pulse sequence a run played
 
 RABI = """plan: rabi_short
