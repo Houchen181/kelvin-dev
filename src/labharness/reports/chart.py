@@ -275,6 +275,7 @@ class Table:
     header: List[str]
     rows: List[List[str]] = field(default_factory=list)
     title: str = ""
+    key: str = ""              # the reading where the title names it otherwise (a chain's R_xx is lockin.X)
 
 
 def plot_title(chart: Chart) -> str:
@@ -311,11 +312,13 @@ def picks(tables: Sequence[Table], guards: Sequence[str] = ()) -> List[Tuple[str
         m = _TITLE.match(t.title)
         return (m.group("y"), m.group("kind"), bool(m.group("accepted"))) if m else \
             (t.title.split(" (")[0], "", False)
+    def key(t: Table) -> str:   # by the reading, never its chain's name: titled R_xx, X let its Y lead again (review)
+        return t.key or kind(t)[0]
     own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"]
            and not t.title.startswith(("Kept fit", "Other fits")) and kind(t)[1] not in ("flat", "tracking", "none")]
-    ys = {kind(t)[0] for t in own}
-    own = [t for t in own if not (kind(t)[0].endswith(".Y") and kind(t)[0][:-1] + "X" in ys)]   # X leads Y
-    unguarded = [t for t in own if kind(t)[0] not in guards]
+    ys = {key(t) for t in own}
+    own = [t for t in own if not (key(t).endswith(".Y") and key(t)[:-1] + "X" in ys)]   # X leads Y
+    unguarded = [t for t in own if key(t) not in guards]
     own = unguarded or own   # a leakage test's own result is its guard's
     own.sort(key=lambda t: (not kind(t)[2], -LEADS.get(kind(t)[1], 0)))   # stable: the analysis' order otherwise
     firsts: List[Tuple[str, str, str]] = []

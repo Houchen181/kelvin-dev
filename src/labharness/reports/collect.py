@@ -429,7 +429,7 @@ class Collector:
                 s = series[0]
                 tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]],
                                     ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
-                                    + (", the accepted fit" if s.get("accepted") else "")))
+                                    + (", the accepted fit" if s.get("accepted") else ""), s["y"]))
                 continue
             # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
             # blank for the rows whose fit gave it at -2 T (2026-12-22)
@@ -450,7 +450,8 @@ class Collector:
             if len(series) > MAX_GROUPS:   # said, never cut silently (Priya)
                 rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
             first = series[0]
-            tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", ""))))
+            tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", "")),
+                                first["y"]))
         return tables
 
     def _kept(self, folder: Path) -> Tuple[List[Chart], List[Table]]:

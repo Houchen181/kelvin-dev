@@ -272,6 +272,21 @@ def test_a_chains_reading_is_said_by_its_name_and_a_kept_fits_axis_by_its_quanti
     assert re.search(rb"Tm /F\d+ [\d.]+ Tf \(R_xx \\\(", said) and b"Kept fit" not in said, said   # up the y axis
 
 
+def test_a_lock_ins_y_stays_out_of_the_key_numbers_beside_its_x_named_by_its_chain(rt):
+    """Review: once X's table was titled by its chain's name (R_xx vs smu.V), nothing matched lockin.Y to its X, and
+    lockin.Y's centre, width and height were half the report's key numbers again (Mei's 'lockin.Y centre led
+    reports')."""
+    from labharness.reports.chart import picks
+    rt.mount(None, {"id": "gr01", "name": "Gr01"})
+    rt.measurement_chain(chain=CHAIN)
+    run = ran(rt, SWEEP.replace("from: 0, to: 2, points: 21", "from: -3, to: 3, points: 61")
+              .replace("[lockin.X, smu.I]", "[lockin.X, lockin.Y, smu.I]"))
+    part = rt._collector().run(run, [])
+    assert any(t.title.startswith("lockin.Y vs") for t in part.results)   # still shown, never a key number
+    found = picks(part.results, part.guards)
+    assert found and {q for _, _, q in found} == {"R_xx"}, found
+
+
 def test_a_seconds_axis_is_drawn_in_minutes_or_hours_when_asked(rt):
     """Ngozi: x_unit 'min' on a column in seconds was 'not drawn: timestamp: s can't be shown in min'; she faked it
     with timestamp/60, which drew a 'no unit of its own' warning for each curve."""
