@@ -85,3 +85,89 @@ def test_a_sweep_there_and_back_says_its_ways_agree(rt):
     head = assessment(out)
     assert head.startswith("lockin.X has a peak at smu.V = ") and "its up and down sweeps agree" in head, head
     assert "hysteresis" not in out
+
+# ------------------------------------------------------------------ a line no shape tried follows
+
+
+VNA_SETUP = "setup: {vna.f_start: 3.996 GHz, vna.f_stop: 4.004 GHz, vna.points: %d, vna.ifbw: 1 kHz, vna.rf: on%s}\n"
+
+
+def test_a_resonance_far_above_the_noise_is_never_noise_limited(rt):
+    """Priya's res_zoom_m30dBm (F013, F030): 'vna.S21 is noise-limited (0.5104 dB rms): no line clear enough of it to
+    fit ... a possible peak ... (240.8σ, but it holds only 81% of the curve's variation)', next 'Average longer'. The
+    test lab's line is a Lorentzian in dB, which no line on linear power follows: it is said where it is, with no width
+    or Q, and the next step fits a model of its own shape."""
+    out, a = ran(rt, "plan: res_zoom\n" + VNA_SETUP % (1601, ", vna.power: -30 dBm") + "measure: [vna.S21]\n")
+    head, nxt = assessment(out), next_step(out)
+    assert re.match(r"vna\.S21 has a peak at frequency = 4\.0000|vna\.S21 has a peak at frequency = 3\.9999", head), head
+    assert "but no Lorentzian, Gaussian or pair of Lorentzians on 10^(dB/10) follows its shape" in head, head
+    assert "noise-limited" not in out and "possible" not in out and "verage longer" not in nxt, out
+    assert nxt.startswith("Fit the peak with a model that follows its shape (fit_run) for its FWHM and Q"), nxt
+    (s,) = a["series"]
+    assert s["kind"] == "peak" and set(s["params"]) == {"center"} and not s.get("fit"), s
+
+
+def test_a_power_sweeps_clear_rows_are_peaks_and_its_noise_is_the_noise(rt):
+    """Priya's res_power_sweep_avg (F031, F059): '-40 dBm [steady] ... noise 1.238 dB' for a 24 dB peak, the noisy
+    rows' 'noise (rms) 8.857 dB' (the spread of a 5 dB noise around the line), 'a possible peak ... (19.8σ, but it holds
+    only 0% of the curve's variation)', and the clean rows' 'gaussian fit on 10^(dB/10) ... Q ≈ 5084' with a background
+    5 dB above the wings the Gaussian missed."""
+    out, a = ran(rt, "plan: res_power_sweep_avg\n" + VNA_SETUP % (401, "") +
+                 "sweep:\n  vna.power:\n    values: [-80, -70, -60, -50, -40, -30, -20]\n    with:\n"
+                 "      vna.ifbw: { values: [100, 100, 300, 1000, 1000, 1000, 1000] }\n"
+                 "      vna.averages: { values: [10, 10, 4, 4, 2, 1, 1] }\nsettle: 1\nmeasure: [vna.S21]\n"
+                 "after: { vna.power: -90, vna.rf: off }\n")
+    by = {s["group"].split(" = ")[1]: s for s in a["series"]}
+    for p in ("-40 dBm", "-30 dBm", "-20 dBm"):   # 25 dB lines on 1.1 dB of noise or less
+        s = by[p]
+        assert s["kind"] == "peak" and "follows its shape" in s["summary"] and "Q" not in s.get("params", {}), \
+            (p, s["summary"])
+        assert not any(r["name"].startswith(("Q", "background")) for r in s["results"]), s["results"]
+    for s in a["series"]:
+        noise = next((r["num"] for r in s["results"] if r["name"] == "noise (rms)"), None)
+        assert noise is None or noise < 6, (s["group"], s["results"])   # at most the 5 dB the VNA adds
+        assert "holds only 0%" not in " ".join(s["flags"]), s["flags"]
+    assert "Q ≈" not in out and "steady" not in [by[p]["kind"] for p in ("-40 dBm", "-30 dBm", "-20 dBm")]
+
+
+def odmr_rows(seed):
+    """Erik's cw_odmr_zoom as the test lab's counter reads it: two lines 4 MHz apart under one dip, flattened where the
+    flip probability saturates at 1, and Poisson counts."""
+    rng = np.random.default_rng(seed)
+    f = np.linspace(2.84e9, 2.90e9, 61)
+    om = 5e6 * 10 ** (-5 / 20)
+    flip = np.minimum(1.0, sum(om ** 2 / (om ** 2 + (f - c) ** 2 + 1e6 ** 2) for c in (2.868e9, 2.872e9)))
+    mean = 2e5 * (1 - 0.1 * flip) * 0.5
+    rate = (mean + rng.normal(0, np.sqrt(mean))) / 0.5
+    ref = np.full(f.size, 5e4)
+    sig = ref * (1 - 0.1 * flip)
+    s, r = sig + rng.normal(0, np.sqrt(sig)), ref + rng.normal(0, np.sqrt(ref))
+    return [{"i": i, "mw.frequency": x, "counter.contrast": a / b, "counter.rate": c}
+            for i, (x, a, b, c) in enumerate(zip(f, s, r, rate))]
+
+
+@pytest.mark.parametrize("seed", [0, 10, 11])
+def test_a_clear_odmr_dip_in_the_count_rate_is_never_steady(seed):
+    """Erik's cw_odmr_zoom (F077, F102): 'counter.rate: a possible dip at 2.87004 GHz (39.2σ, but it holds only 97% of
+    the curve's variation)' and 'counter.rate [steady]: mean 1.9525e5, noise 501 counts/s' for a 2.0e5 → 1.79e5 dip."""
+    a = analyze_run(odmr_rows(seed), [{"key": "mw.frequency", "unit": "Hz", "kind": "instrument"}],
+                    [{"key": "counter.contrast", "unit": "", "kind": "scalar"},
+                     {"key": "counter.rate", "unit": "counts/s", "kind": "scalar"}],
+                    {"status": "done", "points": 61, "protocol": "cw"})
+    rate = next(s for s in a["series"] if s["y"] == "counter.rate")
+    assert rate["kind"] == "dip" and rate["params"]["center"][0] == pytest.approx(2.87e9, abs=1e6), rate["summary"]
+    text = " ".join([rate["summary"]] + rate["flags"] + a["issues"])
+    assert "possible" not in text and "noise-limited" not in text and "Q" not in rate["params"], text
+    assert a["assessment"].startswith("counter.contrast has a dip"), a["assessment"]
+
+
+def test_a_physical_resonance_is_still_a_lorentzian_with_its_q():
+    """F059's other side: a resonance that is a Lorentzian in linear power, recorded in dB, is fitted as one, with its
+    own Q and background (a Gaussian wins only a line that isn't one, as the test lab's)."""
+    f = np.linspace(3.996e9, 4.004e9, 401)
+    power = 1e-4 + (10 ** -1.5 - 1e-4) / (1 + (2 * (f - 4e9) / 800e3) ** 2)   # 25 dB on -40 dB, Q 5000
+    y = 10 * np.log10(power) + np.random.default_rng(1).normal(0, 0.15, f.size)
+    s = analyze_curve(f.tolist(), y.tolist(), "frequency", "vna.S21", "Hz", "dB")
+    assert s["kind"] == "peak" and s["fit"]["model"] == "lorentzian", s["summary"]
+    assert s["params"]["Q"][0] == pytest.approx(5000, rel=0.03) and s["params"]["background"][0] == \
+        pytest.approx(-40, abs=1.5), s["params"]

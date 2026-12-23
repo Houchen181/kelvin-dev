@@ -19,7 +19,8 @@ It says only what the data support:
 - an oscillation needs turning points well inside the sweep (a peak filling the window is no cycle of a cosine), a
   decay a time the data pin down, and on an axis that isn't time neither is told in time's words ("τ in GHz");
 - a resonance recorded in dB is fitted on linear power (a Lorentzian on dB values gave a Q 2.4 times too high), and
-  says so;
+  says so, and its fit must tell the trace as recorded; a line that stands out but that no shape tried tells is said
+  where it is, with no width or Q, never "noise-limited" or "steady";
 - the rows of a run (a trace at each field, a sweep at each temperature) are fitted with one model, so a change along
   the outer loop is the sample's, not the fits' (a Lorentzian on one row and a Gaussian on the next made a 14 % "drop"
   in Q), and a line that moves out of the window is said to;
@@ -681,14 +682,15 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         return f["r2"] >= 0.9 and f.get("rms_db", f["rms"]) <= 2 * sigma
 
     def peak_ok(f: Optional[Dict[str, Any]]) -> bool:
-        """One line inside the sweep that tells the curve: nearly all of it (a line shape a little off at high
-        signal), or with its residuals near the noise. Half a line beside a step, or one across a staircase, leaves
-        far more than noise. Its width is weighed after the shape that tells the curve best is chosen (lines(), and
-        wide below)."""
+        """One line inside the sweep that tells the curve: nearly all of it as recorded (a line shape a little off at
+        high signal), or with its residuals near the noise. Half a line beside a step, or one across a staircase,
+        leaves far more than noise. A line in dB is judged on its dB values too: a Gaussian on 10^(dB/10) held 99 % of
+        the power and 83 % of the trace as recorded, its background 5 dB above the wings it missed. Its width is weighed
+        after the shape that tells the curve best is chosen (lines(), and wide below)."""
         if not f or not physical(f):
             return False
         b, a, c, w = f["values"]
-        good = f["r2"] >= 0.98 or near(f) or (told(f) and r2_shown(f) >= 0.75 and abs(a) > 5 * f["errors"][1])
+        good = r2_shown(f) >= 0.98 or near(f) or (told(f) and r2_shown(f) >= 0.75 and abs(a) > 5 * f["errors"][1])
         return good and w > 0 and inside(c) and stands_out(a, f["errors"][1], w, c)
 
     def double_ok(f: Optional[Dict[str, Any]]) -> bool:
@@ -704,7 +706,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
                    for a, ea, c, w in ((a1, e[1], c1, w1), (a2, e[4], c2, w2)))
         single = max((candidates[m] for m in PEAKS if m in candidates), key=lambda g: g["r2"], default=None)
         better = single is None or _p_more(single, f, n) * trials(min(w1, w2)) < 1e-3   # lines: fitted to every point
-        good = f["r2"] >= 0.99 or near(f) or (told(f) and not f.get("on_power"))
+        good = r2_shown(f) >= 0.99 or near(f) or (told(f) and not f.get("on_power"))
         return each and (a1 > 0) == (a2 > 0) and _valley(f) >= 0.1 and better and good
 
     def osc_ok(f: Optional[Dict[str, Any]]) -> bool:
@@ -752,11 +754,18 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         double = candidates.get("double_lorentzian")
         return double if double_ok(double) else best if peak_ok(best) else None
 
+    def recorded(f: Dict[str, Any]) -> bool:
+        """A line fitted on linear power that holds on the values as recorded (an F test on its R² there): its σ
+        comes from the power's noise, ten times higher at a dB trace's spikes, and a 5 dB noise's fit was "a possible
+        peak (19.8σ, but it holds only 0% of the curve's variation)"."""
+        return not f.get("on_power") or _p_flat(dict(f, r2=r2_shown(f)), n, trials(f["values"][3])) <= 1e-3
+
     def possible() -> str:
         """The strongest line short of standing out (4σ and more): worth a longer look, though not a finding."""
         weak = [(abs(f["values"][1]) / f["errors"][1], f) for f in (candidates.get(m) for m in PEAKS)
                 if f and f["errors"][1] > 0 and inside(f["values"][2]) and
-                (not step or f["values"][3] >= spacing(f["values"][2], f["values"][3])) and f["values"][3] <= reach]
+                (not step or f["values"][3] >= spacing(f["values"][2], f["values"][3])) and f["values"][3] <= reach
+                and recorded(f)]
         z, f = max(weak, key=lambda zf: zf[0], default=(0.0, None))
         osc = candidates.get("oscillation")
         if expect == "oscillation" and osc and osc["errors"][1] > 0 and osc["values"][1] >= 3 * osc["errors"][1] \
@@ -771,6 +780,17 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             "but it holds only %.0f%% of the curve's variation" % max(0.0, 100 * r2_shown(f))
         return "a possible %s at %s = %s (%.1fσ, %s): average longer, or sweep finer around it, to tell" % (
             "peak" if f["values"][1] > 0 else "dip", x_name, _fmt_pm(f["values"][2], f["errors"][2], x_unit), z, why)
+
+    def unfollowed() -> Optional[Dict[str, Any]]:
+        """The line closest to telling the curve, among those no shape tried tells well enough to fit but that stand
+        out (by more than noise reaches along the sweep, and on the values as recorded) and tell most of it: a line,
+        whose shape is either none tried (what it leaves is more than twice the noise: the test lab's resonance, a
+        Lorentzian in dB; an ODMR dip flattened where its two lines saturate) or hidden by the noise. Never
+        "noise-limited" or "steady": a 240σ resonance was, with "average longer", and a 39σ dip "steady"."""
+        found = [f for f in (candidates.get(m) for m in PEAKS) if f and physical(f) and f["errors"][1] > 0 and
+                 inside(f["values"][2]) and 0 < f["values"][3] <= reach and recorded(f) and
+                 stands_out(f["values"][1], f["errors"][1], f["values"][3], f["values"][2]) and r2_shown(f) >= 0.5]
+        return max(found, key=r2_shown, default=None)
 
     def beats_line(m: str, f: Optional[Dict[str, Any]]) -> bool:
         """A richer shape that tells most of the curve (R² 0.5 or more, on the values as recorded), takes out of
@@ -921,9 +941,10 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
                             % (y_name, si(float(ys_s[k]), y_unit), x_name, si(float(xs_s[k]), x_unit),
                                si(spacing(best_peak["values"][2], best_peak["values"][3]), x_unit)))
 
-    if chosen is None and force is None and lin and abs(lin["values"][1]) < 3 * lin["errors"][1] \
+    if chosen is None and force is None and lin and abs(lin["values"][1]) < 3 * lin["errors"][1] and not resonance \
             and max(f["r2"] for m, f in candidates.items() if m not in ("double_lorentzian", "step")) < 0.75:
-        # slow fluctuations (correlated noise) around a constant: no model explains them well
+        # slow fluctuations (correlated noise) around a constant: no model explains them well (a resonance's own
+        # line is no such wander: its "noise" was the trace's spread, 8.9 dB rms of a 5 dB noise around a 25 dB line)
         constant(float(ys_s.std(ddof=1)), possible())
         mid, spread = float(np.median(ys_s)), _mad_sigma(ys_s)
         k = int(np.argmax(np.abs(ys_s - mid)))
@@ -961,7 +982,11 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         if resonance and force is None and 0.15 < up < 0.85:
             # a resonance whose line isn't found in noise this large: noise-limited, its possible line said, never
             # the noise's own extremes (a power sweep's -40 dBm row: "max -11.53 dB at 4 GHz, min -38.07 dB at
-            # 4.002 GHz")
+            # 4.002 GHz"); a line that stands out but that no shape tried follows is said where it is instead
+            rough = unfollowed()
+            if rough is not None:
+                return _unfollowed(out, res, rough, order, ys_s, x_name, y_name, x_unit, y_unit, sigma,
+                                   expect == "lines")
             constant(sigma or _mad_sigma(ys_s), possible() or "no line stands out of the noise (%s rms): average "
                      "longer to find one" % si(sigma, y_unit))
             out["summary"] = "%s is noise-limited (%s rms): no line clear enough of it to fit" % (y_name,
@@ -1164,6 +1189,43 @@ def _wide_line(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any],
     out["params"] = {"center": [c, f["errors"][2], x_unit]}
     out["flags"].append("the %s is wider than the %s sweep: widen the range to measure its width%s" % (
         out["kind"], si(reach, x_unit), " and Q" if x_unit == "Hz" else ""))
+
+
+def _unfollowed(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any], tried: Sequence[str], ys: Any,
+                x_name: str, y_name: str, x_unit: str, y_unit: str, noise: float, lines: bool) -> Dict[str, Any]:
+    """A line that stands out but that no line tried tells well enough to fit: where it is and how far it reaches, but
+    no width or Q, which would come from the shape assumed (a Gaussian and a Lorentzian on one such line gave Q 5084
+    and 5932), and what would help: a model of its own shape, where what the closest leaves is more than twice the
+    noise, else more averaging to see its shape (never "average longer to tell" whether a 50σ line is real). No fit is
+    drawn: it would miss the curve (a Gaussian's background 5 dB above the wings it missed). lines: an ODMR line's,
+    never given a Q."""
+    b, a, c, w = f["values"]
+    out["kind"] = "peak" if a > 0 else "dip"
+    nouns = {"lorentzian": "Lorentzian", "gaussian": "Gaussian", "double_lorentzian": "pair of Lorentzians"}
+    shapes = [nouns[m] for m in tried if m in nouns] or [nouns[f["model"]]]
+    shapes_said = ", ".join(shapes[:-1]) + " or " + shapes[-1] if len(shapes) > 1 else shapes[0]
+    on = " on 10^(dB/10)" if f.get("on_power") else ""
+    what = "FWHM and Q" if x_unit == "Hz" and not lines else "FWHM"
+    left = f.get("rms_db", f["rms"])
+    at = "%s has a %s at %s = %s (%.0fσ)" % (y_name, out["kind"], x_name, _fmt_pm(c, f["errors"][2], x_unit),
+                                             abs(a) / f["errors"][1])
+    # what would help, for the next step (_next_step): the summary says why, so it is no issue of the run's
+    if noise > 0 and left <= 2 * noise:   # what the closest leaves is near the noise: the noise hides its shape
+        out["summary"] = "%s, but the noise hides its shape (the closest, a %s%s, tells %.0f%% of the curve): its %s " \
+                         "would be the shape's, not the points'" % (at, f["model"], on, 100 * f.get("r2_db", f["r2"]),
+                                                                    what)
+        out["unfollowed"] = "Average longer to see the %s's shape, for its %s." % (out["kind"], what)
+    else:
+        leaves = "leaves %.1f times its noise" % (left / noise) if noise > 0 else "leaves %s rms" % si(left, y_unit)
+        out["summary"] = "%s, but no %s%s follows its shape (the closest, a %s, tells %.0f%% of the curve and %s): its " \
+                         "%s would be the shape's, not the points'" % (at, shapes_said, on, f["model"],
+                                                                       100 * f.get("r2_db", f["r2"]), leaves, what)
+        out["unfollowed"] = "Fit the %s with a model that follows its shape (fit_run) for its %s." % (out["kind"], what)
+    res("center", c, f["errors"][2], x_unit)
+    res("maximum" if a > 0 else "minimum", float(ys.max() if a > 0 else ys.min()), None, y_unit)
+    res("noise (rms)", noise, None, y_unit)
+    out["params"] = {"center": [c, f["errors"][2], x_unit]}
+    return out
 
 
 def _valley(f: Dict[str, Any]) -> float:
@@ -1807,7 +1869,9 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
         if name in ("background", "intercept") or e0 is None or \
                 any(name not in s["params"] or s["params"][name][1] is None for s in tracked):
             continue
-        scale = 0.02 * width[0] if name == "center" and width else \
+        # a center's shift against the line's width, or its errors alone: a share of where it lies depends on where x
+        # starts (0.5 % of 4 GHz hid a field's 2.7 MHz shift of a line whose width no shape followed)
+        scale = (0.02 * width[0] if width else 0.0) if name == "center" else \
             0.005 * max(abs(s["params"][name][0]) for s in tracked)
 
         def change(s: Dict[str, Any]) -> Tuple[float, float]:
@@ -2178,6 +2242,11 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     if reason == "stop requested":
         return "Stopped on request after %s points: look at what they show before deciding on another run." \
             % meta.get("points", "its")
+    # a line no shape tried tells (_unfollowed): what would help it, after what a run's rows say (re-centre, average
+    # where the noise hides it), which only they can
+    own = primary.get("unfollowed")
+    if own and not primary.get("group") and not any("stopped after" in i for i in issues):
+        return own
     for flag in primary["flags"]:
         if flag.startswith("less than ~1.5 periods"):
             return _cap(flag.split(": ", 1)[1]) + "."
@@ -2234,6 +2303,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         if lost:
             return "The %s model doesn't describe the rows at %s = %s: analyze_run without a model chooses the " \
                    "shape they show." % (lost.group(2), outer, lost.group(1))
+        if own:
+            return own
         if trend and "does not change" in trend:
             return "Nothing changes with %s over this range: widen it, or try another parameter." % outer
         if trend:

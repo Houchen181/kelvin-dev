@@ -329,7 +329,9 @@ def test_a_power_sweeps_resonance_is_never_a_parabola_nor_two_lines_made_of_nois
     assert a["assessment"].startswith("vna.S21 has a peak at frequency = "), a["assessment"]
     lead = next(s for s in a["series"] if s.get("lead"))
     assert lead["params"]["center"][0] == pytest.approx(4e9, abs=50e3)
-    assert len({s["fit"]["model"] for s in a["series"] if s.get("fit")}) == 1
+    # one model, where any: the test lab's line (a Lorentzian in dB) is one no line on linear power follows, so its
+    # rows have none, and no Gaussian's Q (UX test 2026-12-22, F059)
+    assert len({s["fit"]["model"] for s in a["series"] if s.get("fit")}) <= 1
 
 
 def narrow_vna_sweep(noises, seed=0):
@@ -346,16 +348,17 @@ def narrow_vna_sweep(noises, seed=0):
 def test_a_power_sweeps_noisy_rows_are_noise_limited_and_the_next_step_says_average(seed):
     """Priya's res_power_sweep: -40 dBm 'structured: maximum -11.53 dB at 4 GHz; minimum -38.07 dB at 4.002 GHz' (the
     noise's own extremes), the trend over -30…-20 dBm only, and 'next: Nothing changes with vna.power over this range:
-    widen it, or try another parameter.' The low powers are noise-limited: average there."""
+    widen it, or try another parameter.' The low powers are noise-limited: average there. The -40 dBm row's 25 dB
+    line on 1.5 dB of noise is no noise-limited row, though (UX test 2026-12-22, F031): a peak, whose shape no line
+    tried follows or the noise hides, with no width."""
     rows = narrow_vna_sweep([(-80, 5.0), (-60, 5.0), (-40, 1.5), (-30, 0.5), (-20, 0.15)], seed=seed)
     a = analyze_run(rows, POWER, [S21], {"status": "done", "points": 5})
     by = {s["group"].split(" = ")[1]: s for s in a["series"]}
-    assert by["-40 dBm"]["kind"] == "steady" and "noise-limited" in by["-40 dBm"]["summary"], by["-40 dBm"]["summary"]
+    assert by["-40 dBm"]["kind"] == "peak" and "its shape" in by["-40 dBm"]["summary"], by["-40 dBm"]["summary"]
     assert not any(s["kind"] == "structured" for s in a["series"]), [s["kind"] for s in a["series"]]
     (trend,) = a["trends"]
-    assert "noise-limited at -80 dBm, -60 dBm, -40 dBm: average more" in trend, trend
-    assert a["next"].startswith("Average longer at vna.power = -80 dBm, -60 dBm, -40 dBm") and "widen" not in \
-        a["next"], a["next"]
+    assert "noise-limited at -80 dBm, -60 dBm: average more" in trend, trend
+    assert "widen" not in a["next"] and "Nothing changes" not in a["next"], a["next"]
 
 
 def test_an_odmr_dip_is_a_lorentzian_told_by_its_linewidth_and_contrast_not_a_q():
