@@ -498,7 +498,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     runtime.owner = OwnerPin(home)                        # the lab owner's PIN, when one is set
     runtime.roles = LabRoles(home)                        # the lab's roles on top of it, if the owner gave any
     runtime.accounts = accounts                           # an operator confirms a trainee's yes with their password
-    runtime.versions = ConfigVersions(home)               # every version of the lab config and the lab's cards
+    # every version of the lab config and the lab's cards, its ranges in the drives' units
+    runtime.versions = ConfigVersions(home, unit_of=lambda key: getattr(runtime._spec(key), "unit", "") or "")
     collection = Collection(home)                         # the instrument collection's copy: ~/Kelvin/collection
     collection.notify = lambda title, text: runtime.notifier("setup", title, text)   # an update failing is said
 

@@ -303,11 +303,11 @@ def test_compute_and_where_work_on_a_runs_columns_and_nothing_else(tmp_path):
     rt = runtime(tmp_path)
     rt.run(SWEEP)
     run_id = rt.runs_index(1)[0]["run_id"]
-    assert rt.compute(run_id, "max(smu.V)") == "max(smu.V) = 2 (over 21 points)"
+    assert rt.compute(run_id, "max(smu.V)") == "max(smu.V) = 2 V (over 21 points)"
     lines = rt.compute(run_id, "smu.V * 1000", where="smu.V > 1.45").splitlines()
-    assert lines[0] == "smu.V * 1000 over 6 points where smu.V > 1.45: 6 values"
-    assert lines[1].startswith("min 1500 at smu.V=1.5; max 2000 at smu.V=2;")
-    assert lines[2] == "i,smu.V,value" and lines[-1] == "20,2,2000"
+    assert lines[0] == "smu.V * 1000 over 6 points where smu.V > 1.45: 6 values, in mV"   # its unit, as fit_run's
+    assert lines[1].startswith("min 1500 mV at smu.V=1.5; max 2000 mV at smu.V=2;")
+    assert lines[2] == "i,smu.V,value [mV]" and lines[-1] == "20,2,2000"
     assert "21 values" in rt.compute(run_id, "deriv(lockin.X, smu.V)")
     data = rt.run_data(run_id, ["smu.V", "lockin.X"], 50, where="smu.V > 1.85").splitlines()
     assert data[0] == "%s: 21 rows; 2 where smu.V > 1.85" % run_id and data[1] == "smu.V,lockin.X"
@@ -331,8 +331,8 @@ def test_the_ai_reads_numbers_to_twelve_figures_where_a_sweep_steps_finely(tmp_p
         f = 3.99999e9 + 200.0 * i
         rec.add({"i": i, "t": float(i), "sg.freq": f, "det.V": 1 - 0.5 / (1 + ((f - 4.0000027e9) / 1500.0) ** 2)})
     rec.finish(status="done", points=101)
-    assert rt.compute(run_id, "at_min(det.V, sg.freq)") == "at_min(det.V, sg.freq) = 4000002600 (over 101 points)"
-    assert "min 0.502212389381 at sg.freq=4000002600;" in rt.compute(run_id, "det.V")
+    assert rt.compute(run_id, "at_min(det.V, sg.freq)") == "at_min(det.V, sg.freq) = 4000002600 Hz (over 101 points)"
+    assert "min 0.502212389381 V at sg.freq=4000002600;" in rt.compute(run_id, "det.V")
     freqs = [line.split(",")[2] for line in rt.run_data(run_id, max_rows=200).splitlines()[2:]]
     assert len(set(freqs)) == 101 and freqs[63] == "4000002600"
     assert rt.query_runs("SELECT min, max FROM columns WHERE key = 'sg.freq'").splitlines() == \

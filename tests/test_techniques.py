@@ -235,7 +235,7 @@ def test_cyclic_voltammetry_on_a_potentiostat(labsim_bench, tmp_path):
         card = approver.requests[0]
         text = "\n".join(card.items)
         assert card.title.startswith("Run plan cv_ferrocene: 1 points, ~") and "time not known" not in card.title
-        assert "pstat.V: now 0 V, plan uses -0.2 … 600 mV" in text
+        assert "pstat.V: now 0 V, plan uses -200 … 600 mV" in text   # both ends in mV (units.range_text, 0.3.61)
         assert "At every point: pstat.cv (Cyclic voltammetry), run by the instrument on its own clock: start -200 mV, " \
                "vertex 600 mV, rate 1 V/s, step 2 mV, cycles 1; ~2 s each, ~2 s in all. It applies pstat.V itself; " \
                "Kelvin can't ramp or watch guards inside it: the instrument's own limit holds (pstat.compliance_I " \

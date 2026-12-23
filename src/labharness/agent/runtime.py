@@ -3265,15 +3265,24 @@ class LabRuntime:
 
     def value_of(self, run_id: str, expression: str) -> float:
         """One number from a run's columns (a recipe's checks and kept values). ValueError: not one number."""
+        return self.quantity_of(run_id, expression)[0]
+
+    def quantity_of(self, run_id: str, expression: str) -> Tuple[float, Optional[str]]:
+        """One number from a run's columns and its unit, worked out as compute, fit_run and plot_runs work it out
+        (datatools.Source.quantity: R_xx is a column, mean(x1 + x2) is in V). ValueError: not one number."""
         import numpy as np
-        from .. import expr
-        table = rundata.columns(self._run_dir(run_id))
-        if not table.n:
-            raise ValueError("run %s has no data" % run_id)
-        value = np.asarray(expr.evaluate(expression, lambda key: table.number(key), np), dtype=float)
+        from ..datatools import Source, ToolError
+        try:
+            src = Source(self, run_id)
+            if not src.table.n:
+                raise ValueError("run %s has no data" % run_id)
+            q = src.quantity(expression, per_point=False)
+        except (KeyError, ToolError) as e:
+            raise ValueError(e.args[0] if e.args else str(e))
+        value = np.asarray(q.values, dtype=float)
         if value.ndim:
             raise ValueError("%s is not one number (it gives %d values)" % (expression, value.size))
-        return float(value)
+        return float(value), q.unit
 
     @staticmethod
     def _analysis_lines(a: Dict[str, Any], kept: bool = True) -> List[str]:
@@ -7776,33 +7785,36 @@ class LabRuntime:
 
     def compute(self, run_id: str, expression: str, where: str = "", max_rows: int = 50) -> str:
         """An expression over a run's columns (expr.py): one number, or a value at each point shown against the
-        swept axes, with its minimum and maximum and where they are."""
+        swept axes, with its minimum and maximum and where they are; in its unit, as fit_run, plot_runs and the
+        Analysis pane work it out (datatools.Source.quantity: an average of V columns is in V)."""
         import numpy as np
-        from .. import expr
-        from ..datatools import ToolError, chain_columns
+        from ..datatools import Source, ToolError
         try:
-            d = self._run_dir(run_id)
-            table = rundata.columns(d)
-            rec = rundata.load(d, with_rows=False)
-            axes = [a["key"] for a in rec.columns.get("axes") or []]
-            chain_columns(rec, rec.columns.get("measures"), table)   # R_xx, as its plots show it
-        except (KeyError, OSError, ValueError, ToolError) as e:
+            src = Source(self, run_id)
+        except ToolError as e:
             return e.args[0] if e.args else str(e)
+        table = src.table
+        run_id = src.run_id
         if not table.n:
             return "run %s has no data" % run_id
+        axes = [a["key"] for a in src.rec.columns.get("axes") or []]
         picked = np.arange(table.n)
         try:
             if where:
                 picked = np.asarray(self._where(table, where), dtype=int)
                 if not picked.size:
                     return "no points of %s meet %s (of %d)" % (run_id, where, table.n)
-            value = expr.evaluate(expression, lambda key: table.number(key)[picked], np)
+            q = src.quantity(expression, rows=picked, per_point=False)
         except ValueError as e:
-            return "not computed: %s" % e
-        value = np.asarray(value, dtype=float)
+            text = str(e)
+            prefix = "%s: " % str(expression or "").strip()
+            return "not computed: %s" % (text[len(prefix):] if text.startswith(prefix) else text)
+        value = np.asarray(q.values, dtype=float)
+        unit = " " + q.unit if q.unit else ""   # the values as they are, in the unit they are in
+        said = "" if q.unit is not None else "; its unit can't be told (%s)" % q.why
         scope = "%d points%s" % (picked.size, " where " + where if where else "")
         if value.ndim == 0:   # numbers to 12 significant figures (Columns.cell): where a narrow dip is, to the hertz
-            return "%s = %.12g (over %s)" % (expression, float(value), scope)
+            return "%s = %.12g%s (over %s)%s" % (expression, float(value), unit, scope, said)
         if value.ndim > 1:
             return "not computed: the result has %d dimensions" % value.ndim
         n = value.size
@@ -7815,11 +7827,11 @@ class LabRuntime:
             p = int(picked[k])
             return ", ".join("%s=%s" % (a, table.cell(a, p)) for a in axes) or "point %d" % p
 
-        lines = ["%s over %s: %d values" % (expression, scope, n)]
+        lines = ["%s over %s: %d values%s%s" % (expression, scope, n, ", in " + q.unit if q.unit else "", said)]
         if np.isfinite(value).any():
             lo, hi = int(np.nanargmin(value)), int(np.nanargmax(value))
-            lines.append("min %.12g at %s; max %.12g at %s; mean %.12g" % (value[lo], at(lo), value[hi], at(hi),
-                                                                             float(np.nanmean(value))))
+            lines.append("min %.12g%s at %s; max %.12g%s at %s; mean %.12g%s" % (
+                value[lo], unit, at(lo), value[hi], unit, at(hi), float(np.nanmean(value)), unit))
         else:
             lines.append("no finite values")
         step = max(1, -(-n // max(1, int(max_rows))))
@@ -7828,12 +7840,13 @@ class LabRuntime:
             shown.append(n - 1)
         if step > 1:
             lines.append("every %dth value shown" % step)
+        head = "value" + (" [%s]" % q.unit if q.unit else "")
         if per_point:
-            lines.append(",".join(["i"] + axes + ["value"]))
+            lines.append(",".join(["i"] + axes + [head]))
             lines += [",".join([table.cell("i", int(picked[k]))] + [table.cell(a, int(picked[k])) for a in axes] +
                                ["%.12g" % value[k]]) for k in shown]
         else:
-            lines.append("index,value")
+            lines.append("index," + head)
             lines += ["%d,%.12g" % (k, value[k]) for k in shown]
         return "\n".join(lines)
 
@@ -13213,7 +13226,8 @@ class LabRuntime:
                         if done:
                             latest[plan] = run_part(max(done, key=lambda d: d.started).run_id)
                     doc = report_kinds.device_document(dev, info.get("name") or "General", mine, latest,
-                                                       self._mounts(events, dev["name"]), lab, simulated)
+                                                       self._mounts(events, dev["name"]), lab, simulated,
+                                                       lambda key: getattr(self._spec(key), "unit", "") or "")
                     base = folder / "devices" / report_kinds.safe_name(dev["name"])
                     names = self._write_doc(doc, base, fmt)
                     device_files[dev["name"]] = "devices/" + names[0]

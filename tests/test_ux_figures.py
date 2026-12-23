@@ -94,12 +94,15 @@ def test_a_fit_kept_after_the_analysis_panes_scale_is_drawn_at_its_curves_scale(
 def test_a_unit_given_to_a_unitless_expression_is_its_values_unit_as_they_are(rt):
     """Kenji: unit µV on an average of unitless columns gave a pV axis, off by 10^6, without a word."""
     run = ran(rt, GATE)
-    # lockin.X * 1.5: a number that may carry a unit of its own, so its unit can't be told (units.of)
+    # i * 1.5: values with no unit of their own are taken to be in the one given as they are, and said
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "i * 1.5", "unit": "µV"}])
+    assert "Plot: i * 1.5 (µV) vs smu.V (V)" in text
+    assert "i * 1.5 has no unit of its own: its values are taken to be in µV" in text
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "i * 1.5", "unit": "V"}])   # in V: shown in a prefix of it
+    assert "Plot: i * 1.5 (V) vs smu.V (V)" in text and "taken to be in V as they are" in text
+    # lockin.X * 1.5: a pure number keeps the column's unit (0.3.61), so it converts as a column does
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X * 1.5", "unit": "µV"}])
-    assert "Plot: lockin.X * 1.5 (µV) vs smu.V (V)" in text
-    assert "lockin.X * 1.5 has no unit of its own: its values are taken to be in µV" in text
-    _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X * 1.5", "unit": "V"}])   # in V: shown in µV
-    assert "Plot: lockin.X * 1.5 (µV) vs smu.V (V)" in text and "taken to be in V as they are" in text
+    assert "Plot: lockin.X * 1.5 (µV) vs smu.V (V)" in text and "no unit of its own" not in text, text
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X", "unit": "µV"}])   # a column's unit converts
     assert "Plot: lockin.X (µV) vs smu.V (V)" in text and "no unit of its own" not in text
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X + 0", "unit": "µV"}])   # and an expression's own
@@ -303,12 +306,12 @@ def test_the_caption_gives_the_range_asked_for(rt):
     """Priya: x_range [3994, 4006] MHz, and the caption said 'x from 3990 to 4010'."""
     run = ran(rt, GATE)
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X"}], x_range=[1, 2])
-    assert "x from 1 to 2 (as asked)" in text and "x from 0 to 3" not in text
+    assert "x from 1 V to 2 V (as asked)" in text and "x from 0 V to 3 V" not in text
     # review: one end asked for, and the caption called the axis's other end '(as asked)' too
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X"}], x_range=[1, None])
-    assert "x from 1 (as asked) to the data's 3," in text
+    assert "x from 1 V (as asked) to the data's 3 V," in text
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X"}], x_range=[None, 2])
-    assert "x from the data's 0 to 2 (as asked)," in text
+    assert "x from the data's 0 V to 2 V (as asked)," in text
 
 # ------------------------------------------------------------------ F9: tick labels for unitless values
 
@@ -330,7 +333,7 @@ def test_the_caption_names_an_axis_without_its_power_of_ten_beside_the_values_as
     assert (ax.title, ax.said) == ("N (×10⁵ counts)", "N (counts)")
     assert plotting.axis([0, 2e-6], "V", "X", False).said == ""   # an SI prefix: as before
     _, text = datatools.plot_runs(rt, [{"run": ran(rt, GATE), "y": "lockin.X * 1e-7"}])
-    assert "Plot: lockin.X * 1e-7 vs smu.V (V); x from 0 to 3, y from 1.45" in text and "×10" not in text
+    assert "Plot: lockin.X * 1e-7 vs smu.V (V); x from 0 V to 3 V, y from 1.45" in text and "×10" not in text
 
 # ------------------------------------------------------------------ F10: the color scale; report overlays
 

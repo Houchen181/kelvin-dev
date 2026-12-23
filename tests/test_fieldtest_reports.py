@@ -210,7 +210,8 @@ def test_the_fits_fit_run_keeps_are_in_the_runs_reports_with_who_kept_them_and_w
     words = " ".join(pdf_strings(folder / "report.pdf"))
     assert "Kept fit “smu.I linear” vs smu.V: linear fit, kept by agent for ada on " in words, words
     assert "Kept fit “above 0.5 V” vs smu.V: expression fit, kept by agent for ada on " in words
-    assert "resistance (1/slope)" in words and "points 8 (smu.V from 0.5 to its end)" in words
+    # the window's end in x's unit, as its axis reads (units.range_ends, 0.3.61)
+    assert "resistance (1/slope)" in words and "points 8 (smu.V from 500 mV to its end)" in words
     slides = " ".join(check_pptx(folder / "report.pptx"))
     assert "Kept fit “smu.I linear”" in slides and "kept by agent for ada" in slides
     made = rt.report([run_id], title="Gate sweep", fmt="pdf")   # a report of runs someone asks for shows them too

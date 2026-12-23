@@ -357,13 +357,13 @@ def test_a_seconds_axis_is_drawn_in_minutes_or_hours_when_asked(rt):
     with timestamp/60, which drew a 'no unit of its own' warning for each curve."""
     run = ran(rt, GATE)
     _, text = datatools.plot_runs(rt, [{"run": run, "x": "t", "y": "lockin.X"}], x_unit="min")
-    m = re.match(r"Plot: lockin\.X \(µV\) vs t \(min\); x from (\S+) to (\S+),", text)
-    from labharness import rundata
+    m = re.match(r"Plot: lockin\.X \(µV\) vs t \(min\); x from (\S+) min to (\S+) min,", text)
+    from labharness import rundata, units
     t = rundata.columns(rt._run_dir(run)).numbers["t"]
     assert m and float(m.group(2)) == pytest.approx(t.max() / 60, rel=1e-4) and "no unit" not in text, text
-    assert plotting.convert("s", "h") == pytest.approx(1 / 3600) and plotting.convert("min", "ms") == 60000
+    assert units.factor("s", "h") == pytest.approx(1 / 3600) and units.factor("min", "ms") == 60000
     with pytest.raises(ValueError, match="s can't be shown in K"):
-        plotting.convert("s", "K")
+        units.factor("s", "K")
 
 
 def test_a_figures_units_are_spelled_and_its_fits_share_one_legend_entry(rt, drawn):
@@ -442,8 +442,11 @@ def test_a_date_and_its_clock_are_one_time_named_for_the_clock(rt, tmp_path):
                                                  for k in range(10))
     run, out = imported(rt, tmp_path, "B12_RT_cooldown_oldcryo.csv", log)
     assert " points of time (s), columns" in out and "date and time, as seconds from 2019-03-14 23:40:00" in out, out
-    _, text = datatools.plot_runs(rt, [{"run": run, "y": "b12_rt_cooldown_oldcryo.r"}])
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "time", "y": "b12_rt_cooldown_oldcryo.r"}])
     assert "vs time (s)" in text and "date" not in text.split("\n")[0], text
+    # without an x, the column its analysis told it against, as fit_run, look_at and the reports take it (0.3.61)
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "b12_rt_cooldown_oldcryo.r"}])
+    assert "vs b12_rt_cooldown_oldcryo.temperature (K)" in text, text
     assert "measured_at: '2019-03-14T23:40:00.000'" in rt.describe_run(run)
 
 

@@ -127,9 +127,12 @@ def test_units_follow_expressions_scales_and_derivatives(rt):
     assert unit("lockin.X", [{"op": "deriv"}, {"op": "deriv"}], x="smu.V * 1e3")[0] == "V/mV²"
     assert unit("lockin.X", [{"op": "scale", "factor": 1e6}])[0] == "µV"
     assert unit("lockin.X", [{"op": "normalize"}, {"op": "scale", "factor": 100, "offset": -100}])[0] == "%"
-    said, notes = unit("lockin.X / 2e-8")   # the volts over a current: the number may have a unit of its own
-    assert said == "" and notes == ["the unit of y (lockin.X / 2e-8) can't be told: a scale step's unit gives it"]
-    assert unit("lockin.X", [{"op": "scale", "factor": 5e7, "unit": "Ω"}]) == ("Ω", [])
+    said, notes = unit("lockin.X / 100")   # a gain, or volts to hV by hand: a power of ten no prefix says
+    assert said == "" and notes == ["the unit of y (lockin.X / 100) can't be told: a scale step's unit gives it"]
+    assert unit("lockin.X / 2e-8") == ("V", [])   # any other number is a pure number, as in fit_run (0.3.61)
+    # a unit given with a factor is the person's word on the result's, said where Kelvin reads another (0.3.61)
+    assert unit("lockin.X", [{"op": "scale", "factor": 5e7, "unit": "Ω"}]) == (
+        "Ω", ["lockin.X × 5e+07 would be in V; taken to be in Ω as the scale step gives it"])
     peak = fit_of(compute(rt, {"runs": [run], "y": "lockin.X / 1e-6", "fit": {"model": "lorentzian"}}))
     assert (peak["A"]["unit"], peak["x0"]["unit"], peak["fwhm"]["unit"]) == ("µV", "V", "V")
     own = fit_of(compute(rt, {"runs": [run], "y": "lockin.X / 1e-6", "fit": {
@@ -143,12 +146,13 @@ def test_the_unit_algebra():
     assert units.parse("/16384 turn").text() == "/16384 turn" and units.parse("a.u.").text() == "a.u."
     assert units.per("V", "T") == "V/T" and units.per("A", "V") == "S" and units.per("V", "V") == ""
     assert units.times("V", "s") == "V·s" and units.inverse("ms") == "kHz" and units.inverse("T") == "1/T"
-    assert units.scaled("V", 1e-3) == "kV" and units.scaled("", 100) == "%" and units.scaled("V", 2) is None
+    assert units.scaled("V", 1e-3) == "kV" and units.scaled("", 100) == "%" and units.scaled("V", 2) == "V"
+    assert units.scaled("V", 10) is None   # a power of ten no prefix says: a gain or a conversion, not told
     assert units.scaled(None, 1e6) is None and units.per(None, "V") is None
     cols = {"lockin.X": "V", "smu.I": "mA", "tc.T": "K", "R": "Ω"}.__getitem__
     assert units.of("lockin.X / smu.I", cols) == "V/mA" and units.of("smu.I * R", cols) == "mA·Ω"
     assert units.of("lockin.X + tc.T", cols) is None and units.of("log10(abs(lockin.X))", cols) == ""
-    assert units.of("lockin.X / 1e-3 / R", cols) == "mA" and units.of("2*pi*tc.T", cols) is None
+    assert units.of("lockin.X / 1e-3 / R", cols) == "mA" and units.of("2*pi*tc.T", cols) == "K"
     assert units.model_units("a*exp(-x/tau) + c", ["a", "tau", "c"], "s", "µV") == {"a": "µV", "tau": "s", "c": "µV"}
     assert units.model_units("R0*(1 + a*x**2)", ["R0", "a"], "T", "Ω") == {"R0": "Ω", "a": "1/T²"}
     assert units.model_units("a*x + b", ["a", "b"], "V", None) == {}   # y's unit unknown: nothing guessed
@@ -331,7 +335,7 @@ def test_round_and_diff_take_their_n_and_a_huge_number_or_a_dot_for_a_name_is_sa
     number of 400 digits raised an OverflowError and a fit kept as "." a KeyError, neither caught by the pane."""
     rt.run(GATE)
     run = last(rt)
-    assert rt.compute(run, "round(max(smu.V) / 7, 3)") == "round(max(smu.V) / 7, 3) = 0.429 (over 61 points)"
+    assert rt.compute(run, "round(max(smu.V) / 7, 3)") == "round(max(smu.V) / 7, 3) = 0.429 V (over 61 points)"
     assert rt.compute(run, "count(diff(smu.V, 2))") == "count(diff(smu.V, 2)) = 59 (over 61 points)"
     out = compute(rt, {"runs": [run], "x": "smu.V", "y": "round(lockin.X * 1e6, 1)"})
     assert all(y == round(y, 1) for y in out["curves"][0]["y"])

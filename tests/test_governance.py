@@ -89,10 +89,10 @@ def test_the_changes_say_what_widens_kelvins_reach():
 def test_a_cards_limits_safe_values_blocks_and_review_are_kept_apart():
     wider = CARD.replace("[0, 2]", "[0, 20]").replace("safe: 0", "safe: 1").replace('["CAL"]', "[]")
     found = changed(card_changes(CARD, wider))
-    assert found == {"mylab/heater P: limits widened, [0, 2] → [0, 20]": True,
+    assert found == {"mylab/heater P: limits widened, [0, 2 W] → [0, 20 W]": True,
                      "mylab/heater P: safe value 0 → 1": True, "mylab/heater: no longer blocks CAL": True}
     assert changed(card_changes(CARD, CARD.replace("[0, 2]", "[0, 1]"))) == {
-        "mylab/heater P: limits narrowed, [0, 2] → [0, 1]": False}
+        "mylab/heater P: limits narrowed, [0, 2 W] → [0, 1 W]": False}
     reviewed = CARD.replace("status: draft", "status: lab-verified")
     assert card_changes(CARD, reviewed)[0]["safety"]
     other = reviewed.replace('set: "POW {value}"', 'set: "CURR {value}"')   # a reviewed card's outputs don't ask
@@ -481,12 +481,12 @@ def test_a_trainee_can_widen_nothing_and_the_owner_hears_of_what_others_widen(la
         (n,) = r.json()["versions"]
         told = wait_for(posts)
         assert told[0][0] == "https://ntfy.sh/ada-secret"                 # the owner's, while Ben is signed in
-        assert "smu.V: limits widened, [-5, 5] → [-8, 8]" in told[0][1] and "Ben (operator" in told[0][1]
+        assert "smu.V: limits widened, [-5, 5 V] → [-8, 8 V]" in told[0][1] and "Ben (operator" in told[0][1]
         history = client.get("/api/config/history", headers=h).json()
         top = history["entries"][0]
         assert (top["n"], top["account"], top["role"], top["why"], top["kind"]) == (
             n, "Ben", "operator", "the new device takes 8 V", "limits")
-        assert top["changes"] == [{"text": "smu.V: limits widened, [-5, 5] → [-8, 8]", "safety": True}]
+        assert top["changes"] == [{"text": "smu.V: limits widened, [-5, 5 V] → [-8, 8 V]", "safety": True}]
         first = next(e for e in history["entries"] if e.get("subject") == "lab.yaml" and e["n"] < n)
         assert first["account"] == "Ada" and first["kind"] == "config"
         shown = client.get("/api/config/history/%d" % n, headers=h).json()
@@ -508,7 +508,7 @@ def test_a_trainee_can_widen_nothing_and_the_owner_hears_of_what_others_widen(la
         back = client.get("/api/config/history?subject=lab.yaml", headers=h).json()["entries"][0]
         assert back["kind"] == "rollback" and back["rollback"] == first["n"] and back["why"].startswith(
             "rolled back to #%d: too much" % first["n"])
-        assert back["changes"] == [{"text": "smu.V: limits narrowed, [-8, 8] → [-5, 5]", "safety": False}]
+        assert back["changes"] == [{"text": "smu.V: limits narrowed, [-8, 8 V] → [-5, 5 V]", "safety": False}]
         r = client.post("/api/config/rollback", headers=h, json={"n": first["n"], "pin": "2468"})
         assert r.status_code == 409                                       # it is that version already
 
@@ -518,7 +518,7 @@ def test_a_trainee_can_widen_nothing_and_the_owner_hears_of_what_others_widen(la
         (home / "lab.yaml").write_text(LAB.replace("[-5, 5]", "[-50, 50]"), encoding="utf-8")   # by hand
         hand = client.get("/api/config/history", headers=h).json()["entries"][0]
         assert hand["by"] == "outside Kelvin" and hand["safety"]
-        assert any("[-5, 5] → [-50, 50]" in text for _, text in wait_for(posts, 2)[1:])
+        assert any("[-5, 5 V] → [-50, 50 V]" in text for _, text in wait_for(posts, 2)[1:])
 
 
 def test_taking_someone_off_the_computer_takes_their_role_and_says_so(lab):
@@ -557,7 +557,8 @@ def test_a_cards_wider_limits_and_review_are_the_owners_and_kept_too(lab):
         assert client.post("/api/cards", headers=h, json={"yaml": wide, "pin": "2468"}).status_code == 200
         cards = client.get("/api/config/history?subject=cards", headers=h).json()["entries"]
         assert [e["changes"][0]["text"] for e in cards] == [
-            "mylab/heater P: limits widened, [0, 1] → [0, 50]", "mylab/heater P: limits narrowed, [0, 2] → [0, 1]",
+            "mylab/heater P: limits widened, [0, 1 W] → [0, 50 W]",
+            "mylab/heater P: limits narrowed, [0, 2 W] → [0, 1 W]",
             "card mylab/heater added (a draft: each change on it asks)"]
         r = client.post("/api/config/rollback", headers=h, json={"n": cards[1]["n"], "pin": "2468"})
         assert r.status_code == 200 and "[0, 1]" in (home / "cards" / "mylab_heater.yaml").read_text(encoding="utf-8")
