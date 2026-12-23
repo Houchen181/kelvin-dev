@@ -1222,7 +1222,7 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
             lower[j] if p[j] <= lower[j] else upper[j]))
         out["params"].append({"name": k, "value": float(p[j]), "error": None if not math.isfinite(errs[j]) else
                               float(errs[j]), "unit": units.get(k, ""), "held": k in held, "at_bound": at_bound})
-    _warnings(np, out, sol, model, free, cov, no_start, res, sig)
+    _warnings(np, out, sol, model, free, cov, no_start, res, sig, y)
     _shape(np, out, model, xs)
     if model.derived:
         out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit, {
@@ -1394,7 +1394,7 @@ def _plain(np: Any, a: Any) -> Any:
 
 
 def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: List[int], cov: Any,
-              no_start: List[str], res: Any, sig: Any) -> None:
+              no_start: List[str], res: Any, sig: Any, y: Any) -> None:
     w = out["warnings"]
     if not sol.converged:
         w.append("the fit %s: its numbers are where it stopped, not a minimum" % (sol.message or "did not converge"))
@@ -1425,6 +1425,11 @@ def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: L
             w.append("reduced chi-squared %.3g: the sigma given are larger than the scatter" % red)
         s = np.asarray(sig, dtype=float).ravel() if sig is not None else np.zeros(0)
         jitter = float(np.median(np.abs(np.diff(np.log(s))))) if s.size > 10 and np.all(s > 0) else 0.0
+        if jitter > 0.3:   # a sigma that follows the values is a relative error, no repeats' scatter: one sigma in dB,
+            with np.errstate(all="ignore"):   # which fit_run makes the power's at each point, was told it scattered
+                relative = float(np.median(np.abs(np.diff(np.log(s / np.abs(np.asarray(y).ravel()))))))
+            if relative <= 0.3:
+                jitter = 0.0
         if jitter > 0.3:   # a standard deviation of 3 repeats: neighbours' differ by a factor of about 1.8
             w.append("the sigma given scatter from point to point (neighbours' differ by a factor of %.2g, at the "
                      "median), as the standard deviation of a few repeats does: the points whose sigma came out "

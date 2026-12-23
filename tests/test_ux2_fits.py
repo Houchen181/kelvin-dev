@@ -297,6 +297,18 @@ def test_a_weighted_fit_says_when_its_sigma_scatter_and_how_far_its_errors_would
     r = fitting.fit(fitting.MODELS["exp_irf"](), x, mean, sigma=0.17 + 0.01 * mean, x_unit="mm", y_unit="µV")
     assert not any("scatter from point to point" in w for w in r["warnings"]), r["warnings"]
 
+
+def test_one_sigma_in_db_is_not_told_it_scatters_once_it_is_the_powers():
+    """The review: a Lorentzian in power recorded in dB with 2 dB of noise, fitted with sigma 2 (one for all, in dB),
+    was told its sigma 'scatter from point to point' (by 1.5) and to use 'one sigma for all': fit_run made it the
+    power's at each point, P·ln10/10·2 dB, which follows each point's noisy power."""
+    f = np.linspace(3.996e9, 4.004e9, 801)
+    power = 1e-4 + 0.03 / (1 + (2 * (f - 4e9) / 0.6e6) ** 2)
+    db = 10 * np.log10(power) + np.random.default_rng(5).normal(0, 2.0, f.size)
+    _, text = datatools.fit_run(None, "", "lorentzian", x_values=f.tolist(), y_values=db.tolist(), x_unit="Hz",
+                                y_unit="dB", sigma=2.0)
+    assert "scatter from point to point" not in text, text
+
 # ------------------------------------------------------------------ F073: one slope, one way
 
 
