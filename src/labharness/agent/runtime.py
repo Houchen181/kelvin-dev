@@ -5066,6 +5066,10 @@ class LabRuntime:
         if self.hands is not None:   # what it set to safe stays there after the unlock, which says so (hands_off)
             self.hands["changed"] = [[r.target, r.before, r.value] for r in done
                                      if r.ok and r.action == "set" and r.before is not None]
+        moved = {str(r.target).split(".")[0] for r in done}
+        safe = [n for n in sample if n not in moved]
+        if lines and safe:   # named too: a laser already off went unsaid, and a person opened its row to see
+            lines.append("already at safe: %s" % ", ".join(safe))
         lines = lines or ["everything that reaches the sample was already at safe"]
         if kept:
             lines.append("kept as they are (they don't touch the sample): %s" % ", ".join(kept))
@@ -5101,7 +5105,7 @@ class LabRuntime:
                 stays.append("%s %s (was %s)" % (key, spec.show(value), spec.show(before)))
             except (KeyError, ValueError):
                 continue
-        said = ["still at the safe values Hands on the sample set (set again what the next measurement needs): %s"
+        said = ["Still at safe after Hands on the sample (set again what your next measurement needs): %s"
                 % ", ".join(stays)] if stays else []
         return said + self._write_caps(by)
 

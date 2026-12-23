@@ -1107,8 +1107,9 @@
   // on the Scan (showScan). Earlier runs are the Analysis pane's (openRun). 0.3.39's Schedule (the scans beside the
   // queue) stays on the page, never shown. A running run is polled from /api/live (so runs started by any agent show
   // up); once it ended the Scan shows its assessment, key results, plots with fits, table and Run again, till the next.
+  // heard: the run the lab state named last (its live view's run), undefined until the first poll
   const RUNS = { open: false, tabs: new Map(), active: null, polling: false, cache: new Map(), dismissed: new Set(),
-                 view: "scan", seqOpen: false, scanOpen: false };
+                 view: "scan", seqOpen: false, scanOpen: false, heard: undefined };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const etaText = (s) => (s ? " · about " + (s < 90 ? Math.max(1, Math.round(s)) + " s" : Math.round(s / 60) + " min") + " left" : "");
   const durText = (s) => (s < 90 ? Math.round(s) + " s" : s < 5400 ? (s / 60).toFixed(1) + " min" : (s / 3600).toFixed(1) + " h");
@@ -1240,6 +1241,7 @@
     $("runpane").hidden = !RUNS.open;
     $("toggle-runs").setAttribute("aria-pressed", String(RUNS.open));
     $("toggle-runs").classList.toggle("on", RUNS.open);
+    if (RUNS.open) ROOM.underEd = false;   // back: nothing for the editor's × to bring back
     if (RUNS.open && !was) showView(RUNS.view);   // opened: its lists as they are now
     fitLayout();
     seqSight();
@@ -1257,6 +1259,15 @@
     setTabStatus(runTab(runId, plan), "running");
     showNewRun(runId, plan);
     pollLive();
+  }
+  // a run that started and ended between two looks at the lab (a short scan, a poll held up), never seen running: the
+  // Scan's run from now on, by the same rule. The Scan kept the run before it, as if the new one had never run
+  function noticeEnded(runId, plan) {
+    if (RUNS.tabs.has(runId) || RUNS.dismissed.has(runId)) return;
+    const tab = runTab(runId, plan);
+    setTabStatus(tab, "finishing");
+    loadFinal(tab);
+    showNewRun(runId, plan);
   }
   // a run the page hears of by itself (it started, or it ended before the Runs pane saw it): the Scan's run from now
   // on. While the pane shows the Sequence the Sequence stays, and Scan's dot says a run is on. Runs opens by itself only
@@ -1632,7 +1643,8 @@
   // when each pane was last looked at (opened, or a press or the focus inside it), as a count that only grows; the
   // panes open at the last layout; whether the window is still changing size (wait); and whether the pane opening now
   // was asked for by the person or a waiting request (asked: paneShow)
-  const LOOK = {}, ROOM = { looks: 0, shown: [], wait: false, timer: 0, away: null, asked: false };
+  // underEd: Runs was put away while the scan editor was open (closeEditor brings it back)
+  const LOOK = {}, ROOM = { looks: 0, shown: [], wait: false, timer: 0, away: null, asked: false, underEd: false };
   const look = (id) => { LOOK[id] = ++ROOM.looks; };
   const byLook = (ids) => [...ids].sort((a, b) => (LOOK[a] || 0) - (LOOK[b] || 0));   // least recently looked at first
   // the pane being typed in: the one that holds the focus in a field
@@ -1695,6 +1707,7 @@
     const away = byLook(open.filter((id) => id !== typing))[0];
     if (open.length > 1 && !FULL.length && !ROOM.wait && !document.hidden && ROOM.away !== away &&
         sum(open.map(least)) > paneRoom()) {
+      if (away === "runpane" && ED.open) ROOM.underEd = true;   // the scan editor's × gives it its place back
       ROOM.away = away;   // once: a toggle that kept it open would come back here
       try { TOGGLE[away](false); } finally { ROOM.away = null; }
       return;
@@ -4347,7 +4360,7 @@
     if (!text && ATT.items.length) text = ATT.items.length > 1 ? "Look at the attached files." : "Look at the attached file.";
     if (!text) return;
     const model = $("model").value;
-    if (!model) { openSettings(); return; }
+    if (!model) { needModel(); return; }
     const extra = compareOn() ? S.compare.filter((k) => k !== model) : [];   // Compare, when Settings has it on
     if (extra.length) return sendCompare(text, [model, ...extra]);
     const files = ATT.items.slice();   // given back with the text if the message is refused
@@ -5160,6 +5173,9 @@
     const body = h("div", { class: "inst-body", id: id + "-body" });
     if (missing) body.append(h("div", { class: "hint" }, "Not connected: plans that use it are refused. Switch it on once it is fixed."));
     else if (off) body.append(h("div", { class: "hint" }, "Off: no commands, readings or alarms."));
+    // said in words where the outputs are read: the switch on beside "Output off" read as the instrument's own power
+    // switch, and its name (Kelvin's connection to …) was for screen readers only
+    else body.append(h("div", { class: "hint inst-link" }, "The switch is Kelvin's connection to " + inst.name + ", not an output."));
     const others = inst.readings.filter((r) => r.name !== inst.headline);
     if (others.length) body.append(h("div", { class: "group" }, h("div", { class: "group-title" }, "Readings"), ...others.map((r) => kv(r))));
     if (inst.drives.length) body.append(h("div", { class: "group" }, h("div", { class: "group-title" }, "Outputs"), ...inst.drives.map((d) => kv(d))));
@@ -5517,7 +5533,12 @@
       S.setupState = s.setup && s.setup.state;
       setupWait(s);
     });
-    part("the running run", () => { if (s.live && s.live.status === "running") noticeRun(s.live.run_id, s.live.plan); });  // e.g. a run an external agent started
+    part("the running run", () => {   // e.g. a run an external agent started; or one that ended since the last poll
+      const live = s.live || null, id = (live && live.run_id) || null;
+      if (live && live.status === "running") noticeRun(id, live.plan);
+      else if (id && RUNS.heard !== undefined && id !== RUNS.heard) noticeEnded(id, live.plan);   // not on loading
+      RUNS.heard = id;
+    });
     part("the queue", () => { queueFromState(s.queue); });
     part("the mounted device", () => { showMounted(s.mounted); });
     part("hands on the sample", () => { showHands(s.hands_on); });
@@ -7089,10 +7110,14 @@
     await edSave(false);
     return !edDirty();   // a refusal keeps it open, said under it
   }
-  // ×: the editor closes; with changes, once the person has said what becomes of them
+  // ×: the editor closes; with changes, once the person has said what becomes of them. Runs, put away while it was open
+  // (it takes Runs' place where both don't fit), comes back where it now fits: the editor's × seemed to close Runs
   async function closeEditor() {
     if (edDirty() && !(await edLeave())) return;
+    const back = ROOM.underEd;
+    ROOM.underEd = false;
     toggleEditor(false);
+    if (back && !RUNS.open && fitsBeside("runpane")) toggleRuns(true);
   }
   // what a box holds: a number when it is one, else the text as typed (the check says what is wrong), empty: none
   const edParse = (s) => { const t = String(s).trim(); if (t === "") return null; const x = Number(t); return isFinite(x) ? x : t; };
@@ -7590,6 +7615,7 @@
     // Voltage to Output still said V needs a number)
     if (redraw && ED.check) ED.check = Object.assign({}, ED.check, { problems: [] });
     if (redraw) edRedraw();
+    else if (ED.check) renderEdCheck();   // typed: the marks of what it fixed go at once (edStill)
     edSay("");   // what the last Save or Run said is about the scan as it was
     edButtons();
     clearTimeout(ED.timer);
@@ -7609,12 +7635,13 @@
     const gen = ++ED.gen;
     if (ED.asking) ED.asking.abort();
     const asking = ED.asking = new AbortController();
+    const seen = (Array.isArray(ED.parts.loops) ? ED.parts.loops : []).map(edBoxes);   // the boxes it checks
     let c;
     try { c = await api("/api/library", { body: { op: "check", parts: ED.parts, editor: ED.key }, signal: asking.signal }); }
     catch (e) { c = asking.signal.aborted ? null : { loads: false, problems: [e.message] }; }
     if (gen !== ED.gen || !ED.parts || !c || c.superseded) return;
     ED.asking = null;
-    ED.check = c;
+    ED.check = Object.assign(c, { seen });
     renderEdCheck();
   }
   // a value not given yet is Python's None to Kelvin ("setup: output needs on/off, got None"): never shown, in the
@@ -7628,22 +7655,42 @@
       || problem.startsWith("sweep: " + l.key + " ") || problem.startsWith(l.key + " is stepped")) || problem.startsWith("loop " + (i + 1) + ":"));
   }
   // the boxes of a range its loop's problems are about: those a problem names (sweep.smu.V.to: …), else, for "needs
-  // from, to and a nonzero step or points", each of from, to and its step or points that holds no number (1V typed in
-  // to: no box was marked)
+  // from, to and a nonzero step or points", each of from, to and its step or points that holds nothing yet, text Kelvin
+  // doesn't read, a step of 0 or too few points (1V typed in to: no box was marked). Kelvin reads text in from, to and
+  // step in the unit of the setting the loop changes ("2V" is 2 V; one in another unit gets a line of its own: 2V in to,
+  // with points still empty, was marked "not a number"), never in points (a count) or a variable's (it has no unit):
+  // 21pts in points came back as only that line, no box marked, as did 0V as a step
   const ED_BOX = { from: "-from", to: "-to", step: "-step", points: "-pts" };
+  const ED_NEEDS = "needs from, to and a nonzero step or points";
+  const edUnread = (loop, k) => typeof loop[k] === "string" && (k === "points" || !ED.unitOf.get(loop.key));
+  const edZero = (loop) => loop.step === 0
+    || (typeof loop.step === "string" && !edUnread(loop, "step") && parseFloat(loop.step) === 0);
+  const edUnfilled = (loop) => ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => loop[k] == null
+    || loop[k] === "" || edUnread(loop, k) || (k === "step" && edZero(loop))
+    || (k === "points" && edNum(loop[k]) && loop[k] < (loop.log ? 2 : 1)));
   function edBadBoxes(loop, problems) {
     if (!loop || loop.mode !== "range" || !problems.length) return [];
     const named = Object.keys(ED_BOX).filter((k) => problems.some((t) => t.startsWith("sweep." + loop.key + "." + k + ":")));
-    if (named.length || !problems.some((t) => t.includes("needs from, to and a nonzero step or points"))) return named;
-    return ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => !edNum(loop[k]) || (k === "step" && !loop[k])
-      || (k === "points" && loop[k] < (loop.log ? 2 : 1)));
+    if (named.length || !problems.some((t) => t.includes(ED_NEEDS))) return named;
+    return edUnfilled(loop);
   }
+  // a check's line about a range still true as its boxes are now (seen: the boxes as the check was asked; none: as they
+  // are): one about a box while it holds what was checked, "needs from, to and …" while a box of it is still unfilled
+  // or nothing was typed since. Typed into, a box lost its mark only when the next check came: 0, 2V and 21 typed in a
+  // row stood red as "from: a number in V; to: a number in V; points: a number" (the empty boxes' check)
+  function edStill(loop, seen, problem) {
+    if (!loop || loop.mode !== "range" || !seen) return true;
+    const k = Object.keys(ED_BOX).find((b) => problem.startsWith("sweep." + loop.key + "." + b + ":"));
+    if (k) return seen[k] === loop[k];
+    return !problem.includes(ED_NEEDS) || edUnfilled(loop).length > 0 || Object.keys(ED_BOX).every((b) => seen[b] === loop[b]);
+  }
+  const edBoxes = (loop) => (loop ? { from: loop.from, to: loop.to, step: loop.step, points: loop.points } : {});
   // what a marked box needs, in place of "needs from, to and a nonzero step or points": from, to and step a number in the
-  // loop's unit, a step not 0 (0 is a number: "a number (not “0”)" said otherwise), points a count (no unit), at least 1
-  // (2 for a log sweep)
+  // loop's unit, a step not 0 (nor 0V: 0 is a number, "a number (not “0”)" said otherwise), points a count (no unit),
+  // at least 1 (2 for a log sweep)
   function edBoxSays(loop, k, unit) {
     const v = loop[k], given = !(v == null || v === ""), not = given ? " (not “" + v + "”)" : "";
-    if (k === "step" && v === 0) return "step: not 0";
+    if (k === "step" && edZero(loop)) return "step: not 0";
     if (k === "points") return "points: " + (edNum(v) ? (loop.log ? "2 or more for a log sweep" : "1 or more") : "a number" + not);
     return k + ": a number" + (unit ? " in " + unit : "") + not;
   }
@@ -7666,15 +7713,14 @@
     const lines = (list) => list.map((t) => h("li", t === "Choose what it changes." ? { class: "ed-todo" } : {}, t));
     $("ed-problems").replaceChildren(...lines(rest));
     for (const li of $("ed-loops").children) {   // each card's own, and its points (a ramp's: the check's estimate)
-      const list = li.querySelector(".ed-loop-problems"), loop = loops[li.dataset.i];
-      let said = mine.get(li.dataset.i) || [];
+      const list = li.querySelector(".ed-loop-problems"), loop = loops[li.dataset.i], seen = (c.seen || [])[li.dataset.i];
+      let said = (mine.get(li.dataset.i) || []).filter((t) => edStill(loop, seen, t));
       const bad = li.dataset.i === "time" ? [] : edBadBoxes(loop, said), unit = bad.length ? ED.unitOf.get(loop.key) || "" : "";
       for (const [k, end] of Object.entries(ED_BOX)) {   // each box it is about, marked
         const box = li.querySelector('[data-f="l' + li.dataset.i + end + '"]');
         if (box && bad.includes(k)) box.setAttribute("aria-invalid", "true"); else if (box) box.removeAttribute("aria-invalid");
       }
-      if (bad.length) said = said.map((t) => (!t.includes("needs from, to and a nonzero step or points") ? t
-        : bad.map((k) => edBoxSays(loop, k, unit)).join("; ")));
+      if (bad.length) said = said.map((t) => (!t.includes(ED_NEEDS) ? t : bad.map((k) => edBoxSays(loop, k, unit)).join("; ")));
       if (list) list.replaceChildren(...lines(said));
       const count = li.querySelector(".ed-count");
       if (count && loop && li.dataset.i !== "time") count.textContent = loopCount(loop);
@@ -9242,7 +9288,15 @@
       try { await save(on); } catch (e) { swSet(sw, !on); } finally { sw.removeAttribute("aria-busy"); }
     });
   }
+  // a message with no model to answer it (a starter, /help, words typed): Settings on Models, saying why and what
+  // works without one. It opened on the page left last, with no word: every starter seemed to lead to the API keys
+  function needModel() {
+    openSettings();
+    settingsPage("models");
+    $("models-why").hidden = false;
+  }
   function openSettings() {
+    $("models-why").hidden = true;   // only a message with no model to answer it says why (needModel)
     settingsPage(store("lh.settingsPage") || "models");
     showPage();   // Page size (fitTiers)
     for (const el of document.querySelectorAll(".own-keys")) el.hidden = !!(S.settings && S.settings.own_keys === false);   // the user version

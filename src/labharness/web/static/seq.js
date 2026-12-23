@@ -1150,7 +1150,10 @@
                                                     sub: v.state === "failed" ? "not translated" : "translating…", kind: "k-exp" })))
         .concat((SEQ.drafts || []).map((d) => ({ type: "draft", key: "draft:" + d.id, draft: d, name: d.name || base(d.vi) || d.id,
                                                   sub: "draft", path: d.vi, kind: "k-exp" })))],
-      ["Scans", (lib.scans || []).map((e) => ({ type: "scan", key: e.id, entry: e, name: e.name, sub: e.summary || "",
+      // a scan edited and kept (Save, or Run with changes) beside the one it came from, both of one name: "edited from"
+      // first, until it is renamed. Two rows read alike, and which had the new setup could not be told
+      ["Scans", (lib.scans || []).map((e) => ({ type: "scan", key: e.id, entry: e, name: e.name,
+                                               sub: (e.edited_from && !e.named ? "edited from " + e.edited_from + " · " : "") + (e.summary || ""),
                                                kind: "k-scan", color: e.color }))],
     ];
     return groups.map(([title, fns]) => [title, f ? fns.filter((x) => (x.name + " " + x.sub).toLowerCase().includes(f)) : fns])
