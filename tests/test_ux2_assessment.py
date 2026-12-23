@@ -258,14 +258,14 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
                      "sweep: {smu.V: {from: 0, to: 14, step: 0.25}}\nsettle: 2\nmeasure: [smu.I, tc.T_sample]\n"
                      "after: {smu.V: 0, smu.output: off}\n")
     head, nxt = assessment(out), next_step(out)
-    assert head.startswith("smu.I steps up from "), head
+    # the guard now trips where the leakage reaches the compliance it equals (F006), so the run stops at the breakdown
+    assert head.startswith("smu.I ") and "tripped at 12" in head, head
     text = " ".join([head, nxt] + a["issues"])
     assert "use a step" not in text and "check range or sensitivity" not in text and "Refine" not in nxt, text
-    assert nxt.startswith("Check the device before going further: smu.I, which guards smu.V, steps up at smu.V = 12"), \
-        nxt
+    assert nxt.startswith("smu.V tripped at 12") and "check the device before going further" in nxt, nxt
     thermo = next(s for s in a["series"] if s["y"] == "tc.T_sample")
     assert thermo["kind"] == "relaxation" and "the read-back of tc.setpoint" in " ".join(a["issues"]), a["issues"]
-    # the scan report's key numbers, and the runs report's key result, are the step's, never the thermometer's
+    # the scan report's key numbers are the leakage's, never the thermometer's
     from labharness.agent.runtime import event_line
     from labharness.reports import Collector
     from labharness.reports.chart import picks
@@ -274,7 +274,8 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
                                                                                 [])
     key = picks(part.results, part.guards, part.settling)
     assert key[0][2] == "smu.I" and "tc.T_sample" not in [q for _, _, q in key], key
-    assert _key_result(part).startswith("midpoint 12."), _key_result(part)
+    # an aborted run's key result is why it stopped
+    assert _key_result(part).startswith("aborted: smu.V tripped at 12"), _key_result(part)
 
 
 @pytest.mark.parametrize("lock", ["flat", "rising"])
