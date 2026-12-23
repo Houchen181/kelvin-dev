@@ -4,7 +4,8 @@ residuals kept with the run (run.h5: /fits/<name>).
 A model is one of Kelvin's (MODELS: peaks, decays, oscillations, a resonator's notch with its cable delay, decays
 convolved with the instrument response, graphene's R(n), Hall density and mobility, Hc2 after Ginzburg-Landau and
 WHH) or the person's own expression in x, e.g. "a*exp(-x/tau) + c": every name in it that isn't x, a column of the
-run, a function or a named constant (expr.py) is a parameter.
+run (instrument.parameter, or col("name")), a function or a named constant (expr.py) is a parameter; a bare name that
+is a column too is refused, as it could be either (expression_model).
 
 NumPy only (the app brings no SciPy): weighted Levenberg-Marquardt with bounds and a numerical Jacobian. Errors are
 one standard error from the covariance at the minimum: scaled by the reduced chi-squared when the points carry no sigma
@@ -1035,19 +1036,44 @@ def _names(text: str) -> List[str]:
     return out
 
 
+def _quoted(text: str) -> List[str]:
+    """The columns a model names as col("name"): columns, never parameters (_names leaves them out)."""
+    tree = ast.parse(str(text or "").strip(), mode="eval")   # one that isn't an expression: _names said so
+    return list(dict.fromkeys(
+        n.args[0].value for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and
+        n.func.id == "col" and len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and
+        isinstance(n.args[0].value, str)))
+
+
 def expression_model(text: str, columns: Sequence[str] = (), x_name: str = "x") -> Model:
-    """The person's model: an expression in x (and the run's columns) whose other names are its parameters."""
+    """The person's model: an expression in x (and the run's columns: instrument.parameter, or col("name") for any
+    other) whose other names are its parameters. A bare name that is a column of the run too could be either, and is
+    refused: read as the column, an import's field b in 'a*x + b' was held at its values and never fitted, without a
+    word (imports' columns are named bare since 0.3.62)."""
     np = _np()
     text = str(text or "").strip()
     names = _names(text)
+    quoted = _quoted(text)
     funcs = expr.functions(np)
     if x_name != "x" and "x" in names and x_name in names:   # an import's field named b, beside a parameter b
         raise FitError("the model uses x and %s, which is the x column too: write x for the x values and give the "
                        "parameter %s another name" % (x_name, x_name))
-    cols = tuple(n for n in names if n in columns and n != x_name)
+    both = [n for n in names if n in columns and "." not in n and n not in (x_name, "x", "i", "t")]
+    if both:
+        one = len(both) == 1
+        raise FitError("%s %s a column of this run too, so the model could mean either: a column's values are held as "
+                       "measured, never fitted. To fit %s, name %s otherwise (%s); to use the column%s, write %s" % (
+                           " and ".join(both), "is" if one else "are", "it" if one else "them", "it" if one else "them",
+                           ", ".join(n + "0" for n in both), "" if one else "s",
+                           ", ".join('col("%s")' % n for n in both)))
+    missing = [q for q in quoted if q not in columns and q != x_name]
+    if missing:
+        raise FitError("the model's %s: %s" % (", ".join('col("%s")' % q for q in missing), "the run has no such "
+                       "column" if columns else "col names a run's column, and this fit has none"))
+    cols = tuple(n for n in dict.fromkeys(names + quoted) if n in columns and n != x_name)
     params = tuple(n for n in names if n not in (x_name, "x") and n not in cols and n not in MODEL_CONSTANTS
                    and n not in funcs)
-    if "x" not in names and x_name not in names and not cols:
+    if "x" not in names and x_name not in names + quoted and not cols:
         raise FitError("the model must use x (the x values), e.g. a*exp(-x/tau) + c")
     if not params:
         raise FitError("the model has no parameter to fit: every name in it is x, a column or a constant")

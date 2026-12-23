@@ -779,6 +779,41 @@ def test_f022_the_rocrate_of_a_run_python_run_holds_made_by_py(rt):
         assert "made_by.py" in z.read("ro-crate-metadata.json").decode("utf-8")
 
 
+def test_a_models_bare_name_that_is_a_column_too_is_refused_and_col_names_the_column():
+    """Review of 0.3.62: with bare names, 'a*x + b' read an import's field column b as the parameter b."""
+    pytest.importorskip("numpy")
+    from labharness import fitting
+    with pytest.raises(fitting.FitError, match=r'b is a column of this run too, so the model could mean either.*'
+                                               r'name it otherwise \(b0\); to use the column, write col\("b"\)'):
+        fitting.expression_model("a*x + b", ["time", "r", "b"], "temperature")
+    assert fitting.expression_model("a*x + b0", ["time", "r", "b"], "temperature").params == ("a", "b0")
+    m = fitting.expression_model('a*x + c*col("b")', ["time", "r", "b"], "temperature")
+    assert (m.params, m.columns) == (("a", "c"), ("b",))
+    assert fitting.expression_model("a*x + c*lockin.X", ["lockin.X"], "smu.V").columns == ("lockin.X",)   # as before
+    with pytest.raises(fitting.FitError, match=r'col\("field"\): the run has no such column'):
+        fitting.expression_model('a*x + c*col("field")', ["b"], "temperature")
+
+
+@full
+def test_a_fit_never_holds_a_parameter_at_a_bare_columns_values(rt, tmp_path):
+    """Review of 0.3.62: rt_field.csv (T, R = 5 + 0.25 T, a field B) fitted 'a*x + b' on r gave 'a = 0.4095 ± 0.0071',
+    R² 0.545, one parameter, kept: b was the field column. On 0.3.61, a = 0.25 and b = 5."""
+    from labharness import datatools
+    path = tmp_path / "rt_field.csv"
+    temps = [40.0 - 0.5 * k for k in range(60)]
+    path.write_text(dated({"T (K)": temps, "R (Ohm)": [5 + 0.25 * t for t in temps],
+                           "B (T)": [0.5 + wobble(k, 1e-4) for k in range(60)]}), encoding="utf-8")
+    run = run_of(rt.import_data(str(path)))
+    with pytest.raises(datatools.ToolError, match="b is a column of this run too"):
+        datatools.fit_run(rt, run, "a*x + b", y="r")
+    out = datatools.fit_run(rt, run, "a*x + b0", y="r")[1]
+    a = float(re.search(r"\ba = ([\d.]+)", out).group(1))
+    b0 = float(re.search(r"\bb0 = ([\d.]+)", out).group(1))
+    assert abs(a - 0.25) < 1e-4 and abs(b0 - 5) < 1e-3, out
+    out = datatools.fit_run(rt, run, 'a*x + c*col("b")', y="r")[1]   # the column, as asked
+    assert abs(float(re.search(r"\bc = ([\d.]+)", out).group(1)) - 10) < 0.01, out
+
+
 @full
 def test_f119_plot_runs_draws_a_journal_figure_at_3_4_inches(rt, tmp_path):
     """Ngozi, F119: the SVG was width=960 height=600 with text fill #5f6b78 and grid lines; plot_runs took no size,
