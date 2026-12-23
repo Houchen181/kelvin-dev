@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import yaml
 
 from ..cards import ParamSpec, num, si, trace_x
-from ..gate import answer_said, card_said
+from ..gate import answer_said, card_said, follows_reading, place_in
 from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table, clocked
@@ -177,13 +177,17 @@ def _unread(v: Any) -> bool:
     return v is None or isinstance(v, list) or (isinstance(v, str) and v.startswith("ERROR"))
 
 
-def _away_from_safe(spec: Optional[ParamSpec], v: Any) -> Optional[bool]:
+def _away_from_safe(spec: Optional[ParamSpec], v: Any, values: Optional[Dict[str, Any]] = None) -> Optional[bool]:
     """Whether a drive's recorded value is away from its safe value; None when that can't be told: not a drive, not
     read (an error), or a reply the card doesn't know (a garbled one). A run cut short by a lost instrument has all
-    of these in its end snapshot, and its report must still be written (l08, l09: every aborted run's failed)."""
+    of these in its end snapshot, and its report must still be written (l08, l09: every aborted run's failed).
+    values: its instrument's snapshot, whose reading of a set point the instrument ramps to says where it is too
+    (gate.Place): a field set to 0 T but still at 1.9 T is away (a report once left it out of "Left changed")."""
     if spec is None or not spec.is_drive or _unread(v) or (spec.type == "bool" and not isinstance(v, (bool, int))):
         return None
     try:
+        if values is not None and follows_reading(spec) and spec.readback in values:
+            return place_in(spec.name, spec, values).away()
         return spec.distance(v) > 0
     except (TypeError, ValueError):
         return None
@@ -634,13 +638,27 @@ class Collector:
                 out.append((inst, ", ".join(parts)))
         return out
 
+    def _reading_note(self, inst: str, spec: Optional[ParamSpec], v: Any, values: Dict[str, Any]) -> str:
+        """" (B_actual 1.9 T)": a set point's reading where it isn't there yet, as the snapshot has it."""
+        if spec is None or not follows_reading(spec) or spec.readback not in values:
+            return ""
+        there = values[spec.readback]
+        try:
+            if not _unread(there) and abs(there - v) <= max(spec.tol, 1e-12):
+                return ""
+        except TypeError:
+            pass
+        return " (%s %s)" % (spec.readback, "not read" if _unread(there) else
+                             self._show("%s.%s" % (inst, spec.readback), there))
+
     def _away(self, snapshot: Dict[str, Any]) -> List[str]:
         out = []
         for inst, values in snapshot.items():
             for name, v in (values.items() if isinstance(values, dict) else []):
                 key = "%s.%s" % (inst, name)
-                if _away_from_safe(self._spec(key), v):
-                    out.append("%s %s" % (key, self._show(key, v)))
+                spec = self._spec(key)
+                if _away_from_safe(spec, v, values):
+                    out.append("%s %s%s" % (key, self._show(key, v), self._reading_note(inst, spec, v, values)))
         return out
 
     def _changes(self, start: Dict[str, Any], end: Dict[str, Any]) -> List[str]:
@@ -651,8 +669,16 @@ class Collector:
             for name, v in values.items():
                 key = "%s.%s" % (inst, name)
                 before = (start.get(inst) or {}).get(name)
-                if before != v and _away_from_safe(self._spec(key), v):
-                    out.append("%s %s → %s" % (key, self._show(key, before), self._show(key, v)))
+                spec = self._spec(key)
+                # a set point the run found at safe and left set there, its reading not there yet (a field still
+                # ramping down), is a change it left too
+                lagging = before == v and _away_from_safe(spec, v, values) and not _away_from_safe(spec, v) and \
+                    not _away_from_safe(spec, before, start.get(inst) if isinstance(start.get(inst), dict) else {})
+                if lagging:
+                    out.append("%s %s%s" % (key, self._show(key, v), self._reading_note(inst, spec, v, values)))
+                elif before != v and _away_from_safe(spec, v, values):
+                    out.append("%s %s → %s%s" % (key, self._show(key, before), self._show(key, v),
+                                                 self._reading_note(inst, spec, v, values)))
         return out
 
     def _unread_at_end(self, end: Dict[str, Any]) -> List[str]:

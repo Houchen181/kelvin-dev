@@ -35,7 +35,7 @@ from ..cards import ParamSpec, num, plot_points, thin, trace_x
 from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
 from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
-                    reading_away)
+                    place_in, place_of, reading_away)
 from ..instrument import briefly, ended_by
 from ..lab import Lab
 from ..lablock import HELD, LabLock
@@ -93,6 +93,9 @@ RESCUE_MAX_S = 120.0   # and for stopped work still on its way to safe (a ramp),
 SCAN_STALL_S = 120.0   # a scan's step (an address asked, a port opened) that hasn't moved on for this long is hung
 SWITCH_CLOSE_S = 15.0   # how long the old lab's connections may take to close as the lab changes (each on its own thread)
 STILL_CLOSING = "(an earlier closing, still under way)"   # close_instruments' answer while another call closes them
+# a queue card's word on open alarms (gate.alarm_open): its approval doesn't cover an instrument with one
+ALARM_UNCOVERED = ("While an instrument has an alarm nobody has said Got it to (a guard's trip, an interlock, a wait "
+                   "that gave up, a watch that acted), this approval doesn't cover its changes: each asks a person first")
 MAX_CONFIG_CHARS = 30000   # of the lab config shown at once; an instrument's own entry is always shown whole
 SETUP_STEPS = ("connecting", "scanning", "drafting", "reading")   # the instrument setup at work (autosetup.py)
 # a rehearsal is never a run (field tests: run_plan with dry_run: true went on to run for real)
@@ -2190,10 +2193,12 @@ class LabRuntime:
             if self.gate.auto:
                 lines.append("approvals: auto mode (a person turned it on): low-risk drive changes and runs go ahead "
                              "without asking; the rest still wait for a human")
-            try:   # who may widen the lab: a PI asked lab_status, and nothing said that nothing guards it
-                if self.owner is not None and not self.owner.is_set:
-                    lines.append("no lab owner's PIN: anyone at this computer can widen limits, turn on auto mode or "
-                                 "unlock Hands on the sample (Settings → Instruments → Lab owner's PIN sets one)")
+            try:   # who may widen the lab: a PI asked lab_status, and nothing said that nothing guards it (also where
+                # the runtime has no PIN store at all: a lab_status once said nothing, Sam 2026-12-23)
+                if not self.pin_set():
+                    lines.append("no lab owner's PIN is set: auto mode can't be turned on, and anyone at this computer "
+                                 "can widen limits or unlock Hands on the sample (Settings → Instruments → Lab owner's "
+                                 "PIN sets one)")
                 elif self.roles is not None and self.roles.on:
                     lines.append("lab roles: %s; anyone else is a trainee, whose yes an operator or the owner confirms"
                                  % (", ".join("%s %s" % kv for kv in sorted(self.roles.all().items()))
@@ -2277,8 +2282,14 @@ class LabRuntime:
                     unread.append("%s.%s" % (name, spec.name))
                     continue
                 there = values.get(spec.readback) if spec.readback and spec.ramp == "instrument" else None
+                bad = there is None or isinstance(there, str) and there.startswith("ERROR")
+                where = place_of("%s.%s" % (name, spec.name), spec, v, None if bad else there,
+                                 "not read now" if bad else "")   # the gate's one rule (gate.Place)
                 try:
-                    if spec.distance(v) == 0 and not reading_away(spec, there):
+                    if not where.away():
+                        continue
+                    if not where.known and where.lagging():   # set to safe, its reading not read now: not known
+                        unread.append("%s.%s" % (name, spec.readback))
                         continue
                     switch = self.gate._switch_of(inst, spec)
                     state = values.get(switch.name) if switch is not None else None
@@ -3320,8 +3331,9 @@ class LabRuntime:
             guarded = self._script_guards(commands, rows, cols["measures"])
             if guarded:   # a lab script's run of before it kept them: its columns that guard what it drove
                 meta = dict(meta, guards=guarded)
+        from ..engine import own_chain   # none on record: a measured lock-in's own sine output, as its card said
         unlit = dark(self.gate, cols["axes"] + cols.get("set", []), meta.get("setup"), rec.snapshots.get("start"),
-                     meta.get("chain"))
+                     own_chain(self.lab, [m["key"] for m in cols["measures"]], meta.get("chain")))
         a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
                         only=column, derive=derive, moved=cols.get("set"),
                         readbacks={} if meta.get("imported") else card_readbacks(self.gate.lab, cols["measures"]))
@@ -5181,6 +5193,22 @@ class LabRuntime:
             self._look_after(started)
         return lines
 
+    def pin_set(self) -> bool:
+        """Whether the lab owner's PIN is set (a runtime with no PIN store has none)."""
+        try:
+            return self.owner is not None and bool(self.owner.is_set)
+        except Exception:
+            return False
+
+    def set_owner_pin(self, pin: Any, old: Any = None, by: str = "human") -> bool:
+        """Set, change or remove the lab owner's PIN (accounts.OwnerPin.set: ValueError for a wrong old one); whether
+        one is set after. Removed, auto mode goes back to asking: it needs the PIN (set_approval_mode), and it once ran
+        on with none, lab_status saying both that it was on and that it couldn't be (review of 0.3.61)."""
+        self.owner.set(pin, old)
+        if not self.pin_set() and self.gate.auto:
+            self.set_approval_mode("ask", by)
+        return self.pin_set()
+
     def owner_check(self, pin: Any) -> None:
         """PermissionError (why, in words) unless no owner's PIN is set or this is it (accounts.OwnerPin)."""
         why = self.owner.check(pin) if self.owner is not None else None
@@ -6286,6 +6314,8 @@ class LabRuntime:
                           operator="dry-run")
         engine = RunEngine(gate, RunStore(None))
         engine.analyze = False
+        from ..engine import rehearse_watches
+        rehearse_watches(engine)   # the lab's watches act on the rehearsal as on the night (its card says where)
         t0, problems = twin.clock.now(), []
         for n, item in enumerate(items, 1):
             if self.gate.stop_generation != since:
@@ -6555,9 +6585,12 @@ class LabRuntime:
                 if items[-1].then_pause else []
             first = ["These were added to the queue, or changed, after it was approved: it waits for your answer "
                      "before them"] if again else []
+            # what an open alarm takes from it (gate.alarm_open), said: a stall's took the night's set points from an
+            # on_error: continue queue, its card saying only that a trip or an interlock pauses it (review of 0.3.61)
+            alarms = [ALARM_UNCOVERED]
             request = ApprovalRequest(title, first + lines + forecast.action_lines(starting) + technique_lines
                                       + forecast.closing() + going_on + scripts + pause
-                                      + self._dry_run_note("\n".join(item.text for item in items)) + [
+                                      + self._dry_run_note("\n".join(item.text for item in items)) + alarms + [
                 "This approval covers every item now waiting%s; anything outside these ranges asks again." % (
                     " up to there" if pause else "")])
             covered = False
@@ -8413,7 +8446,13 @@ class LabRuntime:
                 item = {"name": pname, "label": spec.title, "value": "no response" if bad else spec.show(value),
                         "error": bad}
                 if spec.is_drive:
-                    off_safe = (not bad) and spec.distance(value) > 0
+                    # by its place (gate.Place), as lab_status and the gate have it: a field set to 0 T still at 1.95 T
+                    # showed here as safe, the magnet "safe", while the gate refused a warm-up (review of 0.3.61)
+                    try:
+                        off_safe = not bad and value is not None and \
+                            place_in("%s.%s" % (name, pname), spec, values).away()
+                    except (TypeError, ValueError):
+                        off_safe = False
                     applied = True
                     if spec.applies_when:  # e.g. a voltage only reaches the sample while the output is on
                         switch, gspec = values.get(spec.applies_when), card.params[spec.applies_when]
@@ -13847,15 +13886,15 @@ class LabRuntime:
                 pass
 
     def _away(self, inst: Any, specs: Iterable[ParamSpec]) -> List[str]:
-        """These drives of an instrument that are away from safe now, as read: ["smu.V 1 V", ...]."""
+        """These drives of an instrument that are away from safe now, as read, by their place (gate.Place): ["smu.V
+        1 V", "magnet.B 0 T (magnet.B_actual 1.5 T)", ...]. A restart's card once left out a field set to 0 T that
+        was still ramping down, while lab_status called it away (review of 0.3.61)."""
         out = []
         for spec in specs:
-            if spec.get_cmd is None and spec.name not in inst._last:
-                continue
             try:
-                v = inst.read(spec.name)
-                if v is not None and not isinstance(v, str) and spec.distance(v) > 0:
-                    out.append("%s.%s %s" % (inst.name, spec.name, spec.show(v)))
+                where = self.gate.place(inst, spec)   # None set: not set since Kelvin connected, no read-back
+                if where.set is not None and not isinstance(where.set, str) and where.away():
+                    out.append(where.said())
             except Exception:
                 continue
         return out
@@ -13930,11 +13969,13 @@ class LabRuntime:
                 v = inst.read(spec.name)
                 if v is None:
                     continue
+                unread = ""
                 try:
                     there = inst.read(spec.readback) if spec.readback and spec.ramp == "instrument" else None
-                except Exception:
-                    there = None   # its reading can't be read: by its set point, as before
-                if spec.distance(v) == 0 and not reading_away(spec, there):
+                except Exception as e:   # its reading can't be read: not known to be at safe, said so (gate.Place)
+                    there, unread = None, str(e).splitlines()[0][:100] if str(e) else type(e).__name__
+                where = place_of("%s.%s" % (name, spec.name), spec, v, there, unread)
+                if not where.away():
                     continue
                 switch = self.gate._switch_of(inst, spec)
                 state = self.gate._current(inst, switch) if switch is not None else None
@@ -13963,8 +14004,11 @@ class LabRuntime:
             text = "%s.%s %s" % (name, spec.name, spec.show(v))
             notes = []
             if spec.readback:
+                if where.unread:   # set to safe, maybe: a reading that can't be had is never taken for one at safe
+                    notes.append("%s can't be read now (%s)" % (spec.readback, where.unread))
                 try:
-                    notes.append("%s %s" % (spec.readback, inst.spec(spec.readback).show(inst.read(spec.readback))))
+                    if not where.unread:
+                        notes.append("%s %s" % (spec.readback, inst.spec(spec.readback).show(inst.read(spec.readback))))
                 except Exception:
                     pass
                 stuck = self.gate._no_rate(inst, spec)   # Bring to safe doesn't change a rate: say what does
@@ -14227,7 +14271,9 @@ class LabRuntime:
             there = latest(inst, spec.readback) if spec.readback and spec.ramp == "instrument" else None
             switch = self.gate._switch_of(inst, spec)
             state = latest(inst, switch.name) if switch is not None else None
-            if (spec.distance(v) == 0 and not reading_away(spec, there)) or \
+            # the gate's one rule (gate.Place); a reading Kelvin hasn't seen leaves the entry as it was said
+            if (not place_of("%s.%s" % (inst.name, spec.name), spec, v, there,
+                             "" if there is not None else "not seen").away()) or \
                     (state is not None and switch.distance(state) == 0):
                 continue
             head = "%s.%s %s" % (inst.name, spec.name, spec.show(v))
@@ -14513,19 +14559,9 @@ class LabRuntime:
                 if rule == "never":
                     never.append(key)
                 elif isinstance(rule, Allowed):
-                    spec = card.params[param]
-                    shown = "%s %s" % (key, rule.show(spec))
                     # a mounted device narrows it (gate.auto_verdict): the rule once quoted ±5 V for a gate its device
-                    # held to ±1.5 V, where auto mode went no further than ±0.375 V
-                    lim = inst.limits(param) if spec.numeric and param in inst.device_limits else None
-                    if lim is not None and rule.values is None and isinstance(spec.safe, (int, float)):
-                        f = cfg.auto_fraction
-                        lo = max(rule.lo, spec.safe - f * (spec.safe - lim[0]))
-                        hi = min(rule.hi, spec.safe + f * (lim[1] - spec.safe))
-                        shown += " (%s while the mounted device's limits hold: auto mode stays within %.0f%% of the " \
-                                 "way to them)" % ("%s … %s" % (spec.show(lo), spec.show(hi)) if lo <= hi
-                                                   else "nothing", 100 * f)
-                    ranges.append(shown)
+                    # held to ±1.5 V, where auto mode went no further than ±0.375 V (one wording: describe_instrument's)
+                    ranges.append("%s %s" % (key, self.gate.auto_range_words(inst, card.params[param], rule)))
         rule = ("drive changes, runs and queues go ahead without asking when every drive stays within %.0f%% of the way "
                 "from its safe value to its lab limit (a mounted device's, where tighter) and switches move at most "
                 "one step from safe; runs and queues "
@@ -14537,16 +14573,24 @@ class LabRuntime:
             rule += ". Own auto ranges: " + ", ".join(ranges)
         if never:
             rule += ". Never automatic: " + ", ".join(never)
-        return {"mode": "auto" if self.gate.auto else "ask", "fraction": cfg.auto_fraction, "rule": rule + "."}
+        if not self.pin_set():   # said where the person chooses, before they try (set_approval_mode refuses it)
+            rule += ". Auto mode needs the lab owner's PIN, and none is set (Settings → Instruments → Lab owner's PIN)"
+        return {"mode": "auto" if self.gate.auto else "ask", "fraction": cfg.auto_fraction, "rule": rule + ".",
+                "pin_set": self.pin_set()}
 
     def set_approval_mode(self, mode: str, by: str = "human", pin: Any = None) -> Dict[str, Any]:
         """Only the portal and the approval page call this; no agent tool can. It resets to ask on every start.
-        Turning auto mode on needs the owner's PIN when one is set (PermissionError); back to asking never does.
-        With roles, it is not for a trainee (accounts.LabRoles), and the owner is told when it goes on."""
+        Turning auto mode on needs the owner's PIN (PermissionError), and with none set it can't go on at all
+        (accounts.NoOwnerPin: the lab's owner decided so, 2026-12-23: anyone at the computer once turned it on);
+        back to asking never needs one. With roles, it is not for a trainee (accounts.LabRoles), and the owner is told
+        when it goes on."""
         if mode not in ("ask", "auto"):
             raise ValueError("mode must be ask or auto")
         if mode == "auto" and not self.gate.auto:
             self.not_for_trainees("Auto mode")
+            if not self.pin_set():
+                from ..accounts import NO_PIN_AUTO, NoOwnerPin
+                raise NoOwnerPin(NO_PIN_AUTO)
             self.owner_check(pin)
         if (mode == "auto") != self.gate.auto:
             self.gate.auto = mode == "auto"
@@ -14568,13 +14612,23 @@ class LabRuntime:
             if inst is None:   # the lab was loaded again with it renamed or taken out: its last readings go
                 continue
             row = []
+            # as lab_status stars them (the gate's one rule, gate.Place): a set point whose reading is still away is
+            # away, and so is that reading (a field set to 0 T at 1.95 T showed as at safe here)
+            ramps = {s.readback: s for s in inst.card.drives if s.readback and s.ramp == "instrument"}
             for pname, v in values.items():
                 spec = inst.card.params.get(pname)
                 if spec is None:
                     continue
                 bad = isinstance(v, str) and v.startswith("ERROR")
-                row.append({"name": pname, "value": "ERROR" if bad else spec.show(v),
-                            "away": (not bad) and spec.is_drive and spec.distance(v) > 0})
+                away = False
+                if not bad and spec.is_drive and v is not None:
+                    try:   # as the Lab panel's own rows have it (instruments)
+                        away = place_in("%s.%s" % (name, pname), spec, values).away()
+                    except (TypeError, ValueError):
+                        away = False
+                elif not bad and pname in ramps:
+                    away = reading_away(ramps[pname], v)
+                row.append({"name": pname, "value": "ERROR" if bad else spec.show(v), "away": away})
             status[name] = row
         parts: Dict[str, Callable[[], Any]] = {
             "pending": lambda: getattr(self.approver, "pending_list", lambda: [])(),

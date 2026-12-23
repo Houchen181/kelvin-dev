@@ -185,7 +185,10 @@ def test_the_digest_cites_each_run_with_what_it_found_and_says_what_bore_on_safe
     for _ in range(2):
         assert "done" in rt.run(IV)
     runs = rt.pick_runs(last=2)
-    rt.set_approval_mode("auto", by="Emeka")
+    from labharness.accounts import OwnerPin
+    rt.owner = OwnerPin(rt.data_dir.parent / "owner-home")   # auto mode needs the lab owner's PIN (2026-12-23)
+    rt.owner.set("2468")
+    rt.set_approval_mode("auto", by="Emeka", pin="2468")
     refused = rt.run("plan: too far\nsweep: {smu.V: {from: 0, to: 9, step: 3}}\nmeasure: [smu.I]\n")
     rt.bring_to_safe(by="Folake")
     said = rt.digest("7d")

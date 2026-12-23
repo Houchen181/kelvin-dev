@@ -397,9 +397,10 @@ class ApprovalServer:
                         return self._json(200, server.runtime.set_approval_mode(str(body.get("mode")),
                                                                                "human (approval page)",
                                                                                pin=body.get("pin")))
-                    except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin), or the lab's roles
-                        role = type(e).__name__ == "RoleRefused"
-                        return self._json(403, {"error": str(e)} if role else {"error": str(e), "pin": True})
+                    except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin), or the lab's roles; or
+                        # none set (accounts.NoOwnerPin): said, no PIN asked for
+                        said = type(e).__name__ in ("RoleRefused", "NoOwnerPin")
+                        return self._json(403, {"error": str(e)} if said else {"error": str(e), "pin": True})
                     except ValueError as e:
                         return self._json(400, {"error": str(e)})
                 if self.path == "/api/stop":

@@ -320,7 +320,11 @@ def test_without_roles_kelvin_is_as_before(tmp_path):
     assert rt.answer(entry["id"], True, "human (portal)")               # anyone's yes, as before
     t.join(5)
     assert result["yes"] and " with " not in request.note
-    assert rt.set_approval_mode("auto", "human (portal)")["mode"] == "auto"   # no PIN set: as before
+    from labharness.accounts import NoOwnerPin
+    with pytest.raises(NoOwnerPin, match="none is set"):   # no PIN set: auto mode can't go on (decided 2026-12-23)
+        rt.set_approval_mode("auto", "human (portal)")
+    rt.owner.set("2468")
+    assert rt.set_approval_mode("auto", "human (portal)", pin="2468")["mode"] == "auto"
 
 
 def test_with_roles_a_trainee_asks_an_operator(tmp_path):

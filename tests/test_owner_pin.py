@@ -59,8 +59,9 @@ def test_the_portal_asks_for_the_pin_before_anything_widens(tmp_path):
     h = {"X-Kelvin-Token": settings.access_key}
     with client:
         assert client.get("/api/owner-pin", headers=h).json() == {"set": False}
-        assert client.post("/api/mode", json={"mode": "auto"}, headers=h).json()["mode"] == "auto"   # none set
-        client.post("/api/mode", json={"mode": "ask"}, headers=h)
+        r = client.post("/api/mode", json={"mode": "auto"}, headers=h)   # none set: auto mode can't go on (2026-12-23)
+        assert r.status_code == 403 and r.json()["no_pin"] and "pin" not in r.json() and not rt.gate.auto
+        assert "Lab owner's PIN" in r.json()["error"]
         assert client.post("/api/owner-pin", json={"pin": "2468"}, headers=h).json() == {"set": True}
         r = client.post("/api/owner-pin", json={"pin": "1111"}, headers=h)          # not without the PIN
         assert r.status_code == 403 and r.json()["pin"]

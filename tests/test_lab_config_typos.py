@@ -153,7 +153,7 @@ watch:
 """, REG)
     assert cfg.instruments["smu"].limits == {"V": (-1.0, 1.0)} and len(cfg.interlocks) == 1 and cfg.watches
     assert set(TOP_KEYS) == {"lab", "instruments", "interlocks", "safe_actions", "watch", "auto_fraction",
-                             "observe_only", "names"}
+                             "auto_after_trip", "observe_only", "names"}
     assert set(ENTRY_KEYS) == {"card", "address", "trust", "limits", "rates", "guards", "auto", "connection", "vars",
                                "added_by"}
 

@@ -33,7 +33,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketClose
 
 from .._version import __version__
-from ..accounts import Accounts, LabRoles, OwnerPin, RoleRefused, cipher_for, has_legacy
+from ..accounts import Accounts, LabRoles, NoOwnerPin, OwnerPin, RoleRefused, cipher_for, has_legacy
 from ..configversions import ConfigVersions, widens as config_widens
 from .. import central, edition, expstore
 from ..homeboard import FILE as HOME_FILE, HomeBoard
@@ -758,8 +758,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             if not str(body.get("pin") or "").strip() and runtime.roles.on:
                 return error(409, "The lab has roles, and they change with the PIN: give no one a role first "
                                   "(Lab roles, below), then remove the PIN.")
-            try:
-                runtime.owner.set(body.get("pin"), body.get("old"))
+            try:   # removed, auto mode goes back to asking (it needs the PIN)
+                runtime.set_owner_pin(body.get("pin"), body.get("old"), person(request))
             except ValueError as e:
                 return JSONResponse({"error": str(e), "pin": True}, status_code=403 if runtime.owner.is_set else 400)
             runtime.gate.log.write("owner_pin", by=person(request), account=runtime.user,
@@ -4386,6 +4386,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                     str(body.get("mode")), "human (portal)", pin=body.get("pin"))))
             except RoleRefused as e:   # the lab's roles: not a trainee's, PIN or not
                 return JSONResponse({"error": str(e), "role": "trainee"}, status_code=403)
+            except NoOwnerPin as e:   # none set: said, never a PIN asked for that nothing could match
+                return JSONResponse({"error": str(e), "no_pin": True}, status_code=403)
             except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin)
                 return JSONResponse({"error": str(e), "pin": True}, status_code=403)
             except ValueError as e:
