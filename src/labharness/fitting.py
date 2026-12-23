@@ -600,20 +600,36 @@ def _with_irf(np: Any, t: Any, t0: float, tau: float, fwhm: float) -> Any:
 
 
 def _irf_guess(np: Any, x: Any, y: Any, two: bool) -> Dict[str, float]:
-    k = int(np.argmax(np.abs(y - _median(np, y[: max(2, y.size // 10)]))))
-    base = _median(np, y[: max(2, k // 2)]) if k > 3 else float(y.min())
-    peak = float(y[k] - base)
-    rise = np.flatnonzero((y[:k + 1] - base) * np.sign(peak or 1) < abs(peak) / 2)
-    t_half = float(x[rise[-1]]) if rise.size else float(x[0])
-    fwhm = max(2 * (float(x[k]) - t_half), 2 * _step(np, x))
-    tail = slice(k, y.size)
-    _, _, tau = _decay_guess(np, x[tail] - x[k], y[tail])
-    g = {"y0": base, "t0": t_half + fwhm / 4, "irf": fwhm}
-    if two:
-        g.update(A1=0.7 * peak, tau1=tau * 1.5, A2=0.3 * peak, tau2=max(tau / 5, fwhm / 4))
-    else:
-        g.update(A=peak, tau=tau)
-    return g
+    """Where a decay convolved with the instrument response starts: for each sign the transient could have, its
+    extreme (on the curve averaged over a few points), the level before it as the baseline, the rise's halfway point
+    for t0 and irf and the tail's 1/e for tau; of the two, the start whose curve leaves less behind. The extreme was
+    the point farthest from the median of the trace's first tenth: a scan with 4 % of it before time zero had the peak
+    and the decay's start in that tenth, and the fit started from a step down at the trace's far end ("tau is not
+    determined", Kenji)."""
+    smooth = _smooth(np, y, max(1, y.size // 100))
+    best: Optional[Tuple[float, Dict[str, float]]] = None
+    for sign in (1.0, -1.0):
+        k = int(np.argmax(sign * smooth))
+        base = _median(np, y[: max(2, k // 2)]) if k > 3 else float(y.min() if sign > 0 else y.max())
+        peak = float(y[k] - base)
+        rise = np.flatnonzero((y[:k + 1] - base) * np.sign(peak or 1) < abs(peak) / 2)
+        t_half = float(x[rise[-1]]) if rise.size else float(x[0])
+        fwhm = max(2 * (float(x[k]) - t_half), 2 * _step(np, x))
+        tail = slice(k, y.size)
+        _, _, tau = _decay_guess(np, x[tail] - x[k], y[tail])
+        g = {"y0": base, "t0": t_half + fwhm / 4, "irf": fwhm}
+        if two:
+            g.update(A1=0.7 * peak, tau1=tau * 1.5, A2=0.3 * peak, tau2=max(tau / 5, fwhm / 4))
+            parts = [(g["A1"], g["tau1"]), (g["A2"], g["tau2"])]
+        else:
+            g.update(A=peak, tau=tau)
+            parts = [(peak, tau)]
+        curve = base + sum(a * _with_irf(np, x, g["t0"], t, fwhm) for a, t in parts)
+        with np.errstate(all="ignore"):
+            cost = float(np.sum((curve - y) ** 2))
+        if best is None or (math.isfinite(cost) and not cost >= best[0]):
+            best = (cost, g)
+    return best[1]
 
 
 def _exp_irf() -> Model:

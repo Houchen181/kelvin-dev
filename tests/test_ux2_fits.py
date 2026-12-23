@@ -101,3 +101,36 @@ def test_a_fits_residuals_sit_under_its_points():
     lefts = [op[1][0][0] for op in ops if op[0] == "line" and op[2] == AXIS and len(op[1]) == 2 and
              op[1][0][0] == op[1][1][0] and abs(op[1][1][1] - op[1][0][1]) > 40]
     assert len(lefts) == 2 and lefts[0] == lefts[1], lefts
+
+# ------------------------------------------------------------------ F001, F010: exp_irf's start on a pump-probe scan
+
+
+def pump_probe(sign=1.0, start=24.7, seed=7):
+    """Kenji's old-setup scan: stage position in mm (6.6713 ps per mm), t0 at 25.000 mm, tau 8.5 ps (1.274 mm), the
+    IRF 0.35 ps FWHM, 12 µV on 0.2 µV with 0.3 µV of noise, from `start` to 32.5 mm every 25 µm (from 24.7: 4 % of
+    the scan before time zero)."""
+    from math import erfc
+    x = np.round(np.arange(start, 32.5 + 1e-9, 0.025), 4)
+    s, tau = 0.35 / (2 * math.sqrt(2 * math.log(2))), 8.5
+    t = (x - 25.0) * 6.6713
+    y = np.array([6.0 * math.exp(s * s / (2 * tau * tau) - ti / tau) * erfc((s * s / tau - ti) / (s * math.sqrt(2)))
+                  for ti in t])
+    return x, sign * y + 0.2 + np.random.default_rng(seed).normal(0, 0.3, x.size)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_exp_irf_starts_from_the_transient_with_little_negative_delay(sign):
+    """fit_run exp_irf on scan1.x against stage_position: 'FAILED: tau is not determined by the data (4 ±
+    25615035536 Gm)', A = -5.95 µV (a step down), irf 1.65 mm. The start's baseline was the median of the scan's first
+    tenth, which took in the peak and the decay's start; the largest excursion from it was the scan's far end."""
+    x, y = pump_probe(sign)
+    m = fitting.MODELS["exp_irf"]()
+    r = fitting.fit(m, x, y, x_unit="mm", y_unit="µV")
+    v = {p["name"]: (p["value"], p["error"]) for p in r["params"]}
+    assert r["failed"] is None, fitting.fit_text(r)
+    assert abs(v["tau"][0] - 8.5 / 6.6713) < 4 * v["tau"][1], v["tau"]
+    assert abs(v["t0"][0] - 25.0) < 0.01 and v["A"][0] * sign > 11, (v["t0"], v["A"])
+    # a scan with most of it before time zero starts as well
+    x, y = pump_probe(sign, start=20.0)
+    r = fitting.fit(m, x, y, x_unit="mm", y_unit="µV")
+    assert r["failed"] is None and abs(r["params"][2]["value"] - 1.274) < 0.1, fitting.fit_text(r)
