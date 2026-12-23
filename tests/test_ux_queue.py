@@ -100,10 +100,11 @@ def test_a_queued_script_item_takes_drives_as_run_script_does(lab, folder, tmp_p
         wait_until(lambda: rt.queue.state != "running", 60)
     finally:
         done.set()
-    queue_card, own, again = asked[0], asked[1], asked[2:]
-    assert "#2 open.py: a script: it asks you itself when it starts, as a person approves each run of the lab's own " \
-           "scripts; its card asks for smu.V 0 … 3 V (drives given), and more asks again" in queue_card, queue_card
-    assert "smu.V: now 0 V, the script uses 0 … 3 V" in own and "anywhere within its limits" not in own, own
+    # the queue's card approves the script for this queue run with the drives given (0.3.62: it no longer asks its
+    # own card as it starts); a value beyond them asks again as the script sets it
+    queue_card, again = asked[0], asked[1:]
+    assert "#2 open.py: smu.V: now 0 V, the script uses 0 … 3 V, as asked (drives)" in queue_card, queue_card
+    assert "anywhere within its limits" not in queue_card, queue_card
     assert again and "4 V" in again[0], asked                                 # beyond them: asked again, as it came
     assert [i.status for i in rt.queue.items] == ["done", "done"], [(i.name, i.message) for i in rt.queue.items]
 

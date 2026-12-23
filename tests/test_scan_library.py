@@ -255,12 +255,15 @@ def test_the_queue_runs_a_script_item_which_asks_for_itself(tmp_path, scripts):
     assert "without the script it couldn't rehearse" in rehearsed and rt.queue.state == "idle", rehearsed
     assert "#1 sweep.py: not rehearsed: sweep.py doesn't use kelvin.lab" in rehearsed, rehearsed   # and why not
     started = rt.queue_start()
-    assert started.startswith("queue started: 1 script"), started   # nothing for the queue's own card
+    assert started.startswith("queue started: 1 script"), started
     finish(rt)
     (item,) = rt.queue.items
     assert item.status == "done", item.message
+    # one approval: the queue's at its start, for the script as its file is then and the values it runs with (0.3.62)
     (request,) = rt.gate.approver.requests
-    assert request.title == "Run script sweep.py?" and "VMAX = 0.6 (the script has 0.4)" in request.items[0]
+    assert request.title.startswith("Run the queue: 1 script"), request.title
+    assert any(i.startswith("#1 sweep.py: as its file is now (sha256 ") and
+               i.endswith("; with VMAX = 0.6 (the script has 0.4)") for i in request.items), request.items
     meta = rundata.meta(rt._run_dir(item.run_id))
     assert meta["queue"]["position"] == 1 and meta["queue"]["note"] == "the usual check"
     (entry,) = rt.library_view()["scripts"]
@@ -278,7 +281,7 @@ def test_the_queues_card_says_its_script_asks_for_itself_and_where_it_pauses(tmp
     (card,) = rt.gate.approver.requests
     assert card.title.startswith("Run the queue: 1 scan and 1 script"), card.title
     text = "\n".join(card.items)
-    assert "#2 sweep.py: a script: it asks you itself when it starts" in text
+    assert "#2 sweep.py: as its file is now (sha256 " in text   # approved here, for this queue run (0.3.62)
     assert "The queue pauses after #2 sweep.py" in text and "up to there" in text
     assert "plan uses 0 … 200 mV" in text and "0 … 5 V" not in text   # the scan behind the pause isn't on it
     assert [i.status for i in rt.queue.items] == ["waiting"] * 3
@@ -330,8 +333,10 @@ def test_a_version_runs_the_script_as_it_ran_then(tmp_path, scripts):
     kept = yaml.safe_load(rundata.load(old_dir, with_rows=False).plan_text)
     was = yaml.safe_load(rundata.load(rt._run_dir(then), with_rows=False).plan_text)
     assert kept["version"] == then and kept["sha256"] == was["sha256"] and kept["params"] == {"VMAX": 0.6}
-    assert "as it ran in run %s" % then in rt.gate.approver.requests[1].items[0]
-    assert "as it ran in run" not in rt.gate.approver.requests[2].items[0]
+    card = rt.gate.approver.requests[1]   # the queue's, approving both for this queue run (0.3.62)
+    assert card.title.startswith("Run the queue: 2 scripts"), card.title
+    assert "as it ran in run %s" % then in next(i for i in card.items if i.startswith("#1 ")), card.items
+    assert "as it ran in run" not in next(i for i in card.items if i.startswith("#2 ")), card.items
     (entry,) = [e for e in rt.library_view()["scripts"] if e["name"] == "sweep.py"]
     assert entry["count"] == 3 and entry["changed"] is False     # its last run read the file as it is now
 

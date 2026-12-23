@@ -624,6 +624,30 @@ def fingerprint(text: str) -> str:
     return hashlib.sha256(text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")).hexdigest()
 
 
+def script_hashes(prep: "Prepared") -> Dict[str, str]:
+    """The SHA-256 of what a run of this script runs, each file by name: "" its own text as it was read for this run
+    (fingerprint: the file's, a notebook's code, a version's run's text; what a card showed is what is hashed), and
+    each of the lab's modules it imports beside it (a package's module: every file of its package), by its path from
+    the script's folder, its bytes. A queue's approval names them, and a run under it goes ahead only while each is
+    the same (the owner's decision, 2026-12-23: a script approved for the night by its exact file). A file that can't
+    be read is "unreadable"."""
+    out: Dict[str, str] = {"": fingerprint(prep.original)}
+    package = _package_of(prep.module, prep.home)
+    files: List[Path] = []
+    for m in ([package] if package is not None else []) + _local_modules(prep.path, prep.source, prep.home):
+        files += [f for f in (package_files(m)[0] if m.is_dir() else [m]) if not _same_path(f, prep.path)]
+    for f in files[:MAX_PACKAGE]:
+        try:
+            name = f.relative_to(prep.folder).as_posix()
+        except ValueError:
+            name = f.name
+        try:
+            out[name] = hashlib.sha256(f.read_bytes()).hexdigest()
+        except OSError:
+            out[name] = "unreadable"
+    return out
+
+
 def source_of(path: Path) -> str:
     """The script's text as Python (a notebook's code cells in order, its % and ! lines left out). A .py file is
     read as Python reads it: in the encoding its coding line names (# -*- coding: gbk -*-), else UTF-8."""
@@ -2720,10 +2744,14 @@ class ScriptRun:
                  allowed: Set[str], meta: Optional[Dict[str, Any]] = None, folder: Any = None,
                  busy: Optional[Callable[[str], None]] = None,
                  progress: Optional[Callable[[Dict[str, Any]], None]] = None, rehearsal: bool = False,
-                 since: Optional[int] = None):
+                 since: Optional[int] = None, queued: bool = False):
         self.gate, self.lab, self.prep = gate, gate.lab, prep
         # a rehearsal on the simulated lab (rehearse): nothing outside it, in a folder of its own, its waits skipped
         self.rehearsal = rehearsal
+        # its grants are a queue's approval, given at the queue's start for the night, with nobody watching: they stand
+        # as the queue's do (gate.standing), so a drive whose instrument has an alarm nobody has said Got it to asks a
+        # person meanwhile, as a queue's scan does (gate.alarm_open), and so does an action read ahead
+        self.queued = queued
         # the gate's stops as they were when the run was asked for (the tool's call, the queue picking it): a Stop
         # since then, while it was approved or while it was starting, stops it, or it never starts. None: as execute()
         # begins
@@ -3480,9 +3508,12 @@ class ScriptRun:
         name, act = self._key(msg)
         inst = self._named(name)
         key = "%s.%s" % (name, act)
-        # an action read ahead is approved with the run, but never while it stops
+        # an action read ahead is approved with the run, but never while it stops, nor under a queue's approval while
+        # its instrument has an alarm nobody has said Got it to (gate.alarm_open)
+        covered = key in self.prep.found.actions and not self.stopping and \
+            not (self.queued and self.gate.alarm_open(inst))
         with self._quiet(), self._asking(name, "does %s" % key):
-            r = self.gate.act(name, act, in_plan=key in self.prep.found.actions and not self.stopping)
+            r = self.gate.act(name, act, in_plan=covered)
         self._log(instrument=name, key=key, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message)
         if not r.ok:
             raise _Refuse(r.message, stop=r.action in STOPS)
@@ -3936,7 +3967,8 @@ class ScriptRun:
         conns: Dict[socket.socket, _Conn] = {}
         out = _Output(output_path)
         job: Optional[_Job] = None
-        approved = gate.preapproved(self.grants)   # what the person approved holds for the whole run
+        # what the person approved holds for the whole run; a queue's approval as the queue's does
+        approved = gate.standing(self.grants) if self.queued else gate.preapproved(self.grants)
         approved.__enter__()
         try:
             proc = None

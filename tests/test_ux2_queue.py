@@ -182,8 +182,8 @@ def test_the_queues_dry_run_rehearses_its_scripts_and_says_each_items_time(lab, 
     rt.gate.approver = ScriptedApprover([False])
     assert rt.queue_start().startswith("declined")                                  # its card says why each asks
     card = "\n".join(rt.gate.approver.requests[0].items)
-    assert "#1 iv_gate.py: a script: it asks you itself when it starts, as a person approves each run of the lab's " \
-           "own scripts; its card asks for smu.V 0 … 2 V (drives given), and more asks again" in card, card
+    # each script approved here for this queue run (0.3.62), with the range its drives give
+    assert "#1 iv_gate.py: smu.V: now 0 V, the script uses 0 … 2 V, as asked (drives)" in card, card
     assert "can't be rehearsed" not in card, card
 
 

@@ -97,6 +97,10 @@ STILL_CLOSING = "(an earlier closing, still under way)"   # close_instruments' a
 # a queue card's word on open alarms (gate.alarm_open): its approval doesn't cover an instrument with one
 ALARM_UNCOVERED = ("While an instrument has an alarm nobody has said Got it to (a guard's trip, an interlock, a wait "
                    "that gave up, a watch that acted), this approval doesn't cover its changes: each asks a person first")
+# a queue card's one line on the lab's scripts it approves for that queue run (the owner's decision, 2026-12-23)
+QUEUE_SCRIPTS = ("The lab's own scripts below: your yes runs each in this queue run without asking again while its "
+                 "file stays as it is now (its sha256 below) and its drives stay within its ranges below; a change, or "
+                 "more, asks again, and unanswered the queue pauses there")
 MAX_CONFIG_CHARS = 30000   # of the lab config shown at once; an instrument's own entry is always shown whole
 SETUP_STEPS = ("connecting", "scanning", "drafting", "reading")   # the instrument setup at work (autosetup.py)
 # a rehearsal is never a run (field tests: run_plan with dry_run: true went on to run for real)
@@ -1140,6 +1144,9 @@ class LabRuntime:
         # asking chat's project's rules allow: an Ask, or ValueError with why not; None outside the Kelvin app
         self.vi_model: Optional[Callable[[str, Dict[str, Any]], Callable[[str, str], Tuple[str, str]]]] = None
         self._queue_covered: Dict[str, int] = {}   # queue item -> the experiment's version its approval covered
+        # queue item -> what a person approved of that script at the queue's start, for that queue run only: its files'
+        # sha256, its drives' ranges, who (_script_preapproval); used once, as it starts (_queue_cover)
+        self._queue_scripts: Dict[str, Dict[str, Any]] = {}
         self.manuals_found: Dict[str, Dict[str, Any]] = {}  # by VISA resource: the manual found while writing a card
         self.fetch_url: Optional[Callable[[str], bytes]] = None   # read_web_page and save_manual (profiles.http_get)
         # the app's part when Kelvin changes the lab itself ("added" an instrument, "switched" one on): keep it in
@@ -6313,7 +6320,7 @@ class LabRuntime:
         from ..forecast import action_of   # an on_abort action is the card's, not a drive's value
         out: Dict[str, List[Any]] = {}
         for item in items:
-            if item.kind == "script":   # a script asks its own approval when it starts; an approved experiment's
+            if item.kind == "script":   # a script's ranges are its own (_script_preapproval); an approved experiment's
                 covered = self._covered_item(item)   # version is covered as a scan is, its drives with the queue's
                 for key, vals in (covered[0].drive_values(self.lab)[0] if covered else {}).items():
                     out.setdefault(key, []).extend(vals)
@@ -6591,7 +6598,8 @@ class LabRuntime:
 
     @_lookups_kept
     def queue_start(self, by: str = "agent", dry_run: bool = False) -> str:
-        """Check every waiting item, ask a person once for every drive range, then run the queue in the background.
+        """Check every waiting item, ask a person once for every drive range and for its scripts (each by its file's
+        sha256 and its ranges, for this queue run: _script_preapproval), then run the queue in the background.
         Returns at once after the approval; queue_show follows it. dry_run: only a rehearsal of the whole queue in
         order on the simulated lab (how long it takes, what would fail); the queue does not start. The queue pauses
         after an item marked then_pause, so its approval covers the items up to that one, and that start runs those
@@ -6671,6 +6679,7 @@ class LabRuntime:
                     return ("the queue did not start: %s before it started. Ask them before starting it again."
                             % self.stop_said())
                 self.gate.queue_actions = got["actions"]   # its scans do these, not asking again
+                self._queue_scripts = dict(got.get("scripts") or {})   # this queue run's, never an earlier one's
                 self.queue_started_by = getattr(self.viewer, "chat", None) if by != "human" else None
                 self.queue.state, self.queue.reason = "running", ""
                 self.queue.save()
@@ -6728,21 +6737,45 @@ class LabRuntime:
             return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8]))}
         duration = forecast.seconds or None
         title = "Run the queue: %s%s" % (self._queue_counts(items), forecast.duration())
-        if lines or starting or running or every:   # an on_abort's alone, too: never granted unshown
+        # the lab's scripts a person approves here for this queue run, each by its files' sha256 and its ranges over
+        # the night (the owner's decision, 2026-12-23): an overnight queue stopped at its first script, which asked
+        # a person as it started, nobody there to answer (Alex, round 3)
+        pre: Dict[str, Dict[str, Any]] = {}
+        scripts = []
+        for n, i in enumerate(items, 1):
+            if i.kind != "script":
+                continue
+            c = self._covered_item(i)
+            if c is not None:
+                scripts.append(self._item_line(n, i, (
+                    "the lab's experiment %s, version %d, approved: this approval covers it, as it covers a "
+                    "scan%s%s" % (c[1].name, c[1].number, ", rehearsed with the queue" if self.gate.auto else "",
+                                  self._drives_given(i, covered=True)))))
+                continue
+            try:
+                kept = self._kept_version(load_script_item(i.text).path)
+                found = None if kept is not None else self._script_preapproval(i)
+            except (PlanError, KeyError, OSError, ValueError) as e:   # it changed meanwhile: asked as it starts
+                scripts.append(self._item_line(n, i, "a script: it asks you itself when it starts (%s)" % (
+                    e.args[0] if e.args else e)))
+                continue
+            if found is None:   # a new version of one of the lab's experiments: a person approves it once, as it runs
+                scripts.append(self._item_line(n, i, "version %d of the lab's experiment %s is new: it asks you itself "
+                                                     "when it starts, as a person approves a new version once"
+                                                     % (kept.number, kept.name)))
+                continue
+            if self.gate.auto and found["own"]:   # one of Kelvin's own: auto mode judges it as it starts, as ever
+                scripts.append(self._item_line(n, i, "one of Kelvin's own scripts: auto mode judges it when it starts, "
+                                                     "as it judges run_script's, and runs it fenced; else it asks you "
+                                                     "then%s" % self._drives_given(i)))
+                continue
+            if not pre:   # what a yes does for each, said once (three scripts said it three times: F095's class)
+                scripts.append(QUEUE_SCRIPTS)
+            pre[i.id] = found
+            scripts += self._preapproval_lines(n, i, found)
+        if lines or starting or running or every or pre:   # an on_abort's alone, too: never granted unshown
             going_on = ["If an item fails, the queue goes on to the next (on a failure: continue); a stop, a "
                         "guard trip or an interlock still pauses it"] if self.queue.on_error == "continue" else []
-            scripts = []
-            for n, i in enumerate(items, 1):
-                if i.kind == "script":
-                    c = self._covered_item(i)
-                    scripts.append(self._item_line(n, i, (
-                        "the lab's experiment %s, version %d, approved: this approval covers it, as it covers a "
-                        "scan%s%s" % (c[1].name, c[1].number, ", rehearsed with the queue" if self.gate.auto else "",
-                                      self._drives_given(i, covered=True)))
-                        if c else "a script: it asks you itself when it starts, as a person approves each run of the "
-                                  "lab's own scripts%s%s" % (
-                            ", unless it is one of Kelvin's own and auto mode covers it then, fenced, as it covers "
-                            "run_script's" if self.gate.auto else "", self._drives_given(i))))
             pause = ["The queue pauses after %s" % self._item_line(len(items), items[-1])] \
                 if items[-1].then_pause else []
             first = ["These were added to the queue, or changed, after it was approved: it waits for your answer "
@@ -6775,6 +6808,10 @@ class LabRuntime:
                 if running:   # nothing watches inside a technique: a person approves it
                     covered, why = False, why + ["its scans run %s, which drive the sample on the instrument's "
                                                  "own clock" % ", ".join(running)]
+                if pre:   # a person approves each run of the lab's own scripts: here, once for this queue run
+                    covered, why = False, why + ["%s: a person approves %s run, here for this queue run" % (
+                        ", ".join(self._item_line(n, i) for n, i in enumerate(items, 1) if i.id in pre),
+                        "its" if len(pre) == 1 else "each one's")]
                 if covered:
                     with self.gate.acting_as(asker):
                         self.gate.auto_approve(request, why)
@@ -6789,6 +6826,10 @@ class LabRuntime:
                 note = " (%s)" % request.note if request.note else ""
                 self.gate.log.write("queue_declined", by=by)
                 return {"ok": False, "said": "declined: %s%s" % (said, note)}
+            who = request.note[len("approved by "):].rsplit(" at ", 1)[0] \
+                if request.note.startswith("approved by ") else self._person()   # who said yes, and from where
+            for found in pre.values():
+                found["by"] = who
         cut = stopped("before they ran" if again else "before it started")   # while its card waited (a phone's yes)
         if cut:
             return cut
@@ -6797,7 +6838,83 @@ class LabRuntime:
             if c is not None:
                 self._queue_covered[item.id] = c[1].number
         return {"ok": True, "grants": grants, "actions": frozenset(starting) | frozenset(running), "title": title,
-                "duration": duration}
+                "duration": duration, "scripts": pre}
+
+    def _script_preapproval(self, item: Item) -> Dict[str, Any]:
+        """What a person approves of a queued script at the queue's start, for that queue run (the owner's decision,
+        2026-12-23): its files as they are now (scriptrun.script_hashes) and its drives' ranges over the whole night,
+        wherever the drive is when it starts (scriptrun.approval, whole_path: the range its own settings give, or its
+        drives:, which an edit of the item changes, and asks again). Worked out apart from the queue's own approval
+        (an item added meanwhile is asked about under it), with the card's lines. {name, hashes, grants, lines,
+        problems, unknown, libraries, own}. Raises what _prepare_script raises."""
+        from .. import scriptrun
+        spec = load_script_item(item.text)
+        prep = self._prepare_script(spec.path, spec.params, spec.args, spec.drives, version=spec.version,
+                                    python=spec.python, action=spec.action)
+        with self.gate.standing({}):   # its own ranges, never the queue's scans' standing in for them
+            request, grants, problems = scriptrun.approval(self.gate, prep, whole_path=True)
+        return {"name": prep.name, "hashes": scriptrun.script_hashes(prep), "grants": grants, "lines": request.items,
+                "problems": problems, "unknown": sorted(prep.found.unknown), "libraries": sorted(prep.found.libraries),
+                "own": prep.own is not None, "outside": item.outside, "version": prep.version}
+
+    def _preapproval_lines(self, n: int, item: Item, found: Dict[str, Any]) -> List[str]:
+        """A script's lines on the queue's card (after QUEUE_SCRIPTS, said once): its file as approved (its sha256)
+        with what changes for its run (values, arguments, a run's version), then its own card's lines, each named by
+        its place; the Python it runs with is check_script's (a whole path once came on every script's lines)."""
+        lines = list(found["lines"])
+        head = lines.pop(0) if lines and lines[0].startswith(found["name"] + " runs with ") else ""
+        own = head.split("; ", 1)[1] if "; " in head else ""   # with VMAX = 1.0; arguments; as it ran in run ...
+        first = ("sha256 %s of the text it ran then" if found.get("version") else "as its file is now (sha256 %s)") \
+            % found["hashes"][""][:8] + ("; " + own if own else "")
+        if found.get("outside"):
+            first += "; a chat queued it after it read text from outside the lab (%s)" % found["outside"]
+        out = [self._item_line(n, item, first)] + [self._item_line(n, item, line) for line in lines]
+        out += [self._item_line(n, item, "would be refused now: %s; checked again as it starts" % p)
+                for p in found["problems"]]
+        return out
+
+    def _queue_cover(self, prep: Any, grants: Dict[str, Allowed], approved: Dict[str, Any]) -> Tuple[List[str], str]:
+        """Whether a person's approval of this script at the queue's start covers its run now (the owner's decision,
+        2026-12-23): its files the very ones approved (sha256), every range it would ask for inside the approved one,
+        nothing it opens past the gate that wasn't named, and no alarm nobody has said Got it to on an instrument it
+        drives (as for a queue's scan: gate.alarm_open). (the record's words of that approval, ""), or ([], why not:
+        then its own card asks, and unanswered the queue pauses)."""
+        from .. import scriptrun
+        why: List[str] = []
+        now = scriptrun.script_hashes(prep)
+        then = approved.get("hashes") or {}
+        if now.get("") != then.get(""):
+            why.append("%s changed since the queue's approval (sha256 %s then, %s now)" % (
+                prep.name, str(then.get(""))[:8], str(now.get(""))[:8]))
+        moved = sorted(k for k in set(now) | set(then) if k and now.get(k) != then.get(k))
+        if moved:
+            why.append("what it imports beside it changed since the queue's approval: %s" % ", ".join(moved[:5]))
+        given = approved.get("grants") or {}
+        for key, allowed in grants.items():
+            spec = self._spec(key)
+            ok = given.get(key)
+            inside = ok is not None and (
+                allowed.values <= ok.values if allowed.values is not None and ok.values is not None else
+                allowed.values is None and ok.values is None and ok.covers(allowed.lo) and ok.covers(allowed.hi))
+            if not inside:
+                why.append("%s %s is beyond the queue's approval (%s)" % (
+                    key, allowed.show(spec), ok.show(spec) if ok is not None else "nothing for %s" % key))
+        new = [a for a in prep.found.unknown if a not in (approved.get("unknown") or [])] + \
+            [m for m in prep.found.libraries if m not in (approved.get("libraries") or [])]
+        if new:
+            why.append("it reaches %s, which the queue's approval didn't name" % ", ".join(new))
+        drives = {k.split(".")[0] for k in list(given) + list(prep.found.drives) + list(prep.found.open)
+                  + list(prep.found.actions)}
+        for name in sorted(drives):
+            inst = self.lab.instruments.get(name)
+            opened = self.gate.alarm_open(inst) if inst is not None else None
+            if opened:
+                why.append(opened)
+        if why:
+            return [], "; ".join(why)
+        shown = "; ".join("%s %s" % (k, a.show(self._spec(k))) for k, a in given.items()) or "no drive away from safe"
+        return ["approved for this queue run by %s: %s sha256 %s, %s" % (
+            approved.get("by") or "a person", prep.name, str(now.get(""))[:8], shown)], ""
 
     def _stopping_words(self) -> str:
         """What a stopping queue still waits for, in words: its item's exchange with an instrument that hasn't come back
@@ -6986,6 +7103,7 @@ class LabRuntime:
                     self.queue_heard(item, message)
                 except Exception:
                     pass
+        self._queue_scripts = {}   # what a person approved of its scripts was for this queue run only
         done = sum(1 for i in q.items if i.status == "done")
         self.gate.log.write("queue_end", by=by, state=q.state, reason=q.reason, done=done)
         # the morning's account, from the record alone: done, stopped part-way with its data, not run, every alarm
@@ -7040,6 +7158,7 @@ class LabRuntime:
         if got["ok"]:
             with q.lock:
                 self.gate.queue_actions = self.gate.queue_actions | got["actions"]
+                self._queue_scripts.update(got.get("scripts") or {})
             self.gate.log.write("queue_approved", by=by, items=len(items))
             return got
         with q.lock:
@@ -7199,12 +7318,13 @@ class LabRuntime:
 
     @_lookups_kept
     def _queue_script(self, item: Item, position: int, gen: int, by: str = "agent") -> Tuple[bool, str]:
-        """A script item, run as run_script runs one: a person approves each run of the lab's own scripts, so it asks
-        one as it starts (the queue's approval doesn't cover it), unless it is one of Kelvin's own and auto mode covers
-        it as it covers run_script's run, fenced (_auto_judged; never one a chat queued after it read text from outside
-        the lab: its item's outside), and its run records its place in the queue. gen: the stop generation when the
-        queue picked it (a stop since then, or while its card waited, is a stop, not a failure). by: who started the
-        queue, its run's operator."""
+        """A script item, run as run_script runs one: a person approves each run of the lab's own scripts, here at the
+        queue's start for this queue run (_script_preapproval), so it runs without asking while its files and ranges
+        are what they approved (_queue_cover), else it asks one as it starts; one of Kelvin's own in auto mode may be
+        covered as auto mode covers run_script's run, fenced (_auto_judged; never one a chat queued after it read text
+        from outside the lab: its item's outside); its run records its place in the queue. gen: the stop generation
+        when the queue picked it (a stop since then, or while its card waited, is a stop, not a failure). by: who
+        started the queue, its run's operator."""
         from .. import scriptrun
         q = self.queue
         try:
@@ -7220,7 +7340,8 @@ class LabRuntime:
         text, report = self._script_run(prep, lambda t: t, {"operator": by, "queue": {
             "item": item.id, "position": position, "note": item.note}}, told=False, queued=queued, since=gen,
             ready=lambda: q.mark(item, "running"),   # running once its preflight passed, as a plan is
-            outside=item.outside)   # queued by a chat that had read text from outside the lab: never auto mode's
+            outside=item.outside,   # queued by a chat that had read text from outside the lab: never auto mode's
+            approved=self._queue_scripts.pop(item.id, None))   # a person's yes at the queue's start, once
         stopped = self.gate.stop_generation != gen
         if report is None:   # refused, declined or not ready: it never started
             q.mark(item, "stopped" if stopped else "failed", text[:300])
@@ -10943,11 +11064,15 @@ class LabRuntime:
 
     def _script_run(self, prep: Any, mark: Callable[[str], str], extra: Optional[Dict[str, Any]] = None,
                     told: bool = True, queued: bool = False, since: Optional[int] = None,
-                    ready: Optional[Callable[[], None]] = None, outside: Optional[str] = None) -> Tuple[str, Any]:
+                    ready: Optional[Callable[[], None]] = None, outside: Optional[str] = None,
+                    approved: Optional[Dict[str, Any]] = None) -> Tuple[str, Any]:
         """A prepared script, run after its one approval: (the answer, its ScriptReport; None when it never started:
         refused, declined, stopped, or an instrument it opens not ready). extra: more for its run's record (its place
         in the queue). told: a notice when it ends (a queue's account says it at the end instead). queued: an approved
-        version of one of the lab's experiments the queue's approval covered, which runs without asking again. In
+        version of one of the lab's experiments the queue's approval covered, which runs without asking again.
+        approved: what a person approved of this script at the queue's start, for that queue run
+        (_script_preapproval): it runs without asking while that covers it (_queue_cover), granted the ranges approved,
+        which stand as the queue's do (an alarm meanwhile asks again); else its card asks, saying why first. In
         auto mode an approved version is rehearsed first and covered as a plan is (_auto_experiment), and one of
         Kelvin's own scripts, as it saved it, is covered as a plan is by what reading it ahead found (_auto_judged:
         its drives low-risk, nothing past the gate, nothing outside read: outside, a queue item's own mark) and runs
@@ -11000,7 +11125,16 @@ class LabRuntime:
                         "save it as a new version (save_experiment)" % (kept.name, kept.number)), None
             self._kept_card(kept, prep, request)
         covered: List[str] = []
-        if queued and kept is not None and kept.approved:
+        by_queue = ""   # a person's yes at the queue's start that covers this run, in the record's words
+        if approved is not None and kept is None:
+            yes, why_not = self._queue_cover(prep, grants, approved)
+            if yes:
+                by_queue, grants = yes[0], dict(approved.get("grants") or {})   # what they approved, no more
+            else:   # said first: the phone's notice shows the first line
+                request.items.insert(0, "The queue's approval at its start doesn't cover this run: %s" % why_not)
+        if by_queue:
+            pass
+        elif queued and kept is not None and kept.approved:
             covered = ["the queue's approval covers it: an approved version of the lab's experiment %s" % kept.name]
         elif gate.auto and kept is not None and kept.approved:
             ok, why = self._auto_experiment(prep, grants, since)
@@ -11024,7 +11158,11 @@ class LabRuntime:
         said = stopped("while it was read and checked")   # its card is never shown after a Stop
         if said:
             return said, None
-        if covered:
+        if by_queue:   # a person's yes, given at the queue's start: the record says whose, for which file and ranges
+            request.note = by_queue
+            gate.log.write("ask", by=gate._who(), request=str(request), answer="approved", note=by_queue,
+                           **gate._logged({}))
+        elif covered:
             gate.auto_approve(request, covered, "approved with the queue" if queued else "auto mode")
         else:
             with gate.work_since(since):
@@ -11049,14 +11187,15 @@ class LabRuntime:
             meta["experiment"] = {"name": kept.name, "version": kept.number}
         # who said yes to it: a person, auto mode, or the queue's approval (a script Kelvin wrote shows, at its next
         # run, what changed since one a person approved: _approved_before)
-        meta["approved"] = ("queue" if queued else "auto mode") if covered else "person"
+        meta["approved"] = "queue" if by_queue else ("queue" if queued else "auto mode") if covered else "person"
 
         def busy(text: str) -> None:
             self.busy = text
         with self._device_protection(meta) as held:
             job = scriptrun.ScriptRun(gate, prep, self.engine.store, grants,
                                       set(prep.found.unknown) | set(prep.found.libraries), meta,
-                                      self.attribution.get("folder"), busy, self.engine.progress, since=since)
+                                      self.attribution.get("folder"), busy, self.engine.progress, since=since,
+                                      queued=bool(by_queue) or bool(queued and covered))
             job.told = list(unread)   # its record says what couldn't be read as it started
             self._live_run = job   # set_live reaches it while it runs
             try:
