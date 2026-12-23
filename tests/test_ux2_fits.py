@@ -239,6 +239,30 @@ def test_a_rabis_next_step_uses_the_pi_time():
                     {"status": "done", "points": len(rows), "protocol": "rabi"})
     assert a["next"].startswith("Use the π time as the π pulse (and the π/2 time for π/2)"), a["next"]
 
+
+def test_a_rabi_whose_pulses_act_late_turns_from_the_level_it_starts_at():
+    """The review: a 20 MHz Rabi whose pulses act 15 ns late (flat at the bright level until then) fits a cosine at
+    -0.6π at no pulse, whose nearest extreme is the dark one at -10 ns: both tools gave a π time of 14.2 ns, where the
+    fitted curve is bright again. The points at the shortest pulse sit at the bright level, so the π pulse is the
+    first dark one after it, at 40 ns."""
+    from labharness.analysis import analyze_curve
+    t = np.arange(0.0, 1e-6 + 1e-12, 2e-9)
+    p = 0.5 * (1 - np.cos(2 * math.pi * 20e6 * np.clip(t - 15e-9, 0, None)) * np.exp(-t / 1.5e-6))
+    y = 1 - 0.1 * p + np.random.default_rng(3).normal(0, 0.003, t.size)
+    r = fitting.fit(fitting.MODELS["damped_cosine"](), t, y, x_unit="s")
+    d = {q["name"]: q["value"] for q in r["derived"]}
+    assert abs(d["π time for Rabi (the fit's first turn)"] - 40e-9) < 2e-9, d
+    assert abs(d["π/2 time for Rabi"] - 27.5e-9) < 2e-9, d
+    a = analyze_curve(t, y, "pg.tau", "counter.contrast", "s", "", protocol="rabi")
+    got = {q["name"]: q["num"] for q in a["results"]}
+    assert abs(got["π time (the fit's first turn)"] - 40e-9) < 2e-9, a["results"]
+    # pulses that act 8 ns late (a fifth of a period) still turn from the extreme nearest no pulse, as before
+    p = 0.5 * (1 - np.cos(2 * math.pi * 20e6 * np.clip(t - 8e-9, 0, None)) * np.exp(-t / 1.5e-6))
+    y = 1 - 0.1 * p + np.random.default_rng(3).normal(0, 0.003, t.size)
+    r = fitting.fit(fitting.MODELS["damped_cosine"](), t, y, x_unit="s")
+    d = {q["name"]: q["value"] for q in r["derived"]}
+    assert abs(d["π time for Rabi (the fit's first turn)"] - 33e-9) < 2e-9, d
+
 # ------------------------------------------------------------------ F113: sigma from a few repeats
 
 

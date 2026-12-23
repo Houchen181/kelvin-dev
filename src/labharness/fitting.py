@@ -658,14 +658,25 @@ def _biexp_irf() -> Model:
                  must=("tau1", "tau2"))
 
 
-def rabi_turn(f: float, phi: float, x_start: float, turns: float) -> float:
+def rabi_turn(f: float, phi: float, x_start: float, turns: float,
+              first: Optional[Tuple[float, float]] = None) -> float:
     """Where a Rabi oscillation's fitted cosine, cos(2π f (x - x_start) + phi), has turned by `turns` half periods (1:
     the π pulse, 0.5: π/2) since the extreme it starts at, the one nearest no pulse (x = 0): the fitted phase counted
     in, as a pulse's rise shifts it. The half period alone put Erik's π pulse at 91.79 ns, where the fit's first
-    minimum lay at 97.6 ns."""
+    minimum lay at 97.6 ns. first: (x, level) of the shortest pulse, its level from the cosine's midline in amplitudes
+    ((y - y0)/A, 0 when within the noise). Points there over half an amplitude on the other side of the midline from
+    the cosine mean pulses that act late by over a quarter period: it starts at the next extreme of their side the
+    cosine reaches (the nearest to x = 0 was the other state, and a 40 ns π pulse read 14.2 ns, bright again)."""
     w = 2 * math.pi * f
     at0 = phi - w * x_start   # the cosine's phase at x = 0
-    return ((round(at0 / math.pi) + turns) * math.pi - at0) / w
+    k = round(at0 / math.pi)
+    if first is not None and abs(first[1]) > 0.5:
+        at = at0 + w * first[0]   # the cosine's phase at the shortest pulse
+        if first[1] * math.cos(at) <= 0:
+            k = math.ceil(at / math.pi)
+            if (k % 2 == 0) != (first[1] > 0):   # even k: a maximum of the cosine
+                k += 1
+    return ((k + turns) * math.pi - at0) / w
 
 
 def _damped_cosine() -> Model:
@@ -691,8 +702,10 @@ def _damped_cosine() -> Model:
         out = [("period", 1 / v["f"], xu)] if v["f"] else []
         if xu == "s" and v["f"]:
             out.append(("half period", 0.5 / v["f"], "s"))
-            out += [("π time for Rabi (the fit's first turn)", rabi_turn(v["f"], v["phi"], v["_x_start"], 1.0), "s"),
-                    ("π/2 time for Rabi", rabi_turn(v["f"], v["phi"], v["_x_start"], 0.5), "s")]
+            lead = v.get("_y_first", v["y0"]) - v["y0"]   # the shortest pulse's level, from the midline
+            first = (v["_x_start"], lead / v["A"] if v["A"] and abs(lead) > 2 * v.get("_noise", 0.0) else 0.0)
+            out += [("π time for Rabi (the fit's first turn)", rabi_turn(v["f"], v["phi"], v["_x_start"], 1.0, first),
+                     "s"), ("π/2 time for Rabi", rabi_turn(v["f"], v["phi"], v["_x_start"], 0.5, first), "s")]
         return out
     return Model("damped_cosine", ("y0", "A", "f", "phi", "tau", "n"), f,
                  "y0 + A·exp(-((x - x_start)/tau)^n)·cos(2π f (x - x_start) + phi)", guess,
@@ -1212,7 +1225,8 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     _warnings(np, out, sol, model, free, cov, no_start, res, sig)
     _shape(np, out, model, xs)
     if model.derived:
-        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit, x0)
+        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit, {
+            "_x_start": x0, "_y_first": float(np.real(y[0])), "_noise": math.sqrt(float(plain.mean()))})
     _significance(np, out, model, xs, y, sig)
     if model.name == "hall":   # after the significance: the density follows the same test
         _hall_density(out, x_unit, y_unit)
@@ -1432,12 +1446,14 @@ def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: L
 
 
 def _derived(np: Any, model: Model, p: Any, free: List[int], cov: Any, xu: str, yu: str,
-             x_start: float = 0.0) -> List[Dict[str, Any]]:
+             points: Optional[Dict[str, float]] = None) -> List[Dict[str, Any]]:
     """The model's derived quantities, their errors propagated through the covariance (a numerical gradient).
-    x_start: where x is counted from, for one said in the run's own x (_x_start)."""
+    points: what of the points one needs besides the parameters: where x is counted from, for one said in the run's
+    own x (_x_start), the level at the first x (_y_first) and the residuals' rms (_noise), for a Rabi's start."""
     def at(q: Any) -> List[Tuple[str, float, str]]:
         try:
-            return model.derived(dict(zip(model.params, q), _x_start=x_start), xu, yu) if model.derived else []
+            return model.derived(dict(zip(model.params, q), **(points or {"_x_start": 0.0})), xu, yu) \
+                if model.derived else []
         except (ZeroDivisionError, ValueError, OverflowError):
             return []
     base = at(p)

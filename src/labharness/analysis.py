@@ -490,16 +490,22 @@ def _rises_first(np: Any, y: Any, amplitude: float, noise: float) -> Optional[in
     return near.start + int(np.nanargmax(sign * y[near]))
 
 
-def _rabi_turn(f: Dict[str, Any], turns: float) -> Tuple[float, Optional[float]]:
+def _rabi_turn(f: Dict[str, Any], turns: float, first: Optional[Tuple[float, float, float]] = None
+               ) -> Tuple[float, Optional[float]]:
     """A Rabi oscillation's π pulse (turns 1) or π/2 pulse (0.5) in x, from its fit: where the fitted cosine has turned
     so far since the extreme it starts at nearest no pulse, its phase counted in (fitting.rabi_turn; the half period
-    alone ignored it), with its error from the frequency's and phase's covariance."""
+    alone ignored it), with its error from the frequency's and phase's covariance. first: (x, y, noise) at the
+    shortest pulse, whose level tells pulses that act late (fitting.rabi_turn)."""
     from .fitting import rabi_turn
-    _, _, fr, ph, _ = f["_p"]   # normalised: s = (x - x0) / xs_ runs from 0 at the sweep's first x
-    xc, xs_ = f["_norm"][0], f["_norm"][1]
+    b, a, fr, ph, _ = f["_p"]   # normalised: s = (x - x0) / xs_ runs from 0 at the sweep's first x
+    xc, xs_, yc, ys_ = f["_norm"]
+    start = None
+    if first is not None:   # its level from the midline, in the cosine's amplitudes (a's sign kept: values' is |a|)
+        lead = first[1] - (yc + b * ys_)
+        start = (first[0], lead / (a * ys_) if a and abs(lead) > 2 * first[2] else 0.0)
 
     def at(q: Sequence[float]) -> float:   # cos(2π fr s + ph) is cos(2π |fr| s - ph) for fr < 0
-        return rabi_turn(abs(q[0]) / xs_, q[1] if q[0] >= 0 else -q[1], xc - xs_, turns)
+        return rabi_turn(abs(q[0]) / xs_, q[1] if q[0] >= 0 else -q[1], xc - xs_, turns, start)
     value = at((fr, ph))
     cov = f.get("_cov")
     if not cov:
@@ -1141,9 +1147,10 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         if timed:
             res("half period", 0.5 / fr, 0.5 * ef / fr ** 2, x_unit)
             if protocol == "rabi":   # driven spins: the π pulse where the fitted cosine first turns, phase and all
-                tpi, etpi = _rabi_turn(chosen, 1.0)
+                first = (float(xs_s[0]), float(ys_s[0]), sigma)   # the shortest pulse: pulses that act late
+                tpi, etpi = _rabi_turn(chosen, 1.0, first)
                 res("π time (the fit's first turn)", tpi, etpi, x_unit)
-                res("π/2 time", *_rabi_turn(chosen, 0.5), x_unit)
+                res("π/2 time", *_rabi_turn(chosen, 0.5, first), x_unit)
                 out["summary"] += "; π time %s (the fit's first turn)" % _fmt_pm(tpi, etpi, x_unit)
         if decays:
             res("decay time τ" if timed else "decay (1/e) over", tau, etau, x_unit)
