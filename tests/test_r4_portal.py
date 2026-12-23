@@ -324,6 +324,36 @@ def test_no_event_reads_as_its_raw_kind(kind):
     assert kind not in line and "human (portal)" not in line, line
 
 
+def test_through_the_hub_activity_says_no_queue_words_of_unshared_work(tmp_path):
+    """Review of 0.3.62: once Activity's queue lines said names, 'named the queue Acme run' and 'duplicated Acme wafer
+    IV' went to phones through the Kelvin hub beside an incognito item: a person's queue event about it carried none of
+    its marks. Each queue event whose words may name unshared work keeps that work's marks; here it reads as ever."""
+    from labharness.agent.runtime import Viewer
+    rt = runtime(tmp_path)
+    with rt.attributed({"incognito": True}):                       # from an incognito chat: never shared
+        rt.queue_add("plan: Acme wafer IV\nsweep: { smu.V: {from: 0, to: 1, step: 0.5} }\nmeasure: [smu.I]\n")
+    rt.queue_add("step: wait 10 min\nwait: 600", by="human (portal)")
+    rt.queue_duplicate("1", by="human (portal)")                   # a person's changes to it, by its place
+    rt.queue_change("move", "2", 3, by="human (portal)")
+    rt.queue_skip("1", by="human (portal)")
+    rt.queue_rename("Acme run", by="human (portal)")                # a person's words, which may name it
+    here = "\n".join(rt.panel_events(rt.gate.log.events()))       # on the Kelvin computer: all of it
+    assert "named the queue Acme run" in here and "duplicated Acme wafer IV" in here, here
+
+    def hub():                                                     # a phone through the hub
+        with rt.viewing(Viewer()):
+            return rt.panel_events(rt.seen_events(rt.gate.log.events())), rt.activity(since="2000-01-01")
+    lines, said = hub()
+    assert lines and not any("Acme" in x for x in lines), lines
+    assert any("added wait 10 min to the queue" in x for x in lines), lines   # shared work as it is
+    assert "Acme" not in said and "not shown here" in said, said
+    # a reason the queue paused or ended for that names the item: the same
+    why = "Acme wafer IV: failed"
+    rt._queue_logged("queue_paused", "kelvin", rt._named_in_reason(why), reason=why)
+    assert "the queue paused: Acme wafer IV" in rt.panel_events(rt.gate.log.events())[0]
+    assert not any("Acme" in x for x in hub()[0])
+
+
 def test_a_runs_and_a_scripts_steps_are_one_line_with_their_readings_counted():
     """Alex (F093): an hour of a script's sweep was 280 lines, each 'script:gate_leak.py: smu.V 600 mV → 800 mV', its
     readings between the steps; Jordan (F104): every 100 mV step of a sweep down to -1 V and up to 1 V was a line."""

@@ -6037,8 +6037,8 @@ class LabRuntime:
                               confidential=bool(whose.get("confidential")), unpublished=bool(whose.get("unpublished")),
                               then_pause=then_pause, legacy=bool(whose.get("legacy")), library=library,
                               outside=whose.get("outside") or self._outside_read())
-        self.gate.log.write("queue_add", by=by, item=item.id, kind=item.kind, name=item.name,
-                            position=self.queue.items.index(item) + 1, then_pause=then_pause or None)
+        self._queue_logged("queue_add", by, [item], item=item.id, kind=item.kind, name=item.name,
+                           position=self.queue.items.index(item) + 1, then_pause=then_pause or None)
         return item
 
     def _outside_read(self) -> Optional[str]:
@@ -6130,7 +6130,7 @@ class LabRuntime:
                     self.queue.save()
         except (PlanError, KeyError, ValueError) as e:
             return "not changed: %s" % (e.args[0] if e.args else e)
-        self.gate.log.write("queue_edit", by=by, item=item.id, name=item.name)
+        self._queue_logged("queue_edit", by, [item], item=item.id, name=item.name)
         kept = "; its note stays %r (note= changes it)" % item.note \
             if note is None and item.note and item.text != before else ""
         return "changed %s%s\n%s" % (item.name, kept, self._queue_text(last=False))
@@ -6181,7 +6181,7 @@ class LabRuntime:
                 return "unknown queue change %r" % op
         except (KeyError, ValueError, TypeError) as e:
             return "not changed: %s" % (e.args[0] if e.args else e)
-        self.gate.log.write("queue_" + op, by=by, item=item.id, name=item.name)
+        self._queue_logged("queue_" + op, by, [item], item=item.id, name=item.name)
         return self._queue_text(last=False)
 
     def queue_set_on_error(self, value: str, by: str = "human") -> None:
@@ -6192,14 +6192,31 @@ class LabRuntime:
             self.queue.save()
         self.gate.log.write("queue_on_error", by=by, value=value)
 
+    def _queue_logged(self, type_: str, by: str, named: Iterable[Item] = (), **fields: Any) -> None:
+        """A queue event in the lab's record. named: the items its words may name (an item's own event; for the queue's
+        name, a person's words, all of them; for a reason, those it names): where they are unshared work, the event
+        keeps their marks, as that work's own events do (one set of marks, or none a viewer has when they differ, with
+        this thread's own), so that Activity in other chats and on phones through the Kelvin hub never says them. Once
+        its lines said names, "named the queue Acme run" went through the hub beside an incognito item."""
+        marks = [m for m in [self._whose_now()] + [self._unshared_marks(i.whose()) for i in named] if m]
+        whose = None
+        if marks:
+            whose = marks[0] if all(m == marks[0] for m in marks) else {"unshared": True}
+        self.gate.log.write(type_, by=by, whose=whose, **fields)
+
     def queue_rename(self, name: Any, by: str = "agent") -> str:
         """The sequence's name ("" or None: the minute, as a new sequence's)."""
         try:
             now = self.queue.rename(name)
         except ValueError as e:
             return "not changed: %s" % e
-        self.gate.log.write("queue_rename", by=by, name=now)
+        self._queue_logged("queue_rename", by, list(self.queue.items), name=now)   # it may name any of them
         return "renamed %s" % now
+
+    def _named_in_reason(self, reason: Any) -> List[Item]:
+        """The queue's items a reason it paused or ended for names (ScanQueue.text's test, for its own reason line)."""
+        text = str(reason or "")
+        return [i for i in list(self.queue.items) if i.name and i.name in text]
 
     def queue_skip(self, ref: Any, by: str = "agent") -> str:
         """Skip an item. A waiting one won't run (again puts it back in line). The running one ends now, as stop_run
@@ -6228,7 +6245,7 @@ class LabRuntime:
                     q.skip(item.id, who)
                 except ValueError as e:
                     return "not changed: %s" % e
-        self.gate.log.write("queue_skip", by=by, item=item.id, name=item.name, running=running or None)
+        self._queue_logged("queue_skip", by, [item], item=item.id, name=item.name, running=running or None)
         name = item.name if self.may_see(item.whose()) else UNSHARED_ITEM   # never named outside its work
         if not running:
             return "skipped %s" % name
@@ -6244,8 +6261,8 @@ class LabRuntime:
             (copy,) = self.queue.copies([(ref, None)], by=by)
         except (KeyError, PlanError) as e:
             return "not changed: %s" % (e.args[0] if e.args else e)
-        self.gate.log.write("queue_duplicate", by=by, item=copy.id, name=copy.name,
-                            position=self.queue.items.index(copy) + 1)
+        self._queue_logged("queue_duplicate", by, [copy], item=copy.id, name=copy.name,
+                           position=self.queue.items.index(copy) + 1)
         return "duplicated %s as #%d" % (copy.name if self.may_see(copy.whose()) else UNSHARED_ITEM,
                                          self.queue.items.index(copy) + 1)
 
@@ -7009,7 +7026,7 @@ class LabRuntime:
                     self.queue.state, self.queue.reason = "paused", why
                     self.queue.starting = None
                     self.queue.save()
-                self.gate.log.write("queue_paused", by="kelvin", reason=why)
+                self._queue_logged("queue_paused", "kelvin", self._named_in_reason(why), reason=why)
                 self.notifier("alarm", "The queue stopped", why)
             except Exception:
                 pass
@@ -7111,7 +7128,7 @@ class LabRuntime:
                 except Exception:
                     pass
         done = sum(1 for i in q.items if i.status == "done")
-        self.gate.log.write("queue_end", by=by, state=q.state, reason=q.reason, done=done)
+        self._queue_logged("queue_end", by, self._named_in_reason(q.reason), state=q.state, reason=q.reason, done=done)
         # the morning's account, from the record alone: done, stopped part-way with its data, not run, every alarm
         lines = q.summarize(started, list(self.monitor.alarms), self._run_points,
                             lambda item: self.unshared_work(item.whose()))
