@@ -124,16 +124,18 @@ on_abort: { magnet.B: 0.5, smu.V: 0 }"""
 
 
 def test_the_queue_grants_nothing_its_card_does_not_show(tmp_path):
-    """on_abort {magnet.B: 0.5}, which the lab holds on a stop (engine._on_abort never runs it): the card left it out,
-    as it should, yet the queue granted magnet.B 500 mT, so an item added later, or any change meanwhile, went ahead
-    "(queue approval)" with no card."""
+    """on_abort {magnet.B: 0.5}, which the lab holds on a stop (engine._on_abort never runs it): the card grants it
+    nothing (it says only that the lab holds it: Sam's F094, 2026-12-22, second round), yet the queue granted magnet.B
+    500 mT, so an item added later, or any change meanwhile, went ahead "(queue approval)" with no card."""
     rt = runtime(tmp_path / "both", [True])
     for text in (PUSH, HELD):
         rt.queue_add(text)
     got = rt._queue_approve(rt.queue.waiting(), "human", "the queue did not start")
     assert got["ok"], got
     card = str(rt.gate.approver.requests[0])
-    assert "magnet.B" not in card and "magnet.B" not in got["grants"], card
+    assert "magnet.B:" not in card and "magnet.B" not in got["grants"], card
+    assert "its on_abort sets nothing away from safe: not magnet.B 500 mT, which the lab config holds where it is " \
+           "on a stop" in card, card
     assert all(key + ":" in card for key in got["grants"]), (sorted(got["grants"]), card)
     assert got["grants"]["smu.V"].covers(8)                           # PUSH's on_abort, which its card says
     rt = runtime(tmp_path / "held", [True, False, False])
