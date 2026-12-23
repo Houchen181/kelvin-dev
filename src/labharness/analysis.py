@@ -471,6 +471,25 @@ def _runs_z(res: Any) -> float:
     return (runs - mu) / math.sqrt(var) if var > 0 else 0.0
 
 
+def _rises_first(np: Any, y: Any, amplitude: float, noise: float) -> Optional[int]:
+    """Where a curve fitted as a decay from its first point reaches the level it decays from (its extreme in the
+    sense of the decay's amplitude), when that lies inside the sweep after a climb from the first point well above
+    the noise and a quarter of the decay: the extreme's index; None for a curve that starts there, as a decay does."""
+    from .expr import moving_average
+    n = y.size
+    if n < 8 or not amplitude:
+        return None
+    m = max(3, n // 50)
+    smooth = np.asarray(moving_average(np, y, m), dtype=float)
+    sign = 1.0 if amplitude > 0 else -1.0
+    k = int(np.nanargmax(sign * smooth))
+    climb = sign * float(smooth[k] - smooth[0])
+    if not (2 <= k < n - 2 and climb > max(5 * noise, 0.25 * abs(amplitude))):
+        return None
+    near = slice(max(0, k - m), min(n, k + m + 1))   # the extreme itself, as recorded
+    return near.start + int(np.nanargmax(sign * y[near]))
+
+
 def _turns(f: Dict[str, Any], noise: float) -> int:
     """An oscillation's turning points (maxima and minima) at least a quarter period inside both ends of the sweep,
     where its decayed amplitude still reaches the noise: a peak that fills the window has one."""
@@ -813,6 +832,13 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             ratio = v[2] / reach
             times = "%.0f times" % ratio if ratio < 1e3 else "over 10^%d times" % int(math.floor(math.log10(ratio)))
             return "beyond", "its 1/e scale is %s the %s sweep: no decay is measured" % (times, si(reach, x_unit))
+        turn = _rises_first(np, ys_s, v[1], sigma) if m == "exponential" else None
+        if turn is not None:   # a pump-probe trace's "1/e over 3.47 mm" for 1.27, and "the sweep covers only 2.3 τ"
+            return "model", "%s %s to %s at %s = %s before it decays, and an exponential from the sweep's start can't " \
+                            "follow that: fit the decay from there on (fit_run exponential with x_range), or with " \
+                            "the instrument's response (fit_run exp_irf)" % (
+                                y_name, "rises" if v[1] > 0 else "falls", si(float(ys_s[turn]), y_unit), x_name,
+                                si(float(xs_s[turn]), x_unit))
         widths = [w for _, _, w, _ in lines]
         look = n / 4 if m == "oscillation" else trials(min(widths)) if widths else \
             trials(v[3]) if m == "step" else 1.0

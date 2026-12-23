@@ -134,3 +134,28 @@ def test_exp_irf_starts_from_the_transient_with_little_negative_delay(sign):
     x, y = pump_probe(sign, start=20.0)
     r = fitting.fit(m, x, y, x_unit="mm", y_unit="µV")
     assert r["failed"] is None and abs(r["params"][2]["value"] - 1.274) < 0.1, fitting.fit_text(r)
+
+# ------------------------------------------------------------------ F027, F054: a forced exponential on a rise
+
+
+def test_a_forced_exponential_on_a_rise_then_decay_is_no_result():
+    """analyze_run model exponential on the pump-probe scan: 'scan1.x falls exponentially ... by 1/e over 3.47 ±
+    0.63 mm (R² 0.591)' and 'the sweep covers only 2.3 τ; measure ≥ 5 τ'. The decay is 1.274 mm and the scan covers
+    6 τ: the exponential, counted from the scan's start, can't follow the rise before it (Kenji)."""
+    from labharness.analysis import analyze_curve
+    x, y = pump_probe()
+    a = analyze_curve(x, y * 1e-6, "stage_position", "scan1.x", "mm", "V", force="exponential")
+    assert a["kind"] == "no fit" and a["limited"] == "model", a["summary"]
+    assert "rises to 1" in a["summary"] and "at stage_position = 25.0" in a["summary"], a["summary"]
+    assert "exp_irf" in a["summary"] and not any("covers only" in f for f in a["flags"]), (a["summary"], a["flags"])
+    # from the peak on, the decay is the result
+    k = int(np.argmax(y))
+    a = analyze_curve(x[k:], y[k:] * 1e-6, "stage_position", "scan1.x", "mm", "V", force="exponential")
+    assert a["kind"] == "relaxation" and "by 1/e over 1.2" in a["summary"], a["summary"]
+    # a decay from its first point, however noisy, is never taken for a rise
+    rng = np.random.default_rng(0)
+    t = np.linspace(0, 5e-6, 101)
+    for _ in range(50):
+        a = analyze_curve(t, 1 + 3 * np.exp(-t / 1e-6) + rng.normal(0, 0.3, t.size), "pg.tau", "y", "s", "",
+                          force="exponential")
+        assert a.get("limited") != "model", a["summary"]

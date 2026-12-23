@@ -443,7 +443,7 @@ def test_a_forced_exponential_that_describes_nothing_is_never_resolved():
     assert a["next"].startswith("These data were imported"), a["next"]
     a = analyze_run(rows, axes, measure, {"status": "done", "points": 76}, force="exponential")
     (s,) = a["series"]   # a rise, then a decay: a decay from the first point misses it, whatever R² noise allows
-    assert s["kind"] == "no fit" and "runs in long stretches" in s["summary"], s["summary"]
+    assert s["kind"] == "no fit" and "rises to" in s["summary"] and "before it decays" in s["summary"], s["summary"]
 
 
 def test_a_chosen_model_on_noisy_points_it_describes_gives_its_numbers():
