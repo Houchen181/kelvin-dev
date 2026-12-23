@@ -218,10 +218,14 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
                 raise ToolError("a trace's sigma is one number (the same for every sample)")
             notes.append("data: %s, the trace at row %d" % (yn, r))
         else:
-            xn = (x or "").strip() or (src.axes[-1] if src.axes else "t")
             yn = (y or "").strip() or (src.scalars[0] if src.scalars else "")
             if not yn:
                 raise ToolError("%s measured no scalar column: say y (a column or an expression)" % src.run_id)
+            # an import's y against the column its analysis told it against (its swept field, not the clock its file
+            # kept), so the fit agrees with the assessment
+            told = next((s.get("x") for s in (src.rec.analysis or {}).get("series") or [] if s.get("y") == yn
+                         and not s.get("group")), None) if src.rec.meta.get("imported") else None
+            xn = (x or "").strip() or (told if told in src.table.numbers else src.axes[-1] if src.axes else "t")
             xv, xu0 = src.values(xn)
             yv, yu0 = src.values(yn)
             xu, yu = x_unit or xu0, y_unit or yu0
@@ -289,6 +293,9 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         result = fitting.fit(m, xv, yv, sig, start, fix, bounds, extra, xu, yu, deadline=time.monotonic() + FIT_S)
     except fitting.FitError as e:
         raise ToolError(str(e))
+    if src is not None and src.rec.meta.get("protocol") in ("cw", "pulsed_odmr"):
+        # an ODMR line is told by its FWHM and contrast, never a resonator's Q ("Q (center/FWHM) = 262": Erik)
+        result["derived"] = [d for d in result.get("derived") or [] if not str(d.get("name")).startswith("Q ")]
     if key == "resonator" and result.get("failed") and _rises(np, np.abs(yv)):
         notes.append("the notch model is for a dip in S21 (a resonator beside the line); this trace rises at its "
                      "resonance, a transmission peak: fit lorentzian")

@@ -7,8 +7,9 @@ shows is then fitted to every point, and the whole analysis of a run stops after
 that took 11 minutes on a 16 001-point trace once held the lab).
 
 It says only what the data support:
-- a reading that is the read-back of the swept set point (or the swept axis itself) is checked for following it,
-  never "fitted" as a finding ("magnet.B is linear in magnet.B_target");
+- a reading that is the read-back of the swept set point, or of a setting that moved with it (with:, sets:), or the
+  swept axis itself, is checked for following it, never "fitted" as a finding ("magnet.B is linear in
+  magnet.B_target"); the read-back of a setting the run held that was still settling is an issue, and never leads;
 - a sweep over two axes is a map, looked at as an image: spots against the map's own noise, with the threshold
   raised for the number of places a spot could have been (look-elsewhere), and the brightest one fitted with a 2-D
   Gaussian, instead of row by row ("no signal" across rows that held a 59k counts/s spot); a "spot" wider than the
@@ -19,7 +20,8 @@ It says only what the data support:
 - an oscillation needs turning points well inside the sweep (a peak filling the window is no cycle of a cosine), a
   decay a time the data pin down, and on an axis that isn't time neither is told in time's words ("τ in GHz");
 - a resonance recorded in dB is fitted on linear power (a Lorentzian on dB values gave a Q 2.4 times too high), and
-  says so;
+  says so, and its fit must tell the trace as recorded; a line that stands out but that no shape tried tells is said
+  where it is, with no width or Q, never "noise-limited" or "steady";
 - the rows of a run (a trace at each field, a sweep at each temperature) are fitted with one model, so a change along
   the outer loop is the sample's, not the fits' (a Lorentzian on one row and a Gaussian on the next made a 14 % "drop"
   in Q), and a line that moves out of the window is said to;
@@ -27,8 +29,11 @@ It says only what the data support:
   rows no trend ("noise-limited at -80 dBm: average more");
 - what the run measured sets what is looked for and what leads: a pulse protocol (rabi, ramsey...) the shape, a ratio
   of two readings (a contrast) before its parts, a guard reading (a leakage current) only when nothing else shows
-  a signal, and a reading the measurement chain turns into the sample's resistance is told in ohms;
+  a signal, never told to go further, and a reading the measurement chain turns into the sample's resistance is told
+  in ohms;
 - a first point far outside all the others (a counter read before it settled) is said, and left out;
+- hysteresis needs a way back over the same x (a sweep repeated from its start has none) that differs by more than
+  noise reaches somewhere, told against the reading's change over the sweep; a way back that agrees says so;
 - a run without numbers, or without any signal, says that, never "no problems found"."""
 from __future__ import annotations
 
@@ -529,6 +534,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     reach = float(xs_s[-1] - xs_s[0])   # the sweep's own range along x
     sigma = noise_estimate(ys_s)
     out["scatter"] = sigma   # its point-to-point noise as recorded: a row lost in noise, told apart (_trend)
+    out["span"] = span       # and how far it changes: the row that shows most leads a run's assessment
     steps = np.abs(np.diff(xs_s))
     steps = steps[steps > 0]
     step = float(np.median(steps)) if steps.size else 0.0
@@ -679,14 +685,17 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         return f["r2"] >= 0.9 and f.get("rms_db", f["rms"]) <= 2 * sigma
 
     def peak_ok(f: Optional[Dict[str, Any]]) -> bool:
-        """One line inside the sweep that tells the curve: nearly all of it (a line shape a little off at high
-        signal), or with its residuals near the noise. Half a line beside a step, or one across a staircase, leaves
-        far more than noise. Its width is weighed after the shape that tells the curve best is chosen (lines(), and
-        wide below)."""
+        """One line inside the sweep that tells the curve: nearly all of it as recorded (a line shape a little off at
+        high signal), or with its residuals near the noise. Half a line beside a step, or one across a staircase,
+        leaves far more than noise. A line in dB is judged on its dB values too: a Gaussian on 10^(dB/10) held 99 % of
+        the power and 83 % of the trace as recorded, its background 5 dB above the wings it missed; a Lorentzian a
+        little asymmetric (a Fano q of 20) holds 99 % of the power and 92 % of the dB trace, its Q right to 1 %. Its
+        width is weighed after the shape that tells the curve best is chosen (lines(), and wide below)."""
         if not f or not physical(f):
             return False
         b, a, c, w = f["values"]
-        good = f["r2"] >= 0.98 or near(f) or (told(f) and r2_shown(f) >= 0.75 and abs(a) > 5 * f["errors"][1])
+        good = r2_shown(f) >= 0.98 or (f["r2"] >= 0.98 and r2_shown(f) >= 0.9) or near(f) or \
+            (told(f) and r2_shown(f) >= 0.75 and abs(a) > 5 * f["errors"][1])
         return good and w > 0 and inside(c) and stands_out(a, f["errors"][1], w, c)
 
     def double_ok(f: Optional[Dict[str, Any]]) -> bool:
@@ -702,7 +711,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
                    for a, ea, c, w in ((a1, e[1], c1, w1), (a2, e[4], c2, w2)))
         single = max((candidates[m] for m in PEAKS if m in candidates), key=lambda g: g["r2"], default=None)
         better = single is None or _p_more(single, f, n) * trials(min(w1, w2)) < 1e-3   # lines: fitted to every point
-        good = f["r2"] >= 0.99 or near(f) or (told(f) and not f.get("on_power"))
+        good = r2_shown(f) >= 0.99 or near(f) or (told(f) and not f.get("on_power"))
         return each and (a1 > 0) == (a2 > 0) and _valley(f) >= 0.1 and better and good
 
     def osc_ok(f: Optional[Dict[str, Any]]) -> bool:
@@ -750,11 +759,18 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         double = candidates.get("double_lorentzian")
         return double if double_ok(double) else best if peak_ok(best) else None
 
+    def recorded(f: Dict[str, Any]) -> bool:
+        """A line fitted on linear power that holds on the values as recorded (an F test on its R² there): its σ
+        comes from the power's noise, ten times higher at a dB trace's spikes, and a 5 dB noise's fit was "a possible
+        peak (19.8σ, but it holds only 0% of the curve's variation)"."""
+        return not f.get("on_power") or _p_flat(dict(f, r2=r2_shown(f)), n, trials(f["values"][3])) <= 1e-3
+
     def possible() -> str:
         """The strongest line short of standing out (4σ and more): worth a longer look, though not a finding."""
         weak = [(abs(f["values"][1]) / f["errors"][1], f) for f in (candidates.get(m) for m in PEAKS)
                 if f and f["errors"][1] > 0 and inside(f["values"][2]) and
-                (not step or f["values"][3] >= spacing(f["values"][2], f["values"][3])) and f["values"][3] <= reach]
+                (not step or f["values"][3] >= spacing(f["values"][2], f["values"][3])) and f["values"][3] <= reach
+                and recorded(f)]
         z, f = max(weak, key=lambda zf: zf[0], default=(0.0, None))
         osc = candidates.get("oscillation")
         if expect == "oscillation" and osc and osc["errors"][1] > 0 and osc["values"][1] >= 3 * osc["errors"][1] \
@@ -769,6 +785,21 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             "but it holds only %.0f%% of the curve's variation" % max(0.0, 100 * r2_shown(f))
         return "a possible %s at %s = %s (%.1fσ, %s): average longer, or sweep finer around it, to tell" % (
             "peak" if f["values"][1] > 0 else "dip", x_name, _fmt_pm(f["values"][2], f["errors"][2], x_unit), z, why)
+
+    def unfollowed() -> Optional[Dict[str, Any]]:
+        """The line closest to telling the curve, among those no shape tried tells well enough to fit but that stand
+        out (by more than noise reaches along the sweep, and on the values as recorded) and tell most of it: a line,
+        whose shape is either none tried (what it leaves is more than twice the noise: the test lab's resonance, a
+        Lorentzian in dB; an ODMR dip flattened where its two lines saturate) or hidden by the noise. Never
+        "noise-limited" or "steady": a 240σ resonance was, with "average longer", and a 39σ dip "steady". Most of it
+        on the values fitted (the power) is enough where the trace reaches far past its noise: a 20 dB Fano line on
+        0.05 dB, its closest Lorentzian 37 % of the dB trace, was "noise-limited (0.048 dB rms)"."""
+        clear = float(np.ptp(ys_s)) > 20 * sigma
+        found = [f for f in (candidates.get(m) for m in PEAKS) if f and physical(f) and f["errors"][1] > 0 and
+                 inside(f["values"][2]) and 0 < f["values"][3] <= reach and recorded(f) and
+                 stands_out(f["values"][1], f["errors"][1], f["values"][3], f["values"][2]) and
+                 (r2_shown(f) >= 0.5 or (clear and f["r2"] >= 0.5))]
+        return max(found, key=r2_shown, default=None)
 
     def beats_line(m: str, f: Optional[Dict[str, Any]]) -> bool:
         """A richer shape that tells most of the curve (R² 0.5 or more, on the values as recorded), takes out of
@@ -919,9 +950,10 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
                             % (y_name, si(float(ys_s[k]), y_unit), x_name, si(float(xs_s[k]), x_unit),
                                si(spacing(best_peak["values"][2], best_peak["values"][3]), x_unit)))
 
-    if chosen is None and force is None and lin and abs(lin["values"][1]) < 3 * lin["errors"][1] \
+    if chosen is None and force is None and lin and abs(lin["values"][1]) < 3 * lin["errors"][1] and not resonance \
             and max(f["r2"] for m, f in candidates.items() if m not in ("double_lorentzian", "step")) < 0.75:
-        # slow fluctuations (correlated noise) around a constant: no model explains them well
+        # slow fluctuations (correlated noise) around a constant: no model explains them well (a resonance's own
+        # line is no such wander: its "noise" was the trace's spread, 8.9 dB rms of a 5 dB noise around a 25 dB line)
         constant(float(ys_s.std(ddof=1)), possible())
         mid, spread = float(np.median(ys_s)), _mad_sigma(ys_s)
         k = int(np.argmax(np.abs(ys_s - mid)))
@@ -959,7 +991,11 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         if resonance and force is None and 0.15 < up < 0.85:
             # a resonance whose line isn't found in noise this large: noise-limited, its possible line said, never
             # the noise's own extremes (a power sweep's -40 dBm row: "max -11.53 dB at 4 GHz, min -38.07 dB at
-            # 4.002 GHz")
+            # 4.002 GHz"); a line that stands out but that no shape tried follows is said where it is instead
+            rough = unfollowed()
+            if rough is not None:
+                return _unfollowed(out, res, rough, order, ys_s, x_name, y_name, x_unit, y_unit, sigma,
+                                   expect == "lines")
             constant(sigma or _mad_sigma(ys_s), possible() or "no line stands out of the noise (%s rms): average "
                      "longer to find one" % si(sigma, y_unit))
             out["summary"] = "%s is noise-limited (%s rms): no line clear enough of it to fit" % (y_name,
@@ -1114,7 +1150,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         if xs_s[-1] - xs_s[0] < 3 * tau:
             out["flags"].append("the %s covers only %.1f τ; measure ≥ 5 τ to pin down the final value"
                                 % ("record" if timed else "sweep", (xs_s[-1] - xs_s[0]) / tau))
-    out["noise"] = chosen["rms"]
+    out["noise"] = chosen.get("rms_db", chosen["rms"])   # what the fit leaves, on the values as recorded (dB too)
     return out
 
 
@@ -1162,6 +1198,43 @@ def _wide_line(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any],
     out["params"] = {"center": [c, f["errors"][2], x_unit]}
     out["flags"].append("the %s is wider than the %s sweep: widen the range to measure its width%s" % (
         out["kind"], si(reach, x_unit), " and Q" if x_unit == "Hz" else ""))
+
+
+def _unfollowed(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any], tried: Sequence[str], ys: Any,
+                x_name: str, y_name: str, x_unit: str, y_unit: str, noise: float, lines: bool) -> Dict[str, Any]:
+    """A line that stands out but that no line tried tells well enough to fit: where it is and how far it reaches, but
+    no width or Q, which would come from the shape assumed (a Gaussian and a Lorentzian on one such line gave Q 5084
+    and 5932), and what would help: a model of its own shape, where what the closest leaves is more than twice the
+    noise, else more averaging to see its shape (never "average longer to tell" whether a 50σ line is real). No fit is
+    drawn: it would miss the curve (a Gaussian's background 5 dB above the wings it missed). lines: an ODMR line's,
+    never given a Q."""
+    b, a, c, w = f["values"]
+    out["kind"] = "peak" if a > 0 else "dip"
+    nouns = {"lorentzian": "Lorentzian", "gaussian": "Gaussian", "double_lorentzian": "pair of Lorentzians"}
+    shapes = [nouns[m] for m in tried if m in nouns] or [nouns[f["model"]]]
+    shapes_said = ", ".join(shapes[:-1]) + " or " + shapes[-1] if len(shapes) > 1 else shapes[0]
+    on = " on 10^(dB/10)" if f.get("on_power") else ""
+    what = "FWHM and Q" if x_unit == "Hz" and not lines else "FWHM"
+    left = f.get("rms_db", f["rms"])
+    at = "%s has a %s at %s = %s (%.0fσ)" % (y_name, out["kind"], x_name, _fmt_pm(c, f["errors"][2], x_unit),
+                                             abs(a) / f["errors"][1])
+    # what would help, for the next step (_next_step): the summary says why, so it is no issue of the run's
+    if noise > 0 and left <= 2 * noise:   # what the closest leaves is near the noise: the noise hides its shape
+        out["summary"] = "%s, but the noise hides its shape (the closest, a %s%s, tells %.0f%% of the curve): its %s " \
+                         "would be the shape's, not the points'" % (at, f["model"], on, 100 * f.get("r2_db", f["r2"]),
+                                                                    what)
+        out["unfollowed"] = "Average longer to see the %s's shape, for its %s." % (out["kind"], what)
+    else:
+        leaves = "leaves %.1f times its noise" % (left / noise) if noise > 0 else "leaves %s rms" % si(left, y_unit)
+        out["summary"] = "%s, but no %s%s follows its shape (the closest, a %s, tells %.0f%% of the curve and %s): its " \
+                         "%s would be the shape's, not the points'" % (at, shapes_said, on, f["model"],
+                                                                       100 * f.get("r2_db", f["r2"]), leaves, what)
+        out["unfollowed"] = "Fit the %s with a model that follows its shape (fit_run) for its %s." % (out["kind"], what)
+    res("center", c, f["errors"][2], x_unit)
+    res("maximum" if a > 0 else "minimum", float(ys.max() if a > 0 else ys.min()), None, y_unit)
+    res("noise (rms)", noise, None, y_unit)
+    out["params"] = {"center": [c, f["errors"][2], x_unit]}
+    return out
 
 
 def _valley(f: Dict[str, Any]) -> float:
@@ -1268,7 +1341,11 @@ def _bend(out: Dict[str, Any], res: Callable[..., None], q: Dict[str, Any], xs: 
     change = "%+.0f%% at %s = %s" % (100 * (at_far - yv) / yv, x_name, si(far, x_unit)) if relative else \
         "%s at %s = %s" % (si(at_far, y_unit), x_name, si(far, x_unit))
     at_zero = lo <= 0 <= hi and abs(xv) < max(3 * exv, 0.01 * (hi - lo))   # even in x (a magnetoresistance in B)
-    if at_zero or lo + 0.15 * (hi - lo) < xv < hi - 0.15 * (hi - lo):
+    curving = not (at_zero or lo + 0.15 * (hi - lo) < xv < hi - 0.15 * (hi - lo))
+    # a parabola that misses the curve's shape, by far more than its noise and in long stretches (a peak's flank, at
+    # R² 0.9968): its curvature is no result of the sample's, and never a report's headline ("curvature 2.00 µV/V²")
+    rough = noise > 0 and q["rms"] > 2 * noise and _runs_z(ys - (yv + k * (xs - xv) ** 2)) < -3
+    if not curving:
         if at_zero:
             out["summary"] = "%s %s as %s² from %s at %s = 0: %s (quadratic fit, R² %.4f)" % (
                 y_name, grows, x_name, si(yv, y_unit), x_name, change, q["r2"])
@@ -1283,39 +1360,105 @@ def _bend(out: Dict[str, Any], res: Callable[..., None], q: Dict[str, Any], xs: 
         y_lo, y_hi = float(ys[0]), float(ys[-1])
         out["summary"] = "%s %s with %s from %s to %s, curving (quadratic fit, R² %.4f)" % (
             y_name, "rises" if y_hi > y_lo else "falls", x_name, si(y_lo, y_unit), si(y_hi, y_unit), q["r2"])
+        # where it would turn, for the next step (never "its curvature"): past the end a parabola that follows it
+        # bends toward; one that doesn't says nothing of where (a flank's parabola turned below 0 V, its peak at 1.5 V).
+        # One that turns inside the sweep, near an end, turns there: a minimum at 1 V of 0 to 10 V was "it curves
+        # without turning inside the sweep"
+        if rough or not lo < xv < hi:
+            out["turns_beyond"] = "beyond %s to %s" % (si(lo, x_unit), si(hi, x_unit)) if rough else \
+                "past %s" % si(hi, x_unit) if xv > (lo + hi) / 2 else "below %s" % si(lo, x_unit)
     curvature = _per(y_unit, x_unit, "²")
-    res("curvature", k, ek, "")
-    out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + curvature).strip()
-    out["results"][-1]["unit"] = curvature
+    if rough:
+        out["flags"].append("a parabola doesn't follow its shape closely (what it leaves runs in long stretches, %.0f "
+                            "times the noise): its curvature is no result" % (q["rms"] / noise))
+        if curving:   # the levels it was measured at, in place of a curvature
+            res("at %s = %s" % (x_name, si(lo, x_unit)), float(ys[0]), None, y_unit)
+            res("at %s = %s" % (x_name, si(hi, x_unit)), float(ys[-1]), None, y_unit)
+    else:
+        res("curvature", k, ek, "")
+        out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + curvature).strip()
+        out["results"][-1]["unit"] = curvature
     if relative:
         res("change at %s = %s" % (x_name, si(far, x_unit)), 100 * (at_far - yv) / yv, None, "%")
-    out["params"] = {"curvature": [k, ek, curvature], "vertex": [xv, exv, x_unit], turn: [yv, eyv, y_unit]}
+    out["params"] = {} if rough and curving else {"vertex": [xv, exv, x_unit], turn: [yv, eyv, y_unit]}
+    if not rough:
+        out["params"] = dict({"curvature": [k, ek, curvature]}, **out["params"])
 
 
-def hysteresis(xs: Sequence[float], ys: Sequence[float], x_unit: str, y_unit: str) -> Optional[str]:
-    """For a there-and-back sweep: the largest up/down difference at the same x, if any."""
-    if len(xs) < 6:
+def _updown(xs: Sequence[float], ys: Sequence[float]) -> Optional[Tuple[float, float, float, int]]:
+    """A sweep that went out and came back over the same x (back:, a ramp up and down): (the largest difference
+    between its up and down readings at one x, where, the least it must reach to be more than noise, how many x
+    both share); None for one that didn't. Each way is a stretch of three points or more in one direction (a step
+    much smaller than the sweep's own, a read-back's jitter or a hold at the turn, turns none), so a sweep repeated
+    from its start (repeat: without back:) has no way down: its jump back to the start is one step, and paired one
+    repeat with another made "hysteresis ... 78% of the signal" of a flat lock-in's noise."""
+    n = len(xs)
+    if n < 6:
         return None
-    turn = max(range(len(xs)), key=lambda i: xs[i]) if xs[1] >= xs[0] else min(range(len(xs)), key=lambda i: xs[i])
-    if turn in (0, len(xs) - 1):
+    steps = [b - a for a, b in zip(xs, xs[1:])]
+    moving = sorted(abs(s) for s in steps if s)
+    if not moving:
+        return None
+    small = 0.5 * moving[len(moving) // 2]
+    ways: Dict[int, List[int]] = {1: [], -1: []}   # the indices of the points on each way
+    start, sign = 0, 0
+    for i, s in enumerate(steps + [0.0]):
+        here = 0 if abs(s) < small else (1 if s > 0 else -1)
+        if i < len(steps) and (here == 0 or sign in (0, here)):
+            sign = sign or here
+            continue
+        if sign and i - start >= 2:   # three points or more: a way, its turns on both
+            ways[sign] += range(start, i + 1)
+        start, sign = i, here
+    if not ways[1] or not ways[-1]:
         return None
     # up and down matched at the same x to a thousandth of the sweep's finest step, whatever x's size (to 12
-    # decimals, a delay stepped by 20 fs paired each point with another's)
-    steps = [abs(b - a) for a, b in zip(xs, xs[1:]) if b != a]
-    q = min(steps) / 1000 if steps else 1.0
-    up = {round(x / q): y for x, y in zip(xs[:turn + 1], ys[:turn + 1])}
-    down = {round(x / q): y for x, y in zip(xs[turn:], ys[turn:])}
+    # decimals, a delay stepped by 20 fs paired each point with another's); each way's repeats averaged
+    q = moving[0] / 1000
+
+    def mean_at(idx: List[int]) -> Dict[int, float]:
+        at: Dict[int, List[float]] = {}
+        for i in idx:
+            at.setdefault(round(xs[i] / q), []).append(ys[i])
+        return {k: sum(v) / len(v) for k, v in at.items()}
+    up, down = mean_at(ways[1]), mean_at(ways[-1])
     common = [x for x in up if x in down]
     if len(common) < 3:
         return None
-    diffs = [(abs(up[x] - down[x]), x * q) for x in common]
-    d, at = max(diffs)
-    span = max(ys) - min(ys) or 1e-300
-    sigma = noise_estimate([up[x] for x in sorted(up)])
-    if d <= max(5 * sigma, 0.02 * span):
+    d, at = max((abs(up[x] - down[x]), x * q) for x in common)
+    sigma = max(noise_estimate([up[x] for x in sorted(up)]), noise_estimate([down[x] for x in sorted(down)]))
+    # each difference is of two noisy readings (√2 their noise), and the largest of many reaches further by chance
+    # (look-elsewhere): the sim's 2 mK thermometer read "hysteresis ... 8.5 mK (79% of the signal)"
+    floor = (3 + math.sqrt(2 * math.log(len(common)))) * math.sqrt(2) * sigma
+    return d, at, floor, len(common)
+
+
+def hysteresis(xs: Sequence[float], ys: Sequence[float], x_unit: str, y_unit: str) -> Optional[str]:
+    """For a there-and-back sweep: the largest up/down difference at the same x, if more than noise makes, told
+    against how much the reading changes over the sweep (not its level: 15.79 nV was "7% of the signal" of a 1.2 µV
+    reading)."""
+    found = _updown(xs, ys)
+    if found is None:
         return None
-    return "hysteresis: up and down sweeps differ by up to %s (%.0f%% of the signal) at %s" % (
-        si(d, y_unit), 100 * d / span, si(at, x_unit))
+    d, at, floor, _ = found
+    span = max(ys) - min(ys) or 1e-300
+    if d <= max(floor, 0.02 * span):
+        return None
+    return "hysteresis: up and down sweeps differ by up to %s at %s (%.0f%% of the %s it changes over the sweep)" % (
+        si(d, y_unit), si(at, x_unit), 100 * d / span, si(span, y_unit))
+
+
+def _agree(xs: Sequence[float], ys: Sequence[float], y_unit: str) -> str:
+    """For a there-and-back sweep without hysteresis, that it has none, in words for its summary ("" for a sweep that
+    went one way): a sweep with back: was fitted both ways at once and never said whether they agreed."""
+    found = _updown(xs, ys)
+    if found is None:
+        return ""
+    d, _, floor, _ = found
+    if d <= floor:
+        return "its up and down sweeps agree within the noise (largest difference %s)" % si(d, y_unit)
+    return "its up and down sweeps agree to within %s (%.1f%% of the %s it changes over the sweep)" % (
+        si(d, y_unit), 100 * d / (max(ys) - min(ys) or 1e-300), si(max(ys) - min(ys), y_unit))
 
 # ---------------------------------------------------------------------------- a read-back of the swept set point
 
@@ -1672,6 +1815,23 @@ def dark(gate: Any, axes: Sequence[Dict[str, str]], setup: Any, start: Any, chai
     return out
 
 
+def card_readbacks(lab: Any, measures: Sequence[Dict[str, str]]) -> Dict[str, str]:
+    """{setting: its read-back} for the readings a run measured that a card names as a setting's read-back (a magnet's
+    B_actual, a stage's position_actual, a temperature controller's T_sample under its set point), for analyze_run:
+    one that follows a setting the run moved is checked against it, and one under a setting it held should hold."""
+    out: Dict[str, str] = {}
+    for m in measures:
+        try:
+            inst, spec = lab.resolve(m["key"])
+            params = list(inst.card.params.values())
+        except Exception:   # a column that is no instrument's (an import's, a variable) or a card this lab lacks
+            continue
+        for p in params:
+            if getattr(p, "readback", None) == spec.name:
+                out["%s.%s" % (inst.name, p.name)] = m["key"]
+    return out
+
+
 def guard_columns(gate: Any, driven: Iterable[str], read: Dict[str, Sequence[Any]], rows: List[Dict[str, Any]],
                   measures: Sequence[Dict[str, str]]) -> List[str]:
     """A lab script's columns that are readings guarding what it drove (a gate's leakage: lab.set("smu.V", v);
@@ -1755,7 +1915,9 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
         if name in ("background", "intercept") or e0 is None or \
                 any(name not in s["params"] or s["params"][name][1] is None for s in tracked):
             continue
-        scale = 0.02 * width[0] if name == "center" and width else \
+        # a center's shift against the line's width, or its errors alone: a share of where it lies depends on where x
+        # starts (0.5 % of 4 GHz hid a field's 2.7 MHz shift of a line whose width no shape followed)
+        scale = (0.02 * width[0] if width else 0.0) if name == "center" else \
             0.005 * max(abs(s["params"][name][0]) for s in tracked)
 
         def change(s: Dict[str, Any]) -> Tuple[float, float]:
@@ -1835,19 +1997,62 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
     return text
 
 
+def _swept_column(rows: List[Dict[str, Any]], measures: Sequence[Dict[str, str]]) -> Optional[Dict[str, str]]:
+    """An imported table's column that steps one way in equal steps (to 1 %) from its first row to its last (a field
+    from -2000 mT to 2000 mT in 41 steps of 100 mT, beside the date and time the file kept), beside other columns to
+    tell against it: the sweep, not the clock (an MR file's R was "curvature (1.79466 ± 0.00067)e-5 kOhm/s²; change at
+    datum = 400 s 26%"). A column of readings drifts with its noise, never this evenly; a file's only column stays its
+    finding, against the clock. A column that counts the rows (Nr, index) steps evenly too, but is no sweep: the field
+    beside it was "linear in mr_log.nr"."""
+    from .imports import COUNTERS
+    np = _np()
+    scalars = [m for m in measures if m.get("kind", "scalar") == "scalar"]
+    if len(scalars) < 2:
+        return None
+    for m in scalars:
+        if m.get("unit") == "s" or re.sub(r"[^a-z_]", "", m["key"].rsplit(".", 1)[-1].lower()) in COUNTERS:
+            continue
+        values = [r.get(m["key"]) for r in rows]
+        if len(values) < 6 or not all(_number(v) for v in values):
+            continue
+        d = np.diff(np.asarray(values, dtype=float))
+        mid = float(np.median(d))
+        if mid and np.all(np.sign(d) == math.copysign(1.0, mid)) and float(np.max(np.abs(d - mid))) <= 0.01 * abs(mid):
+            return m
+    return None
+
+
+def _swept_said(rows: List[Dict[str, Any]], m: Dict[str, str], clock: Dict[str, str]) -> Dict[str, Any]:
+    """An imported table's sweep (_swept_column), as a row of the analysis that is no finding of its own."""
+    values = [float(r[m["key"]]) for r in rows]
+    unit = m.get("unit", "")
+    step = (values[-1] - values[0]) / (len(values) - 1)
+    return {"x": clock["key"], "y": m["key"], "kind": "tracking", "fit": None, "flags": [],
+            "summary": "%s is the sweep: from %s to %s in %d steps of %s (the other columns are told against it, not "
+                       "against %s)" % (m["key"], si(values[0], unit), si(values[-1], unit), len(values) - 1,
+                                        si(abs(step), unit), clock["key"]),
+            "results": [{"name": "from", "value": si(values[0], unit), **_numeric(values[0], None, unit)},
+                        {"name": "to", "value": si(values[-1], unit), **_numeric(values[-1], None, unit)}]}
+
+
 def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures: List[Dict[str, str]],
                 meta: Optional[Dict[str, Any]] = None, force: Optional[str] = None,
                 only: Optional[str] = None, readbacks: Optional[Dict[str, str]] = None,
                 time_limit: float = TIME_LIMIT,
-                derive: Optional[Dict[str, Tuple[float, str, str, str]]] = None) -> Dict[str, Any]:
+                derive: Optional[Dict[str, Tuple[float, str, str, str]]] = None,
+                moved: Optional[Sequence[Dict[str, str]]] = None) -> Dict[str, Any]:
     """axes/measures: [{key, unit, kind}] in plan order (kind 'scalar' or 'trace' for measures). readbacks: each set
-    point's read-back reading, where the cards say. meta: the run's, with what it measured with where it says: the
-    pulse protocol a generator played (protocol), the readings that guarded its drives (guards) and what kept the
-    sample from being driven as it started (dark: analysis.dark). derive: the
-    readings its measurement chain makes the sample's resistance ({key: (factor, name, unit, how)},
-    chain.derived_readings). Returns {series: [...], quality: [...], issues: [...], assessment, next}."""
+    point's read-back reading, where the cards say (card_readbacks). moved: the settings that moved with the sweep
+    (with:, sets:: the engine's columns' set), each {key, unit}: a reading that follows one is its read-back, checked
+    against it, never a result ("stage.position_actual is linear in delay_ps"). meta: the run's, with what it measured
+    with where it says: the pulse protocol a generator played (protocol), the readings that guarded its drives (guards)
+    and what kept the sample from being driven as it started (dark: analysis.dark). derive: the readings its
+    measurement chain makes the sample's resistance ({key: (factor, name, unit, how)}, chain.derived_readings). Returns
+    {series: [...], quality: [...], issues: [...], assessment, next}."""
     meta = meta or {}
     derive = derive or {}
+    readbacks = readbacks or {}
+    moved = [c for c in moved or [] if isinstance(c, dict) and c.get("key")]
     # a reading a loop takes once per value (loop:, a gate's leakage once per line) is the same on every point of its
     # line: no curve along the inner sweep to fit, so it is kept, not fitted
     measures = [m for m in measures if not m.get("loop")]
@@ -1865,8 +2070,20 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     real_axes = [a for a in axes if a["key"] not in ("repeat",) and a.get("kind") != "repeat"]
     x_axis = real_axes[-1] if real_axes else None
     outer = real_axes[0] if len(real_axes) > 1 else None
+    imported = bool(meta.get("imported")) or any(a.get("kind") == "imported" for a in axes)
+    swept = _swept_column(rows, measures) if imported and outer is None and x_axis is not None and \
+        x_axis.get("unit") == "s" else None
+    if swept is not None:   # an imported table's sweep, beside the clock its file kept: the others told against it
+        series.append(_swept_said(rows, swept, x_axis))
+        x_axis = {"key": swept["key"], "unit": swept.get("unit", ""), "kind": "imported"}
+        real_axes = [x_axis]
+        measures = [m for m in measures if m["key"] != swept["key"]]
     protocol = meta.get("protocol") if isinstance(meta.get("protocol"), str) else None
     guards = set(meta.get("guards") or [])
+    # the read-backs of settings the run held (neither swept nor moved with the sweep): a thermometer under a set point
+    # in the setup should hold still while the field sweeps; one that drifted was "no problems found"
+    swept_keys = {a["key"] for a in real_axes} | {c["key"] for c in moved}
+    held = {rb: s for s, rb in readbacks.items() if s not in swept_keys and rb not in swept_keys}
 
     status, done, planned = meta.get("status"), meta.get("points", len(rows)), meta.get("planned_points")
     if not rows:
@@ -1938,8 +2155,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                            "results": [{"name": "mean", "value": _fmt_pm(mean, None, unit),
                                         **_numeric(mean, err, unit)}]})
             continue
-        followed = next((a for a in real_axes if tracks(a, m, [r.get(a["key"]) for r in rows],
-                                                        [r.get(m["key"]) for r in rows], readbacks)), None)
+        followed = next((a for a in list(real_axes) + moved if tracks(a, m, [r.get(a["key"]) for r in rows],
+                                                                      [r.get(m["key"]) for r in rows], readbacks)),
+                        None)
         if followed is not None:   # a set point's read-back: checked for following it, never fitted as a finding
             s = _tracking([r.get(followed["key"]) for r in rows], [r.get(m["key"]) for r in rows], followed, m)
             series.append(s)
@@ -1975,9 +2193,24 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             if outer is not None:
                 s["group"] = "%s = %s" % (outer["key"], si(gval, outer.get("unit", ""))) if _number(gval) else str(gval)
             pairs = [(x, y) for x, y in zip(xs, ys) if _number(x) and _number(y)]   # kept together: one gap shifts none
-            h = hysteresis([x for x, _ in pairs], [y for _, y in pairs], x_axis.get("unit", ""), unit)
+            px, py = [x for x, _ in pairs], [y for _, y in pairs]
+            h = hysteresis(px, py, x_axis.get("unit", ""), unit)
             if h:
                 s["flags"].append(h)
+            elif s["kind"] not in ("flat", "steady", "none", "no fit"):
+                same = _agree(px, py, unit)
+                if same:
+                    s["summary"] += "; " + same
+            # settling is a relaxation; a held read-back the sweep drives (a thermometer a laser's power heats, linear
+            # in it) is a finding like any other, and waiting would not settle it
+            if m["key"] in held and py and s["kind"] == "relaxation" and \
+                    x_axis.get("unit") != "s":   # (in time, its settling is what a time series shows)
+                s["unsettled"] = True
+                first, last = next(y for y in ys if _number(y)), [y for y in ys if _number(y)][-1]
+                s["flags"].insert(0, "the read-back of %s, which the run held, went from %s at the first point to %s "
+                                     "at the last: it had not settled (or the sweep moved it), so the points were not "
+                                     "all at one %s; let it settle (stabilize: on it) before the first point"
+                                  % (held[m["key"]], si(first, unit), si(last, unit), m["key"]))
             return s
         found = [one(k) for k in range(len(items))]
         if outer is not None and force is None:
@@ -1996,6 +2229,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                     s["flags"].append("its counts fall as the period lengthens with %s (fewer repetitions in each "
                                       "integration), whatever the spins do: %s, their ratio, is the measurement"
                                       % (x_axis["key"], c))
+    for s in series:   # a guard's flags never take the sweep further (a finer step through a gate's breakdown)
+        if s["y"] in guards and x_axis is not None:
+            s["flags"] = [_guarded(f, x_axis["key"]) for f in s["flags"]]
 
     # the most telling curve leads: a resonance, a spot or an oscillation, then a relaxation, then a line, then the
     # rest; a read-back only when there is nothing else. A ratio leads over its parts; a guard reading (the leakage a
@@ -2012,11 +2248,23 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         r = rank.get(s["kind"], 0)
         guard, still = s["y"] in guards, s["kind"] in quiet
         # a signal of the measurement's own; then, beside a guard that shows one, a reading of its own that shows
-        # none; the guard's signal; a reading that holds still; a guard that shows nothing
-        level = 4 if not still and not guard else 3 if guarded and s["kind"] == "flat" and not guard else \
+        # none; the guard's signal; a reading that holds still; a guard that shows nothing, or the read-back of a
+        # setting the run held, still settling (a thermometer's "falls exponentially with smu.V" led a gate test)
+        level = 0 if s.get("unsettled") else \
+            4 if not still and not guard else 3 if guarded and s["kind"] == "flat" and not guard else \
             2 if not still else 1 if not guard else 0
         return (r >= 0, s["y"] not in parts, level, r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
+    if primary is not None and primary.get("group"):
+        # of the leading column's rows that show the same, the one that shows it most against its noise: a gate map's
+        # first slice, its dullest ("+7% at 2 T" where the 0 V slice rose 80%), once told the whole map. Its noise is
+        # what its fit leaves where that is less: on a ramp up and down, unevenly spaced once sorted, the point-to-point
+        # estimate of the steepest slice came out six times too high
+        def strength(s: Dict[str, Any]) -> float:
+            noises = [v for v in (s.get("scatter"), s.get("noise")) if _number(v) and v > 0]
+            return (s.get("span") or 0.0) / (min(noises) if noises else 1e-300)
+        same = [s for s in series if s["y"] == primary["y"] and s.get("group") and s["kind"] == primary["kind"]]
+        primary = max(same, key=strength)
     if primary is not None:
         primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
 
@@ -2032,7 +2280,9 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         issues.append("only some curves analysed: %s, spread from the first to the last (fit_run with where fits any "
                       "of the others)" % "; ".join(partly))
     findings = [s for s in series if s["kind"] not in ("tracking", "none")]
-    mine = [s for s in findings if s["y"] not in guards]   # the measurement's own readings, beside its guards
+    # the measurement's own readings, beside its guards and the read-backs of what it held, unless the sweep drove them
+    mine = [s for s in findings if s["y"] not in guards and
+            (s["y"] not in held or (s["kind"] not in quiet and not s.get("unsettled")))]
     own = mine or findings
     lit = list(dict.fromkeys(s["y"] for s in findings if mine and s["y"] in guards and s["kind"] not in quiet and
                              rank.get(s["kind"], 0) >= 0))
@@ -2048,7 +2298,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
 
     sentences = []
     if primary:
-        sentences.append(_cap(primary["summary"]) + ("" if primary["summary"].endswith(".") else "."))
+        head, name = primary["summary"], primary.get("name") or primary["y"]
+        if primary.get("group") and head.startswith(name + " "):   # which row it tells, as its issues name it
+            head = "%s (%s)%s" % (name, primary["group"], head[len(name):])
+        sentences.append(_cap(head) + ("" if head.endswith(".") else "."))
     if trends:
         lead_trend = next((t for t in trends if primary and primary["y"] in t), trends[0])
         sentences.append(_cap(lead_trend) + ".")
@@ -2057,7 +2310,6 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     else:
         sentences.append("%s%s." % (_cap(quality[0] if quality else "run complete"),
                                     "" if issues else "; no problems found"))
-    imported = bool(meta.get("imported")) or any(a.get("kind") == "imported" for a in axes)
     nxt = _next_step(primary, issues, trends, protocol, meta, imported)
     # the leading column's results first, a ratio's parts last: a report's key result is the first (an echo's
     # headline was a window's counts, "11.2 ± 0.5 µs time constant tau (T2), counter.signal")
@@ -2097,6 +2349,30 @@ def _trace_series(rows: List[Dict[str, Any]], m: Dict[str, str], x_axis: Optiona
     return out
 
 
+GUARDED = (   # a flag's advice that would take a sweep further, and what a reading that guards it says instead
+    (re.compile(r"; use a step ≤ .*$"), "; it guards %s: check the device before going further, never with a finer "
+                                        "sweep through it (a jump in leakage can be breakdown)"),
+    (re.compile(r": possibly clipped \(check range or sensitivity\)$"), ": at a limit (a compliance or a range), so "
+                                                                         "larger still there: check the device before "
+                                                                         "going further (it guards %s)"),
+    (re.compile(r"; the feature may extend beyond (.*)$"), " (\\1): go no further without checking the device (it "
+                                                          "guards %s)"),
+    (re.compile(r"; widen the range to see its full shape$"), ""),
+    (re.compile(r": widen the range to measure its width( and Q)?$"), ""),
+    (re.compile(r"; measure ≥ 5 τ to pin down the final value$"), ""),
+)
+
+
+def _guarded(flag: str, axis: str) -> str:
+    """A guard reading's flag (the leakage that guards a gate's sweep) without advice that takes the sweep further: a
+    gate's breakdown was "under-resolved ...: use a step ≤ 62.5 mV between 11.31 V and 12.81 V" (docs: the leakage
+    that guards a sweep is never told to go further)."""
+    for pattern, instead in GUARDED:
+        if pattern.search(flag):
+            return pattern.sub(instead.replace("%s", axis), flag)
+    return flag
+
+
 def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Sequence[str] = (),
                protocol: Optional[str] = None, meta: Optional[Dict[str, Any]] = None, imported: bool = False) -> str:
     """What to try next. Never "rerun" after a guard tripped (a leakage that jumped may be the gate breaking down) or
@@ -2121,6 +2397,27 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     if reason == "stop requested":
         return "Stopped on request after %s points: look at what they show before deciding on another run." \
             % meta.get("points", "its")
+    if primary["y"] in (meta.get("guards") or []) and primary["kind"] not in ("linear", "flat", "steady", "none",
+                                                                             "tracking", "no fit"):
+        # a guard that leads shows more than an ohmic leakage: never a finer or a further sweep through it
+        what = "steps %s at %s = %s" % ("up" if primary["params"]["change"][0] > 0 else "down", primary["x"],
+                                        _fmt_pm(*primary["params"]["center"])) \
+            if primary["kind"] == "step" and "center" in (primary.get("params") or {}) else "changes beyond a leakage"
+        clipped = " and sits at a limit" if any("at a limit" in f for f in primary["flags"]) else ""
+        return "Check the device before going further: %s, which guards %s, %s%s, and a jump in leakage can be " \
+               "breakdown; never sweep through it finer or further." % (primary["y"], primary["x"], what, clipped)
+    # a guard at its limit (_guarded), whatever leads: a straight leakage up to its compliance was told "work within
+    # it, and go further only as far as the measurement needs", and a lock-in's line beside it "extend the range"
+    limit = next((g for g in (re.match(r"(\S+)(?: \([^)]*\))?: .*: at a limit \(.*\(it guards (\S+)\)$", i)
+                              for i in issues) if g), None)
+    if limit:
+        return "Check the device before going further: %s, which guards %s, sits at a limit (a compliance or a " \
+               "range), and a jump in leakage can be breakdown; never sweep further." % limit.groups()
+    # a line no shape tried tells (_unfollowed): what would help it, after what a run's rows say (re-centre, average
+    # where the noise hides it), which only they can
+    own = primary.get("unfollowed")
+    if own and not primary.get("group") and not any("stopped after" in i for i in issues):
+        return own
     for flag in primary["flags"]:
         if flag.startswith("less than ~1.5 periods"):
             return _cap(flag.split(": ", 1)[1]) + "."
@@ -2177,6 +2474,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         if lost:
             return "The %s model doesn't describe the rows at %s = %s: analyze_run without a model chooses the " \
                    "shape they show." % (lost.group(2), outer, lost.group(1))
+        if own:
+            return own
         if trend and "does not change" in trend:
             return "Nothing changes with %s over this range: widen it, or try another parameter." % outer
         if trend:
@@ -2196,9 +2495,12 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
             return "No signal: %s." % unlit
         return "No signal: raise the excitation or averaging, or check the wiring, before sweeping again."
     if kind in ("peak", "dip"):
-        if protocol in ("cw", "pulsed_odmr"):
-            centers = [r["value"] for r in primary["results"] if r["name"].startswith("center")]
-            return "Set the microwave to a line's center (%s) for the pulsed measurements." % " or ".join(centers)
+        if protocol in ("cw", "pulsed_odmr"):   # what comes after it: a CW line wants its π pulse, a pulsed one the rest
+            centers = " or ".join(r["value"] for r in primary["results"] if r["name"].startswith("center"))
+            if protocol == "pulsed_odmr":
+                return "Use a line's center (%s) as the microwave frequency for Ramsey, Hahn echo and T1, with this " \
+                       "run's π pulse." % centers
+            return "Set the microwave to a line's center (%s) and run a Rabi there for its π pulse." % centers
         if primary.get("lines") == 2:
             return "The two %ss are resolved; next, track how they move with a second parameter (field, " \
                    "temperature)." % kind
@@ -2215,6 +2517,14 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return "The step is resolved; next, see how its midpoint moves with a second parameter (field, current, " \
                "temperature)."
     if kind == "quadratic":
+        rough = any(f.startswith("a parabola doesn't follow its shape") for f in primary["flags"])
+        if primary.get("turns_beyond"):   # a curving rise or fall: its curvature says little (a peak's flank)
+            return "It curves without turning inside the sweep: widen %s %s to see where it turns or levels off%s." % (
+                primary["x"], primary["turns_beyond"], ", or fit the model its physics gives (fit_run): no parabola "
+                                                        "follows its shape" if rough else "")
+        if rough:
+            return "A parabola doesn't follow its shape closely: fit the model its physics gives (fit_run) before " \
+                   "reading a curvature from it."
         return "The response is quadratic in %s; next, see how its curvature changes with a second parameter." \
             % primary["x"]
     if kind == "relaxation":

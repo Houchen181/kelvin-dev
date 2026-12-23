@@ -270,6 +270,9 @@ class Collector:
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
         part.guards = [str(g) for g in meta.get("guards") or [] if g]   # never its key numbers (picks)
+        # nor the read-back of a setting it held that was still settling (the analysis' unsettled): a gate test's key
+        # result was its cooling thermometer's "1/e over 1.44 V"
+        part.settling = list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")))
         if isinstance(meta.get("computed"), dict):   # on the run, never the whole report (Priya)
             part.badge = "computed by %s, not measured" % (meta["computed"].get("by") or "code")
         if plan_text.strip():   # a report shows these instruments' states; run.h5 keeps every one's (Tomás)
@@ -384,6 +387,12 @@ class Collector:
                 factor, title, y_unit, how = derive.get(m["key"]) or (1.0, m["key"], m.get("unit", ""), "")
                 source = getattr(derive.get(m["key"]), "source", "")   # the excitation's setting, when derived
                 at_start = getattr(derive.get(m["key"]), "value", None)
+                # a column the analysis told against another of the run's columns (an import's swept field beside the
+                # clock its file kept) is drawn against that one, as its fit and summary are: a fit in mT once lay
+                # across a plot against datum in s
+                told = next((s.get("x") for s in analysis.get("series") or [] if s.get("y") == m["key"]
+                             and not s.get("group")), None)
+                xm = next((c for c in measures if c["key"] == told), xa) if not outer and told != xa["key"] else xa
 
                 def scaled(ys: List[Any], own: List[Any]) -> List[Any]:
                     """In ohms: by the run's current, or, where the run sweeps the excitation, by each point's own
@@ -401,8 +410,8 @@ class Collector:
                     else:
                         name = title
                     color = PALETTE[k % len(PALETTE)] if outer or each else ""
-                    for leg, lrows in (_legs(grows, xa["key"], name) if back else [(name, grows)]):
-                        series.append(Series(leg, [r.get(xa["key"]) if r else None for r in lrows],
+                    for leg, lrows in (_legs(grows, xm["key"], name) if back else [(name, grows)]):
+                        series.append(Series(leg, [r.get(xm["key"]) if r else None for r in lrows],
                                              scaled([r.get(m["key"]) if r else None for r in lrows],
                                                     [r.get(source) if r else None for r in lrows]), color=color))
                     if not outer and k < len(shown) - 1:
@@ -412,7 +421,7 @@ class Collector:
                     if fit:
                         model = _fit_words(fit)
                         xs = fit["fit"]["x"]
-                        own = (xs if source == xa["key"] else
+                        own = (xs if source == xm["key"] else
                                [gval] * len(xs) if outer and source == outer["key"] else [None] * len(xs))
                         series.append(Series("fit", xs, scaled(fit["fit"]["y"], own), fit=True,
                                              color=color if outer else FIT if each or back else ""))
@@ -423,7 +432,7 @@ class Collector:
                 own = [s for s in analysis.get("series") or [] if s.get("y") == m["key"] and not s.get("group")]
                 summary = (numbers.prose(str(own[0].get("summary") or ""), own[0].get("results") or [])
                            if len(own) == 1 and not how else "")
-                charts.append(Chart(title, xa["key"], xa.get("unit", ""), y_unit, series, caption, summary))
+                charts.append(Chart(title, xm["key"], xm.get("unit", ""), y_unit, series, caption, summary))
         for m in [m for m in measures if m.get("kind") == "trace"]:
             last = next((r for r in reversed(rows) if isinstance(r.get(m["key"]), list)), None)
             if not last:

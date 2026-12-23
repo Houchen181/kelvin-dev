@@ -1002,9 +1002,13 @@
     const grid = h("div", { class: "plots" });
     const axes = data.axes;
     if (axes.length && data.rows.length > 1) {
-      const xa = axes[axes.length - 1];
+      const xaxis = axes[axes.length - 1];
       const outer = axes.length > 1 ? axes[0] : null;
       for (const sc of data.scalars.slice(0, maxScalars || 99)) {
+        // a column the analysis told against another of the run's columns (an import's swept field beside the clock
+        // its file kept) is drawn against that one, as its fit is (Collector._charts)
+        const told = !outer && data.analysis ? (data.analysis.series.find((s) => s.y === sc.key && !s.group) || {}).x : null;
+        const xa = (told && told !== xaxis.key && data.scalars.find((c) => c.key === told)) || xaxis;
         let series;
         if (outer) {
           const groups = new Map();

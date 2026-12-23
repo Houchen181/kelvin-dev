@@ -3156,7 +3156,7 @@ class LabRuntime:
                 accept: bool = False, by: str = "agent") -> str:
         """Re-analyse a recorded run, optionally one column and/or with a chosen fit model. accept: keep these fits
         as the run's (in run.h5), and its scan report shows them."""
-        from ..analysis import MODELS, analyze_run, dark
+        from ..analysis import MODELS, analyze_run, card_readbacks, dark
         from ..chain import derived_readings
         if model and model not in MODELS and model not in ("linear", "quadratic"):
             return "unknown model %r (choose: linear, quadratic, %s)" % (model, ", ".join(MODELS))
@@ -3179,7 +3179,8 @@ class LabRuntime:
         unlit = dark(self.gate, cols["axes"] + cols.get("set", []), meta.get("setup"), rec.snapshots.get("start"),
                      meta.get("chain"))
         a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
-                        only=column, derive=derive)
+                        only=column, derive=derive, moved=cols.get("set"),
+                        readbacks={} if meta.get("imported") else card_readbacks(self.gate.lab, cols["measures"]))
         lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a, kept=False)
         if accept:
             lines.append(self._accept_fit(run_id, rec.analysis or {}, a, model, by))
@@ -4153,7 +4154,8 @@ class LabRuntime:
         try:
             rec = rundata.load(self._run_dir(r["run_id"]), with_rows=False)
             analysis = rec.analysis or {}
-            top = picks(self._collector()._results(analysis), [str(g) for g in rec.meta.get("guards") or [] if g])
+            top = picks(self._collector()._results(analysis), [str(g) for g in rec.meta.get("guards") or [] if g],
+                        [str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")])
         except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
             top = []
         if top:
