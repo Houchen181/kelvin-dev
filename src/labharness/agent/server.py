@@ -1460,7 +1460,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
                   y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
                   x_range: Optional[List[Optional[float]]] = None, y_range: Optional[List[Optional[float]]] = None,
                   heat_map: Optional[Dict[str, Any]] = None, formats: Optional[List[str]] = None,
-                  name: str = "", assume_unit: bool = False) -> List[Any]:
+                  name: str = "", assume_unit: bool = False, style: str = "",
+                  width: Optional[Union[str, float]] = None) -> List[Any]:
         """Draw a figure from runs, as asked, and save it (PNG; SVG and PDF too with formats): the picture comes
         back with a caption of its numbers. curves: [{run ('last' or an id), x, y (columns or expressions of them,
         e.g. 'lockin.X / 1e-6'), unit (the unit to show y in: converted from its own, an expression's as its
@@ -1471,10 +1472,13 @@ def build_server(rt: LabRuntime) -> MCPServer:
         given and its axis drawn in that unit; x_log, y_log: log axes; x_range, y_range: [low, high]. A unit Kelvin
         can't tell, or one a values' own can't be shown in (converted by hand), is refused unless assume_unit: true
         draws the values in it as they are. heat_map: {run, x, y, z, where, unit, log}: a value over two swept axes
-        as color."""
+        as color. style (the whole figure's, not a curve's): journal (for a paper: 3.4 in wide, 8 pt black text, no
+        grid, thin lines; PNG at 300 dpi, SVG and PDF), slides (8 x 4.5 in, 16 pt) or default (the screen's);
+        width: single (3.4 in), double (7 in) or inches."""
         try:
             png, text = datatools.plot_runs(rt, curves, title, x_label, y_label, x_unit, y_unit, x_log, y_log,
-                                            x_range, y_range, heat_map, formats, name, assume_unit)
+                                            x_range, y_range, heat_map, formats, name, assume_unit, style,
+                                            width if width is not None else "")
         except datatools.ToolError as e:
             return ["not drawn: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1512,11 +1516,12 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return rt.digest(since)
 
     @server.tool(annotations=ACT, structured_output=False)
-    def rebuild_figure(figure: str) -> List[Any]:
+    def rebuild_figure(figure: str, style: str = "", width: Optional[Union[str, float]] = None) -> List[Any]:
         """Draw a figure Kelvin saved again from the raw data it was drawn from (its record names each run and its
-        seal), after checking every run is still as it was kept. figure: its file name or its record's id."""
+        seal), after checking every run is still as it was kept. figure: its file name or its record's id. style:
+        journal, slides or default, to draw it again for a paper or a talk (width: single, double or inches)."""
         try:
-            png, text = datatools.rebuild_figure(rt, figure)
+            png, text = datatools.rebuild_figure(rt, figure, style, width if width is not None else "")
         except datatools.ToolError as e:
             return [str(e)]
         return [Image(data=png, format="png"), text] if png else [text]

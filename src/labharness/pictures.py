@@ -23,8 +23,9 @@ COLOR_NAMES = ["blue", "orange", "green", "yellow", "pink", "dark green", "purpl
 # ------------------------------------------------------------------ PNG
 
 
-def png(pixels: Any) -> bytes:
-    """A PNG of 8-bit pixels: rows x columns (gray) or rows x columns x 3 (RGB), a NumPy array."""
+def png(pixels: Any, dpi: Optional[float] = None) -> bytes:
+    """A PNG of 8-bit pixels: rows x columns (gray) or rows x columns x 3 (RGB), a NumPy array. dpi: the pixels per
+    inch it says (its pHYs), so a figure drawn for print opens at its size."""
     import numpy as np
     a = np.ascontiguousarray(pixels, dtype=np.uint8)
     h, w = a.shape[:2]
@@ -33,7 +34,9 @@ def png(pixels: Any) -> bytes:
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    per_metre = int(round(dpi / 0.0254)) if dpi else 0
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2 if rgb else 0, 0, 0, 0))
+            + (chunk(b"pHYs", struct.pack(">IIB", per_metre, per_metre, 1)) if per_metre else b"")
             + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
@@ -221,9 +224,9 @@ class Canvas:
                     self.px[cy0:cy1, cx0:cx1] = np.rint(under + (rgb - under) * cov).astype(np.uint8)
             pen += face[c][0] * px / _EM
 
-    def png(self) -> bytes:
+    def png(self, dpi: Optional[float] = None) -> bytes:
         a = self.px.reshape(self.h, SS, self.w, SS, 3).mean(axis=(1, 3))
-        return png(self.np.rint(a))
+        return png(self.np.rint(a), dpi)
 
 # ------------------------------------------------------------------ plots (the reports' layout, in pixels)
 

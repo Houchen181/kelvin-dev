@@ -839,13 +839,20 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
               y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
               x_range: Optional[Sequence[Any]] = None, y_range: Optional[Sequence[Any]] = None,
               heat_map: Optional[Dict[str, Any]] = None, formats: Optional[Sequence[str]] = None,
-              name: str = "", assume_unit: bool = False, _saved: bool = False) -> Tuple[Optional[bytes], str]:
+              name: str = "", assume_unit: bool = False, style: str = "", width: Any = "",
+              _saved: bool = False) -> Tuple[Optional[bytes], str]:
     """The plot_runs tool: (the figure as PNG, its caption and the files it was saved as). assume_unit (or a curve's
-    own): values whose unit can't be told, or can't be shown in the unit asked, are drawn in it as they are. _saved:
-    a figure's record drawn again (rebuild_figure), whose keys an earlier Kelvin took no notice of are left out."""
+    own): values whose unit can't be told, or can't be shown in the unit asked, are drawn in it as they are. style:
+    default (the screen's), journal or slides (plotting.STYLES), at width (single, double or inches), saved as PNG at
+    its dpi, SVG and PDF unless formats say otherwise. _saved: a figure's record drawn again (rebuild_figure), whose
+    keys an earlier Kelvin took no notice of are left out."""
     from . import plotting
     from .fitting import kept_curve, stored
     from .reports.chart import FIT
+    try:
+        look = plotting.style_of(style, width)
+    except ValueError as e:
+        raise ToolError(str(e))
     np = _np()
     curves = list(curves or [])
     if not curves and not heat_map:
@@ -987,8 +994,9 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         if (x_log and np.any(np.asarray(c.xs) <= 0)) or (y_log and np.any(np.asarray(c.ys) <= 0)):
             notes.append("values at or below 0 are left out on a log axis")
             break
-    fig = plotting.Figure([panel], title or (heat_map and "map") or "", notes=list(dict.fromkeys(notes)))
-    formats = [f.lower().lstrip(".") for f in (formats or ["png"])]
+    fig = plotting.Figure([panel], title or (heat_map and "map") or "", notes=list(dict.fromkeys(notes)), style=look)
+    # a figure for print or slides goes as its vectors too, unless asked otherwise
+    formats = [f.lower().lstrip(".") for f in (formats or (list(plotting.FORMATS) if look.inches else ["png"]))]
     bad = [f for f in formats if f not in plotting.FORMATS]
     if bad:
         raise ToolError("formats are png, svg and pdf, not %s" % ", ".join(bad))
@@ -1028,18 +1036,23 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     spec = {"curves": asked or None, "title": title, "x_label": x_label, "y_label": y_label, "x_unit": x_unit,
             "y_unit": y_unit, "x_log": x_log, "y_log": y_log, "x_range": list(x_range) if x_range else None,
             "y_range": list(y_range) if y_range else None, "heat_map": heat, "formats": formats, "name": name,
-            "assume_unit": True if assume_unit else None}
+            "assume_unit": True if assume_unit else None, "style": look.name if look.inches else None,
+            "width": look.inches if look.inches else None}
     derivations.keep_figure(folder, base, spec, sources, [Path(s).name for s in saved], "agent",
                             getattr(rt, "user", None), actor() if actor else None, fid)
     rt.gate.log.write("figure", by="agent", files=[Path(s).name for s in saved], figure=fid,
                       runs=[s["run"] for s in sources] or None)
-    return png, plotting.caption(fig) + "\nsaved: " + "; ".join(saved) + "\nits record: %s.json (its runs and how it " \
-        "was drawn: rebuild_figure draws it again)" % base
+    drawn_as = ("\nstyle: %s, %g in wide (%g x %g in), %g pt text, black on white, no grid; the PNG at %d dpi (%d x %d "
+                "pixels), the SVG and PDF as vectors" % (
+                    look.name, look.inches, look.inches, round(fig.height / 72.0, 2), look.font, look.dpi,
+                    round(fig.width * look.dpi / 72.0), round(fig.height * look.dpi / 72.0))) if look.inches else ""
+    return png, plotting.caption(fig) + drawn_as + "\nsaved: " + "; ".join(saved) + "\nits record: %s.json (its runs " \
+        "and how it was drawn: rebuild_figure draws it again)" % base
 
 
-def rebuild_figure(rt: Any, figure: str) -> Tuple[Optional[bytes], str]:
+def rebuild_figure(rt: Any, figure: str, style: str = "", width: Any = "") -> Tuple[Optional[bytes], str]:
     """A saved figure drawn again from the raw data its record names, once each run is checked to be as it was
-    sealed (derivations.py)."""
+    sealed (derivations.py); in another style (and width) when asked: a screen figure again for a journal."""
     from . import derivations
     try:
         _, record = derivations.find_figure(Path(rt.data_dir) / "figures", figure)
@@ -1051,6 +1064,10 @@ def rebuild_figure(rt: Any, figure: str) -> Tuple[Optional[bytes], str]:
     takes = set(inspect.signature(plot_runs).parameters) - {"rt", "_saved"}
     spec = {k: v for k, v in dict(record.get("spec") or {}).items() if k in takes}
     spec["name"] = "%s rebuilt" % (spec.get("name") or record.get("figure") or "figure")
+    if style or width:   # drawn in the style asked, its files as that style's (all three, for print)
+        spec.update(style=style or spec.get("style") or "", width=width or ("" if style else spec.get("width") or ""))
+        spec.pop("formats", None)
+    spec = {k: v for k, v in spec.items() if v is not None}
     # drawn as the record says, and what the Kelvin that first drew it took no notice of (a curve's color, x on a
     # trace) left out and said: refused, a figure 0.3.60 kept could no longer be drawn again (0.3.61's review)
     png, text = plot_runs(rt, _saved=True, **spec)
