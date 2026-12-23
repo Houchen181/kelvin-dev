@@ -354,6 +354,18 @@ def test_validate_and_the_card_say_the_chains_excitation_is_at_zero(tmp_path):
     assert "excitation" not in rt.validate(lit)
 
 
+def test_the_excitation_note_is_only_for_a_plan_that_reads_through_the_chain(tmp_path):
+    """A gate-leakage plan that read smu.I alone was told to set the chain's excitation (lockin.amplitude, through
+    10 MΩ to lockin.X), which would only drive a current through the sample for nothing."""
+    rt = runtime(tmp_path, [False])
+    rt.measurement_chain("setup", CHAIN, by="human")
+    leak = "plan: leak\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 0, to: 2, step: 0.5}}\nsettle: 1\n" \
+           "measure: [smu.I]"
+    assert "excitation" not in rt.validate(leak)
+    assert rt.run(leak).startswith("declined")
+    assert not any("excitation" in i for i in rt.gate.approver.requests[0].items), rt.gate.approver.requests[0]
+
+
 def test_validate_and_the_card_say_a_settle_shorter_than_the_lockins_time_constant(tmp_path):
     """Mei (F115): "settle 0 s is under 5 × lockin.tc" came only in the run's result; validate_plan and the card were
     silent."""

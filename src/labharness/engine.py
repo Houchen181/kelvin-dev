@@ -948,9 +948,14 @@ class RunEngine:
     def unexcited(self, plan: Plan, chain: Any) -> List[str]:
         """The measurement chain's excitation at 0 as the run would measure (its setup doesn't set it, nor does it
         sweep it), in words: a beginner's gate sweep measured lockin.X through an excitation at 0 V for 77 s, and heard
-        of it only after, though the chain named lockin.amplitude. [] otherwise."""
+        of it only after, though the chain named lockin.amplitude. Only for a plan that reads one of the chain's
+        readings, where it names them: a gate-leakage plan that read smu.I alone was told to switch on an excitation
+        it doesn't read through. [] otherwise."""
         exc = (chain.get("excitation") or {}) if isinstance(chain, dict) else {}
-        if not exc.get("source") or not (plan.measure or any(a.measure for a in plan.axes)):
+        measured = {canonical(self.lab, "%s.%s" % tuple(m)) for m in list(plan.measure) + [m for a in plan.axes
+                                                                                           for m in a.measure]}
+        through = {canonical(self.lab, k) for k in (chain.get("readings") or {})} if exc else set()
+        if not exc.get("source") or not measured or (through and not measured & through):
             return []
         try:
             inst, spec = self.lab.resolve(exc["source"])
