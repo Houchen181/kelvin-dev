@@ -434,6 +434,13 @@ body:not(.incognito) #empty-sub { display: none; }
 .approval-code { margin: 2px 0; max-height: 340px; overflow: auto; white-space: pre; padding: 8px 10px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--raised); font: 12.5px/1.45 ui-monospace, Consolas, monospace; }
 .approval-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* a long card keeps Approve and Decline in sight: they stay at the foot of what scrolls while its lines pass under
+   them (at 1280×800 they fell below the Lab panel's fold: Jordan, F103) */
+.approval:not(.done) > .approval-actions { position: sticky; bottom: 0; z-index: 1; background: var(--warn-bg);
+  margin: 0 -14px -12px; padding: 8px 14px 12px; border-top: 1px solid var(--warn-line);
+  border-radius: 0 0 var(--radius) var(--radius); }
+/* Fix it: what the card found that a person can fix from it, each a change of its own */
+.approval-fixes { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 .approval.done { background: var(--card); border-color: var(--card-line); padding: 7px 12px; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: 0; }
 /* a decided request is one line (what, and the answer); its title is a disclosure (foldable in app.js): its chevron
    turns and it looks pressed while the details under it (.k-fold: what it asked, its pictures, the lab's lessons) are
@@ -1100,6 +1107,10 @@ body.resizing .plot-svg { pointer-events: none; }
 .mp-lines .bad { color: var(--danger); }
 .hands-btn { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 .hands-btn svg { width: 15px; height: 15px; flex: none; }
+/* what the last Hands on the sample set to safe, offered back: it stays until answered */
+.restore-offer { display: grid; gap: 4px; }
+.restore-lines { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+.restore-offer .hint { margin: 0; }
 /* locked: the panel only says so, in the place of Hands on the sample; the notice row above holds the one Unlock… */
 .hands-locked { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--warn-line); background: var(--warn-bg);
   color: var(--text); border-radius: 8px; padding: 4px 11px 4px 9px; margin: 0; font-size: 13px; font-weight: 600; line-height: 1.35; }
@@ -1673,6 +1684,8 @@ body.resizing .plot-svg { pointer-events: none; }
 .topbar .topbar-right .pill.on, .topbar .topbar-right .pill[aria-pressed="true"], .topbar .topbar-right #toggle-incognito.on {
   background: var(--panel); color: var(--text); border-color: var(--muted); box-shadow: 0 1px 2px rgba(20, 32, 44, 0.10); }
 .topbar-right .pill .pill-text { display: none; }
+/* their names beside the icons where the bar has room: icons alone were a puzzle at 1280×800 (Jordan, F102) */
+@media (min-width: 1180px) { .topbar-right .pill .pill-text { display: inline; margin-left: 5px; } }
 .topbar-right .pill .badge, .topbar-right .pill .live-dot { position: absolute; top: -6px; right: -6px; }
 /* the top bar spans the window at every width and in full screen (.chrome, the top bar section): nothing offsets the
    page by a guess; the frame starts at the measured --chrome-h */
@@ -2296,6 +2309,12 @@ select.ed-in { min-height: var(--target); padding: 4px 6px; text-overflow: ellip
 .ed-foot > .ed-problems { flex: 1 1 100%; }
 .ed-state { flex: 1 1 90px; min-width: 0; display: grid; gap: 0; line-height: 1.35; }
 .ed-actions { flex: none; gap: 6px; }
+/* what a Run or a Save was refused for has the footer's whole width, over the buttons: it was a narrow red column of
+   twelve short lines beside them (Jordan, F101) */
+.ed-foot:has(.ed-msg.bad) > .ed-state { flex: 1 1 100%; }
+.ed-msg.bad { max-height: 8.5em; overflow-y: auto; }
+/* the plan text of the last check, while the next is asked */
+.ed-plan pre.stale { opacity: .55; }
 /* a tick box's label is its target: 30 px tall, so 24 px or more at every page size */
 .dialog .check { min-height: 30px; }
 /* a dialog's body scrolls as a whole: a list in it scrolls on its own only where it is a region itself */
