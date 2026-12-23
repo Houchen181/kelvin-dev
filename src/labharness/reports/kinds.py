@@ -18,7 +18,7 @@ import yaml
 from ..cards import num
 from . import numbers
 from .chart import Chart, Series, Table, picks
-from .collect import points_text
+from .collect import planned_of, points_text
 from .document import Document, Section
 from .model import RunPart
 
@@ -154,7 +154,7 @@ def digest(run_dir: Path) -> Optional[Digest]:
     return Digest(run_id=run_dir.name, plan=str(plan.get("plan") or meta.get("plan") or run_dir.name.split("-", 2)[-1]),
                   status=str(meta.get("status") or "unfinished"), started=str(meta.get("started") or ""),
                   finished=str(meta.get("finished") or ""),
-                  points=points_text(meta.get("points", "?"), meta.get("planned_points")),
+                  points=points_text(meta.get("points", "?"), planned_of(meta, plan)),
                   operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
                   project=meta.get("project"), project_name=str(meta.get("project_name") or "General"),
                   device=meta.get("device"), device_name=str(meta.get("device_name") or ""),

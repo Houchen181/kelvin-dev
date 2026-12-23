@@ -208,3 +208,35 @@ def test_a_reports_dates_run_from_its_earliest_data_to_its_latest(tmp_path):
     first = pdf_pages(rt.reports_dir / name)[0]
     assert "Mar 14 2009 to Mar 9 2021" in first and "Mar 9 2021 to Mar 14 2009" not in first, first
     assert "2 runs, Mar 14 2009 to Mar 9 2021" in first, first
+
+
+# ------------------------------------------------------------------ a ramp's points
+
+RAMP = """plan: rt_ramp
+setup: {tc.heater_range: medium}
+sweep:
+  tc.setpoint: {ramp: [{to: 3, hold: 4}], every: 2, read: tc.T_sample}
+measure: [lockin.X]
+after: {tc.setpoint: 1.6, tc.heater_range: 'off'}
+"""
+
+
+def test_a_ramp_with_no_estimate_has_no_planned_count(tmp_path):
+    """Okafor's ramp to 19 K, every 2 s, read '51 of about 1' in the runs table and 'started, 1 points' in the lab log:
+    a ramp the engine had no estimate for counted one point a leg (2026-12-22)."""
+    from labharness import ScriptedApprover, rundata
+    from labharness.agent.runtime import LabRuntime
+    from labharness.reports.collect import planned_of
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 5), tmp_path / "data")
+    out = rt.run(RAMP)
+    run_id = re.search(r"run (\d{8}-\d{6}-rt_ramp)", out).group(1)
+    meta = rundata.meta(rt._run_dir(run_id))
+    assert meta.get("planned_points") is None and meta["points"] > 1, meta
+    said = rt.make_report([run_id])
+    text = " ".join(pdf_pages(rt.reports_dir / re.search(r"report: (\S+\.pdf)", said).group(1)))
+    assert "of about" not in text and "started, 1 points" not in text and "%s started" % run_id in text, text
+    assert ", %d points" % meta["points"] in rt.list_runs(1) and "None" not in rt.list_runs(1)
+    # a run recorded before: one point a leg is no count
+    plan = {"sweep": {"tc.setpoint": {"ramp": [{"to": 19, "hold": 10}], "every": 2}}}
+    assert planned_of({"planned_points": 1}, plan) is None and planned_of({"planned_points": 360}, plan) == 360

@@ -94,6 +94,15 @@ def _numbers(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def planned_of(meta: Dict[str, Any], plan: Dict[str, Any]) -> Any:
+    """A run's planned points, as its record keeps them; none for a ramp Kelvin had no estimate for, which runs
+    recorded as one point a leg before Kelvin recorded none ("51 of about 1": Okafor, 2026-12-22)."""
+    n = meta.get("planned_points")
+    sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
+    legs = sum(len(s["ramp"]) for s in sweep.values() if isinstance(s, dict) and isinstance(s.get("ramp"), list))
+    return None if legs and _numbers(n) and n <= legs else n
+
+
 def points_text(done: Any, planned: Any) -> str:
     """A run's points as records say them: 63 of 63; 361 of about 360, a ramp past its estimate; 16, a total never
     known (a script's): '361 of 360' and '16 of 0' read as errors (Tomás, Alex, 2026-12-22)."""
@@ -231,7 +240,8 @@ class Collector:
         part = RunPart(run_id=run_id, plan=str(plan.get("plan") or meta.get("plan") or run_id.split("-", 2)[-1]),
                        status=status, when=_when(dated or meta.get("started"), None if dated else meta.get("finished")),
                        duration=_duration(meta.get("duration_s")),
-                       points=points_text(meta.get("points", len(rows)), meta.get("planned_points", len(rows))),
+                       points=points_text(meta.get("points", len(rows)), planned_of(meta, plan)
+                                          if "planned_points" in meta else len(rows)),
                        operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
                        plan_text=plan_text)
         part.assessment = numbers.prose(str(analysis.get("assessment") or ""), [   # rounded as reports show

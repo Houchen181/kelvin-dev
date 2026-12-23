@@ -1161,13 +1161,15 @@ class RunEngine:
         # the lab as it starts: its own instruments read, every other one only looked at (Lab.snapshot's needed),
         # so an instrument it doesn't use that hangs never holds it up, and a Stop meanwhile ends it at once
         start = lab.snapshot(needed=plan.requires)
+        # a ramp with no estimate counts one point a leg: its points are unknown ("51 of about 1": Okafor)
+        planned = plan.points if plan.ramp is None or plan.ramp.estimate else None
         try:   # its record's first lines: a folder that can't be written (its drive went away, a full disk) starts none
             rec.snapshot("start", start)
             gate.log.write("run_start", by=rec.meta.get("operator") or gate.operator, run=rec.run_id, plan=plan.name,
-                           points=plan.points)   # its operator: who started the queue that runs it, else the gate's
+                           points=planned)   # its operator: who started the queue that runs it, else the gate's
             cols = self.columns(plan)
             rec.set_columns(cols)
-            rec.note(units=self.units(start), planned_points=plan.points)
+            rec.note(units=self.units(start), planned_points=planned)
         except OSError as e:
             rec.abandon()
             raise RunFolderError("Kelvin could not write the run's record in %s (%s), so the run did not start and "
@@ -1644,7 +1646,7 @@ class RunEngine:
                 rec.snapshot("end", end_values)
             except Exception:
                 pass
-            meta = dict(status=status, reason=reason, points=n, planned_points=plan.points,
+            meta = dict(status=status, reason=reason, points=n, planned_points=planned,
                         duration_s=round(duration, 3), cleanup=cleanup, warnings=warnings, labharness=__version__)
             # how it went, where a plan asked for more than a fixed grid: a ramp's legs, each stabilize, the readings
             # taken again, and the loops its until: or while: ended early
@@ -1693,7 +1695,7 @@ class RunEngine:
             if ended:
                 msg += " (ended early: %s)" % "; ".join(ended[:3])
         else:
-            msg = "run %s aborted after %d/%d points: %s" % (rec.run_id, n, plan.points, reason)
+            msg = "run %s aborted after %s points: %s" % (rec.run_id, "%d/%d" % (n, planned) if planned else n, reason)
             if cleanup:
                 msg += "; then " + "; ".join(cleanup)
         return RunReport(status, plan.name, msg, rec.run_id, n, duration, rec.rows,

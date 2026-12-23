@@ -278,8 +278,8 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     elif kind == "lab_roles":
         text = "lab roles: %s" % (", ".join("%s %s" % kv for kv in sorted((e.get("roles") or {}).items()))
                                   or "none (everyone equal)")
-    elif kind == "run_start":
-        text = "run %s started, %s points" % (e.get("run"), e.get("points"))
+    elif kind == "run_start":   # a script's and an untimed ramp's points are unknown: 0 or none
+        text = "run %s started%s" % (e.get("run"), ", %s points" % e["points"] if e.get("points") else "")
     elif kind == "run_end":
         text = "run %s %s, %s points" % (e.get("run"), e.get("status"), e.get("points"))
     elif kind == "run_refused":
@@ -3290,8 +3290,9 @@ class LabRuntime:
         for r in runs:
             if r["status"] in ("unfinished", "running"):
                 lines.append("%s: %s" % (r["run_id"], r["status"]))
-            else:
-                lines.append("%s: %s, %s/%s points%s" % (r["run_id"], r["status"], r["points"], r["planned_points"],
+            else:   # a script's points and an untimed ramp's have no planned count
+                planned = "/%s" % r["planned_points"] if r.get("planned_points") else ""
+                lines.append("%s: %s, %s%s points%s" % (r["run_id"], r["status"], r["points"], planned,
                                                          " (%s)" % r["reason"] if r.get("reason") else ""))
         if hidden:
             lines.append("(%s)" % not_shown(hidden))
