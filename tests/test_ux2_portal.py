@@ -261,6 +261,29 @@ console.log(JSON.stringify(out));
     assert check.index("const seen = ") < check.index('await api("/api/library"') and "Object.assign(c, { seen })" in check
 
 
+# ------------------------------------------------------------------ F083: an edited scan says so in the Scan's list
+
+@needs_node
+def test_a_scan_edited_and_kept_beside_its_original_says_edited_from_in_the_list(tmp_path):
+    """Jordan (F083): "my first IV", edited (Setup smu.output on) and Run, was kept as a new scan beside the original,
+    as the editor does; the Scan's list then showed "my first IV  smu.V 0 → 2 V, 21 points · smu.I" twice, with nothing
+    to tell which had the new setup."""
+    code = _between(SEQ_JS, "  function fnGroups() {", "  function renderFns() {")
+    summary = "smu.V 0 → 2 V, 21 points · smu.I"
+    scans = [{"id": "plan-a", "name": "my first IV", "summary": summary},
+             {"id": "plan-b", "name": "my first IV", "summary": summary, "edited_from": "my first IV"},
+             {"id": "plan-c", "name": "IV with output on", "summary": summary, "edited_from": "my first IV", "named": True}]
+    out = _node(tmp_path, "const SEQ = { exps: [], vis: new Map(), drafts: [], filter: '', lib: { scans: %s } };\n"
+                % json.dumps(scans) + _scope(code, {"SEQ": "SEQ", "base": "(p) => p"}, ["fnGroups"]) + """
+const subs = () => k.fnGroups().flatMap(([, fns]) => fns.map((f) => f.sub));
+const all = subs();
+SEQ.filter = "edited";
+console.log(JSON.stringify({ all, found: subs() }));
+""")
+    assert out["all"] == [summary, "edited from my first IV · " + summary, summary]
+    assert out["found"] == ["edited from my first IV · " + summary]   # the search finds it by it too
+
+
 # ------------------------------------------------------------------ F084 (not changed): the value menu has its name
 
 def test_the_setup_value_menu_is_named_for_screen_readers():
