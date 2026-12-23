@@ -9134,16 +9134,27 @@
         })))));
     } catch (e) { $("help-topics").textContent = e.message; }
   }
+  // what Help shows for a search (guide.answer, as kelvin_help gives it): the passage that answers, whole, then a few
+  // links to more, each opening its passage whole (?ref=); a topic opens its section (?section=)
   async function helpShow(query, where) {
     const box = $("help-results");
     box.hidden = false;
     box.replaceChildren(h("p", { class: "muted small" }, "Looking…"));
     try {
       const r = await api("/api/help?" + query);
-      const found = r.passages || [{ where, text: r.text }];
-      box.replaceChildren(...(found.length ? found.map((p) => h("div", { class: "help-passage" },
-        h("div", { class: "muted small" }, p.where), h("div", { class: "md", html: md(p.text) })))
-        : [h("p", { class: "muted small" }, "Nothing in the help. Ask Kelvin in a chat.")]));
+      const a = r.answer || (r.text ? { where, text: r.text } : null);
+      if (!a) { box.replaceChildren(h("p", { class: "muted small" }, "Nothing in the help about that. Ask Kelvin in a chat.")); return; }
+      const shown = [h("div", { class: "help-passage" }, h("div", { class: "muted small" }, a.where), h("div", { class: "md", html: md(a.text) }))];
+      if (a.short) shown.push(h("p", { class: "muted small" }, "Items of a list or rows of a table marked … are by their first sentence: search an item's words for the whole of it."));
+      const rest = a.rest || [];
+      if (rest.length) shown.push(h("p", { class: "muted small" }, "Cut here. Also in this passage: " + rest.slice(0, 8).join("; ") + (rest.length > 8 ? "; …" : "") + ". Search their words for them."));
+      const more = r.see_also || [];
+      if (more.length) shown.push(h("div", { class: "help-more" }, h("span", { class: "muted small" }, "See also"), ...more.map((p) => {
+        const b = h("button", { class: "link soft", type: "button", title: p.where }, p.title);
+        b.addEventListener("click", () => helpShow("ref=" + encodeURIComponent(p.ref), p.where));
+        return b;
+      })));
+      box.replaceChildren(...shown);
       box.scrollIntoView({ block: "nearest" });
     } catch (e) { box.replaceChildren(h("p", { class: "muted small" }, e.message)); }
   }

@@ -26,16 +26,24 @@ def test_kelvin_help_finds_where_to_go():
     assert found.startswith("[the portal's map › Where things are in Kelvin's portal › A draft card]")
     assert "**Lab** → **Cards…**" in found and "**Mark reviewed**" in found
     found = guide.search("change the limits of an instrument Kelvin added")
-    assert "**Limits reviewed…**" in found.split("\n\n")[0] and "Save and connect" in found
+    assert "**Limits reviewed…**" in found.split("\n\n")[0]
+    # where limits change is one line after it, and whole when that line is asked back (r3: one passage, then pointers)
+    pointer = "[the portal's map › Where things are in Kelvin's portal › To change an instrument's limits]"
+    assert "\n- " + pointer in found and "Save and connect" in guide.search(pointer)
     assert guide.search("what does auto mode allow").startswith("[safety.md › Safety › The rules › Auto mode]")
     assert guide.search("how").startswith("say what to look up")
     assert guide.search("zzzz qqqq").startswith("nothing in Kelvin's documentation")
 
 
-def test_long_passages_come_clipped(monkeypatch):
-    monkeypatch.setattr(guide, "MAX_PASSAGE", 50)
+def test_long_passages_are_cut_where_a_sentence_ends_and_say_what_is_left(monkeypatch):
+    """A passage longer than kelvin_help gives (MAX_PASSAGE) was cut at that many characters, mid-word; now at the end
+    of a sentence (else a clause), and the reply says the rest is there."""
+    monkeypatch.setattr(guide, "MAX_PASSAGE", 600)
     found = guide.search("review a draft card", 1)
-    assert found.endswith(" …") and len(found.split("\n", 1)[1]) == 52
+    lead, note = found.split("\n\n")[:2]
+    text = lead.split("\n", 1)[1]
+    assert text.endswith(" …") and len(text) <= 602 and text[-3] in ".;,)", text
+    assert note.startswith("(Cut here. Also in this passage:")
 
 
 def test_the_portal_model_has_the_map_and_kelvin_help(tmp_path):
