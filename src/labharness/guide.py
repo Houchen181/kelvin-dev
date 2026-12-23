@@ -13,8 +13,9 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 HERE = Path(__file__).resolve().parent
 MAP = HERE / "data" / "portal.md"
@@ -140,6 +141,7 @@ def _read(sources: List[Tuple[str, Optional[Path]]]) -> List[_Part]:
     return out
 
 
+@lru_cache(maxsize=None)
 def _stem(word: str) -> str:
     """A word without its ending, so "sweeps" and "sweeping" find "sweep", "measured" "measure", "approval"
     "approve" (and "refusal" "refuse": only after v or s, where "portal" and "signal" never lose theirs)."""
@@ -160,7 +162,9 @@ MAP_WEIGHT, MAP_WHERE = 1.3, 1.6   # the map is where things are: more so for a 
 TITLE = 2.0
 
 
+@lru_cache(maxsize=8192)
 def _words(text: str) -> Counter:
+    """A text's words, stemmed, counted: kept, as every answer counts the same passages (its callers only read it)."""
     return Counter(_stem(w) for w in _WORD.findall(text.lower()))
 
 
@@ -415,11 +419,12 @@ def _ref(unit: _Unit) -> str:
     return "[%s]" % unit.where + ("" if unit.where.endswith(unit.title) else " " + unit.title)
 
 
-def _about(unit: _Unit) -> Set[str]:
+@lru_cache(maxsize=4096)
+def _about(unit: _Unit) -> FrozenSet[str]:
     """The makers (KITS) a unit is about, those its where or its opening clause names (a section: its heading), and
     the programs (PROGRAMS) its section's headings name."""
-    return _kits_in(unit.where + " " + ("" if unit.section else _opening(unit.text))) | _kits_in(
-        unit.path, PROGRAMS)
+    return frozenset(_kits_in(unit.where + " " + ("" if unit.section else _opening(unit.text))) | _kits_in(
+        unit.path, PROGRAMS))
 
 
 # ------------------------------------------------------------------ a lead, whole
