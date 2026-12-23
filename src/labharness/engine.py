@@ -193,6 +193,7 @@ class RunEngine:
             if spec.readback:
                 swept.add("%s.%s" % (inst.name, spec.readback))
         moved = self.moved_readings(plan.setup, before) if before is not None else set()
+        setup = {s.key for s in plan.setup}   # held as the plan set it: smu.V 1.23456 V, never 1.235 V
         out: Dict[str, str] = {}
         for name, values in (snapshot or {}).items():
             inst = self.lab.instruments.get(name)
@@ -206,7 +207,7 @@ class RunEngine:
                     spec = inst.spec(pname)
                     if (spec.is_drive and spec.distance(v) > 0) or (not spec.is_drive and spec.unit in ("K", "T")
                                                                     and key not in moved):
-                        out[key] = spec.show(v)
+                        out[key] = spec.show_set(v) if key in setup else spec.show(v)
                 except Exception:
                     continue
         return out

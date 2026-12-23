@@ -194,6 +194,23 @@ def test_a_setting_read_back_keeps_four_figures_never_a_float32_registers_noise(
     assert c._show("tc.setpoint", 1.6234567, True) == "1.6234567 K"   # the plan's own number: as it was set
 
 
+def test_a_drive_the_setup_set_is_held_as_it_was_set():
+    """Review: a plan with setup {smu.output: true, smu.V: 1.23456} said 'held while it measured: smu.V 1.235 V' in
+    run_provenance, then 'set by the plan: ... smu.V 1.23456 V'; describe_run and the catalog kept 1.235 V."""
+    from labharness.engine import RunEngine
+    from labharness.plans import load_plan
+    from simlab import build_virtual_lab
+    from labharness import SafetyGate, ScriptedApprover
+    engine = RunEngine(SafetyGate(build_virtual_lab(seed=1), ScriptedApprover([])))
+    plan = load_plan("plan: held_gate\nsetup: {smu.output: true, smu.V: 1.23456}\nsweep: {lockin.amplitude: {from: "
+                     "0.001, to: 0.003, step: 0.001}}\nmeasure: [smu.I]\n")
+    start = {"smu": {"V": 0.0, "output": False}, "tc": {"setpoint": 1.23456, "T_sample": 1.6}}
+    measuring = {"smu": {"V": 1.23456, "output": True}, "tc": {"setpoint": 1.23456, "T_sample": 1.6}}
+    held = engine.held(plan, measuring, start)
+    assert held["smu.V"] == "1.23456 V" and held["smu.output"] == "on", held
+    assert held["tc.setpoint"] == "1.235 K", held   # read back, not the plan's: four figures, as a reading
+
+
 # ------------------------------------------------------------------ F037, F069: what a stopped plan's on_abort asked
 
 PUSH = ("plan: push_the_gate_again\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 10, to: 14, step: 0.25}}\n"
