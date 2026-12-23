@@ -169,7 +169,7 @@ def applies(inst: Any, spec: Any, value_of: Callable[[str], Any], set_by: Set[st
         key = "%s.%s" % (inst.name, d.name)
         if key in set_by and d.name in spec.enables:   # parked at safe as the switch goes on, whatever it was: a
             # newcomer read "it applies smu.V" beside "smu.V: now 2 V" as 2 V the moment the output went on
-            bits.append("%s at %s first (its safe value), then as its own line says" % (key, d.show(d.safe)))
+            bits.append("%s at %s first (its safe value, then as its own line says)" % (key, d.show(d.safe)))
         elif key in set_by:
             bits.append(key)   # its own line says what the run sets it to
         elif d.name in spec.enables:

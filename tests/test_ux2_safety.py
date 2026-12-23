@@ -241,7 +241,7 @@ def test_an_outputs_line_says_its_level_starts_at_safe_whatever_it_was(lab, make
                 measure=["smu.I"])
     assert engine.run(plan).status == "declined"
     line = next(i for i in approver.requests[1].items if i.startswith("smu.output:"))
-    assert "it applies smu.V at 0 V first (its safe value), then as its own line says and smu.compliance_I at " \
+    assert "it applies smu.V at 0 V first (its safe value, then as its own line says) and smu.compliance_I at " \
            "100 µA (as it is now)" in line, line
 
 
@@ -315,6 +315,39 @@ def test_a_set_point_that_got_there_is_not_said(tmp_path):
     rt = runtime(tmp_path, [True])
     assert rt.gate.set("magnet", "B", 0.5).ok
     assert "Meanwhile" not in rt.validate(DIRAC)
+
+
+# ------------------------------------------------------------------- the new lines, in a reader's language
+
+@pytest.mark.parametrize("english", [
+    "smu.output: now off, plan uses on; it applies smu.V at 0 V first (its safe value, then as its own line says) and "
+    "smu.compliance_I at 100 µA (as it is now)",
+    "smu.V: now 0 V, plan uses 0 … 14 V; ramp 0.5 V/s; stops if |smu.I| > 1e-09 A (now 10.71 fA); smu.compliance_I "
+    "at 1 nA, no higher than the guard's 1 nA, holds smu.I there: a reading at 1 nA trips the guard too",
+    "tc.setpoint: at 22.5 K (point 8 of 11, so 7 come before it), laser.power's guard (|tc.T_sample| ≤ 20 K) fails "
+    "while laser.power is away from safe in the run",
+    "smu.V 0 V → 13 V; ramp 0.5 V/s (~30 s)",
+    "smu.V 13 V is at or past 12.05 V, where it tripped its guard at 20:02 (|smu.I| = 10.01 nA > 1 nA): it would go "
+    "through there again",
+    "laser.shutter: now closed, plan uses open; laser.emission is on, so laser.power 2 mW reaches the sample",
+    "At the end everything it changed is back at safe: laser.shutter closed; as before the plan, still on: "
+    "laser.emission on, laser.power 2 mW",
+    "the measurement chain's excitation, lockin.amplitude, is 0 V and the plan doesn't set it, so what the run reads "
+    "through it is noise alone: set it in the plan's setup",
+    "settle 0 s is under 5 × lockin.tc (5 × 100 ms = 0.5 s): each reading still lags the step before it; settle ≥ 0.5 s",
+    "Meanwhile, outside this run: magnet.B is still on its way to 0 T, its safe value (magnet.B_actual 480 mT now)",
+    "through the measurement chain on record, that is 100 nA rms through the sample (lockin.amplitude = 1 V rms "
+    "through 10 MΩ = 100 nA rms)",
+])
+def test_the_new_card_lines_read_in_chinese(english):
+    """The lines these fixes put on cards read in a person's language as the others do (cardlang), every number,
+    key and sign kept."""
+    import re
+    from labharness import cardlang
+    zh = cardlang.line(english, "zh-Hans")
+    assert zh != english, english
+    keys = re.compile(r"[A-Za-z_][\w-]*\.\w+")
+    assert not re.search(r"\b(?!(?:on|off|rms|open|closed)\b)[a-z]{4,}\b", keys.sub("", zh)), zh
 
 
 # ------------------------------------------------------------------- F039: a ramp's legs set their own rates
