@@ -236,6 +236,19 @@ def test_safety_md_opens_with_the_rules_in_short_and_says_guards_are_read_while_
     assert found.startswith("[safety.md › Safety › In short"), found[:200]
 
 
+def test_safety_mds_short_rules_are_whole_where_kelvin_help_gives_them_in_place_of_the_detailed_ones():
+    """Review: kelvin_help("What does Bring to safe do?") gave the short "sets every instrument to its card's safe
+    values" in place of the detailed rule (a rate stays, stages stay where they are), and "Who may widen limits?" a
+    bullet that ended "(the table above)", a table the passage doesn't have."""
+    from labharness import guide
+    found = guide.search("What does Bring to safe do?")
+    assert "sets every instrument to its card's safe values" not in found
+    assert "stages and positioners stay where they are" in found and "rate stays" in found
+    found = guide.search("Who may widen limits?")
+    assert "(the table above)" not in found
+    assert "until a lab owner's PIN is set (Settings → **Instruments**), anyone at this computer can widen" in found
+
+
 # ------------------------------------------------------------------- F105: show_sequence and save_sequence agree
 
 def test_save_sequence_takes_sequence_as_show_sequence_does(tmp_path):
