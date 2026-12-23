@@ -251,7 +251,7 @@ def test_w5_the_scan_editor_marks_the_box_a_problem_is_about_and_never_says_none
             + _between(JS, "  function edPlain(text) {", "  function edButtons() {"))
     out = _node(tmp_path, MORE_DOM + """
 const ED = { unitOf: new Map([["smu.V", "V"]]), parts: { loops: [{ key: "smu.V", mode: "range", from: 0, to: "1V", by: "points",
-             points: 11, step: null }] } };
+             points: null, step: null }] } };
 const li = h("li", { class: "ed-loop", "data-i": "0" }, ...["from", "to", "step", "pts"].map((k) => h("input", { "data-f": "l0-" + k })),
              h("span", { class: "ed-count" }), h("ul", { class: "ed-problems ed-loop-problems" }));
 li.dataset.i = "0";
@@ -268,7 +268,7 @@ Object.assign(out, { generic: marked(), genericSaid: said(), rest: $("ed-problem
 ED.check = { loads: false, problems: ["sweep.smu.V.to: '9 mm' isn't a number in V"] };   // a problem that names its box
 k.renderEdCheck();
 Object.assign(out, { named: marked(), namedSaid: said() });
-ED.parts.loops[0].to = 1;
+Object.assign(ED.parts.loops[0], { to: 1, points: 11 });
 ED.check = { loads: true, points: 11, problems: [] };
 k.renderEdCheck();
 out.fixed = marked();
@@ -291,7 +291,8 @@ k.renderEdCheck();
 out.noStep = [marked(), said()];
 console.log(JSON.stringify(out));
 """)
-    assert out["generic"] == ["l0-to"] and out["genericSaid"] == "to: a number in V (not “1V”)"
+    # 1V is Kelvin's to read (1 V), so its box is not marked: the box the loop still lacks is (test_ux2_portal)
+    assert out["generic"] == ["l0-pts"] and out["genericSaid"] == "points: a number"
     assert out["rest"] == "setup: V needs a number"                       # never Python's None
     assert out["named"] == ["l0-to"] and out["namedSaid"] == "sweep.smu.V.to: '9 mm' isn't a number in V"
     assert out["fixed"] == []

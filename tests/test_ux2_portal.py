@@ -207,3 +207,66 @@ def test_hands_on_the_sample_names_what_was_at_safe_already(tmp_path):
     assert "kept as they are (they don't touch the sample): tc, magnet, counter" in lines
     assert again[0] == "everything that reaches the sample was already at safe"
     assert not any(x.startswith("already at safe: ") for x in again)
+
+
+# ------------------------------------------------------------------ F082, F110: the editor's marks follow the typing
+
+@needs_node
+def test_a_box_typed_into_loses_the_mark_of_what_it_fixed_and_a_unit_is_no_mistake(tmp_path):
+    """Jordan (F082, F110): typing 0, 2V and 21 into from, to and points left all three red, saying "from: a number in
+    V; to: a number in V; points: a number": the check of the empty boxes stood until the next one came, and 2V (which
+    Kelvin reads as 2 V) was marked "not a number" while points was still empty. Changing only to cleared all three."""
+    code = (_between(JS, "  const edNum = ", "  // a range's points as plans.py counts them")
+            + _between(JS, "  function edPlain(text) {", "  function edButtons() {"))
+    generic = "sweep.smu.V: needs from, to and a nonzero step or points (log sweeps: points ≥ 2 and positive ends)"
+    out = _node(tmp_path, MORE_DOM + """
+const loop = { key: "smu.V", mode: "range", from: null, to: null, step: null, points: null, by: "points" };
+const ED = { unitOf: new Map([["smu.V", "V"]]), parts: { loops: [loop] } };
+const li = h("li", { class: "ed-loop", "data-i": "0" }, ...["from", "to", "step", "pts"].map((x) => h("input", { "data-f": "l0-" + x })),
+             h("span", { class: "ed-count" }), h("ul", { class: "ed-problems ed-loop-problems" }));
+li.dataset.i = "0";
+$("ed-loops").append(li);
+""" + _scope(code, {"$": "$", "h": "h", "ED": "ED", "loopCount": "() => ''", "edButtons": "() => {}"},
+             ["renderEdCheck", "edBoxes"]) + """
+const marked = () => li.all().filter((e) => e.getAttribute("aria-invalid") === "true").map((e) => e.getAttribute("data-f"));
+const said = () => li.querySelector(".ed-loop-problems").textContent;
+const out = [];
+const look = () => { k.renderEdCheck(); out.push([marked(), said()]); };
+ED.check = { loads: false, problems: [%s], seen: [k.edBoxes(loop)] };   // the check of the empty boxes
+look();
+loop.from = 0; look();             // typed (edChanged draws the check again at once)
+loop.to = "2V"; look();
+loop.points = 21; look();          // all typed: the old check's line goes; the next check says what it finds
+// a box Kelvin can't read is said by itself, until it is typed in again
+Object.assign(loop, { to: "2kg" });
+ED.check = { loads: false, problems: ["sweep.smu.V.to: '2kg' isn't a number in V"], seen: [k.edBoxes(loop)] };
+look();
+loop.to = 2; look();
+// nothing typed since: what the check said stands (a log sweep from 0: every box filled)
+Object.assign(loop, { from: 0, to: 1, points: 11, log: true });
+ED.check = { loads: false, problems: [%s], seen: [k.edBoxes(loop)] };
+look();
+console.log(JSON.stringify(out));
+""" % (json.dumps(generic), json.dumps(generic)))
+    assert out[0] == [["l0-from", "l0-to", "l0-pts"], "from: a number in V; to: a number in V; points: a number"]
+    assert out[1] == [["l0-to", "l0-pts"], "to: a number in V; points: a number"]
+    assert out[2] == [["l0-pts"], "points: a number"]                      # 2V is 2 V: never "not a number"
+    assert out[3] == [[], ""]
+    assert out[4] == [["l0-to"], "sweep.smu.V.to: '2kg' isn't a number in V"]
+    assert out[5] == [[], ""]
+    assert out[6][0] == [] and "needs from, to and a nonzero step or points" in out[6][1]
+    changed = _between(JS, "  function edChanged(redraw) {", "  function edRedraw() {")
+    assert "else if (ED.check) renderEdCheck();" in changed
+    check = _between(JS, "  async function edCheck() {", "  // a value not given yet is Python's None")
+    assert check.index("const seen = ") < check.index('await api("/api/library"') and "Object.assign(c, { seen })" in check
+
+
+# ------------------------------------------------------------------ F084 (not changed): the value menu has its name
+
+def test_the_setup_value_menu_is_named_for_screen_readers():
+    """Jordan (F084) read the Setup row's value menu as combobox "…": the browser tool named every menu by its option
+    shown (the loop's own menus too: "Voltage (V)"). The menu has its name, "Setup 1: its value", as each of the
+    editor's menus has one; nothing changed."""
+    rows = _between(JS, "  function edRows(which) {", "  // a change: the buttons now")
+    assert '"aria-label": label + ": its value", "data-f": f + "-val"' in rows
+    assert '"aria-label": label + (expr ? ": its expression" : ": its value")' in rows

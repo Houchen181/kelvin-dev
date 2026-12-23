@@ -7611,6 +7611,7 @@
     // Voltage to Output still said V needs a number)
     if (redraw && ED.check) ED.check = Object.assign({}, ED.check, { problems: [] });
     if (redraw) edRedraw();
+    else if (ED.check) renderEdCheck();   // typed: the marks of what it fixed go at once (edStill)
     edSay("");   // what the last Save or Run said is about the scan as it was
     edButtons();
     clearTimeout(ED.timer);
@@ -7630,12 +7631,13 @@
     const gen = ++ED.gen;
     if (ED.asking) ED.asking.abort();
     const asking = ED.asking = new AbortController();
+    const seen = (Array.isArray(ED.parts.loops) ? ED.parts.loops : []).map(edBoxes);   // the boxes it checks
     let c;
     try { c = await api("/api/library", { body: { op: "check", parts: ED.parts, editor: ED.key }, signal: asking.signal }); }
     catch (e) { c = asking.signal.aborted ? null : { loads: false, problems: [e.message] }; }
     if (gen !== ED.gen || !ED.parts || !c || c.superseded) return;
     ED.asking = null;
-    ED.check = c;
+    ED.check = Object.assign(c, { seen });
     renderEdCheck();
   }
   // a value not given yet is Python's None to Kelvin ("setup: output needs on/off, got None"): never shown, in the
@@ -7649,16 +7651,30 @@
       || problem.startsWith("sweep: " + l.key + " ") || problem.startsWith(l.key + " is stepped")) || problem.startsWith("loop " + (i + 1) + ":"));
   }
   // the boxes of a range its loop's problems are about: those a problem names (sweep.smu.V.to: …), else, for "needs
-  // from, to and a nonzero step or points", each of from, to and its step or points that holds no number (1V typed in
-  // to: no box was marked)
+  // from, to and a nonzero step or points", each of from, to and its step or points that holds nothing yet, a step of 0
+  // or too few points (1V typed in to: no box was marked). Text in a box is Kelvin's to read ("2V" is 2 V): one it can't
+  // read gets a line of its own. 2V in to, with points still empty, marked to as "not a number" too
   const ED_BOX = { from: "-from", to: "-to", step: "-step", points: "-pts" };
+  const ED_NEEDS = "needs from, to and a nonzero step or points";
+  const edUnfilled = (loop) => ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => loop[k] == null
+    || loop[k] === "" || (k === "step" && loop[k] === 0) || (k === "points" && edNum(loop[k]) && loop[k] < (loop.log ? 2 : 1)));
   function edBadBoxes(loop, problems) {
     if (!loop || loop.mode !== "range" || !problems.length) return [];
     const named = Object.keys(ED_BOX).filter((k) => problems.some((t) => t.startsWith("sweep." + loop.key + "." + k + ":")));
-    if (named.length || !problems.some((t) => t.includes("needs from, to and a nonzero step or points"))) return named;
-    return ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => !edNum(loop[k]) || (k === "step" && !loop[k])
-      || (k === "points" && loop[k] < (loop.log ? 2 : 1)));
+    if (named.length || !problems.some((t) => t.includes(ED_NEEDS))) return named;
+    return edUnfilled(loop);
   }
+  // a check's line about a range still true as its boxes are now (seen: the boxes as the check was asked; none: as they
+  // are): one about a box while it holds what was checked, "needs from, to and …" while a box of it is still unfilled
+  // or nothing was typed since. Typed into, a box lost its mark only when the next check came: 0, 2V and 21 typed in a
+  // row stood red as "from: a number in V; to: a number in V; points: a number" (the empty boxes' check)
+  function edStill(loop, seen, problem) {
+    if (!loop || loop.mode !== "range" || !seen) return true;
+    const k = Object.keys(ED_BOX).find((b) => problem.startsWith("sweep." + loop.key + "." + b + ":"));
+    if (k) return seen[k] === loop[k];
+    return !problem.includes(ED_NEEDS) || edUnfilled(loop).length > 0 || Object.keys(ED_BOX).every((b) => seen[b] === loop[b]);
+  }
+  const edBoxes = (loop) => (loop ? { from: loop.from, to: loop.to, step: loop.step, points: loop.points } : {});
   // what a marked box needs, in place of "needs from, to and a nonzero step or points": from, to and step a number in the
   // loop's unit, a step not 0 (0 is a number: "a number (not “0”)" said otherwise), points a count (no unit), at least 1
   // (2 for a log sweep)
@@ -7687,15 +7703,14 @@
     const lines = (list) => list.map((t) => h("li", t === "Choose what it changes." ? { class: "ed-todo" } : {}, t));
     $("ed-problems").replaceChildren(...lines(rest));
     for (const li of $("ed-loops").children) {   // each card's own, and its points (a ramp's: the check's estimate)
-      const list = li.querySelector(".ed-loop-problems"), loop = loops[li.dataset.i];
-      let said = mine.get(li.dataset.i) || [];
+      const list = li.querySelector(".ed-loop-problems"), loop = loops[li.dataset.i], seen = (c.seen || [])[li.dataset.i];
+      let said = (mine.get(li.dataset.i) || []).filter((t) => edStill(loop, seen, t));
       const bad = li.dataset.i === "time" ? [] : edBadBoxes(loop, said), unit = bad.length ? ED.unitOf.get(loop.key) || "" : "";
       for (const [k, end] of Object.entries(ED_BOX)) {   // each box it is about, marked
         const box = li.querySelector('[data-f="l' + li.dataset.i + end + '"]');
         if (box && bad.includes(k)) box.setAttribute("aria-invalid", "true"); else if (box) box.removeAttribute("aria-invalid");
       }
-      if (bad.length) said = said.map((t) => (!t.includes("needs from, to and a nonzero step or points") ? t
-        : bad.map((k) => edBoxSays(loop, k, unit)).join("; ")));
+      if (bad.length) said = said.map((t) => (!t.includes(ED_NEEDS) ? t : bad.map((k) => edBoxSays(loop, k, unit)).join("; ")));
       if (list) list.replaceChildren(...lines(said));
       const count = li.querySelector(".ed-count");
       if (count && loop && li.dataset.i !== "time") count.textContent = loopCount(loop);
