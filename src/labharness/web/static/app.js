@@ -2350,7 +2350,9 @@
   // nA", then "smu Compliance"), an ISO time as the clock. seen: keys said in full already (a card's earlier lines).
   // A toast read "Locked. Smu.compliance_I …", cards and Activity "smu.V: human (portal) has hands on the sample (since
   // 2026-12-23T10:17:07)" (Jordan, F030)
-  const PEOPLE_KEY = /(?<![\w.])[A-Za-z_][\w-]*\.[A-Za-z_]\w*(?![\w(]|\.\w)/g;
+  // what goes before a key is matched, not looked behind at: a lookbehind in a regex literal is a parse error in Safari
+  // before 16.4, which then loads none of this file
+  const PEOPLE_KEY = /(^|[^\w.])([A-Za-z_][\w-]*\.[A-Za-z_]\w*)(?![\w(]|\.\w)/g;
   const PEOPLE_ISO = /\b\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?\b/g;
   function peopleNames() {
     const given = S.last && S.last.labels;
@@ -2363,12 +2365,12 @@
   }
   function peopleText(text, seen) {
     const names = peopleNames(), said = seen || new Set();
-    return String(text == null ? "" : text).replace(PEOPLE_KEY, (k) => {
+    return String(text == null ? "" : text).replace(PEOPLE_KEY, (m, before, k) => {
       const name = Object.prototype.hasOwnProperty.call(names, k) ? names[k] : "";
-      if (!name) return k;
-      if (said.has(k)) return name;
+      if (!name) return m;
+      if (said.has(k)) return before + name;
       said.add(k);
-      return name + " (" + k + ")";
+      return before + name + " (" + k + ")";
     }).replace(PEOPLE_ISO, "$1");
   }
   async function handsOn() {   // at once, also while Kelvin works: it stops that work (no dialog on the stop path)

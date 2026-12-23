@@ -92,7 +92,7 @@ def test_the_portal_puts_in_the_labels_words_decides_and_nothing_more(tmp_path):
     code = _between(JS, "  const PEOPLE_KEY = ", "  async function handsOn() {")
     texts = ["smu.V 0 V → 1 V; smu.V 1 V → 0 V", "stops if |smu.I| > 1 nA (the lab's guard)",
              "smu.V: a person (portal) has hands on the sample (since 2026-12-23T10:17:07)", "lockin.X and run.h5",
-             "it leaves smu.output on."]
+             "it leaves smu.output on.", "smu.V,smu.I;(smu.output) x.smu.V smu.V.x"]   # keys side by side, and not
     out = _node(tmp_path, "const S = { last: { labels: %s } }, PANEL = { instruments: [] };\n" % json.dumps(LABELS)
                 + _scope(code, {"S": "S", "PANEL": "PANEL"}, ["peopleText"])
                 + "console.log(JSON.stringify(%s.map((t) => k.peopleText(t))));" % json.dumps(texts))
@@ -102,6 +102,14 @@ def test_the_portal_puts_in_the_labels_words_decides_and_nothing_more(tmp_path):
                 ": plain ? i : peopleText(i, seen)));"):
         assert use in JS, use
     assert "asInPanel" not in JS
+
+
+def test_no_regex_literal_in_the_page_looks_behind():
+    """Review of 0.3.62: peopleText's key pattern was the page's first regex literal with a lookbehind, a parse error in
+    Safari before 16.4 (macOS Catalina's Safari 15 among them) that leaves the whole portal blank."""
+    for name in ("app.js", "home.js", "seq.js", "welcome.js"):
+        code = (STATIC / name).read_text(encoding="utf-8")
+        assert not re.search(r"(?<![\"'\\])/\(\?<[!=]", code), name
 
 
 def test_people_text_lint_over_what_this_release_says(tmp_path):
