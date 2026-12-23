@@ -59,6 +59,7 @@ from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
 from ..timing import Timing
 from ..yamlio import load_yaml
+from .approval import AI, AI_STOP, actor_text, asked_by, card_drives
 
 if TYPE_CHECKING:
     from ..catalog import Catalog
@@ -257,6 +258,30 @@ DIGEST_RUNS = 5   # a sample's runs the digest cites, its latest; the rest count
 DIGEST_SAFETY = {"approval_mode", "run_refused", "run_declined", "stop", "hands_on", "hands_off", "bring_to_safe",
                  "alarm", "trip", "protection", "mount", "unmount", "incident", "idle_off", "queue_declined"}
 DIGEST_COMMANDS = ("refused", "declined")
+DIGEST_LINES = 16   # the safety and approvals lines the digest shows, the latest; the rest counted
+DIGEST_WIDTH = 220  # characters of each, cut at a word
+
+
+def digest_approval(e: Dict[str, Any]) -> bool:
+    """An approval the digest lists with the safety events: a person's or auto mode's yes to a run, a script, the queue
+    or a change of a drive (who approved which drive away from safe), never Kelvin's own yes to what drives nothing.
+    Adeyemi's week listed every decline and none of the approvals, a student's output on at 1.5 V among them."""
+    if e.get("type") != "ask" or e.get("answer") not in ("approved", "auto-approved"):
+        return False
+    if str(e.get("note") or "").startswith("drives nothing"):
+        return False
+    title = str(e.get("request") or "").split("\n", 1)[0]
+    return title.startswith(("Run plan ", "Run script ", "Run the queue")) or DRIVE_CHANGE in title or \
+        "raw command" in title or bool(card_drives(e.get("request")))
+
+
+def at_word(text: str, most: int) -> str:
+    """The text cut to at most `most` characters at a word, with "…" (the digest once cut "the mounted d")."""
+    if len(text) <= most:
+        return text
+    head = text[:max(1, most - 1)]
+    cut = head.rfind(" ") if text[len(head)] != " " else len(head)   # a word that ends there stays whole
+    return (head[:cut] if cut > 0 else head).rstrip(" ,;:") + "…"
 
 
 def _what_ran(e: Dict[str, Any]) -> str:
@@ -277,7 +302,7 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
             what = title[:title.index(DRIVE_CHANGE)] + item
         else:
             what = "%s %s" % (title, item) if item else title
-        return "%s %s (asked by %s): %s" % (t, answer_said(e), e.get("by") or "?", what)
+        return "%s %s (%s): %s" % (t, answer_said(e), asked_by(e), what)
     elif kind == "answer":
         from .approval import who_text
         text = "%s %s: %s" % (who_text({"account": e.get("account"), "channel": e.get("channel"),
@@ -294,10 +319,11 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
         text = "run %s started%s" % (e.get("run"), ", %s points" % e["points"] if e.get("points") else "")
     elif kind == "run_end":
         text = "run %s %s, %s points" % (e.get("run"), e.get("status"), e.get("points"))
-    elif kind == "run_refused":
-        text = "%s %s refused: %s" % (_what_ran(e), e.get("plan"), e.get("reason"))
+    elif kind == "run_refused":   # its by asked for it: "agent: plan x refused" read as the AI refusing (Adeyemi)
+        return "%s %s %s refused%s: %s" % (t, _what_ran(e), e.get("plan"), " (%s)" % asked_by(e) if e.get("by")
+                                           else "", e.get("reason"))
     elif kind == "run_declined":   # a script's, by its name (a queue report called iv_gate.py a plan: Alex)
-        text = "%s %s declined" % (_what_ran(e), e.get("plan"))
+        return "%s %s %s declined%s" % (t, _what_ran(e), e.get("plan"), " (%s)" % asked_by(e) if e.get("by") else "")
     elif kind == "preflight":
         text = "preflight ok" if e.get("ok") else "preflight FAILED: " + "; ".join(
             r for r in e.get("results", []) if "FAIL" in r)
@@ -438,7 +464,7 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     else:
         text = str(kind)
     by = e.get("by")
-    return "%s %s%s" % (t, by + ": " if by and kind != "command" else "", text)
+    return "%s %s%s" % (t, actor_text(by) + ": " if by and kind != "command" else "", text)
 
 
 def trace_summary(spec: ParamSpec, values: List[float], xs: Optional[Sequence[float]] = None, x_unit: str = "") -> str:
@@ -1870,8 +1896,8 @@ class LabRuntime:
             if call is not None and call.cancelled:
                 return "not run: the client cancelled this call while it waited for the lab"
             if stoppable and gate.stop_generation != stops:
-                return ("not run: a person pressed Stop while this waited for the lab. Ask them before trying it "
-                        "again.")
+                return ("not run: %s while this waited for the lab. Ask them before trying it again."
+                        % self.stop_said())
             self._acted = self._acted or stoppable
             held, self._holder = self._holder, call or self._holder
             self.busy, self.last_active = what, time.monotonic()
@@ -1991,7 +2017,7 @@ class LabRuntime:
                     if call is not None and call.cancelled:
                         return "not run: the client cancelled this call while it waited"
                     if self.gate.stop_generation != stops:
-                        return "not run: a person pressed Stop while this waited. Ask them before trying it again."
+                        return "not run: %s while this waited. Ask them before trying it again." % self.stop_said()
                     self._beside_local.what, self._beside_local.also = what, also
                     self.last_active = time.monotonic()
                     try:
@@ -2847,8 +2873,10 @@ class LabRuntime:
         declined. report: once the stopped work has finished its safe-stop steps, say what is left on (_after_stop)."""
         # the stop count first, then the cards open now: work asking one meanwhile sees the count (the approver's veto,
         # under the lock decline_all takes), so no card shows after a Stop. The other way round, a card added between
-        # the two (behind the queue's lock, a moment on a slow share) stayed open after the Stop, holding the lab
-        self.gate.request_abort()
+        # the two (behind the queue's lock, a moment on a slow share) stayed open after the Stop, holding the lab.
+        # Who stopped is said with what it stopped (stop_said): stop_run's Stop read "a person pressed Stop" (Alex)
+        self._stopper = None if actor_text(by).startswith(AI) else self.user
+        self.gate.request_abort(AI_STOP if actor_text(by).startswith(AI) else "")
         decline_all = getattr(self.approver, "decline_all", None)
         declined = decline_all("stop button") if decline_all else 0
         # a stop also stops the queue: nothing else starts after the stopped scan. Its state is set whether or not the
@@ -2858,7 +2886,7 @@ class LabRuntime:
         try:
             stopping = self.queue.state in ("running", "pausing")
             if stopping:
-                self.queue.state, self.queue.reason = "pausing", "stopped by %s" % by
+                self.queue.state, self.queue.reason = "pausing", "stopped by %s" % actor_text(by)
         finally:
             if took:
                 self.queue.lock.release()
@@ -4259,14 +4287,14 @@ class LabRuntime:
                 "; %d more" % (len(flagged) - 12) if len(flagged) > 12 else ""))
         events = [e for e in self.seen_events(self.gate.log.events()) if str(e.get("wall", "")) >= start]
         safety = [e for e in events if (e.get("type") in DIGEST_SAFETY or e.get("type") == "command" and
-                                        e.get("action") in DIGEST_COMMANDS)
+                                        e.get("action") in DIGEST_COMMANDS or digest_approval(e))
                   and not (e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
         if safety:
             lines.append("- safety and approvals:")
-            lines += ["  %s %s" % (str(e.get("wall", ""))[5:10], self.sample_event_line(e)[:200])
-                      for e in safety[-12:]]
-            if len(safety) > 12:
-                lines.append("  … %d before these (activity lists them)" % (len(safety) - 12))
+            lines += ["  %s %s" % (str(e.get("wall", ""))[5:10], at_word(self.sample_event_line(e), DIGEST_WIDTH))
+                      for e in safety[-DIGEST_LINES:]]
+            if len(safety) > DIGEST_LINES:
+                lines.append("  … %d before these (activity lists them)" % (len(safety) - DIGEST_LINES))
         checks = [e for e in events if e.get("type") == "procedure_step"]
         for e in checks[-8:]:
             lines.append("- %s v%s, step %s: %s%s [run:%s]" % (
@@ -4762,15 +4790,31 @@ class LabRuntime:
         live = self.live_view(10 ** 9)
         if not live or live["status"] != "running":
             return False
-        self.gate.request_abort()
+        ai = actor_text(by).startswith(AI)
+        self._stopper = None if ai else self.user
+        self.gate.request_abort(AI_STOP if ai else "")
         decline = getattr(self.approver, "decline_from", None)
         if decline is not None:   # its own card (a script's, asked from the run's thread), as Skip does: one left
             for thread in {self.lock.owner()[0], getattr(self._queue_thread, "ident", None)} - {None}:   # open
-                decline(thread, "a stop by %s" % by)   # held the stopped run (and the lab) its whole timeout
+                decline(thread, "a stop by %s" % actor_text(by))   # held the stopped run (and the lab) its timeout
         self.gate.log.write("stop", by=by, account=self.user, run=live["run_id"])
         threading.Thread(target=self._after_stop, args=(by, self.gate.stop_generation), daemon=True,
                          name="kelvin-after-stop").start()
         return True
+
+    _stopper: Optional[str] = None   # the account of the person whose Stop was the latest (stop, stop_run), if any
+
+    def stop_said(self) -> str:
+        """Who or what made the latest Stop, in words for what it stopped ("<it> before it started"): "Ada pressed
+        Stop" (a person: their account, else "a person"), "Kelvin's AI stopped the lab at a person's request"
+        (stop_run), or "it was stopped by the interlock on magnet.B" (a watch, an interlock). stop_run's Stop once
+        marked a queue's script "a person pressed Stop" (Alex, 2026-12-23)."""
+        why = self.gate.stop_reason
+        if why == AI_STOP:
+            return "%s stopped the lab at a person's request" % AI
+        if why:
+            return "it was stopped by %s" % why
+        return "%s pressed Stop" % (self._stopper or "a person")
 
     # ------------------------------------------------------------------ the scan queue
 
@@ -6289,8 +6333,7 @@ class LabRuntime:
         t0, problems = twin.clock.now(), []
         for n, item in enumerate(items, 1):
             if self.gate.stop_generation != since:
-                problems.append("a person pressed Stop, so the rehearsal ended before %s"
-                                % self._item_line(n, item))
+                problems.append("%s, so the rehearsal ended before %s" % (self.stop_said(), self._item_line(n, item)))
                 break
             began, why, warnings, whole = twin.clock.now(), "", [], True
             if item.kind == "plan":
@@ -6446,7 +6489,7 @@ class LabRuntime:
             each: List[Tuple[str, bool, bool]] = []   # item by item: a night is planned from them (Alex, 2026-12-22)
             duration, failed = self._rehearse(items, since, each, made["twin"])
             if self.gate.stop_generation != since:   # cut short: no forecast from part of it
-                return REHEARSAL % "queue_start" + "\nnot finished: a person pressed Stop while it was rehearsed"
+                return REHEARSAL % "queue_start" + "\nnot finished: %s while it was rehearsed" % self.stop_said()
             self._dry_ran("\n".join(item.text for item in items), failed + refusals)
             skipped = sum(1 for _, rehearsed, _ in each if not rehearsed)
             return "\n".join([REHEARSAL % "queue_start", "the %d waiting item%s would take %s~%s of lab time%s:" % (
@@ -6476,8 +6519,8 @@ class LabRuntime:
                 if self.queue.state in ("running", "pausing"):
                     return "the queue is already running\n" + self._queue_text()
                 if self.gate.stop_generation != since:   # a Stop since its approval: it never starts
-                    return ("the queue did not start: a person pressed Stop before it started. Ask them before "
-                            "starting it again.")
+                    return ("the queue did not start: %s before it started. Ask them before starting it again."
+                            % self.stop_said())
                 self.gate.queue_actions = got["actions"]   # its scans do these, not asking again
                 self.queue_started_by = getattr(self.viewer, "chat", None) if by != "human" else None
                 self.queue.state, self.queue.reason = "running", ""
@@ -6509,8 +6552,8 @@ class LabRuntime:
         def stopped(when: str) -> Optional[Dict[str, Any]]:
             if self.gate.stop_generation == since:
                 return None
-            return {"ok": False, "said": "%s: a person pressed Stop %s. Ask them before starting it again."
-                    % (said, when)}
+            return {"ok": False, "said": "%s: %s %s. Ask them before starting it again."
+                    % (said, self.stop_said(), when)}
         problems = self._queue_checked(items)
         if problems:
             return {"ok": False, "said": "%s:\n%s" % (said, "\n".join(problems[:8]))}
@@ -6902,7 +6945,7 @@ class LabRuntime:
         stops = since[0]
         with self._queue_lab(stops), self.gate.work_since(stops):   # no card of it shown after a Stop since it was picked
             if self.gate.stop_generation != stops:   # stopped while it waited for the lab: it never starts
-                q.mark(item, "stopped", "a person pressed Stop before it started")
+                q.mark(item, "stopped", "%s before it started" % self.stop_said())
                 return False, "stopped before it started"
             self.busy, self._acted = "queue %d/%d: %s" % (position, len(q.items), item.name), True
             self._queue_now.item = item.id   # its run's live view names it (_on_progress): its block's progress
@@ -6933,7 +6976,7 @@ class LabRuntime:
                                     q.mark(item, "failed", report.message)
                                     return False, report.message
                                 if self.gate.stop_generation != stops:   # a Stop or a skip while it was checked
-                                    q.mark(item, "stopped", "a person pressed Stop before it started")
+                                    q.mark(item, "stopped", "%s before it started" % self.stop_said())
                                     return False, "stopped before it started"
                                 q.mark(item, "running")
                                 report = self.engine.run(plan, meta=dict(meta, operator=by, queue={   # who started it
@@ -10572,7 +10615,7 @@ class LabRuntime:
         except scriptrun.ScriptError as e:
             return "script not run: %s" % e
         if self.gate.stop_generation != since:   # pressed while it was read (its folder walked, its Python found)
-            return "script not run: a person pressed Stop while it was read. Ask them before trying it again."
+            return "script not run: %s while it was read. Ask them before trying it again." % self.stop_said()
         if dry_run:
             return REHEARSAL % "run_script" + "\n" + self.rehearse_script(prep)
         if background:
@@ -10756,7 +10799,7 @@ class LabRuntime:
         def stopped(when: str) -> Optional[str]:
             if gate.stop_generation == since:
                 return None
-            return "script not run: a person pressed Stop %s. Ask them before trying it again." % when
+            return "script not run: %s %s. Ask them before trying it again." % (self.stop_said(), when)
         said = stopped("while it was read and checked")
         if said:
             return said, None

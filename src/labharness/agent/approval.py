@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
@@ -29,6 +30,44 @@ MAX_BODY = 16 * 1024
 
 def _minutes(seconds: float) -> str:
     return "%.0f s" % seconds if seconds < 90 else "%.0f min" % (seconds / 60)
+
+
+AI = "Kelvin's AI"   # how records name the model working through Kelvin's tools (the gate's operator "agent")
+AI_STOP = AI + " at a person's request"   # a Stop through stop_run: the gate's stop_reason, said with what it stopped
+_ACTOR = re.compile(r"(?<![\w.:/-])(agent|human|kelvin)(?![\w.:/-])")
+_ACTOR_WORDS = {"agent": AI, "human": "a person", "kelvin": "Kelvin"}
+_DRIVE_LINE = re.compile(r"^[A-Za-z_][\w-]*\.[\w.\[\]-]+: now ")
+
+
+def actor_text(by: Any) -> str:
+    """Who did something, as the record's `by` names them, in words people read: the internal operator name "agent" is
+    Kelvin's AI, "human" a person ("human (portal)": "a person (portal)"; "queue (started by agent)": "queue (started
+    by Kelvin's AI)"). A plan's or a script's own name is never touched. Records keep `by` as it is: only what people
+    read says it so (Adeyemi's records read 'approved; asked by agent', 2026-12-23)."""
+    text = str(by or "").strip()
+    if not text:
+        return "?"
+    if text.startswith(("plan:", "script:", "abort:")):
+        return text
+    return _ACTOR.sub(lambda m: _ACTOR_WORDS[m.group(1)], text)
+
+
+def asked_by(e: Dict[str, Any]) -> str:
+    """Who asked a card, from its "ask" event: "asked by Kelvin's AI", "asked by a person (portal)"."""
+    return "asked by %s" % actor_text(e.get("by"))
+
+
+def card_drives(request: Any) -> List[str]:
+    """What a card's yes allowed, as it said it: each drive line of the card (a run's, a script's, the queue's:
+    "smu.V: now 0 V, the script uses 0 … 2 V, as asked (drives)"), up to its ramp, guard and the rest. A script's
+    provenance once said "approved" with none of the range it covered (Alex, 2026-12-23)."""
+    lines = str(request or "").splitlines()[1:]
+    out = []
+    for line in lines:
+        item = line[4:] if line.startswith("  - ") else line.strip()
+        if _DRIVE_LINE.match(item):
+            out.append(item.split("; ")[0])
+    return out
 
 
 def who_text(who: Dict[str, Any]) -> str:

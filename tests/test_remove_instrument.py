@@ -90,7 +90,7 @@ def test_kelvin_takes_an_instrument_out_and_lets_its_connection_go(tmp_path, ben
     removed = events(tmp_path, "instrument_removed")[-1]
     assert removed["instrument"] == "smu" and removed["connection"] == "closed"
     from labharness.agent.runtime import event_line
-    assert event_line(removed).endswith(" agent: took smu (keithley/2400 at GPIB0::24::INSTR) out of the lab")
+    assert event_line(removed).endswith(" Kelvin's AI: took smu (keithley/2400 at GPIB0::24::INSTR) out of the lab")
     assert "no instrument 'smu'" in rt.remove_instrument("smu")
     assert rt.remove_instrument("lockin").startswith("removed lockin")   # the last one too: card and address
     # alone, so Kelvin approves it itself (the scripted approver has no answer left)
