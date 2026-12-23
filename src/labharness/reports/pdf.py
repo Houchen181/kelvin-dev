@@ -17,8 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .chart import (FIT, PALETTE, Chart, Table, _finite, _thin, axis_label, clipped, flybacks, matching, picks,
-                    plot_title, scale_of, tick_labels, ticks)
+from .chart import (FIT, GUARDED, PALETTE, Chart, Table, _finite, _thin, axis_label, clipped, flybacks, matching,
+                    own_results, plot_title, scale_of, table_kind, table_weight, tick_labels, ticks, weighed)
 from .model import Report, RunPart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
@@ -1049,34 +1049,67 @@ class Flow:
 
 # ------------------------------------------------------------------ the report of runs someone asks for
 
+QUESTIONED = 2   # what a result its run's issues question loses of its weight (chart.weighed): a peak's, a slope's
+
+
+def questioned(run: RunPart, quantity: str) -> bool:
+    """Whether the run's own issues question a result of this quantity: one about it ("lockin.X: the peak reaches the
+    edge of the sweep"), or one about no reading in particular that names its instrument's settings ("settle 0 s is
+    under 5 × lockin.tc": every reading lags). An issue about another reading ("counter.rate: a possible dip") or an
+    imported file ("scan1.csv: ...") questions nothing else."""
+    inst = quantity.split(".")[0]
+    mine = re.compile(r"(?<![\w.])%s\.\w" % re.escape(inst)) if inst in run.used else None
+    for issue in run.issues:
+        about = re.match(r"([\w.]+):", issue)
+        if about and "." in about.group(1):
+            if about.group(1) == quantity:
+                return True
+        elif mine is not None and mine.search(issue):
+            return True
+    return False
+
+
 def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
     """The report's key numbers: each run's main result first (its first fitted value, or a steady level), then its
-    others; a value its measurement's runs share, once ("center, gate_sweep ×3"). Values that differ between
-    runs of one measurement are left to the tables."""
-    found = [(r, picks(r.results, r.guards)) for r in runs]
+    others; the most telling first (chart.weighed: an accepted fit's, a line's centre or a frequency, a time constant,
+    a slope, then a steady level, then a poor fit's), a finished run's before a stopped one's, and one its run's
+    issues question (questioned) after those of its kind they don't; a guard's or a read-back's only where no run has
+    another. Erik's failed survey's mean count rate and Mei's dead sweep's gate leakage headed reports above the lines
+    they found; Adeyemi's, the peak at the edge of a sweep that lagged (2026-12-22). A value its measurement's runs
+    share, once ("center, gate_sweep ×3"). Values that differ between runs of one measurement are left to the
+    tables."""
+    found = [(r, weighed(r.results, r.guards)) for r in runs]
     values: Dict[Tuple[str, str, str], List[str]] = {}
     for r, ps in found:
-        for v, name, quantity in ps:
+        for v, name, quantity, _ in ps:
             values.setdefault((r.plan, quantity, name), []).append(v)
+    others = any(w >= 0 for _, ps in found for *_, w in ps)
+    ranked: List[Tuple[Tuple[int, bool, float, int, int], str, str, str, RunPart]] = []
+    for i, (r, ps) in enumerate(found):
+        for j, (v, name, quantity, w) in enumerate(ps):
+            if w <= GUARDED and others:   # Mei's dead sweep's leakage
+                continue
+            w -= QUESTIONED if questioned(r, quantity) else 0
+            ranked.append(((min(j, 1), r.status != "done", -w, i, j), v, name, quantity, r))
     out: List[Tuple[str, str]] = []
     seen = set()
-    for level in (0, 1):
-        for r, ps in found:
-            for v, name, quantity in ps[:1] if level == 0 else ps[1:]:
-                key = (r.plan, quantity, name)
-                if key in seen or len(set(values[key])) > 1:
-                    continue
-                seen.add(key)
-                k = len(values[key])
-                out.append((v, "%s, %s%s" % (name, r.plan, " ×%d" % k if k > 1 else "")))
+    for _, v, name, quantity, r in sorted(ranked, key=lambda e: e[0]):
+        key = (r.plan, quantity, name)
+        if key in seen or len(set(values[key])) > 1:
+            continue
+        seen.add(key)
+        k = len(values[key])
+        out.append((v, "%s, %s%s" % (name, r.plan, " ×%d" % k if k > 1 else "")))
     return out[:n]
 
 
 def _key_result(run: RunPart) -> str:
+    """A run's key result in its row of the runs table: its most telling number, or what its analysis says where its
+    only numbers are a guard's (Mei's dead sweep showed '1.001 pA/V slope', its gate leakage)."""
     if run.status != "done":
         return run.status + (": " + run.reason if run.reason else "")
-    found = picks(run.results, run.guards)
-    if found:
+    found = weighed(run.results, run.guards)
+    if found and (found[0][3] >= 0 or not run.assessment):
         return "%s %s" % (found[0][1], found[0][0])
     return run.assessment.split(". ")[0].rstrip(".") if run.assessment else ""
 
@@ -1099,8 +1132,14 @@ def _sentences(text: str, n: int) -> str:
     return ". ".join(parts[:n]).rstrip(".") + "." if len(parts) > n else text
 
 
-def _run(flow: Flow, run: RunPart, number: int, detail: int) -> None:
-    """A run's results: what it found, each plot with its numbers, its issues. detail: as _layout's."""
+def _plotted(detail: int) -> Optional[int]:
+    """How many of each run's plots a report shortened to this detail shows (None: all of them)."""
+    return None if detail < 2 else 2 if detail == 2 else 1 if detail == 3 else 0
+
+
+def _run(flow: Flow, run: RunPart, number: int, detail: int, more: Sequence[int] = ()) -> None:
+    """A run's results: what it found, each plot with its numbers, its issues. detail: as _layout's; more: its plots
+    (by index) shown besides, the room the pages asked for has for them (_fill), each with its numbers."""
     sub = "  ·  ".join(b for b in (run.device, run.badge, run.when + (" (%s)" % run.duration if run.duration
                                                                       else ""), "%s points" % run.points) if b)
     flow.h2("%d. %s" % (number, run.plan), sub, keep=160)
@@ -1109,8 +1148,13 @@ def _run(flow: Flow, run: RunPart, number: int, detail: int) -> None:
     said = (run.assessment if detail < 3 else _sentences(run.assessment, 2)) if run.assessment else ""
     if said:
         flow.para(said, 10.5, DARK_WARM, 8)
-    charts = run.charts if detail < 2 else run.charts[:2] if detail == 2 else run.charts[:1]
+    shown = _plotted(detail)
     tables = list(run.results if detail < 3 else run.results[:1])
+    for k in more:   # a plot put back has its numbers with it
+        t = matching(run.charts[k], [x for x in run.results if x not in tables])
+        if t is not None:
+            tables.append(t)
+    charts = [c for k, c in enumerate(run.charts) if shown is None or k < shown or k in more]
     flow.cards([card_for(chart, tables, said) for chart in charts])
     for t in tables:
         flow.table(t)
@@ -1156,11 +1200,12 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
 DETAILS = 7   # how far a report shortens itself to the length asked for (detail 0 to 6)
 
 
-def _layout(report: Report, detail: int, pages: int) -> Flow:
+def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, int]] = ()) -> Flow:
     """The report on pages, at a level of detail: 0 all of it; 1 no plans; 2 no conditions tables or lab log,
     two plots a run; 3 each run in brief (its result, one plot), no record; 4 a brief like a one-pager: its key
-    numbers, one plot of each of two measurements with their numbers, what's next; 5 the runs as a table and what's
-    next; 6 the summary's first paragraph and the table of runs."""
+    numbers, plots with their numbers, what's next; 5 the runs as a table and what's next; 6 the summary's first
+    paragraph and the table of runs. more: the plots (run, plot) shown besides those the detail keeps, the room the
+    pages asked for has for them (_fill); the brief's are all of them."""
     devices = list(dict.fromkeys(r.device for r in report.runs if r.device))
     foot = "%s%s  ·  made with Kelvin, %s" % (report.lab, " (simulated instruments)" if report.simulated else "",
                                               report.created)
@@ -1185,20 +1230,24 @@ def _layout(report: Report, detail: int, pages: int) -> Flow:
             rows = rows[:30] + [["", "... and %d more runs" % (len(rows) - 30), "", "", "", ""]]
         flow.h2("Runs", report.subtitle, keep=60)
         flow.table(Table(["#", "Run", "Device", "Measured", "Points", "Key result"], rows), title=False)
-    if detail == 4:   # the brief: the first plot of each measurement (two), each with its result and numbers
-        flow.cards([card_for(r.charts[0], list(r.results), "", sub=", ".join(b for b in (r.plan, r.device) if b))
-                    for r in _brief(report)])
+    if detail == 4:   # the brief: the plots there is room for, each with its result and numbers
+        flow.cards([card_for(r.charts[k], list(r.results), "", sub=", ".join(b for b in (r.plan, r.device) if b))
+                    for r, k in ((report.runs[i], k) for i, k in sorted(more))])
     elif detail < 4:
         for i, run in enumerate(report.runs, 1):
-            _run(flow, run, i, detail)
+            _run(flow, run, i, detail, [k for j, k in more if j == i - 1])
     if detail < 6:
         decisions = [t for k, t in report.notes if k.lower() == "decision"]
         questions = [t for k, t in report.notes if k.lower() == "question"]
         others = [(k, t) for k, t in report.notes if k.lower() not in ("decision", "question")]
+        latest: Dict[str, str] = {}   # each measurement's latest run's: Mei's good sweep answered her dead one's
+        for r in report.runs:         # "No signal: raise the excitation", which a report still gave as next
+            latest.pop(r.plan, None)
+            latest[r.plan] = r.next
         nexts: List[Tuple[str, str]] = []
-        for r in report.runs:
-            if r.next and r.next not in [t for _, t in nexts]:
-                nexts.append((r.plan, r.next))
+        for plan, t in latest.items():
+            if t and t not in [s for _, s in nexts]:
+                nexts.append((plan, t))
         steps = [("Decision", t) for t in decisions] + nexts
         whence = " and ".join(w for w, have in (("the project's notes", decisions), ("the runs' suggestions", nexts))
                               if have)
@@ -1223,24 +1272,74 @@ def _layout(report: Report, detail: int, pages: int) -> Flow:
     return flow
 
 
-def _brief(report: Report) -> List[RunPart]:
-    """The runs the brief (detail 4) plots: the first of each measurement, two."""
-    firsts: Dict[str, RunPart] = {}
-    for r in report.runs:
-        if r.charts and r.plan not in firsts:
-            firsts[r.plan] = r
-    return list(firsts.values())[:2]
+def _telling(run: RunPart) -> Tuple[bool, float]:
+    """How much a run's results say, to choose the plots a shortened report keeps: a finished one's, then its most
+    telling curve's weight (chart.table_weight, less QUESTIONED where its issues question it), a map's curves
+    (one fit a row) too, as Tomás's gate map; a guard's or a read-back's only where it has nothing else."""
+    ws = [table_weight(t) - (QUESTIONED if questioned(run, table_kind(t)[0]) else 0) for t in run.results
+          if own_results(t) and table_kind(t)[0] not in run.guards]
+    return run.status == "done", max(ws, default=GUARDED if weighed(run.results, run.guards) else GUARDED - 1)
+
+
+def _wanted(report: Report, detail: int) -> List[Tuple[int, int]]:
+    """The plots (run, plot) a report shortened to this detail leaves out, the most wanted first: at the brief, a plot
+    of each measurement, from its most telling run (Mei's one page plotted her dead first sweep, not the good one,
+    which came later), the most telling measurement first; then the plots of the fits someone kept with a run (Tomás's
+    4 K fit); then the other runs' first plots, and every other plot in order."""
+    shown = _plotted(detail)
+    if shown is None or detail > 4:
+        return []
+    best: Dict[str, int] = {}   # its measurement's most telling run, the latest of equals
+    for i, r in enumerate(report.runs):
+        if r.charts and (r.plan not in best or _telling(r) >= _telling(report.runs[best[r.plan]])):
+            best[r.plan] = i
+
+    def rank(ik: Tuple[int, int]) -> Tuple[int, Tuple[bool, float], int, int]:
+        i, k = ik
+        r = report.runs[i]
+        if k == 0 and best.get(r.plan) == i:
+            done, w = _telling(r)
+            return 0, (not done, -w), i, k
+        return (1 if r.charts[k].title.startswith("Kept fit") else 2 if k == 0 else 3), (False, 0.0), i, k
+    return sorted(((i, k) for i, r in enumerate(report.runs) for k in range(shown, len(r.charts))), key=rank)
+
+
+def _fill(report: Report, detail: int, pages: int, flow: Flow) -> Tuple[Flow, List[Tuple[int, int]]]:
+    """The report at this detail, with as many of the plots it left out (_wanted's, in order) as the pages asked for
+    hold: Erik's two pages left the Rabi and pulsed ODMR without a plot and page 2 nearly blank, Priya's four her kept
+    fit at three (2026-12-22). flow: the report without them, which fits."""
+    wanted = _wanted(report, detail)
+    lo, hi = 0, len(wanted)
+    while lo < hi:   # pages only grow with plots: the most that fit
+        mid = (lo + hi + 1) // 2
+        tried = _layout(report, detail, pages, wanted[:mid])
+        if len(tried.pages) <= pages:
+            lo, flow = mid, tried
+        else:
+            hi = mid - 1
+    return flow, wanted[:lo]
 
 
 def write_pdf(report: Report, path: Path, pages: int = 0) -> int:
     """Write the report; returns the number of pages. pages: at most this many, as asked ("a one-page summary"):
-    it leaves out detail, least needed first, until it fits (F2 l10, F3 P8: "one page" came out at 5 to 22);
-    report.left_out names the runs it left without a plot."""
-    flow = _layout(report, 0, pages)
-    detail = 0
+    it leaves out detail, least needed first, until it fits (F2 l10, F3 P8: "one page" came out at 5 to 22), then
+    puts back as many of the plots it left out as the pages hold (_fill); a brief that holds none gives way to the
+    table of runs. report.left_out names the runs it left without a plot."""
+    flow, detail, more = _layout(report, 0, pages), 0, []
     while pages and len(flow.pages) > pages and detail < DETAILS - 1:
         detail += 1
-        flow = _layout(report, detail, pages)
-    shown = report.runs if detail < 4 else _brief(report) if detail == 4 else []
-    report.left_out = [r.plan for r in report.runs if r.charts and r not in shown]
+        flow, more = _layout(report, detail, pages), []
+        if detail >= 2 and len(flow.pages) <= pages:
+            flow, more = _fill(report, detail, pages, flow)
+            if detail == 4 and not more:   # no plot fits: the runs' table says more than their numbers alone
+                flow = _layout(report, detail + 1, pages)
+                detail += 1
+    plotted = {i for i, _ in more} if detail == 4 else set(range(len(report.runs))) if detail < 4 else set()
+    runs: Dict[str, List[bool]] = {}   # each measurement's runs with a plot: whether it is here
+    for i, r in enumerate(report.runs):
+        if r.charts:
+            runs.setdefault(r.plan, []).append(i in plotted)
+    # a measurement with a plot here names the runs of it without one (Mei's 'dirac_sweep has no plot' beside it)
+    report.left_out = [plan if not any(here) else "%s (%d of its %d runs)" % (plan, here.count(False), len(here))
+                       for plan, here in runs.items() if not all(here)]
     return flow.finish(path, report.subtitle)

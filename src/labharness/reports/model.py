@@ -38,7 +38,7 @@ class RunPart:
     changes: List[str] = field(default_factory=list)                  # drives that ended somewhere else
     unread: List[str] = field(default_factory=list)                   # drives the end couldn't read: where, unknown
     events: List[Tuple[str, str]] = field(default_factory=list)       # time, approvals, trips, alarms
-    guards: List[str] = field(default_factory=list)   # the readings it guarded on (a gate's leakage), never its result
+    guards: List[str] = field(default_factory=list)   # its guards (a leakage), read-backs of its settings: no results
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also

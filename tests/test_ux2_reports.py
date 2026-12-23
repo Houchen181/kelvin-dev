@@ -1,0 +1,180 @@
+"""What simulated researchers found in Kelvin's reports (2026-12-22, second round), kept fixed: which numbers head a
+report, which plots a page limit keeps, what's next, the header's dates, a ramp's points, a queue's report, a device's
+protection, settings as they were set and a pulse sequence's timing."""
+import re
+import zlib
+
+import pytest
+
+from labharness.reports.chart import Chart, Series, Table
+from labharness.reports.model import Report, RunPart
+
+Q = ["Quantity", "Value"]
+
+
+def pdf_pages(path):
+    """The text drawn on each page."""
+    out = []
+    for m in re.finditer(rb"stream\n(.*?)\nendstream", path.read_bytes(), re.S):
+        try:
+            ops = zlib.decompress(m.group(1))
+        except zlib.error:
+            continue
+        found = [s.decode("cp1252") for s in re.findall(rb"\(((?:\\.|[^\\)])*)\) Tj", ops)]
+        out.append(" ".join(s.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\") for s in found))
+    return out
+
+
+def part(plan, tables, issues=(), guards=(), charts=1, status="done", next_="", assessment="", used=("lockin",),
+         when="Dec 22 2026, 19:50", at="2026-12-22T19:50:00"):
+    """A run as reports see it: each chart a peak with its fit, 21 points."""
+    xs = [i * 0.1 for i in range(21)]
+    ys = [1.0 / (1 + (x - 1.0) ** 2 / 0.04) for x in xs]
+    made = [Chart("lockin.X" if k == 0 else "lockin.R%d" % k, "smu.V", "V", "V",
+                  [Series("lockin.X", xs, ys), Series("fit", xs, ys, fit=True)], "Dashed: lorentzian fit to lockin.X.")
+            for k in range(charts)]
+    run = RunPart(run_id="20261222-1950%02d-%s" % (len(plan), plan), plan=plan, status=status, when=when,
+                  duration="9 s", points="21 of 21", operator="agent", charts=made, results=list(tables),
+                  issues=list(issues), guards=list(guards), next=next_, used=list(used),
+                  assessment=assessment or "lockin.X of %s, as found." % plan)
+    run.at = at
+    return run
+
+
+def fit_table(rows, title, r2):
+    t = Table(Q, rows, title)
+    t.r2 = r2
+    return t
+
+
+PEAK = Table(Q, [["center", "2.870 GHz"], ["FWHM", "10.9 ± 0.8 MHz"]], "counter.contrast vs mw.frequency (dip)")
+STEADY = Table(Q, [["mean", "200100 counts/s"], ["noise (rms)", "1406 counts/s"]],
+               "counter.rate vs mw.frequency (steady)")
+
+
+# ------------------------------------------------------------------ which numbers head a report
+
+def test_a_reports_headline_leads_with_the_lines_found_not_a_failed_runs_level_or_a_guard():
+    """Erik's two-page report headed '200100 counts/s mean, cw_odmr_survey', the survey that found nothing, before the
+    ODMR line; Mei's '1.001 ± 0.003 pA/V slope, dirac_sweep', the gate leakage of her dead zero-excitation sweep, and
+    its runs table gave that slope as the dead sweep's key result (2026-12-22)."""
+    from labharness.reports.pdf import _key_result, key_numbers
+    survey = part("cw_odmr_survey", [STEADY])
+    zoom = part("cw_odmr_zoom", [PEAK])
+    rabi = part("rabi_0dBm", [Table(Q, [["frequency", "5.45 ± 0.04 MHz"]], "counter.contrast vs pg.tau (oscillation)")])
+    assert [v for v, _ in key_numbers([survey, zoom, rabi])[:3]] == ["2.870 GHz", "5.45 ± 0.04 MHz", "200100 counts/s"]
+    leak = Table(Q, [["slope", "1.001 ± 0.003 pA/V"]], "smu.I vs smu.V (linear)")
+    dead = part("dirac_sweep", [Table(Q, [["mean", "-400 ± 600 pV"]], "lockin.X vs smu.V (flat)"), leak],
+                guards=["smu.I"], assessment="lockin.X shows no signal above the noise (7.78 nV rms). Settle 0 s.")
+    good = part("dirac_sweep", [Table(Q, [["center", "1.500 V"]], "lockin.X vs smu.V (peak)"), leak], guards=["smu.I"])
+    head = key_numbers([dead, good])
+    assert head[0] == ("1.500 V", "center, dirac_sweep") and all("pA/V" not in v for v, _ in head), head
+    assert _key_result(dead) == "lockin.X shows no signal above the noise (7.78 nV rms)"
+    assert _key_result(good) == "center 1.500 V"
+
+
+def test_a_result_its_runs_issues_question_or_a_poor_fit_heads_no_report():
+    """Adeyemi's report headed '1.500 V center, gate_sweep', the sweep with settle 0 s whose peak reached its edge;
+    Kenji's '-49 ± 8 nV/mm slope', a quadrature's line at R² 0.12, and his stage's read-back slope, '149.9 µm/1',
+    from a delay scan whose sets: drove the stage (2026-12-22)."""
+    from labharness.reports.pdf import key_numbers
+    flawed = part("gate_sweep", [Table(Q, [["center", "1.500 V"]], "lockin.X vs smu.V (peak)")],
+                  issues=["settle 0 s is under 5 × lockin.tc (5 × 100 ms = 0.5 s): each reading still lags",
+                          "lockin.X: the peak reaches the edge of the sweep; widen the range"])
+    field = part("field_sweep", [Table(Q, [["change at magnet.B = 1 T", "27.0 %"]],
+                                       "lockin.X vs magnet.B (quadratic)")])
+    assert [v for v, _ in key_numbers([flawed, field])[:2]] == ["27.0 %", "1.500 V"]
+    poor = fit_table([["slope", "-49 ± 8 nV/mm"]], "scan1.y vs stage_position (linear)", 0.12)
+    peak = Table(Q, [["maximum", "11.7 µV"]], "scan1.x vs stage_position (non-monotonic)")
+    assert key_numbers([part("pp_oldsetup", [poor, peak])])[0] == ("11.7 µV", "maximum, pp_oldsetup")
+    # an issue about another reading, or an imported file's note, questions nothing else
+    from labharness.reports.pdf import questioned
+    assert questioned(flawed, "lockin.X") and not questioned(field, "lockin.X")
+    odmr = part("zoom", [PEAK], issues=["counter.rate: a possible dip at mw.frequency = 2.87004 GHz",
+                                        "scan1.csv: date and time, as seconds from 2019-03-14"], used=["counter"])
+    assert not questioned(odmr, "counter.contrast")
+
+
+STAGED = """plan: gate_at_5mm
+setup: { stage.position: 5, lockin.amplitude: 0.01, smu.output: on }
+sweep: { smu.V: {from: 0, to: 2, step: 0.25} }
+measure: [lockin.X, stage.position_actual]
+after: { smu.V: 0, smu.output: off, lockin.amplitude: 0 }"""
+
+
+def test_a_read_back_of_what_a_plan_sets_is_left_out_of_its_key_numbers(tmp_path):
+    """Kenji: a delay scan's sets: drove stage.position, and stage.position_actual's slope against the delay was the
+    run's key result in the runs table and in the report's headline (2026-12-22)."""
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from labharness.reports.chart import picks
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 5), tmp_path / "data")
+    out = rt.run(STAGED)
+    run_id = re.search(r"run (\d{8}-\d{6}-gate_at_5mm)", out).group(1)
+    run = rt._collector().run(run_id, [])
+    assert [q for _, _, q in picks(run.results, run.guards)] and \
+        all(q != "stage.position_actual" for _, _, q in picks(run.results, run.guards)), run.results
+    plan = {"sweep": {"delay_ps": {"from": 0, "to": 5, "step": 1}}, "sets": {"stage.position": "25 + delay_ps / 6.67"},
+            "setup": {"magnet.B": 0.5, "smu.V": 1}}
+    assert sorted(rt._collector()._readbacks(plan)) == ["magnet.B_actual", "stage.position_actual"]
+
+
+# ------------------------------------------------------------------ which plots a page limit keeps
+
+def test_a_page_limit_fills_its_pages_with_the_plots_it_left_out(tmp_path):
+    """Erik's two pages left rabi_0dBm and pulsed_odmr_pi92 without a plot 'for room' while page 2 held four lines of
+    what's next; Tomás's two pages left four of his six runs without one, page 2 85 % blank (2026-12-22)."""
+    from labharness.reports.pdf import write_pdf
+    runs = [part(p, [Table(Q, [["center", "%d.000 V" % k], ["FWHM", "1.600 V"]], "lockin.X vs smu.V (peak)")],
+                 assessment=("lockin.X has a peak at smu.V = %d.000 V (FWHM 1.600 V; lorentzian fit, R² 0.999). "
+                             "All 21 points recorded; no problems found. " % k) * 3)
+            for k, p in enumerate(["survey", "zoom", "rabi", "pulsed"], 1)]
+    report = Report("NV bring-up", "4 runs", "Dec 22 2026", "Virtual Lab", True, ["Four measurements."], runs)
+    path = tmp_path / "two.pdf"
+    assert write_pdf(report, path, pages=2) <= 2
+    assert report.left_out == [], report.left_out
+    assert " ".join(pdf_pages(path)).count("lockin.X vs smu.V") >= 4
+
+
+def test_a_shortened_report_plots_each_measurements_most_telling_run_and_says_which_runs_it_left_out(tmp_path):
+    """Mei's one page plotted her dead zero-excitation dirac_sweep, not the good one that came later, said 'dirac_sweep
+    ... have no plot here' beside a dirac_sweep plot, and still gave the dead run's 'No signal: raise the excitation'
+    as what's next (2026-12-22)."""
+    from labharness.reports.pdf import write_pdf
+    dead = part("dirac_sweep", [Table(Q, [["mean", "-400 ± 600 pV"]], "lockin.X vs smu.V (flat)"),
+                                Table(Q, [["slope", "1.001 pA/V"]], "smu.I vs smu.V (linear)")], guards=["smu.I"],
+                next_="No signal: raise the excitation or averaging, or check the wiring, before sweeping again.")
+    good = part("dirac_sweep", [Table(Q, [["center", "1.500 V"]], "lockin.X vs smu.V (peak)")],
+                next_="The peak is well resolved; next, track how it moves with a second parameter.")
+    noise = part("dirac_noise", [Table(Q, [["mean", "9.690 kΩ"]], "lockin.X vs time (steady)")])
+    report = Report("MC-Gr01", "3 runs", "Dec 22 2026", "Virtual Lab", True, ["First cool-down. " * 40],
+                    [dead, good, noise])
+    path = tmp_path / "one.pdf"
+    assert write_pdf(report, path, pages=1) == 1
+    text = pdf_pages(path)[0]
+    assert "raise the excitation" not in text and "The peak is well resolved" in text, text
+    assert "1.500 V" in text and "-400 ± 600 pV" not in text, text   # the good sweep's plot and numbers
+    assert "dirac_sweep" not in report.left_out, report.left_out   # one of its runs has a plot here
+    assert all(r == "dirac_sweep (1 of its 2 runs)" or r == "dirac_noise" for r in report.left_out), report.left_out
+    from labharness.reports.pdf import _wanted
+    assert _wanted(report, 4)[:2] == [(1, 0), (2, 0)]   # the good sweep, then the steady trace; the dead one last
+
+
+def test_a_kept_fit_has_its_plot_where_the_pages_asked_for_have_room(tmp_path):
+    """Priya asked for four pages: the report came to three, without her kept lor_m30 fit (Q 6089), a run's one plot
+    each (2026-12-22)."""
+    from labharness.reports.pdf import write_pdf
+    kept = Chart("Kept fit “lor_m30”", "frequency", "Hz", "", [Series("vna.S21", [1.0, 2.0, 3.0], [0.0, 1.0, 0.0]),
+                                                               Series("fit", [1.0, 2.0, 3.0], [0.0, 1.0, 0.0],
+                                                                      fit=True)], "Dashed: the lorentzian fit.")
+    table = Table(Q, [["Q (center/FWHM)", "6090 ± 40"]], "Kept fit “lor_m30” vs frequency: lorentzian fit, kept")
+    runs = [part(p, [Table(Q, [["center", "4.000 GHz"]], "lockin.X vs smu.V (peak)")], charts=3,
+                 assessment="A resonance. " * 30) for p in ("zoom", "sweep", "sweep_avg", "Ql_vs_n")]
+    runs[0].charts.append(kept)
+    runs[0].results.append(table)
+    report = Report("PN-R3", "4 runs", "Dec 22 2026", "Virtual Lab", True, [], runs)
+    path = tmp_path / "four.pdf"
+    assert write_pdf(report, path, pages=4) <= 4
+    text = " ".join(pdf_pages(path))
+    assert "6090 ± 40" in text and "vna.S21" in text, text   # its numbers, with its plot (the legend names its curve)

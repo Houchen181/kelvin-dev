@@ -259,7 +259,9 @@ class Collector:
         part.found = self._found(start, plan)
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
-        part.guards = [str(g) for g in meta.get("guards") or [] if g]   # never its key numbers (picks)
+        # never its key numbers (picks): what it guarded on, and the read-backs of what it set (stage.position_actual,
+        # sets: driving stage.position, led Kenji's pump-probe report as a 150 µm slope)
+        part.guards = [str(g) for g in meta.get("guards") or [] if g] + self._readbacks(plan)
         if isinstance(meta.get("computed"), dict):   # on the run, never the whole report (Priya)
             part.badge = "computed by %s, not measured" % (meta["computed"].get("by") or "code")
         if plan_text.strip():   # a report shows these instruments' states; run.h5 keeps every one's (Tomás)
@@ -297,6 +299,24 @@ class Collector:
                 out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items())))
         if plan.get("repeat"):
             out.append("repeated %s times" % plan["repeat"])
+        return out
+
+    def _readbacks(self, plan: Dict[str, Any]) -> List[str]:
+        """The readings that read back a setting the plan makes (its card's readback): what it set, swept, moved with
+        a sweep (with:) or worked out at each point (sets:)."""
+        keys: List[str] = []
+        for part in ("setup", "sweep", "sets"):
+            if isinstance(plan.get(part), dict):
+                keys += [str(k) for k in plan[part]]
+        sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
+        for spec in sweep.values():
+            if isinstance(spec, dict) and isinstance(spec.get("with"), dict):
+                keys += [str(k) for k in spec["with"]]
+        out = []
+        for key in dict.fromkeys(keys):
+            readback = getattr(self._spec(key), "readback", None)
+            if readback and "." in key:
+                out.append("%s.%s" % (key.split(".")[0], readback))
         return out
 
     @staticmethod
@@ -415,9 +435,11 @@ class Collector:
         for y, series in by_y.items():
             if len(series) == 1 and not series[0].get("group"):
                 s = series[0]
+                r2 = (s.get("fit") or {}).get("r2") if isinstance(s.get("fit"), dict) else None
                 tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]],
                                     ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
-                                    + (", the accepted fit" if s.get("accepted") else "")))
+                                    + (", the accepted fit" if s.get("accepted") else ""),
+                                    r2=float(r2) if _numbers(r2) else None))
                 continue
             # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
             # blank for the rows whose fit gave it at -2 T (2026-12-22)
