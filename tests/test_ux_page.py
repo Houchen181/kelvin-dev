@@ -169,11 +169,12 @@ def test_lab_status_says_when_no_owners_pin_guards_the_lab_and_names_the_roles(r
 def test_lightfield_on_this_computer_is_said_once_to_each_chat(runtime, tmp_path, monkeypatch):
     monkeypatch.setattr("labharness.lightfield.root", lambda: str(tmp_path / "LightField"))
     monkeypatch.setattr("labharness.agent.runtime.sys.platform", "win32")
-    assert "LightField is installed here" in runtime.lab_status()
-    assert "LightField is installed here" not in runtime.lab_status()           # the same session: said already
+    assert "LightField is installed here" not in runtime.lab_status()   # the lab now, not this computer (F110)
+    assert "LightField is installed here" in runtime.lab_status(detail=True)
+    assert "LightField is installed here" not in runtime.lab_status(detail=True)   # the same session: said already
     with runtime.attributed({"chat": "c-graphene"}):
-        assert "LightField is installed here" in runtime.lab_status()           # another chat hears it once
-        assert "LightField is installed here" not in runtime.lab_status()
+        assert "LightField is installed here" in runtime.lab_status(detail=True)   # another chat hears it once
+        assert "LightField is installed here" not in runtime.lab_status(detail=True)
 
 
 def test_lightfield_is_said_to_each_portal_chat_that_asks_not_the_one_holding_the_lab(runtime, tmp_path, monkeypatch):
@@ -182,7 +183,7 @@ def test_lightfield_is_said_to_each_portal_chat_that_asks_not_the_one_holding_th
     from labharness.agent.runtime import Viewer
     monkeypatch.setattr("labharness.lightfield.root", lambda: str(tmp_path / "LightField"))
     monkeypatch.setattr("labharness.agent.runtime.sys.platform", "win32")
-    said = lambda: "LightField is installed here" in runtime.lab_status()   # noqa: E731
+    said = lambda: "LightField is installed here" in runtime.lab_status(detail=True)   # noqa: E731
     with runtime.viewing(Viewer(chat="chat-graphene")):
         assert said() and not said()
     with runtime.viewing(Viewer(chat="chat-spectra")):
@@ -260,8 +261,8 @@ const li = h("li", { class: "ed-loop", "data-i": "0" }, ...["from", "to", "step"
              h("span", { class: "ed-count" }), h("ul", { class: "ed-problems ed-loop-problems" }));
 li.dataset.i = "0";
 $("ed-loops").append(li);
-""" + _scope(code, {"$": "$", "h": "h", "ED": "ED", "loopCount": "() => '11 points'", "edButtons": "() => {}"},
-             ["renderEdCheck"]) + """
+""" + _scope(code, {"$": "$", "h": "h", "ED": "ED", "loopCount": "() => '11 points'", "edButtons": "() => {}",
+                    "edRowStill": "() => true"}, ["renderEdCheck"]) + """
 const marked = () => li.all().filter((e) => e.getAttribute("aria-invalid") === "true").map((e) => e.getAttribute("data-f"));
 const said = () => li.querySelector(".ed-loop-problems").textContent;
 const out = {};
@@ -320,6 +321,7 @@ def test_w5_what_run_or_add_to_sequence_was_refused_for_never_says_none(tmp_path
 const ED = { parts: { setup: [{ key: "smu.output", value: null }], loops: [] }, id: null };
 const api = async () => { throw new Error("not added: setup: output needs on/off, got None"); };
 """ + _scope(code, {"$": "$", "ED": "ED", "api": "api", "busyWhile": "(keys, work) => work()", "edDirty": "() => true",
+                    "peopleText": "(t) => t",
                     "edSaved": "() => {}", "queueFromState": "() => {}", "renderQueue": "() => {}",
                     "showScan": "() => {}", "pollState": "() => {}"}, ["edRun", "edSay"]) + """
 const out = {};
@@ -366,14 +368,16 @@ const lines = ["smu.compliance_I 100 µA → 1 nA (safe state)", "vna.power -10 
                "held where they are, nothing on them moves until you unlock: stage"];
 const api = async () => ({ hands_on: { by: "human (portal)" }, lines });
 """ + _scope(code, {"$": "$", "api": "api", "toast": "(t) => toasts.push(t)", "showHands": "() => {}",
-                    "pollState": "() => {}", "PANEL": "PANEL"}, ["handsOn", "asInPanel"]) + """
+                    "pollState": "() => {}", "PANEL": "PANEL", "S": "{}"}, ["handsOn", "peopleText"]) + """
 await k.handsOn();
-console.log(JSON.stringify({ toast: toasts[0], other: k.asInPanel("lockin.X and smu.V 1 V → 0 V, 2 s; e.g. 1.5 V") }));
+console.log(JSON.stringify({ toast: toasts[0], other: k.peopleText("lockin.X and smu.V 1 V → 0 V, 2 s; e.g. 1.5 V") }));
 """)
-    assert out["toast"] == ("Locked: drives stay at safe until you unlock; smu Compliance 100 µA → 1 nA (safe state); vna Power "
-                            "-10 dBm → -90 dBm (safe state); held where they are, nothing on them moves until you unlock: stage")
-    assert out["other"] == "lockin.X and smu Voltage 1 V → 0 V, 2 s; e.g. 1.5 V"   # one the panel doesn't show stays
-    assert JS.count("asInPanel(r.lines.join") == 3                       # Bring to safe's and Unlock's too
+    # each setting by its label, its key beside it once (words.py's rule, 0.3.62: Jordan, F030)
+    assert out["toast"] == ("Locked: drives stay at safe until you unlock; smu Compliance (smu.compliance_I) 100 µA → "
+                            "1 nA (safe state); vna Power (vna.power) -10 dBm → -90 dBm (safe state); held where they "
+                            "are, nothing on them moves until you unlock: stage")
+    assert out["other"] == "lockin.X and smu Voltage (smu.V) 1 V → 0 V, 2 s; e.g. 1.5 V"   # one the panel doesn't show stays
+    assert JS.count("peopleText(r.lines.join") == 3                      # Bring to safe's and Unlock's too
 
 
 def test_w7_the_lab_header_counts_drives_away_from_safe_not_active():

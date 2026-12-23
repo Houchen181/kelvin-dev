@@ -62,8 +62,10 @@ def test_the_stars_are_explained_above_the_values_and_settings_that_act_on_nothi
     lines = status.splitlines()
     line = away_line(status)
     assert line.startswith("nothing is away from safe now: no output reaches the sample")
-    assert "a * below marks each setting away from its safe value, also one that acts on nothing now" in line
-    assert lines.index(line) < lines.index(next(x for x in lines if x.startswith("smu: ")))   # above the values
+    assert lines.index(line) == 1                                           # the verdict first (Mei, F110)
+    stars = next(x for x in lines if x.startswith("a * below marks each setting away from its safe value, also one "
+                                                   "that acts on nothing now"))   # a line of its own, as one is starred
+    assert lines.index(stars) < lines.index(next(x for x in lines if x.startswith("smu: ")))   # above the values
     assert "compliance_I 100 µA*" in status and "setpoint 1.6 K*" in status and "rate 0.2 T/min*" in status
     assert not lines[-1].startswith("* = ")                                  # no longer only at the bottom
     assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 0.3).ok
@@ -110,7 +112,7 @@ def test_the_verdict_never_reads_an_instrument_a_run_holds_by_its_values_from_be
         line = away_line(status)
         assert not line.startswith("nothing is away from safe now: no output reaches the sample, and no set point, "
                                    "field or position is away from its safe value;"), line
-        assert "by what Kelvin could read; not known (not read now): smu;" in line
+        assert line.endswith("by what Kelvin could read; not known (not read now): smu")
     finally:
         done.set()
         worker.join(10)
@@ -164,7 +166,8 @@ def test_the_lightfield_note_says_it_concerns_only_a_lab_with_that_camera(tmp_pa
     rt = runtime(tmp_path)
     monkeypatch.setattr("labharness.lightfield.root", lambda: str(tmp_path / "LightField"))
     monkeypatch.setattr("labharness.agent.runtime.sys.platform", "win32")
-    status = rt.lab_status()
+    assert "LightField is installed here" not in rt.lab_status()   # not the lab's state: only with detail (F110)
+    status = rt.lab_status(detail=True)
     assert "LightField is installed here" in status
     assert "Princeton Instruments' camera and spectrograph software" in status
     assert "no instrument of this lab uses it. Only for a lab with that camera" in status
