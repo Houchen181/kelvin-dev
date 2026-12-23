@@ -315,6 +315,26 @@ def test_the_queues_replies_say_a_failure_once(tmp_path):
     assert again.count(words) == 1 and "1. [waiting] step stabilize at 12 K" in again, again
 
 
+def test_the_queue_names_the_copy_of_a_step_that_paused_it(tmp_path):
+    """A review of F139's fix: 'stabilize at 12 K' failed (#1) and paused the queue; a copy of it (#3), queued after a
+    step back to base temperature, failed in the same words, and queue_show's first line said 'paused (at #1 ...)',
+    an old failure, while its account below said 'paused at #3'. It names the one that paused it."""
+    rt = queue_runtime(tmp_path, [True] * 6)
+    rt.queue_add(TOO_WARM)
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(120)
+    rt.queue_add("step: back to base temperature\nset: {tc.setpoint: 2}\n"
+                 "stabilize: {read: tc.T_sample, within: 0.5, for: 10, timeout: 3600}")
+    rt.queue_add(TOO_WARM)
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(240)
+    shown = rt.queue_show()
+    first, copy = rt.queue.items[0], rt.queue.items[2]
+    assert first.status == copy.status == "failed" and first.message == copy.message, shown   # the same words
+    assert shown.splitlines()[0] == "queue: paused (at #3 stabilize at 12 K: its line says why)", shown
+    assert "and paused at #3 stabilize at 12 K, below" in shown, shown
+
+
 # ------------------------------------------------------------------ F099: a script imported, by its name; MCP's folders
 
 def test_a_script_imported_in_the_runs_pane_is_found_by_its_name_without_py(lab, folder, tmp_path):

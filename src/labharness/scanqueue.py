@@ -769,8 +769,11 @@ class ScanQueue:
         reason = v["reason"]
         if reason and any(i.name in reason for i in self.items if i.id in out):
             reason = "at an item of unshared work"
-        else:   # the failure of an item whose line says it: named, its words said once, on its line
-            failed = next(((n, i) for n, i in enumerate(self.items, 1) if _failed_on(reason, i)), None)
+        else:   # the failure of an item whose line says it: named, its words said once, on its line. Of copies of a step
+            # that failed in the same words (a 12 K point again after re-cooling), the latest to end: the first was an
+            # old failure, the account below naming another
+            found = [(n, i) for n, i in enumerate(self.items, 1) if _failed_on(reason, i)]
+            failed = max(found, key=lambda f: (f[1].finished or 0, f[0])) if found else None
             if failed is not None:
                 reason = "at #%d %s: its line says why" % (failed[0], failed[1].name)
         lines = ["queue: %s%s" % (v["state"], " (%s)" % reason if reason else "")]
