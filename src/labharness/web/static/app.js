@@ -2551,7 +2551,7 @@
       case "lab_config": return v("Reading", "Read") + " the lab config" + (a.instrument ? " for " + code(a.instrument) : "");
       case "search_manual": return v("Searching", "Searched") + " the " + esc(a.instrument || "") + " manual for " + code(a.query || "");
       case "show_sequence": return v("Drawing", "Drew") + " the " + code(a.protocol || seqName(a.sequence) || "written") + " pulse sequence";
-      case "save_sequence": return v("Saving", "Saved") + " the pulse sequence " + code(seqName(a.text) || "");
+      case "save_sequence": return v("Saving", "Saved") + " the pulse sequence " + code(seqName(a.sequence || a.text) || "");   // text: chats from before 0.3.60
       case "read_examples": return v("Reading", "Read") + " the maker's examples in " + code(a.path || "");
       case "try_card": return v("Trying", "Tried") + " the card on " + code(a.instrument || "");
       case "contribute_card": return v("Offering", "Offered") + " the card " + code(a.card || "") + " to the instrument collection";
@@ -7658,11 +7658,12 @@
   // from, to and a nonzero step or points", each of from, to and its step or points that holds nothing yet, text Kelvin
   // doesn't read, a step of 0 or too few points (1V typed in to: no box was marked). Kelvin reads text in from, to and
   // step in the unit of the setting the loop changes ("2V" is 2 V; one in another unit gets a line of its own: 2V in to,
-  // with points still empty, was marked "not a number"), never in points (a count) or a variable's (it has no unit):
-  // 21pts in points came back as only that line, no box marked, as did 0V as a step
+  // with points still empty, was marked "not a number"), a variable's in the unit its values are written in (-2 ps),
+  // never in points (a count): 21pts in points came back as only that line, no box marked, as did 0V as a step
   const ED_BOX = { from: "-from", to: "-to", step: "-step", points: "-pts" };
   const ED_NEEDS = "needs from, to and a nonzero step or points";
-  const edUnread = (loop, k) => typeof loop[k] === "string" && (k === "points" || !ED.unitOf.get(loop.key));
+  const edUnread = (loop, k) => typeof loop[k] === "string"
+    && (k === "points" || (!ED.unitOf.get(loop.key) && !isFinite(parseFloat(loop[k]))));
   const edZero = (loop) => loop.step === 0
     || (typeof loop.step === "string" && !edUnread(loop, "step") && parseFloat(loop.step) === 0);
   const edUnfilled = (loop) => ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => loop[k] == null

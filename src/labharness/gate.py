@@ -369,6 +369,30 @@ def reading_away(spec: ParamSpec, reading: Any) -> bool:
             and abs(reading - spec.safe) > max(spec.tol, 1e-12))
 
 
+_KEYED = re.compile(r"^([^\s:,]+\.[^\s:,]+(?:, [^\s:,]+\.[^\s:,]+)*): (.+)$", re.S)
+
+
+def fold_refusals(problems: List[str]) -> List[str]:
+    """Refusals that say the same of several drives ("smu.V: <why>", "smu.output: <why>"), said once with each drive
+    named, in the order they came: a plan under Hands on the sample was refused with one sentence three times over.
+    Refusals folded already fold again (a queue's two lists, with and without its on_abort drives, said it twice).
+    Every other refusal stays as it was."""
+    out: List[Any] = []   # a refusal's words, or the list of drives the shared words go with
+    by_why: Dict[str, List[str]] = {}
+    for p in problems:
+        m = _KEYED.match(p)
+        if m is None:
+            out.append(p)
+            continue
+        if m.group(2) not in by_why:
+            by_why[m.group(2)] = []
+            out.append((m.group(2), by_why[m.group(2)]))
+        for key in m.group(1).split(", "):
+            if key not in by_why[m.group(2)]:
+                by_why[m.group(2)].append(key)
+    return [x if isinstance(x, str) else "%s: %s" % (", ".join(x[1]), x[0]) for x in out]
+
+
 UNDO_DEPTH = 20      # changes each chat can undo, the latest first
 OUTSIDE_S = 1800   # how long Kelvin's own approvals pause after the model read such text, for clients without chats
 ARRIVED_SETTLE = 5.0   # lab seconds a reading may take to settle once its stage's status says the move is over
@@ -1247,7 +1271,7 @@ class SafetyGate:
         items = [text for asks, text in lines if asks] + [text for asks, text in lines if not asks]
         if forecast is not None:
             forecast.asked = [text for asks, text in lines if asks]
-        return items if asking or any(asks for asks, _ in lines) else [], grants, problems
+        return items if asking or any(asks for asks, _ in lines) else [], grants, fold_refusals(problems)
 
     # ------------------------------------------------------------------ internals
 
@@ -1606,16 +1630,18 @@ class SafetyGate:
         return ("%s: %s has hands on the sample (since %s), so nothing on %s moves until a person unlocks it in the "
                 "Lab panel" % (what, hands.get("by") or "someone", hands.get("since") or "now", inst.name))
 
-    def _no_rate(self, inst: Instrument, spec: ParamSpec) -> Optional[str]:
+    def _no_rate(self, inst: Instrument, spec: ParamSpec, rate: Any = None) -> Optional[str]:
         """A set point the instrument moves to at its own rate can't move while that rate is zero: said now, not after
-        a wait that gets nowhere (a stop once zeroed a magnet's rate, and the field couldn't come down)."""
+        a wait that gets nowhere (a stop once zeroed a magnet's rate, and the field couldn't come down). rate: its
+        value as already read (lab_status's look, which asks nothing again); None: read now."""
         rspec = inst.card.params.get(spec.rate_param or "")
         if spec.ramp != "instrument" or rspec is None or rspec.set_cmd is None:   # one Kelvin can't set: the maker's
             return None
-        try:
-            rate = inst.read(spec.rate_param)
-        except Exception:
-            return None
+        if rate is None:
+            try:
+                rate = inst.read(spec.rate_param)
+            except Exception:
+                return None
         if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate > 0:
             return None
         return "%s.%s is %s, so %s.%s can't move: set %s.%s first" % (

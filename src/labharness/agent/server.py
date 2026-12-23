@@ -483,13 +483,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         person approves, changes an instrument's limits, marks an instrument Kelvin added or a draft card reviewed,
         protects a device, sets up instruments, queues runs, keeps skills; what auto mode allows; quick starts (a first
         gate sweep with a lock-in, the lab's own scripts, a lab set up by its PI). Look it up before telling a person
-        where to click."""
-        return guide.search(question)
+        where to click. A question naming one of the lab's instruments is pointed to describe_instrument first, which
+        has this lab's own rules for it."""
+        return guide.search(question, instruments=list(rt.lab.instruments))
 
     @server.tool(annotations=READ, structured_output=False)
     def lab_status() -> str:
-        """Every instrument's current values. * marks drives away from their safe value. An instrument a run (or
-        another change in progress) uses isn't asked meanwhile: its latest values, with how old each is."""
+        """Every instrument's current values, after a line that says what is away from safe now (what reaches the
+        sample, then a field, a temperature or a position by its reading) or that nothing is. * marks each setting away
+        from its safe value, also one that acts on nothing now (a rate, a level whose output is off). An instrument a
+        run (or another change in progress) uses isn't asked meanwhile: its latest values, with how old each is."""
         return at_most("the lab's instruments", rt.lab_status)
 
     @server.tool(annotations=READ, structured_output=False)
@@ -532,10 +535,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return [Image(data=png, format="png"), text] if png else [text]
 
     @server.tool(annotations=ACT, structured_output=False)
-    def save_sequence(text: str) -> str:
-        """Keep a written pulse sequence (YAML) under its name, checked, so a generator plays it: set the generator's
-        sequence to that name (none: its protocol), then running on, which a person approves with the timing drawn on
-        the card. The syntax:
+    def save_sequence(sequence: str) -> str:
+        """Keep a written pulse sequence (sequence: its YAML text, as show_sequence takes it) under its name, checked,
+        so a generator plays it (saving names no generator): set the generator's sequence to that name (none: its
+        protocol), then running on, which a person approves with the timing drawn on the card. The syntax:
             sequence: xy4                   # its name
             let: { spacing: tau / 4 }       # names from the generator's times (tau, t_pi, t_laser, t_gate, t_wait)
             steps:                          # in order; each starts where the one before ended
@@ -550,7 +553,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
         Channels are laser, mw, gate and any other the generator's wiring names (mw_x, mw_y for phases through
         their own paths; every mw... channel counts as microwave for heating). A plan sweeps the generator's times
         (tau...) as with a protocol, and every value is checked before the run."""
-        return rt.save_sequence(text)
+        return rt.save_sequence(sequence)   # named as show_sequence's: "text" failed the natural call after it
 
     @server.tool(annotations=READ, structured_output=False)
     def get_value(instrument: str, parameter: str) -> str:

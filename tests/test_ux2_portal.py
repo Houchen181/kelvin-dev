@@ -206,7 +206,8 @@ def test_hands_on_the_sample_names_what_was_at_safe_already(tmp_path):
     assert len(already) == 1, lines
     assert set(already[0][len("already at safe: "):].split(", ")) == {"lockin", "laser", "pg", "mw"}, lines
     assert lines.index(already[0]) == 2 and lines[0].startswith("smu.compliance_I") and lines[1].startswith("vna.power")
-    assert "kept as they are (they don't touch the sample): tc, magnet, counter" in lines
+    assert "kept as they are (the sample's surroundings and meters: Hands on the sample changes no temperature or " \
+        "field): tc, magnet, counter" in lines
     assert again[0] == "everything that reaches the sample was already at safe"
     assert not any(x.startswith("already at safe: ") for x in again)
 
@@ -268,14 +269,17 @@ def test_text_kelvin_reads_in_no_unit_and_a_step_of_0_with_its_unit_are_marked(t
     """The F082 fix marked, for "needs from, to and a nonzero step or points", only the boxes still empty, a value Kelvin
     can't read having a line of its own. One in another unit has (sweep.smu.V.step: 'abc' isn't a number in V); but
     text in points (a count: 21pts), a step of 0 with its unit (0V) and text in a variable's from (no unit to read it
-    in) come back as only that line, and no box was marked, where before each was."""
+    in) come back as only that line, and no box was marked, where before each was. A variable's text that is no number
+    has a line of its own now that a variable takes the unit its values are written in (2V is 2 V)."""
     rt = runtime(tmp_path)
     base = {"key": "smu.V", "mode": "range", "from": 0, "to": 2, "step": None, "points": None, "by": "points",
             "measure": ["smu.I"]}
     cases = [dict(base, points="21pts"), dict(base, by="step", step="0V"), dict(base, by="step", step="0 mV"),
-             dict(base, key="n", by="step", step=0.1, **{"from": "2V"}), dict(base, to="2V")]
+             dict(base, key="n", by="step", step=0.1, **{"from": "abc"}), dict(base, to="2V")]
     checks = [rt.scan_check({"name": "t", "loops": [loop]})["problems"] for loop in cases]
-    assert all(len(p) == 1 and "needs from, to and a nonzero step or points" in p[0] for p in checks), checks
+    assert all(len(p) == 1 and "needs from, to and a nonzero step or points" in p[0] for p in checks[:3] + checks[4:]), \
+        checks
+    assert checks[3] == ["sweep.n.from: 'abc' isn't a number"], checks
     code = (_between(JS, "  const edNum = ", "  // a range's points as plans.py counts them")
             + _between(JS, "  function edPlain(text) {", "  function edButtons() {"))
     out = _node(tmp_path, MORE_DOM + """
@@ -306,7 +310,7 @@ console.log(JSON.stringify(out));
     assert out[0] == [["l0-pts"], "points: a number (not “21pts”)"]
     assert out[1] == [["l0-step"], "step: not 0"]                           # 0V is 0 V, not "a number in V"
     assert out[2] == [["l0-step"], "step: not 0"]
-    assert out[3] == [["l0-from"], "from: a number (not “2V”)"]            # a variable has no unit
+    assert out[3] == [["l0-from"], "sweep.n.from: 'abc' isn't a number"]   # a variable's text: its own line
     assert out[4] == [["l0-pts"], "points: a number"]                       # 2V is 2 V (F110): still unmarked
     assert out[5] == [[], ""]
 
