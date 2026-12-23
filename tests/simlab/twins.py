@@ -6,7 +6,7 @@ guards, data shape) can be exercised, not to predict a real sample.
 from __future__ import annotations
 
 import math
-from typing import List
+from typing import Any, List
 
 from labharness.sim.twin import Twin
 
@@ -64,20 +64,97 @@ class MagnetSupplyTwin(Twin):
 
 
 class VNATwin(Twin):
-    def measure_S21(self) -> List[float]:
+    """A resonator seen in transmission at 4 GHz (pulled down by the field). S21 in dB is the toy's own Lorentzian in
+    dB, unchanged since the tests began reading it; S21_phase (from the complex data, SDATA) is a transmission
+    resonator's phase, its loaded Q matched to that trace's linewidth in power, with a cable delay. One sweep serves
+    both readings of a point (as a VNA's formatted and complex data are of one sweep); a second reading of the same
+    form, or a change of setting, takes a new sweep. The sweep is set by start and stop or by center and span."""
+
+    KAPPA = 2e6               # the dB Lorentzian's width
+    DELAY = 50e-9             # s, the cables' delay
+    ALPHA = 0.3               # rad, the line's phase at 0 Hz
+    FWHM = 0.37 * KAPPA       # the dB trace's width in linear power, where 10^(2.5/(1+u²)) halves: the phase's
+
+    def reset(self) -> None:
+        super().reset()
+        self._sweep: Any = None   # (settings, when it ended, dB values, phases or None, the forms read from it)
+
+    def apply(self, param: str, value: Any) -> None:
+        if param in ("f_center", "f_span"):   # start and stop follow, as an analyzer's do
+            lo, hi = self.card.params["f_start"].limits
+            center = value if param == "f_center" else (self.state["f_start"] + self.state["f_stop"]) / 2
+            span = value if param == "f_span" else self.state["f_stop"] - self.state["f_start"]
+            self.state["f_start"] = min(max(center - span / 2, lo), hi)
+            self.state["f_stop"] = min(max(center + span / 2, lo), hi)
+            return
+        super().apply(param, value)
+
+    def measure_f_center(self) -> float:
+        return (self.state["f_start"] + self.state["f_stop"]) / 2
+
+    def measure_f_span(self) -> float:
+        return self.state["f_stop"] - self.state["f_start"]
+
+    def _settings(self) -> tuple:
+        return tuple(self.state[k] for k in ("f_start", "f_stop", "points", "ifbw", "averages", "power", "rf")) + \
+            (round(self.world.field(), 9),)
+
+    def _taken(self, form: str) -> Any:
+        """The sweep a reading of this form (FDATA: dB, SDATA: complex) reads: the last one, unless the settings
+        changed, it is a while old or this form was read from it already."""
         n, ifbw, avg = self.state["points"], self.state["ifbw"], self.state["averages"]
+        last = self._sweep
+        if last is not None and last[0] == self._settings() and form not in last[4] and \
+                self.world.clock.now() - last[1] <= max(1.0, 0.1 * n / ifbw * avg):
+            last[4].add(form)
+            return last
         self.take_time(n / ifbw * avg)
-        f1, f2 = self.state["f_start"], self.state["f_stop"]
         if not self.state["rf"]:
-            return [-110 + self.world.noise(1.0) for _ in range(n)]
+            db = [-110 + self.world.noise(1.0) for _ in range(n)]
+        else:
+            f1, f2, f0 = self.state["f_start"], self.state["f_stop"], self._f0()
+            sigma = self._sigma()
+            db = []
+            for k in range(n):
+                f = f1 + (f2 - f1) * k / (n - 1) if n > 1 else f1
+                db.append(-40 + 25 / (1 + (2 * (f - f0) / self.KAPPA) ** 2) + self.world.noise(sigma))
+        self._sweep = [self._settings(), self.world.clock.now(), db, None, {form}]
+        return self._sweep
+
+    def _f0(self) -> float:
         b = self.world.field()
-        f0 = 4.0e9 * (1 - 3e-4 * b * b)
-        kappa = 2e6
-        sigma = min(5.0, 0.05 * math.sqrt(1e3 / (ifbw * avg)) * 10 ** ((-10 - self.state["power"]) / 20))
-        out = []
-        for k in range(n):
-            f = f1 + (f2 - f1) * k / (n - 1) if n > 1 else f1
-            out.append(-40 + 25 / (1 + (2 * (f - f0) / kappa) ** 2) + self.world.noise(sigma))
+        return 4.0e9 * (1 - 3e-4 * b * b)
+
+    def _sigma(self) -> float:
+        ifbw, avg = self.state["ifbw"], self.state["averages"]
+        return min(5.0, 0.05 * math.sqrt(1e3 / (ifbw * avg)) * 10 ** ((-10 - self.state["power"]) / 20))
+
+    def measure_S21(self) -> List[float]:
+        return list(self._taken("FDATA")[2])
+
+    def measure_S21_phase(self) -> List[float]:
+        """The complex data, (re, im) per point, as SDATA sends it: the magnitude of the same sweep's dB, and a
+        transmission resonator's phase with the cable delay, its noise as the dB noise is (the same relative size)."""
+        sweep = self._taken("SDATA")
+        db = sweep[2]
+        n = len(db)
+        if sweep[3] is None:
+            f1, f2, f0 = self.state["f_start"], self.state["f_stop"], self._f0()
+            ql = f0 / self.FWHM
+            if not self.state["rf"]:
+                phases = [self.world.rng.uniform(-math.pi, math.pi) for _ in range(n)]
+            else:
+                noise = self._sigma() * math.log(10) / 20
+                phases = []
+                for k in range(n):
+                    f = f1 + (f2 - f1) * k / (n - 1) if n > 1 else f1
+                    phases.append(self.ALPHA - 2 * math.pi * f * self.DELAY - math.atan(2 * ql * (f - f0) / f0) +
+                                  self.world.noise(noise))
+            sweep[3] = phases
+        out: List[float] = []
+        for d, ph in zip(db, sweep[3]):
+            amp = 10 ** (d / 20)
+            out += [amp * math.cos(ph), amp * math.sin(ph)]
         return out
 
 
