@@ -507,6 +507,9 @@ def _run_slides(run: RunPart, footer: str, start: int) -> List[Slide]:
         if items:
             left.append([(label, {"bold": True, "color": MUTED})])
             left += [_clip(i, 110) for i in items[:6]]
+    if run.timing:   # the pulse sequence it played, every line of it (the PDF draws it too): none had it (review)
+        left.append([("Timing", {"bold": True, "color": MUTED})])
+        left += [_clip(t, 140) for t in run.timing]
     if run.issues:
         left.append([("Issues", {"bold": True, "color": "B42318"})])
         left += [_clip(i, 110) for i in run.issues[:4]]

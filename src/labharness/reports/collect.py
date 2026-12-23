@@ -11,9 +11,10 @@ import yaml
 
 from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said
+from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table
-from .model import Report, RunPart
+from .model import Drawing, Report, RunPart
 
 MAX_CHARTS = 5
 MAX_GROUPS = 8
@@ -241,11 +242,13 @@ class Collector:
         part = RunPart(run_id=run_id, plan=str(plan.get("plan") or meta.get("plan") or run_id.split("-", 2)[-1]),
                        status=status, when=_when(dated or meta.get("started"), None if dated else meta.get("finished")),
                        duration=_duration(meta.get("duration_s")),
-                       points=points_text(meta.get("points", len(rows)), meta.get("planned_points", len(rows))),
+                       points=points_text(meta.get("points", len(rows)), planned_of(meta, plan)
+                                          if "planned_points" in meta else len(rows)),
                        operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
                        plan_text=plan_text)
         part.assessment = numbers.prose(str(analysis.get("assessment") or ""), [   # rounded as reports show
             r for s in analysis.get("series") or [] for r in s.get("results") or []])
+        part.at = str(dated or meta.get("started") or "")
         part.next = str(analysis.get("next") or "")
         part.device = str(meta.get("device_name") or "")
         part.project = str(meta.get("project_name") or "")
@@ -267,9 +270,12 @@ class Collector:
         part.conditions = self._conditions(start)
         part.away = self._away(start)
         part.found = self._found(start, plan)
+        part.timing, part.drawing = self._timing(plan, start, meta.get("played"))
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
-        part.guards = [str(g) for g in meta.get("guards") or [] if g]   # never its key numbers (picks)
+        # never its key numbers (picks): what it guarded on, and the read-backs of what it set (stage.position_actual,
+        # sets: driving stage.position, led Kenji's pump-probe report as a 150 µm slope)
+        part.guards = [str(g) for g in meta.get("guards") or [] if g] + self._readbacks(plan)
         # nor the read-back of a setting it held that was still settling (the analysis' unsettled): a gate test's key
         # result was its cooling thermometer's "1/e over 1.44 V"
         part.settling = list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")))
@@ -340,6 +346,24 @@ class Collector:
                 out += [str(k) for k in spec["with"]]
         if isinstance(plan.get("sets"), dict):
             out += [str(k) for k in plan["sets"]]
+        return out
+
+    def _readbacks(self, plan: Dict[str, Any]) -> List[str]:
+        """The readings that read back a setting the plan makes (its card's readback): what it set, swept, moved with
+        a sweep (with:) or worked out at each point (sets:)."""
+        keys: List[str] = []
+        for part in ("setup", "sweep", "sets"):
+            if isinstance(plan.get(part), dict):
+                keys += [str(k) for k in plan[part]]
+        sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
+        for spec in sweep.values():
+            if isinstance(spec, dict) and isinstance(spec.get("with"), dict):
+                keys += [str(k) for k in spec["with"]]
+        out = []
+        for key in dict.fromkeys(keys):
+            readback = getattr(self._spec(key), "readback", None)
+            if readback and "." in key:
+                out.append("%s.%s" % (key.split(".")[0], readback))
         return out
 
     @staticmethod
@@ -464,9 +488,11 @@ class Collector:
         for y, series in by_y.items():
             if len(series) == 1 and not series[0].get("group"):
                 s = series[0]
+                r2 = (s.get("fit") or {}).get("r2") if isinstance(s.get("fit"), dict) else None
                 tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]],
                                     ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
-                                    + (", the accepted fit" if s.get("accepted") else "")))
+                                    + (", the accepted fit" if s.get("accepted") else ""),
+                                    r2=float(r2) if _numbers(r2) else None))
                 continue
             # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
             # blank for the rows whose fit gave it at -2 T (2026-12-22)
@@ -589,6 +615,7 @@ class Collector:
                 if (spec is None or spec.set_cmd is None or key in touched or isinstance(v, list) or v is None
                         or (isinstance(v, str) and v.startswith("ERROR"))):
                     continue
+                # as read, a reading's figures: a float32's every digit is noise (tc 100.00000149 ms: review)
                 parts.append("%s %s" % (name, self._show(key, v)))
             if parts:
                 out.append((inst, ", ".join(parts)))
@@ -630,27 +657,87 @@ class Collector:
                 out.append("%s %s (%s)" % (inst, ", ".join(n for n, _ in lost), why[:120]))
         return out
 
+    def _timing(self, plan: Dict[str, Any], start: Dict[str, Any],
+                played: Any = None) -> Tuple[List[str], Optional[Drawing]]:
+        """The pulse sequence a generator the run played (running) played, from its settings at the start and the
+        plan's: its times, period and duty cycles, every edge, and its drawing, at the last value of a time the plan
+        sweeps (Erik's Rabi report had t_pi and t_laser 'as found', t_wait under Set and no timing: 2026-12-22).
+        played: what the run's record keeps of it (meta, RunEngine.measured_with): its written sequence and its
+        delays as they were, never the lab's now (one edited after the run was drawn as the run never played it:
+        review). Nothing for a run that played none, one recorded before Kelvin kept that, or one whose sequence
+        can't be built again; only a generator the plan names (a magnet sweep timed the sequence an earlier plan
+        left playing: review)."""
+        from .. import pulses
+        setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
+        sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
+        named = {str(k).split(".")[0] for part in ("setup", "sweep", "after") if isinstance(plan.get(part), dict)
+                 for k in plan[part]} | {str(m).split(".")[0] for m in plan.get("measure") or []}
+        for gen, found in start.items():
+            kept = played.get(gen) if isinstance(played, dict) else None
+            if not isinstance(found, dict) or "protocol" not in found or gen not in named or not isinstance(kept, dict):
+                continue
+            inst = getattr(self.lab, "instruments", {}).get(gen)
+            if inst is not None and not pulses.is_generator(inst):
+                continue
+            mine = dict(found, **{str(k)[len(gen) + 1:]: v for k, v in setup.items() if str(k).startswith(gen + ".")})
+            if not mine.get("running") or mine.get("running") in ("off", "false", "0"):
+                continue
+            at = ""
+            for key, spec in sweep.items():   # a swept time: its last value
+                name = str(key)[len(gen) + 1:] if str(key).startswith(gen + ".") else ""
+                last = None
+                if isinstance(spec, dict):
+                    last = spec["values"][-1] if isinstance(spec.get("values"), list) and spec["values"] else \
+                        spec.get("to")
+                if name in pulses.TIMES and _numbers(last):
+                    mine[name] = last
+                    at = " (at %s = %s, the sweep's last)" % (key, self._show(str(key), last, True))
+            try:
+                times = {k: float(mine[k]) for k in pulses.TIMES if _numbers(mine.get(k))}
+                delays = {str(k): float(v) for k, v in (kept.get("delays") or {}).items()}
+                seq = pulses.parse(kept["sequence"]).build(times, delays) if kept.get("sequence") else \
+                    pulses.make(str(mine.get("protocol") or ""), None, times, delays)
+                edges = pulses.describe(seq).split("\n")[1:]   # every edge, and what to look at twice
+                w, h, ops, _ = pulses._layout(seq)   # the diagram show_sequence and the run's card draw
+            except Exception:   # the words above say what was set; a timing is a convenience
+                return [], None
+            # its times, then its period, each a line short enough for a slide, in the edges' units (describe's
+            # first line, a model's, says "3 us" and ran past a slide's 140 characters: review)
+            times = ", ".join("%s %s" % (k, pulses.exact(seq.params[k]))
+                              for k in ("t_pi", "tau", "t_laser", "t_gate", "t_wait") if k in seq.params)
+            head = ["%s: %s: %s%s" % (gen, seq.protocol, times, at),
+                    "period %s, MW duty %.1f%%, laser duty %.0f%%" % (pulses.exact(seq.period), 100 * seq.mw_duty(),
+                                                                      100 * seq.duty("laser"))]
+            return head + edges, (float(w), float(h), ops)
+        return [], None
+
     # ------------------------------------------------------------------ the whole report
 
     def report(self, run_ids: Sequence[str], title: str = "", summary: str = "", notes: Iterable[Tuple[str, str]] = (),
                lab_name: str = "", simulated: bool = False, references: Iterable[str] = ()) -> Report:
         events = self.events()
         runs = [self.run(r, events) for r in run_ids]
-        days = sorted({r[:8] for r in run_ids if re.match(r"\d{8}-", r)})
+        days = sorted({r[:8] for r in run_ids if re.match(r"\d{8}-", r)})   # the lab record's (its log's)
+        # the data's: an import's by its file (Okafor's 2017 to 2026 read "Dec 22 2026", the day of the import)
+        taken = sorted({p.at[:10].replace("-", "") for p in runs if re.match(r"\d{4}-\d\d-\d\d", p.at)}) or days
 
         def day(s: str) -> str:
             return datetime.strptime(s, "%Y%m%d").strftime("%b %d %Y").replace(" 0", " ")
-        period = (day(days[0]) if len(days) == 1 else "%s to %s" % (day(days[0]), day(days[-1]))) if days else ""
+        period = (day(taken[0]) if len(taken) == 1 else "%s to %s" % (day(taken[0]), day(taken[-1]))) if taken \
+            else ""
         subtitle = "%d run%s%s" % (len(runs), "" if len(runs) == 1 else "s", ", " + period if period else "")
         log: List[Tuple[str, str]] = []
         chosen = set(run_ids)
         windows = []   # each run's own stretch of the log: its approval just before, through its end
+        uncounted = set()   # runs that recorded a ramp's one point a leg as planned: their start says no count
         from .. import rundata
         for r, part in zip(run_ids, runs):
             try:
                 meta = rundata.meta(self.runs_dir / r)
             except (KeyError, OSError, ValueError):
                 meta = {}
+            if meta.get("planned_points") and planned_of(meta, part.plan_text) is None:
+                uncounted.add(r)
             try:
                 t0 = datetime.fromisoformat(meta["started"])
                 t1 = datetime.fromisoformat(meta["finished"]) if meta.get("finished") else datetime.max
@@ -668,9 +755,15 @@ class Collector:
             elif kind == "ask":
                 keep = any((t0 <= wall <= end and "Run plan %s:" % plan in str(e.get("request", "")))
                            or (started <= wall <= end) for t0, started, end, plan in windows)
+            elif kind in ("run_refused", "run_declined"):   # just before a run, only its own plan's: a script an
+                # earlier, separate queue start declined came into a queue's report (Alex, 2026-12-22)
+                keep = any((t0 <= wall <= end and e.get("plan") == plan) or (started <= wall <= end)
+                           for t0, started, end, plan in windows)
             else:
                 keep = any(t0 <= wall <= end for t0, _, end, _ in windows)
             if keep:
+                if kind == "run_start" and e.get("run") in uncounted:   # never "started, 1 points" (Okafor)
+                    e = dict(e, points=None)
                 t, text = self._line(e)
                 if refused:
                     text = "%s: %s" % (e.get("by") or "?", text)

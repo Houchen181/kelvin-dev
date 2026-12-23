@@ -47,6 +47,7 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     import yaml
     from .agent.runtime import event_line
     from .reports import Collector
+    from .reports.collect import planned_of, points_text
     rec = rundata.load(run_dir, with_rows=False)   # its record without its points: quick for any size of run
     meta = rec.meta
     try:
@@ -63,7 +64,8 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     out.append("when (this computer's clock): %s to %s%s" % (
         _when(meta.get("started")), _when(meta.get("finished")) if meta.get("finished") else "still running",
         ", %s s measured" % meta["duration_s"] if meta.get("duration_s") is not None else ""))
-    out.append("points: %s of %s" % (meta.get("points", "?"), meta.get("planned_points", "?")))
+    # as reports count them: a ramp's with no estimate, a script's, are no count ("51 of 1": Okafor)
+    out.append("points: %s" % points_text(meta.get("points", "?"), planned_of(meta, plan)))
     who = [("started by", meta.get("operator")), ("signed-in person", meta.get("user")),
            ("project", meta.get("project_name")), ("device", meta.get("device_name"))]
     out.append("; ".join("%s %s" % (k, v) for k, v in who if v))

@@ -256,8 +256,7 @@ class RunEngine:
             values = measuring.get(name) if isinstance(measuring.get(name), dict) else {}
             if inst.card.kind != "pulse-generator" or "protocol" not in inst.card.params:
                 continue
-            playing = values.get("running") in (True, 1, "1", "on", "ON", "true") or \
-                any(a.instr == name and a.param == "running" for a in plan.axes)
+            playing = self._plays(name, values, plan)
             written = str(values.get("sequence") or pulses.NONE).strip().lower() not in (pulses.NONE, "")
             if playing and not written and isinstance(values.get("protocol"), str):
                 out["protocol"] = values["protocol"].strip().lower()
@@ -270,6 +269,32 @@ class RunEngine:
             guards.update(g.key for g in inst.guards(spec.name))
         if guards:
             out["guards"] = sorted(guards)
+        return out
+
+    @staticmethod
+    def _plays(name: str, values: Dict[str, Any], plan: Plan) -> bool:
+        """Whether a pulse generator plays while the run measures: running then, or a loop of the plan's runs it."""
+        return values.get("running") in (True, 1, "1", "on", "ON", "true") or \
+            any(a.instr == name and a.param == "running" for a in plan.axes)
+
+    def played(self, plan: Plan, measuring: Dict[str, Any]) -> Dict[str, Any]:
+        """What each pulse generator the run plays played that the lab may change after it, kept with the run for
+        its reports (Collector._timing): its channels' delays and its written sequence. A report drew them as they
+        were when it was made: one made after the sequence was edited showed edges the run never played (review,
+        2026-12-22). measuring: as measured_with's."""
+        out: Dict[str, Any] = {}
+        for name, inst in self.lab.instruments.items():
+            values = measuring.get(name) if isinstance(measuring.get(name), dict) else {}
+            if not pulses.is_generator(inst) or not self._plays(name, values, plan):
+                continue
+            try:   # one whose sequence can't be looked up: its reports go without its timing
+                kept: Dict[str, Any] = {"delays": pulses.delays_of(inst)}
+                written = str(values.get("sequence") or pulses.NONE).strip().lower()
+                if written not in (pulses.NONE, ""):
+                    kept["sequence"] = pulses.program(written).source
+                out[name] = kept
+            except Exception:
+                continue
         return out
 
     def units(self, snapshot: Dict[str, Any]) -> Dict[str, str]:
@@ -1275,13 +1300,15 @@ class RunEngine:
         # the lab as it starts: its own instruments read, every other one only looked at (Lab.snapshot's needed),
         # so an instrument it doesn't use that hangs never holds it up, and a Stop meanwhile ends it at once
         start = lab.snapshot(needed=plan.requires)
+        # a ramp with no estimate counts one point a leg: its points are unknown ("51 of about 1": Okafor)
+        planned = plan.points if plan.ramp is None or plan.ramp.estimate else None
         try:   # its record's first lines: a folder that can't be written (its drive went away, a full disk) starts none
             rec.snapshot("start", start)
             gate.log.write("run_start", by=rec.meta.get("operator") or gate.operator, run=rec.run_id, plan=plan.name,
-                           points=plan.points)   # its operator: who started the queue that runs it, else the gate's
+                           points=planned)   # its operator: who started the queue that runs it, else the gate's
             cols = self.columns(plan)
             rec.set_columns(cols)
-            rec.note(units=self.units(start), planned_points=plan.points)
+            rec.note(units=self.units(start), planned_points=planned)
         except OSError as e:
             rec.abandon()
             raise RunFolderError("Kelvin could not write the run's record in %s (%s), so the run did not start and "
@@ -1743,6 +1770,12 @@ class RunEngine:
                     known = self.measured_with(plan, measuring)
                 except Exception:   # what the analysis would like to know never stops a run
                     known = {}
+                try:
+                    played = self.played(plan, measuring)
+                except Exception:   # nor what its reports would like to draw
+                    played = {}
+                if played:
+                    known["played"] = played
                 rec.note(held=self.held(plan, measuring, start),
                          setup={"%s.%s" % (s.instr, s.param): s.value for s in plan.setup}, **known)
                 fixed: Dict[str, Any] = {}   # what sets: works out from no loop: set once, kept on every point
@@ -1806,7 +1839,7 @@ class RunEngine:
             for key, how in moved.items():
                 warnings.append("%s moved %s while it measured: the run was not taken at a held %s" % (
                     key, how, "field" if lab.resolve(key)[1].unit == "T" else "temperature"))
-            meta = dict(status=status, reason=reason, points=n, planned_points=plan.points,
+            meta = dict(status=status, reason=reason, points=n, planned_points=planned,
                         duration_s=round(duration, 3), cleanup=cleanup, warnings=warnings, labharness=__version__)
             if moved:
                 meta.update(held={k: v for k, v in held.items() if k not in moved}, drifted=moved)
@@ -1858,7 +1891,7 @@ class RunEngine:
             if ended:
                 msg += " (ended early: %s)" % "; ".join(ended[:3])
         else:
-            msg = "run %s aborted after %d/%d points: %s" % (rec.run_id, n, plan.points, reason)
+            msg = "run %s aborted after %s points: %s" % (rec.run_id, "%d/%d" % (n, planned) if planned else n, reason)
             if cleanup:
                 msg += "; then " + "; ".join(cleanup)
         return RunReport(status, plan.name, msg, rec.run_id, n, duration, rec.rows,

@@ -250,6 +250,11 @@ DIGEST_SAFETY = {"approval_mode", "run_refused", "run_declined", "stop", "hands_
 DIGEST_COMMANDS = ("refused", "declined")
 
 
+def _what_ran(e: Dict[str, Any]) -> str:
+    """A run event's plan or script: a script's names its file (and before Kelvin said so, ends in .py)."""
+    return "script" if e.get("script") or str(e.get("plan") or "").endswith((".py", ".ipynb")) else "plan"
+
+
 def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     """An event in one line. sample: a mount's or a protection's names its sample (only where the reader may see the
     sample's project: LabRuntime.sample_event_line), else it says only "mount"."""
@@ -276,14 +281,14 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     elif kind == "lab_roles":
         text = "lab roles: %s" % (", ".join("%s %s" % kv for kv in sorted((e.get("roles") or {}).items()))
                                   or "none (everyone equal)")
-    elif kind == "run_start":
-        text = "run %s started, %s points" % (e.get("run"), e.get("points"))
+    elif kind == "run_start":   # a script's and an untimed ramp's points are unknown: 0 or none
+        text = "run %s started%s" % (e.get("run"), ", %s points" % e["points"] if e.get("points") else "")
     elif kind == "run_end":
         text = "run %s %s, %s points" % (e.get("run"), e.get("status"), e.get("points"))
     elif kind == "run_refused":
-        text = "plan %s refused: %s" % (e.get("plan"), e.get("reason"))
-    elif kind == "run_declined":
-        text = "plan %s declined" % e.get("plan")
+        text = "%s %s refused: %s" % (_what_ran(e), e.get("plan"), e.get("reason"))
+    elif kind == "run_declined":   # a script's, by its name (a queue report called iv_gate.py a plan: Alex)
+        text = "%s %s declined" % (_what_ran(e), e.get("plan"))
     elif kind == "preflight":
         text = "preflight ok" if e.get("ok") else "preflight FAILED: " + "; ".join(
             r for r in e.get("results", []) if "FAIL" in r)
@@ -3312,10 +3317,11 @@ class LabRuntime:
                 entry.update(status="running", points=live["done"], planned_points=live["total"])
                 meta = self.running_meta
             else:
-                try:
-                    meta = rundata.meta(d)
+                try:   # its planned points as its reports count them: a ramp's recorded before never "51/1" (Okafor)
+                    rec = rundata.load(d, with_rows=False)
+                    meta = rec.meta
                     entry.update(status=meta.get("status") or "unfinished", points=meta.get("points"),
-                                 planned_points=meta.get("planned_points"), reason=meta.get("reason"))
+                                 planned_points=rundata.planned_of(meta, rec.plan_text), reason=meta.get("reason"))
                 except (KeyError, OSError, ValueError):
                     pass
             if not self.may_see(meta, cache):
@@ -3332,8 +3338,9 @@ class LabRuntime:
         for r in runs:
             if r["status"] in ("unfinished", "running"):
                 lines.append("%s: %s" % (r["run_id"], r["status"]))
-            else:
-                lines.append("%s: %s, %s/%s points%s" % (r["run_id"], r["status"], r["points"], r["planned_points"],
+            else:   # a script's points and an untimed ramp's have no planned count
+                planned = "/%s" % r["planned_points"] if r.get("planned_points") else ""
+                lines.append("%s: %s, %s%s points%s" % (r["run_id"], r["status"], r["points"], planned,
                                                          " (%s)" % r["reason"] if r.get("reason") else ""))
         if hidden:
             lines.append("(%s)" % not_shown(hidden))
@@ -4144,24 +4151,30 @@ class LabRuntime:
         return "\n".join(lines)
 
     def _cited_result(self, r: Dict[str, Any]) -> str:
-        """A run's key result as its reports pick it: the first of chart.picks over its result tables (a parabola's
-        change across the sweep, never its vertex; never a read-back's tracking or a guard's reading), rounded as
-        reports write it; else its assessment's first clause, rounded alike. The digest once cited each run by its
-        card's first result, unrounded: 'minimum 9.6908 ± 0.0032 µV' (Adeyemi, review 2026-12-22)."""
+        """A run's key result as its reports pick it (pdf._key_result): the first of chart.weighed over its result
+        tables (a parabola's change across the sweep, never its vertex; never a read-back's tracking), rounded as
+        reports write it; else, or where its only numbers are a guard's reading or a read-back of what it set
+        (Collector._readbacks), its assessment's first clause, rounded alike. The digest once cited each run by its
+        card's first result, unrounded: 'minimum 9.6908 ± 0.0032 µV' (Adeyemi), and Kenji's delay scan by its stage's
+        read-back, '149.9 µm/1 slope, stage.position_actual' (review 2026-12-22)."""
         from ..reports import numbers
-        from ..reports.chart import picks
+        from ..reports.chart import weighed
         analysis: Dict[str, Any] = {}
         try:
             rec = rundata.load(self._run_dir(r["run_id"]), with_rows=False)
             analysis = rec.analysis or {}
-            top = picks(self._collector()._results(analysis), [str(g) for g in rec.meta.get("guards") or [] if g],
-                        [str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")])
+            c = self._collector()
+            plan = yaml.safe_load(rec.plan_text or "") or {}
+            guards = [str(g) for g in rec.meta.get("guards") or [] if g] + c._readbacks(plan if isinstance(plan, dict)
+                                                                                          else {})
+            top = weighed(c._results(analysis), guards,
+                          [str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")])
         except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
             top = []
-        if top:
-            value, name, quantity = top[0]
-            return "%s %s, %s" % (value, name, quantity)
         said = str(analysis.get("assessment") or r.get("assessment") or "").split(". ")[0]
+        if top and (top[0][3] >= 0 or not said):
+            value, name, quantity, _ = top[0]
+            return "%s %s, %s" % (value, name, quantity)
         return numbers.prose(said, [x for s in analysis.get("series") or [] for x in s.get("results") or []])
 
     def verify_records(self, since: str = "", runs: str = "") -> str:
@@ -6564,16 +6577,18 @@ class LabRuntime:
                     pass
         done = sum(1 for i in q.items if i.status == "done")
         self.gate.log.write("queue_end", by=by, state=q.state, reason=q.reason, done=done)
-        ran = [i.run_id for i in q.items if i.run_id and i.started and i.started >= started]
-        if ran and self.auto_report != "off":   # one report of everything this queue measured, like a lab notebook page
-            try:
-                self.report(ran, title=given_name(q.name) or "Queue of %s" % datetime.now().strftime("%d %b %Y"),
-                            fmt=self.auto_report, by="kelvin (automatic)", folder=self.reports_dir / "queues")
-            except Exception as e:
-                self.gate.log.write("report_failed", by="kelvin (automatic)", runs=len(ran), error=str(e)[:300])
         # the morning's account, from the record alone: done, stopped part-way with its data, not run, every alarm
         lines = q.summarize(started, list(self.monitor.alarms), self._run_points,
                             lambda item: self.unshared_work(item.whose()))
+        ran = [i.run_id for i in q.items if i.run_id and i.started and i.started >= started]
+        if ran and self.auto_report != "off":   # one report of everything this queue measured, like a lab notebook page
+            try:   # opening with the account: it paused, what never ran (Alex's said "1 run" and its results only);
+                # one that names unshared work stays with the queue
+                self.report(ran, title=given_name(q.name) or "Queue of %s" % datetime.now().strftime("%d %b %Y"),
+                            summary="" if (q.last or {}).get("unshared") else "\n\n".join(lines),
+                            fmt=self.auto_report, by="kelvin (automatic)", folder=self.reports_dir / "queues")
+            except Exception as e:
+                self.gate.log.write("report_failed", by="kelvin (automatic)", runs=len(ran), error=str(e)[:300])
         self.tell("run", "Queue finished" if q.state == "idle" else "Queue paused", "\n".join(lines)[:1500],
                   bool((q.last or {}).get("unshared")))
 
@@ -10486,7 +10501,8 @@ class LabRuntime:
                 return "script not run: %s is %s" % (name, away), None
         request, grants, problems = scriptrun.approval(gate, prep)
         if problems:
-            gate.log.write("run_refused", by=gate.operator, plan=prep.name, reason="; ".join(problems))
+            gate.log.write("run_refused", by=gate.operator, plan=prep.name, reason="; ".join(problems),
+                           script=str(prep.path))
             return "script not run: refused: " + "; ".join(problems), None
         found = prep.found
         driving = bool(grants or found.drives or found.open or found.actions)
@@ -10539,7 +10555,7 @@ class LabRuntime:
             with gate.work_since(since):
                 asked = gate.ask(request)
             if not asked:
-                gate.log.write("run_declined", by=gate.operator, plan=prep.name)
+                gate.log.write("run_declined", by=gate.operator, plan=prep.name, script=str(prep.path))
                 return "declined: script %s not run%s" % (prep.name, " (%s)" % request.note if request.note else
                                                           ""), None
         said = stopped("before it started")   # while its card waited (a yes from a phone after it), or the preflight

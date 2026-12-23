@@ -266,6 +266,7 @@ class Table:
     header: List[str]
     rows: List[List[str]] = field(default_factory=list)
     title: str = ""
+    r2: Optional[float] = None   # the fit's R² where a fit gave its values: a poor one leads nothing (picks)
 
 
 def plot_title(chart: Chart) -> str:
@@ -286,6 +287,9 @@ def matching(chart: Chart, tables: List[Table]) -> Optional[Table]:
 # a curve of no shape lead nothing
 LEADS = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3, "dark spot": 3, "relaxation": 2,
          "quadratic": 2, "linear": 1, "structured map": 1}
+ACCEPTED = 4    # an accepted fit's weight: above every kind's (LEADS)
+POOR = 0.5      # a fit's R² below which its values lead nothing, as a steady level doesn't: a line through noise
+GUARDED = -1.0  # the weight of a guard's or a read-back's result, where the run has nothing else (weighed)
 _TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the accepted fit)?$")
 
 
@@ -297,31 +301,59 @@ def picks(tables: Sequence[Table], guards: Sequence[str] = (),
     assessment leads); never a read-back's tracking of its set value, nor a lock-in's Y beside its X (Tomás's '-0.222
     fT largest difference from the set value' and Mei's lockin.Y centre led reports: 2026-12-22). A parabola's
     change across the sweep leads its vertex (+108 % at 2 T, not the 9.691 µV minimum: Adeyemi). guards: the readings
-    the run guarded on (meta "guards": a gate's leakage), left out unless nothing else has results (Mei's smu.I slope
-    came second, after the Dirac peak's centre: review, 2026-12-22). settling: the read-backs of settings it held
-    that were still settling (the analysis' unsettled), left out always (a gate test's key result was its cooling
-    thermometer's '1/e over 1.44 V' beside the leakage's step)."""
-    def kind(t: Table) -> Tuple[str, str, bool]:
-        m = _TITLE.match(t.title)
-        return (m.group("y"), m.group("kind"), bool(m.group("accepted"))) if m else \
-            (t.title.split(" (")[0], "", False)
-    own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"]
-           and not t.title.startswith(("Kept fit", "Other fits")) and kind(t)[1] not in ("flat", "tracking", "none")
-           and kind(t)[0] not in settling]
-    ys = {kind(t)[0] for t in own}
-    own = [t for t in own if not (kind(t)[0].endswith(".Y") and kind(t)[0][:-1] + "X" in ys)]   # X leads Y
-    unguarded = [t for t in own if kind(t)[0] not in guards]
-    own = unguarded or own   # a leakage test's own result is its guard's
-    own.sort(key=lambda t: (not kind(t)[2], -LEADS.get(kind(t)[1], 0)))   # stable: the analysis' order otherwise
-    firsts: List[Tuple[str, str, str]] = []
-    rest: List[Tuple[str, str, str]] = []
+    the run guarded on (meta "guards": a gate's leakage) or that read back what it set, left out unless nothing else
+    has results (Mei's smu.I slope came second, after the Dirac peak's centre: review, 2026-12-22). settling: the
+    read-backs of settings it held that were still settling (the analysis' unsettled), left out always (a gate test's
+    key result was its cooling thermometer's '1/e over 1.44 V' beside the leakage's step). A fit whose R² is below
+    POOR leads after the others, a steady level's too (Kenji's quadrature slope at R² 0.12)."""
+    return [p[:3] for p in weighed(tables, guards, settling)]
+
+
+def table_kind(t: Table) -> Tuple[str, str, bool]:
+    """A results table's quantity, the analysis' kind of curve and whether it is the accepted fit, by its title
+    ("lockin.X vs smu.V (peak), the accepted fit")."""
+    m = _TITLE.match(t.title)
+    return (m.group("y"), m.group("kind"), bool(m.group("accepted"))) if m else (t.title.split(" (")[0], "", False)
+
+
+def table_weight(t: Table) -> float:
+    """How telling a results table's values are: ACCEPTED for an accepted fit's, its kind's LEADS (3 a line's centre,
+    2 a time constant, 1 a slope), 0 for a steady level, -0.5 for a poor fit's (R² below POOR)."""
+    if table_kind(t)[2]:
+        return ACCEPTED
+    return -0.5 if t.r2 is not None and t.r2 < POOR else LEADS.get(table_kind(t)[1], 0)
+
+
+def own_results(t: Table) -> bool:
+    """A table of the run's own analysis that found something: not a kept fit's, nor a curve of no signal or a
+    read-back's tracking."""
+    return not t.title.startswith(("Kept fit", "Other fits")) and table_kind(t)[1] not in ("flat", "tracking", "none")
+
+
+def weighed(tables: Sequence[Table], guards: Sequence[str] = (),
+            settling: Sequence[str] = ()) -> List[Tuple[str, str, str, float]]:
+    """picks, each with how telling it is (table_weight), GUARDED for a guard's or a read-back's (only where nothing
+    else has results), and never a settling read-back's. A report of several runs leads with the heaviest
+    (pdf.key_numbers)."""
+    own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"] and own_results(t)
+           and table_kind(t)[0] not in settling]
+    ys = {table_kind(t)[0] for t in own}
+    own = [t for t in own if not (table_kind(t)[0].endswith(".Y")   # X leads Y
+                                  and table_kind(t)[0][:-1] + "X" in ys)]
+    unguarded = [t for t in own if table_kind(t)[0] not in guards]
+    fallback = not unguarded   # a leakage test's own result is its guard's
+    own = unguarded or own
+    own.sort(key=lambda t: -table_weight(t))   # stable: the analysis' order otherwise
+    firsts: List[Tuple[str, str, str, float]] = []
+    rest: List[Tuple[str, str, str, float]] = []
     for t in own:
         quantity = t.title.split(" vs ")[0].split(" (")[0].strip()
         rows = [r for r in t.rows if len(r) > 1 and r[1] not in ("", "-")]
-        if kind(t)[1] == "quadratic":
+        if table_kind(t)[1] == "quadratic":
             rows.sort(key=lambda r: not str(r[0]).startswith("change at "))
         main = [r for r in rows if r[0] not in SECONDARY] or [r for r in rows if r[0] == "mean"]
+        w = GUARDED if fallback else table_weight(t)
         if main:
-            firsts.append((main[0][1], main[0][0], quantity))
-            rest += [(r[1], r[0], quantity) for r in main[1:]]
+            firsts.append((main[0][1], main[0][0], quantity, w))
+            rest += [(r[1], r[0], quantity, w) for r in main[1:]]
     return firsts + rest
