@@ -468,8 +468,9 @@ def _cells(lines: List[str], sep: Optional[str]) -> List[List[str]]:
 
 def split_rows(text: str) -> Tuple[List[List[str]], bool]:
     """A text table's lines as rows of cells, split where its numbers are: by tab, comma, semicolon, | or spaces
-    (whichever gives the most lines of numbers, the fewest words among them). Returns the rows, and whether a decimal
-    comma may be written (cells aren't split at commas)."""
+    (whichever gives the most lines of numbers as wide as most of them, the fewest words among them: a line of
+    settings with a number and a time in it, split at its spaces, once outvoted a tab-separated log's every row).
+    Returns the rows, and whether a decimal comma may be written (cells aren't split at commas)."""
     lines = [ln for ln in text.splitlines() if ln.strip()]
     hint = None
     if lines and re.match(r"^\s*sep=.\s*$", lines[0]):   # Excel's hint of the separator
@@ -480,12 +481,15 @@ def split_rows(text: str) -> Tuple[List[List[str]], bool]:
     choices: List[Optional[str]] = [hint] if hint else ["\t", ",", ";", "|", None]
     for rank, sep in enumerate(choices):
         comma = sep != ","
-        ok = words = 0
+        widths: Counter = Counter()   # lines of numbers by their number of cells, and the words among them
+        worded: Counter = Counter()
         for row in _cells(sample, sep):
             kinds = [_scan(c, comma) for c in row]
             if sum(1 for k in kinds if k in ("n", "t")) >= 2:
-                ok += 1
-                words += kinds.count("w")
+                widths[len(row)] += 1
+                worded[len(row)] += kinds.count("w")
+        width, ok = widths.most_common(1)[0] if widths else (0, 0)
+        words = worded[width]
         score = (ok, -words, -rank)
         if best is None or score > best[0]:
             best = (score, sep)
@@ -728,6 +732,11 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
                 filename, keys[k] + (" and " + keys[joined[k]] if k in joined else ""),
                 first.isoformat(sep=" ", timespec="seconds") if first else "its first time",
                 "; read month first, a guess: nothing in the file tells day from month" if how == "dmy?" else ""))
+    held = {v for v in table.x if v == v}
+    if found and table.outer is None and len(use) > 2 and len(held) == 1:   # said first: the fits on it mean nothing
+        table.notes.insert(0, "%s: x (%s) is the same on all %d rows, so its columns may be misread: check the file's "
+                              "layout (its separator, its header) before using these numbers" % (
+                                  filename, table.x_key, len(use)))
     return table
 
 
