@@ -244,6 +244,26 @@ def test_a_gate_maps_headline_is_its_strongest_slice_and_names_it():
     assert lead["group"] == "smu.V = 0 V", lead["group"]
     assert [s["group"] for s in a["series"]][:2] == ["smu.V = -8 V", "smu.V = -4 V"]   # the rows keep their order
 
+# ------------------------------------------------------------------ the next step follows the protocol that ran
+
+
+@pytest.mark.parametrize("protocol, then", [("pulsed_odmr", "Use a line's center (2.870"),
+                                            ("cw", "Set the microwave to a line's center (2.870")])
+def test_the_next_step_after_odmr_follows_the_protocol_that_ran(protocol, then):
+    """Erik's pulsed_odmr_pi92 (F106): 'next: Set the microwave to a line's center ... for the pulsed measurements',
+    after a pulsed measurement that had its π pulse; after CW ODMR the Rabi comes next."""
+    rng = np.random.default_rng(3)
+    f = np.linspace(2.855e9, 2.885e9, 61)
+    rows = [{"i": i, "mw.frequency": x, "counter.contrast": 1 - 0.1 / (1 + ((x - 2.87e9) / 5e6) ** 2) +
+             rng.normal(0, 0.004)} for i, x in enumerate(f)]
+    a = analyze_run(rows, [{"key": "mw.frequency", "unit": "Hz", "kind": "instrument"}],
+                    [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
+                    {"status": "done", "points": 61, "protocol": protocol})
+    assert a["series"][0]["kind"] == "dip" and a["next"].startswith(then), a["next"]
+    assert "for the pulsed measurements" not in a["next"]
+    assert ("Ramsey, Hahn echo and T1" in a["next"]) == (protocol == "pulsed_odmr") and \
+        ("Rabi" in a["next"]) == (protocol == "cw"), a["next"]
+
 # ------------------------------------------------------------------ an imported table's sweep
 
 

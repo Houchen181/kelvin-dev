@@ -140,7 +140,7 @@ def test_pulsed_odmr_leads_with_its_contrast_and_leaves_out_a_first_point_of_zer
     assert "counter may not have settled" in a["issues"][0]
     reference = next(s for s in a["series"] if s["y"] == "counter.reference")
     assert reference["kind"] not in ("relaxation", "oscillation") and "τ" not in reference["summary"]
-    assert a["next"].startswith("Set the microwave to a line's center (2.870")
+    assert a["next"].startswith("Use a line's center (2.870"), a["next"]   # its π pulse known (UX test 2026-12-22)
 
 
 @pytest.mark.parametrize("protocol, detuning", [("rabi", 5e6), ("ramsey", 2e6)])

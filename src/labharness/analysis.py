@@ -2464,9 +2464,12 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
             return "No signal: %s." % unlit
         return "No signal: raise the excitation or averaging, or check the wiring, before sweeping again."
     if kind in ("peak", "dip"):
-        if protocol in ("cw", "pulsed_odmr"):
-            centers = [r["value"] for r in primary["results"] if r["name"].startswith("center")]
-            return "Set the microwave to a line's center (%s) for the pulsed measurements." % " or ".join(centers)
+        if protocol in ("cw", "pulsed_odmr"):   # what comes after it: a CW line wants its π pulse, a pulsed one the rest
+            centers = " or ".join(r["value"] for r in primary["results"] if r["name"].startswith("center"))
+            if protocol == "pulsed_odmr":
+                return "Use a line's center (%s) as the microwave frequency for Ramsey, Hahn echo and T1, with this " \
+                       "run's π pulse." % centers
+            return "Set the microwave to a line's center (%s) and run a Rabi there for its π pulse." % centers
         if primary.get("lines") == 2:
             return "The two %ss are resolved; next, track how they move with a second parameter (field, " \
                    "temperature)." % kind
