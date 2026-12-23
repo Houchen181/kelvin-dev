@@ -419,6 +419,23 @@ def test_through_the_hub_activity_says_no_queue_words_of_unshared_work(tmp_path)
     assert not any("Acme" in x for x in hub()[0])
 
 
+def test_every_kind_kelvin_records_reads_in_words():
+    """Review of 0.3.62 (F030 as a class): about 50 kinds of the lab's record still read as their name, 'a person
+    (portal): limits', '… mount', 'instrument added', 'owner pin', which a newcomer setting up a lab meets first. Every
+    kind the source writes into the record has words of its own, read from the source, so a new one can't slip by."""
+    from labharness.agent.runtime import event_line
+    kinds = set()
+    for path in (Path(labharness.__file__).parent).rglob("*.py"):
+        kinds |= set(re.findall(r"log\.write\(\s*\"([a-z_]+)\"", path.read_text(encoding="utf-8")))
+    kinds |= {"switch_off_failed", "queue_move", "queue_remove", "queue_again"}   # written by a name made up
+    assert len(kinds) > 100 and {"limits", "mount", "instrument_added", "owner_pin"} <= kinds, sorted(kinds)
+    for kind in sorted(kinds):
+        for sample in (False, True):
+            line = event_line({"wall": "2026-12-23T10:17:58", "type": kind, "by": "human (portal)"}, sample=sample)
+            said = line[9:].split(": ", 1)[-1]
+            assert said not in (kind, kind.replace("_", " ")) and ("_" not in kind or kind not in line), (kind, line)
+
+
 def test_a_runs_and_a_scripts_steps_are_one_line_with_their_readings_counted():
     """Alex (F093): an hour of a script's sweep was 280 lines, each 'script:gate_leak.py: smu.V 600 mV → 800 mV', its
     readings between the steps; Jordan (F104): every 100 mV step of a sweep down to -1 V and up to 1 V was a line."""

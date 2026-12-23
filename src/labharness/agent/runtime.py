@@ -332,8 +332,106 @@ def _queue_words(e: Dict[str, Any]) -> str:
         return "added %s queue items, one per value of %s" % (e.get("items"), e.get("key"))
     if kind == "queue_duplicate":
         return "duplicated%s in the queue%s" % (named, " as #%s" % e["position"] if e.get("position") else "")
+    done = {"queue_skip": "skipped%s in the queue", "queue_edit": "changed%s in the queue",
+            "queue_move": "moved%s in the queue", "queue_remove": "took%s out of the queue",
+            "queue_again": "put%s back in the queue's line"}.get(kind)
+    if done:
+        return done % (named or " an item")
     verb = kind[len("queue_"):].replace("_", " ")
     return "queue: %s%s" % (verb, named)
+
+
+def _listed(values: Any, most: int = 6) -> str:
+    """A few of a record's values in a line: "a, b, c and 2 more"."""
+    shown = [str(v) for v in (values if isinstance(values, (list, tuple)) else [values]) if v not in (None, "")]
+    return ", ".join(shown[:most]) + (" and %d more" % (len(shown) - most) if len(shown) > most else "")
+
+
+def _named(e: Dict[str, Any], *keys: str) -> str:
+    """The first of these fields an event has, as words ("" for none)."""
+    return next((str(e[k]) for k in keys if e.get(k) not in (None, "", [])), "")
+
+
+# what each kind of the lab's record says in Activity that has no words of its own in event_line: never its raw kind
+# ("a person (portal): limits", "Kelvin's AI: instrument added" once read so, Jordan, F030). Each kind Kelvin writes
+# has its words (tests/test_r4_portal.py reads the source for them)
+EVENT_WORDS: Dict[str, Callable[[Dict[str, Any]], str]] = {
+    "account_removed": lambda e: "took the account %s off this computer" % (e.get("user") or "?"),
+    "alarm_actions": lambda e: "after the alarm: %s" % (_listed(e.get("actions")) or "nothing done"),
+    "approval_escalated": lambda e: "nobody answered at this computer, so it went to people away from it: %s" % (
+        e.get("request") or "a request"),
+    "board_run": lambda e: "ran code on the board %s%s" % (e.get("board"), " (notebook %s)" % e["notebook"]
+                                                          if e.get("notebook") else ""),
+    "bus_cleared": lambda e: "cleared the bus %s: %s" % (e.get("bus"), "; ".join(e.get("results") or []) or "done"),
+    "calibration": lambda e: "recorded the calibration of %s%s" % (e.get("instrument"), ", due %s" % e["due"]
+                                                                   if e.get("due") else ""),
+    "card_offered": lambda e: "opened the card %s%s in %s" % (
+        e.get("card"), " for %s" % e["instrument"] if e.get("instrument") else "", e.get("where") or "a browser"),
+    "card_try": lambda e: "tried the card %s at %s" % (e.get("card"), e.get("address")),
+    "config_history": lambda e: "the lab config's history could not be kept: %s" % e.get("problem"),
+    # a folder by its name, never its path: the lines go to phones through the Kelvin hub too
+    "data_folder": lambda e: "moved the data to the folder %s" % Path(str(e["moved_to"])).name if e.get("moved_to")
+    else "changed the data folder (it was %s)" % Path(str(e.get("previous") or "another")).name,
+    "eln_export": lambda e: "wrote the notebook export %s (%s runs)" % (e.get("name"), e.get("runs")),
+    "environment_removed": lambda e: "removed the Python environment %s" % e.get("env"),
+    "experiment": lambda e: "%s the experiment %s%s" % (e.get("change") or "changed", _named(e, "name", "vi", "draft"),
+                                                       " v%s" % e["version"] if e.get("version") else ""),
+    "export_failed": lambda e: "could not export run %s: %s" % (e.get("run"), e.get("error")),
+    "figure": lambda e: "drew a figure%s: %s" % (" of " + _listed(e.get("runs")) if e.get("runs") else "",
+                                                 _listed(e.get("files")) or e.get("figure")),
+    "file_saved": lambda e: "saved the file %s" % Path(str(e.get("path") or "?")).name,
+    "fit_accepted": lambda e: "accepted the %s fit of run %s" % (e.get("model"), e.get("run")),
+    "fit_kept": lambda e: "kept a %s fit of run %s" % (e.get("model"), e.get("run")),
+    "incident_dismissed": lambda e: "dismissed the card of what the last stop or restart left",
+    "inspect_serial": lambda e: "asked who is on the serial port %s" % e.get("port"),
+    "install_failed": lambda e: "could not install %s in %s: %s" % (_listed(e.get("packages")) or "files",
+                                                                   e.get("env"), e.get("error")),
+    "installed": lambda e: "installed %s in %s" % (_listed(e.get("packages")) or _listed(e.get("files")) or "files",
+                                                   e.get("env")),
+    "instrument_added": lambda e: "added %s to the lab (%s at %s)" % (e.get("instrument"), e.get("card"),
+                                                                     e.get("address")),
+    "instrument_changed": lambda e: "changed %s: %s" % (e.get("instrument"), _listed(e.get("changes")) or "its entry"),
+    "instrument_connected": lambda e: "connected %s again%s" % (e.get("instrument"), ", its card read anew"
+                                                                if e.get("reloaded") else ""),
+    "instrument_renamed": lambda e: "renamed %s to %s" % (e.get("was"), e.get("instrument")),
+    "lab_connected": lambda e: "connected the lab %s%s" % (e.get("lab"), " (not connected: %s)" % _listed(
+        e["not_connected"]) if e.get("not_connected") else ""),
+    "lab_reviewed": lambda e: "reviewed the limits of %s" % (_listed(e.get("instruments")) or "the lab"),
+    "limits": lambda e: "changed the limits of %s%s" % (e.get("instrument"), ", reviewed" if e.get("reviewed") else ""),
+    "live": lambda e: "set the live input %s of %s to %s (was %s)" % (e.get("name"), e.get("plan"), e.get("value"),
+                                                                      e.get("before")),
+    "manual_kept": lambda e: "kept a manual%s: %s" % (" for %s" % e["instrument"] if e.get("instrument") else "",
+                                                     Path(str(e.get("file") or "?")).name),
+    "mount": lambda e: "mounted a sample",          # its name only where the reader may see it (sample=True)
+    "unmount": lambda e: "took the sample out",
+    "protection": lambda e: "changed the protection of the mounted sample",
+    "owner_pin": lambda e: "%s the lab owner's PIN" % ("set" if e.get("change") == "set" else "removed"),
+    "picam_locks_closed": lambda e: "closed what %s held of the camera" % (e.get("program") or "a program"),
+    "reconnect_failed": lambda e: "could not connect %s again: %s" % (e.get("instrument"), e.get("error")),
+    "report_failed": lambda e: "could not make the report of %s: %s" % (
+        "run %s" % e["run"] if e.get("run") else "%s runs" % e.get("runs"), e.get("error")),
+    "retry": lambda e: "run %s read point %s again (try %s): %s" % (e.get("run"), e.get("point"), e.get("attempt"),
+                                                                   e.get("error")),
+    "run_imported": lambda e: "imported data as run %s (%s files)" % (e.get("run"), e.get("files")),
+    "run_not_kept": lambda e: "could not bring run %s's record up to date: %s" % (e.get("run"), e.get("error")),
+    "run_python": lambda e: "ran Python on %s run%s (%s, %s s)" % (
+        len(e.get("runs") or []), "" if len(e.get("runs") or []) == 1 else "s", e.get("status"), e.get("seconds")),
+    "runs_kept": lambda e: "brought the runs' records up to date: %s" % ", ".join(
+        "%s %s" % (e[k], k) for k in ("interrupted", "upgraded", "sealed", "failed") if e.get(k)),
+    "sequence_saved": lambda e: "%s the pulse sequence %s" % ("replaced" if e.get("replaced") else "saved",
+                                                              e.get("name")),
+    "signed_in": lambda e: "%s signed in" % (e.get("user") or "someone"),
+    "signed_out": lambda e: "%s signed out" % (e.get("user") or "someone"),
+    "skill_added": lambda e: "added the skill %s" % e.get("skill"),
+    "sm_import": lambda e: "imported %s scans from Special Measure (the folder %s)" % (
+        e.get("imported"), Path(str(e.get("folder") or "?")).name),
+    "stale_errors": lambda e: "%s's error queue held earlier errors: %s" % (e.get("instrument"),
+                                                                           _listed(e.get("errors"))),
+    "switch_on_failed": lambda e: "could not connect %s: %s" % (e.get("instrument"), e.get("error")),
+    "switch_off_failed": lambda e: "could not disconnect %s: %s" % (e.get("instrument"), e.get("error")),
+    "technique": lambda e: "ran %s over %s values" % (e.get("target"), len(e.get("values") or [])),
+    "web_search": lambda e: "searched the web: %s" % e.get("query"),
+}
 
 
 def event_line(e: Dict[str, Any], sample: bool = False) -> str:
@@ -484,8 +582,6 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     elif kind == "run_sealed":
         text = "sealed run %s%s (SHA-256 %s…)" % (e.get("run"), " late, as kept before seals" if e.get("late") else "",
                                                   str(e.get("sha256") or "")[:12])
-    elif kind in ("signed_in", "signed_out"):
-        text = kind.replace("_", " ")
     elif kind in ("shell_opened", "shell_closed"):   # a person's own shell in the Terminal (web/shells.py)
         from .approval import who_text
         who = who_text({"account": e.get("account"), "channel": "portal"})
@@ -514,7 +610,9 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
             "%d address(es) answered" % len(e["answered"]) if e.get("answered") else "nothing answered")
     elif str(kind).startswith("queue_"):   # "a person (portal): queue_add" was the Activity's line (Jordan, F030)
         text = _queue_words(e)
-    else:   # a kind with no words of its own yet: its name as words, never as a key
+    elif kind in EVENT_WORDS:
+        text = EVENT_WORDS[str(kind)](e)
+    else:   # a kind from a later Kelvin, with no words here: its name as words, never as a key
         text = str(kind or "event").replace("_", " ")
     by = e.get("by")
     return "%s %s%s" % (t, actor_text(by) + ": " if by and kind != "command" else "", text)
