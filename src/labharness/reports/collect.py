@@ -461,7 +461,8 @@ class Collector:
                                [gval] * len(xs) if outer and source == outer["key"] else [None] * len(xs))
                         series.append(Series("fit", xs, scaled(fit["fit"]["y"], own), fit=True,
                                              color=color if outer else FIT if each or back else ""))
-                caption = ("Dashed: %s fit%s to %s." % (model, "s" if outer and len(groups) > 1 else "", m["key"])
+                # the fit to the quantity plotted (R_xx in Ω), never the raw column under it (lockin.X: Mei)
+                caption = ("Dashed: %s fit%s to %s." % (model, "s" if outer and len(groups) > 1 else "", title)
                            if model else "")
                 if how:   # a derived quantity says how it was worked out
                     caption = ("%s From the measurement chain: %s." % (caption, how)).strip()

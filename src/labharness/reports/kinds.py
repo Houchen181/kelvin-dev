@@ -11,7 +11,7 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import yaml
 
@@ -103,6 +103,7 @@ class Digest:
     results: List[Dict[str, Any]] = field(default_factory=list)       # y, group, name, value, num, err, unit
     ranges: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     setup: Dict[str, Any] = field(default_factory=dict)
+    units: Dict[str, str] = field(default_factory=dict)   # its columns' units, as the run recorded them
     queue: Optional[Dict[str, Any]] = None
     attributed: bool = False         # the run recorded its project (runs before Kelvin 0.3.5 did not)
     lab: str = ""
@@ -163,7 +164,10 @@ def digest(run_dir: Path) -> Optional[Digest]:
                                            [r for s in analysis.get("series") or [] for r in s.get("results") or []]),
                   next=str(analysis.get("next") or ""),
                   issues=[str(i) for i in analysis.get("issues") or []], results=results, ranges=ranges,
-                  setup={str(k): v for k, v in (plan.get("setup") or {}).items()}, queue=meta.get("queue"),
+                  setup={str(k): v for k, v in (plan.get("setup") or {}).items()},
+                  units={str(c.get("key")): str(c.get("unit") or "") for c in (rec.columns or {}).get("axes", []) +
+                         (rec.columns or {}).get("measures", []) if isinstance(c, dict) and c.get("unit")},
+                  queue=meta.get("queue"),
                   attributed="project" in meta, lab=str(meta.get("lab") or ""),
                   simulated=bool(meta.get("simulated", True)),
                   protection=[str(x) for x in meta.get("protection") or [] if x])
@@ -261,9 +265,13 @@ def _scans(ds: Sequence[Digest]) -> str:
     return "%d scan%s (%s)" % (len(ds), "" if len(ds) == 1 else "s", _outcomes(ds)) if ds else "no scans yet"
 
 
-def _ranges(ds: Sequence[Digest]) -> Table:
+def _ranges(ds: Sequence[Digest], unit_of: Optional[Callable[[str], str]] = None) -> Table:
+    """The lowest and highest value of each setting swept or set, each with its unit (Mei's device report read
+    'smu.compliance_I 1e-08 1': no unit on either): the run's own record of it, else this lab's (unit_of)."""
+    from ..cards import si
     seen: Dict[str, List[float]] = {}
     count: Counter = Counter()
+    unit: Dict[str, str] = {}
     for d in ds:
         for key, (lo, hi) in d.ranges.items():
             seen.setdefault(key, []).extend([lo, hi])
@@ -272,7 +280,16 @@ def _ranges(ds: Sequence[Digest]) -> Table:
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 seen.setdefault(key, []).append(float(v))
                 count[key] += 1
-    rows = [[k, num(min(v)), num(max(v)), str(count[k])] for k, v in sorted(seen.items())]
+        for key, u in d.units.items():
+            unit.setdefault(key, u)
+    for key in seen:
+        if not unit.get(key) and unit_of is not None:
+            try:
+                unit[key] = unit_of(key) or ""
+            except (KeyError, ValueError):
+                pass
+    rows = [[k, si(min(v), unit.get(k) or ""), si(max(v), unit.get(k) or ""), str(count[k])]
+            for k, v in sorted(seen.items())]
     return Table(["Quantity", "Lowest", "Highest", "Scans"], rows, "Swept or set")
 
 
@@ -337,8 +354,10 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
 # ------------------------------------------------------------------ the device report
 
 def device_document(device: Dict[str, Any], project_name: str, ds: Sequence[Digest], latest: Dict[str, RunPart],
-                    mounts: Sequence[Tuple[str, str]], lab: str, simulated: bool) -> Document:
-    """ds: the device's scans; latest: the latest finished scan of each measurement, in full (for its plot)."""
+                    mounts: Sequence[Tuple[str, str]], lab: str, simulated: bool,
+                    unit_of: Optional[Callable[[str], str]] = None) -> Document:
+    """ds: the device's scans; latest: the latest finished scan of each measurement, in full (for its plot); unit_of:
+    a setting's unit in this lab, for one its runs didn't record as a column."""
     types = Counter(d.plan for d in ds)
     facts = [("Project", project_name), ("Material", device.get("material") or "-"),
              ("Scans", "%d (%s)" % (len(ds), _outcomes(ds)) if ds else "none yet"), ("Period", _period(ds)),
@@ -365,7 +384,7 @@ def device_document(device: Dict[str, Any], project_name: str, ds: Sequence[Dige
     trend_charts, trend_lines = _trends(ds)
     trends = Section("Trends", "a fitted value followed across repeated scans", bullets=trend_lines,
                      charts=trend_charts, empty="Trends appear once a measurement has been repeated on this device.")
-    rng = _ranges(ds)
+    rng = _ranges(ds, unit_of)
     ranges = Section("Ranges explored", "the lowest and highest values swept or set in its scans",
                      tables=[rng] if rng.rows else [], empty="No sweeps recorded yet.")
     problems = _problems(ds)

@@ -300,9 +300,9 @@ def charts_caption(charts: Sequence[Chart]) -> str:
         points = max((sum(1 for x in s.xs if x is not None) for s in ch.series if not s.fit), default=0)   # not gaps
         text = "%s%s%s vs %s%s" % (where, ch.title, " (%s)" % ch.y_unit if ch.y_unit else "", ch.x_key,
                                    " (%s)" % ch.x_unit if ch.x_unit else "")
-        if x0 is not None and y0 is not None:
-            text += "; x from %s to %s, y from %s to %s" % (_num(x0, ch.x_unit), _num(x1, ch.x_unit),
-                                                            _num(y0, ch.y_unit), _num(y1, ch.y_unit))
+        if x0 is not None and y0 is not None:   # each range in one prefix, to the figures that tell its ends apart
+            from .units import ends   # (Sam: "y from 12.5 mW to 12.5 mW")
+            text += "; x from %s to %s, y from %s to %s" % (ends(x0, x1, ch.x_unit) + ends(y0, y1, ch.y_unit))
         real = [s for s in ch.series if not s.fit]
         if len(real) > 1:
             colors = []

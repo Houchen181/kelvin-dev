@@ -13187,7 +13187,8 @@ class LabRuntime:
                         if done:
                             latest[plan] = run_part(max(done, key=lambda d: d.started).run_id)
                     doc = report_kinds.device_document(dev, info.get("name") or "General", mine, latest,
-                                                       self._mounts(events, dev["name"]), lab, simulated)
+                                                       self._mounts(events, dev["name"]), lab, simulated,
+                                                       lambda key: getattr(self._spec(key), "unit", "") or "")
                     base = folder / "devices" / report_kinds.safe_name(dev["name"])
                     names = self._write_doc(doc, base, fmt)
                     device_files[dev["name"]] = "devices/" + names[0]

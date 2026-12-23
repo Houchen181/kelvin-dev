@@ -51,7 +51,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 from . import experiment, prologix
 from . import scripts as lab_scripts
 from .adapters import long_calls, resource_name, stoppable, timed_out
-from .cards import num
+from .units import range_text
 from .eventlog import RunStore
 from .gate import ApprovalRequest, Approver, SafetyGate, _dur
 from .labconfig import Allowed
@@ -2333,8 +2333,8 @@ def _beyond_limits(lab: Any, key: str, values: Sequence[Any]) -> str:
     if not out:
         return ""
     worst = max(out, key=lambda v: max(lim[0] - v, v - lim[1]))
-    return ("%s is beyond its limits (%s … %s): the gate refuses it as the script sets it, and the script stops "
-            "there" % (spec.show(worst), num(lim[0]), spec.show(lim[1])))
+    return ("%s is beyond its limits (%s): the gate refuses it as the script sets it, and the script stops "
+            "there" % (spec.show(worst), range_text(lim[0], lim[1], spec.unit)))   # a unit on each end (Alex)
 
 
 _PREFIXES = {"": 1.0, "k": 1e3, "m": 1e-3, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "n": 1e-9, "p": 1e-12}
@@ -2372,8 +2372,8 @@ def _params_beyond(lab: Any, prep: Prepared, key: str) -> str:
             out.append("%s = %r (%s)" % (name, p.value, p.note))
     if not out:
         return ""
-    return ("%s, asked for this run, may take it beyond its limits (%s … %s): the gate refuses such a value as the "
-            "script sets it, and the script stops there" % (" and ".join(out), num(lim[0]), spec.show(lim[1])))
+    return ("%s, asked for this run, may take it beyond its limits (%s): the gate refuses such a value as the "
+            "script sets it, and the script stops there" % (" and ".join(out), range_text(lim[0], lim[1], spec.unit)))
 
 
 def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[str, Allowed], List[str]]:

@@ -88,7 +88,10 @@ class Allowed:
             return ", ".join(sorted(spec.show(v) for v in self.values))
         if self.lo == self.hi:
             return spec.show(self.lo)
-        return "%s … %s" % (num(self.lo), spec.show(self.hi))
+        if not spec.numeric:
+            return "%s … %s" % (num(self.lo), spec.show(self.hi))
+        from .units import range_text   # both ends in one unit: "0.001 … 10 mA" read the 1 mA end in A (Alex)
+        return range_text(self.lo, self.hi, spec.unit)
 
 
 @dataclass
