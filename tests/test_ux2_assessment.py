@@ -221,3 +221,34 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
         nxt
     thermo = next(s for s in a["series"] if s["y"] == "tc.T_sample")
     assert thermo["kind"] == "relaxation" and "the read-back of tc.setpoint" in " ".join(a["issues"]), a["issues"]
+
+# ------------------------------------------------------------------ a parabola that doesn't follow the curve
+
+
+def test_a_parabola_on_a_peaks_flank_is_no_curvature_and_the_next_step_widens(rt):
+    """Prof. Adeyemi's gate_sweep_D7 (F066): 0 to 1.4 V on the flank of the peak at 1.5 V read 'curving (quadratic fit,
+    R² 0.9968) ... no problems found; next, see how its curvature changes with a second parameter', and 'curvature
+    2.00 µV/V²' became the device report's headline, though the plot showed S-shaped residuals."""
+    out, a = ran(rt, "plan: gate_sweep_D7\nsetup: {lockin.amplitude: 0.01, lockin.tc: 0.1, smu.output: on}\n"
+                     "sweep: {smu.V: {from: 0, to: 1.4, step: 0.05}}\nsettle: 0.5\nmeasure: [lockin.X, lockin.Y, smu.I]\n"
+                     "after: {smu.V: 0, smu.output: off, lockin.amplitude: 0}\n")
+    head, nxt = assessment(out), next_step(out)
+    assert head.startswith("lockin.X rises with smu.V from ") and "no problems found" not in head, head
+    assert "a parabola doesn't follow its shape closely" in head and "curvature" not in nxt, (head, nxt)
+    assert nxt.startswith("It curves without turning inside the sweep: widen smu.V beyond 0 V to 1.4 V"), nxt
+    x = next(s for s in a["series"] if s["y"] == "lockin.X")
+    assert not any(r["name"] == "curvature" for r in x["results"]) and "curvature" not in x["params"], x["results"]
+
+
+def test_a_parabola_that_follows_the_curve_keeps_its_curvature():
+    """The other side of F066: a magnetoresistance that is B² (and a curving fall that a parabola follows) keeps its
+    curvature, and a curve that only bends toward one end is told where to widen."""
+    rng = np.random.default_rng(2)
+    b = np.linspace(0, 2, 61)
+    mr = analyze_curve(b.tolist(), (2.9e-6 * (1 + 0.2 * b ** 2) + rng.normal(0, 3e-9, b.size)).tolist(), "magnet.B",
+                       "lockin.X", "T", "V")
+    assert mr["kind"] == "quadratic" and "curvature" in mr["params"] and not mr["flags"], (mr["summary"], mr["flags"])
+    t = np.linspace(2, 19, 51)
+    rt_ = analyze_curve(t.tolist(), (2900 - 40 * t + 0.6 * t ** 2 + rng.normal(0, 1, t.size)).tolist(), "tc.T_sample",
+                        "R", "K", "Ω")
+    assert "curvature" in rt_["params"] and rt_["turns_beyond"] == "past 19 K", rt_

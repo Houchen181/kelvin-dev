@@ -1334,7 +1334,11 @@ def _bend(out: Dict[str, Any], res: Callable[..., None], q: Dict[str, Any], xs: 
     change = "%+.0f%% at %s = %s" % (100 * (at_far - yv) / yv, x_name, si(far, x_unit)) if relative else \
         "%s at %s = %s" % (si(at_far, y_unit), x_name, si(far, x_unit))
     at_zero = lo <= 0 <= hi and abs(xv) < max(3 * exv, 0.01 * (hi - lo))   # even in x (a magnetoresistance in B)
-    if at_zero or lo + 0.15 * (hi - lo) < xv < hi - 0.15 * (hi - lo):
+    curving = not (at_zero or lo + 0.15 * (hi - lo) < xv < hi - 0.15 * (hi - lo))
+    # a parabola that misses the curve's shape, by far more than its noise and in long stretches (a peak's flank, at
+    # R² 0.9968): its curvature is no result of the sample's, and never a report's headline ("curvature 2.00 µV/V²")
+    rough = noise > 0 and q["rms"] > 2 * noise and _runs_z(ys - (yv + k * (xs - xv) ** 2)) < -3
+    if not curving:
         if at_zero:
             out["summary"] = "%s %s as %s² from %s at %s = 0: %s (quadratic fit, R² %.4f)" % (
                 y_name, grows, x_name, si(yv, y_unit), x_name, change, q["r2"])
@@ -1349,13 +1353,26 @@ def _bend(out: Dict[str, Any], res: Callable[..., None], q: Dict[str, Any], xs: 
         y_lo, y_hi = float(ys[0]), float(ys[-1])
         out["summary"] = "%s %s with %s from %s to %s, curving (quadratic fit, R² %.4f)" % (
             y_name, "rises" if y_hi > y_lo else "falls", x_name, si(y_lo, y_unit), si(y_hi, y_unit), q["r2"])
+        # where it would turn, for the next step (never "its curvature"): past the end a parabola that follows it
+        # bends toward; one that doesn't says nothing of where (a flank's parabola turned below 0 V, its peak at 1.5 V)
+        out["turns_beyond"] = "beyond %s to %s" % (si(lo, x_unit), si(hi, x_unit)) if rough else \
+            "past %s" % si(hi, x_unit) if xv > (lo + hi) / 2 else "below %s" % si(lo, x_unit)
     curvature = _per(y_unit, x_unit, "²")
-    res("curvature", k, ek, "")
-    out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + curvature).strip()
-    out["results"][-1]["unit"] = curvature
+    if rough:
+        out["flags"].append("a parabola doesn't follow its shape closely (what it leaves runs in long stretches, %.0f "
+                            "times the noise): its curvature is no result" % (q["rms"] / noise))
+        if curving:   # the levels it was measured at, in place of a curvature
+            res("at %s = %s" % (x_name, si(lo, x_unit)), float(ys[0]), None, y_unit)
+            res("at %s = %s" % (x_name, si(hi, x_unit)), float(ys[-1]), None, y_unit)
+    else:
+        res("curvature", k, ek, "")
+        out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + curvature).strip()
+        out["results"][-1]["unit"] = curvature
     if relative:
         res("change at %s = %s" % (x_name, si(far, x_unit)), 100 * (at_far - yv) / yv, None, "%")
-    out["params"] = {"curvature": [k, ek, curvature], "vertex": [xv, exv, x_unit], turn: [yv, eyv, y_unit]}
+    out["params"] = {} if rough and curving else {"vertex": [xv, exv, x_unit], turn: [yv, eyv, y_unit]}
+    if not rough:
+        out["params"] = dict({"curvature": [k, ek, curvature]}, **out["params"])
 
 
 def _updown(xs: Sequence[float], ys: Sequence[float]) -> Optional[Tuple[float, float, float, int]]:
@@ -2418,6 +2435,14 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return "The step is resolved; next, see how its midpoint moves with a second parameter (field, current, " \
                "temperature)."
     if kind == "quadratic":
+        rough = any(f.startswith("a parabola doesn't follow its shape") for f in primary["flags"])
+        if primary.get("turns_beyond"):   # a curving rise or fall: its curvature says little (a peak's flank)
+            return "It curves without turning inside the sweep: widen %s %s to see where it turns or levels off%s." % (
+                primary["x"], primary["turns_beyond"], ", or fit the model its physics gives (fit_run): no parabola "
+                                                        "follows its shape" if rough else "")
+        if rough:
+            return "A parabola doesn't follow its shape closely: fit the model its physics gives (fit_run) before " \
+                   "reading a curvature from it."
         return "The response is quadratic in %s; next, see how its curvature changes with a second parameter." \
             % primary["x"]
     if kind == "relaxation":
