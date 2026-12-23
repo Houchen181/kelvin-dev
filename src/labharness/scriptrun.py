@@ -237,9 +237,23 @@ def locate(path: str, folders: Sequence[Any], chosen: Sequence[Any] = (), missin
         modules = _find_modules(name.split("."), roots)
         if modules:
             return locate_module(name, roots)[0]
-        raise ScriptError("no script %s in the lab's %s (%s), nor a package or module of that name"
-                          % (path, noun, where))
-    raise ScriptError("no script %s in the lab's %s (%s)" % (path, noun, where))
+    # an imported script by its name without .py (iv_gate for iv_gate.py), once nothing in the folders is it; else the
+    # answer names what was imported: "no script iv_gate ... (none named)" said nothing of the iv_gate.py imported
+    # (Alex, 2026-12-22)
+    same = [c for c in picked.values() if len(p.parts) == 1 and p.suffix.lower() not in RUNNABLE
+            and c.stem.lower() == p.name.lower() and c.is_file()]
+    if len(same) == 1:
+        return _runnable(same[0])
+    if same:
+        raise ScriptError("there are several %s among the scripts imported: %s; say which"
+                          % (p.name, ", ".join(str(c) for c in same)))
+    imported = sorted(c.name for c in picked.values())
+    told = "; imported in the Runs pane: %s%s (give the name with .py, or the full path)" % (
+        ", ".join(imported[:8]), " and %d more" % (len(imported) - 8) if len(imported) > 8 else "") if imported else ""
+    if roots and _dotted(name) and p.suffix.lower() not in RUNNABLE:
+        raise ScriptError("no script %s in the lab's %s (%s), nor a package or module of that name%s"
+                          % (path, noun, where, told))
+    raise ScriptError("no script %s in the lab's %s (%s)%s" % (path, noun, where, told))
 
 
 # a look through the lab's scripts folders for a script or a module by its name: this long, and this many folders, at

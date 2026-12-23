@@ -1053,6 +1053,9 @@ class LabRuntime:
         # on this computer
         self.scripts_folders: Callable[[], List[str]] = lambda: []
         self.scripts_python: Callable[[], str] = lambda: ""
+        # how a person names one, as this Kelvin takes it: the app's Settings, or kelvin-mcp's --scripts (an agent over
+        # MCP was sent to Settings, which it has none of: Alex, 2026-12-22)
+        self.scripts_added = self.SCRIPTS_ADDED
         self.setup_status: Dict[str, Any] = {"state": "idle"}   # setting up connected instruments (autosetup.py)
         self.data_problem: Optional[str] = None   # why the chosen data folder is not in use, if it is not
         # the data folder a lab keeps its data in when nobody chose one (labfolders.py), given (lab, info); None
@@ -10009,11 +10012,14 @@ class LabRuntime:
             return prep
         folders, chosen = self.scripts_folders(), self.library.chosen()
         source = sha = None
-        if version:   # that run's copy runs in the file's folder, under its name, though the file may be gone
-            source, sha = self._script_as_run(version, scriptrun.locate(path, folders, chosen, missing=True))
-        prep = scriptrun.prepare(self.lab, path, folders, params=params, args=args, drives=drives,
-                                 python=self.scripts_python() or "", chosen=chosen, source=source, sha256=sha,
-                                 version=version, named=python, action=action)
+        try:
+            if version:   # that run's copy runs in the file's folder, under its name, though the file may be gone
+                source, sha = self._script_as_run(version, scriptrun.locate(path, folders, chosen, missing=True))
+            prep = scriptrun.prepare(self.lab, path, folders, params=params, args=args, drives=drives,
+                                     python=self.scripts_python() or "", chosen=chosen, source=source, sha256=sha,
+                                     version=version, named=python, action=action)
+        except scriptrun.ScriptError as e:
+            raise self._no_folder(e) from None
         from .. import folderfiles
         if folderfiles.written(prep.path) is not None:   # Kelvin's own: what auto mode needs of it, with its modules,
             prep.own = scriptrun.own_script(prep)        # and what changed since a person's yes, for its card
@@ -10107,8 +10113,11 @@ class LabRuntime:
         if kept is not None:   # one of the lab's experiments: its version's file
             path, text = kept.path, scriptrun.source_of(kept.path)
         else:
-            path = scriptrun.locate(spec.path, self.scripts_folders(), self.library.chosen(),
-                                    missing=bool(spec.version))
+            try:
+                path = scriptrun.locate(spec.path, self.scripts_folders(), self.library.chosen(),
+                                        missing=bool(spec.version))
+            except scriptrun.ScriptError as e:
+                raise self._no_folder(e) from None
             text = self._script_as_run(spec.version, path)[0] if spec.version else scriptrun.source_of(path)
         source, _ = scriptrun.with_params(text, dict(spec.params))
         try:
@@ -10143,6 +10152,15 @@ class LabRuntime:
         return path
 
     SCRIPTS = "kelvin_scripts"   # the folder of Kelvin's own scripts, in the lab's first scripts folder (save_script)
+    SCRIPTS_ADDED = "a person adds one in Settings (Instruments → Your lab's scripts → Add folder…) or Lab → Set up…"
+
+    def _no_folder(self, e: Exception) -> Exception:
+        """A script that can't run for want of a scripts folder, said as this Kelvin adds one (scripts_added)."""
+        from .. import scriptrun
+        if str(e) == scriptrun.NO_FOLDER and self.scripts_added != self.SCRIPTS_ADDED:
+            return scriptrun.ScriptError("this lab has no scripts folder: %s; Kelvin runs only the scripts in them"
+                                         % self.scripts_added)
+        return e
 
     def save_script(self, name: str, code: str) -> str:
         """A script of Kelvin's own, saved where run_script runs it (asked for 2026-11-15: "for the script it should be
@@ -10154,8 +10172,7 @@ class LabRuntime:
         from .. import folderfiles
         folders = [f for f in self.scripts_folders() if f]
         if not folders:
-            return ("not saved: this lab has no scripts folder, where run_script runs scripts: a person adds one in "
-                    "Settings (Instruments → Your lab's scripts → Add folder…) or Lab → Set up…")
+            return "not saved: this lab has no scripts folder, where run_script runs scripts: %s" % self.scripts_added
         stem = str(name or "").strip()
         stem = stem[:-3] if stem.lower().endswith(".py") else stem
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,63}", stem):

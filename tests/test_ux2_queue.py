@@ -205,3 +205,37 @@ def test_the_queues_replies_say_a_failure_once(tmp_path):
     assert edited.count(words) == 1 and edited.endswith("last run: queue_show has its account"), edited
     again = rt.queue_change("again", 1)
     assert again.count(words) == 1 and "1. [waiting] step stabilize at 12 K" in again, again
+
+
+# ------------------------------------------------------------------ F099: a script imported, by its name; MCP's folders
+
+def test_a_script_imported_in_the_runs_pane_is_found_by_its_name_without_py(lab, folder, tmp_path):
+    """Alex's case (F099): run_script 'iv_gate' answered 'no script iv_gate in the lab's scripts folders (none named)',
+    with no word of the iv_gate.py a person had imported in the Runs pane."""
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    write(mine, "iv_gate.py", IV_GATE)
+    write(mine, "iv_gate_v3.py", IV_GATE)
+    rt = script_runtime(lab, folder, tmp_path)
+    rt.scripts_folders = lambda: []                                   # no scripts folder, as in Alex's lab
+    rt.library_import(str(mine / "iv_gate.py"))
+    rt.library_import(str(mine / "iv_gate_v3.py"))
+    said = rt.check_script("iv_gate")
+    assert said.startswith("iv_gate.py in %s" % mine.resolve()), said
+    nope = rt.check_script("iv_gat")
+    assert nope.startswith("can't run it: no script iv_gat in the lab's scripts folders (none named); imported in "
+                           "the Runs pane: iv_gate.py, iv_gate_v3.py"), nope
+    assert rt.queue_add("script: iv_gate_v3").startswith("added script iv_gate_v3")   # as a queued item takes it
+
+
+def test_with_no_scripts_folder_an_agent_over_mcp_is_told_how_one_is_added(lab, folder, tmp_path):
+    """Alex's case (F099): save_script over MCP said 'a person adds one in Settings (...)'; kelvin-mcp has no
+    Settings: a person names its scripts folders with --scripts."""
+    rt = script_runtime(lab, folder, tmp_path)
+    rt.scripts_folders = lambda: []
+    assert "a person adds one in Settings" in rt.save_script("mine", "print(1)\n")      # the app's way
+    rt.scripts_added = "a person starts kelvin-mcp with --scripts <folder> (again for each other one)"
+    said = rt.save_script("mine", "print(1)\n")
+    assert said.endswith("a person starts kelvin-mcp with --scripts <folder> (again for each other one)"), said
+    assert "Settings" not in rt.run_script("sweep.py"), rt.run_script("sweep.py")
+    assert "--scripts" in rt.run_script("sweep.py")

@@ -1835,6 +1835,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         print("Kelvin: --scripts %s" % note, file=sys.stderr, flush=True)
     runtime.scripts_folders = lambda: list(folders)
     runtime.scripts_python = lambda: args.scripts_python
+    runtime.scripts_added = "a person starts kelvin-mcp with --scripts <folder> (again for each other one)"
     from .. import envs
     envs.cleanup()
     envs.attach(envs.DRIVERS)   # makers' packages Kelvin installed for its built-in drivers (envs.py)
