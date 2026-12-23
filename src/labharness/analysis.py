@@ -1574,28 +1574,39 @@ def _extreme_line(np: Any, xs: Any, ys: Any, noise: float, step: float) -> Optio
         return None
     edge = max(2, n // 10)
     base = float(np.median(np.concatenate([ys[:edge], ys[-edge:]])))
-    smooth = np.asarray(moving_average(np, ys, max(1, n // 200)), dtype=float)
+    m = max(1, n // 200)
+    smooth = np.asarray(moving_average(np, ys, m), dtype=float)
     k = int(np.nanargmax(np.abs(smooth - base)))
     height = float(smooth[k] - base)
-    if not (edge <= k < n - edge) or abs(height) < 6 * noise:   # (noise alone, lightly smoothed, reaches ~2)
+    # far enough above the smoothed curve's noise that where its half height lies is the line's, not the noise's (5 dB
+    # of noise on a 25 dB line put the centroid 130 kHz off, at "10σ")
+    if not (edge <= k < n - edge) or abs(height) < 10 * noise / math.sqrt(m):
         return None
     sign = 1.0 if height > 0 else -1.0
-    past = sign * (smooth - base) > 0.5 * abs(height)
-    lo = k
-    while lo > 0 and past[lo - 1]:
-        lo -= 1
-    hi = k
-    while hi < n - 1 and past[hi + 1]:
-        hi += 1
-    if lo == 0 or hi == n - 1:   # half its height reaches an edge: no centre the points pin down
+
+    def centroid(share: float) -> Optional[Tuple[float, float]]:
+        past = sign * (smooth - base) > share * abs(height)
+        lo = k
+        while lo > 0 and past[lo - 1]:
+            lo -= 1
+        hi = k
+        while hi < n - 1 and past[hi + 1]:
+            hi += 1
+        if lo == 0 or hi == n - 1:   # it reaches an edge: no centre the points pin down
+            return None
+        x, w = xs[lo:hi + 1], np.clip(sign * (ys[lo:hi + 1] - base) - share * abs(height), 0.0, None)
+        total = float(w.sum())
+        if not total > 0:
+            return None
+        c = float((w * x).sum()) / total
+        return c, noise * math.sqrt(float(((x - c) ** 2).sum())) / total
+    found = [centroid(share) for share in (0.4, 0.5, 0.6)]
+    if any(f is None for f in found):
         return None
-    x, w = xs[lo:hi + 1], np.clip(sign * (ys[lo:hi + 1] - base) - 0.5 * abs(height), 0.0, None)
-    total = float(w.sum())
-    if not total > 0:
-        return None
-    c = float((w * x).sum()) / total
-    err = noise * math.sqrt(float(((x - c) ** 2).sum())) / total
-    return c, err, height, abs(height) / noise
+    c, err = found[1]
+    # where it is depends on how much of it is taken (its shape, the noise at its flanks): that spread is error too
+    spread = (max(f[0] for f in found) - min(f[0] for f in found)) / 2
+    return c, math.hypot(err, spread), height, abs(height) / noise
 
 
 def _no_shape(out: Dict[str, Any], res: Callable[..., None], found: Tuple[float, float, float, float],

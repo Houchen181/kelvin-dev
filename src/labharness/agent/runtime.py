@@ -3385,7 +3385,8 @@ class LabRuntime:
             meta = dict(meta, dark=unlit)
         if not meta.get("imported"):   # the run of the same readings before it: did averaging longer help? (context)
             from ..context import previous_run
-            before = previous_run(self.runs, self._run_dir(run_id).name, cols["axes"], cols["measures"])
+            folder = self._run_dir(run_id)
+            before = previous_run(folder.parent, folder.name, cols["axes"], cols["measures"])
             if before:
                 meta = dict(meta, previous=before)
         a = analyze_run(rows, cols["axes"], cols["measures"], meta, force=model,

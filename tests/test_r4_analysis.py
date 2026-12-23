@@ -152,6 +152,10 @@ def test_erik_a_written_sequences_counts_are_no_relaxation_and_never_the_headlin
     assert "τ =" not in out and "measure ≥ 5 τ" not in out, out
     head = a.get("headline")
     assert head is None or head["reading"] == "counter.contrast", head
+    from labharness.reports.pdf import key_numbers   # and the report's key numbers hold no window's "time constant"
+    run_id = re.match(r"run (\S+) ", out).group(1)
+    numbers = key_numbers([rt._collector().run(run_id, [])])
+    assert not any("time constant" in label or "µs" in value for value, label in numbers), numbers
 
 # ------------------------------------------------------------------ Kenji: repeated noise
 
@@ -221,14 +225,26 @@ def test_priya_averaging_that_didnt_lower_the_noise_is_never_told_average_longer
     'next: Average longer to see the peak's shape'. The run before of the same readings over the same sweep is
     compared: more time per point and no lower noise is said, never 'average longer' again."""
     out1, _ = ran(rt, "plan: res4G_S21_m40dBm\n" + VNA % (1000, 1, -40))
-    out2, _ = ran(rt, "plan: res4G_S21_m40dBm_avg\n" + VNA % (100, 10, -40))
+    out2, b = ran(rt, "plan: res4G_S21_m40dBm_avg\n" + VNA % (100, 10, -40))
     assert "verage longer" not in next_step(out1) and "verage longer" not in next_step(out2), (out1, out2)
-    # where the next step would average (a line the noise hides), the run before says whether that helped
-    low1, _ = ran(rt, "plan: res_low\n" + VNA % (1000, 1, -75))
-    low2, b = ran(rt, "plan: res_low_avg\n" + VNA % (100, 10, -75))
-    assert b["context"]["previous"] and b["context"]["previous"]["run_id"], b["context"]
-    if re.search(r"[Aa]verag", next_step(low1)):
-        assert next_step(low2).startswith("Averaging longer didn't lower the noise"), next_step(low2)
+    before = b["context"]["previous"]   # the run before of the same readings over the same sweep, as context keeps it
+    assert before and before["run_id"] in out1 and before["noise"]["vna.S21"] > 0, b["context"]
+    # where the next step would average (no line out of the noise), the run before says whether that helped
+    rng = np.random.default_rng(2)
+    f = np.linspace(3.998e9, 4.002e9, 801)   # the test lab's line at -75 dBm: 5 dB of noise, whatever the averaging
+    trace = [{"i": 0, "vna.S21": (-40 + 25 / (1 + (2 * (f - 4e9) / 2e6) ** 2) + rng.normal(0, 5.0, f.size)).tolist(),
+              "vna.S21.axis": [3.998e9, 4.002e9]}]
+    s21 = [{"key": "vna.S21", "unit": "dB", "kind": "trace", "x_unit": "Hz"}]
+    meta = {"status": "done", "points": 1, "duration_s": 80.0}
+    alone = analyze_run(trace, [], s21, meta)
+    assert re.search(r"[Aa]verage longer", alone["next"]), alone["next"]
+    same = analyze_run(trace, [], s21, dict(meta, previous={"run_id": "r1", "per_point_s": 0.8,
+                                                            "noise": {"vna.S21": 5.1}}))
+    assert same["next"].startswith("Averaging longer didn't lower the noise") and "100 times" in same["next"], \
+        same["next"]
+    helped = analyze_run(trace, [], s21, dict(meta, previous={"run_id": "r1", "per_point_s": 0.8,
+                                                              "noise": {"vna.S21": 50.0}}))
+    assert re.search(r"[Aa]verage longer", helped["next"]), helped["next"]   # it did lower it: averaging goes on
 
 
 def test_priya_a_change_of_37_sigma_is_never_within_the_errors():

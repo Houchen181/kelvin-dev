@@ -345,10 +345,10 @@ def previous_run(runs_dir: Any, run_id: str, axes: Sequence[Dict[str, Any]], mea
     none. Priya's second resonator trace averaged ten times longer at the same noise and was told "Average longer"
     again."""
     from . import rundata
-    try:
+    try:   # (a convenience: never in an analysis' way)
         folder = Path(runs_dir)
         names = sorted((d.name for d in folder.iterdir() if d.is_dir() and d.name < run_id), reverse=True)
-    except OSError:
+    except (OSError, TypeError, ValueError):
         return None
     want_axes = [a.get("key") for a in axes if a.get("key") != "repeat"]
     want = sorted(m.get("key") for m in measures)
