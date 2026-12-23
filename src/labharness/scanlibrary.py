@@ -278,7 +278,8 @@ class Library:
         """A plan that starts a run: its entry, made or brought up to date. marks: whose work the run is (its project,
         chat and folder, and the marks of unshared work), which a run from the library keeps. under: the entry it
         runs again (a scan run again with its settings restored first, whose text is the scan's own and more): its
-        runs are that entry's while it is there."""
+        runs are that entry's while it is there. A version a Save replaced that runs again is in the list again, with
+        its run: hidden, its runs were reachable from nowhere."""
         entry_id = under if under and under.startswith("plan-") else plan_id(text)
         with _LOCK:
             found = self._read()
@@ -290,6 +291,7 @@ class Library:
                 "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "text": text, "summary": about}
             if about and not entry.get("summary"):
                 entry["summary"] = about
+            entry.pop("replaced_by", None)
             entry["marks"] = dict(marks or {})
             self._ran(entry, run_id, when)
             found[entry_id] = entry

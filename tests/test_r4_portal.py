@@ -555,6 +555,30 @@ def test_save_keeps_one_scan_of_a_name_and_save_as_keeps_both(tmp_path):
     assert sorted(names) == ["first IV", "first IV (2)"] and other["name"] == "first IV (2)"
 
 
+def test_save_puts_an_edit_of_kelvins_scan_in_its_place_and_an_old_version_that_runs_again_comes_back(tmp_path):
+    """Review of 0.3.62 (F062): Save put the edited scan in its place only when the scan was the person's own, so a
+    newcomer's edit of a scan noted from Kelvin's run was listed twice under one name; and a version a Save replaced
+    that ran again (its text from a chat, a Run again of an old run) was filed under an entry out of the list."""
+    from labharness import scanedit
+    rt = runtime(tmp_path)
+    text = "plan: first IV\nsweep: { smu.V: {from: -1, to: 1, step: 0.5} }\nmeasure: [smu.I]\n"
+    first = re.search(r"run (\S+) done", rt.run(text)).group(1)
+    (kelvins,) = rt.library_view()["scans"]
+    assert kelvins["source"] == "kelvin" and kelvins["runs"] == [first]
+    edited = scanedit.to_parts({"plan": "first IV", "setup": {"smu.output": True},
+                                "sweep": {"smu.V": {"from": -1, "to": 1, "step": 0.5}}, "measure": ["smu.I"]})
+    saved = rt.scan_save(edited, kelvins["id"])["entry"]
+    assert [(e["id"], e["name"]) for e in rt.library_view()["scans"]] == [(saved["id"], "first IV")]
+    assert rt.library.get(kelvins["id"])["runs"] == [first]                 # kept, with its runs
+    again = re.search(r"run (\S+) done", rt.run(text)).group(1)              # the version before, run again
+    shown = {e["id"]: e for e in rt.library_view()["scans"]}
+    assert set(shown) == {saved["id"], kelvins["id"]} and shown[kelvins["id"]]["runs"] == [again, first], shown
+    # a scan kept from a LabVIEW VI stays listed as the VI's, beside its edit
+    vi = rt.library.keep_scan(text.replace("first IV", "vi IV"), "vi IV", "", "iv.vi", "C:/vi/iv.vi")
+    rt.scan_save(dict(edited, name="vi IV"), vi["id"])
+    assert [e["name"] for e in rt.library_view()["scans"]].count("vi IV") == 2
+
+
 @needs_node
 def test_save_is_asked_for_only_when_the_scan_would_run_differently(tmp_path):
     """Jordan (F062): 'Save your changes to first IV?' with no edit made. A scan is changed only when the plan its parts

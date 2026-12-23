@@ -7750,7 +7750,10 @@ class LabRuntime:
         if new:
             self.gate.log.write("library", by=by, change="saved", name=entry["name"],
                                 edited_from=base["name"] if base is not None else None)
-        if same and not as_new and base is not None and base.get("source") == "you":   # the person's own, kept
+        # Save: one scan of the name in the list, one Kelvin noted from a run too (two read as a duplicate: Jordan,
+        # F062); the one before stays with its runs. A scan kept from a VI or a Special Measure file stays listed as
+        # that file's; Save as… keeps both
+        if same and not as_new and base is not None and base.get("source") not in ("labview", "specialmeasure"):
             self.library.replace(base["id"], entry["id"])
         return {"entry": self._entry_view(entry), "new": new}
 
