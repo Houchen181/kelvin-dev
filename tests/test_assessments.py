@@ -298,7 +298,9 @@ def test_the_assessment_gives_a_chained_reading_in_ohms(rt):
                                    "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}})
     out = rt.run("plan: gate\nsetup: {lockin.amplitude: 0.01, smu.output: on}\nsweep: {smu.V: {from: 0, to: 3, "
                  "points: 61}}\nsettle: 0.5\nmeasure: [lockin.X, smu.I]\nafter: {smu.V: 0}")
-    assert "assessment: R_xx has a peak at smu.V = 1.50" in out, out
+    # its center, wherever the toy's noise puts it (a run that reads its guards at every point draws other noise)
+    center = out.split("assessment: R_xx has a peak at smu.V = ", 1)[1].split(" ", 1)[0]
+    assert abs(float(center) - 1.5) < 0.002, out
     run_id = rt.pick_runs(last=1)[-1]
     from labharness import rundata
     s = next(s for s in rundata.load(rt._run_dir(run_id), with_rows=False).analysis["series"] if s["y"] == "lockin.X")
