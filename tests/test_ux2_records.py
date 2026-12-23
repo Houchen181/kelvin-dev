@@ -147,6 +147,22 @@ def test_a_setup_that_moves_no_readings_own_drive_keeps_it_held_and_checked():
         == {"magnet.B_actual"}
 
 
+def test_a_reading_the_plan_measures_is_never_said_to_have_moved():
+    """Review: a warm-up logged with time: and measure: [tc.T_sample, smu.I] had its assessment and describe_run lead
+    with 'tc.T_sample moved 1.641 K → 19.69 K while it measured: the run was not taken at a held temperature'; that
+    change was what it measured."""
+    from labharness.engine import RunEngine
+    from labharness.plans import load_plan
+    from simlab import build_virtual_lab
+    from labharness import SafetyGate, ScriptedApprover
+    engine = RunEngine(SafetyGate(build_virtual_lab(seed=1), ScriptedApprover([])))
+    held, start, end = {"tc.T_sample": "1.641 K"}, {"tc": {"T_sample": 1.641}}, {"tc": {"T_sample": 19.69}}
+    logged = load_plan("plan: warmup_log\ntime: {every: 2, for: 60}\nmeasure: [tc.T_sample, smu.I]\n")
+    assert engine.drifted(logged, held, start, end, False) == {}
+    beside = load_plan("plan: noise\ntime: {every: 2, for: 60}\nmeasure: [smu.I]\n")
+    assert engine.drifted(beside, held, start, end, False) == {"tc.T_sample": "1.641 K → 19.69 K"}
+
+
 # ------------------------------------------------------------------ F019: a setting as it was set
 
 def test_a_precise_set_frequency_is_recorded_as_set(rt):

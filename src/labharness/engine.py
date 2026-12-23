@@ -217,9 +217,10 @@ class RunEngine:
         "479.8 mT → 406.2 mT"}. A field still ramping down after Bring to safe was "held" at its start value through
         a gate sweep that took it 150 mT lower (Adeyemi, 2026-12-22). Moved means by more than the tolerance of the
         drive it reads back (magnet.B's 1 mT, tc.setpoint's 50 mK) and 1 % of the reading. Left out: a reading whose
-        own drive the plan's after: moved, or on an instrument a stop's clean-up changed: that, not the run, may have
-        moved it."""
-        skip = self.moved_readings(plan.after, start)
+        own drive the plan's after: moved, or on an instrument a stop's clean-up changed (that, not the run, may have
+        moved it), and one the plan measures, whose change is its data (a warm-up logged as it went)."""
+        skip = self.moved_readings(plan.after, start) | {"%s.%s" % m for m in plan.measure} \
+            | {"%s.%s" % m for a in plan.axes for m in a.measure}
         cleaned = {k.split(".")[0] for k in self.drive_values(plan)} | {s.instr for s in plan.on_abort or []} \
             if aborted else set()
         out: Dict[str, str] = {}
