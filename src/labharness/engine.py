@@ -243,10 +243,9 @@ class RunEngine:
         axes = []
         for a in plan.axes:
             key = (self.followed(a) or a.key) if a.kind == "ramp" else a.key
-            axes.append({"key": key, "unit": "s" if a.kind == "time" else ("" if a.kind in ("repeat", "variable") else
-                                                                           techniques.axis_unit(self.lab, a)
-                                                                           if a.kind == "technique" else unit(key)),
-                         "kind": a.kind})
+            axes.append({"key": key, "unit": "s" if a.kind == "time" else "" if a.kind == "repeat" else a.unit
+                         if a.kind == "variable" else techniques.axis_unit(self.lab, a) if a.kind == "technique"
+                         else unit(key), "kind": a.kind})
         ramped = {c["key"] for c in axes if c["kind"] == "ramp"}
 
         def measured(instr: str, param: str) -> Dict[str, str]:

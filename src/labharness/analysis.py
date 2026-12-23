@@ -118,8 +118,11 @@ def noise_estimate(ys: Sequence[float]) -> float:
 
 
 def _per(y_unit: str, x_unit: str, power: str = "") -> str:
-    """A unit per a unit (V/T, counts/s, V/T²); none for two numbers without one (a script's I against V: "1/1")."""
-    return "%s/%s%s" % (y_unit or "1", x_unit or "1", power) if y_unit or x_unit else ""
+    """A unit per a unit (V/T, counts/s, V/T²); none for two numbers without one (a script's I against V: "1/1"),
+    and y's own per an x without one (a delay variable's slope in V, never "V/1")."""
+    if not x_unit:
+        return y_unit
+    return "%s/%s%s" % (y_unit or "1", x_unit, power)
 
 
 def _db(unit: str) -> bool:

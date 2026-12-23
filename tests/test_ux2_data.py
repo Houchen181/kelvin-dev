@@ -179,3 +179,51 @@ def test_the_exported_files_hold_the_chains_named_reading_in_ohms(rt):
     with zipfile.ZipFile(folder / "data.xlsx") as z:
         sheet, about = z.read("xl/worksheets/sheet1.xml").decode(), z.read("xl/worksheets/sheet2.xml").decode()
     assert "R_xx (Ω)" in sheet and "from the measurement chain: R_xx = lockin.X / gain 100 / I" in about
+
+
+# ------------------------------------------------------------------ F052, F085, F129: units of variables and fits
+
+DELAY = ("plan: pp_delay\nsetup: {laser.power: 20 mW, laser.shutter: open}\nsweep:\n  delay: {from: -2 ps, to: 50 ps, "
+         "step: 250 fs}\nsets: {stage.position: \"25 + delay/6.6713\"}\nmeasure: [lockin.X]\n"
+         "after: {laser.shutter: closed, laser.power: 0 mW}")
+
+
+def test_a_plan_variable_written_in_picoseconds_is_in_picoseconds(rt):
+    """Kenji: sweep {delay: {from: -2 ps, to: 50 ps, step: 250 fs}} was 'needs from, to and a nonzero step or points
+    ...; sets.stage.position: delay is not swept'; written as bare numbers, delay_ps had no unit, so its slopes read
+    'V/1' and a fit's tau had no ps. A variable takes the unit its values are written in."""
+    assert rt.validate(DELAY).startswith("ok: pp_delay, 209 points"), rt.validate(DELAY)
+    run = ran(rt, DELAY)
+    from labharness import rundata
+    folder = rt._run_dir(run)
+    assert rundata.columns(folder).numbers["delay"][:3].tolist() == [-2.0, -1.75, -1.5]
+    assert rundata.columns(folder).numbers["stage.position"][0] == pytest.approx(25 - 2 / 6.6713)
+    assert "key: delay\n  unit: ps" in rt.describe_run(run)
+    _, text = datatools.fit_run(rt, run, "a*exp(-x/tau) + c", x="delay", y="lockin.X", keep=False,
+                                start={"a": 1e-6, "tau": 5, "c": 0})
+    assert re.search(r"tau = .* [fpn]?s\n", text), text
+    said = rt.validate(DELAY.replace("step: 250 fs", "step: 0"))   # its own error, never "delay is not swept"
+    assert said.startswith("invalid plan: sweep.delay: needs from, to") and "not swept" not in said, said
+    said = rt.validate(DELAY.replace("250 fs", "250 K"))
+    assert said == "invalid plan: sweep.delay.step: '250 K' isn't a number in ps", said
+    assert rt.validate(DELAY.replace("from: -2 ps, to: 50 ps, step: 250 fs", "from: -2, to: 50, step: 0.25, "
+                                     "unit: ps")).startswith("ok: pp_delay, 209 points")
+    bare = ran(rt, DELAY.replace("plan: pp_delay", "plan: pp_bare").replace(" ps", "").replace("250 fs", "0.25"))
+    assert "V/1" not in rt.analyze(bare) and "1/1" not in rt.analyze(bare)
+    from labharness import analysis, fitting
+    assert analysis._per("V", "") == fitting._per("V", "") == "V" and analysis._per("", "s") == "1/s"
+
+
+def test_an_expression_fits_parameters_have_the_units_its_form_fixes_also_on_a_db_trace(rt):
+    """Priya: her own Lorentzian in dB, 10*log10(p0 + A/(1 + (2*(x - x0)/w)**2)), gave 'x0 = (3.999950 ±
+    0.000029)e9' and 'w = (3.28 ± 0.65)e5': an expression's parameters had no units in fit_run, and in the report a
+    dB y made its form contradict itself, so none."""
+    f = np.linspace(3.999e9, 4.001e9, 201)
+    y = 10 * np.log10(1e-4 + 0.03 / (1 + (2 * (f - 4e9) / 7e5) ** 2)) + np.random.default_rng(1).normal(0, 0.01, 201)
+    _, text = datatools.fit_run(rt, model="10*log10(p0 + A/(1 + (2*(x - x0)/w)**2))", x_values=f.tolist(),
+                                y_values=y.tolist(), x_unit="Hz", y_unit="dB",
+                                start={"p0": 1e-4, "A": 0.03, "x0": 4e9, "w": 7e5})
+    assert re.search(r"\n  x0 = \S+ ± \S+ GHz\n", text) and re.search(r"\n  w = \S+ ± \S+ kHz", text), text
+    from labharness import units
+    assert units.model_units("10*log10(p0 + A/(1 + (2*(x - x0)/w)**2))", ["p0", "A", "x0", "w"], "Hz", "dB") == \
+        {"p0": "", "A": "", "x0": "Hz", "w": "Hz"}

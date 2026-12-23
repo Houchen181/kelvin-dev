@@ -486,9 +486,10 @@ def _same(xu: str, yu: str) -> Callable[[str, str], Dict[str, str]]:
 
 
 def _per(y_unit: str, x_unit: str) -> str:
-    if not y_unit and not x_unit:
-        return ""
-    return "%s/%s" % (y_unit or "1", x_unit or "1")
+    """y's unit per x's; y's own where x has none (never "V/1")."""
+    if not x_unit:
+        return y_unit
+    return "%s/%s" % (y_unit or "1", x_unit)
 
 
 def _q(v: Dict[str, float], x_unit: str, y_unit: str) -> List[Tuple[str, float, str]]:
@@ -1163,7 +1164,14 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     plain = np.abs(res) ** 2 if model.complex else res ** 2
     yy = np.abs(y - y.mean()) ** 2 if model.complex else (y - y.mean()) ** 2
     r2 = 1 - float(plain.sum()) / (float(yy.sum()) or 1e-300)
-    units = model.units(x_unit, y_unit) if model.name != "expression" else {}
+    if model.name != "expression":
+        units = model.units(x_unit, y_unit)
+    else:   # where the expression's form fixes them (x0 and w in x's unit): Priya's 'x0 4.00000e9' had none
+        from .units import model_units
+        try:
+            units = model_units(model.formula, model.params, x_unit or None, y_unit or None)
+        except Exception:   # the fit stands without its units
+            units = {}
     out: Dict[str, Any] = {
         "model": model.name, "formula": model.formula, "n": int(n), "dof": int(dof), "chi2": float(chi2),
         "chi2_red": float(red), "r2": float(r2), "weighted": sig is not None, "converged": bool(sol.converged),
