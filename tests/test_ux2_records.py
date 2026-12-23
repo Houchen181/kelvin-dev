@@ -315,6 +315,23 @@ def test_an_interlock_refusal_is_in_the_days_record_and_a_reports_lab_log(rt):
     assert [text for _, text in log if "refused" in text] == ["agent: " + refused], log
 
 
+def test_the_notebooks_day_record_has_a_refused_change_as_the_eln_does(rt, tmp_path):
+    """Review: Adeyemi's tc.setpoint 15 K, refused by the interlock, was in export_eln's day record, but the Analysis
+    pane's Notebook for that day, whose download is that record, still went from 19:50:57 to 19:51:13 without it."""
+    pytest.importorskip("starlette")
+    from starlette.testclient import TestClient
+    from labharness.web.app import create_app
+    from labharness.web.settings import Settings
+    from labharness.web.store import ChatStore
+    settings = Settings(tmp_path / "settings.json")
+    client = TestClient(create_app(rt, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"]))
+    assert "approved" in rt.set("magnet", "B", 0.5)
+    refused = rt.set("tc", "setpoint", 15)
+    assert refused.startswith("refused: interlock"), refused
+    day = client.get("/api/notebook", headers={"X-Kelvin-Token": settings.access_key}).json()
+    assert any(line.endswith("agent: " + refused) for line in day["record"]), day["record"]
+
+
 def test_a_set_to_a_name_mistyped_or_a_value_of_the_wrong_kind_is_no_refusal_to_keep(rt):
     """Review: set smu.Vg 1 and smu.nplc 'fast' landed in the ELN day record ("agent: refused: virtual/source-meter
     has no parameter 'Vg' ...", "agent: refused: nplc needs a number in PLC, got 'fast'"), though the same name

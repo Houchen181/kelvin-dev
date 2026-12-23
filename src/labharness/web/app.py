@@ -2920,15 +2920,17 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             entries = {k: e for k, e in nb.read(runtime.data_dir).items()   # never another project's unshared work
                        if runtime.may_see(nb.marks(e))}
             events = runtime.seen_events(runtime.gate.log.events())
-            from ..eln import DAY_TYPES
+            from ..eln import DAY_TYPES, _day_log
+            from ..reports.collect import refused_command
             days = sorted({str(nb.latest(e).get("day")) for e in entries.values()} |
-                          {str(e.get("wall", ""))[:10] for e in events if e.get("type") in DAY_TYPES}, reverse=True)
+                          {str(e.get("wall", ""))[:10] for e in events if e.get("type") in DAY_TYPES
+                           or refused_command(e)}, reverse=True)
             today = [{"id": k, "status": nb.status(e), "signs": e["signs"], "versions": len(e["versions"]),
                       **{x: nb.latest(e).get(x) for x in ("title", "aim", "body", "day", "by", "account", "ai", "check",
                                                           "runs", "samples", "amends", "at", "version")}}
                      for k, e in entries.items() if nb.latest(e).get("day") == day]
             on_day = [e for e in events if str(e.get("wall", "")).startswith(day)]
-            record = [event_line(e) for e in on_day if e.get("type") in DAY_TYPES]
+            record = _day_log(on_day, day, event_line)   # as the day's ELN record has it: a refused change too
             reports: List[str] = []   # the reports made that day, still in the reports folder: Open, Download
             for e in on_day:
                 name = str(e.get("name") or "") if e.get("type") == "report" else ""
