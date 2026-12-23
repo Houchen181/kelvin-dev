@@ -2681,6 +2681,8 @@ class ScriptRun:
         self.bye: Dict[str, Any] = {}
         self.n_commands = 0
         self.state: Dict[str, Any] = {}      # what the script set, as it is now
+        self.set_values: Dict[str, List[Any]] = {}   # every value it set each setting to
+        self.got: Dict[str, None] = {}               # what it read through kelvin's lab.get
         self.reading: Dict[str, Any] = {}    # readings since its last change
         self.read_keys: Dict[str, None] = {}
         # each guard reading's values as the script read them (a gate's leakage), to tell its column among the script's
@@ -2835,6 +2837,7 @@ class ScriptRun:
 
     def _note_set(self, key: str, value: Any) -> None:
         self._seen(key, value, "set by the run")
+        self.set_values.setdefault(key, []).append(value)   # an output it turned up is never "at 0" (analysis.dark)
         if key in self.state and self.state[key] == value:
             return
         self._flush()
@@ -3347,6 +3350,7 @@ class ScriptRun:
                   message=r.message)
         if not r.ok:
             raise _Refuse(r.message, stop=r.action in STOPS)
+        self.got[r.target] = None
         if _number(r.value) and r.target in self._guarding():
             got = self.guard_reads.setdefault(r.target, [])
             if len(got) < 100000:
@@ -4022,13 +4026,21 @@ class ScriptRun:
             meta["live"] = self.live_changes   # each change of a live input while it ran, and whose
         if self.rows and report.columns["axes"] and report.columns["measures"]:
             try:
-                from .analysis import analyze_run, guard_columns
-                # its columns that guard what it drove (its own name for the gate's leakage), kept with the run
+                from .analysis import analyze_run, dark, guard_columns, guarding
+                # its columns that guard what it drove (its own name for the gate's leakage), kept with the run, with
+                # what each guards (a thermometer is no leakage)
+                which: Dict[str, str] = {}
                 guarded = guard_columns(self.gate, self.touched, self.guard_reads, self.rows,
-                                        report.columns["measures"])
+                                        report.columns["measures"], which)
                 if guarded:
                     meta["guards"] = guarded
-                report.analysis = analyze_run(self.rows, report.columns["axes"], report.columns["measures"], meta)
+                    found = guarding(self.gate.lab, self.touched)
+                    meta["guarding"] = {c: found[k] for c, k in which.items() if k in found}
+                # a lock-in it read whose own output stayed at 0 (Alex's gate_leak.py: "check the wiring")
+                unlit = dark(self.gate, [], {}, getattr(self.rec, "snapshots", {}).get("start"), None,
+                             list(self.read_keys) + list(self.got), self.set_values)
+                report.analysis = analyze_run(self.rows, report.columns["axes"], report.columns["measures"],
+                                              dict(meta, dark=unlit) if unlit else meta)
                 self.rec.set_analysis(report.analysis)
             except Exception as e:
                 report.warnings.append("automatic analysis failed: %s" % e)

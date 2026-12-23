@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import expr, frames, pulses, techniques
 from ._version import __version__
-from .analysis import analyze_run, card_readbacks, dark
+from .analysis import analyze_run, card_readbacks, dark, guarding as guard_readings
 from .cards import num
 from .chain import derived_readings
 from .conditions import typed
@@ -269,6 +269,26 @@ class RunEngine:
             guards.update(g.key for g in inst.guards(spec.name))
         if guards:
             out["guards"] = sorted(guards)
+            # what each guards and where it trips (a thermometer under a laser's guard is no gate's leakage)
+            out["guarding"] = guard_readings(self.lab, self.drive_values(plan))
+        return out
+
+    def coverage(self, plan: Plan, cols: Dict[str, List[Dict[str, str]]], rows: List[Dict[str, Any]],
+                 start: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        """What a run that ended early covered of each swept axis against what its plan would have ({column:
+        {planned: [lo, hi], covered: [lo, hi]}}), for its analysis and reports (analysis.cut_short): a sweep stopped
+        half way shows half a curve, preliminary. A ramp's planned range runs from where it started through its
+        legs' targets."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for a, col in zip(plan.axes, cols.get("axes") or []):
+            values = [v for v in (a.values or []) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            if a.kind == "ramp":
+                first = (start.get(a.instr) or {}).get(a.param) if isinstance(start.get(a.instr), dict) else None
+                values += [first] if isinstance(first, (int, float)) and not isinstance(first, bool) else []
+            seen = [r.get(col["key"]) for r in rows]
+            seen = [v for v in seen if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            if values and seen:
+                out[col["key"]] = {"planned": [min(values), max(values)], "covered": [min(seen), max(seen)]}
         return out
 
     @staticmethod
@@ -1848,12 +1868,20 @@ class RunEngine:
                          if v})
             analysis = None
             points = [r for r in rec.rows if not r.get("stabilizing")]   # not the ones logged while it waited
+            if status == "aborted" and points:   # what of its sweep it covered: a part of it is preliminary
+                try:
+                    covered = self.coverage(plan, cols, points, start)
+                    if covered:
+                        meta["coverage"] = covered
+                except Exception:   # a convenience: the run is kept whatever happens here
+                    pass
             if self.analyze and points:
                 try:   # with how it measured (protocol, guards), what it knew kept the sample dark as it started (an
-                    # output off, the chain's excitation at 0) and the device's measurement chain (readings in ohms)
-                    known = {k: rec.meta[k] for k in ("protocol", "guards") if k in rec.meta}
+                    # output off, the chain's excitation at 0, a lock-in's own output at 0) and the device's
+                    # measurement chain (readings in ohms)
+                    known = {k: rec.meta[k] for k in ("protocol", "guards", "guarding") if k in rec.meta}
                     unlit = dark(gate, cols["axes"] + cols.get("set", []), rec.meta.get("setup"), start,
-                                 rec.meta.get("chain"))
+                                 rec.meta.get("chain"), [m["key"] for m in cols["measures"]])
                     if unlit:
                         known["dark"] = unlit
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])
