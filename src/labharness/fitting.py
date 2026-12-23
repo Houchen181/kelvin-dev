@@ -658,6 +658,16 @@ def _biexp_irf() -> Model:
                  must=("tau1", "tau2"))
 
 
+def rabi_turn(f: float, phi: float, x_start: float, turns: float) -> float:
+    """Where a Rabi oscillation's fitted cosine, cos(2π f (x - x_start) + phi), has turned by `turns` half periods (1:
+    the π pulse, 0.5: π/2) since the extreme it starts at, the one nearest no pulse (x = 0): the fitted phase counted
+    in, as a pulse's rise shifts it. The half period alone put Erik's π pulse at 91.79 ns, where the fit's first
+    minimum lay at 97.6 ns."""
+    w = 2 * math.pi * f
+    at0 = phi - w * x_start   # the cosine's phase at x = 0
+    return ((round(at0 / math.pi) + turns) * math.pi - at0) / w
+
+
 def _damped_cosine() -> Model:
     def f(x: Any, p: Dict[str, Any]) -> Any:
         np = _np()
@@ -680,7 +690,9 @@ def _damped_cosine() -> Model:
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
         out = [("period", 1 / v["f"], xu)] if v["f"] else []
         if xu == "s" and v["f"]:
-            out.append(("half period (π time for Rabi)", 0.5 / v["f"], "s"))
+            out.append(("half period", 0.5 / v["f"], "s"))
+            out += [("π time for Rabi (the fit's first turn)", rabi_turn(v["f"], v["phi"], v["_x_start"], 1.0), "s"),
+                    ("π/2 time for Rabi", rabi_turn(v["f"], v["phi"], v["_x_start"], 0.5), "s")]
         return out
     return Model("damped_cosine", ("y0", "A", "f", "phi", "tau", "n"), f,
                  "y0 + A·exp(-((x - x_start)/tau)^n)·cos(2π f (x - x_start) + phi)", guess,
@@ -1200,7 +1212,7 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     _warnings(np, out, sol, model, free, cov, no_start, res, sig)
     _shape(np, out, model, xs)
     if model.derived:
-        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit)
+        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit, x0)
     _significance(np, out, model, xs, y, sig)
     if model.name == "hall":   # after the significance: the density follows the same test
         _hall_density(out, x_unit, y_unit)
@@ -1208,7 +1220,7 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
         _field_unit(out, y_unit)
     out["failed"] = _failed(out, sol, model, xs)
     if power and model.name in PEAK_MODELS and fitted.size and float(fitted.min()) < 0:
-        # a line's power below zero is no line: kept by fit_run and refused by analyze_run alike once ("y0 = (-5.81 ±
+        # a line's power below zero is no line, as analyze_run says: fit_run kept one without a word ("y0 = (-5.81 ±
         # 0.37)e-4", Priya); within twice its error, the power there is only unresolved from zero
         k = int(np.argmin(fitted))
         lowest, grad = float(fitted[k]), np.zeros(len(free))
@@ -1411,11 +1423,13 @@ def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: L
                      "misses part of the shape" % z)
 
 
-def _derived(np: Any, model: Model, p: Any, free: List[int], cov: Any, xu: str, yu: str) -> List[Dict[str, Any]]:
-    """The model's derived quantities, their errors propagated through the covariance (a numerical gradient)."""
+def _derived(np: Any, model: Model, p: Any, free: List[int], cov: Any, xu: str, yu: str,
+             x_start: float = 0.0) -> List[Dict[str, Any]]:
+    """The model's derived quantities, their errors propagated through the covariance (a numerical gradient).
+    x_start: where x is counted from, for one said in the run's own x (_x_start)."""
     def at(q: Any) -> List[Tuple[str, float, str]]:
         try:
-            return model.derived(dict(zip(model.params, q)), xu, yu) if model.derived else []
+            return model.derived(dict(zip(model.params, q), _x_start=x_start), xu, yu) if model.derived else []
         except (ZeroDivisionError, ValueError, OverflowError):
             return []
     base = at(p)

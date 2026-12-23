@@ -197,3 +197,44 @@ def test_a_kept_fit_whose_power_goes_below_zero_is_failed_and_its_plot_says_why(
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "vna.S21", "fit": "lor"}])
     assert "lor fits a power at or below zero over part of its range: in dB it falls away there" in text, text
     assert "the kept fit lor failed (its power fits below zero" in text, text
+
+# ------------------------------------------------------------------ F044, F078: a Rabi's π time with its phase
+
+
+def rabi(start, delay=8e-9, seed=3):
+    """A Rabi of 5 MHz whose pulses act 8 ns short of their length (a rise time): contrast 1 - 0.1·P(t - 8 ns), so
+    the π pulse is 108 ns, not the half period's 100; 0.3 % of noise, from `start` to 1 µs every 10 ns."""
+    t = np.arange(start, 1e-6 + 1e-12, 10e-9)
+    p = 0.5 * (1 - np.cos(2 * math.pi * 5e6 * (t - delay)) * np.exp(-t / 1.5e-6))
+    return t, 1 - 0.1 * p + np.random.default_rng(seed).normal(0, 0.003, t.size)
+
+
+@pytest.mark.parametrize("start", [0.0, 20e-9, 60e-9])
+def test_a_rabis_pi_time_is_where_its_fitted_cosine_turns(start):
+    """Erik: fit_run damped_cosine gave f = 5.447 MHz, phi = -0.20 ± 0.11 rad and 'half period (π time for Rabi) =
+    91.79 ns', where the fitted curve's first minimum lies at 97.6 ns; analyze_run's 'half period (π time)' and its
+    'Use the half period as the π pulse' too. The π time is where the fitted cosine turns, its phase counted in, from
+    the extreme it starts at with no pulse (wherever the sweep starts)."""
+    from labharness.analysis import analyze_curve
+    t, y = rabi(start)
+    r = fitting.fit(fitting.MODELS["damped_cosine"](), t, y, x_unit="s")
+    d = {q["name"]: (q["value"], q["error"]) for q in r["derived"]}
+    assert d["half period"][0] == pytest.approx(100e-9, abs=3e-9), d
+    pi, err = d["π time for Rabi (the fit's first turn)"]
+    assert abs(pi - 108e-9) < max(3 * err, 2e-9) and err < 5e-9, (pi, err)
+    assert abs(d["π/2 time for Rabi"][0] - 58e-9) < 5e-9, d["π/2 time for Rabi"]
+    a = analyze_curve(t, y, "pg.tau", "counter.contrast", "s", "", protocol="rabi")
+    got = {q["name"]: q for q in a["results"]}
+    assert abs(got["π time (the fit's first turn)"]["num"] - 108e-9) < 4e-9, a["results"]
+    assert "; π time 10" in a["summary"] and "half period (π time)" not in a["summary"], a["summary"]
+
+
+def test_a_rabis_next_step_uses_the_pi_time():
+    """analyze_run's next step said 'Use the half period as the π pulse (and half of it for π/2)'."""
+    from labharness.analysis import analyze_run
+    t, y = rabi(0.0)
+    rows = [{"i": i, "pg.tau": a, "counter.contrast": b} for i, (a, b) in enumerate(zip(t, y))]
+    a = analyze_run(rows, [{"key": "pg.tau", "unit": "s", "kind": "instrument"}],
+                    [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
+                    {"status": "done", "points": len(rows), "protocol": "rabi"})
+    assert a["next"].startswith("Use the π time as the π pulse (and the π/2 time for π/2)"), a["next"]

@@ -277,8 +277,8 @@ def fit(model: str, xs: Sequence[float], ys: Sequence[float], p0: Optional[Seque
     rms = math.sqrt(chi / n) * ys_
     return dict({"model": model, "names": list(names), "values": [float(v) for v in vals],
                  "errors": [float(e) for e in errv], "r2": float(r2), "rms": rms, "on_power": db,
-                 "curve": {"x": grid.tolist(), "y": curve.tolist()}, "_p": list(p), "_norm": (xc, xs_, yc, ys_)},
-                **extra)
+                 "curve": {"x": grid.tolist(), "y": curve.tolist()}, "_p": list(p), "_norm": (xc, xs_, yc, ys_),
+                 "_cov": (np.asarray(sol.cov) * chi / dof).tolist()}, **extra)
 
 
 def _peak_guess(us: Any, vs: Any) -> List[float]:
@@ -488,6 +488,30 @@ def _rises_first(np: Any, y: Any, amplitude: float, noise: float) -> Optional[in
         return None
     near = slice(max(0, k - m), min(n, k + m + 1))   # the extreme itself, as recorded
     return near.start + int(np.nanargmax(sign * y[near]))
+
+
+def _rabi_turn(f: Dict[str, Any], turns: float) -> Tuple[float, Optional[float]]:
+    """A Rabi oscillation's π pulse (turns 1) or π/2 pulse (0.5) in x, from its fit: where the fitted cosine has turned
+    so far since the extreme it starts at nearest no pulse, its phase counted in (fitting.rabi_turn; the half period
+    alone ignored it), with its error from the frequency's and phase's covariance."""
+    from .fitting import rabi_turn
+    _, _, fr, ph, _ = f["_p"]   # normalised: s = (x - x0) / xs_ runs from 0 at the sweep's first x
+    xc, xs_ = f["_norm"][0], f["_norm"][1]
+
+    def at(q: Sequence[float]) -> float:   # cos(2π fr s + ph) is cos(2π |fr| s - ph) for fr < 0
+        return rabi_turn(abs(q[0]) / xs_, q[1] if q[0] >= 0 else -q[1], xc - xs_, turns)
+    value = at((fr, ph))
+    cov = f.get("_cov")
+    if not cov:
+        return value, None
+    grad = []
+    for i, h in ((0, 1e-6 * max(abs(fr), 1e-12)), (1, 1e-6)):
+        q = [fr, ph]
+        q[i] += h
+        grad.append((at(q) - value) / h)
+    c = [[cov[2][2], cov[2][3]], [cov[3][2], cov[3][3]]]
+    var = sum(grad[i] * c[i][j] * grad[j] for i in range(2) for j in range(2))
+    return value, (math.sqrt(var) if math.isfinite(var) and var > 0 else None)
 
 
 def _turns(f: Dict[str, Any], noise: float) -> int:
@@ -1107,10 +1131,13 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         out["summary"] += " (R² %.3f)" % chosen["r2"]
         res("frequency", fr, ef, per)
         res("period", 1 / fr, ef / fr ** 2, x_unit)
-        if timed:   # driven spins: half a period is the pi pulse
-            res("half period (π time)" if protocol == "rabi" else "half period", 0.5 / fr, 0.5 * ef / fr ** 2, x_unit)
-            if protocol == "rabi":
-                out["summary"] += "; half period (π time) %s" % _fmt_pm(0.5 / fr, 0.5 * ef / fr ** 2, x_unit)
+        if timed:
+            res("half period", 0.5 / fr, 0.5 * ef / fr ** 2, x_unit)
+            if protocol == "rabi":   # driven spins: the π pulse where the fitted cosine first turns, its phase counted in
+                tpi, etpi = _rabi_turn(chosen, 1.0)
+                res("π time (the fit's first turn)", tpi, etpi, x_unit)
+                res("π/2 time", *_rabi_turn(chosen, 0.5), x_unit)
+                out["summary"] += "; π time %s (the fit's first turn)" % _fmt_pm(tpi, etpi, x_unit)
         if decays:
             res("decay time τ" if timed else "decay (1/e) over", tau, etau, x_unit)
         res("amplitude", a, ea, y_unit)
@@ -2255,8 +2282,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return "The exponential scale is resolved; next, see how it changes with a second parameter."
     if kind == "oscillation":
         if protocol == "rabi":
-            return ("Use the half period as the π pulse (and half of it for π/2), then run pulsed ODMR or Ramsey "
-                    "with it.")
+            return ("Use the π time as the π pulse (and the π/2 time for π/2), then run pulsed ODMR or Ramsey with "
+                    "it.")
         if protocol == "ramsey":
             return ("Its frequency is the detuning from resonance and its decay gives T2* (fit_run damped_cosine with "
                     "n: 2 for a Gaussian decay).")
