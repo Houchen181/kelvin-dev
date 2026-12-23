@@ -270,6 +270,19 @@ def test_the_envelope_covers_an_output_going_on_only_with_what_it_applies(lab, m
            "project demo), so a person approves it" in card, card
 
 
+def test_a_plans_card_says_why_an_output_the_envelope_covers_asks(lab, make_engine):
+    """The same on a plan's card: vna.rf asked, its line saying only "vna.rf: now off, plan uses on for the run, off at
+    the end", nothing of the -5 dBm it puts on the device, outside the envelope's -90 … -10 dBm."""
+    engine, gate, approver = make_engine([True, False])
+    assert gate.set("vna", "power", -5).ok
+    plan = dict(plan="s21", setup={"vna.rf": "on"}, sweep={"vna.averages": {"values": [1, 2]}},
+                measure=["vna.S21"], after={"vna.rf": "off"})
+    assert engine.run(plan).status == "declined"
+    line = next(i for i in approver.requests[1].items if i.startswith("vna.rf:"))
+    assert line.endswith("; switching vna.rf on applies vna.power -5 dBm, outside the project envelope (vna.power "
+                         "-90 … -10 dBm, project demo)"), line
+
+
 def test_the_envelope_covers_a_shutter_only_with_what_passes_through_it(lab, tmp_path):
     """The same through a shutter: laser.power 20 mW, approved while the shutter was closed and outside the envelope's
     0 … 1 mW, reached the sample as laser.shutter opened "(inside the project envelope)", unasked."""

@@ -1174,6 +1174,10 @@ class SafetyGate:
             if g:
                 bits.append(g)
             bits += self._past_trip(spec, key, away) + self._excites(key, away)
+            if inst.trust == "envelope" and self.envelope is not None:   # why a switch the envelope covers asks: what
+                # it applies (a plan's vna.rf line once said nothing of the -5 dBm it puts on the device)
+                bits += next((self._outside_envelope(inst, spec, key, unsure, asks=False, target=v) for v in away
+                              if self.envelope.covers(key, v) and self._applied_outside(inst, spec, v)), [])
             if forecast is not None:
                 bits += self._interlock_text(key)
             if unsure:
