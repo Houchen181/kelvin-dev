@@ -583,7 +583,8 @@ class Collector:
                 if (spec is None or spec.set_cmd is None or key in touched or isinstance(v, list) or v is None
                         or (isinstance(v, str) and v.startswith("ERROR"))):
                     continue
-                parts.append("%s %s" % (name, self._setting(key, v)))
+                # as read, a reading's figures: a float32's every digit is noise (tc 100.00000149 ms: review)
+                parts.append("%s %s" % (name, self._show(key, v)))
             if parts:
                 out.append((inst, ", ".join(parts)))
         return out

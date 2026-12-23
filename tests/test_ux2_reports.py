@@ -331,3 +331,21 @@ def test_a_run_report_shows_its_settings_as_set_and_the_pulse_sequence_it_played
     assert "mw.frequency 2.86994 GHz" in rt.run_provenance(run_id)
     c = rt._collector()
     assert c._setting("mw.frequency", 2.87e9) == "2.87 GHz" and c._setting("smu.V", 1.0) == "1 V"
+
+
+def test_a_setting_as_found_reads_as_a_reading(tmp_path):
+    """Review: a setting as found is read from the instrument, and every digit of a float32 one (Modbus 'READ 40001
+    float32') is noise: the scan report and run_provenance said 'tc 100.00000149 ms' and 'setpoint 4.19999980927 K'.
+    Only what a plan set keeps every digit (2026-12-22)."""
+    import struct
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+
+    def f32(x):
+        return struct.unpack(">f", struct.pack(">f", x))[0]
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([]), tmp_path / "data")
+    plan = {"setup": {"lockin.amplitude": 0.01}, "measure": ["lockin.X", "tc.T_sample"]}
+    found = dict(rt._collector()._found({"lockin": {"tc": f32(0.1), "frequency": f32(17.78)},
+                                         "tc": {"setpoint": f32(4.2)}}, plan))
+    assert found == {"lockin": "tc 100 ms, frequency 17.78 Hz", "tc": "setpoint 4.2 K"}, found
