@@ -187,6 +187,42 @@ def test_the_queues_dry_run_rehearses_its_scripts_and_says_each_items_time(lab, 
     assert "can't be rehearsed" not in card, card
 
 
+WATCH = """
+from kelvin import lab, record
+import time
+
+def main():
+    k = 0
+    while True:
+        record(k=k, I=lab.get("smu.I"))
+        time.sleep(60)
+        k += 1
+
+main()
+"""
+
+
+def test_the_queues_dry_run_says_a_script_whose_rehearsal_was_stopped_before_it_ended(lab, folder, tmp_path,
+                                                                                    monkeypatch):
+    """A review of F074's fix: a logging script that never ends by itself, its rehearsal stopped when its time ran
+    out, was given as '#1 watchT.py: ~44.8 h' and the queue as taking ~44.8 h, with no word that it would hold the
+    queue all night; run_script's dry_run says 'it ended on Stop'. (Its rehearsal's time cut short for the test.)"""
+    from labharness import scriptrun
+    real = scriptrun.rehearse
+    monkeypatch.setattr(scriptrun, "rehearse", lambda *a, **k: real(*a, **dict(k, seconds=3.0)))
+    write(folder, "watchT.py", WATCH)
+    rt = script_runtime(lab, folder, tmp_path)
+    rt.queue_add("script: watchT.py")
+    rt.queue_add("step: settle\nwait: 30")
+    said = rt.queue_start(dry_run=True)
+    lines = said.splitlines()
+    assert lines[1].startswith("the 2 waiting items would take at least ~"), said
+    line = next(x for x in lines if x.startswith("  #1 watchT.py: "))
+    assert line.startswith("  #1 watchT.py: at least ~") and line.endswith(
+        ": it hadn't ended by itself when its rehearsal was stopped"), said
+    assert "  #2 settle: ~30 s" in lines and "would fail" not in said, said
+
+
 def test_the_queues_dry_run_says_a_reading_that_would_not_settle(tmp_path):
     """Tomás's case (F071): a stabilize window of 5 mK on a thermometer with 2 mK of noise waited its whole hour at
     2 K, 'measured anyway', and nothing said so before the night. The dry run, on the simulated lab, says which
