@@ -323,3 +323,17 @@ def test_a_flat_runs_noise_says_it_is_measured_point_to_point():
     spread = next(r for r in s["results"] if r["name"].startswith("noise (rms, "))
     assert s["kind"] == "steady" and spread["name"] == "noise (rms, about the mean)", s["results"]
     assert spread["num"] == pytest.approx(float(np.std(walk, ddof=1))), spread
+
+# ------------------------------------------------------------------ F062: a transmission resonator (left to decide)
+
+
+def test_the_notch_models_note_on_a_transmission_peak_says_what_lorentzian_gives(rt):
+    """Priya: the notch model failed on her transmission peak with the note 'fit lorentzian', which gives only the
+    loaded Q, and she worked out the photon number by hand. Whether Kelvin gets a transmission resonator's model is
+    the owner's to decide; the note now says what lorentzian gives and what Kelvin has no model of."""
+    out = rt.run("plan: vna\nsetup: {vna.rf: on, vna.power: -20, vna.f_start: 3.995e9, vna.f_stop: 4.005e9, "
+                 "vna.points: 401}\nmeasure: [vna.S21]")
+    run = re.search(r"run (\S+) done", out).group(1)
+    _, text = datatools.fit_run(rt, run, "resonator", y="vna.S21", keep=False)
+    assert "a transmission peak: fit lorentzian, whose FWHM on the linear power gives the loaded Q only" in text, text
+    assert "no model of a transmission resonator's internal and coupling Q" in text and "photon number" in text, text

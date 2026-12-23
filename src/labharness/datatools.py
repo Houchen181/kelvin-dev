@@ -318,7 +318,9 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         raise ToolError(str(e))
     if key == "resonator" and result.get("failed") and _rises(np, np.abs(yv)):
         notes.append("the notch model is for a dip in S21 (a resonator beside the line); this trace rises at its "
-                     "resonance, a transmission peak: fit lorentzian")
+                     "resonance, a transmission peak: fit lorentzian, whose FWHM on the linear power gives the "
+                     "loaded Q only (Kelvin has no model of a transmission resonator's internal and coupling Q, which "
+                     "need its transmission at resonance calibrated, nor of its photon number)")
     what = "%s vs %s" % (yn, xn)
     lines = (["%s:" % src.run_id] if src else []) + fitting.fit_text(result, what) + ["note: " + n for n in notes]
     if keep is None and src is not None and result.get("failed"):
