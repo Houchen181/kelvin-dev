@@ -261,7 +261,8 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     (a name, agent, human, phone...); kinds: groups (approvals, stops, runs, settings, alarms, lab, people,
     computer) or event types, comma-separated. hidden(event): unshared work the reader may not see, left out and
     counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
-    kinds asks for settings: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22)."""
+    kinds asks for settings alone: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22), and
+    asking for approvals, stops, lab, people and settings gave her 118 events, most of them one sweep's steps."""
     from .agent.runtime import event_line
     now = now or datetime.now()
     t0 = when(since, now) or now - timedelta(hours=24)
@@ -290,7 +291,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         t0.strftime("%Y-%m-%d %H:%M"), t1.strftime("%Y-%m-%d %H:%M"), ", by %s" % who if needle else "",
         ", %s" % kinds if wanted else "", len(picked), "" if len(picked) == 1 else "s")
     limit = max(1, min(int(limit or 60), 400))
-    groups = _steps_together(picked) if not wanted & {"command"} else [[e] for e in picked]
+    groups = _steps_together(picked) if wanted != {"command"} else [[e] for e in picked]
     shown = groups[-limit:]
     lines = [head]
     if left:

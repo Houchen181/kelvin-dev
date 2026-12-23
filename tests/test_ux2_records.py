@@ -245,3 +245,17 @@ def test_a_notebook_entry_may_cite_a_result_as_its_report_prints_it():
     assert numbercheck.check("R 950 GΩ", [fit])["missing"] == []
     assert numbercheck.check("R 950 GΩ", [dict(fit, errors=[0.0])])["missing"] == ["950 GΩ"]
     assert numbercheck.check("1500 K", [{"T": 1523.0}])["missing"] == ["1500 K"]   # a bare value still as written
+
+
+# ------------------------------------------------------------------ F134: who approved what, in a few lines
+
+def test_activity_keeps_a_sweeps_steps_one_line_unless_settings_alone_are_asked(rt):
+    """Adeyemi: activity with kinds 'approvals,stops,lab,people,settings' gave 118 events, most of them a gate
+    sweep's steps ('plan:gate_sweep_D7: smu.V 50 mV → 100 mV, 1 s (plan approval)'), around who approved what."""
+    assert "done" in rt.run("plan: gate\nsweep: {smu.V: {from: 0, to: 0.5, step: 0.1}}\nmeasure: [smu.I]\n")
+    mixed = rt.activity(since="today", kinds="approvals,stops,lab,people,settings")
+    steps = [line for line in mixed.splitlines() if "smu.V" in line and "→" in line and "plan:gate" in line]
+    assert len(steps) == 1 and "smu.V 0 V → 500 mV in 5 steps" in steps[0], mixed
+    assert any("Run plan gate:" in line and "approved; asked by agent" in line for line in mixed.splitlines()), mixed
+    every = rt.activity(since="today", kinds="settings")
+    assert len([line for line in every.splitlines() if "plan:gate: smu.V" in line and "→" in line]) == 5, every
