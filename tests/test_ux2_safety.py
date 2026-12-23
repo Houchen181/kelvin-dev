@@ -2,6 +2,9 @@
 round): a leakage guard blind at a compliance no higher than it, a laser's guard never read while a set point warmed
 the sample, cards that named the wrong trigger point or dropped an on_abort step, a ramp's own rates taken for a lost
 level, an envelope that let an output go on into a level it doesn't cover, and what a card leaves unsaid."""
+import time
+from datetime import datetime
+
 import pytest
 
 from labharness import ScriptedApprover
@@ -85,7 +88,8 @@ def test_auto_mode_leaves_a_move_back_past_a_trip_point_to_a_person(lab, make_ga
     """Short of where the drive tripped, its card says nothing of it; back past it, auto mode doesn't cover the move,
     even inside auto mode's own range (smu.V ±5 V here)."""
     gate, approver = make_gate([True, True, True])
-    gate._trip_points["smu.V"] = (3.05, "|smu.I| = 10.01 nA > 1 nA", "20:02")
+    at_20_02 = datetime.now().replace(hour=20, minute=2).timestamp()
+    gate._trip_points["smu.V"] = (3.05, "|smu.I| = 10.01 nA > 1 nA", at_20_02)
     assert gate.set("smu", "output", True).ok and gate.set("smu", "V", 2).ok
     assert "tripped its guard" not in str(approver.requests[1])
     gate.auto = True
@@ -93,6 +97,61 @@ def test_auto_mode_leaves_a_move_back_past_a_trip_point_to_a_person(lab, make_ga
     card = str(approver.requests[2])
     assert "smu.V 4 V is at or past 3.05 V, where it tripped its guard at 20:02" in card, card
     assert "Auto mode does not cover this: it goes back to where smu.V tripped its guard" in card, card
+
+
+def test_a_trip_another_drive_set_off_is_no_trip_point(lab, make_gate):
+    """laser.power tripped at 2 mW as tc.setpoint warmed the sample past 20 K. Cooled to 5 K, the card for laser.power
+    2 mW said "it would go through there again", false at 5 K; auto mode would have left every such move to a person."""
+    gate, approver = make_gate([True] * 8)
+    for instr, param, value in (("laser", "emission", True), ("laser", "power", 2), ("tc", "heater_range", "high")):
+        assert gate.set(instr, param, value).ok
+    r = gate.set("tc", "setpoint", 30)
+    assert r.action == "tripped" and r.message.startswith("laser.power tripped at 2 mW"), r.message
+    assert gate.set("tc", "setpoint", 5).ok
+    assert gate.set("laser", "emission", True).ok and gate.set("laser", "power", 2).ok
+    assert not gate._trip_points and "tripped its guard" not in str(approver.requests[-1]), approver.requests[-1]
+
+
+def test_a_guard_that_cannot_be_read_is_no_trip_point(lab, make_gate, monkeypatch):
+    """A single smu.I read timeout tripped smu.V, and every smu.V at or past that level asked a person after it, auto
+    mode's own range too, until Kelvin restarted: the level never tripped anything."""
+    gate, approver = make_gate([True, True])
+    assert gate.set("smu", "output", True).ok
+    real = lab.read
+
+    def read(instr, param, *a, **k):
+        if (instr, param) == ("smu", "I") and lab.instrument("smu")._last.get("V", 0) > 1:
+            raise TimeoutError("smu did not answer")
+        return real(instr, param, *a, **k)
+    monkeypatch.setattr(lab, "read", read)
+    r = gate.set("smu", "V", 3)
+    assert r.action == "tripped" and "smu.I can't be read (smu did not answer)" in r.message, r.message
+    assert not gate._trip_points
+
+
+def test_where_a_drive_tripped_goes_with_the_sample_a_person_takes_out(tmp_path):
+    """Nothing cleared where a drive tripped: not mounting another sample, nor an unlock with one. An agent's mount
+    keeps it (auto mode leaves a move back there to a person); a person's clears it."""
+    rt = runtime(tmp_path)
+    rt.gate._trip_points["smu.V"] = (3.05, "|smu.I| = 10.01 nA > 1 nA", time.time())
+    rt.mount(None, {"id": "D1", "name": "D1"}, by="agent")
+    assert "smu.V" in rt.gate._trip_points
+    rt.mount(None, {"id": "D2", "name": "D2"}, by="human")
+    assert not rt.gate._trip_points
+
+
+def test_a_trip_point_from_another_day_says_its_date(lab, make_gate):
+    """Its time was HH:MM alone, so a trip from days ago read as today's. A lab switched (take_over) keeps it, as the
+    sample stays."""
+    old, _ = make_gate()
+    days_ago = time.time() - 3 * 86400
+    old._trip_points["smu.V"] = (3.05, "|smu.I| = 10.01 nA > 1 nA", days_ago)
+    gate, approver = make_gate([True, True])
+    gate.take_over(old)
+    assert gate.set("smu", "output", True).ok and gate.set("smu", "V", 4).ok
+    card = str(approver.requests[1])
+    assert "smu.V 4 V is at or past 3.05 V, where it tripped its guard at %s (|smu.I|" % time.strftime(
+        "%Y-%m-%d %H:%M", time.localtime(days_ago)) in card, card
 
 
 # ------------------------------------------------------------------- F007, F017: a guard read whichever drive moves
@@ -425,6 +484,8 @@ def test_a_set_point_that_got_there_is_not_said(tmp_path):
     "smu.V 0 V → 13 V; ramp 0.5 V/s (~30 s)",
     "smu.V 13 V is at or past 12.05 V, where it tripped its guard at 20:02 (|smu.I| = 10.01 nA > 1 nA): it would go "
     "through there again",
+    "smu.V 13 V is at or past 12.05 V, where it tripped its guard at 2026-12-19 20:02 (|smu.I| = 10.01 nA > 1 nA): it "
+    "would go through there again",
     "laser.shutter: now closed, plan uses open; laser.emission is on, so laser.power 2 mW reaches the sample",
     "At the end everything it changed is back at safe: laser.shutter closed; as before the plan, still on: "
     "laser.emission on, laser.power 2 mW",

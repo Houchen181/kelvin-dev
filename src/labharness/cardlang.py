@@ -110,7 +110,8 @@ _ZH_PARTS = _rules([
      r"too", "{1} 为 {2}，不高于保护的 {3}，会把 {4} 限在那里：读数达到 {5} 也会触发保护"),
     (_K + r" set to (.+?) by the run, no higher than the guard's (.+?), holds " + _K + r" there: a reading at (.+) "
      r"trips the guard too", "{1} 由运行设为 {2}，不高于保护的 {3}，会把 {4} 限在那里：读数达到 {5} 也会触发保护"),
-    (_K + r" (.+?) is at or past (.+?), where it tripped its guard at (\S+) \((.+)\): it would go through there again",
+    (_K + r" (.+?) is at or past (.+?), where it tripped its guard at (\S+(?: \S+)?) \((.+)\): it would go through "
+     r"there again",
      "{1} {2} 达到或超过 {3}，即它在 {4} 触发保护之处（{5}）：会再次经过那里"),
     (r"it goes back to where " + _K + r" tripped its guard, which a person approves", "它会回到 {1} 触发保护之处，须由人批准"),
     (r"through the measurement chain on record, that is (.+?) rms through the sample \((.+)\)",

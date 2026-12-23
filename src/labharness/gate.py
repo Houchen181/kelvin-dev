@@ -412,6 +412,16 @@ def _clock(when: Optional[float]) -> str:
     return time.strftime("%H:%M", time.localtime(when)) if when is not None else ""
 
 
+def _day_clock(when: float) -> str:
+    """HH:MM today, with its date on another day (a trip from days ago once read as today's)."""
+    t = time.localtime(when)
+    return time.strftime("%H:%M" if t[:3] == time.localtime()[:3] else "%Y-%m-%d %H:%M", t)
+
+
+def _number(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
 # how a request Kelvin would approve itself says, among its items, why a person answers it instead (auto_simple)
 NOT_ITSELF = "Not approved by Kelvin itself: "
 
@@ -488,8 +498,9 @@ class SafetyGate:
         self._stop_gen = 0
         self.stop_reason = ""   # why the latest stop came, when not from a person (an interlock): said with its result
         self.trip_count = 0     # guard trips so far: an item that trips one pauses the queue, whatever on_error says
-        # where each drive last tripped its guard: (at, why, when), for the cards of moves back there (_past_trip)
-        self._trip_points: Dict[str, Tuple[Any, str, str]] = {}
+        # where each drive's own move last tripped its guard: (at, why, when: time.time()), for the cards of moves back
+        # there (_past_trip); the sample's, so they go with it (forget_trip_points)
+        self._trip_points: Dict[str, Tuple[Any, str, float]] = {}
         # excitation_words(key, value): what that level of the measurement chain's excitation drives through the
         # sample, in words for its card ("" when the chain on record doesn't name it). The runtime sets it; None here
         self.excitation_words: Optional[Callable[[str, Any], str]] = None
@@ -829,12 +840,17 @@ class SafetyGate:
         behind a Stop, a paused queue's next item, the queue's count of trips) reads this gate from now on: a gate
         that started again at 0 once took a Stop pressed that morning for one pressed now ("stopped before it
         started"), and forgot what the queue's card had approved. Approval mode is not carried: a new lab starts in
-        ask mode."""
+        ask mode. Where drives tripped their guards is carried too, as the sample stays."""
         self._stop_gen = max(self._stop_gen, old._stop_gen)
         self.stop_reason = old.stop_reason
         self.trip_count = max(self.trip_count, old.trip_count)
         self.queue_actions = old.queue_actions
         self.excitation_words = old.excitation_words
+        self._trip_points = dict(old._trip_points)
+
+    def forget_trip_points(self) -> None:
+        """Another sample is in the setup (mounted, or none): where the last one's drives tripped says nothing of it."""
+        self._trip_points.clear()
 
     # ------------------------------------------------------------------ auto mode
 
@@ -2492,7 +2508,7 @@ class SafetyGate:
             if (now is not None and spec.distance(now) == 0) or (switch is not None and state is not None
                                                                  and switch.distance(state) == 0):
                 continue
-            return self._tripped(inst, spec, now, trip)
+            return self._tripped(inst, spec, now, trip, own=False)
         return None
 
     def _watchers(self, inst: Instrument, spec: ParamSpec) -> List[str]:
@@ -2503,7 +2519,9 @@ class SafetyGate:
             "%s.%s" % (name, d.name) for name, other in self.lab.instruments.items() for d in other.card.drives
             if any(g.key in feeds for g in other.guards(d.name))})
 
-    def _tripped(self, inst: Instrument, spec: ParamSpec, at: Any, trip: Tuple[Guard, Any]) -> Result:
+    def _tripped(self, inst: Instrument, spec: ParamSpec, at: Any, trip: Tuple[Guard, Any], own: bool = True) -> Result:
+        """own: its own move tripped it, at that level; not another drive's (a set point warming the sample under a
+        laser at 2 mW), whose level then says nothing of where the drive itself trips (_trip_points)."""
         g, val = trip
         key = "%s.%s" % (inst.name, spec.name)
         gspec = self.lab.instruments[g.instr].spec(g.param)
@@ -2529,8 +2547,10 @@ class SafetyGate:
             end = self._cut(inst, spec, at)[1]
         msg = "%s tripped at %s: %s; %s" % (key, spec.show(at), detail, end)
         self.trip_count += 1
-        if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at):
-            self._trip_points[key] = (at, detail, time.strftime("%H:%M"))
+        # where its level tripped its guard: a guard reading that couldn't be read, or wasn't a number, says nothing of
+        # the level (one read timeout once left every smu.V ≥ 3 V to a person until Kelvin restarted)
+        if own and _number(at) and _number(val):
+            self._trip_points[key] = (at, detail, time.time())
         self.log.write("trip", by=self._who(), target=key, at=at, guard=g.key,
                        reading=val if not isinstance(val, Exception) else str(val), message=msg)
         # an alarm that stays until a person says Got it: a gate's leakage trip in the night went into the record and
@@ -2566,7 +2586,7 @@ class SafetyGate:
             return []
         far = max(past, key=lambda v: abs(v - spec.safe))
         return ["%s %s is at or past %s, where it tripped its guard at %s (%s): it would go through there again"
-                % (key, spec.show(far), spec.show(at), when, why)]
+                % (key, spec.show(far), spec.show(at), _day_clock(when), why)]
 
     def _applied_by(self, inst: Instrument, switch: ParamSpec) -> List[ParamSpec]:
         """The levels this switch applies to the sample: those it enables, and those that name it (applies_when). Not

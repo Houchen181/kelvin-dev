@@ -4740,7 +4740,12 @@ class LabRuntime:
         instruments ("caps" in the answer says what was written). The watches made for the sample it replaces end
         ("watches" in the answer says which)."""
         info = self.project_info(project)
-        ended = self._end_sample_watches(by) if (self.mounted or {}).get("device") != device.get("id") else []
+        other = (self.mounted or {}).get("device") != device.get("id")
+        ended = self._end_sample_watches(by) if other else []
+        # where the last sample's drives tripped their guards says nothing of this one; only a person's word clears it,
+        # never an agent's mount (auto mode leaves a move back there to a person)
+        if other and by.startswith("human"):
+            self.gate.forget_trip_points()
         self.mounted = {"project": project or None, "project_name": info.get("name") or "General",
                         "device": device.get("id"), "device_name": device.get("name"),
                         "since": datetime.now().isoformat(timespec="seconds"), "by": by,
@@ -4773,6 +4778,8 @@ class LabRuntime:
     def unmount(self, by: str = "human") -> List[str]:
         """Nothing is mounted now. The watches made for the sample that was end with it: lines saying which."""
         ended = self._end_sample_watches(by)
+        if by.startswith("human"):   # as mount: a person's word that the sample is out
+            self.gate.forget_trip_points()
         if self.mounted:
             self.gate.log.write("unmount", by=by, device=self.mounted.get("device_name"),
                                 project=self.mounted.get("project_name"))
