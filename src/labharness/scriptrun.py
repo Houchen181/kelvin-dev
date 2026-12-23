@@ -2418,6 +2418,7 @@ def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[st
 
 class _Declines(Approver):
     """While a script's run stops: its own clean-up may bring drives toward safe, never away (nobody is asked)."""
+    shows = False   # its declines are Kelvin's, never shown: the record says so (gate.ask)
 
     def __init__(self, why: str):
         self.why = why

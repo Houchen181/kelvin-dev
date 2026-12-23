@@ -177,18 +177,20 @@ def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dic
             "started it" if own else "covered it", _ask(queue))))
     for e in events:
         wall = str(e.get("wall", ""))
-        if not (t0 <= wall <= t1) or e.get("type") not in RUN_EVENTS:
-            continue
+        if not (t0 <= wall <= t1) or e.get("type") not in RUN_EVENTS or e is own or e is queue:
+            continue   # its own card and its queue's once listed again as asked while it ran (Alex, 2026-12-22)
         out.append((wall, _ask(e) if e.get("type") == "ask" else _who(e) + event_line(e)[9:]))
     return ["%s %s" % (_when(w)[11:], text) for w, text in sorted(out, key=lambda x: x[0])]
 
 
 def _ask(e: Dict[str, Any]) -> str:
-    first = str(e.get("request", "")).splitlines()[0] if e.get("request") else "?"
-    note = str(e.get("note") or "")
-    said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer"), " (%s)" % note if note
-                                                                       else "")
-    return "%s: %s; asked by %s" % (first, said, e.get("by") or "?")
+    """A card as the record keeps it: its title and what it asked where the title says no more (gate.card_said: a
+    drive change's change, without its ramp and guard; a stopped plan's on_abort once read 'asks: change smu?' alone:
+    Sam, 2026-12-22), its answer and who asked."""
+    from .gate import answer_said, card_said
+    title, item = card_said(e.get("request")) if e.get("request") else ("?", "")
+    item = item.split("; ")[0]   # a raw command's own ;-chain stays whole
+    return "%s%s: %s; asked by %s" % (title, " " + item if item else "", answer_said(e), e.get("by") or "?")
 
 
 def _who(e: Dict[str, Any]) -> str:

@@ -34,7 +34,8 @@ from .. import frames, pulses
 from ..cards import ParamSpec, num, plot_points, thin, trace_x
 from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
-from ..gate import DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, asked_because, card_said, reading_away
+from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
+                    reading_away)
 from ..instrument import briefly, ended_by
 from ..lab import Lab
 from ..lablock import HELD, LabLock
@@ -262,10 +263,7 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
             what = title[:title.index(DRIVE_CHANGE)] + item
         else:
             what = "%s %s" % (title, item) if item else title
-        note = str(e.get("note") or "")
-        said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer"), " (%s)" % note if note
-                                                                           else "")
-        return "%s %s (asked by %s): %s" % (t, said, e.get("by") or "?", what)
+        return "%s %s (asked by %s): %s" % (t, answer_said(e), e.get("by") or "?", what)
     elif kind == "answer":
         from .approval import who_text
         text = "%s %s: %s" % (who_text({"account": e.get("account"), "channel": e.get("channel"),

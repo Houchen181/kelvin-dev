@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import yaml
 
 from ..cards import ParamSpec, num, si, trace_x
-from ..gate import card_said
+from ..gate import answer_said, card_said
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table
 from .model import Report, RunPart
@@ -204,11 +204,8 @@ class Collector:
     def _line(self, e: Dict[str, Any]) -> Tuple[str, str]:
         if e.get("type") == "ask":   # its title, and what it asked where the title says no more (a drive change's
             title, item = card_said(e.get("request"))   # change, a raw command): its note, who answered and when
-            first = title + (" " + item.split(";")[0] if item else "")
-            note = str(e.get("note") or "")
-            said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (
-                e.get("answer", "asked"), " (%s)" % note if note else "")
-            return str(e.get("wall", ""))[11:19], "%s: %s (asked by %s)" % (first, said, e.get("by") or "?")
+            first = title + (" " + item.split("; ")[0] if item else "")   # a raw command's ;-chain stays whole
+            return str(e.get("wall", ""))[11:19], "%s: %s (asked by %s)" % (first, answer_said(e), e.get("by") or "?")
         text = self.event_line(e)
         return text[:8], text[9:]
 

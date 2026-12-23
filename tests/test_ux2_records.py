@@ -108,3 +108,71 @@ def test_a_reading_a_plans_setup_changed_is_no_condition_read_before_it():
     assert engine.drifted(plan, held, start, end, False) == {"magnet.B_actual": "0 T → 2 mT"}
     after = load_plan("plan: f\nsweep: {smu.V: {from: 0, to: 1, step: 1}}\nmeasure: [smu.I]\nafter: {magnet.B: 0}\n")
     assert engine.drifted(after, held, start, end, False) == {}   # its after: may have moved it
+
+
+# ------------------------------------------------------------------ F037, F069: what a stopped plan's on_abort asked
+
+PUSH = ("plan: push_the_gate_again\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 10, to: 14, step: 0.25}}\n"
+        "settle: 2\nmeasure: [smu.I]\nafter: {smu.V: 0, smu.output: off}\non_abort: {smu.output: on, smu.V: 13}\n")
+
+
+def test_an_on_abort_card_is_recorded_with_what_it_asked(rt):
+    """Sam: after a trip, run_provenance said 'After plan push_the_gate_again stopped, its on_abort asks: change
+    smu?: approved' and report.pdf '... asks for:: approved (asked by agent)', the values it set lost; the event log
+    the same."""
+    from labharness.agent.runtime import event_line
+    from labharness.gate import card_said
+    said = rt.run(PUSH)
+    assert "aborted" in said, said
+    run = run_id(said)
+    text = rt.run_provenance(run)
+    lines = [line for line in text.splitlines() if "its on_abort asks" in line]
+    assert len(lines) == 2 and any("change smu? smu.V 0 V → 13 V: approved; asked by agent" in line for line in lines) \
+        and any("change smu? smu.output off → on: approved" in line for line in lines), text
+    part = rt._collector().run(run, rt.gate.log.events())
+    asked = [t for _, t in part.events if "on_abort asks" in t]
+    assert "After plan push_the_gate_again stopped, its on_abort asks: change smu? smu.V 0 V → 13 V: approved (asked " \
+           "by agent)" in asked and not any("asks for:" in t for t in asked), asked
+    logged = [event_line(e) for e in rt.gate.log.events()
+              if e.get("type") == "ask" and "its on_abort asks" in e["request"]]
+    assert len(logged) == 2 and all("asks for:" not in line and ("→ 13 V" in line or "off → on" in line)
+                                    for line in logged), logged
+    assert card_said("Send raw command?\n  - smu: OUTP ON") == ("Send raw command?", "smu: OUTP ON")
+
+
+# ------------------------------------------------------------------ F076: a run's own card once, and unshown declines
+
+def test_a_scripts_own_card_is_listed_once_and_a_decline_nobody_saw_says_so():
+    """Alex: run_provenance of his script listed '20:00:39 its approval: Run script iv_gate_v2.py?' and then the same
+    card again (it was asked in the run's first millisecond), and the drive changes declined as the run stopped, which
+    nobody saw, as 'Approve drive change on smu?: declined ... asked by agent'."""
+    from labharness import provenance
+    own = {"type": "ask", "wall": "2026-12-22T20:00:39.925", "by": "agent", "answer": "approved",
+           "request": "Run script iv_gate_v2.py?\n  - iv_gate_v2.py runs with this computer's Python"}
+    unshown = {"type": "ask", "wall": "2026-12-22T20:00:40.196", "by": "agent", "answer": "declined", "unshown": True,
+               "note": "the script's run is stopping (raw 'SOUR:VOLT 9' → declined: smu.V stays 0 V)",
+               "request": "Approve drive change on smu?\n  - smu.V 0 V → 8 V; ramp 0.5 V/s (~16 s)"}
+    meta = {"plan": "iv_gate_v2.py", "script": "C:/lab/iv_gate_v2.py", "started": "2026-12-22T20:00:39.925",
+            "finished": "2026-12-22T20:00:40.434"}
+    lines = provenance._run_events(meta, {}, [own, unshown])
+    assert lines == ["20:00:39 its approval: Run script iv_gate_v2.py?: approved; asked by agent",
+                     "20:00:40 Approve drive change on smu? smu.V 0 V → 8 V: declined, never shown to anyone (the "
+                     "script's run is stopping (raw 'SOUR:VOLT 9' → declined: smu.V stays 0 V)); asked by agent"], lines
+
+
+def test_the_gate_records_a_decline_it_never_showed():
+    """The gate's side of Alex's case: a card declined as the script's run stopped, or as a Stop landed, is logged
+    unshown; a person's own no is not."""
+    from labharness import SafetyGate, ScriptedApprover
+    from labharness.gate import ApprovalRequest
+    from labharness.scriptrun import _Declines
+    from simlab import build_virtual_lab
+    gate = SafetyGate(build_virtual_lab(seed=1), ScriptedApprover([False]))
+    assert not gate.ask(ApprovalRequest("Approve drive change on smu?", ["smu.V 0 V → 1 V"]))
+    gate.approver = _Declines("the script's run is stopping")
+    assert not gate.ask(ApprovalRequest("Approve drive change on smu?", ["smu.V 0 V → 2 V"]))
+    with gate.work_since(gate.stop_generation):
+        gate.request_abort()
+        assert not gate.ask(ApprovalRequest("Approve drive change on smu?", ["smu.V 0 V → 3 V"]))
+    asks = [e for e in gate.log.events() if e.get("type") == "ask"]
+    assert [bool(e.get("unshown")) for e in asks] == [False, True, True], asks

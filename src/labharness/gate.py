@@ -79,8 +79,21 @@ def card_said(request: Any) -> Tuple[str, str]:
     title = lines[0] if lines else ""
     if len(lines) < 2 or title.startswith(SAYS_ITSELF):
         return title, ""
-    first = lines[1]
-    return title, (first[4:] if first.startswith("  - ") else first.strip())
+    items = [line[4:] if line.startswith("  - ") else line.strip() for line in lines[1:]]
+    if len(items) > 1 and items[0].endswith(":"):   # the line saying why it asks (asking_for), then what: a stopped
+        return title, items[1]                       # plan's on_abort card read "...asks for:" alone (Sam, 2026-12-22)
+    return title, items[0]
+
+
+def answer_said(e: Dict[str, Any]) -> str:
+    """A card's answer as the record says it: approved, declined, auto-approved, with its note; a card declined
+    without being shown (a Stop as it was asked, a script's run stopping) says so: such declines read as a person's
+    (Alex, 2026-12-22)."""
+    note = str(e.get("note") or "")
+    if e.get("unshown"):
+        return "%s, never shown to anyone%s" % (e.get("answer") or "declined", " (%s)" % note if note else "")
+    return note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer") or "asked",
+                                                                         " (%s)" % note if note else "")
 
 
 class Approver:
@@ -1015,11 +1028,13 @@ class SafetyGate:
         if since is not None and self.stop_generation != since:   # a Stop came while it was prepared: never shown
             request.note = request.note or "%s while it was being asked" % (   # a watch's or an interlock's stop
                 "it was " + self.stop_words() if self.stop_reason else "a person pressed Stop")   # is never a person's
-            self.log.write("ask", by=self._who(), request=str(request), answer="declined", note=request.note)
+            self.log.write("ask", by=self._who(), request=str(request), answer="declined", note=request.note,
+                           unshown=True)
             return False
         answer = bool(self.approver.approve(request))
+        unshown = not answer and getattr(self.approver, "shows", True) is False   # declined by Kelvin, nobody asked
         self.log.write("ask", by=self._who(), request=str(request), answer="approved" if answer else "declined",
-                       note=request.note or None)
+                       note=request.note or None, **({"unshown": True} if unshown else {}))
         return answer
 
     @contextmanager
