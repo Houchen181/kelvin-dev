@@ -319,13 +319,16 @@ def test_F034_F066_labels_that_name_their_unit_are_kept_as_given(rt, tmp_path, d
 
 def test_F072_an_x_label_with_its_unit_is_not_given_it_twice(rt, tmp_path):
     """Ngozi (F072): x_label 'T (K)' drew 'T (K) (K)' in the PNG, PDF and SVG; 'R / R(2 K)' holds a number in its
-    bracket, so it is no unit."""
+    bracket, so it is no unit: the values' own is said after it, once (rt.r / 102 is in Ω by its column, a number
+    being a pure number; a ratio of columns has none)."""
     table = "T (K),R (Ohm)\n" + "".join("%d,%.1f\n" % (t, 100 + t) for t in range(2, 40))
     run = imported(rt, tmp_path, "rt.csv", table)
     _, text = datatools.plot_runs(rt, [{"run": run, "x": "temperature", "y": "rt.r / 102"}], x_label="T (K)",
                                   y_label="R / R(2 K)", formats=["png", "svg"])
-    # a bracket of the person's own is their word on the unit: kept as given, never "(Ω)" added to a ratio
-    assert text.startswith("Plot: R / R(2 K) vs T (K);") and "(K) (K)" not in text, text
+    assert text.startswith("Plot: R / R(2 K) (Ω) vs T (K);") and "(K) (K)" not in text, text
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "temperature", "y": "rt.r / interp(2, temperature, rt.r)"}],
+                                  x_label="T (K)", y_label="R / R(2 K)")
+    assert text.startswith("Plot: R / R(2 K) vs T (K);"), text
     # a column's or an expression's own name still gets its unit: it is no label anyone gave
     assert plotting.axis([1, 2], "V", "abs(lockin.X)", False).title == "abs(lockin.X) (V)"
     assert units.label_unit("R / R(2 K)") is None and units.label_unit("T (K)") == "K"
@@ -463,3 +466,210 @@ def test_F124_the_number_check_reads_ranges_and_spans_in_words():
     assert numbercheck.check("S21 at -40 dBm over 4 MHz with 50 averages", [plan, {"power": -40}])["missing"] == []
     assert numbercheck.check("S21 over 7 MHz", [plan])["missing"] == ["7 MHz"]   # a span nobody swept
     assert numbercheck.check("from -80 to -20 dBm", [{"sweep": {"from": -80, "to": -20}}])["missing"] == []
+
+
+# ------------------------------------------------------------------ the review of 0.3.61, one test each
+
+def lockin_run(rt):
+    """A lock-in's X in V (about 5 µV), its phase in deg and a counter's rate in counts/s, against smu.V."""
+    run_id = "20261223-120000-lk"
+    rec = RunRecord(run_id, rt.runs.home / run_id, {"plan": "lk"}, "op")
+    rec.set_columns({"axes": [{"key": "smu.V", "unit": "V"}],
+                     "measures": [{"key": "lockin.X", "unit": "V"}, {"key": "lockin.theta", "unit": "deg"},
+                                  {"key": "ctr.rate", "unit": "counts/s"}, {"key": "smu.I", "unit": "A"},
+                                  {"key": "dx", "unit": "uV"}]})
+    for i in range(11):
+        rec.add({"i": i, "t": float(i), "smu.V": 0.1 * i, "lockin.X": 5e-6 + 1e-7 * i, "lockin.theta": 10.0 + i,
+                 "ctr.rate": 25000.0 + 100 * i, "smu.I": 1e-6 * i, "dx": 0.2})
+    rec.finish(status="done", points=11)
+    return run_id
+
+
+def y_axis(fig):
+    p = fig.panels[0]
+    return plotting.axis([v for c in p.curves for v in c.ys], p.y_unit, p.y_label, False, fixed=p.y_fixed,
+                         given=p.y_given)
+
+
+def test_review_a_label_whose_bracket_names_no_unit_gets_the_values_unit(rt, drawn):
+    """The review (high): 'Signal (uV rms)', 'X (lock-in)' and 'Count rate (kcps)' drew raw volts and counts/s under
+    the person's words, no unit anywhere (0.3.60 added the unit and rescaled). A bracket naming a unit, with a word
+    after it or before a bracket of words, is the axis's unit; any other gets the values' own after it."""
+    run = lockin_run(rt)
+    for label, y, title, top in (("Signal (uV rms)", "lockin.X", "Signal (uV rms)", 6.0),
+                                 ("X (lock-in)", "lockin.X", "X (lock-in) (µV)", 6.0),
+                                 ("Resistance (sample A)", "lockin.X", "Resistance (sample A) (µV)", 6.0),
+                                 ("Voltage (mV) [lock-in]", "lockin.X", "Voltage (mV) [lock-in]", 0.006),
+                                 ("Count rate (kcps)", "ctr.rate", "Count rate (kcps)", 26.0)):
+        _, text = datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": y}], y_label=label)
+        ax = y_axis(drawn[-1])
+        assert ax.title == title, (label, ax.title)
+        assert max(float(t) for t in ax.labels) == pytest.approx(top), (label, ax.labels)
+        assert text.startswith("Plot: %s vs" % title), text
+    # run_python's plot draws a run's column under a label the same way (plotting.axis)
+    assert plotting.axis([5e-6, 6e-6], "V", "X (lock-in)", False, given=True).title == "X (lock-in) (µV)"
+    assert units.label_unit("Signal (uV rms)") == "uV" and units.label_unit("Voltage (mV) [lock-in]") == "mV"
+
+
+def test_review_a_label_in_another_spelling_of_the_values_unit_draws_them(rt, drawn):
+    """The review: 'Phase (°)' on a lock-in's phase in deg, 'Count rate (cps)' and 'Intensity (a.u.)' on counts/s were
+    refused as units of another kind, talking of gains; 'I(V)' names its argument, not the unit of a current."""
+    run = lockin_run(rt)
+    assert units.same("deg", "°") and units.same("counts/s", "cps") and units.factor("kcps", "counts/s") == 1e3
+    for label, y, title, top in (("Phase (°)", "lockin.theta", "Phase (°)", 20.0),
+                                 ("Count rate (cps)", "ctr.rate", "Count rate (cps)", 26000.0),
+                                 ("Intensity (a.u.)", "ctr.rate", "Intensity (a.u.)", 26000.0),   # as they are
+                                 ("I(V)", "smu.I", "I(V) (µA)", 10.0)):
+        datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": y}], y_label=label)
+        ax = y_axis(drawn[-1])
+        assert ax.title == title, (label, ax.title)
+        assert max(float(t) for t in ax.labels) == pytest.approx(top), (label, ax.labels)
+    # a label naming another unit of the kind asked is still refused, never drawn wrong
+    with pytest.raises(datatools.ToolError, match="y_label says mV but lockin.X is asked in uV"):
+        datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": "lockin.X", "unit": "uV"}], y_label="X (mV)")
+
+
+def test_review_a_figure_kept_by_0360_with_keys_it_took_no_notice_of_is_drawn_again(rt):
+    """The review: a figure 0.3.60 kept with a curve's color and marker (keys it ignored), 'row' on a column or 'x' on
+    a trace in its record, was 'not rebuilt: a curve takes run, x, y, …'. Drawn again, they are left out and said;
+    a new figure is still refused them."""
+    import json
+    from pathlib import Path
+    run = lockin_run(rt)
+    powers = ran(rt, POWERS)
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": "lockin.X"},
+                                       {"run": powers, "y": "vna.S21", "where": "vna.power == -40"}], name="old")
+    record = re.search(r"its record: (\S+)\.json", text).group(1)
+    path = Path(rt.data_dir) / "figures" / (record + ".json")
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    curves = saved["spec"]["curves"]
+    curves[0].update(color="red", marker="o", row=2)          # as 0.3.60 kept them, drawing without them
+    curves[1].update(x="vna.power")
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    _, text = datatools.rebuild_figure(rt, record)
+    assert "left out color, marker" in text and "left out row 2" in text and "left out x vna.power" in text, text
+    with pytest.raises(datatools.ToolError, match="a curve takes .*; not color, marker"):
+        datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": "lockin.X", "color": "red", "marker": "o"}])
+
+
+def test_review_counts_after_span_words_are_counts():
+    """The review: 'smoothed over 5 points and averaged over 3 sweeps', 'waited over 2 hours' were 'not found' (0.3.60
+    checked none of them): a span is a number in a unit, the rest are counts as anywhere else."""
+    rec = {"plan": "g", "sweep": {"smu.V": {"from": 0, "to": 1, "points": 21}}, "value": 4.2, "unit": "K"}
+    assert numbercheck.check("The trace was smoothed over 5 points and averaged over 3 sweeps.", [rec]) == {
+        "checked": 0, "found": [], "missing": []}
+    assert numbercheck.check("We waited over 2 hours for the fridge.", [rec])["missing"] == []
+    assert numbercheck.check("The gate swept over 1 V.", [rec])["missing"] == []   # a span still is one
+
+
+def test_review_a_mean_of_any_number_of_columns_keeps_their_unit_and_a_prefix_read_is_said(rt):
+    """The review: an average of ten or a hundred V columns over 10 or 100 had no unit (fit_run refused µV, naming
+    assume_unit, which would call volts µV); x / 1000 read as kV converted to µV without saying a gain of 1000 would
+    leave it in V."""
+    run_id = "20261223-120000-scans"
+    rec = RunRecord(run_id, rt.runs.home / run_id, {"plan": "scans"}, "op")
+    keys = ["s%d.x" % k for k in range(10)]
+    rec.set_columns({"axes": [{"key": "delay", "unit": "ps"}], "measures": [{"key": k, "unit": "V"} for k in keys]})
+    for i in range(11):
+        rec.add(dict({"i": i, "t": float(i), "delay": float(i)}, **{k: 5e-6 + 1e-9 * i for k in keys}))
+    rec.finish(status="done", points=11)
+    src = datatools.Source(rt, run_id)
+    for text in ("(%s) / 10" % " + ".join(keys), "(%s) * 0.1" % " + ".join(keys), "(s0.x + s1.x) / 2"):
+        assert src.quantity(text).unit == "V", text
+    _, said = datatools.fit_run(rt, run_id, "linear", x="delay", y="(%s) / 10" % " + ".join(keys), y_unit="uV",
+                                keep=False)
+    assert re.search(r"\n\s*a = 5\.000\d* ± [\d.]+ µV", said) and "converted from V to µV" in said, said
+    _, said = datatools.fit_run(rt, run_id, "linear", x="delay", y="s0.x / 1000", y_unit="uV", keep=False)
+    assert "s0.x / 1000 converted from kV to µV (its 10⁻³ read as a change of prefix, kV for V: were it a gain or a " \
+           "count, it would be in V)" in said, said
+    assert src.quantity("s0.x / 100").unit is None   # a power of ten no prefix says: still can't be told
+
+
+def test_review_a_fit_kept_by_0360_on_an_expression_is_drawn_on_its_data(rt, drawn):
+    """The review: a fit 0.3.60 kept on an average of V columns asked in µV was fitted on the volts as they were (it
+    called the average unitless); drawn by 0.3.61, which reads the average in V, it was scaled by 10⁻⁶, flat at zero
+    under its data. The factor a fit applied is kept with it, and an older fit's notes say what it converted."""
+    from labharness import fitting
+    run = family_run(rt, "V")
+    src = datatools.Source(rt, run)
+    avg = "(u.a + u.b + u.c) / 3"
+    x, y = src.quantity("sw.x").values, src.quantity(avg).values
+    result = fitting.fit(fitting.MODELS["linear"](), x, y, x_unit="s", y_unit="mV")
+    fitting.store(src.folder, "avg_mv", result, {      # as 0.3.60 kept it: on the values as they were
+        "model": "linear", "x": "sw.x", "y": avg, "x_unit": "", "y_unit": "mV", "notes": [
+            "%s has no unit of its own: its values are taken to be in mV as they are (scale the expression to convert "
+            "them)" % avg]})
+    datatools.plot_runs(rt, [{"run": run, "x": "sw.x", "y": avg, "unit": "mV", "fit": "avg_mv"}])
+    data, fit = drawn[-1].panels[0].curves
+    assert np.nanmax(fit.ys) == pytest.approx(np.nanmax(data.ys), rel=0.05), (np.nanmax(fit.ys), np.nanmax(data.ys))
+    # one 0.3.60 converted is undone by what its notes say; one kept now by the factor it keeps
+    assert datatools._fitted_factor({"y": "b", "y_unit": "T", "notes": ["b converted from mT to T"]}, "y") == 1e-3
+    _, said = datatools.fit_run(rt, run, "linear", x="sw.x", y=avg, y_unit="mV", name="avg_now")
+    (kept,) = [f for f in fitting.stored(src.folder) if f["name"] == "avg_now"]
+    assert kept["spec"]["y_factor"] == pytest.approx(1e3) and kept["spec"]["x_factor"] == 1.0
+
+
+def test_review_the_number_check_reads_prefixed_rad_deg_bar_and_torr():
+    """The review: '2.5 mrad', '5.2 mTorr', '12.5 mdeg', '1.5 kbar' were found by 0.3.60 and missing in 0.3.61, whose
+    shared prefixes covered only units.BASES."""
+    for text, rec in (("rotation 2.5 mrad", {"theta": 0.0025, "unit": "rad"}),
+                      ("base pressure 5.2 mTorr", {"pressure": 0.0052, "unit": "Torr"}),
+                      ("CD 12.5 mdeg", {"cd": 0.0125, "unit": "deg"}),
+                      ("pressure 1.5 kbar", {"p": 1500.0, "unit": "bar"}),
+                      ("chamber at 5 mbar", {"p": 5, "unit": "mbar"})):
+        assert numbercheck.check(text, [rec])["missing"] == [], text
+    assert numbercheck.check("rotation 2.5 rad", [{"theta": 0.0025, "unit": "rad"}])["missing"] == ["2.5 rad"]
+
+
+def test_review_error_bars_are_drawn_in_ys_unit_from_their_own(rt, drawn):
+    """The review: error bars in µV on a curve in V were drawn 0.2 V long (scaled by y's factor, never converted from
+    their own unit, as fit_run's sigma is)."""
+    run = lockin_run(rt)
+    datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": "lockin.X", "errors": "dx"}])
+    (c,) = drawn[-1].panels[0].curves
+    assert np.allclose(c.yerr, 2e-7), c.yerr
+
+
+def test_review_the_panes_scale_step_converts_a_unit_given_alone(rt, drawn):
+    """The review: the Analysis pane's scale step with unit 'uV' on V values called the volts µV (y 5e-06, 'uV', no
+    note). A unit given alone converts, as fit_run's y_unit does, and is refused where it can't be; a fit kept after
+    it is drawn on its column again."""
+    run = lockin_run(rt)
+    spec = {"runs": [run], "x": "smu.V", "y": "lockin.X", "steps": [{"op": "scale", "unit": "uV"}]}
+    out = workbench.compute(rt, spec)
+    assert out["axes"]["y_unit"] == "µV" and out["curves"][0]["y"][0] == pytest.approx(5.0), out["axes"]
+    assert "lockin.X converted from V to µV" in out["notes"], out["notes"]
+    with pytest.raises(workbench.AnalysisError, match="lockin.X is in V, which can't be shown in Ω"):
+        workbench.compute(rt, dict(spec, steps=[{"op": "scale", "unit": "Ω"}]))
+    spec = {"runs": [run], "x": "smu.V", "y": "lockin.X", "steps": [{"op": "scale", "unit": "uV"}],
+            "fit": {"model": "linear"}}
+    workbench.keep(rt, spec, name="lin_uv")
+    datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": "lockin.X", "fit": "lin_uv"}])
+    data, fit = drawn[-1].panels[0].curves
+    assert np.nanmax(fit.ys) == pytest.approx(np.nanmax(data.ys), rel=0.02), (np.nanmax(fit.ys), np.nanmax(data.ys))
+
+
+def test_review_a_where_naming_a_column_a_run_lacks_names_the_run(rt):
+    """The review: F136's naming reached a curve's column, not its where: 'where: no column 'magnet.B_actual''."""
+    a = ran(rt, "plan: a\nsweep: {smu.V: {from: 0, to: 1, points: 5}}\nmeasure: [lockin.X, magnet.B_actual]")
+    b = ran(rt, "plan: b\nsweep: {smu.V: {from: 0, to: 1, points: 5}}\nmeasure: [lockin.X]")
+    with pytest.raises(datatools.ToolError, match="where: run %s has no column 'magnet.B_actual'" % b):
+        datatools.plot_runs(rt, [{"run": r, "y": "lockin.X", "where": "magnet.B_actual >= 0"} for r in (a, b)])
+
+
+def test_review_a_long_word_in_a_record_is_read_once():
+    """The review: span_values tried its key pattern from every character of a long word (a run's base64 note of
+    42668 characters took 69 s on every write_entry)."""
+    import time
+    blob = "Ab9" * 20000
+    t = time.perf_counter()
+    assert numbercheck.span_values({"note": blob, "plan": "sweep: {smu.V: {from: 0, to: 2}}"}) == [(2.0, None)]
+    assert time.perf_counter() - t < 2.0
+
+
+def test_review_a_scripts_setting_in_ghz_is_read_against_a_drive_in_hz():
+    """The review: a script setting commented in GHz or MHz wasn't checked against the drive's limits for its card:
+    the comment's units were read with a prefix table of its own, without G, M or f."""
+    from labharness.scriptrun import _scale_in
+    assert _scale_in("stop frequency, GHz", "Hz") == 1e9 and _scale_in("span, MHz", "Hz") == 1e6
+    assert _scale_in("bias, uA", "A") == pytest.approx(1e-6) and _scale_in("ramp rate, V/s", "V") is None

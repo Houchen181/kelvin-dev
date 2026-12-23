@@ -2337,17 +2337,19 @@ def _beyond_limits(lab: Any, key: str, values: Sequence[Any]) -> str:
             "there" % (spec.show(worst), range_text(lim[0], lim[1], spec.unit)))   # a unit on each end (Alex)
 
 
-_PREFIXES = {"": 1.0, "k": 1e3, "m": 1e-3, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "n": 1e-9, "p": 1e-12}
-
-
 def _scale_in(note: str, unit: str) -> Optional[float]:
-    """What a setting's value is in a drive's unit, by the comment after it: "top of the sweep, V" 1, "mV" 1e-3; None
-    when the comment names no such unit ("V/s", "points per leg": none)."""
-    if not unit or not note:
+    """What a setting's value is in a drive's unit, by the comment after it: "top of the sweep, V" 1, "mV" 1e-3,
+    "stop frequency, GHz" 1e9 (every SI prefix, read as units.split reads it: a table of its own had no G, M or f, and
+    a setting in GHz went unchecked against a 6 GHz limit: 0.3.61's review); None when the comment names the unit
+    with no prefix of it ("V/s", "points per leg": none)."""
+    from .units import _name, split
+    own = split(_name(unit)) if unit else None
+    if own is None or not note:
         return None
-    for prefix, scale in _PREFIXES.items():
-        if re.search(r"(?<![\w/^*·])%s(?![\w/^*·])" % re.escape(prefix + unit), note):
-            return scale
+    for m in re.finditer(r"(?<![\w/^*·])[^\s,;:()\[\]{}=/^*·]+(?![\w/^*·])", note):
+        parts = split(_name(m.group(0).rstrip(".")))
+        if parts is not None and parts[1] == own[1]:
+            return 10.0 ** (parts[0] - own[0])
     return None
 
 

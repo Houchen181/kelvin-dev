@@ -130,7 +130,9 @@ def test_units_follow_expressions_scales_and_derivatives(rt):
     said, notes = unit("lockin.X / 100")   # a gain, or volts to hV by hand: a power of ten no prefix says
     assert said == "" and notes == ["the unit of y (lockin.X / 100) can't be told: a scale step's unit gives it"]
     assert unit("lockin.X / 2e-8") == ("V", [])   # any other number is a pure number, as in fit_run (0.3.61)
-    assert unit("lockin.X", [{"op": "scale", "factor": 5e7, "unit": "Ω"}]) == ("Ω", [])
+    # a unit given with a factor is the person's word on the result's, said where Kelvin reads another (0.3.61)
+    assert unit("lockin.X", [{"op": "scale", "factor": 5e7, "unit": "Ω"}]) == (
+        "Ω", ["lockin.X × 5e+07 would be in V; taken to be in Ω as the scale step gives it"])
     peak = fit_of(compute(rt, {"runs": [run], "y": "lockin.X / 1e-6", "fit": {"model": "lorentzian"}}))
     assert (peak["A"]["unit"], peak["x0"]["unit"], peak["fwhm"]["unit"]) == ("µV", "V", "V")
     own = fit_of(compute(rt, {"runs": [run], "y": "lockin.X / 1e-6", "fit": {

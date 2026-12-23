@@ -101,7 +101,7 @@ def test_a_fit_kept_in_converted_units_is_drawn_on_its_column_in_its_own(rt, tmp
     src = datatools.Source(rt, run)
     (kept,) = fitting.stored(src.folder, with_data=True)
     fx, fy = fitting.kept_curve(kept)
-    fx, fy = datatools._own_units(src, kept, fx, fy, ("b", "mT"), ("mr_juelich.r", "kOhm"))
+    fx, fy = datatools._own_units(kept, fx, fy)
     assert abs(fx.min() + 2000) < 1e-6 and abs(fx.max() - 2000) < 1e-6, (fx.min(), fx.max())
     assert abs(fy.min() - 2.76) < 0.001 and abs(fy.max() - 2.76 * 1.26) < 0.002, (fy.min(), fy.max())
     _, text = datatools.plot_runs(rt, [{"run": run, "x": "b", "y": "mr_juelich.r", "fit": "MR_relative"}])

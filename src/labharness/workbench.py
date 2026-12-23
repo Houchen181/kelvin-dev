@@ -20,7 +20,8 @@ A spec, as the panel sends it and the analyze tool writes it:
         integrate                  the running integral, by trapezoids from the first point
         background {order, lo, hi} subtract a polynomial of this order fitted to x in [lo, hi] (all points if neither)
         normalize {how}            max: |y| at most 1; range: 0 to 1; first: the first point is 1; mean: the mean is 1
-        scale {factor, offset, unit} y * factor + offset, in unit (default: y's, re-prefixed by a power of ten)
+        scale {factor, offset, unit} y * factor + offset, in unit (default: y's, re-prefixed by a power of ten); a
+                                   unit alone converts y to it (V in µV: 10⁶ times), as fit_run's y_unit does
         symmetrize, antisymmetrize (y(x) + y(-x)) / 2 and (y(x) - y(-x)) / 2 about x = 0, on x >= 0 only (each |x|
                                    once, so a fit counts every point once): magnetoresistance, Hall
         fft                        the amplitude spectrum, x resampled evenly first
@@ -147,9 +148,10 @@ def _smooth(np: Any, y: Any, points: int) -> Any:
     return np.concatenate([first, inner, last])
 
 
-def step(np: Any, x: Any, y: Any, xu: Optional[str], yu: Optional[str], xn: str, yn: str, s: Dict[str, Any]
-         ) -> Tuple[Any, Any, Optional[str], Optional[str], str, str]:
-    """One step on a curve: (x, y, x unit, y unit, x name, y name) after it. A unit is None when it can't be told."""
+def step(np: Any, x: Any, y: Any, xu: Optional[str], yu: Optional[str], xn: str, yn: str, s: Dict[str, Any],
+         notes: Optional[List[str]] = None) -> Tuple[Any, Any, Optional[str], Optional[str], str, str]:
+    """One step on a curve: (x, y, x unit, y unit, x name, y name) after it. A unit is None when it can't be told.
+    notes: given, what a step says of itself (a scale's conversion)."""
     op = str(s.get("op") or "").strip().lower()
     if op == "crop":
         keep = _window(np, x, _num(s.get("lo"), "crop's low end"), _num(s.get("hi"), "crop's high end"))
@@ -219,15 +221,15 @@ def step(np: Any, x: Any, y: Any, xu: Optional[str], yu: Optional[str], xn: str,
             raise AnalysisError("normalize by max, range, first or mean")
         yu, yn = "", "%s (normalized)" % yn
     elif op == "scale":
-        factor = _num(s.get("factor"), "the factor")
-        offset = _num(s.get("offset"), "the offset") or 0.0
-        unit = str(s.get("unit") or "").strip()
-        if len(unit) > 40:
+        _num(s.get("factor"), "the factor")
+        _num(s.get("offset"), "the offset")
+        if len(str(s.get("unit") or "").strip()) > 40:
             raise AnalysisError("a unit of 40 characters at most")
-        if factor is not None and factor != 1:
-            y, yu = y * factor, units.scaled(yu, factor)
-        y = y + offset
-        yu = unit or yu
+        try:   # as fit_run's y_unit: a unit given alone converts, never relabels (datatools.scale_step)
+            factor, offset, yu = datatools.scale_step(s, yu, yn, notes if notes is not None else [])
+        except datatools.ToolError as e:
+            raise AnalysisError(str(e))
+        y = y * factor + offset
     elif op in ("symmetrize", "antisymmetrize"):
         x, y = _mirrored(np, x, y, op == "antisymmetrize")
         yn = "%s (%s)" % (yn, "symmetric part" if op == "symmetrize" else "antisymmetric part")
@@ -309,10 +311,11 @@ def _curves(rt: Any, spec: Dict[str, Any], notes: List[str], most: int = MAX_CUR
     return out, total
 
 
-def _worked(np: Any, c: Dict[str, Any], steps: Sequence[Any], trail: Optional[List[Dict[str, str]]] = None
-            ) -> Tuple[Any, Any, Optional[str], Optional[str], str, str]:
+def _worked(np: Any, c: Dict[str, Any], steps: Sequence[Any], trail: Optional[List[Dict[str, str]]] = None,
+            notes: Optional[List[str]] = None) -> Tuple[Any, Any, Optional[str], Optional[str], str, str]:
     """A curve through the steps: (x, y, x unit, y unit, x name, y name). trail: given, it gets the names and units
-    each step found the curve with (what the Analysis pane says of the step: a crop's ends in x's unit then)."""
+    each step found the curve with (what the Analysis pane says of the step: a crop's ends in x's unit then); notes:
+    what the steps say of themselves."""
     x, y = _finite(np, np.asarray(c["x"], dtype=float), np.asarray(c["y"], dtype=float))
     if not x.size:
         raise AnalysisError("%s has no points to work on" % c["label"])
@@ -322,7 +325,7 @@ def _worked(np: Any, c: Dict[str, Any], steps: Sequence[Any], trail: Optional[Li
             raise AnalysisError("each step is {op, ...}")
         if trail is not None:
             trail.append({"x": xn, "x_unit": xu or "", "y": yn, "y_unit": yu or ""})
-        x, y, xu, yu, xn, yn = step(np, x, y, xu, yu, xn, yn, s)
+        x, y, xu, yu, xn, yn = step(np, x, y, xu, yu, xn, yn, s, notes)
         if not x.size:
             raise AnalysisError("no points are left after %s" % s.get("op"))
     return x, y, xu, yu, xn, yn
@@ -435,7 +438,9 @@ def compute(rt: Any, spec: Dict[str, Any]) -> Dict[str, Any]:
     found, _ = _curves(rt, spec, notes)
     trail: List[Dict[str, str]] = []   # the first curve's names and units at each step (every curve has the same)
     for k, c in enumerate(found):
-        x, y, xu, yu, xn, yn = _worked(np, c, steps, trail if k == 0 else None)
+        said: List[str] = []
+        x, y, xu, yu, xn, yn = _worked(np, c, steps, trail if k == 0 else None, said)
+        notes += [n for n in said if n not in notes]
         axes = {"x": xn, "x_unit": xu or "", "y": yn, "y_unit": yu or ""}
         for axis, u, n in (("x", xu, xn), ("y", yu, yn)):
             if u is None and _no_unit(axis, n) not in unknown:
@@ -545,6 +550,8 @@ def keep(rt: Any, spec: Dict[str, Any], curve: int = 0, name: str = "", by: str 
         kept = fitting.store(folder, name, result, {
             "model": str(f.get("model")).strip(), "x": spec.get("x"), "y": spec.get("y"), "where": spec.get("where"),
             "group": c["by"], "curve": c["label"], "row": c.get("row"), "steps": spec.get("steps") or None,
+            # what its scale steps made of the column, as they ran: drawn on it again by plot_runs (_before_steps)
+            "scaled": list(datatools.scaled_by(spec.get("steps") or [], c["yu"]) or []) or None,
             "x_range": [lo, hi] if lo not in (None, "") or hi not in (None, "") else None,
             "start": f.get("start") or None, "fix": f.get("fix") or None, "notes": notes or None,
             "kelvin": __version__, "from": "the Analysis panel"}, by=by, account=account)

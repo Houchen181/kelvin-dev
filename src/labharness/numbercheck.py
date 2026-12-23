@@ -23,8 +23,9 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 # units the number check knows that take no SI prefix here; the rest are read as every unit is (units.split: 1.008
-# TΩ, cm^2/(V s)), so a number Kelvin's own reports print reads the same here (Adeyemi, Mei: 0.3.60)
-OWN_UNITS = ("dB", "dBm", "rad", "deg", "bar", "mbar", "Torr", "%", "°", "°C")
+# TΩ, cm^2/(V s), 2.5 mrad, 5.2 mTorr, 12.5 mdeg, 1.5 kbar), so a number Kelvin's own reports print reads the same here
+# (Adeyemi, Mei: 0.3.60)
+OWN_UNITS = ("dB", "dBm", "%", "°", "°C")
 SAME_UNIT = {"Ω": "Ohm", "ohm": "Ohm", "°": "deg"}
 _NUM = r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
 # a unit, compound too: cm²/(V·s), cm^2/(V s), cm⁻², F/m2, cm2/Vs, m^-3 (a bare power only on a length: 5 V-3 V is no
@@ -150,7 +151,9 @@ def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = No
         def spanned(m: "re.Match[str]") -> str:
             raw, unit = m.group(1), m.group(2) or ""
             known, scale, base = unit_of(unit)
-            mine.append(("%s %s" % (raw, unit) if unit else raw, _float(raw), scale, _step(raw), base))
+            if not known:   # "over 5 points", "over 3 sweeps", "over 2 hours": a count or words, read as any number
+                return m.group(0)
+            mine.append(("%s %s" % (raw, unit), _float(raw), scale, _step(raw), base))
             return " " * len(m.group(0))
         clean = SPAN_WORDS.sub(spanned, clean)
         spans.extend(mine)
@@ -292,7 +295,10 @@ def expression_numbers(record: Any) -> List[float]:
     return out
 
 
-_TEXT_END = re.compile(r"([\w.]*?)(from|start|lo|min|first|low)\s*:\s*([-+]?" + _NUM + r")(?:[ \t]*" + _UNIT + ")?")
+# a key's head only from where a key can begin: unanchored, the lazy head was tried from every character of a long
+# token (a run's base64 note of 42668 characters took 69 s on every write_entry: 0.3.61's review)
+_TEXT_END = re.compile(r"(?<![\w.])([\w.]*?)(from|start|lo|min|first|low)\s*:\s*([-+]?" + _NUM + r")(?:[ \t]*" +
+                       _UNIT + ")?")
 
 
 def span_values(record: Any) -> List[Tuple[float, Optional[str]]]:

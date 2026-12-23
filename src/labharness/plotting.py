@@ -61,8 +61,8 @@ class Panel:
     zero_line: bool = False        # a line at y = 0 (residuals)
     x_fixed: bool = False          # the unit as asked (mV), not rescaled to another prefix
     y_fixed: bool = False
-    x_given: bool = False          # the label is the person's own: one ending in its unit, or in a bracket of its
-    y_given: bool = False          # own ("R / R(2 K)"), is kept as given (axis)
+    x_given: bool = False          # the label is the person's own: one that names its unit is kept as given, its axis
+    y_given: bool = False          # drawn in that unit (axis)
 
 
 @dataclass
@@ -125,15 +125,9 @@ def decade(v: float) -> str:
 _SUPER = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 
 
-def _bracketed(label: str) -> bool:
-    """Whether a label ends in a bracket: the person's own word on its unit ("T (K)", "R / R(2 K)"), kept as given."""
-    return str(label or "").rstrip().endswith((")", "]"))
-
-
 def _titled(label: str, unit: str, kept: bool = False) -> str:
-    """An axis's title: its label with its unit, unless it is a label given that ends in one already, or in a bracket
-    of the person's own ("Pump-probe delay (ps)" was drawn "(ps) (ps)", "R / R(2 K)" given a unit it isn't in: Kenji,
-    Ngozi, Tomás)."""
+    """An axis's title: its label with its unit, unless it is a label given that names its unit already ("Pump-probe
+    delay (ps)" was drawn "(ps) (ps)": Kenji, Ngozi, Tomás)."""
     return label if not unit or kept else "%s (%s)" % (label, unit)
 
 
@@ -141,19 +135,17 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
          limits: Optional[Tuple[Optional[float], Optional[float]]] = None, pad: bool = False, n: int = 5,
          fixed: bool = False, given: bool = False) -> Axis:
     """An axis over these values: round ticks, one SI prefix for all of them (µV, not a mix), or decades. A label
-    given (not a column's name) that ends in a unit ("Delay (ps)") is kept as given, and its axis drawn in that unit
-    where the values' converts; one that ends in a bracket of its own ("R / R(2 K)") is kept too, its values as they
-    are."""
-    from .units import UnitError, factor as unit_factor, label_unit
+    given (not a column's name) that names its unit ("Delay (ps)", "Signal (uV rms)", units.label_unit) is kept as
+    given, its axis drawn in that unit (the values converted; as they are where they have no unit of their own, or the
+    label's is a.u.). Any other gets the values' unit after it, whatever brackets it ends in ("X (lock-in) (µV)"):
+    never raw volts under a title that says no unit (0.3.61's review)."""
+    from .units import arbitrary, factor as unit_factor, label_unit
     np = _np()
-    own = label_unit(label) if given else None   # the unit the label names, if it names one
-    kept = given and _bracketed(label)   # the person's own word on its unit: the label is kept as given
-    told = (1.0, "")   # a bracket that names no unit ("R / R(2 K)"): the values as they are
-    if own and unit:
-        try:   # values in unit, ticks in the label's: its divisor
-            told = (1.0 / unit_factor(unit, own), own)
-        except UnitError:
-            pass
+    own = label_unit(label, unit or "") if given else None   # the unit the label names for these values
+    kept = own is not None
+    told = (1.0, "")   # values with no unit of their own, or in a.u.: as they are, under the label's word
+    if own and unit and not arbitrary(own):
+        told = (1.0 / unit_factor(unit, own), own)   # values in unit, ticks in the label's: its divisor
     unit = unit or ""
     v = np.asarray([x for x in values if x is not None], dtype=float)
     v = v[np.isfinite(v) & ((v > 0) if log else True)]
@@ -175,8 +167,10 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
             lo, hi = 10.0 ** k0, 10.0 ** k1
         shown = [d for d in decades if lo * 0.999 <= d <= hi * 1.001]
         unit = spelled(unit)   # kOhm, as a file writes it, is kΩ on the figure (Ngozi)
-        return Axis(lo, hi, True, shown, [decade(d) for d in shown], _titled(label, unit, kept),
-                    "%s (%s, log)" % (label, unit) if unit and not kept else "%s (log)" % label, (1.0, unit))
+        div = told[0] if kept else 1.0   # a label's prefix moves the decades' names: 10⁻⁶ V is 10⁰ µV
+        return Axis(lo, hi, True, shown, [decade(d / div) for d in shown], _titled(label, unit, kept),
+                    "%s (%s, log)" % (label, unit) if unit and not kept else "%s (log)" % label,
+                    told if kept else (1.0, unit))
     if hi == lo:
         d = abs(lo) * 0.05 or 1.0
         lo, hi = lo - d, hi + d
