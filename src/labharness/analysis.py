@@ -1144,7 +1144,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         if xs_s[-1] - xs_s[0] < 3 * tau:
             out["flags"].append("the %s covers only %.1f τ; measure ≥ 5 τ to pin down the final value"
                                 % ("record" if timed else "sweep", (xs_s[-1] - xs_s[0]) / tau))
-    out["noise"] = chosen["rms"]
+    out["noise"] = chosen.get("rms_db", chosen["rms"])   # what the fit leaves, on the values as recorded (dB too)
     return out
 
 
@@ -1989,20 +1989,24 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
 
 
 def _swept_column(rows: List[Dict[str, Any]], measures: Sequence[Dict[str, str]]) -> Optional[Dict[str, str]]:
-    """An imported table's column that steps one way in near-equal steps from its first row to its last (a field
-    from -2000 mT to 2000 mT in 41 steps of 100 mT, beside the date and time the file kept): the sweep, which the other
-    columns are told against, not the clock (an MR file's R was "curvature (1.79466 ± 0.00067)e-5 kOhm/s²; change at
-    datum = 400 s 26%"). A column of readings only drifts, or wanders: never this steady."""
+    """An imported table's column that steps one way in equal steps (to 1 %) from its first row to its last (a field
+    from -2000 mT to 2000 mT in 41 steps of 100 mT, beside the date and time the file kept), beside other columns to
+    tell against it: the sweep, not the clock (an MR file's R was "curvature (1.79466 ± 0.00067)e-5 kOhm/s²; change at
+    datum = 400 s 26%"). A column of readings drifts with its noise, never this evenly; a file's only column stays its
+    finding, against the clock."""
     np = _np()
-    for m in measures:
-        if m.get("kind", "scalar") != "scalar" or m.get("unit") == "s":
+    scalars = [m for m in measures if m.get("kind", "scalar") == "scalar"]
+    if len(scalars) < 2:
+        return None
+    for m in scalars:
+        if m.get("unit") == "s":
             continue
         values = [r.get(m["key"]) for r in rows]
         if len(values) < 6 or not all(_number(v) for v in values):
             continue
         d = np.diff(np.asarray(values, dtype=float))
         mid = float(np.median(d))
-        if mid and np.all(np.sign(d) == math.copysign(1.0, mid)) and float(np.max(np.abs(d - mid))) <= 0.1 * abs(mid):
+        if mid and np.all(np.sign(d) == math.copysign(1.0, mid)) and float(np.max(np.abs(d - mid))) <= 0.01 * abs(mid):
             return m
     return None
 
@@ -2239,9 +2243,14 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     primary = max(enumerate(series), key=lead)[1] if series else None
     if primary is not None and primary.get("group"):
         # of the leading column's rows that show the same, the one that shows it most against its noise: a gate map's
-        # first slice, its dullest ("+7% at 2 T" where the 0 V slice rose 80%), once told the whole map
+        # first slice, its dullest ("+7% at 2 T" where the 0 V slice rose 80%), once told the whole map. Its noise is
+        # what its fit leaves where that is less: on a ramp up and down, unevenly spaced once sorted, the point-to-point
+        # estimate of the steepest slice came out six times too high
+        def strength(s: Dict[str, Any]) -> float:
+            noises = [v for v in (s.get("scatter"), s.get("noise")) if _number(v) and v > 0]
+            return (s.get("span") or 0.0) / (min(noises) if noises else 1e-300)
         same = [s for s in series if s["y"] == primary["y"] and s.get("group") and s["kind"] == primary["kind"]]
-        primary = max(same, key=lambda s: (s.get("span") or 0.0) / max(s.get("scatter") or 0.0, 1e-300))
+        primary = max(same, key=strength)
     if primary is not None:
         primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
 

@@ -227,11 +227,14 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
 
 def test_a_gate_maps_headline_is_its_strongest_slice_and_names_it():
     """Tomás's MR_gate_map_2K (F140): 'lockin.X rises as magnet.B_actual² from 1.022 uV ... +7% at 2 T (quadratic
-    fit, R² 0.9753)', the -8 V slice, the map's dullest; the 0 V slice rose 80%."""
+    fit, R² 0.9753)', the -8 V slice, the map's dullest; the 0 V slice rose 80%. The field ramps up and down, read
+    back between the way up's values: sorted, its points are unevenly spaced, and the steepest slice's point-to-point
+    noise came out six times too high (+55% at 4 V led)."""
     rng = np.random.default_rng(5)
     rows = []
+    up = np.linspace(0, 2, 31)
     for v, share in ((-8, 0.07), (-4, 0.19), (0, 0.8), (4, 0.55), (8, 0.14)):
-        for b in np.linspace(0, 2, 31):
+        for b in np.concatenate([up, (up[:-1] + 0.02)[::-1]]):
             level = 1e-6 * (1 + 1.9 * math.exp(-(v / 3) ** 2))
             rows.append({"smu.V": v, "magnet.B": float(b),
                          "lockin.X": level * (1 + share * (b / 2) ** 2) + rng.normal(0, 3e-9)})
@@ -243,6 +246,8 @@ def test_a_gate_maps_headline_is_its_strongest_slice_and_names_it():
     (lead,) = [s for s in a["series"] if s.get("lead")]
     assert lead["group"] == "smu.V = 0 V", lead["group"]
     assert [s["group"] for s in a["series"]][:2] == ["smu.V = -8 V", "smu.V = -4 V"]   # the rows keep their order
+    by = {s["group"]: s for s in a["series"]}
+    assert by["smu.V = 0 V"]["scatter"] > 2 * by["smu.V = 4 V"]["scatter"]   # (the estimate this is about)
 
 # ------------------------------------------------------------------ the next step follows the protocol that ran
 
