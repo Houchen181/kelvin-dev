@@ -9,11 +9,11 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import yaml
 
-from ..cards import ParamSpec, num, si, trace_x
+from ..cards import ParamSpec, num, si, si_parts, trace_x
 from ..gate import card_said
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table
-from .model import Report, RunPart
+from .model import Drawing, Report, RunPart
 
 MAX_CHARTS = 5
 MAX_GROUPS = 8
@@ -210,6 +210,18 @@ class Collector:
             return "on" if value else "off"
         return num(value) if _numbers(value) else str(value)
 
+    def _setting(self, key: str, value: Any) -> str:
+        """A setting as it was set, every digit of it: mw.frequency 2869940000 is 2.86994 GHz, where a reading's
+        four figures said 2.87 GHz (Erik's Rabi, set on the line's centre, 2026-12-22)."""
+        shown = self._show(key, value)
+        spec = self._spec(key)
+        if spec is None or not spec.numeric or not _numbers(value) or not value:
+            return shown
+        v, factor, unit = si_parts(float(value), spec.unit)
+        if abs(float(num(v)) * factor - value) <= 1e-9 * abs(value):   # four figures say it all
+            return shown
+        return ("%.12g" % v) + (" " + unit if unit else "")
+
     def _line(self, e: Dict[str, Any]) -> Tuple[str, str]:
         if e.get("type") == "ask":   # its title, and what it asked where the title says no more (a drive change's
             title, item = card_said(e.get("request"))   # change, a raw command): its note, who answered and when
@@ -254,7 +266,7 @@ class Collector:
         from .. import runnotes
         part.notes = [runnotes.line(n) for n in runnotes.standing(runnotes.read(d))]
         part.issues = [str(i) for i in analysis.get("issues") or []]
-        part.setup = ["%s %s" % (k, self._show(k, v)) for k, v in (plan.get("setup") or {}).items()]
+        part.setup = ["%s %s" % (k, self._setting(k, v)) for k, v in (plan.get("setup") or {}).items()]
         part.sweep = self._sweep_lines(plan)
         part.measured = [str(m) for m in plan.get("measure") or []]
         cols = self.columns(run_id)
@@ -268,6 +280,7 @@ class Collector:
         part.conditions = self._conditions(start)
         part.away = self._away(start)
         part.found = self._found(start, plan)
+        part.timing, part.drawing = self._timing(plan, start)
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
         # never its key numbers (picks): what it guarded on, and the read-backs of what it set (stage.position_actual,
@@ -299,12 +312,12 @@ class Collector:
                 continue
             if "values" in spec and isinstance(spec["values"], list):
                 vals = spec["values"]
-                shown = ", ".join(self._show(key, v) for v in vals[:6]) + (", …" if len(vals) > 6 else "")
+                shown = ", ".join(self._setting(key, v) for v in vals[:6]) + (", …" if len(vals) > 6 else "")
                 out.append("%s: %s (%d values)" % (key, shown, len(vals)))
             elif "from" in spec and "to" in spec:
                 step = spec.get("step") or spec.get("points")
-                out.append("%s: %s to %s%s" % (key, self._show(key, spec["from"]), self._show(key, spec["to"]),
-                                                (", step %s" % self._show(key, spec["step"])) if spec.get("step")
+                out.append("%s: %s to %s%s" % (key, self._setting(key, spec["from"]), self._setting(key, spec["to"]),
+                                                (", step %s" % self._setting(key, spec["step"])) if spec.get("step")
                                                 else (", %s points" % step if step else "")))
             else:
                 out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items())))
@@ -570,7 +583,7 @@ class Collector:
                 if (spec is None or spec.set_cmd is None or key in touched or isinstance(v, list) or v is None
                         or (isinstance(v, str) and v.startswith("ERROR"))):
                     continue
-                parts.append("%s %s" % (name, self._show(key, v)))
+                parts.append("%s %s" % (name, self._setting(key, v)))
             if parts:
                 out.append((inst, ", ".join(parts)))
         return out
@@ -610,6 +623,44 @@ class Collector:
                 why = lost[0][1][len("ERROR"):].lstrip(": ")
                 out.append("%s %s (%s)" % (inst, ", ".join(n for n, _ in lost), why[:120]))
         return out
+
+    def _timing(self, plan: Dict[str, Any], start: Dict[str, Any]) -> Tuple[List[str], Optional[Drawing]]:
+        """The pulse sequence a generator the run played (running) played, from its settings at the start and the
+        plan's: its times, period and duty cycles, every edge, and its drawing, at the last value of a time the plan
+        sweeps (Erik's Rabi report had t_pi and t_laser 'as found', t_wait under Set and no timing: 2026-12-22).
+        Nothing for a run that played none, or one whose sequence can't be built again."""
+        from .. import pulses
+        setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
+        sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
+        for gen, found in start.items():
+            if not isinstance(found, dict) or "protocol" not in found:
+                continue
+            inst = getattr(self.lab, "instruments", {}).get(gen)
+            if inst is not None and not pulses.is_generator(inst):
+                continue
+            mine = dict(found, **{str(k)[len(gen) + 1:]: v for k, v in setup.items() if str(k).startswith(gen + ".")})
+            if not mine.get("running") or mine.get("running") in ("off", "false", "0"):
+                continue
+            at = ""
+            for key, spec in sweep.items():   # a swept time: its last value
+                name = str(key)[len(gen) + 1:] if str(key).startswith(gen + ".") else ""
+                last = None
+                if isinstance(spec, dict):
+                    last = spec["values"][-1] if isinstance(spec.get("values"), list) and spec["values"] else \
+                        spec.get("to")
+                if name in pulses.TIMES and _numbers(last):
+                    mine[name] = last
+                    at = " (at %s = %s, the sweep's last)" % (key, self._setting(str(key), last))
+            try:
+                times = {k: float(mine[k]) for k in pulses.TIMES if _numbers(mine.get(k))}
+                seq = pulses.make(str(mine.get("protocol") or ""), mine.get("sequence"), times,
+                                  pulses.delays_of(inst) if inst is not None else {})
+                lines = pulses.describe(seq).split("\n")
+                w, h, ops, _ = pulses._layout(seq)   # the diagram show_sequence and the run's card draw
+            except Exception:   # the words above say what was set; a timing is a convenience
+                return [], None
+            return ["%s: %s%s" % (gen, lines[0], at)] + lines[1:], (float(w), float(h), ops)
+        return [], None
 
     # ------------------------------------------------------------------ the whole report
 

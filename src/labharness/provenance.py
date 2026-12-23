@@ -98,7 +98,7 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
         out.append("  %s (settings the plan left as they were): %s" % (name, values))
     setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
     if setup:
-        out.append("  set by the plan: " + "; ".join("%s %s" % (k, c._show(k, v)) for k, v in setup.items()))
+        out.append("  set by the plan: " + "; ".join("%s %s" % (k, c._setting(k, v)) for k, v in setup.items()))
     sweep = c._sweep_lines(plan)
     if sweep:
         out.append("  swept: " + "; ".join(sweep))

@@ -1008,6 +1008,25 @@ class Flow:
                 y += 14.5
         self.y += h + 12
 
+    def drawing(self, w: float, h: float, ops: Sequence[Sequence[object]]) -> None:
+        """A drawing as operations (rect, line, text: pulses' timing diagram, as show_sequence and the run's card
+        draw it), scaled to the page's width at most, in Helvetica as the plots Kelvin exports."""
+        k = (min(1.0, WIDTH / w) if w > 0 else 1.0) * (1.0, 0.8, 0.65)[min(self.tight, 2)]
+        self.need(h * k + 8)
+        x0, y0 = MARGIN, self.y
+        for op in ops:
+            if op[0] == "rect":
+                _, x, y, rw, rh, color = op
+                self.c.rect(x0 + x * k, y0 + y * k, rw * k, rh * k, fill=str(color))
+            elif op[0] == "line":
+                _, x1, y1, x2, y2, color, width = op
+                self.c.line(x0 + x1 * k, y0 + y1 * k, x0 + x2 * k, y0 + y2 * k, str(color), width * k)
+            elif op[0] == "text":
+                _, x, y, text, size, color, anchor, bold = op
+                self.c.text(x0 + x * k, y0 + y * k, str(text), size * k, "bold" if bold else "regular", str(color),
+                            {"start": "left", "middle": "center", "end": "right"}.get(str(anchor), "left"))
+        self.y += h * k + 8
+
     def code(self, text: str, size: float = 7.5) -> None:
         lh = size * 1.25
         per_line = int((WIDTH - 16) / (size * 0.6))
@@ -1182,8 +1201,12 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
         rows.append(("Also not at safe", "; ".join(run.elsewhere())))
     if run.protection:
         rows.append(("Device protection", "; ".join(run.protection)))
+    if run.timing:   # the pulse sequence it played
+        rows += [("Timing", run.timing[0])] + [("", line) for line in run.timing[1:]]
     rows.append(("Started by", run.operator))
     flow.kv(rows)
+    if run.drawing and detail < 2:
+        flow.drawing(*run.drawing)
     if run.conditions and detail < 2:   # the instruments it used or left changed; run.h5 keeps every one's
         mine = [list(c) for c in run.conditions if not run.used or c[0] in run.used]
         others = len(run.conditions) - len(mine)

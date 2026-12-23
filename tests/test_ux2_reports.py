@@ -275,3 +275,33 @@ def test_a_queues_report_says_how_the_queue_went_and_keeps_only_its_runs_events(
         "script iv_gate.py declined")
     assert event_line({"type": "run_declined", "plan": "gate_sweep", "wall": "2026-12-22T20:02:26"}).endswith(
         "plan gate_sweep declined")
+
+
+# ------------------------------------------------------------------ settings, and the pulse sequence a run played
+
+RABI = """plan: rabi_short
+setup: {pg.protocol: rabi, pg.t_wait: 1.0e-06, mw.frequency: 2869940000.0, mw.output: true, pg.running: true}
+sweep: {pg.tau: {from: 0, to: 2.0e-07, step: 1.0e-07}}
+measure: [counter.contrast]
+after: {pg.running: false, mw.output: false}
+"""
+
+
+def test_a_run_report_shows_its_settings_as_set_and_the_pulse_sequence_it_played(tmp_path):
+    """Erik's Rabi report said 'Set ... mw.frequency 2.87 GHz' and run_provenance the same, for a plan that set
+    2869940000.0, the line's centre; and it had no timing of the sequence played, only 'pg as found: sequence none,
+    t_pi 100 ns, ...', with t_wait under Set (2026-12-22)."""
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 10), tmp_path / "data")
+    out = rt.run(RABI)
+    run_id = re.search(r"run (\d{8}-\d{6}-rabi_short)", out).group(1)
+    text = " ".join(pdf_pages(rt._run_dir(run_id) / "report.pdf"))
+    assert "mw.frequency 2.86994 GHz" in text and "2.87 GHz" not in text, text
+    assert "Timing" in text and "rabi: t_pi 100 ns, tau 200 ns" in text and "(at pg.tau = 200 ns, the sweep's last)" \
+        in text, text
+    assert "gate: signal 220 ns" in text and "period 4.22 µs" in text, text   # every edge, and its drawing
+    assert "mw.frequency 2.86994 GHz" in rt.run_provenance(run_id)
+    c = rt._collector()
+    assert c._setting("mw.frequency", 2.87e9) == "2.87 GHz" and c._setting("smu.V", 1.0) == "1 V"

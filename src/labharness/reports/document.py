@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 from .chart import MUTED, Chart, Table, plot_title
+from .model import Drawing
 from . import pdf as P
 from . import pptx as X
 
@@ -33,10 +34,12 @@ class Section:
     code: str = ""
     empty: str = "Nothing yet."                             # said when the section has nothing to show
     callout: bool = False                                   # the PDF sets its words in a box (problems, questions)
+    drawings: List[Drawing] = field(default_factory=list)   # the PDF draws them (a pulse sequence)
 
     @property
     def is_empty(self) -> bool:
-        return not (self.paras or self.bullets or self.facts or self.tables or self.charts or self.code)
+        return not (self.paras or self.bullets or self.facts or self.tables or self.charts or self.code
+                    or self.drawings)
 
 
 @dataclass
@@ -100,6 +103,8 @@ def _section(flow: "P.Flow", s: Section, title: str) -> None:
             flow.bullets(s.bullets)
     if s.facts:
         flow.kv(s.facts)
+    for d in s.drawings:
+        flow.drawing(*d)
     for t in s.tables:
         flow.table(t)
     if s.charts:
