@@ -315,6 +315,24 @@ def test_an_interlock_refusal_is_in_the_days_record_and_a_reports_lab_log(rt):
     assert [text for _, text in log if "refused" in text] == ["agent: " + refused], log
 
 
+def test_a_set_to_a_name_mistyped_or_a_value_of_the_wrong_kind_is_no_refusal_to_keep(rt):
+    """Review: set smu.Vg 1 and smu.nplc 'fast' landed in the ELN day record ("agent: refused: virtual/source-meter
+    has no parameter 'Vg' ...", "agent: refused: nplc needs a number in PLC, got 'fast'"), though the same name
+    mistyped in a read is left out; the day record keeps what the safety gate refused."""
+    from pathlib import Path
+    from labharness import eln
+    slips = [rt.set("smu", "Vg", 1), rt.set("smu", "nplc", "fast"), rt.set("smu", "I", 1)]
+    assert all(s.startswith("refused") for s in slips), slips
+    assert "approved" in rt.set("magnet", "B", 0.5)
+    refused = rt.set("tc", "setpoint", 15)
+    said = rt.run("plan: iv\nsweep: {smu.V: {from: 0, to: 0.5, step: 0.25}}\nmeasure: [smu.I]\n")
+    text = Path(eln.export(rt, day="today")["path"]).read_text(encoding="utf-8")
+    kept = [line for line in text.splitlines() if "refused" in line]
+    assert len(kept) == 1 and kept[0].endswith("agent: " + refused), kept
+    log = rt._collector().report([run_id(said)]).log
+    assert [text for _, text in log if "refused" in text] == ["agent: " + refused], log
+
+
 # ------------------------------------------------------------------ F092: a number as the report prints it
 
 def test_a_notebook_entry_may_cite_a_result_as_its_report_prints_it():

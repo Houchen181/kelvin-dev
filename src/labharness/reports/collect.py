@@ -25,8 +25,12 @@ RUN_EVENT_TYPES = {"ask", "trip", "alarm", "alarm_cleared", "stop"}
 
 def refused_command(e: Dict[str, Any]) -> bool:
     """A change the gate refused (an interlock, a limit, a blocked command): records keep it as they keep a refused
-    plan; the other commands (every step of every sweep, a read of a name mistyped) they leave to events.jsonl."""
-    return e.get("type") == "command" and e.get("action") == "refused" and e.get("method") != "get"
+    plan; the other commands (every step of every sweep, a read of a name mistyped) they leave to events.jsonl. A set
+    refused before any check had a value to weigh (a name mistyped, a read-only reading, a value of the wrong kind:
+    smu.Vg, nplc 'fast') is no such refusal: the gate logs the value it refused only once it has one."""
+    if e.get("type") != "command" or e.get("action") != "refused" or e.get("method") == "get":
+        return False
+    return e.get("method") != "set" or e.get("value") is not None
 
 
 def _read_json(path: Path) -> Any:
