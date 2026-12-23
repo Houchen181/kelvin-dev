@@ -276,8 +276,11 @@ def test_a_queue_stopped_through_stop_run_says_the_ai_stopped_it(tmp_path):
     marked 'a person pressed Stop'."""
     from labharness import ScriptedApprover
     from labharness.agent.runtime import LabRuntime
+    from labharness.clock import ScaledClock
     from simlab import build_virtual_lab
-    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 20), tmp_path / "data")
+    # real time sped up 20x, so the first plan (40 points, 2 s settle: 80 s) runs ~4 s and is still going when the
+    # stop comes; on the simulated clock it ended at once and a slow runner saw the whole queue finish first
+    rt = LabRuntime(build_virtual_lab(clock=ScaledClock(20), seed=1), ScriptedApprover([True] * 20), tmp_path / "data")
     rt.auto_report = "off"
     try:
         slow = "plan: slow_leak\nsweep: {smu.V: {from: 0, to: 0.5, points: 40}}\nsettle: 2\nmeasure: [smu.I]\n"
@@ -287,6 +290,7 @@ def test_a_queue_stopped_through_stop_run_says_the_ai_stopped_it(tmp_path):
         end = time.time() + 30
         while not (rt.live and rt.live.get("status") == "running") and time.time() < end:
             time.sleep(0.05)
+        assert rt.live and rt.live.get("status") == "running" and rt.queue.state == "running", (rt.live, rt.queue.state)
         said = rt.stop_work("stop it, I want to rewire")
         rt._queue_thread.join(60)
         assert rt.queue.reason == "stopped by Kelvin's AI", rt.queue.reason
