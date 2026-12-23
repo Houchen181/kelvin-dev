@@ -293,6 +293,9 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         result = fitting.fit(m, xv, yv, sig, start, fix, bounds, extra, xu, yu, deadline=time.monotonic() + FIT_S)
     except fitting.FitError as e:
         raise ToolError(str(e))
+    if src is not None and src.rec.meta.get("protocol") in ("cw", "pulsed_odmr"):
+        # an ODMR line is told by its FWHM and contrast, never a resonator's Q ("Q (center/FWHM) = 262": Erik)
+        result["derived"] = [d for d in result.get("derived") or [] if not str(d.get("name")).startswith("Q ")]
     if key == "resonator" and result.get("failed") and _rises(np, np.abs(yv)):
         notes.append("the notch model is for a dip in S21 (a resonator beside the line); this trace rises at its "
                      "resonance, a transmission peak: fit lorentzian")

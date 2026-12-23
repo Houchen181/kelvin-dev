@@ -313,6 +313,19 @@ def test_the_next_step_after_odmr_follows_the_protocol_that_ran(protocol, then):
     assert ("Ramsey, Hahn echo and T1" in a["next"]) == (protocol == "pulsed_odmr") and \
         ("Rabi" in a["next"]) == (protocol == "cw"), a["next"]
 
+
+def test_fit_run_gives_an_odmr_line_no_resonators_q(rt):
+    """Erik's pulsed_odmr_pi92 (F106): fit_run's Lorentzian on the spin line listed 'Q (center/FWHM) = 262', though an
+    ODMR line is told by its FWHM and contrast, never a resonator's Q."""
+    from labharness import datatools
+    out, _ = ran(rt, "plan: cw_odmr\nsetup: {laser.emission: on, laser.shutter: open, laser.power: 2, mw.output: on, "
+                     "mw.power: 0, pg.protocol: cw, pg.running: on}\n"
+                     "sweep: {mw.frequency: {from: 2.84e9, to: 2.90e9, points: 61}}\n"
+                     "measure: [counter.signal, counter.reference, counter.contrast]\nafter: {pg.running: off}\n")
+    _, text = datatools.fit_run(rt, re.match(r"run (\S+) ", out).group(1), "lorentzian", y="counter.contrast",
+                                keep=False)
+    assert "fwhm" in text.lower() and "Q (center/FWHM)" not in text, text
+
 # ------------------------------------------------------------------ an imported table's sweep
 
 
