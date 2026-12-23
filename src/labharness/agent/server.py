@@ -1267,14 +1267,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def queue_edit(item: str, text: str, note: Optional[str] = None) -> str:
-        """Replace a waiting or finished queue item (by its number or id) with new plan, step or script text.
-        note: its new note ("" takes it out); left out, the item keeps its note."""
+    def queue_edit(item: Union[int, str], text: str, note: Optional[str] = None) -> str:
+        """Replace a waiting or finished queue item (by its number, 4 or "4", or its id) with new plan, step or script
+        text. note: its new note ("" takes it out); left out, the item keeps its note."""
         return rt.queue_edit(item, text, note=note)
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def queue_change(action: str, item: Optional[str] = None, position: Optional[int] = None,
+    def queue_change(action: str, item: Optional[Union[int, str]] = None, position: Optional[int] = None,
                      name: Optional[str] = None) -> str:
         """Rearrange the queue (the portal's Sequence). action: move (item to position), remove (item), again (put a
         finished item back in line), clear (remove every finished item), skip (item: a waiting one won't run; the
