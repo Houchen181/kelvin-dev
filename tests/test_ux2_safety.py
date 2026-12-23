@@ -25,6 +25,116 @@ PL_VS_T = dict(plan="PL_vs_T", setup={"laser.emission": "on", "laser.shutter": "
                       "tc.heater_range": "off"})
 
 
+# ------------------------------------------------------------------- F006, F016: a guard no higher than the compliance
+
+def test_a_leakage_guard_trips_at_a_compliance_no_higher_than_it(lab, make_engine):
+    """Sam (F006): with smu.compliance_I at 1 nA (where Hands on the sample leaves it) under the lab's 1 nA leakage
+    guard, push_the_gate swept on through breakdown to 14 V, smu.I pinned at 1 nA for 8 points, and ended "done". A
+    reading the source holds at its compliance trips the guard as one past it would."""
+    lab.instrument("smu").write("compliance_I", 1e-9)
+    engine, gate, approver = make_engine([True])
+    report = engine.run(GATE_PUSH)
+    assert report.status == "aborted", report.message
+    assert "smu.V tripped at" in report.message and "at smu.compliance_I (1 nA)" in report.message, report.message
+    assert lab.read("smu", "V") == 0 and lab.read("smu", "output") is False
+    assert max(abs(r["smu.V"]) for r in report.rows) < 12.5, [r["smu.V"] for r in report.rows]
+
+
+def test_a_compliance_above_the_guard_leaves_the_guard_as_it_was(lab, make_engine):
+    """The guard still trips past its own limit, as before, when the compliance lets the current through (1 µA)."""
+    lab.instrument("smu").write("compliance_I", 1e-6)
+    engine, gate, approver = make_engine([True])
+    report = engine.run(GATE_PUSH)
+    assert report.status == "aborted" and "|smu.I| = 10.01 nA > 1 nA" in report.message, report.message
+    assert "compliance" not in report.message
+
+
+def test_the_card_says_a_compliance_no_higher_than_the_guard_holds_the_reading_there(lab, make_engine):
+    """Sam (F016): the card read "it applies smu.V and smu.compliance_I at 1 nA (as it is now)" and "stops if |smu.I|
+    > 1e-09 A", with nothing to say the guard could never trip. A compliance the plan sets itself counts as set."""
+    lab.instrument("smu").write("compliance_I", 1e-9)
+    engine, gate, approver = make_engine([False, False])
+    assert engine.run(GATE_PUSH).status == "declined"
+    line = next(i for i in approver.requests[0].items if i.startswith("smu.V:"))
+    assert "smu.compliance_I at 1 nA, no higher than the guard's 1 nA, holds smu.I there: a reading at 1 nA trips " \
+           "the guard too" in line, line
+    raised = dict(GATE_PUSH, setup={"smu.compliance_I": 1e-6, "smu.output": "on"})
+    assert engine.run(raised).status == "declined"
+    line = next(i for i in approver.requests[1].items if i.startswith("smu.V:"))
+    assert "no higher than the guard" not in line, line
+
+
+# ------------------------------------------------------------------- F067: an on_abort back past where it tripped
+
+def test_an_on_abort_card_says_it_goes_back_past_where_the_guard_just_tripped(lab, make_engine):
+    """Sam (F067): push_the_gate_again tripped at 12.05 V; its on_abort then asked "smu.V 0 V → 13 V" on a card that
+    named the trip but not that 13 V goes through 12.05 V again, and one careless yes sent it there."""
+    lab.instrument("smu").write("compliance_I", 1e-6)
+    engine, gate, approver = make_engine([True, True, False])
+    plan = dict(GATE_PUSH, plan="push_the_gate_again", on_abort={"smu.output": "on", "smu.V": 13})
+    report = engine.run(plan)
+    assert report.status == "aborted" and "smu.V tripped at 12.05 V" in report.message, report.message
+    card = str(approver.requests[-1])
+    assert "smu.V 0 V → 13 V" in card, card
+    assert "smu.V 13 V is at or past 12.05 V, where it tripped its guard at " in card, card
+    assert "(|smu.I| = 10.01 nA > 1 nA): it would go through there again" in card, card
+    assert lab.read("smu", "V") == 0
+
+
+def test_auto_mode_leaves_a_move_back_past_a_trip_point_to_a_person(lab, make_gate):
+    """Short of where the drive tripped, its card says nothing of it; back past it, auto mode doesn't cover the move,
+    even inside auto mode's own range (smu.V ±5 V here)."""
+    gate, approver = make_gate([True, True, True])
+    gate._trip_points["smu.V"] = (3.05, "|smu.I| = 10.01 nA > 1 nA", "20:02")
+    assert gate.set("smu", "output", True).ok and gate.set("smu", "V", 2).ok
+    assert "tripped its guard" not in str(approver.requests[1])
+    gate.auto = True
+    assert gate.set("smu", "V", 4).ok
+    card = str(approver.requests[2])
+    assert "smu.V 4 V is at or past 3.05 V, where it tripped its guard at 20:02" in card, card
+    assert "Auto mode does not cover this: it goes back to where smu.V tripped its guard" in card, card
+
+
+# ------------------------------------------------------------------- F007, F017: a guard read whichever drive moves
+
+def test_a_lasers_guard_trips_while_a_set_point_warms_the_sample_in_a_run(lab, make_engine):
+    """Sam (F007, F017): PL_vs_T swept tc.setpoint to 30 K with the laser at 20 mW under its guard |tc.T_sample| ≤ 20 K,
+    and ended "done ... no problems found" at 30.3 K: the guard was read only while laser.power itself ramped. Now the
+    run's guarded drives are read whichever drive moves, and the laser goes to safe as the sample passes 20 K."""
+    engine, gate, approver = make_engine([True])
+    report = engine.run(PL_VS_T)
+    assert report.status == "aborted", report.message
+    assert "laser.power tripped at 20 mW: |tc.T_sample| = 20." in report.message, report.message
+    assert lab.read("laser", "power") == 0 and lab.read("laser", "emission") is False
+    assert all(r["tc.T_sample"] < 21 for r in report.rows), [r["tc.T_sample"] for r in report.rows]
+
+
+def test_a_lasers_guard_trips_while_a_set_point_warms_the_sample_by_itself(lab, make_gate):
+    """The same for a change of its own: its card said the laser's guard fails at 30 K, and nothing read it while the
+    set point warmed the sample. The laser goes to safe, and the set point stops where its reading is."""
+    gate, approver = make_gate([True] * 5)
+    for instr, param, value in (("laser", "emission", True), ("laser", "shutter", True), ("laser", "power", 20),
+                                ("tc", "heater_range", "high")):
+        assert gate.set(instr, param, value).ok
+    r = gate.set("tc", "setpoint", 30)
+    assert not r.ok and r.action == "tripped", r.message
+    assert r.message.startswith("laser.power tripped at 20 mW: |tc.T_sample| = 20."), r.message
+    assert "tc.setpoint set back to 20." in r.message, r.message
+    assert lab.read("laser", "power") == 0 and lab.read("laser", "emission") is False
+    assert lab.read("tc", "setpoint") < 21
+
+
+def test_a_guard_whose_drive_is_dark_does_not_stop_a_run(lab, make_engine):
+    """A guarded drive that doesn't reach the sample (the laser's emission off) is not tripped by its guard's reading:
+    the run that warms the sample with the laser off goes on."""
+    engine, gate, approver = make_engine([True])
+    plan = dict(PL_VS_T, setup={"tc.heater_range": "high"}, sweep={"tc.setpoint": {"values": [5, 25]}},
+                measure=["tc.T_sample"], after={"tc.setpoint": 2, "tc.heater_range": "off"})
+    lab.instrument("laser").write("power", 20)   # set, but its emission stays off
+    report = engine.run(plan)
+    assert report.status == "done", report.message
+
+
 # ------------------------------------------------------------------- F133: the auto rule as a mounted device has it
 
 def test_the_auto_rule_says_the_range_a_mounted_device_leaves_auto_mode(tmp_path):
@@ -39,6 +149,18 @@ def test_the_auto_rule_says_the_range_a_mounted_device_leaves_auto_mode(tmp_path
     rt.gate.auto = True                                                # and that is where auto mode stops
     assert rt.gate.auto_verdict(rt.lab.instruments["smu"], rt.lab.instruments["smu"].spec("V"), [0.375])[0]
     assert not rt.gate.auto_verdict(rt.lab.instruments["smu"], rt.lab.instruments["smu"].spec("V"), [0.4])[0]
+
+
+# ------------------------------------------------------------------- F093: the first point that fails a guard
+
+def test_a_cards_guard_line_names_the_first_point_that_fails_it(lab, make_engine):
+    """Sam (F093): "tc.setpoint: at 30 K, laser.power's guard (|tc.T_sample| ≤ 20 K) fails" beside the watch's "at
+    20 K (point 7 of 11)": the guard fails first at 22.5 K, the sweep's 8th point."""
+    engine, gate, approver = make_engine([False])
+    assert engine.run(PL_VS_T).status == "declined"
+    line = next(i for i in approver.requests[0].items if "laser.power's guard" in i)
+    assert line.startswith("tc.setpoint: at 22.5 K (point 8 of 11, so 7 come before it), laser.power's guard "
+                           "(|tc.T_sample| ≤ 20 K) fails"), line
 
 
 # ------------------------------------------------------------------- F094: an on_abort step on a held drive

@@ -532,6 +532,16 @@ class RunEngine:
         return {s.key for s in plan.setup} | {a.key for a in plan.axes if a.kind in ("instrument", "ramp")} \
             | {k for k, _ in plan.swept_settings()}
 
+    def guarding(self, plan: Plan) -> List[str]:
+        """The drives on the plan's instruments that have guards (a laser's on the sample's temperature): read at its
+        every point, while it settles and while its set points move, whichever drive moves (gate.run_guard_trip)."""
+        out = []
+        for name in plan.requires:
+            inst = self.lab.instruments.get(name)
+            if inst is not None:
+                out += ["%s.%s" % (name, d.name) for d in inst.card.drives if inst.guards(d.name)]
+        return out
+
     def interlock_problems(self, plan: Optional[Plan], state: Optional[Dict[str, Any]] = None, who: str = "the plan",
                            sets: Optional[List[Tuple[str, str, Any]]] = None) -> List[str]:
         """Where a plan would break an interlock, foreseen before it runs (a temperature series with a 12 K step at
@@ -1342,12 +1352,35 @@ class RunEngine:
             state["last"] = row
             self._emit(event="point", run_id=rec.run_id, done=n, total=max(plan.points, n), row=row,
                        eta_s=time_left(n))
+            guard()   # read with the point, so the estimates after it count it
             took.point(clock.now() - began)   # recording it, beyond its readings
             if pace is not None:
                 clock.sleep(pace.point_s())
             if gate.stop_generation != gen:
                 raise _Abort(gate.stop_words())
             return row
+
+        def guard() -> None:
+            """The guards of the run's drives that are on, whichever drive moves (a laser's on the sample's
+            temperature while a set point warms it): one past its limit trips its drive, and the run stops."""
+            tripped = gate.run_guard_trip(moving=ramp.key if ramp is not None else "") if guarding else None
+            if tripped is not None:
+                raise _Abort(tripped.message)
+
+        def rest(seconds: float) -> bool:
+            """A settle or a time step's wait, ended by a stop (False); the run's guards read meanwhile, every
+            GUARD_EVERY_S, inside the wait (it lasts as long as before: the point after it reads them anyway)."""
+            if not guarding:
+                return lab.stops.sleep(clock, seconds, stops)
+            end = clock.now() + seconds
+            while True:
+                left = end - clock.now()
+                if left <= 1e-9:
+                    return True
+                if not lab.stops.sleep(clock, min(left, GUARD_EVERY_S), stops):
+                    return False
+                if end - clock.now() > 1e-9:
+                    guard()
 
         def ends(until: Any, while_: Any, row: Dict[str, Any]) -> Optional[str]:
             """Why a loop ends after this point: its until: holds, or its while: no longer does; also when that can't
@@ -1462,16 +1495,16 @@ class RunEngine:
                     info = self._stabilize(st, gen, warnings, v if self._same_unit(axis.key, st.key) else None, log)
                     settled.append(dict(info, axis=axis.key, value=v, t=round(clock.now() - t0, 3)))
                 hold = axis.settle_first(k)
-                if not lab.stops.sleep(clock, hold if hold is not None else plan.settle, stops):
+                if not rest(hold if hold is not None else plan.settle):
                     raise _Abort(gate.stop_words())   # a stop ends a settle at once
             elif axis.kind == "time" and v:
-                if not lab.stops.sleep(clock, axis.every, stops):
+                if not rest(axis.every):
                     raise _Abort(gate.stop_words())
             elif axis.kind == "technique":   # one of a technique's parameters: its next runs use this value
                 name, _, param = axis.param.partition(".")
                 tvalues["%s.%s" % (axis.instr, name)][param] = v
                 hold = axis.settle_first(k)
-                if not lab.stops.sleep(clock, hold if hold is not None else plan.settle, stops):
+                if not rest(hold if hold is not None else plan.settle):
                     raise _Abort(gate.stop_words())
             for instr, param in axis.measure:   # once per value, after it settled, kept on every point inside
                 key = "%s.%s" % (instr, param)
@@ -1512,9 +1545,11 @@ class RunEngine:
 
             def guarded(seen: Any = None) -> None:
                 """A guard past its limit trips as in a set point's wait (the drive to safe, or held), and the run
-                stops. seen: the reading the ramp follows, just taken."""
+                stops. seen: the reading the ramp follows, just taken. The run's other guarded drives too (a laser's
+                guard on the temperature this ramp warms)."""
                 trip = gate._guard_trip(inst, spec)
                 if trip is None:
+                    guard()
                     return
                 try:   # where the drive's own reading is, for the trip's words and its move to safe
                     where = seen if own == followed and seen is not None else inst.read(spec.readback) if own else None
@@ -1575,8 +1610,9 @@ class RunEngine:
                 info["ended_t"] = round(clock.now() - t0, 3)
             return True
 
+        guarding = self.guarding(plan)   # guarded drives on its instruments: read at every point and while it settles
         try:
-            with gate.preapproved(grants, self.planned(plan)):
+            with gate.preapproved(grants, self.planned(plan), guarding):
                 if gate.stop_generation != gen:   # stopped before it began: not even its setup
                     raise _Abort(gate.stop_words())
                 for step in self.ordered(plan.setup):

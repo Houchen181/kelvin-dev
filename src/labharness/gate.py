@@ -360,6 +360,9 @@ UNDO_DEPTH = 20      # changes each chat can undo, the latest first
 OUTSIDE_S = 1800   # how long Kelvin's own approvals pause after the model read such text, for clients without chats
 ARRIVED_SETTLE = 5.0   # lab seconds a reading may take to settle once its stage's status says the move is over
 WAIT_STALL_S = 600.0   # a wait for a set point ends once its reading has not got closer for this long (lab seconds)
+# a guard's reading this close to the source's current limit, where that limit is no higher than the guard's, is held
+# there by the source (in compliance): it trips the guard, which could never see past it (_clip_limit)
+CLIPPED = 0.99
 # The two kinds of text a model reads that could try to steer it (outside_reason). From outside the lab (WEB: a web
 # page, search results, a paper, a file in a chat's folder, the team chat): every approval Kelvin would give itself
 # waits for a person, auto mode's drives included. From the lab's own work (LAB_WORK: what a script printed, the lab's
@@ -461,6 +464,9 @@ class SafetyGate:
         # the set points the running plan sets itself (its setup and sweep): a switch it turns on leaves their levels to
         # it, as its own check foresaw them (engine.interlock_problems), not where they were before it
         self._planned: frozenset = frozenset()
+        # the drives of the running plan's instruments that have guards: read whichever of its drives moves, at its
+        # points and while it settles (run_guard_trip), not only while their own drive ramps
+        self._guarding: frozenset = frozenset()
         # alarm(kind, key, text, actions): what the gate meets while it changes something goes up as an alarm (a
         # guard's trip, a wait for a set point that gave up). The monitor sets it (Monitor.from_gate); None on a twin
         self.alarm: Optional[Callable[..., Any]] = None
@@ -482,6 +488,8 @@ class SafetyGate:
         self._stop_gen = 0
         self.stop_reason = ""   # why the latest stop came, when not from a person (an interlock): said with its result
         self.trip_count = 0     # guard trips so far: an item that trips one pauses the queue, whatever on_error says
+        # where each drive last tripped its guard: (at, why, when), for the cards of moves back there (_past_trip)
+        self._trip_points: Dict[str, Tuple[Any, str, str]] = {}
         self._prefixes: Dict[int, Template] = {}
         self._acting = threading.local()   # a person's own (Bring to safe, Hands on, a queue), on this thread only
         self._work = threading.local()     # the stop count as this thread's work began (work_since)
@@ -957,6 +965,10 @@ class SafetyGate:
             if freeze:   # a rate that keeps the drive it paces from getting back to safe: never Kelvin's own yes
                 blockers.append("%s: %s, which a person approves" % (key, freeze))
                 continue
+            again = self._past_trip(spec, key, values)
+            if again:   # back where its guard tripped: a person looks first
+                blockers.append(again[0] + ", which a person approves")
+                continue
             ok, why = self.auto_verdict(inst, spec, values)
             (fine if ok else blockers).append(why)
             tripped, acts = self.trips(key, values, grants, "the run")
@@ -1042,17 +1054,21 @@ class SafetyGate:
         return getattr(self._queued, "on", False) and key in self.queue_actions
 
     @contextmanager
-    def preapproved(self, grants: Dict[str, Allowed], planned: Iterable[str] = ()) -> Iterator[None]:
-        """planned: the set points the running plan sets itself (_planned)."""
+    def preapproved(self, grants: Dict[str, Allowed], planned: Iterable[str] = (),
+                    guarding: Iterable[str] = ()) -> Iterator[None]:
+        """planned: the set points the running plan sets itself (_planned). guarding: its guarded drives
+        (_guarding)."""
         old, self._grants = self._grants, dict(grants)
         asked, self._asked = self._asked, {}
         was, self._planned = self._planned, frozenset(planned)
+        watched, self._guarding = self._guarding, frozenset(guarding)
         try:
             yield
         finally:
             self._grants = old
             self._asked = asked
             self._planned = was
+            self._guarding = watched
 
     def plan_approval(self, drive_values: Dict[str, List[Any]], forecast: Any = None, asking: bool = False,
                       whole_path: bool = False, later: Iterable[str] = (), noun: str = "plan"
@@ -1134,9 +1150,10 @@ class SafetyGate:
                 continue
             grants[key] = Allowed.of(spec, values)
             bits = shown(inst, spec, current, values) + ([freeze] if freeze else [])
-            g = self._guard_text(inst, spec, now=forecast is not None)
+            g = self._guard_text(inst, spec, now=forecast is not None, sets=drive_values)
             if g:
                 bits.append(g)
+            bits += self._past_trip(spec, key, away)
             if forecast is not None:
                 bits += self._interlock_text(key)
             if unsure:
@@ -1290,6 +1307,7 @@ class SafetyGate:
                     if direct or how is None else ([], False)
                 applies, applied_trips = self._applies(inst, spec, target)
                 tripped = tripped + [t for t in applied_trips if t not in tripped]
+                again = self._past_trip(spec, key, [target]) if how is None else []
                 if how is None:   # the move (and whether it reaches the sample), what it sets off, what it undoes;
                     # an output's own line says what it applies already (_describe_move): one "it applies" a card
                     move = "; ".join([self._describe_move(inst, spec, current, target)] + ([dark] if dark else [])
@@ -1305,11 +1323,13 @@ class SafetyGate:
                         ok, why = False, "it undoes an earlier change, which a person approves"
                     elif acts:
                         ok, why = False, "it sets off what is listed above"
+                    elif again:
+                        ok, why = False, "it goes back to where %s tripped its guard, which a person approves" % key
                     else:
                         ok, why = self.auto_verdict(inst, spec, [target])
                     title, first = self._asking(inst, undo)   # its interlock, read now: a card once said nothing of
                     # T_sample < 10 with the sample at 9.99 K, and the change was refused once it was answered
-                    request = ApprovalRequest(title, first + [move] + self._interlock_text(key)
+                    request = ApprovalRequest(title, first + [move] + again + self._interlock_text(key)
                                               + self._outside_envelope(inst, spec, key, unsure or stopped, asks=not ok)
                                               + tripped + ([undo] if undo else []))
                     pulses.illustrate(request, inst, {spec.name: target})   # a generator's timing, if it starts one
@@ -1767,19 +1787,24 @@ class SafetyGate:
                 return dspec.show(now)
             return "away from safe in the run" if dkey in on else None
 
-        worst = max(nums, key=abs)
         for name, other in self.lab.instruments.items():
             for dspec in other.card.drives:
                 for g in other.guards(dspec.name):
-                    if g.key not in feeds or abs(worst) <= g.max_abs:
+                    past = (lambda v, m=g.max_abs: abs(v) > m)
+                    # the first of its values that fails it, and where in the sweep: a card said "at 30 K" for a
+                    # guard at 20 K that the sweep's 22.5 K, its 8th point, fails first
+                    at = next((v for v in nums if past(v)), None)
+                    if g.key not in feeds or at is None:
                         continue
                     dkey = "%s.%s" % (name, dspec.name)
                     state = up(dkey)
                     if state is None:
                         continue
                     gspec = self.lab.resolve(g.key)[1]
-                    line = "at %s, %s's guard (|%s| ≤ %s) fails while %s is %s" % (
-                        gspec.show(worst), dkey, g.key, gspec.show(g.max_abs), dkey, state)
+                    where = self._watch_point(spec, values, points, past).rstrip("; ") if len(nums) > 1 else ""
+                    line = "at %s%s, %s's guard (|%s| ≤ %s) fails while %s is %s" % (
+                        gspec.show(at), " (%s)" % where if where else "", dkey, g.key, gspec.show(g.max_abs), dkey,
+                        state)
                     if line not in lines:
                         lines.append(line)
                         acts = True
@@ -1843,10 +1868,15 @@ class SafetyGate:
         return "%spoint %d of %d, so %d come%s before it; " % ("" if name == "the plan" else whose, hit + 1,
                                                                len(sweep_n), hit, "s" if hit == 1 else "")
 
-    def _guard_text(self, inst: Instrument, spec: ParamSpec, now: bool = False) -> str:
+    def _guard_text(self, inst: Instrument, spec: ParamSpec, now: bool = False,
+                    sets: Optional[Dict[str, List[Any]]] = None) -> str:
         """Its guards, each once (a lab's and a mounted device's alike); now: with each reading as it is now, for a
-        card (a laser ramp was approved with the sample already past its guard)."""
+        card (a laser ramp was approved with the sample already past its guard). A current limit that holds a guard's
+        reading at or below it is said too, as a reading at it trips the guard (_clip_limit): a card said "compliance_I
+        at 1 nA (as it is now)" beside a 1 nA guard, which then sat blind through breakdown. sets: the values a run
+        sets its drives to (a plan's setup may set the compliance)."""
         parts: List[str] = []
+        clipped: List[str] = []
         tightest: Dict[str, float] = {}   # a lab's and a mounted device's guard on one reading: only the tighter trips
         for g in inst.guards(spec.name):
             tightest[g.key] = min(tightest.get(g.key, math.inf), g.max_abs)
@@ -1865,7 +1895,17 @@ class SafetyGate:
                 if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
                     text += " (now %s%s)" % (gspec.show(val), ", past it" if abs(val) > g.max_abs else "")
             parts.append(text)
-        return "stops if " + " or ".join(parts) if parts else ""
+            if now or sets:
+                lkey = "%s.%s" % (inst.name, spec.current_limit) if spec.current_limit else ""
+                levels = [v for v in (sets or {}).get(lkey, []) if isinstance(v, (int, float))
+                          and not isinstance(v, bool)]
+                clip = self._clip_limit(inst, spec, g, min(levels) if levels else None)
+                if clip is not None:
+                    clipped.append("%s %s, no higher than the guard's %s, holds %s there: a reading at %s trips the "
+                                   "guard too" % (clip[0], "set to %s by the run" % clip[1].show(clip[2]) if levels
+                                                  else "at %s" % clip[1].show(clip[2]), gspec.show(g.max_abs),
+                                                  g.key, clip[1].show(clip[2])))
+        return ("stops if " + " or ".join(parts) + "".join("; " + c for c in clipped)) if parts else ""
 
     def _guard_past(self, inst: Instrument, spec: ParamSpec) -> Optional[str]:
         """A guard whose reading is past its limit already: a move away from safe would trip at its first step, after
@@ -2135,6 +2175,7 @@ class SafetyGate:
         t0 = clock.now()
         way = None if arrived else Approach(target, spec.tol, t0, rate_per_s(inst, spec), WAIT_STALL_S)
         last = None   # the reading's latest value
+        watchers = self._watchers(inst, spec) if watch else []   # other drives' guards on what it drives
 
         def unread(e: Exception) -> Result:
             why = str(e).splitlines()[0][:160] if str(e) else type(e).__name__
@@ -2173,6 +2214,12 @@ class SafetyGate:
                 trip = self._guard_trip(inst, spec)
                 if trip:
                     return self._tripped(inst, spec, val, trip)
+                other = self._others_trip(watchers, key)
+                if other is not None:   # that drive went to safe; this set point stops where its reading is
+                    held = self._holding(inst, spec, val, since)
+                    return Result(False, "tripped", key, value=val, message=other.message + (
+                        "; %s set back to %s, where %s is, not %s" % (key, spec.show(val), spec.readback,
+                                                                      spec.show(target)) if held else ""))
             if self._stop_gen != gen:
                 if watch and self._holding(inst, spec, val, since):
                     return Result(False, "stopped", key, value=val,
@@ -2329,16 +2376,96 @@ class SafetyGate:
             if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val) \
                     or abs(val) > g.max_abs:
                 return g, val
+            clip = self._clip_limit(inst, spec, g, reading=val)
+            if clip is not None and abs(val) >= clip[2] * CLIPPED:
+                return g, val
         return None
+
+    def _clip_limit(self, inst: Instrument, spec: ParamSpec, g: Guard, level: Any = None,
+                    reading: Any = None) -> Optional[Tuple[str, ParamSpec, float]]:
+        """The drive's own current limit (a source-meter's compliance), when it holds the guard's reading at or below
+        the guard's limit: the reading can then never pass the guard, which sits blind (a gate swept through breakdown
+        to 14 V at 1 nA compliance under a 1 nA leakage guard, its leakage pinned at 1 nA, and ended "done"). A
+        reading at it trips the guard too (_guard_trip). (its key, its spec, its value), or None. level: its value as
+        a run will have it, for a card; else as Kelvin last set it, or read now unless the guard's reading (reading)
+        is below the least the limit can be set to, where no limit could hold it (a gate's fA leakage at each step)."""
+        name = spec.current_limit
+        if not name or g.instr != inst.name:
+            return None
+        lspec, gspec = inst.card.params.get(name), inst.card.params.get(g.param)
+        if lspec is None or gspec is None or not lspec.unit or lspec.unit != gspec.unit:
+            return None   # it limits another reading than the one the guard reads
+        if level is None:
+            lim = inst.limits(name)
+            if isinstance(reading, (int, float)) and lim is not None and lim[0] > 0 and \
+                    abs(reading) < lim[0] * CLIPPED:
+                return None
+            try:
+                level = inst._last[name] if name in inst._last else inst.read(name)
+            except Exception:
+                return None
+        if not isinstance(level, (int, float)) or isinstance(level, bool) or not math.isfinite(level) or level <= 0 \
+                or level > g.max_abs * (1 + 1e-9):
+            return None
+        return "%s.%s" % (inst.name, name), lspec, float(level)
+
+    def run_guard_trip(self, moving: str = "") -> Optional[Result]:
+        """The guards of the running plan's drives (_guarding) that are on now, read whichever of its drives moves, at
+        its points and while it settles: a run swept tc.setpoint to 30 K with the laser at 20 mW under its 20 K guard
+        on tc.T_sample, and ended "no problems found", the guard read only while laser.power itself ramped. One past
+        its limit (or that can't be read) trips its drive as its own ramp would: to safe, its switch off. The trip's
+        result, or None. moving: the drive whose own move reads its guards already."""
+        return self._others_trip(self._guarding, moving)
+
+    def _others_trip(self, keys: Iterable[str], moving: str = "") -> Optional[Result]:
+        for key in keys:
+            if key == moving:
+                continue
+            try:
+                inst, spec = self.lab.resolve(key)
+            except KeyError:
+                continue
+            if not inst.enabled or not inst.guards(spec.name):
+                continue
+            trip = self._guard_trip(inst, spec)
+            if trip is None:
+                continue
+            try:   # only a drive that reaches the sample now: away from safe, its switch on (unknown counts as on)
+                now = self._current(inst, spec)
+                switch = self._switch_of(inst, spec)
+                state = self._current(inst, switch) if switch is not None else None
+            except Exception:
+                now, switch, state = None, None, None
+            if (now is not None and spec.distance(now) == 0) or (switch is not None and state is not None
+                                                                 and switch.distance(state) == 0):
+                continue
+            return self._tripped(inst, spec, now, trip)
+        return None
+
+    def _watchers(self, inst: Instrument, spec: ParamSpec) -> List[str]:
+        """The drives whose guards a set point's wait reads besides its own: the running plan's (_guarding), and every
+        drive whose guard reads what this set point drives (its card's trips said that guard fails)."""
+        feeds = set(feeds_of(inst, spec))
+        return sorted(set(self._guarding) | {
+            "%s.%s" % (name, d.name) for name, other in self.lab.instruments.items() for d in other.card.drives
+            if any(g.key in feeds for g in other.guards(d.name))})
 
     def _tripped(self, inst: Instrument, spec: ParamSpec, at: Any, trip: Tuple[Guard, Any]) -> Result:
         g, val = trip
         key = "%s.%s" % (inst.name, spec.name)
         gspec = self.lab.instruments[g.instr].spec(g.param)
+        clip = None
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) \
+                and abs(val) <= g.max_abs:
+            clip = self._clip_limit(inst, spec, g)
         if isinstance(val, Exception):
             detail = "%s can't be read (%s)" % (g.key, str(val).splitlines()[0][:160] if str(val) else type(val).__name__)
         elif not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val):
             detail = "%s reads %r, not a number" % (g.key, val)
+        elif clip is not None:
+            detail = ("|%s| = %s, at %s (%s), which is no higher than the guard's %s: the source holds %s there, so "
+                      "the guard can't see past it" % (g.key, gspec.show(abs(val)), clip[0], clip[1].show(clip[2]),
+                                                       gspec.show(g.max_abs), g.key))
         else:
             detail = "|%s| = %s > %s" % (g.key, gspec.show(abs(val)), gspec.show(g.max_abs))
         if g.on_trip == "hold":
@@ -2349,12 +2476,31 @@ class SafetyGate:
             end = self._cut(inst, spec, at)[1]
         msg = "%s tripped at %s: %s; %s" % (key, spec.show(at), detail, end)
         self.trip_count += 1
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at):
+            self._trip_points[key] = (at, detail, time.strftime("%H:%M"))
         self.log.write("trip", by=self._who(), target=key, at=at, guard=g.key,
                        reading=val if not isinstance(val, Exception) else str(val), message=msg)
         # an alarm that stays until a person says Got it: a gate's leakage trip in the night went into the record and
         # nowhere else, and the morning's account said no alarm was raised
         self._raise_alarm("trip", key, msg)
         return Result(False, "tripped", key, value=at, message=msg)
+
+    def _past_trip(self, spec: ParamSpec, key: str, values: List[Any]) -> List[str]:
+        """A move back to or past where this drive last tripped its guard, said on its card: a stopped plan's on_abort
+        asked "smu.V 0 V → 13 V" right after the gate tripped at 12.05 V, its card naming the trip but not that 13 V
+        goes through it again. [] otherwise."""
+        found = self._trip_points.get(key)
+        if found is None or not spec.numeric or not isinstance(spec.safe, (int, float)):
+            return []
+        at, why, when = found
+        side = at - spec.safe
+        past = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and side
+                and (v - spec.safe) * side > 0 and abs(v - spec.safe) >= abs(side)]
+        if not past:
+            return []
+        far = max(past, key=lambda v: abs(v - spec.safe))
+        return ["%s %s is at or past %s, where it tripped its guard at %s (%s): it would go through there again"
+                % (key, spec.show(far), spec.show(at), when, why)]
 
     def _applied_by(self, inst: Instrument, switch: ParamSpec) -> List[ParamSpec]:
         """The levels this switch applies to the sample: those it enables, and those that name it (applies_when). Not
