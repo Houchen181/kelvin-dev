@@ -188,6 +188,21 @@ def test_a_slightly_asymmetric_resonance_keeps_its_q(q):
     assert s["kind"] == "peak" and "follows its shape" not in s["summary"], s["summary"]
     assert s["params"]["Q"][0] == pytest.approx(5000, rel=0.03), s["params"]
 
+
+def test_a_clear_line_of_another_shape_is_never_noise_limited():
+    """The rest of F013: a 20 dB Fano line (q = 4) on 0.05 dB of noise, whose closest Lorentzian holds 89 % of its power
+    but 37 % of its dB trace, was 'vna.S21 is noise-limited (0.048 dB rms): no line clear enough of it to fit' and 'a
+    possible peak ... (68.4σ, but it holds only 37% ...): average longer'."""
+    f = np.linspace(3.996e9, 4.004e9, 401)
+    e = 2 * (f - 4e9) / 800e3
+    power = 1e-4 + (1e-2 - 1e-4) * (4 + e) ** 2 / (17 * (1 + e * e))
+    y = 10 * np.log10(power) + np.random.default_rng(1).normal(0, 0.05, f.size)
+    s = analyze_curve(f.tolist(), y.tolist(), "frequency", "vna.S21", "Hz", "dB")
+    text = " ".join([s["summary"]] + s["flags"])
+    assert s["kind"] == "peak" and "follows its shape" in s["summary"], s["summary"]
+    assert "noise-limited" not in text and "possible" not in text and "verage longer" not in text, text
+    assert s["unfollowed"].startswith("Fit the peak with a model that follows its shape (fit_run)"), s["unfollowed"]
+
 # ------------------------------------------------------------------ read-backs and guards
 
 

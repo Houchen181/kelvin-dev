@@ -791,10 +791,14 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         out (by more than noise reaches along the sweep, and on the values as recorded) and tell most of it: a line,
         whose shape is either none tried (what it leaves is more than twice the noise: the test lab's resonance, a
         Lorentzian in dB; an ODMR dip flattened where its two lines saturate) or hidden by the noise. Never
-        "noise-limited" or "steady": a 240σ resonance was, with "average longer", and a 39σ dip "steady"."""
+        "noise-limited" or "steady": a 240σ resonance was, with "average longer", and a 39σ dip "steady". Most of it
+        on the values fitted (the power) is enough where the trace reaches far past its noise: a 20 dB Fano line on
+        0.05 dB, its closest Lorentzian 37 % of the dB trace, was "noise-limited (0.048 dB rms)"."""
+        clear = float(np.ptp(ys_s)) > 20 * sigma
         found = [f for f in (candidates.get(m) for m in PEAKS) if f and physical(f) and f["errors"][1] > 0 and
                  inside(f["values"][2]) and 0 < f["values"][3] <= reach and recorded(f) and
-                 stands_out(f["values"][1], f["errors"][1], f["values"][3], f["values"][2]) and r2_shown(f) >= 0.5]
+                 stands_out(f["values"][1], f["errors"][1], f["values"][3], f["values"][2]) and
+                 (r2_shown(f) >= 0.5 or (clear and f["r2"] >= 0.5))]
         return max(found, key=r2_shown, default=None)
 
     def beats_line(m: str, f: Optional[Dict[str, Any]]) -> bool:
