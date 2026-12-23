@@ -48,9 +48,9 @@ class RunPart:
     preliminary: str = ""   # a run that ended before its plan did, where and why (analysis.cut_short): heads nothing
     flag: str = ""          # a person's flag on it (bad, check, key): one flagged bad or to check heads nothing
     result: Optional[Any] = None   # its RunResult (reports.result): what every writer renders its numbers from
-    # its settings and readings at the start that have a unit: {key: (value, as shown, unit, a setting)}, to tell
-    # repeated runs of one plan apart (result.tell_apart)
-    state: Dict[str, Tuple[float, str, str, bool]] = field(default_factory=dict)
+    # its settings and readings at the start that have a unit: {key: (value, as shown, unit, a setting[, a reading's
+    # noise])}, to tell repeated runs of one plan apart (result.tell_apart)
+    state: Dict[str, Tuple[Any, ...]] = field(default_factory=dict)
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also

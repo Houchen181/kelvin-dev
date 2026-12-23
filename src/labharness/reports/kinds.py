@@ -229,10 +229,9 @@ def _trends(ds: Sequence[Digest], limit: int = 4) -> Tuple[List[Chart], List[str
     dirac_sweep_day2 measured one Dirac point, round 3); the main results first (centre, width, slope, time
     constants), not backgrounds or noise; only those its RunResult lets head a report (Digest.chosen: finished, not
     flagged, no uncertainty column, read-back or no-signal level)."""
-    series: "OrderedDict[Tuple[str, str, str, str], List[Tuple[datetime, float, str, Optional[float]]]]" = \
-        OrderedDict()
-    plans: Dict[Tuple[str, str, str, str], List[str]] = {}
-    names: Dict[Tuple[str, str, str, str], Tuple[str, str]] = {}
+    series: "OrderedDict[Tuple[Any, ...], List[Tuple[datetime, float, str, Optional[float]]]]" = OrderedDict()
+    plans: Dict[Tuple[Any, ...], List[str]] = {}
+    names: Dict[Tuple[Any, ...], Tuple[str, str]] = {}
     for d in sorted(ds, key=lambda d: d.started):
         if not d.ok:
             continue
@@ -272,21 +271,25 @@ def _trends(ds: Sequence[Digest], limit: int = 4) -> Tuple[List[Chart], List[str
 
 
 def _key_numbers(ds: Sequence[Digest], n: int = 6) -> List[Tuple[str, str]]:
-    """The key numbers of the latest scan of each measurement that may head one (Digest.headlines: finished, not
+    """The key numbers of the latest scan of each measurement that may head one (Digest.outcome's: finished, not
     flagged, its numbers no read-back's, no-signal mean, uncertainty column or clock curvature: Mei's device report
     headed a dead sweep's '300 ± 400 pV mean', Priya's master report a noise row's mean and an error column's slope),
-    the most frequent measurement first: each one's main result (a kept fit's first), then their others."""
-    latest: Dict[str, Tuple[Digest, List[Tuple[str, str, str, float]]]] = {}
+    the most frequent measurement first: each one's main result (a kept fit's first), then their others. A scan's
+    measurement is its headline's (result.measurement), whatever its plan was called: gate_sweep_D7 and
+    gate_sweep_D7_day2 are one, its latest scan's numbers its key numbers."""
+    latest: Dict[Tuple[Any, ...], Tuple[Digest, List[Finding]]] = {}
+    count: Counter = Counter()
     for d in sorted(ds, key=lambda d: d.started):
-        top = [p for p in d.headlines() if p[3] >= 0]   # a guard's alone is no device's key number
+        top = [f for f in d.outcome().heads if f.weight >= 0]   # a guard's alone is no device's key number
         if top:
-            latest[d.plan] = (d, top)
-    found = [(plan, latest[plan][1]) for plan, _ in Counter(d.plan for d in ds).most_common() if plan in latest]
+            latest[measurement(top[0])] = (d, top)
+            count[measurement(top[0])] += 1
     out = []
     for level in (0, 1):
-        for plan, ps in found:
-            for value, name, _, _ in (ps[:1] if level == 0 else ps[1:]):
-                out.append((value, "%s, %s" % (name, plan)))
+        for key, _ in count.most_common():
+            d, fs = latest[key]
+            for f in (fs[:1] if level == 0 else fs[1:]):
+                out.append((f.text, "%s, %s" % (f.said, d.plan)))
     return out[:n]
 
 
@@ -541,12 +544,11 @@ def project_document(project: Dict[str, Any], ds: Sequence[Digest], latest: Dict
 
 
 def _devices_compared(devices: Sequence[Dict[str, Any]], ds: Sequence[Digest]) -> Section:
-    # the fitted values most devices share: (measurement, quantity, result) seen on the most devices
-    shared: Counter = Counter()
-    for (plan, y, name), devs in _by_result(ds).items():
-        shared[(plan, y, name)] = len(devs)
+    # the fitted values most devices share: each measurement's result (result.measurement, whatever each device's plan
+    # was called: gate_sweep_D7 and gate_sweep_FA07 measured one centre) seen on the most devices
+    by_result, said = _by_result(ds)
+    shared: Counter = Counter({k: len(devs) for k, devs in by_result.items()})
     columns = [k for k, n in shared.most_common(3) if n >= 1]
-    by_result = _by_result(ds)
     rows = []
     names = [d["name"] for d in devices] + sorted({d.device_name for d in ds if d.device_name} - {d["name"] for d in devices})
     material = {d["name"]: d.get("material") or "" for d in devices}
@@ -555,24 +557,28 @@ def _devices_compared(devices: Sequence[Dict[str, Any]], ds: Sequence[Digest]) -
         row = [dev, material.get(dev, "") or "-", str(len(mine)), _day(max(d.started for d in mine)) if mine else "-"]
         row += [by_result.get(c, {}).get(dev, "-") for c in columns]
         rows.append(row)
-    header = ["Device", "Material", "Scans", "Last measured"] + ["%s %s" % (c[0], c[2]) for c in columns]
+    header = ["Device", "Material", "Scans", "Last measured"] + [said[c] for c in columns]
     return Section("Devices compared", "each device's latest finished value of the results the devices share",
                    tables=[Table(header, rows)] if rows else [],
                    empty="No devices yet. Add them in Project settings and mount one in the Lab panel before measuring.")
 
 
-def _by_result(ds: Sequence[Digest]) -> Dict[Tuple[str, str, str], Dict[str, str]]:
+def _by_result(ds: Sequence[Digest]) -> Tuple[Dict[Tuple[Any, ...], Dict[str, str]], Dict[Tuple[Any, ...], str]]:
     """Each device's latest value of each result its RunResult lets head a report (Digest.chosen), with what its fit
-    warns of: Priya's master report compared a read-back's '0 T' and an error column's slope across devices."""
-    out: Dict[Tuple[str, str, str], Dict[str, str]] = {}
+    warns of, by its measurement (result.measurement, whatever the plan was called), and each measurement's column
+    title ("lockin.X center": what was measured, never a plan named after one device): Priya's master report compared
+    a read-back's '0 T' and an error column's slope across devices."""
+    out: Dict[Tuple[Any, ...], Dict[str, str]] = {}
+    said: Dict[Tuple[Any, ...], str] = {}
     for d in sorted(ds, key=lambda d: d.started):
         if not d.ok or not d.device_name:
             continue
         for f in d.chosen():
             warns = f.said.partition(" (the fit warns: ")[2]
-            out.setdefault((d.plan, f.label, f.name), {})[d.device_name] = f.text + (
-                " (the fit warns: " + warns if warns else "")
-    return out
+            key = measurement(f)
+            out.setdefault(key, {})[d.device_name] = f.text + (" (the fit warns: " + warns if warns else "")
+            said[key] = "%s %s" % (f.label, key[1])
+    return out, said
 
 
 def _timeline(ds: Sequence[Digest]) -> Table:

@@ -18,6 +18,7 @@ of one plan apart."""
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -33,6 +34,12 @@ NO_HINT = object()  # the analysis gave no "headline" (older runs, or one withou
 RATIO = re.compile(r"(^|[._])(contrast|ratio)$", re.I)
 NOT_RESULTS = ("guard or read-back", "settling", "read-back", "clock", "monitor", "guard")
 WARNS = " (the fit warns: "
+# the run's issues that say the automatic analysis' own model doesn't follow the curve (analysis.py's flags): they
+# question its numbers, never a fit of another model kept with the run, kept because of them (Ngozi's Fermi-liquid fit
+# where no parabola followed her R(T))
+MODEL_ONLY = re.compile(r"doesn't follow its shape|deviates from a straight line|fitted on dB values|"
+                        r"before trying every model")
+CONDITIONS = ("K", "T")   # a temperature, a field: where the sample was, whatever instrument the plan drove
 
 
 @dataclass
@@ -54,6 +61,7 @@ class Finding:
     fit: str = ""                   # a kept fit's name
     main: bool = False              # its curve's or fit's first result
     why: str = ""                   # why it may not head a report ("" when it may)
+    nth: int = 0                    # which of its table's rows of its name (a curve's 2nd 'at smu.V': its minimum's)
 
     @property
     def said(self) -> str:
@@ -154,35 +162,47 @@ def build(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequenc
           flag: str = "", issues: Sequence[str] = (), used: Sequence[str] = (), *, run_id: str = "", plan: str = "",
           assessment: str = "", step: str = "", preliminary: str = "", ended: str = "",
           roles: Optional[Dict[str, str]] = None, hint: Any = NO_HINT,
-          units: Optional[Dict[str, str]] = None) -> RunResult:
+          units: Optional[Dict[str, str]] = None,
+          ratios: Optional[Dict[str, Sequence[str]]] = None) -> RunResult:
     """A run's result from its results tables (collect.results_tables and the fits kept with it: collect.kept_table)
     and what is known of it: guards (its guards and the read-backs of what it set: collect.readings_not_results),
     settling (read-backs of what it held, still settling), its status, a person's flag, its issues and the
     instruments its plan names (used: an issue about one questions its readings). roles: each reading's, as the
-    analysis gives them (its context); else a ratio's parts are told by their names. hint: the analysis' headline
-    ({name, value, error, unit, reading}; None where its recipe names none). units: the run's columns' units."""
+    analysis gives them (its context); ratios: each ratio's parts ({ratio: [numerator, denominator]}: the context's;
+    {} where none can be told, an import's columns); neither: a ratio's parts are told by their names. hint: the
+    analysis' headline ({name, value, error, unit, reading, result}; None where its recipe names none: the rule
+    decides, as without one). units: the run's columns' units."""
     tables = list(tables)
-    roles = _roles(tables, guards, settling, roles, units)
+    roles = _roles(tables, guards, settling, roles, units, ratios)
     lit = _lit_ratio(tables, roles)
     parts = {k for k, r in roles.items() if r == "part"} if lit else set()
     if not lit:
         roles = {k: ("result" if r == "part" else r) for k, r in roles.items()}
     found: List[Finding] = []
+    of: List[Table] = []   # each finding's table
     for value, said, quantity, weight, t in _weighed(tables, guards, settling):
         name = said.partition(WARNS)[0]
-        row = next((i for i, r in enumerate(t.rows) if r and r[0] == name), None)
+        # its own row, by its name and text: a curve's two 'at smu.V' rows are its maximum's and its minimum's
+        taken = [f.nth for f, s in zip(found, of) if s is t and f.name == name]
+        named = [i for i, r in enumerate(t.rows) if r and r[0] == name]
+        free = [k for k in range(len(named)) if k not in taken]
+        nth = next((k for k in free if len(t.rows[named[k]]) > 1 and t.rows[named[k]][1] == value),
+                   free[0] if free else 0)
+        row = named[nth] if nth < len(named) else None
         kept = t.numbers[row] if row is not None and row < len(t.numbers) else None
         v, e, u = kept if kept is not None else _parsed(value)
         src = ACCEPTED_FIT if t.accepted or table_kind(t)[2] else KEPT_FIT if t.kept else AUTO
         key = table_key(t)
-        f = Finding(name=name, text=value, value=v, error=e, unit=u, source=src, reading=key,
-                    label=quantity, x=t.x or _x_of(t), kind=table_kind(t)[1] if not t.kept else "kept fit",
-                    role=roles.get(key, "result"), warnings=list(t.warnings), weight=weight, fit=t.kept,
-                    main=not any(g.reading == key and g.label == quantity for g in found))
-        f.why = _why(f, t, status, flag, issues, used, parts, lit, hint)
-        found.append(f)
+        found.append(Finding(name=name, text=value, value=v, error=e, unit=u, source=src, reading=key,
+                             label=quantity, x=t.x or _x_of(t), kind=table_kind(t)[1] if not t.kept else "kept fit",
+                             role=roles.get(key, "result"), warnings=list(t.warnings), weight=weight, fit=t.kept,
+                             main=not any(g.reading == key and g.label == quantity for g in found), nth=nth))
+        of.append(t)
+    hinted = _named(found, hint)
+    for f, t in zip(found, of):
+        f.why = _why(f, t, status, flag, issues, used, parts, lit, f is hinted)
     found = _rabi_first(found)
-    found = _hinted(found, hint, roles, guards, settling, status, flag, issues, used)
+    found = _hinted(found, hint, hinted, roles, guards, settling, status, flag, issues, used)
     heads = [f for f in found if not f.why]
     headline = next((f for f in heads if f.weight >= 0), None)
     # how telling its most telling curve is, a map's rows too (Tomás's gate map), less where its issues question it;
@@ -197,28 +217,32 @@ def build(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequenc
 
 
 def _why(f: Finding, t: Table, status: str, flag: str, issues: Sequence[str], used: Sequence[str],
-         parts: Iterable[str], lit: str, hint: Any) -> str:
-    """Why a number may not head a report: decided here for every writer."""
+         parts: Iterable[str], lit: str, named: bool = False) -> str:
+    """Why a number may not head a report: decided here for every writer. named: the analysis' headline (its
+    recipe's) is this number: a monitor's level heads a run that only monitored (a pump-down's pressure)."""
     if status != "done":
         return "the run did not finish: preliminary"
     if flag in ("bad", "check"):
         return "flagged %s" % flag
-    if questioned(issues, used, quantities(t)):
+    # a fit kept or accepted in place of the automatic model answers what that model's own fit got wrong
+    if questioned([i for i in issues if not (f.source != AUTO and MODEL_ONLY.search(i))], used, quantities(t)):
         return WHY_QUESTIONED
     if f.reading in parts and not t.kept:
         return "a part of %s, which shows the signal" % lit
-    if f.role in ("monitor", "clock") and not t.kept:
+    if (f.role == "clock" or (f.role == "monitor" and not named)) and not t.kept:
         return "a %s's reading" % f.role
-    if hint is None and f.source == AUTO:
-        return "the analysis names no headline for this run"
     return ""
 
 
 def _roles(tables: Sequence[Table], guards: Sequence[str], settling: Sequence[str],
-           given: Optional[Dict[str, str]], units: Optional[Dict[str, str]]) -> Dict[str, str]:
+           given: Optional[Dict[str, str]], units: Optional[Dict[str, str]],
+           ratios: Optional[Dict[str, Sequence[str]]] = None) -> Dict[str, str]:
     """Each reading's role: as the analysis gives them (ratio, signal, reference, rate, read-back, guard, clock,
     monitor), else by what the run knows (its guards and read-backs, those still settling, a read-back's tracking, no
-    signal) and a ratio's parts by name (a unitless counter.contrast beside counter.signal and counter.reference)."""
+    signal). A ratio's parts: the readings it is the ratio of (ratios), its denominator and its instrument's rates as
+    the analysis names them; without ratios, by name (a unitless counter.contrast beside counter.signal and
+    counter.reference). 'signal' alone is any reading's role, never a part's: a lock-in's peak beside an NV contrast
+    was one."""
     out: Dict[str, str] = {}
     for t in tables:
         key = table_key(t)
@@ -231,10 +255,20 @@ def _roles(tables: Sequence[Table], guards: Sequence[str], settling: Sequence[st
         out[str(g)] = "guard or read-back"
     for s in settling:
         out[str(s)] = "settling"
+    of = {str(p) for pair in (ratios or {}).values() if isinstance(pair, (list, tuple)) for p in pair}
     if given:
+        given = {str(k): str(r or "") for k, r in given.items()}
+        on = {k.split(".")[0] for k, r in given.items() if r == "ratio"}   # the instruments a ratio is of
         for k, r in given.items():
-            r = str(r or "")
-            out[str(k)] = "part" if r in ("signal", "reference", "rate") and "ratio" in given.values() else r
+            part = r in ("reference", "rate") or k in of or (not of and r == "signal" and k.split(".")[0] in on)
+            out[k] = "part" if on and part else r
+        return out
+    if ratios is not None:   # the analysis' ratios without its roles, or none to be told (an import's columns)
+        for ratio, pair in ratios.items():
+            out[str(ratio)] = "ratio"
+            for p in pair if isinstance(pair, (list, tuple)) else ():
+                if out.get(str(p), "result") in ("result", "no signal"):
+                    out[str(p)] = "part"
         return out
     units = units or {}
     for ratio in [k for k in out if RATIO.search(k) and not units.get(k)]:
@@ -273,25 +307,43 @@ def _rabi_first(found: List[Finding]) -> List[Finding]:
     return found
 
 
-def _hinted(found: List[Finding], hint: Any, roles: Dict[str, str], guards: Sequence[str], settling: Sequence[str],
-            status: str, flag: str, issues: Sequence[str], used: Sequence[str]) -> List[Finding]:
-    """The analysis' headline (its recipe's) first among the automatic results, after an accepted or a kept fit; one
-    its results don't list is added, as long as nothing rules it out."""
+def _named(found: Sequence[Finding], hint: Any) -> Optional[Finding]:
+    """The automatic result the analysis' headline (its recipe's) is: of its reading, by its column or the name its
+    chain gives it (R_xx), and by its row's own name (result: 'center', where the recipe says 'Dirac point'), else by
+    the recipe's (π time for 'π time (the fit's first turn)'); its value decides between rows of one name. None: a
+    number its results don't list. Found by the recipe's name alone, the row was listed twice (round 4's review)."""
+    if not isinstance(hint, dict) or not hint.get("name"):
+        return None
+    reading = str(hint.get("reading") or "")
+    mine = [f for f in found if f.source == AUTO and (not reading or reading in (f.reading, f.label))]
+    value = hint.get("value")
+    for name in (str(hint.get("result") or ""), str(hint["name"])):
+        same = [f for f in mine if name and f.name == name] or \
+            [f for f in mine if name and f.name.startswith(name + " ")]
+        if same:
+            return next((f for f in same if isinstance(value, (int, float)) and f.value is not None
+                         and math.isclose(f.value, value, rel_tol=1e-6)), same[0])
+    return None
+
+
+def _hinted(found: List[Finding], hint: Any, named: Optional[Finding], roles: Dict[str, str],
+            guards: Sequence[str], settling: Sequence[str], status: str, flag: str, issues: Sequence[str],
+            used: Sequence[str]) -> List[Finding]:
+    """The analysis' headline (its recipe's: named, among the results) first among the automatic results, after an
+    accepted or a kept fit; one its results don't list is added, as long as nothing rules it out."""
     if not isinstance(hint, dict) or not hint.get("name"):
         return found
-    reading, name = str(hint.get("reading") or ""), str(hint["name"])
-    at = next((i for i, f in enumerate(found) if f.source == AUTO and (not reading or f.reading == reading)
-               and (f.name == name or f.name.startswith(name + " "))), None)
     first = next((i for i, f in enumerate(found) if f.source == AUTO), len(found))
-    if at is not None:
-        g = found.pop(at)
-        g.main = True
-        g.weight = max([g.weight] + [f.weight for f in found if f.source == AUTO])
-        found.insert(first, g)
+    if named is not None:
+        found.remove(named)
+        named.main = True
+        named.weight = max([named.weight] + [f.weight for f in found if f.source == AUTO])
+        found.insert(first, named)
         return found
     value = hint.get("value")
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return found
+    reading, name = str(hint.get("reading") or ""), str(hint["name"])
     err = hint.get("error") if isinstance(hint.get("error"), (int, float)) else None
     unit = str(hint.get("unit") or "")
     g = Finding(name=name, text=numbers.shown(value, err, unit), value=float(value), error=err, unit=unit,
@@ -301,8 +353,8 @@ def _hinted(found: List[Finding], hint: Any, roles: Dict[str, str], guards: Sequ
         g.why = "the run did not finish: preliminary"
     elif flag in ("bad", "check"):
         g.why = "flagged %s" % flag
-    elif reading in guards or reading in settling or g.role in NOT_RESULTS + ("part",):
-        g.why = "a %s's reading" % g.role
+    elif reading in guards or reading in settling or (g.role in NOT_RESULTS + ("part",) and g.role != "monitor"):
+        g.why = "a %s's reading" % g.role   # a monitor's level the recipe names heads (a pump-down's pressure)
     elif questioned(issues, used, [reading]):
         g.why = WHY_QUESTIONED
     found.insert(first, g)
@@ -361,6 +413,10 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
         "stopped after %s: preliminary" % points_text(meta.get("points", rows), meta.get("planned_points"))
         if status == "aborted" else "")
     context = analysis.get("context") if isinstance(analysis.get("context"), dict) else {}
+    # a ratio's parts as the analysis found them; an import's columns share its file's name, not an instrument's, so
+    # none is told by its name (a file's unitless R_ratio made every other column a part)
+    ratios = context.get("ratios") if isinstance(context.get("ratios"), dict) else \
+        {} if meta.get("imported") else None
     return build(tables, readings_not_results(lab, meta, plan, measures),
                  list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled"))),
                  status, runnotes_flag(folder), [str(i) for i in analysis.get("issues") or []],
@@ -369,10 +425,11 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
                                               else meta.get("plan") or folder.name.split("-", 2)[-1]),
                  assessment=numbers.prose(str(analysis.get("assessment") or ""),
                                           [r for s in analysis.get("series") or [] for r in s.get("results") or []]),
-                 step=next_step(str(analysis.get("next") or ""), kept, accepted), preliminary=preliminary,
+                 step=next_of(folder, analysis, kept), preliminary=preliminary,
                  ended=str(meta.get("reason") or ""), roles=context_roles(context),
                  hint=analysis["headline"] if "headline" in analysis else NO_HINT,
-                 units={str(c.get("key")): str(c.get("unit") or "") for c in measures if isinstance(c, dict)})
+                 units={str(c.get("key")): str(c.get("unit") or "") for c in measures if isinstance(c, dict)},
+                 ratios=ratios)
 
 
 def context_roles(context: Dict[str, Any]) -> Optional[Dict[str, str]]:
@@ -386,6 +443,22 @@ def context_roles(context: Dict[str, Any]) -> Optional[Dict[str, str]]:
     if isinstance(readings, list):
         return {str(r.get("key")): str(r.get("role")) for r in readings if isinstance(r, dict) and r.get("key")}
     return None
+
+
+def next_of(folder: Path, analysis: Dict[str, Any], kept: Optional[Sequence[Dict[str, Any]]] = None) -> str:
+    """The run's next step as it stands now (next_step): its analysis' own, the fits kept with it (kept: as
+    fitting.stored gives them; read from the run where not given) and the one it accepted. What of_run gives every
+    report and the chat, and the portal's Analysis pane and Runs view show (they read the analysis' own: Kenji's two
+    fits kept, 'fit them (fit_run)' there still)."""
+    if kept is None:
+        try:
+            from .. import fitting
+            kept = fitting.stored(Path(folder))
+        except Exception:   # no h5py, or its fits can't be read now: the analysis' own
+            kept = []
+    given = analysis.get("accepted_fit") if isinstance(analysis, dict) else None
+    return next_step(str((analysis or {}).get("next") or ""), kept,
+                     given.get("name") if isinstance(given, dict) else None)
 
 
 def next_step(said: str, kept: Sequence[Dict[str, Any]], accepted: Optional[str] = None) -> str:
@@ -455,14 +528,19 @@ def kept_result(folder: Path) -> Optional[RunResult]:
 def key_numbers(results: Sequence[Tuple[str, RunResult]], n: int = 6) -> List[Tuple[str, str]]:
     """A report's key numbers over several runs (plan, result): each run's headline first, then its others; the most
     telling first; a guard's or a read-back's only where no run has another; a value its measurement's runs share,
-    once ("center, gate_sweep ×3"); values that differ between runs of one measurement are left to the tables."""
-    values: Dict[Tuple[str, str, str], List[str]] = {}
+    once ("center, gate_sweep ×3"); values that differ between runs of one measurement (measurement: whatever their
+    plans are called) are left to the tables."""
+    values: Dict[Tuple[str, str, str, str, int], List[str]] = {}
+    plans: Dict[Tuple[str, str, str, str, int], List[str]] = {}
     for plan, res in results:
-        mine: Dict[Tuple[str, str, str], str] = {}
+        mine: Dict[Tuple[str, str, str, str, int], str] = {}
         for f in res.heads:   # each run's first of a name: its headline (an accepted fit's centre, not the automatic)
-            mine.setdefault((plan, f.label, f.said), f.text)
+            mine.setdefault(measurement(f), f.text)
         for key, text in mine.items():
             values.setdefault(key, []).append(text)
+            plans.setdefault(key, [])
+            if plan not in plans[key]:
+                plans[key].append(plan)
     others = any(f.weight >= 0 for _, res in results for f in res.heads)
     ranked: List[Tuple[Tuple[int, bool, float, int, int], Finding, str]] = []
     for i, (plan, res) in enumerate(results):
@@ -473,20 +551,39 @@ def key_numbers(results: Sequence[Tuple[str, RunResult]], n: int = 6) -> List[Tu
     out: List[Tuple[str, str]] = []
     seen = set()
     for _, f, plan in sorted(ranked, key=lambda e: e[0]):
-        key = (plan, f.label, f.said)
+        key = measurement(f)
         if key in seen or len(set(values[key])) > 1 or f.text not in values[key]:
             continue
         seen.add(key)
         k = len(values[key])
-        out.append((f.text, "%s, %s%s" % (f.said, plan, " ×%d" % k if k > 1 else "")))
+        out.append((f.text, "%s, %s%s" % (f.said, ", ".join(plans[key]), " ×%d" % k if k > 1 else "")))
     return out[:n]
 
 
-def measurement(f: Finding) -> Tuple[str, str, str, str]:
+def measurement(f: Finding) -> Tuple[str, str, str, str, int]:
     """The kind of measurement a number is of, whatever its plan was called: its reading, its name, what it was told
-    against and the analysis' kind of curve (Mei's dirac_sweep and dirac_sweep_day2 measured one Dirac point, and her
-    device report found no trend: round 3)."""
-    return f.reading, re.sub(r"\s*\(.*\)$", "", f.name), f.x, f.kind
+    against, the analysis' kind of curve and which of its curve's rows of that name it is (Mei's dirac_sweep and
+    dirac_sweep_day2 measured one Dirac point, and her device report found no trend: round 3). Every path that sets
+    runs' numbers beside each other goes by it: trends, Devices compared, the reports' key numbers."""
+    return f.reading, re.sub(r"\s*\(.*\)$", "", f.name), f.x, f.kind, f.nth
+
+
+def run_measurement(part: Any) -> Tuple[str, ...]:
+    """The measurement a run (a report's part) is of, whatever its plan was called: the sample, what it swept and
+    what it read; a script's, which says neither, by its name. What a report's What's next (the latest of each
+    measurement's) and a brief's plots (one of each, its most telling run's) go by: Mei's dead dirac_sweep and her
+    good dirac_sweep_day2 are one measurement, D7's and FA07's gate sweeps two."""
+    import yaml
+    try:
+        plan = yaml.safe_load(getattr(part, "plan_text", "") or "")
+    except yaml.YAMLError:
+        plan = None
+    plan = plan if isinstance(plan, dict) else {}
+    swept = sorted(str(k) for k in plan.get("sweep") or {}) if isinstance(plan.get("sweep"), dict) else []
+    read = sorted(str(m) for m in plan.get("measure") or [] if isinstance(m, str)) \
+        if isinstance(plan.get("measure"), list) else []
+    device = str(getattr(part, "device", "") or "")
+    return (device, ",".join(swept), ",".join(read)) if swept or read else (device, str(part.plan))
 
 
 # ------------------------------------------------------------------ plots
@@ -527,7 +624,10 @@ def chart_order(charts: Sequence[Chart], res: RunResult) -> List[Chart]:
 def tell_apart(parts: Sequence[Any]) -> Dict[str, str]:
     """For runs of one plan in one report, what tells each apart, by what differs between them: the temperature, the
     field, another setting at the start, else when it ran, else its id ({run_id: "T_sample 1.60 K"}). Alex's report
-    showed two identical 'I vs V gate_leak.py' panels, one at 1.6 K and one at 4 K (round 3)."""
+    showed two identical 'I vs V gate_leak.py' panels, one at 1.6 K and one at 4 K (round 3). A reading is what a run
+    found, or noise, never what it was at: only a temperature's or a field's tells runs apart, beyond its noise (5 %,
+    and its drive's tolerance); a setting, where its instrument is the plan's (an idle NV counter's rate told three
+    identical transport runs apart: round 4's review)."""
     out: Dict[str, str] = {}
     by: Dict[str, List[Any]] = {}
     for p in parts:
@@ -537,15 +637,20 @@ def tell_apart(parts: Sequence[Any]) -> Dict[str, str]:
             continue
         states = [getattr(p, "state", None) or {} for p in group]
         keys = [k for k in states[0] if all(k in s for s in states[1:])]
+        used = {i for p in group for i in getattr(p, "used", None) or []}
 
-        def differs(k: str) -> bool:   # a setting by its value as set; a reading only beyond its noise (5 %)
-            values = [s[k][0] for s in states]
-            if len({s[k][1] for s in states}) < len(group):
+        def differs(k: str) -> bool:   # a setting by its value as set; a reading only beyond its noise
+            got = [s[k] for s in states]
+            if len({g[1] for g in got}) < len(group):
                 return False
-            if len(states[0][k]) > 3 and states[0][k][3]:
-                return True
-            ordered = sorted(values)
-            return all(b - a > 0.05 * max(abs(a), abs(b)) for a, b in zip(ordered, ordered[1:]))
+            unit, setting = got[0][2], len(got[0]) > 3 and bool(got[0][3])
+            if setting:
+                return unit in CONDITIONS or k.split(".")[0] in used
+            if unit not in CONDITIONS:
+                return False
+            noise = max([float(g[4]) for g in got if len(g) > 4 and isinstance(g[4], (int, float))] + [0.0])
+            ordered = sorted(g[0] for g in got)
+            return all(b - a > max(0.05 * max(abs(a), abs(b)), noise) for a, b in zip(ordered, ordered[1:]))
         differ = [k for k in keys if differs(k)]
         # a temperature, then a field, then the rest; a reading of it before its set point (where it was, not asked)
         differ.sort(key=lambda k: (0 if states[0][k][2] == "K" else 1 if states[0][k][2] == "T" else 2,

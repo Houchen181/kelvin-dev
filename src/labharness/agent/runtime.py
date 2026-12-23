@@ -3347,17 +3347,21 @@ class LabRuntime:
 
     def _said_result(self, run_id: Optional[str], a: Dict[str, Any],
                      kept: bool = True) -> Tuple[Dict[str, Any], bool, str]:
-        """_analysis_lines' arguments for an analysis of a run: its next step and key result as the run's RunResult
-        gives them (reports.result: the same the reports, the record and the digest give), the fits kept with it
-        included (a run with two fits kept still said 'fit them (fit_run)': Kenji, round 3)."""
-        from ..reports.result import of_run
+        """_analysis_lines' arguments for an analysis of a run: its next step as the fits kept with it leave it (a run
+        with two fits kept still said 'fit them (fit_run)': Kenji, round 3), and the run's key result as its record
+        gives it (reports.result: the same the reports and the digest give). kept: a is the run's own analysis; else
+        a re-analysis not kept with it, whose own numbers are listed but never its key result (Erik's Rabi asked of
+        counter.signal said 'key result: counter.signal varies non-monotonically', not its π time: round 4)."""
+        from ..reports.result import next_of, of_run
         try:
-            res = of_run(self._run_dir(run_id), self.lab, analysis=a) if run_id else None
+            d = self._run_dir(run_id) if run_id else None
+            res = of_run(d, self.lab, analysis=a if kept else None) if d is not None else None
+            step = res.next if kept or res is None else next_of(d, a)
         except Exception:   # a run that can't be read now: the analysis as it is
-            res = None
+            res, step = None, ""
         if res is None:
             return a, kept, ""
-        return dict(a, next=res.next or a.get("next", "")), kept, res.key_result()
+        return dict(a, next=step or a.get("next", "")), kept, res.key_result()
 
     def analyze(self, run_id: str, column: Optional[str] = None, model: Optional[str] = None,
                 accept: bool = False, by: str = "agent") -> str:
@@ -3398,10 +3402,10 @@ class LabRuntime:
         a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
                         only=column, derive=derive, moved=cols.get("set"),
                         readbacks={} if meta.get("imported") else card_readbacks(self.gate.lab, cols["measures"]))
+        # kept first: the key result said is the run's as it now stands, the one just accepted
+        accepted = self._accept_fit(run_id, rec.analysis or {}, a, model, by) if accept else ""
         lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(*self._said_result(run_id, a, False))
-        if accept:
-            lines.append(self._accept_fit(run_id, rec.analysis or {}, a, model, by))
-        return "\n".join(lines)
+        return "\n".join(lines + ([accepted] if accepted else []))
 
     def _fit_run_result(self, run_id: str, model: str, column: Optional[str], accept: bool, by: str) -> str:
         """analyze_run with one of fit_run's models (exp_irf, biexp_irf, graphene...), which the automatic analysis
@@ -3455,18 +3459,11 @@ class LabRuntime:
         error and unit, what it warns of as its flags and its warnings, which go beside its numbers where they head a
         report or the digest (collect.results_tables: an accepted exp_irf's tau headed without its warning)."""
         from ..analysis import _fmt_pm, _numeric
-        from ..reports.collect import _param_units, kept_lead
+        from ..reports.collect import kept_lead, kept_numbers
         spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
-        held = set(f.get("held") or [])
         found = []
-        for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [], _param_units(f)):
-            name = str(p) + (" (held)" if p in held else "")
-            found.append({"name": name, "value": _fmt_pm(v, e, u or ""), **_numeric(v, e, u or "")})
-        for d in f.get("derived") or []:
-            if isinstance(d, dict) and d.get("name"):
-                found.append({"name": str(d["name"]), "value": _fmt_pm(d.get("value"), d.get("error"),
-                                                                       d.get("unit") or ""),
-                              **_numeric(d.get("value"), d.get("error"), d.get("unit") or "")})
+        for p, v, e, u, held in kept_numbers(f):   # as its kept table reads them: in µV, never 'uV'
+            found.append({"name": p + (" (held)" if held else ""), "value": _fmt_pm(v, e, u), **_numeric(v, e, u)})
         lead = kept_lead(f)
         found.sort(key=lambda r: r["name"] != lead)   # stable: the parameter it is for first
         try:
@@ -3537,14 +3534,8 @@ class LabRuntime:
             return "not kept: %s" % e
         self.gate.log.write("fit_accepted", by=by, run=run_id, model=stamp["model"],
                             columns=sorted({str(s.get("y")) for s in fresh}))
-        made = []
-        if "scan" in self.report_kinds and self.auto_report != "off":
-            try:
-                made = self.write_scan_report(run_id)
-            except Exception as e:   # the fit is kept whatever happens to the report
-                return "kept as the run's fit; its report was not written again: %s" % e
-        return "kept as the run's fit (in run.h5)%s" % (
-            "; its scan report shows it now (%s)" % ", ".join(made) if made else "")
+        from ..datatools import _report_again   # its record's result, and its scan report where Kelvin keeps them
+        return "kept as the run's fit (in run.h5)%s" % _report_again(self, run_id)
 
     def _preview(self, plan: Plan, rows: List[Dict[str, Any]]) -> List[str]:
         if not rows:
@@ -3963,6 +3954,7 @@ class LabRuntime:
             "flag %s" % flag if flag else "", "tags %s" % tags if tags else "", str(text or "")])
         if refused:
             return refused
+        flag_was = runnotes.flag_of(runnotes.read(d))
         try:
             note = runnotes.add(d, by=by, text=text, flag=flag, tags=tags, corrects=corrects, account=self.user,
                                 ai=self._actor_now())
@@ -3973,7 +3965,9 @@ class LabRuntime:
         self.catalog.synced = 0.0   # find_runs sees it at once
         flag_now = runnotes.flag_of(runnotes.read(d))
         again = ""
-        if flag:   # a flag changes what heads its reports: its scan report is written again, never left stale
+        # its flag changes what heads its reports, set or cleared, a correction of the note that set it too: its
+        # record's result and its scan report are written again, never left stale
+        if flag or flag_now != flag_was:
             from ..datatools import _report_again
             again = _report_again(self, d.name)
             self._mark_dirty(d.name)

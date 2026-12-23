@@ -82,8 +82,9 @@ def part(plan, tables, **kw):
 
 def test_the_headline_is_an_accepted_fit_then_a_kept_one_then_the_recipes_then_the_rules_then_none():
     """The matrix of what a run has: an accepted fit, a kept fit, the analysis' (its recipe's) headline, a result the
-    0.3.61 rule may head with. The headline is always the first of those it has, in that order, and every writer
-    renders it (the key result, the first key number)."""
+    0.3.61 rule may head with. The headline is always the first of those it has, in that order (a recipe that names
+    none, as an analysis without one: the rule's), and every writer renders it (the key result, the first key
+    number)."""
     from labharness.reports.collect import kept_table
     from labharness.reports.pdf import _key_result, key_numbers
     accepted = table("lockin.X vs smu.V (peak), the accepted fit", [["center", "1.4999 ± 0.0001 V"]])
@@ -96,8 +97,7 @@ def test_the_headline_is_an_accepted_fit_then_a_kept_one_then_the_recipes_then_t
             {"name": "FWHM", "reading": "lockin.Y", "value": 1.59, "error": 0.01, "unit": "V"}
         res = R.build(tables, hint=given)
         want = ("accepted" if has_acc else "kept" if has_kept else
-                None if hint == "none" else ("auto", "FWHM") if hint == "width" else ("auto", "center")
-                if has_rule else ("auto", "FWHM"))
+                ("auto", "FWHM") if hint == "width" else ("auto", "center") if has_rule else ("auto", "FWHM"))
         got = res.headline and (res.headline.source if want in ("accepted", "kept") else
                                 (res.headline.source, res.headline.name))
         assert got == want, (has_acc, has_kept, hint, has_rule, res.headline)
@@ -723,3 +723,295 @@ def test_round_3_journeys_match_their_golden_reports_and_every_number_traces_to_
     want = path.read_text(encoding="utf-8")
     assert got == want, "%s's reports changed from their snapshot (KELVIN_GOLDEN=write keeps the new one):\n%s" % (
         who, "\n".join(difflib.unified_diff(want.splitlines(), got.splitlines(), "snapshot", "now", lineterm="")))
+
+
+# ------------------------------------------------------------------ the review of 0.3.62's W3
+
+DIRAC = ("plan: dirac_sweep\nsetup: {lockin.amplitude: 0.1, smu.output: on}\nsweep: {smu.V: {from: -3, to: 5, "
+         "step: 0.2}}\nsettle: 0.5\nmeasure: [lockin.X, lockin.Y, smu.I]\n"
+         "after: {smu.V: 0, smu.output: off, lockin.amplitude: 0}\n")
+GATE_PLAN = "plan: %s\nsweep: {smu.V: {from: -2, to: 5, step: 0.25}}\nmeasure: [lockin.X, smu.I]\n"
+
+
+def peak_at(center, reading="lockin.X", title=""):
+    t = table(title or "%s vs smu.V (peak)" % reading, [["center", "%.5f V" % center], ["FWHM", "1.600 V"]])
+    t.numbers = [(center, None, "V"), (1.6, None, "V")]
+    return t
+
+
+def digest(run_id, plan, device, tables, started, **kw):
+    from labharness.reports import kinds
+    return kinds.Digest(run_id, plan, "done", started, "", "29", "agent", "", "p1", "P", "d1", device, "A peak.", "",
+                        tables=list(tables), **kw)
+
+
+def test_review_repeated_runs_are_never_told_apart_by_a_readings_noise():
+    """Review: three identical dirac_sweep runs were told apart by counter.rate, the noise of an NV counter this
+    transport plan never read ('1. dirac_sweep, rate 2.816e-05 counts/s'), in the PDF's section titles, its cards, the
+    runs table and the slide kickers. A reading (a count rate, a current, a lock-in's Y) is what a run found, or noise,
+    never what it was at: only a temperature or a field is, beyond its noise (its drive's tolerance); a setting tells
+    runs apart where its instrument is the plan's, or it is a temperature's or a field's."""
+    def run(rid, at, **noise):
+        p = part("dirac_sweep", [PEAK], run_id=rid)   # the plan uses lockin and smu
+        p.at = at
+        p.state = dict({"smu.V": (0.0, "0 V", "V", True), "tc.setpoint": (1.6, "1.6 K", "K", True),
+                        "magnet.B": (0.0, "0 T", "T", True)}, **noise)
+        return p
+    noise = [(2.816e-5, "2.816e-05 counts/s", 1.233e-14, "12.33 fA", 1.38e-9, "1.38 nV", 1e-5, "10 µT", -30.0),
+             (8.563e-5, "8.563e-05 counts/s", -8.98e-15, "-8.981 fA", 1.432e-8, "14.32 nV", -2e-5, "-20 µT", -60.0),
+             (0.0, "0 counts/s", 1.612e-14, "16.12 fA", 3.44e-9, "3.442 nV", 3e-5, "30 µT", -10.0)]
+    runs = [run("r%d" % k, "2026-12-23T1%d:00:00" % k,
+                **{"counter.rate": (rate, rate_s, "counts/s", False), "smu.I": (i, i_s, "A", False),
+                   "lockin.Y": (y, y_s, "V", False), "magnet.B_actual": (b, b_s, "T", False, 0.001),
+                   "vna.power": (p, "%g dBm" % p, "dBm", True)})
+            for k, (rate, rate_s, i, i_s, y, y_s, b, b_s, p) in enumerate(noise)]
+    assert R.tell_apart(runs) == {"r0": "at 10:00", "r1": "at 11:00", "r2": "at 12:00"}
+    # what the plan's own instrument was set to, and where the field was beyond its noise, still tell them apart
+    for k, r in enumerate(runs):
+        r.state["lockin.amplitude"] = (0.1 * (k + 1), "%d mV" % (100 * (k + 1)), "V", True)
+    assert R.tell_apart(runs) == {"r0": "amplitude 100 mV", "r1": "amplitude 200 mV", "r2": "amplitude 300 mV"}
+    runs[2].state["magnet.B_actual"] = (0.5, "500 mT", "T", False, 0.001)
+    assert set(R.tell_apart(runs[1:]).values()) == {"B_actual -20 µT", "B_actual 500 mT"}
+
+
+def test_review_identical_runs_on_the_simulated_lab_are_told_apart_by_when_they_ran(tmp_path):
+    """Review, as found: three identical runs of one transport plan, told apart by the idle NV counter's rate."""
+    rt = lab(tmp_path)
+    plan = DIRAC.replace("step: 0.2", "step: 0.5")
+    runs = [ran(rt, plan) for _ in range(3)]
+    parts = [rt._collector().run(r, []) for r in runs]
+    apart = R.tell_apart(parts)
+    assert set(apart) == set(runs) and all(v.startswith(("at ", "run ")) for v in apart.values()), apart
+
+
+ODMR = table("counter.contrast vs mw.frequency (dip)", [["center 1", "2.86500 GHz"], ["center 2", "2.87500 GHz"]])
+ODMR.numbers = [(2.865e9, None, "Hz"), (2.875e9, None, "Hz")]
+
+
+def test_review_the_recipes_headline_is_the_row_it_names_never_a_second_finding():
+    """Review (on the merge with the analysis workstream): its headline names the recipe's quantity ('Dirac point',
+    'lower line centre', 'slope with temperature'), the row it is (result: 'center') and the reading by its chain's
+    name (R_xx); found by name alone, it was added beside its own row, so reports listed '1.50000 V Dirac point' and
+    '1.50000 V center', a device's trends drew one quantity twice and Devices compared had two equal columns."""
+    from labharness.reports import kinds
+    hint = {"name": "Dirac point", "value": 1.5, "error": None, "unit": "V", "source": "auto", "reading": "lockin.X",
+            "result": "center", "text": "1.50000 V"}
+    res = R.build([peak_at(1.5)], hint=hint)
+    assert [f.name for f in res.findings] == ["center", "FWHM"], res.findings
+    assert (res.headline.name, res.headline.x, res.headline.kind) == ("center", "smu.V", "peak"), res.headline
+    chained = peak_at(1.5, title="R_xx vs smu.V (peak)")
+    chained.key = "lockin.X"
+    res = R.build([chained], hint=dict(hint, reading="R_xx"))
+    assert len(res.findings) == 2 and res.headline.label == "R_xx" and res.headline.name == "center", res.findings
+    res = R.build([ODMR], hint={"name": "lower line centre", "value": 2.865e9, "unit": "Hz",
+                                "reading": "counter.contrast", "result": "center 1"})
+    assert [f.name for f in res.findings] == ["center 1", "center 2"] and res.headline.name == "center 1"
+    # two runs of one measurement: one trend, not one for the recipe's name and one for the row's
+    ds = [digest("r%d" % k, "dirac_sweep", "D7", [peak_at(1.5 + k * 1e-3)], "2026-12-2%dT10:00:00" % (k + 1),
+                 result=R.build([peak_at(1.5 + k * 1e-3)], hint=dict(hint, value=1.5 + k * 1e-3)))
+          for k in range(2)]
+    charts, _ = kinds._trends(ds)
+    assert [c.title for c in charts] == ["dirac_sweep: lockin.X center", "dirac_sweep: lockin.X FWHM"], \
+        [c.title for c in charts]
+
+
+def test_review_runs_of_one_measurement_are_one_whatever_their_plans_are_called():
+    """Review (F114's class, in the paths beside the trends): Devices compared, the device and master reports' key
+    numbers, a report's key numbers, its What's next and the plots a brief keeps still went by plan name, so Prof.
+    Adeyemi's gate_sweep_D7 and gate_sweep_FA07 were never compared and D7's column showed its older run's centre."""
+    from labharness.reports import kinds, pdf
+    from labharness.reports.model import Report
+    d7 = digest("a", "gate_sweep_D7", "D7", [peak_at(1.5)], "2026-12-21T10:00:00")
+    d7b = digest("b", "gate_sweep_D7_day2", "D7", [peak_at(1.50001)], "2026-12-22T10:00:00")
+    fa = digest("c", "gate_sweep_FA07", "FA07", [peak_at(1.62)], "2026-12-22T11:00:00")
+    table_ = kinds._devices_compared([{"name": "D7"}, {"name": "FA07"}], [d7, d7b, fa]).tables[0]
+    centre = [i for i, h in enumerate(table_.header) if h.endswith(" center")]
+    assert len(centre) == 1, table_.header
+    assert {r[0]: r[centre[0]] for r in table_.rows} == {"D7": "1.50001 V", "FA07": "1.62000 V"}, table_.rows
+    assert [label for _, label in kinds._key_numbers([d7, d7b])][:1] == ["center, gate_sweep_D7_day2"]
+    runs = [part(p, [peak_at(c)], run_id=r, plan_text=GATE_PLAN % p, device=dev)
+            for r, p, c, dev in (("a", "gate_sweep_D7", 1.5, "D7"), ("b", "gate_sweep_D7_day2", 1.50001, "D7"),
+                                 ("c", "gate_sweep_FA07", 1.62, "FA07"))]
+    assert all(not label.startswith("center,") for _, label in pdf.key_numbers(runs)), pdf.key_numbers(runs)
+    # D7's dead first sweep and its good one: what's next is the good one's; the brief plots the good one first, then
+    # the fit kept with it, before the dead one's
+    dead = part("gate_sweep_D7", [table("lockin.X vs smu.V (flat)", [["mean", "0 ± 200 pV"]])], run_id="d",
+                plan_text=GATE_PLAN % "gate_sweep_D7", device="D7", next="No signal: raise the excitation.")
+    good = part("gate_sweep_D7_day2", [peak_at(1.5)], run_id="g", plan_text=GATE_PLAN % "gate_sweep_D7_day2",
+                device="D7", next="The peak is well resolved.")
+    assert pdf._next_steps([dead, good]) == [("gate_sweep_D7_day2", "The peak is well resolved.")]
+    for r in (dead, good):
+        r.charts = [Chart("lockin.X", "smu.V", "V", "V", [Series("lockin.X", [0, 1], [0, 1])], reading="lockin.X")]
+    good.charts.append(Chart("Kept fit “dirac”", "smu.V", "V", "V", [Series("lockin.X", [0, 1], [0, 1])]))
+    report = Report("D7", "", "", "lab", True, runs=[dead, good])
+    assert pdf._wanted(report, 4)[:3] == [(1, 0), (1, 1), (0, 0)], pdf._wanted(report, 4)
+
+
+def test_review_the_chats_key_result_is_the_runs_whatever_a_reanalysis_shows(tmp_path):
+    """Review: analyze_run's 'key result:' line was the re-analysis's own (Erik's Rabi asked of counter.signal:
+    'counter.signal varies non-monotonically', not its π time), and with accept it named the old headline in the reply
+    that kept a new one."""
+    from labharness import datatools
+    rt = lab(tmp_path)
+    rabi = ran(rt, RABI)
+
+    def key(out):
+        return [line[len("key result: "):] for line in out.splitlines() if line.startswith("key result: ")]
+    out = rt.analyze(rabi, column="counter.signal")
+    assert key(out) == [R.of_run(rt._run_dir(rabi), rt.lab).key_result()], out
+    assert key(out)[0].startswith("π time"), out
+    gate = ran(rt, DIRAC)
+    datatools.fit_run(rt, gate, "lorentzian", y="lockin.X", name="dirac_peak")
+    out = rt.analyze(gate, column="lockin.X", model="gaussian", accept=True)
+    after = R.of_run(rt._run_dir(gate), rt.lab)
+    assert after.headline.source == R.ACCEPTED_FIT and key(out) == [after.key_result()], out
+
+
+def test_review_a_monitoring_runs_level_heads_where_its_recipe_names_it():
+    """Review (on the merge): the analysis gives a time series' pressure or temperature the role 'monitor' and its
+    steady level as the headline; every monitor's number was barred, so a pump-down log had no key number anywhere. A
+    monitor beside a sweep, which no recipe names, still never heads."""
+    level = table("gauge.P1 vs time (steady)", [["mean", "2.000 ± 0.010 mPa"], ["drift (slope)", "1.0 ± 0.5 µPa/s"]])
+    level.numbers = [(2e-3, 1e-5, "Pa"), (1e-6, 5e-7, "Pa/s")]
+    hint = {"name": "mean", "value": 2e-3, "error": 1e-5, "unit": "Pa", "reading": "gauge.P1", "result": "mean"}
+    res = R.build([level], roles={"gauge.P1": "monitor"}, hint=hint)
+    assert res.headline is not None and res.headline.text == "2.000 ± 0.010 mPa", res.findings
+    assert res.tiles() and res.key_result().startswith("mean 2.000 ± 0.010 mPa")
+    drift = table("tc.T_sample vs mw.frequency (linear)", [["slope", "1.0 ± 0.1 mK/GHz"]])
+    for given in (None, R.NO_HINT):
+        assert R.build([drift], roles={"tc.T_sample": "monitor"}, hint=given).headline is None
+
+
+def test_review_an_accepted_fits_numbers_read_in_the_unit_kelvin_spells():
+    """Review (F105's µV, in the path its 'What's next' points to): a fit_run fit accepted as the run's result went
+    into its analysis in 'uV', so every report's results table read 'A 5.59 ± 0.07 uV' and 'c 0.010 ± 0.002 uV'."""
+    pytest.importorskip("numpy")
+    from labharness import fitting
+    from labharness.agent.runtime import LabRuntime
+    from labharness.reports.collect import kept_table, results_tables
+    f = {"name": "decay", "model": "exponential", "params": ["A", "tau", "c"], "values": [5.59, 20.0, 0.010],
+         "errors": [0.07, 0.5, 0.002], "units": ["uV", "ps", "uV"], "held": [], "derived": [], "warnings": [],
+         "spec": {"x": "delay_ps", "y": "pp.x"}, "x_unit": "ps", "y_unit": "uV", "n": 75, "by": "agent",
+         "stored": "2026-12-23T10:20:00"}
+    series = LabRuntime._fit_as_series(f, fitting)
+    rows = dict(results_tables({"series": [series]})[0].rows)
+    assert rows["A"] == "5.59 ± 0.07 µV" and rows["c"] == "10 ± 2 nV", rows
+    assert dict(kept_table(f).rows)["A"] == rows["A"]
+    res = R.build(results_tables({"series": [series]}))
+    assert {f.unit for f in res.findings} <= {"µV", "ps"}, res.findings
+
+
+def test_review_each_of_a_curves_rows_of_one_name_keeps_its_own_number():
+    """Review: a curve's rows 'maximum', 'at smu.V', 'minimum', 'at smu.V' gave the second 'at smu.V' the first one's
+    number (its text said -5.00 V, its value 0.5 V), and a device's trend over such runs plotted both as one series,
+    two points a run."""
+    from labharness.reports import kinds
+
+    def curve(lo):
+        t = table("lockin.X vs smu.V (structured)", [["maximum", "43.7 µV"], ["at smu.V", "500 mV"],
+                                                       ["minimum", "11.0 µV"], ["at smu.V", "%.2f V" % lo]])
+        t.numbers = [(43.7e-6, None, "V"), (0.5, None, "V"), (11.0e-6, None, "V"), (lo, None, "V")]
+        return t
+    res = R.build([curve(-5.0)])
+    at = [f for f in res.findings if f.name == "at smu.V"]
+    assert [(f.text, f.value) for f in at] == [("500 mV", 0.5), ("-5.00 V", -5.0)], at
+    assert R.measurement(at[0]) != R.measurement(at[1])
+    ds = [digest("r%d" % k, "iv", "D7", [curve(-5.0 + k)], "2026-12-2%dT10:00:00" % (k + 1)) for k in range(2)]
+    charts, _ = kinds._trends(ds)
+    assert charts and all(len(c.series[0].xs) == 2 for c in charts), [(c.title, c.series[0].ys) for c in charts]
+
+
+def test_review_a_corrected_flag_and_a_kept_fit_refresh_the_runs_record_and_its_scan_report(tmp_path):
+    """Review: a correction of the note that flagged a run bad cleared the flag but left its scan report without tiles
+    and its record's result (derived.h5) saying 'flagged bad'; with automatic scan reports off, a fit kept left the
+    record's result as it was."""
+    from labharness import datatools, runnotes
+    rt = lab(tmp_path)
+    run = ran(rt, DIRAC)
+    d = rt._run_dir(run)
+    datatools.fit_run(rt, run, "lorentzian", y="lockin.X", name="dirac_peak")
+    head = R.of_run(d, rt.lab).headline.text
+    rt.annotate(run, flag="bad", text="a bad cable")
+    assert R.kept_result(d).flag == "bad"
+    note = runnotes.read(d)[-1]["id"]
+    rt.annotate(run, text="the cable was fine", corrects=note)
+    assert R.of_run(d, rt.lab).flag == "" and R.kept_result(d).flag == "", R.kept_result(d).flag
+    assert R.kept_result(d).headline.text == head
+    scan = "\n".join(pdf_pages(d / "report.pdf"))
+    assert head in scan.split("\nResult\n")[0], scan[:800]
+    rt.auto_report = "off"
+    datatools.fit_run(rt, run, "gaussian", y="lockin.X", name="dirac_gauss")
+    assert any(f.fit == "dirac_gauss" for f in R.kept_result(d).findings), R.kept_result(d).findings
+
+
+def test_review_the_portal_says_whats_next_as_the_run_stands(tmp_path):
+    """Review (F105's stale next step, in the portal): with two fits kept on Kenji's import, the Analysis pane and the
+    Runs view still read 'Next: These data were imported, not measured here: fit them (fit_run) …'."""
+    pytest.importorskip("mcp")
+    pytest.importorskip("starlette")
+    from starlette.testclient import TestClient
+    from labharness import datatools
+    from labharness.web.app import create_app
+    from labharness.web.settings import Settings
+    from labharness.web.store import ChatStore
+    rt = lab(tmp_path)
+    run = imported(rt, tmp_path)
+    datatools.fit_run(rt, run, "exponential", x="delay_ps", y="pp_sampleb.longname_scan1", name="decay")
+    settings = Settings(tmp_path / "settings.json")
+    client = TestClient(create_app(rt, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"]))
+    said = client.get("/api/runs/" + run, headers={"X-Kelvin-Token": settings.access_key}).json()["analysis"]["next"]
+    assert said == R.of_run(rt._run_dir(run), rt.lab).next and "“decay”" in said and "fit_run)" not in said, said
+
+
+def test_review_a_run_whose_recipe_names_no_headline_heads_by_the_rule():
+    """Review: the analysis names no headline where its recipe has none to stand on (an ambiguous model, a structured
+    curve); that barred every automatic number, so tiles, key numbers, trends and Devices compared lost a peak's
+    centre. 0.3.61's rule decides then, as with no recipe at all."""
+    res = R.build([PEAK], hint=None)
+    assert res.headline is not None and res.headline.name == "center", res.findings
+    assert res.tiles() == R.build([PEAK]).tiles() and R.key_numbers([("gate", res)])
+
+
+def test_review_a_ratios_parts_are_the_readings_it_is_the_ratio_of():
+    """Review: with the analysis' roles, every reading it calls 'signal' (its default) became a ratio's part once a
+    ratio was found, so a lock-in's peak beside an NV contrast never headed; without them, an import's unitless
+    '<file>.R_ratio' made every other column of the file a part."""
+    import types
+    contrast = table("counter.contrast vs mw.frequency (dip)", [["center", "2.87000 GHz"]])
+    peak = table("lockin.X vs mw.frequency (peak)", [["center", "2.86000 GHz"]])
+    roles = {"counter.contrast": "ratio", "counter.signal": "signal", "counter.reference": "reference",
+             "lockin.X": "signal"}
+    for ratios in (None, {"counter.contrast": ["counter.signal", "counter.reference"]}):
+        res = R.build([contrast, peak], roles=roles, ratios=ratios)
+        assert res.roles["lockin.X"] != "part" and any(f.reading == "lockin.X" for f in res.heads), (ratios, res.roles)
+        assert res.roles["counter.signal"] == "part"
+    analysis = {"series": [
+        {"x": "delay_ps", "y": "pp.R_ratio", "kind": "linear",
+         "results": [{"name": "slope", "value": "", "num": 0.01, "err": 0.001, "unit": "1/ps"}]},
+        {"x": "delay_ps", "y": "pp.x_scan1", "kind": "relaxation",
+         "results": [{"name": "time constant τ", "value": "", "num": 20.0, "err": 1.0, "unit": "ps"}]}]}
+    rec = types.SimpleNamespace(meta={"imported": True, "status": "done"}, analysis=analysis, plan_text="",
+                                columns={"axes": [{"key": "delay_ps", "unit": "ps", "kind": "imported"}],
+                                         "measures": [{"key": "pp.R_ratio", "unit": ""},
+                                                      {"key": "pp.x_scan1", "unit": "V"}]}, rows=[])
+    res = R.of_run(Path("no-such-run"), None, rec)
+    assert res.roles.get("pp.x_scan1") != "part" and res.headline.reading == "pp.x_scan1", (res.roles, res.headline)
+
+
+def test_review_a_fit_kept_because_the_parabola_failed_is_never_questioned_by_its_failing():
+    """Review: an issue about the automatic model's own shape ('a parabola doesn't follow its shape closely') barred
+    the fit Ngozi kept of another model on the same reading, the very fit kept because the parabola failed. An issue
+    about the points themselves (the edge of the sweep, a lag) still questions every fit of them."""
+    from labharness import analysis
+    from labharness.reports.collect import kept_table
+    quad = table("lockin.X vs tc.T_sample (quadratic)", [["curvature", "1.0 ± 0.1 µV/K²"]])
+    kept = kept_table(kept_fit(name="fermi_liquid"))
+    rough = ("lockin.X: a parabola doesn't follow its shape closely (what it leaves runs in long stretches, 6 times "
+             "the noise): its curvature is no result")
+    res = R.build([quad, kept], issues=[rough], used=["lockin", "tc"])
+    assert res.headline is not None and res.headline.fit == "fermi_liquid", res.findings
+    assert all(f.why == R.WHY_QUESTIONED for f in res.findings if f.source == R.AUTO)
+    edge = "lockin.X: the peak reaches the edge of the sweep; widen the range to see its full shape"
+    assert R.build([quad, kept], issues=[edge], used=["lockin", "tc"]).headline is None
+    source = Path(analysis.__file__).read_text(encoding="utf-8")   # the words are the analysis' own
+    assert all(re.search(p, source) for p in R.MODEL_ONLY.pattern.split("|")), R.MODEL_ONLY.pattern

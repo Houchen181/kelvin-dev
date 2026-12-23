@@ -55,7 +55,8 @@ def test_a_run_is_flagged_tagged_and_found_by_its_notes(rt):
     d = kept(rt)
     said = rt.annotate(d.name, text="the sample warmed at point 120", flag="bad", tags=["cooldown 3"])
     assert said.startswith("kept on %s: [bad] #cooldown 3: the sample warmed at point 120" % d.name), said
-    assert said.endswith("; flagged bad")
+    # its scan report written again: a flag changes what heads it
+    assert said.endswith("; flagged bad; its scan report shows it now (report.pdf, report.pptx)"), said
     assert rundata.check_seal(d)[0] == "intact"   # notes go beside run.h5, which never changes
     assert "flagged bad, #cooldown 3" in rt.find_runs(flag="bad")
     assert d.name in rt.find_runs(tag="Cooldown 3") and d.name in rt.find_runs(text="warmed")
@@ -71,7 +72,8 @@ def test_a_note_is_never_changed_a_correction_names_it(rt):
     rt.annotate(d.name, text="the sample warmed", flag="bad")
     first = runnotes.read(d)[0]["id"]
     said = rt.annotate(d.name, text="it was the lock-in's gain, the sample was fine", flag="check", corrects=first)
-    assert "corrects %s" % first in said and said.endswith("; flagged check")
+    assert "corrects %s" % first in said and said.endswith("; flagged check; its scan report shows it now "
+                                                           "(report.pdf, report.pptx)"), said
     notes = runnotes.read(d)
     assert [n["text"] for n in notes] == ["the sample warmed", "it was the lock-in's gain, the sample was fine"]
     assert [n["id"] for n in runnotes.standing(notes)] == [notes[1]["id"]]

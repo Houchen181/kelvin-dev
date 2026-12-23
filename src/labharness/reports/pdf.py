@@ -22,7 +22,7 @@ from .chart import (FIT, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_name
 from .chart import questioned as _questioned
 from .model import Report, RunPart
 from .result import key_numbers as _key_numbers
-from .result import run_result, tell_apart
+from .result import run_measurement, run_result, tell_apart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
 _HELV = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278] + [556] * 10 + [
@@ -1278,14 +1278,7 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
         decisions = [t for k, t in report.notes if k.lower() == "decision"]
         questions = [t for k, t in report.notes if k.lower() == "question"]
         others = [(k, t) for k, t in report.notes if k.lower() not in ("decision", "question")]
-        latest: Dict[str, str] = {}   # each measurement's latest run's: Mei's good sweep answered her dead one's
-        for r in report.runs:         # "No signal: raise the excitation", which a report still gave as next
-            latest.pop(r.plan, None)
-            latest[r.plan] = r.next
-        nexts: List[Tuple[str, str]] = []
-        for plan, t in latest.items():
-            if t and t not in [s for _, s in nexts]:
-                nexts.append((plan, t))
+        nexts = _next_steps(report.runs)
         steps = [("DECISION", t) for t in decisions] + nexts   # the label in capitals, a plan's name as written
         whence = " and ".join(w for w, have in (("the project's notes", decisions), ("the runs' suggestions", nexts))
                               if have)
@@ -1310,6 +1303,22 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
     return flow
 
 
+def _next_steps(runs: Sequence[RunPart]) -> List[Tuple[str, str]]:
+    """What's next: each measurement's latest run's step (result.run_measurement, whatever its plan was called), by
+    its plan's name. Mei's good sweep answered her dead one's "No signal: raise the excitation", which a report still
+    gave as next."""
+    latest: Dict[Tuple[str, ...], Tuple[str, str]] = {}
+    for r in runs:
+        key = run_measurement(r)
+        latest.pop(key, None)
+        latest[key] = (r.plan, r.next)
+    nexts: List[Tuple[str, str]] = []
+    for plan, t in latest.values():
+        if t and t not in [s for _, s in nexts]:
+            nexts.append((plan, t))
+    return nexts
+
+
 def _telling(run: RunPart) -> Tuple[bool, float]:
     """How much a run's results say, to choose the plots a shortened report keeps (RunResult.telling)."""
     return run_result(run).telling()
@@ -1317,21 +1326,23 @@ def _telling(run: RunPart) -> Tuple[bool, float]:
 
 def _wanted(report: Report, detail: int) -> List[Tuple[int, int]]:
     """The plots (run, plot) a report shortened to this detail leaves out, the most wanted first: at the brief, a plot
-    of each measurement, from its most telling run (Mei's one page plotted her dead first sweep, not the good one,
-    which came later), the most telling measurement first; then the plots of the fits someone kept with a run (Tomás's
-    4 K fit); then the other runs' first plots, and every other plot in order."""
+    of each measurement (result.run_measurement, whatever its plan was called), from its most telling run (Mei's one
+    page plotted her dead first sweep, not the good one, which came later), the most telling measurement first; then
+    the plots of the fits someone kept with a run (Tomás's 4 K fit); then the other runs' first plots, and every other
+    plot in order."""
     shown = _plotted(detail)
     if shown is None or detail > 4:
         return []
-    best: Dict[str, int] = {}   # its measurement's most telling run, the latest of equals
+    best: Dict[Tuple[str, ...], int] = {}   # its measurement's most telling run, the latest of equals
+    of = [run_measurement(r) for r in report.runs]
     for i, r in enumerate(report.runs):
-        if r.charts and (r.plan not in best or _telling(r) >= _telling(report.runs[best[r.plan]])):
-            best[r.plan] = i
+        if r.charts and (of[i] not in best or _telling(r) >= _telling(report.runs[best[of[i]]])):
+            best[of[i]] = i
 
     def rank(ik: Tuple[int, int]) -> Tuple[int, Tuple[bool, float], int, int]:
         i, k = ik
         r = report.runs[i]
-        if k == 0 and best.get(r.plan) == i:
+        if k == 0 and best.get(of[i]) == i:
             done, w = _telling(r)
             return 0, (not done, -w), i, k
         return (1 if r.charts[k].title.startswith("Kept fit") else 2 if k == 0 else 3), (False, 0.0), i, k

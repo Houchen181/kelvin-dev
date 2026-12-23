@@ -674,16 +674,33 @@ _REPORTS = threading.Lock()   # a run's scan report, written again by one fit at
 
 
 def _report_again(rt: Any, run_id: str) -> str:
-    """The run's scan report written again with its kept fits, where Kelvin keeps scan reports up to date. Never
-    fails the fit: it is kept whatever happens to the report."""
+    """The run's result changed (a fit kept or accepted, its flag set, cleared or corrected): its record keeps the new
+    one (derived.h5: result) whatever Kelvin does with reports, and its scan report is written again where Kelvin
+    keeps scan reports up to date. Never fails the fit or the note: they are kept whatever happens to the report."""
     if "scan" not in getattr(rt, "report_kinds", ()) or getattr(rt, "auto_report", "off") == "off":
+        _keep_result(rt, run_id)
         return ""
     try:
         with _REPORTS:
-            made = rt.write_scan_report(run_id)
+            made = rt.write_scan_report(run_id)   # its result into its record too
     except Exception as e:
+        _keep_result(rt, run_id)
         return "; its scan report was not written again: %s" % (str(e).splitlines()[0][:160] if str(e) else e)
     return "; its scan report shows it now (%s)" % ", ".join(made) if made else ""
+
+
+def _keep_result(rt: Any, run_id: str) -> None:
+    """The run's result into its record (reports.result.keep) where no scan report is written to keep it: with scan
+    reports off, a fit kept left the record's result as it was (round 4's review)."""
+    try:
+        from .reports.result import keep, of_run
+        folder = rt._run_dir(run_id)
+        keep(folder, of_run(folder, rt.lab))
+    except Exception as e:   # the record says why it lacks it; what reads the run later builds it again (of_run)
+        log = getattr(getattr(rt, "gate", None), "log", None)
+        if log is not None:
+            log.write("report_failed", by="kelvin (automatic)", run=run_id,
+                      error="its result was not kept: %s" % str(e)[:200])
 
 # ------------------------------------------------------------------ plot_runs
 

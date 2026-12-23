@@ -635,22 +635,33 @@ class Collector:
         chart = kept_chart(f, fitting)
         return chart, kept_table(f)
 
-    def _state(self, snapshot: Dict[str, Any], plan: Dict[str, Any]) -> Dict[str, Tuple[float, str, str, bool]]:
+    def _state(self, snapshot: Dict[str, Any], plan: Dict[str, Any]) -> Dict[str, Tuple[Any, ...]]:
         """Its settings and readings at the start that have a unit, each as shown ({key: (value, shown, unit,
-        whether it is a setting)}), the plan's setup as it set them: what tells repeated runs of one plan apart
-        (result.tell_apart)."""
-        out: Dict[str, Tuple[float, str, str, bool]] = {}
+        whether it is a setting, the noise of a reading: its drive's tolerance where it reads one back)}), the plan's
+        setup as it set them: what tells repeated runs of one plan apart (result.tell_apart)."""
+        out: Dict[str, Tuple[Any, ...]] = {}
         for inst, values in snapshot.items():
             for name, v in (values.items() if isinstance(values, dict) else ()):
                 key = "%s.%s" % (inst, name)
                 spec = self._spec(key)
                 if _numbers(v) and spec is not None and getattr(spec, "unit", ""):
-                    out[key] = (float(v), self._show(key, v), str(spec.unit), spec.set_cmd is not None)
+                    out[key] = (float(v), self._show(key, v), str(spec.unit), spec.set_cmd is not None,
+                                self._tolerance(key))
         for key, v in (plan.get("setup") or {}).items() if isinstance(plan.get("setup"), dict) else ():
             spec = self._spec(str(key))
             if _numbers(v) and spec is not None and getattr(spec, "unit", ""):
-                out[str(key)] = (float(v), self._show(str(key), v, True), str(spec.unit), True)
+                out[str(key)] = (float(v), self._show(str(key), v, True), str(spec.unit), True, 0.0)
         return out
+
+    def _tolerance(self, key: str) -> float:
+        """How near its set value a drive counts as there, for a reading that reads it back (a magnet's B_actual: 1
+        mT): what a field read at zero wanders by is no difference between runs. 0 for any other."""
+        try:
+            inst, spec = self.lab.resolve(key)
+            return max([float(getattr(p, "tol", 0.0) or 0.0) for p in inst.card.params.values()
+                        if getattr(p, "readback", None) == spec.name] + [0.0])
+        except Exception:   # a reading of no card this lab has
+            return 0.0
 
     def _conditions(self, snapshot: Dict[str, Any]) -> List[Tuple[str, str]]:
         out = []
@@ -909,6 +920,19 @@ def kept_chart(f: Dict[str, Any], fitting: Any) -> Chart:
                  reading=y_key)
 
 
+def kept_numbers(f: Dict[str, Any]) -> List[Tuple[str, Any, Any, str, bool]]:
+    """A kept fit's numbers as (name, value, error, unit, held): its parameters, then what it derived, each unit as
+    Kelvin spells it (a fit asked in uV is in µV). Its table and, once it is accepted as the run's result, the run's
+    analysis (runtime._fit_as_series) read them here alike: an accepted fit's table read 'A 5.59 ± 0.07 uV' beside
+    its kept table's µV (round 4's review)."""
+    held = set(f.get("held") or [])
+    out = [(str(p), v, e, _spelled(u or ""), p in held)
+           for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [], _param_units(f))]
+    out += [(str(d["name"]), d.get("value"), d.get("error"), _spelled(str(d.get("unit") or "")), False)
+            for d in f.get("derived") or [] if isinstance(d, dict) and d.get("name")]
+    return out
+
+
 def kept_table(f: Dict[str, Any]) -> Table:
     """A kept fit's values with their errors, what it warns of right under them, how good it is and its points (the
     headline's choosers read its lead and warnings: chart.weighed)."""
@@ -919,16 +943,11 @@ def kept_table(f: Dict[str, Any]) -> Table:
     good = _goodness(f)
     failed = str(f.get("failed") or "")
     title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
-    held = set(f.get("held") or [])
     rows = [["failed", failed]] if failed else []
     kept: List[Optional[Tuple[float, Optional[float], str]]] = [None] * len(rows)
-    for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [], _param_units(f)):
-        rows.append([str(p), _fit_value(v, e, u or "") + (" (held)" if p in held else "")])
-        kept.append(_kept_number(v, e, u or ""))
-    for d in f.get("derived") or []:
-        if isinstance(d, dict):
-            rows.append([str(d.get("name")), _fit_value(d.get("value"), d.get("error"), d.get("unit") or "")])
-            kept.append(_kept_number(d.get("value"), d.get("error"), d.get("unit") or ""))
+    for p, v, e, u, held in kept_numbers(f):
+        rows.append([p, _fit_value(v, e, u) + (" (held)" if held else "")])
+        kept.append(_kept_number(v, e, u))
     warns = [str(w) for w in f.get("warnings") or [] if w]
     rows += [["warning", w] for w in warns]   # beside the numbers it questions, never only in the chat
     if good:
