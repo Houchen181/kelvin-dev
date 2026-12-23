@@ -1,25 +1,39 @@
-"""Units through arithmetic, for the Analysis pane (workbench.py): the unit of an expression of a run's columns
-(lockin.X / smu.I is in Ω, lockin.X / 1e-6 in µV, deriv(lockin.X, magnet.B) in V/T), of a step's result (d/dx, ∫ dx,
-scale) and of the parameters of a model written as an expression (R0*(1 + a*x**2): R0 in y's unit, a in 1/x²).
+"""Kelvin's one unit system: the unit of an expression of a run's columns (lockin.X / smu.I is in Ω, lockin.X / 1e-6 in
+µV, (x1 + x2 + x3) / 3 in V, deriv(lockin.X, magnet.B) in V/T), of an Analysis pane step's result (d/dx, ∫ dx, scale),
+of the parameters of a model written as an expression (R0*(1 + a*x**2): R0 in y's unit, a in 1/x²), and how a value in
+one unit is shown in another (factor). fit_run, plot_runs, compute, the Analysis pane and value_of all ask here, so an
+expression can't be in V in one tool and in µV in another (Kenji's average of three V columns, 0.3.60).
 
 A unit is a product of named units with exponents, times a power of ten; V/A is written Ω again, A/V S and V·A W. A
-number in an expression is a pure number, except that multiplying or dividing by a power of ten moves the prefix
-(lockin.X / 1e-6 is in µV) and 100 times a ratio is in %. Where a number may carry a unit of its own (lockin.X / 2e-8,
-the volts over a current), the unit is not known: None, never a guess. "" is said only of what has no unit (a ratio, a
-normalized curve, a logarithm)."""
+number in an expression is a pure number: (x1 + x2 + x3) / 3, x * 0.5 and 2*pi*f keep their unit. The power of ten its
+numbers bring all together moves the prefix where an SI prefix can say it (lockin.X / 1e-6 is in µV, x * 1e3 in mV),
+and 100 times a ratio is in %; where no prefix can (field / 10000, lockin.X / 100) it may be a conversion by hand or a
+gain, and the unit can't be told. A number that carries a unit of its own (lockin.X / 100 / 1e-8, volts over a gain
+and a current) can't be told from one that doesn't: the unit by its columns is said (µV), and a tool asked for another
+(Ω) refuses unless told to take the values as they are (assume_unit). None is said only where the algebra can't tell
+(V + K, field / 10000), with why; "" only of what has no unit (a ratio, a normalized curve, a logarithm)."""
 from __future__ import annotations
 
 import ast
 import math
 import re
 from fractions import Fraction
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import expr
 
 PREFIX = {"f": -15, "p": -12, "n": -9, "µ": -6, "m": -3, "k": 3, "M": 6, "G": 9, "T": 12}
 _PREFIX_OF = {v: k for k, v in PREFIX.items()}
-BASES = {"V", "A", "Hz", "W", "s", "Ω", "T", "K", "F", "H", "S", "m", "g", "J", "N", "Pa", "Wb", "eV", "mol"}
+# G (gauss) and Oe (oersted) take prefixes too: kG, kOe (Ngozi's field in Oe, 0.3.60)
+BASES = {"V", "A", "Hz", "W", "s", "Ω", "T", "K", "F", "H", "S", "m", "g", "J", "N", "Pa", "Wb", "eV", "mol", "G",
+         "Oe"}
+# units that take no prefix but are units all the same: a label ending in one names its axis's unit
+NAMED = {"%", "ppm", "counts", "count", "cps", "dB", "dBm", "dBc", "dBV", "dBW", "deg", "°", "rad", "min", "h", "d",
+         "°C", "a.u.", "arb. u.", "cm", "photons"}
+# units that are a number of another (G is 1e-4 T; Oe is the field H whose μ0H is 1e-4 T): (factor, the unit)
+_OF = {"min": (60.0, "s"), "h": (3600.0, "s"), "d": (86400.0, "s"), "G": (1e-4, "T"), "Oe": (1e-4, "T")}
+_H = {"Oe"}   # an H field: shown in T or G it is μ0H
+LOG = ("dB", "dBm", "dBc", "dBV", "dBW")   # levels in decibels: logarithmic, never converted linearly
 _SPELLED = {"ohm": "Ω", "Ohm": "Ω", "ohms": "Ω", "Ohms": "Ω", "Ω": "Ω"}
 _SUPER = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
 _SUPER_OF = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
@@ -116,8 +130,8 @@ def _electric(atoms: Dict[str, Fraction]) -> Dict[str, Fraction]:
 
 
 def split(name: str) -> Optional[Tuple[int, str]]:
-    """A unit's name as (its prefix's power of ten, the unit it prefixes): mV -> (-3, V); None for one that takes
-    no prefix (counts, dBm, %)."""
+    """A unit's name as (its prefix's power of ten, the unit it prefixes): mV -> (-3, V), TΩ -> (12, Ω); None for one
+    that takes no prefix (counts, dBm, %)."""
     if name in BASES:
         return 0, name
     if len(name) > 1 and name[0] in PREFIX and name[1:] in BASES:
@@ -127,15 +141,139 @@ def split(name: str) -> Optional[Tuple[int, str]]:
     return None
 
 
+class UnitError(ValueError):
+    """A value that can't be shown in the unit asked, in words."""
+
+
+def _si(u: Unit) -> Tuple[float, Dict[str, Fraction], bool]:
+    """u as a factor times SI units (mV/T: 1e-3 V·T⁻¹; kΩ: 1e3 V·A⁻¹; Oe: 1e-4 T, an H field), and whether it holds
+    an H field (Oe). A name that is no unit Kelvin knows (counts, dBm, a.u.) stays a unit of its own."""
+    scale = 10.0 ** float(u.ten)
+    atoms: Dict[str, Fraction] = {}
+    h = False
+    for name, e in u.atoms.items():
+        parts = split(name)
+        p, base = parts if parts is not None else (0, name)
+        f = 10.0 ** p
+        if base in _OF:
+            h = h or base in _H
+            f, base = f * _OF[base][0], _OF[base][1]
+        elif base == "%" or base == "ppm":
+            f, base = (1e-2 if base == "%" else 1e-6), ""
+        scale *= f ** float(e)
+        for k, v in (_ELECTRIC[base].items() if base in _ELECTRIC else [(base, 1)]):
+            if k:
+                atoms[k] = atoms.get(k, Fraction(0)) + e * v
+    return scale, {k: v for k, v in atoms.items() if v}, h
+
+
+def factor(unit_from: str, unit_to: str) -> float:
+    """The factor taking values in unit_from to unit_to (V -> mV: 1000; mV/T -> V/T: 1e-3; V/A -> kΩ: 1e-3; s -> min:
+    1/60; Oe -> T: 1e-4, as μ0H). UnitError when they are not one quantity, and for a level in dB (logarithmic: 10^(P/10)
+    is its power, never a factor)."""
+    a, b = _name(str(unit_from or "").strip()), _name(str(unit_to or "").strip())
+    if a == b or not b:
+        return 1.0
+    if a in LOG or b in LOG:
+        raise UnitError("%s can't be shown in %s (a level in dB is logarithmic: write its power as an expression, "
+                        "10**(P/10))" % (unit_from or "a number without a unit", unit_to))
+    if not a:
+        raise UnitError("a number without a unit can't be shown in %s" % unit_to)
+    sa, da, _ = _si(parse(a))
+    sb, db, _ = _si(parse(b))
+    if da != db:
+        raise UnitError("%s can't be shown in %s" % (unit_from, unit_to))
+    return sa / sb
+
+
+def spelled(unit: Optional[str]) -> str:
+    """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people type them, are Ω, kΩ and µV."""
+    return _name(str(unit or ""))
+
+
+def via_mu0(unit_from: str, unit_to: str) -> bool:
+    """Whether showing unit_from in unit_to takes an H field to a B field or back (Oe in T: μ0H)."""
+    try:
+        return _si(parse(_name(unit_from)))[2] != _si(parse(_name(unit_to)))[2]
+    except (ValueError, ZeroDivisionError):
+        return False
+
+
+def same(a: Optional[str], b: Optional[str]) -> bool:
+    """Whether two units as written are one (Ohm and Ω, uV and µV, V/A and Ω)."""
+    if a is None or b is None:
+        return a is b
+    try:
+        return factor(a, b) == 1.0 and factor(b, a) == 1.0
+    except UnitError:
+        return False
+
+
+def known(text: Any) -> bool:
+    """Whether text is a unit Kelvin knows: each part a unit (mV, cm²/(V·s), %, counts, dBm), not words or numbers."""
+    text = str(text or "").strip()
+    if not text:
+        return False
+    if _name(text) in NAMED or split(_name(text)) is not None:
+        return True
+    u = parse(text)
+    return bool(u.atoms) and all(_atom_known(k) for k in u.atoms)
+
+
+def _atom_known(name: str) -> bool:
+    return name in NAMED or split(name) is not None
+
+
+_LABEL_UNIT = re.compile(r"[(\[]\s*([^()\[\]]+?)\s*[)\]]\s*$")
+
+
+def label_unit(label: Any) -> Optional[str]:
+    """The unit a label ends in, as people write one ("Pump-probe delay (ps)": ps, "ΔX [µV]": µV, "MR (%)": %); None
+    when it ends in none ("R / R(2 K)", whose bracket holds a number)."""
+    m = _LABEL_UNIT.search(str(label or ""))
+    return m.group(1) if m and known(m.group(1)) else None
+
+
+def ends(lo: float, hi: float, unit: str = "", scale: Optional[Tuple[float, str]] = None,
+         figures: int = 4) -> Tuple[str, str]:
+    """A range's two ends as text, each with its unit, in one prefix (scale: (divisor, shown unit) to use another), and
+    with the figures that tell them apart where they differ: 12.497 mW and 12.502 mW, never "12.5 mW to 12.5 mW"
+    (Sam's look_at, 0.3.60)."""
+    from .cards import si_parts
+    if scale is None:
+        big = max(abs(lo), abs(hi))
+        factor_, shown = (si_parts(big, unit)[1:] if big and math.isfinite(big) else (1.0, unit))
+    else:
+        factor_, shown = scale
+    a, b = lo / factor_, hi / factor_
+    n = figures
+    while n < 12 and lo != hi and "%.*g" % (n, a) == "%.*g" % (n, b):
+        n += 1
+    tail = " " + shown if shown else ""
+    return "%.*g%s" % (n, a, tail), "%.*g%s" % (n, b, tail)
+
+
+def range_text(lo: float, hi: float, unit: str = "", sep: str = " … ") -> str:
+    """A range as cards and tables write it: one unit at its end when both ends read in one prefix (-5 … 5 V, 1 … 10
+    mA), each end in its own where one would read as a tiny fraction of the other's (1 nA … 100 µA): never a bare end in
+    another unit than the unit written (Alex's card: '0.001 … 10 mA', 0.001 in A)."""
+    from .cards import num, si, si_parts
+    big = max(abs(lo), abs(hi))
+    _, f, shown = si_parts(big, unit) if big and math.isfinite(big) else (big, 1.0, unit)
+    if not lo or not hi or min(abs(lo), abs(hi)) / f >= 0.1 or f == 1.0 and shown == unit:
+        return "%s%s%s%s" % (num(lo / f), sep, num(hi / f), " " + shown if shown else "")
+    return "%s%s%s" % (si(lo, unit), sep, si(hi, unit))
+
+
 def _absorb(atoms: Dict[str, Fraction], ten: Fraction) -> Optional[Dict[str, Fraction]]:
     """A power of ten taken into the prefix of the first unit that can take it (µV, 1/ms), or None."""
     for key, e in atoms.items():
-        if e not in (1, -1):
+        if e.denominator != 1 or (ten / e).denominator != 1:   # (x / 1e-6)**2 is in µV²
             continue
         parts = split(key)
         if parts is None:
             continue
-        p = parts[0] + (ten if e == 1 else -ten)
+        p = parts[0] + ten / e
         if p != int(p) or (p and int(p) not in _PREFIX_OF):
             continue
         name = (_PREFIX_OF[int(p)] if p else "") + parts[1]
@@ -194,14 +332,23 @@ def parse(text: Any) -> Unit:
     text = str(text or "").strip()
     if not text:
         return ONE
-    tokens = []
+    tokens: List[Tuple[str, str]] = []
     at = 0
     while at < len(text):
         m = _TOKEN.match(text, at)
         if not m or m.end() == at:
             return Unit({text: 1})
-        tokens.append((m.lastgroup, m.group(m.lastgroup)))
+        tokens.append((m.lastgroup or "", m.group(m.lastgroup)))
         at = m.end()
+    if all(v == "1" or _atom_known(_name(v)) for k, v in tokens if k == "atom"):
+        # units side by side are a product, as SI writes them: cm^2/(V s) is cm²/(V·s) (Mei's notebook entry); only
+        # where every part is a unit, so "counts per second" stays a unit of its own, whole
+        spaced: List[Tuple[str, str]] = []
+        for kind, value in tokens:
+            if spaced and spaced[-1][0] in ("atom", "close", "pow") and kind in ("atom", "open", "root"):
+                spaced.append(("op", "·"))
+            spaced.append((kind, value))
+        tokens = spaced
     try:
         u, rest = _product(tokens)
     except ValueError:
@@ -273,11 +420,10 @@ def inverse(x: Optional[str]) -> Optional[str]:
 
 def scaled(y: Optional[str], factor: float) -> Optional[str]:
     """The unit of y times a number: a power of ten moves the prefix (V × 1e6: µV), 100 times a ratio is in %; any
-    other number keeps a ratio a ratio, and leaves a unit unknown (the number may carry a unit of its own)."""
+    other number is a pure number, and y keeps its unit (V × 2: V)."""
     if y is None:
         return None
-    u = _times_number(parse(y), factor)
-    return None if u is None else u.text()
+    return _times_number(parse(y), factor).text()
 
 
 def _ten(c: float) -> Optional[int]:
@@ -288,13 +434,19 @@ def _ten(c: float) -> Optional[int]:
     return k if abs(abs(c) / 10.0 ** k - 1) < 1e-9 else None
 
 
-def _times_number(u: Unit, c: float) -> Optional[Unit]:
+def _times_number(u: Unit, c: float) -> Unit:
+    """u times a number: a power of ten is kept with the unit (it moves the prefix: Unit.text); any other number is a
+    pure number, which leaves the unit as it was ((x1 + x2 + x3) / 3 is in V: Kenji's average, 0.3.60)."""
     k = _ten(c)
-    if k is not None:
-        return Unit(u.atoms, u.ten - k)
-    if u.plain or c == 0:
-        return u
-    return None
+    return Unit(u.atoms, u.ten - k) if k is not None else u
+
+
+def _ten_words(u: Unit) -> str:
+    """Why a unit with a power of ten no prefix says can't be told: field / 10000 may be Oe converted to T by hand,
+    lockin.X / 100 volts over a gain."""
+    return ("a factor of 10%s that no SI prefix says on %s: a conversion by hand or a gain, which Kelvin can't tell "
+            "apart" % (str(int(-u.ten)).translate(_SUPER_OF) if u.ten.denominator == 1 else "^%s" % -u.ten,
+                       Unit(u.atoms).text() or "its unit"))
 
 
 # ------------------------------------------------------------------ an expression's unit
@@ -320,15 +472,41 @@ _PLAIN = {"sign", "exp", "log", "log10", "sin", "cos", "tan", "arcsin", "arccos"
 def of(text: str, unit_of: Callable[[str], str]) -> Optional[str]:
     """The unit of an expression of a run's columns (expr.py's language); unit_of(name) gives a column's (KeyError for
     a name that is no column). None when it can't be told."""
+    return unit_and_why(text, unit_of)[0]
+
+
+def unit_and_why(text: str, unit_of: Callable[[str], str]) -> Tuple[Optional[str], str]:
+    """(the unit of an expression of a run's columns, "") or (None, why it can't be told: "a sum of V and K")."""
     try:
         tree = ast.parse(str(text or "").strip(), mode="eval")
     except SyntaxError:
-        return None
+        return None, "it isn't an expression"
     try:
         u = _walk(tree.body, unit_of)
-    except (_Unknown, RecursionError, ValueError, ZeroDivisionError, OverflowError):
-        return None
-    return "" if isinstance(u, _Number) else u.text()
+    except _Unknown as e:
+        return None, str(e.args[0]) if e.args else "its parts' units don't make one"
+    except (RecursionError, ValueError, ZeroDivisionError, OverflowError) as e:
+        return None, str(e) or type(e).__name__
+    if isinstance(u, _Number):
+        return "", ""
+    unit = u.text()
+    return (unit, "") if unit is not None else (None, _ten_words(u))
+
+
+class Quantity(NamedTuple):
+    """An expression's values and their unit: a unit as Kelvin writes it, "" for none (a ratio), or None where it
+    can't be told (why says why)."""
+    values: Any
+    unit: Optional[str]
+    why: str = ""
+
+
+def evaluate(text: str, column: Callable[[str], Any], unit_of: Callable[[str], str], np: Any) -> Quantity:
+    """An expression of a run's columns worked out with its unit, the one way every tool does it: column(key) its
+    values (KeyError: no such column), unit_of(key) its unit (KeyError likewise). expr.ExprError: not worked out."""
+    values = expr.evaluate(text, column, np)
+    unit, why = unit_and_why(text, unit_of)
+    return Quantity(values, unit, why)
 
 
 def _column(name: str, unit_of: Callable[[str], str]) -> Any:
@@ -340,7 +518,7 @@ def _column(name: str, unit_of: Callable[[str], str]) -> Any:
         return parse(CONSTANTS[name])
     if name in expr.CONSTANTS:
         return _Number(expr.CONSTANTS[name])
-    raise _Unknown(name)
+    raise _Unknown("no column %s" % name)
 
 
 def _either(a: Any, b: Any) -> Any:
@@ -351,23 +529,19 @@ def _either(a: Any, b: Any) -> Any:
         return b
     if isinstance(b, _Number) or a == b:
         return a
-    raise _Unknown("a sum of different units")
+    raise _Unknown("a sum of %s and %s" % (a.text() or "?", b.text() or "?"))
 
 
 def _product_of(a: Any, b: Any, divide: bool) -> Any:
     if isinstance(a, _Number) and isinstance(b, _Number):
         return _Number(a.value / b.value if divide else a.value * b.value)
-    if isinstance(b, _Number):   # x * 1e6, x / 1e-6
+    if isinstance(b, _Number):   # x * 1e6, x / 1e-6, x / 3
         if divide and not b.value:
             raise _Unknown("a division by zero")
-        u = _times_number(a, 1.0 / b.value if divide else b.value)
-    elif isinstance(a, _Number):   # 1e6 * x, 1e-3 / x
-        u = _times_number(b ** -1 if divide else b, a.value)
-    else:
-        return a / b if divide else a * b
-    if u is None:
-        raise _Unknown("a number that may carry a unit")
-    return u
+        return _times_number(a, 1.0 / b.value if divide else b.value)
+    if isinstance(a, _Number):   # 1e6 * x, 1e-3 / x
+        return _times_number(b ** -1 if divide else b, a.value)
+    return a / b if divide else a * b
 
 
 def _exponent(n: Any) -> Fraction:
@@ -400,8 +574,11 @@ def _walk(node: Any, unit_of: Callable[[str], str]) -> Any:
             return _product_of(a, b, isinstance(node.op, ast.Div))
         if isinstance(node.op, ast.Pow):
             if isinstance(a, _Number):
-                if isinstance(b, _Number):
-                    return _Number(a.value ** b.value)
+                if isinstance(b, _Number):   # a number however large is still a number: 9 ** 9 ** 9 has no unit
+                    try:
+                        return _Number(a.value ** b.value)
+                    except (OverflowError, ZeroDivisionError):
+                        return _Number(math.inf)
                 if b.plain:
                     return ONE
                 raise _Unknown("a power with a unit")
@@ -422,7 +599,7 @@ def _walk(node: Any, unit_of: Callable[[str], str]) -> Any:
         return _either(_walk(node.body, unit_of), _walk(node.orelse, unit_of))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
         return _call(node.func.id, node.args, unit_of)
-    raise _Unknown(type(node).__name__)
+    raise _Unknown("%s, which the unit algebra doesn't follow" % type(node).__name__)
 
 
 def _call(name: str, nodes: Sequence[Any], unit_of: Callable[[str], str]) -> Any:
@@ -432,7 +609,7 @@ def _call(name: str, nodes: Sequence[Any], unit_of: Callable[[str], str]) -> Any
         return _column(nodes[0].value, unit_of)
     args = [_walk(n, unit_of) for n in nodes]
     if not args:
-        raise _Unknown(name)
+        raise _Unknown("%s() of nothing" % name)
     first = args[0]
     if name in _SAME or name in ("smooth", "clip"):
         return first
@@ -452,7 +629,7 @@ def _call(name: str, nodes: Sequence[Any], unit_of: Callable[[str], str]) -> Any
         return Unit({"rad": 1})
     if name == "rad2deg":
         return Unit({"deg": 1})
-    raise _Unknown(name)
+    raise _Unknown("%s(), whose unit it doesn't know" % name)
 
 
 # ------------------------------------------------------------------ a model's parameters

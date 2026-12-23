@@ -32,7 +32,6 @@ Units follow the columns through expressions and steps (units.py); where one can
 note says so."""
 from __future__ import annotations
 
-import ast
 import asyncio
 import concurrent.futures
 import csv
@@ -43,7 +42,7 @@ import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import datatools, expr, fitting, rundata, units
+from . import datatools, fitting, rundata, units
 from ._version import __version__
 
 MAX_RUNS = 8
@@ -280,134 +279,31 @@ def run_ids(spec: Any) -> List[str]:
     return [r.strip() for r in runs if r.strip()][:MAX_RUNS] or ["last"]
 
 
-def _unit_of(src: datatools.Source) -> Callable[[str], str]:
-    """A column's unit, for units.of (KeyError for a name that is no column of the run)."""
-    def unit_of(key: str) -> str:
-        if key not in src.table.numbers:
-            raise KeyError(key)
-        return src.units.get(key, "")
-    return unit_of
-
-
-def _values(src: datatools.Source, text: str) -> Tuple[Any, Optional[str]]:
-    """A column's or an expression's values at every point, and its unit (None when it can't be told)."""
-    try:
-        v, unit = src.values(text)
-    except datatools.ToolError as e:
-        raise AnalysisError(str(e))
-    if str(text).strip() in src.table.numbers:
-        return v, unit
-    return v, units.of(text, _unit_of(src))
-
-
-def _names(text: str) -> List[str]:
-    """The names an expression uses."""
-    try:
-        tree = ast.parse(str(text or "").strip(), mode="eval")
-    except SyntaxError:
-        return []
-    out = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Name, ast.Attribute)):
-            try:
-                out.append(expr._dotted(node))
-            except expr.ExprError:
-                pass
-    return out
-
-
-def default_group(src: datatools.Source, x: str) -> str:
-    """What a run is drawn per when the spec leaves group out: a map a curve per value of its outer axes (the swept
-    axes x doesn't use; all but the innermost when it uses none), anything else one curve ("")."""
-    used = set(_names(x)) & set(src.axes)
-    return ", ".join([a for a in src.axes if a not in used] if used else src.axes[:-1])
-
-
-def _split(group: str) -> List[str]:
-    """A group's columns: several are comma-separated (a comma inside brackets is an expression's)."""
-    parts, depth, part = [], 0, ""
-    for ch in group:
-        depth += 1 if ch in "([" else -1 if ch in ")]" else 0
-        if ch == "," and depth == 0:
-            parts.append(part)
-            part = ""
-        else:
-            part += ch
-    return [p.strip() for p in parts + [part] if p.strip()]
-
-
-def _groups(src: datatools.Source, group: str, mask: Any, most: int) -> Tuple[List[Tuple[str, Any]], int]:
-    """One curve per value of the group's column (per set of values, for several), in the order they were measured:
-    (its label, its points' indices) for the first `most`, and how many there are."""
-    from .cards import si
-    np = _np()
-    cols = [(k,) + _values(src, k) for k in _split(group)]
-    ok = mask.copy()
-    for _, v, _ in cols:
-        ok &= np.isfinite(v)
-    at = np.flatnonzero(ok)
-    if not at.size:
-        return [], 0
-    values = np.column_stack([v[at] for _, v, _ in cols]) + 0.0   # -0.0 is 0
-    _, first, inverse = np.unique(values, axis=0, return_index=True, return_inverse=True)
-    inverse = inverse.reshape(-1)
-    counts = np.bincount(inverse, minlength=first.size)
-    ends = np.cumsum(counts)
-    members = np.argsort(inverse, kind="stable")   # each group's points together, in the order measured
-    out = []
-    for g in np.argsort(first, kind="stable")[:most]:
-        idx = at[members[ends[g] - counts[g]:ends[g]]]
-        out.append((", ".join("%s = %s" % (k, si(float(v[idx[0]]), unit or "")) for k, v, unit in cols), idx))
-    return out, int(first.size)
+default_group = datatools.default_group
 
 
 def _curves(rt: Any, spec: Dict[str, Any], notes: List[str], most: int = MAX_CURVES
             ) -> Tuple[List[Dict[str, Any]], int]:
-    """Each run's curves before the steps, the first `most` of them: {run, label, group (what sets the curve apart:
-    magnet.B = 1 T, row 3), by (the group asked for, or the run's own), row (a trace's point), x, y, x and y units
-    (None: not known) and names}; and how many there are."""
-    np = _np()
+    """Each run's curves before the steps, the first `most` of them, as plot_runs and fit_run pick them
+    (datatools.resolve: where, row and group on a column or a trace alike): {run, label, group (what sets the curve
+    apart: magnet.B = 1 T, vna.power = -40 dBm), by (the group asked for, or the run's own), row (a trace's point), x,
+    y, x and y units (None: not known, as units.evaluate tells it) and names}; and how many there are."""
     out: List[Dict[str, Any]] = []
     total = 0
     for run in run_ids(spec):
         try:
             src = datatools.Source(rt, run)
+            picked = datatools.resolve(src, spec.get("x"), spec.get("y"), spec.get("where"), spec.get("row"),
+                                       None if spec.get("group") is None else str(spec["group"]),
+                                       tool="the Analysis pane")
         except datatools.ToolError as e:
             raise AnalysisError(str(e))
-        y_text = str(spec.get("y") or "").strip()
-        if y_text and y_text in src.traces:
-            row = spec.get("row")
-            try:
-                xv, yv, xu, yu, r = src.trace(y_text, None if row in (None, "") else int(row))
-            except (datatools.ToolError, ValueError) as e:
-                raise AnalysisError(str(e))
-            if str(spec.get("group") or "").strip():
-                notes.append("%s is one point's trace: row picks the point, group doesn't apply" % y_text)
-            total += 1
-            if len(out) < most:
-                out.append({"run": src.run_id, "label": "%s · row %d" % (src.run_id, r), "group": "row %d" % r,
-                            "by": "", "row": r, "x": xv, "y": yv, "xu": xu, "yu": yu,
-                            "xn": "frequency" if xu == "Hz" else "x", "yn": y_text})
-            continue
-        xn = str(spec.get("x") or "").strip() or (src.axes[-1] if src.axes else "t")
-        yn = y_text or (src.scalars[0] if src.scalars else "")
-        if not yn:
-            raise AnalysisError("%s measured nothing to plot: say y" % src.run_id)
-        xv, xu = _values(src, xn)
-        yv, yu = _values(src, yn)
-        try:
-            mask = src.mask(str(spec.get("where") or "").strip())
-        except datatools.ToolError as e:
-            raise AnalysisError(str(e))
-        group = default_group(src, xn) if spec.get("group") is None else str(spec["group"]).strip()
-        if group:
-            parts, count = _groups(src, group, mask, max(0, most - len(out)))
-        else:
-            parts, count = [("", np.flatnonzero(mask))][:max(0, most - len(out))], 1
-        total += count
-        for label, idx in parts:
+        total += len(picked.pieces)
+        for p in picked.pieces[:max(0, most - len(out))]:
+            label = p.label if p.row is None else "row %d" % p.row   # a trace's point by its row, as the pane picks it
             out.append({"run": src.run_id, "label": src.run_id + (" · " + label if label else ""), "group": label,
-                        "by": group, "x": xv[idx], "y": yv[idx], "xu": xu, "yu": yu, "xn": xn, "yn": yn})
+                        "by": picked.group, "row": p.row, "x": p.x, "y": p.y, "xu": picked.xu, "yu": picked.yu,
+                        "xn": picked.xn, "yn": picked.yn})
     if total > len(out):
         notes.append("%d curves; the first %d are drawn" % (total, len(out)))
     return out, total

@@ -57,14 +57,15 @@ def test_fit_run_converts_a_columns_values_to_the_units_asked(rt, tmp_path):
     png, text = datatools.fit_run(rt, run, "R0*(1 + c2*x**2)", x="b", y="mr_juelich.r", x_unit="T",
                                   y_unit="Ohm", name="MR_relative")
     assert abs(value(text, "R0") - 2760) < 1 and abs(value(text, "c2") - 0.065) < 0.001, text
-    assert "b converted from mT to T" in text and "mr_juelich.r converted from kOhm to Ohm" in text, text
-    assert re.search(r"residuals 0\.[0-9]+ Ohm rms", text), text   # 0.3 Ω, not 0.0003
+    assert "b converted from mT to T" in text and "mr_juelich.r converted from kΩ to Ω" in text, text
+    # 0.3 Ω, not 0.0003 (Ohm as asked is Ω, and takes its prefix: 0.3.61)
+    assert re.search(r"residuals (0\.[0-9]+ Ω|[1-9][0-9]{2}(\.[0-9]+)? mΩ) rms", text), text
     (kept,) = fitting.stored(rt._run_dir(run), with_data=True)
-    assert kept["x_unit"] == "T" and kept["y_unit"] == "Ohm" and abs(max(kept["x"]) - 2.0) < 1e-9, kept["x_unit"]
+    assert kept["x_unit"] == "T" and kept["y_unit"] == "Ω" and abs(max(kept["x"]) - 2.0) < 1e-9, kept["x_unit"]
     # a model's own units follow: the curvature per T², not per mT² called T²
     _, text = datatools.fit_run(rt, run, "quadratic", x="b", y="mr_juelich.r", x_unit="T",
                                 y_unit="kOhm", keep=False)
-    assert abs(value(text, "c") - 2.76 * 0.065) < 0.002 and "kOhm/T²" in text, text
+    assert abs(value(text, "c") - 2.76 * 0.065) < 0.002 and "kΩ/T²" in text, text
     # a unit the values can't be given in is refused, never written over them
     with pytest.raises(datatools.ToolError, match="mT can't be shown in s"):
         datatools.fit_run(rt, run, "quadratic", x="b", y="mr_juelich.r", x_unit="s")

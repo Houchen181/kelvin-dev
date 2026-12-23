@@ -1431,7 +1431,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "held; bounds: {name: [low, high]}. phase: the phase column or trace for resonator (y: its magnitude, dB or linear). "
         "x_values and y_values: numbers you give instead of a run's (Hc2 against T from several runs). x_unit, "
         "y_unit: their units; for a run's columns, the units to fit them in (converted: mT asked as T is divided by "
-        "1000). A resonance "
+        "1000; an expression has the unit its columns give it, (a + b) / 2 of V columns in V); a unit Kelvin can't "
+        "tell, or one an expression can't be shown in (converted by hand: lockin.X / 100 / 1e-8 in Ohm), is refused "
+        "unless assume_unit: true takes the values in it as they are. where on a trace picks its row. A resonance "
         "recorded in dB is fitted on linear power. A fit that finds nothing a flat line doesn't says 'not "
         "significant'; one that failed (no convergence, parameters the data can't fix) says FAILED and is kept only "
         "with keep: true, marked failed. name: what to keep it as; keep: false only looks."
@@ -1441,10 +1443,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
                 fix: Optional[Dict[str, float]] = None, bounds: Optional[Dict[str, List[Optional[float]]]] = None,
                 x_range: Optional[List[Optional[float]]] = None, row: Optional[int] = None, phase: str = "",
                 name: str = "", keep: Optional[bool] = None, x_values: Optional[List[float]] = None,
-                y_values: Optional[List[float]] = None, x_unit: str = "", y_unit: str = "") -> List[Any]:
+                y_values: Optional[List[float]] = None, x_unit: str = "", y_unit: str = "",
+                assume_unit: bool = False) -> List[Any]:
         try:
             png, text = datatools.fit_run(rt, run_id, model, x, y, where, sigma, start, fix, bounds, x_range, row,
-                                          phase, name, keep, x_values, y_values, x_unit, y_unit)
+                                          phase, name, keep, x_values, y_values, x_unit, y_unit, assume_unit)
         except datatools.ToolError as e:
             return ["not fitted: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1454,17 +1457,21 @@ def build_server(rt: LabRuntime) -> MCPServer:
                   y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
                   x_range: Optional[List[Optional[float]]] = None, y_range: Optional[List[Optional[float]]] = None,
                   heat_map: Optional[Dict[str, Any]] = None, formats: Optional[List[str]] = None,
-                  name: str = "") -> List[Any]:
+                  name: str = "", assume_unit: bool = False) -> List[Any]:
         """Draw a figure from runs, as asked, and save it (PNG; SVG and PDF too with formats): the picture comes
         back with a caption of its numbers. curves: [{run ('last' or an id), x, y (columns or expressions of them,
-        e.g. 'lockin.X / 1e-6'), unit (the y values' unit: an expression's own, or a prefixed form of a column's,
-        e.g. mV), where, label, group ('outer' or a column: one curve per value), errors (a column or expression
-        for error bars), row (a trace's point), fit (a kept fit's name, drawn dashed), style (line, points,
-        both)}]. Several curves overlay; x_unit converts x (V to mV); x_log, y_log: log axes; x_range, y_range:
-        [low, high]. heat_map: {run, x, y, z, where, unit, log}: a value over two swept axes as color."""
+        e.g. 'lockin.X / 1e-6'), unit (the unit to show y in: converted from its own, an expression's as its
+        columns give it, (a + b) / 2 of V columns in V), where (on a trace: a curve per row it picks), label, group
+        ('outer' or a column: one curve per value), errors (a column or expression for error bars), row (a trace's
+        point), fit (a kept fit's name, drawn dashed), style (line, points, both), assume_unit}]. Several curves
+        overlay; x_unit converts x (V to mV, Oe to T as μ0H); a label ending in a unit, 'Delay (ps)', is kept as
+        given and its axis drawn in that unit; x_log, y_log: log axes; x_range, y_range: [low, high]. A unit Kelvin
+        can't tell, or one a values' own can't be shown in (converted by hand), is refused unless assume_unit: true
+        draws the values in it as they are. heat_map: {run, x, y, z, where, unit, log}: a value over two swept axes
+        as color."""
         try:
             png, text = datatools.plot_runs(rt, curves, title, x_label, y_label, x_unit, y_unit, x_log, y_log,
-                                            x_range, y_range, heat_map, formats, name)
+                                            x_range, y_range, heat_map, formats, name, assume_unit)
         except datatools.ToolError as e:
             return ["not drawn: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
