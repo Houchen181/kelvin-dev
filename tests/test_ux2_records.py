@@ -192,3 +192,20 @@ def test_the_gate_records_a_decline_it_never_showed():
         assert not gate.ask(ApprovalRequest("Approve drive change on smu?", ["smu.V 0 V → 3 V"]))
     asks = [e for e in gate.log.events() if e.get("type") == "ask"]
     assert [bool(e.get("unshown")) for e in asks] == [False, True, True], asks
+
+
+# ------------------------------------------------------------------ F080: who asked for a queue a person started
+
+def test_a_queue_a_person_started_is_asked_by_them(rt):
+    """Jordan: his run, started with Run in the portal, had in its report 'Run the queue: 1 scan, ~4 s: approved by a
+    person (portal) at 19:51:32 (asked by agent)', beside 'started by human (portal)'."""
+    rt.auto_report = "off"
+    assert rt.queue_add("plan: my first IV\nsweep: {smu.V: {from: 0, to: 0.5, step: 0.25}}\nmeasure: [smu.I]\n"
+                        ).startswith("added")
+    assert rt.queue_start(by="human (portal)").startswith("queue started")
+    rt._queue_thread.join(120)
+    run = rt.queue.items[-1].run_id
+    part = rt._collector().run(run, rt.gate.log.events())
+    asked = [text for _, text in part.events if text.startswith("Run the queue")]
+    assert asked and asked[0].endswith("(asked by human (portal))"), part.events
+    assert "asked by human (portal)" in rt.run_provenance(run)

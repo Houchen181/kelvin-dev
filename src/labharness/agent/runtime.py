@@ -6280,6 +6280,9 @@ class LabRuntime:
                 "This approval covers every item now waiting%s; anything outside these ranges asks again." % (
                     " up to there" if pause else "")])
             covered = False
+            # asked by whoever started it, or the queue they started: a person's Run in the portal once read "asked
+            # by agent" in the run's report (Jordan, 2026-12-22). Only the record's by: every check is as before
+            asker = "queue (started by %s)" % by if again else by
             if self.gate.auto:   # as a run is: rehearsed on the simulated lab, and every range low-risk
                 duration, failed = self._rehearse(items, since)
                 cut = stopped("while it was rehearsed on the simulated lab")   # never auto-approved, nor asked
@@ -6297,11 +6300,16 @@ class LabRuntime:
                     covered, why = False, why + ["its scans run %s, which drive the sample on the instrument's "
                                                  "own clock" % ", ".join(running)]
                 if covered:
-                    self.gate.auto_approve(request, why)
+                    with self.gate.acting_as(asker):
+                        self.gate.auto_approve(request, why)
                 else:
                     request.items.append("Auto mode does not cover this: " + "; ".join(
                         why + ["the dry run: %s" % f for f in failed[:2]]))
-            if not covered and not self.gate.ask(request):
+            yes = covered
+            if not covered:
+                with self.gate.acting_as(asker):
+                    yes = self.gate.ask(request)
+            if not yes:
                 note = " (%s)" % request.note if request.note else ""
                 self.gate.log.write("queue_declined", by=by)
                 return {"ok": False, "said": "declined: %s%s" % (said, note)}
