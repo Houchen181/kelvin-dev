@@ -12,7 +12,7 @@ import yaml
 from ..cards import ParamSpec, num, si, trace_x
 from ..gate import card_said
 from . import numbers
-from .chart import FIT, PALETTE, Chart, Series, Table
+from .chart import FIT, PALETTE, Chart, Series, Table, clocked
 from .model import Report, RunPart
 
 MAX_CHARTS = 5
@@ -259,7 +259,7 @@ class Collector:
         part.charts = self._charts(rows, cols, plan, analysis, self._derived(meta, plan, start, rec.columns))
         part.results = self._results(analysis)
         kept_charts, kept_tables = self._kept(d)   # after the run's own result: the fits someone kept besides
-        part.charts += kept_charts
+        part.charts = [clocked(c) for c in part.charts + kept_charts]   # hours of a cooldown in h, never ks
         part.results += kept_tables
         end = rec.snapshots.get("end") or {}
         part.conditions = self._conditions(start)

@@ -446,6 +446,25 @@ def test_a_date_and_its_clock_are_one_time_named_for_the_clock(rt, tmp_path):
     assert "measured_at: '2019-03-14T23:40:00.000'" in rt.describe_run(run)
 
 
+def test_a_cooldowns_hours_are_drawn_in_hours(rt, tmp_path):
+    """Review (F124): look_at and the reports drew a 10 h cooldown on 'time (ks)', 0 to 36. Seconds that would read
+    ks are drawn in minutes, hours or days; a short run keeps its seconds."""
+    from datetime import datetime, timedelta
+    t0 = datetime(2019, 3, 14, 13, 0, 0)
+    log = "Date,Time,T (K),R (Ohm)\n" + "".join("%s,%.2f,%.1f\n" % ((t0 + timedelta(minutes=10 * k)).strftime(
+        "%Y-%m-%d,%H:%M:%S"), 300 - 4.9 * k, 1700 + 30 * k) for k in range(61))
+    run, _ = imported(rt, tmp_path, "B12_RT_cooldown_oldcryo.csv", log)
+    (c,) = [c for c in rt._collector().run(run, []).charts if c.title.endswith(".r")]
+    assert c.x_unit == "h" and max(c.series[0].xs) == pytest.approx(10.0), (c.x_unit, max(c.series[0].xs))
+    _, caption = rt.look(run, "b12_rt_cooldown_oldcryo.r")
+    assert "vs time (h); x from 0 h to 10 h" in caption, caption
+    short = ran(rt, GATE)
+    assert all(c.x_unit != "h" for c in rt._collector().run(short, []).charts)
+    from labharness.reports import chart
+    two = chart.Chart("x", "t", "s", "V", [chart.Series("x", [0.0, 3000.0], [1.0, 2.0])])
+    assert (chart.clocked(two).x_unit, chart.clocked(two).series[0].xs) == ("min", [0.0, 50.0])
+
+
 # ------------------------------------------------------------------ F127: run_python's plot()
 
 def test_run_pythons_plot_draws_error_bars_and_a_failed_fit_without_scipy_names_fit_run(tmp_path, monkeypatch):

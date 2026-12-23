@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..cards import thin
@@ -114,6 +114,21 @@ def scale_of(values: Sequence[float], unit: str) -> Tuple[float, str]:
         k = math.floor(math.log10(big) + 1e-9)
         factor, shown = 10.0 ** k, ("×10%s %s" % (str(k).translate(_SUPER), unit)).strip()
     return factor, shown
+
+
+# seconds below 1000 stay seconds; more go to the clock's units, each up to twice its next (a cooldown in hours)
+CLOCK = ((2 * 3600.0, "min", 60.0), (2 * 86400.0, "h", 3600.0), (math.inf, "d", 86400.0))
+
+
+def clocked(chart: Chart) -> Chart:
+    """chart, its x axis in minutes, hours or days where it is seconds an SI prefix would show in ks (a 10 h
+    cooldown read 'time (ks)', 0 to 36: Ngozi)."""
+    big = max((abs(x) for s in chart.series for x in s.xs if _finite(x)), default=0.0)
+    if chart.x_unit != "s" or big < 1e3:
+        return chart
+    unit, f = next((u, f) for top, u, f in CLOCK if big < top)
+    return replace(chart, x_unit=unit, series=[replace(s, xs=[x / f if _finite(x) else x for x in s.xs])
+                                               for s in chart.series])
 
 
 def tick_labels(values: List[float], factor: float) -> List[str]:
