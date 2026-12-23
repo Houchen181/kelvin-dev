@@ -236,6 +236,16 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
         nxt
     thermo = next(s for s in a["series"] if s["y"] == "tc.T_sample")
     assert thermo["kind"] == "relaxation" and "the read-back of tc.setpoint" in " ".join(a["issues"]), a["issues"]
+    # the scan report's key numbers, and the runs report's key result, are the step's, never the thermometer's
+    from labharness.agent.runtime import event_line
+    from labharness.reports import Collector
+    from labharness.reports.chart import picks
+    from labharness.reports.pdf import _key_result
+    part = Collector(rt.runs, rt.lab, lambda r: None, lambda: [], event_line).run(re.match(r"run (\S+) ", out).group(1),
+                                                                                [])
+    key = picks(part.results, part.guards, part.settling)
+    assert key[0][2] == "smu.I" and "tc.T_sample" not in [q for _, _, q in key], key
+    assert _key_result(part).startswith("midpoint 12."), _key_result(part)
 
 
 @pytest.mark.parametrize("lock", ["flat", "rising"])

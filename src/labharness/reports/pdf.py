@@ -1053,7 +1053,7 @@ def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
     """The report's key numbers: each run's main result first (its first fitted value, or a steady level), then its
     others; a value its measurement's runs share, once ("center, gate_sweep ×3"). Values that differ between
     runs of one measurement are left to the tables."""
-    found = [(r, picks(r.results, r.guards)) for r in runs]
+    found = [(r, picks(r.results, r.guards, r.settling)) for r in runs]
     values: Dict[Tuple[str, str, str], List[str]] = {}
     for r, ps in found:
         for v, name, quantity in ps:
@@ -1075,7 +1075,7 @@ def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
 def _key_result(run: RunPart) -> str:
     if run.status != "done":
         return run.status + (": " + run.reason if run.reason else "")
-    found = picks(run.results, run.guards)
+    found = picks(run.results, run.guards, run.settling)
     if found:
         return "%s %s" % (found[0][1], found[0][0])
     return run.assessment.split(". ")[0].rstrip(".") if run.assessment else ""

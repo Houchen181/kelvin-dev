@@ -260,6 +260,9 @@ class Collector:
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
         part.guards = [str(g) for g in meta.get("guards") or [] if g]   # never its key numbers (picks)
+        # nor the read-back of a setting it held that was still settling (the analysis' unsettled): a gate test's key
+        # result was its cooling thermometer's "1/e over 1.44 V"
+        part.settling = list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")))
         if isinstance(meta.get("computed"), dict):   # on the run, never the whole report (Priya)
             part.badge = "computed by %s, not measured" % (meta["computed"].get("by") or "code")
         if plan_text.strip():   # a report shows these instruments' states; run.h5 keeps every one's (Tomás)

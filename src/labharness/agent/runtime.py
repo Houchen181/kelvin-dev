@@ -4113,7 +4113,8 @@ class LabRuntime:
         try:
             rec = rundata.load(self._run_dir(r["run_id"]), with_rows=False)
             analysis = rec.analysis or {}
-            top = picks(self._collector()._results(analysis), [str(g) for g in rec.meta.get("guards") or [] if g])
+            top = picks(self._collector()._results(analysis), [str(g) for g in rec.meta.get("guards") or [] if g],
+                        [str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")])
         except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
             top = []
         if top:
