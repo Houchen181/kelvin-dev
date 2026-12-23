@@ -522,6 +522,20 @@ def test_the_project_envelope_is_said_in_words_where_it_lets_a_change_go_ahead(l
     assert r.message.endswith("(inside the project envelope: the ranges this project lets go ahead without asking)")
 
 
+def test_a_plan_cards_line_says_what_the_project_envelope_is_too(make_engine):
+    """Review of 0.3.62 (F113's sibling): only a single change said what the envelope is; a plan's card, where Mei
+    decides, still said the bare 'inside the project envelope' on the line of a drive it covers. In her language too."""
+    from labharness import cardlang
+    from labharness.gate import ENVELOPE_SAID
+    engine, gate, approver = make_engine([False])
+    engine.run({"plan": "env", "setup": {"lockin.amplitude": 0.05, "smu.output": True},
+                "sweep": {"smu.V": {"from": 0, "to": 1, "step": 0.5}}, "measure": ["lockin.X"]})
+    [line] = [i for i in approver.requests[0].items if i.startswith("lockin.amplitude:")]
+    assert line.startswith("lockin.amplitude: now 0 V, plan uses 50 mV, " + ENVELOPE_SAID + "; ramp "), line
+    assert cardlang.line(line, "zh-Hans").startswith(
+        "lockin.amplitude：现为 0 V，计划用到 50 mV，在项目允许范围内（该项目无需询问即可进行的范围）；斜坡速率 "), cardlang.line(line, "zh-Hans")
+
+
 # ================================================================== F058, F098, F108, F112: refusals
 
 def test_a_duty_cycle_refusal_says_the_whole_stretch_that_fails_and_its_advice_once():

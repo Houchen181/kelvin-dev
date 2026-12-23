@@ -1461,7 +1461,7 @@ class SafetyGate:
             if not unsure and not frozen and not opened and inst.trust == "envelope" and self.envelope and all(
                     self.envelope.covers(key, v) and not self._applied_outside(inst, spec, v) for v in away):
                 if forecast is not None:
-                    lines.append((False, "; ".join(shown(inst, spec, current, values, "inside the project envelope")
+                    lines.append((False, "; ".join(shown(inst, spec, current, values, ENVELOPE_SAID)   # as a set's
                                                    + held(key))))
                 continue
             grants[key] = Allowed.of(spec, values)
