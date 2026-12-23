@@ -217,8 +217,9 @@ def test_a_scripts_leakage_column_is_known_as_the_guard_it_is(tmp_path):
     report = scriptrun.ScriptRun(gate, prep, RunStore(tmp_path / "runs"), grants, set(prep.found.unknown)).execute()
     assert report.status == "done", report.message
     assert rundata.load(Path(report.path)).meta.get("guards") == ["I"]   # kept: a re-analysis knows it too
-    if report.analysis["series"][0]["kind"] == "linear":
-        assert report.analysis["next"].startswith("I, the reading that guards V, is linear"), report.analysis["next"]
+    if report.analysis["series"][0]["kind"] == "linear":   # what it guards: the drive itself (guard_of)
+        assert report.analysis["next"].startswith("I, the reading that guards smu.V, is linear"), \
+            report.analysis["next"]
     assert "extend the range" not in report.analysis["next"], report.analysis["next"]
     rows = [{"V": 0.1 * k, "I": 1e-12 * k, "T": 4.2} for k in range(5)]   # its numbers are the ones read from smu.I
     measures = [{"key": "I", "unit": "", "kind": "scalar"}, {"key": "T", "unit": "", "kind": "scalar"}]
@@ -275,7 +276,7 @@ def test_a_dead_reading_leads_over_the_guarded_leakage_beside_it(rt):
     assessment = next(ln for ln in out.splitlines() if ln.startswith("assessment: "))
     assert assessment.startswith("assessment: lockin.X shows no signal above the noise"), out
     assert "no problems found" not in assessment, assessment
-    assert "lockin.X, lockin.Y show no signal above the noise; only smu.I, which guards the sweep, shows one" \
+    assert "lockin.X, lockin.Y show no signal above the noise; only smu.I, which guards smu.V, shows one" \
         in assessment, assessment
     assert "next: No signal: the excitation lockin.amplitude was 0 V." in out, out
     rng = np.random.default_rng(13)   # beside a thermometer that holds still (A5) too, the dead reading leads

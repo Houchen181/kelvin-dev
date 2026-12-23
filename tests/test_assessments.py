@@ -187,7 +187,9 @@ def test_the_engine_says_what_a_pulse_generator_played_and_what_guarded_the_run(
     assert r.analysis["next"].startswith("Its frequency is the detuning from resonance")
     plan = load_plan(RAMSEY)
     played = engine.measured_with(plan, {"pg": {"running": True, "protocol": "ramsey", "sequence": "none"}})
-    assert played == {"protocol": "ramsey", "guards": ["tc.T_sample"]}   # the laser's guard: the sample's temperature
+    assert played == {"protocol": "ramsey", "guards": ["tc.T_sample"],   # the laser's guard: the sample's temperature
+                      "guarding": {"tc.T_sample": {"drives": ["laser.power"], "drive_unit": "mW", "unit": "K",
+                                                   "limit": 20.0}}}   # what it guards, and its limit (0.3.61)
     written = engine.measured_with(plan, {"pg": {"running": True, "protocol": "ramsey", "sequence": "xy8"}})
     assert "protocol" not in written                                      # a written sequence: Kelvin can't tell
 

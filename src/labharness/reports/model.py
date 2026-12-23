@@ -45,6 +45,8 @@ class RunPart:
     events: List[Tuple[str, str]] = field(default_factory=list)       # time, approvals, trips, alarms
     guards: List[str] = field(default_factory=list)   # its guards (a leakage), read-backs of its settings: no results
     settling: List[str] = field(default_factory=list)   # read-backs of what it held, still settling: never its result
+    preliminary: str = ""   # a run that ended before its plan did, where and why (analysis.cut_short): heads nothing
+    flag: str = ""          # a person's flag on it (bad, check, key): one flagged bad or to check heads nothing
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also

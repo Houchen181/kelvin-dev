@@ -14,7 +14,7 @@ from ..gate import answer_said, card_said, follows_reading, place_in
 from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
 from ..units import range_ends, range_text
 from . import numbers
-from .chart import FIT, PALETTE, Chart, Series, Table, clocked
+from .chart import FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, warned
 from .model import Drawing, Report, RunPart
 
 MAX_CHARTS = 5
@@ -104,6 +104,12 @@ def _param_units(f: Dict[str, Any]) -> List[str]:
 
 def _numbers(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _quantity_of(text: Any) -> Optional[Tuple[float, str]]:
+    """'12.05 V' as (12.05, 'V'), '5 mW' as (0.005, 'W'): a number the gate wrote, in its base unit."""
+    from ..analysis import _quantity
+    return _quantity(str(text or ""))
 
 
 def points_text(done: Any, planned: Any) -> str:
@@ -246,6 +252,11 @@ class Collector:
             raise KeyError("no run %r" % run_id)
         rec = rundata.load(d)
         meta, analysis, plan_text, rows = rec.meta, rec.analysis or {}, rec.plan_text, rec.rows
+        if "trip" not in analysis:   # a run analysed before Kelvin kept where its guard stopped it
+            from ..analysis import trip_of
+            tripped = trip_of(meta)
+            if tripped:
+                analysis = dict(analysis, trip=tripped)
         try:
             plan = yaml.safe_load(plan_text) or {}
         except yaml.YAMLError:
@@ -276,10 +287,15 @@ class Collector:
         cols = self.columns(run_id)
         start = rec.snapshots.get("start") or {}
         part.charts = self._charts(rows, cols, plan, analysis, self._derived(meta, plan, start, rec.columns))
-        part.results = self._results(analysis)
-        kept_charts, kept_tables = self._kept(d)   # after the run's own result: the fits someone kept besides
+        part.results = results_tables(analysis, rec.columns or {}, bool(meta.get("imported")))
+        kept_charts, kept_tables = self._kept(d, analysis)   # after the run's own result: the fits someone kept besides
         part.charts = [clocked(c) for c in part.charts + kept_charts]   # hours of a cooldown in h, never ks
         part.results += kept_tables
+        cut = analysis.get("cut") if isinstance(analysis.get("cut"), dict) else {}
+        part.preliminary = str(cut.get("said") or "") or (
+            "stopped after %s: preliminary" % points_text(meta.get("points", len(rows)), meta.get("planned_points"))
+            if status == "aborted" else "")
+        part.flag = runnotes_flag(d)
         end = rec.snapshots.get("end") or {}
         part.conditions = self._conditions(start)
         part.away = self._away(start)
@@ -288,8 +304,9 @@ class Collector:
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
         # never its key numbers (picks): what it guarded on, and the read-backs of what it set (stage.position_actual,
-        # sets: driving stage.position, led Kenji's pump-probe report as a 150 µm slope)
-        part.guards = [str(g) for g in meta.get("guards") or [] if g] + self._readbacks(plan)
+        # sets: driving stage.position, led Kenji's pump-probe report as a 150 µm slope) or of any setting (a held
+        # field's '-874 mT mean' led Tomás's laser test)
+        part.guards = self.not_results(meta, plan, (rec.columns or {}).get("measures") or [])
         # nor the read-back of a setting it held that was still settling (the analysis' unsettled): a gate test's key
         # result was its cooling thermometer's "1/e over 1.44 V"
         part.settling = list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")))
@@ -379,6 +396,10 @@ class Collector:
             if readback and "." in key:
                 out.append("%s.%s" % (key.split(".")[0], readback))
         return out
+
+    def not_results(self, meta: Dict[str, Any], plan: Dict[str, Any], measures: Sequence[Dict[str, Any]]) -> List[str]:
+        """The readings of a run that are no result of it (readings_not_results)."""
+        return readings_not_results(self.lab, meta, plan, measures)
 
     @staticmethod
     def _derived(meta: Dict[str, Any], plan: Dict[str, Any], start: Dict[str, Any],
@@ -472,6 +493,11 @@ class Collector:
                            if model else "")
                 if how:   # a derived quantity says how it was worked out
                     caption = ("%s From the measurement chain: %s." % (caption, how)).strip()
+                marks = self._trip_marks(analysis.get("trip"), m, xm, series, rows) if not how and not outer \
+                    else []
+                if marks:   # a breakdown drawn as a clean line once (Sam): the guard's limit, where it tripped
+                    series += marks
+                    caption = ("%s Red: %s." % (caption, "; ".join(s.name for s in marks))).strip()
                 own = [s for s in analysis.get("series") or [] if s.get("y") == m["key"] and not s.get("group")]
                 summary = (numbers.prose(str(own[0].get("summary") or ""), own[0].get("results") or [])
                            if len(own) == 1 and not how else "")
@@ -498,54 +524,68 @@ class Collector:
                                 "Dashed: %s fit to %s." % (_fit_words(fit, x_unit), m["key"]) if fit else ""))
         return charts[:MAX_CHARTS]
 
-    def _results(self, analysis: Dict[str, Any]) -> List[Table]:
-        tables: List[Table] = []
-        by_y: Dict[str, List[Dict[str, Any]]] = {}
-        for s in analysis.get("series") or []:
-            if s.get("results"):   # a reading its chain names by its name, as its plot (R_xx in kΩ, not lockin.X)
-                by_y.setdefault(s.get("name") or s["y"], []).append(s)
-        for y, series in by_y.items():
-            if len(series) == 1 and not series[0].get("group"):
-                s = series[0]
-                r2 = (s.get("fit") or {}).get("r2") if isinstance(s.get("fit"), dict) else None
-                tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]],
-                                    ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
-                                    + (", the accepted fit" if s.get("accepted") else ""),
-                                    r2=float(r2) if _numbers(r2) else None, key=s["y"]))
-                continue
-            # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
-            # blank for the rows whose fit gave it at -2 T (2026-12-22)
-            def column(name: str) -> str:
-                return re.sub(r"= -(?=\d)", "= ", name)
-            names: List[str] = []
-            for s in series:
-                for r in s["results"]:
-                    if column(r["name"]) not in [column(n) for n in names]:
-                        names.append(r["name"])
-            names = names[:4]
-            rows = []
-            for s in series[:MAX_GROUPS]:
-                values = {column(r["name"]): (numbers.result(r) + ("" if r["name"] in names else " (%s)" % (
-                    r["name"].split(" ", 2)[-1] if r["name"].startswith("change at ") else r["name"])))
-                    for r in s["results"]}
-                rows.append([s.get("group") or ""] + [values.get(column(n), "—") for n in names])
-            if len(series) > MAX_GROUPS:   # said, never cut silently (Priya)
-                rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
-            first = series[0]
-            tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", "")),
-                                key=first["y"]))
-        return tables
+    def _trip_marks(self, trip: Any, m: Dict[str, Any], xm: Dict[str, Any], series: List[Series],
+                    rows: List[Dict[str, Any]]) -> List[Series]:
+        """Where a guard stopped the run (analysis.trip_of), drawn on its plots: on the guard reading's own, its limit
+        (a dashed red line) and the reading that tripped it (a red point); on every other, a red line where it
+        tripped. Sam's gate breakdown read as a clean straight line to 12 V, the 10 nA trip and its 1 nA guard drawn
+        nowhere. The trip's numbers are in their base unit (A, V, K, W): each is put in the plot's own (mW, nA)."""
+        from ..analysis import _base
+        if not isinstance(trip, dict) or not trip.get("drive"):
+            return []
+        xs = [x for s in series if not s.fit for x in s.xs if _numbers(x)]
+        ys = [y for s in series if not s.fit for y in s.ys if _numbers(y)]
+        if not xs or not ys:
+            return []
 
-    def _kept(self, folder: Path) -> Tuple[List[Chart], List[Table]]:
+        def own(value: Any, base_unit: str, unit: str) -> Optional[float]:   # a trip's number in a column's unit
+            factor, base = _base(unit)
+            return value / factor if _numbers(value) and base == base_unit else None
+        drive = str(trip["drive"])
+        spec = self._spec(drive)
+        follows = xm["key"] == drive or (spec is not None and spec.readback and
+                                         xm["key"] == "%s.%s" % (drive.split(".")[0], spec.readback))
+        at = _quantity_of(trip.get("at_text"))
+        x = own(at[0], at[1], xm.get("unit", "")) if follows and at else None
+        if x is None:   # another drive tripped, or one not drawn: after the last point the run took
+            x = next((r.get(xm["key"]) for r in reversed(rows) if _numbers(r.get(xm["key"]))), None)
+        if x is None:
+            return []
+        where = "%s = %s" % (drive, trip.get("at_text")) if follows else "after the last point"
+        out: List[Series] = []
+        if m["key"] == trip.get("reading") and trip.get("limit") is not None:
+            sign = -1.0 if ys[-1] < 0 else 1.0
+            limit = own(trip["limit"], str(trip.get("unit") or ""), m.get("unit", ""))
+            value = own(trip.get("value"), str(trip.get("unit") or ""), m.get("unit", ""))
+            if limit is not None:
+                out.append(Series("guard |%s| ≤ %s" % (m["key"], trip.get("guard") or trip.get("limit_text")),
+                                  [min(xs + [x]), max(xs + [x])], [sign * limit, sign * limit], guide=True))
+            if value is not None:
+                out.append(Series("tripped at %s (%s)" % (where, trip.get("value_text")), [x], [sign * value],
+                                  guide=True))
+        if not out:   # another reading's plot: where it tripped
+            out.append(Series("tripped at %s: %s" % (where, trip.get("detail")), [x, x], [min(ys), max(ys)],
+                              guide=True))
+        return out
+
+    def _results(self, analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] = None,
+                 imported: bool = False) -> List[Table]:
+        return results_tables(analysis, columns or {}, imported)
+
+    def _kept(self, folder: Path, analysis: Optional[Dict[str, Any]] = None) -> Tuple[List[Chart], List[Table]]:
         """The fits kept with the run (fit_run: run.h5 /fits/<name>), the newest first: each one's points as fitted,
-        with the model dashed, and its values with their errors, saying who kept it and when. The accepted fit
-        (analyze_run with accept) is the run's own result, in its plots and results above; these are the fits someone
-        kept besides it. More than MAX_KEPT: the others are listed."""
+        with the model dashed, and its values with their errors and what the fit warns of, saying who kept it and
+        when. The accepted fit (analyze_run with accept) is the run's own result, in its plots and results above, or
+        a kept fit marked so (a fit_run model accepted: analysis accepted_fit); these are the fits someone kept
+        besides it. More than MAX_KEPT: the others are listed."""
         try:
             from .. import fitting
             kept = list(reversed(fitting.stored(folder, with_data=True)))
         except Exception:   # no h5py, or run.h5 can't be read just now: the report goes on without them
             return [], []
+        accepted = ((analysis or {}).get("accepted_fit") or {}).get("name") \
+            if isinstance((analysis or {}).get("accepted_fit"), dict) else None
+        kept.sort(key=lambda f: f.get("name") != accepted)   # the run's result first (stable: the newest after it)
         charts: List[Chart] = []
         tables: List[Table] = []
         for f in kept[:MAX_KEPT]:
@@ -553,6 +593,9 @@ class Collector:
                 chart, table = self._kept_fit(f, fitting)
             except Exception:   # a fit that can't be drawn never loses the report
                 continue
+            if accepted and f.get("name") == accepted:   # its numbers head as the run's own result, not twice
+                table.excluded = "the run's accepted result, among its results"
+                table.title += ", the run's accepted result"
             charts.append(chart)
             tables.append(table)
         if len(kept) > MAX_KEPT:
@@ -565,39 +608,11 @@ class Collector:
     @staticmethod
     def _kept_fit(f: Dict[str, Any], fitting: Any) -> Tuple[Chart, Table]:
         """One kept fit: a plot of its points with the model dashed, and a table of its values, each titled by its
-        name (the slides pair them by it). A failed fit, kept on purpose, says so first."""
-        spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
-        name, model = str(f.get("name") or "fit"), str(f.get("model") or "model")
-        x_key, y_key = str(spec.get("x") or "x"), str(spec.get("y") or name)
-        who = "kept " + _stamp(f.get("by"), f.get("account"), f.get("stored"))
-        good = _goodness(f)
-        failed = str(f.get("failed") or "")
-        title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
-        xs, ys = fitting.kept_points(f)
-        fx, fy = fitting.kept_curve(f)
-        chart = Chart(title, x_key, str(f.get("x_unit") or ""), str(f.get("y_unit") or ""),
-                      [Series(y_key, xs, ys), Series("fit", fx, fy, fit=True)],
-                      "%sDashed: the %s fit “%s”, %s%s." % (
-                          "Failed (%s): its numbers are no result. " % failed if failed else "", model, name, who,
-                          "; %s %s" % good if good else ""), y_key=y_key)
-        held = set(f.get("held") or [])
-        rows = [["failed", failed]] if failed else []
-        rows += [[str(p), _fit_value(v, e, u or "") + (" (held)" if p in held else "")]
-                 for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [],
-                                       _param_units(f))]
-        rows += [[str(d.get("name")), _fit_value(d.get("value"), d.get("error"), d.get("unit") or "")]
-                 for d in f.get("derived") or [] if isinstance(d, dict)]
-        if good:
-            rows.append(list(good))
-        window = ["where %s" % spec["where"]] if spec.get("where") else []
-        if isinstance(spec.get("x_range"), list):   # [low, high], either end open
-            lo, hi = (list(spec["x_range"]) + [None, None])[:2]
-            xu = str(f.get("x_unit") or "")   # in x's unit, both ends: as its axis reads
-            ends = range_ends(float(lo), float(hi), xu) if _numbers(lo) and _numbers(hi) else (
-                si(lo, xu) if _numbers(lo) else "its start", si(hi, xu) if _numbers(hi) else "its end")
-            window.append("%s from %s to %s" % ((x_key,) + tuple(ends)))
-        rows.append(["points", "%s%s" % (f.get("n", len(xs)), " (%s)" % "; ".join(window) if window else "")])
-        return chart, Table(["Quantity", "Value"], rows, "%s vs %s: %s fit, %s" % (title, x_key, model, who))
+        name (the slides pair them by it). A failed fit, kept on purpose, says so first; what the fit warns of goes
+        under its numbers and in its caption, wherever they are shown (Mei's graphene fit: 'the model misses part of
+        the shape' stayed in the chat, the report showing a clean mobility)."""
+        chart = kept_chart(f, fitting)
+        return chart, kept_table(f)
 
     def _conditions(self, snapshot: Dict[str, Any]) -> List[Tuple[str, str]]:
         out = []
@@ -816,6 +831,172 @@ class Collector:
                       created=datetime.now().strftime("%b %d %Y, %H:%M").replace(" 0", " "),
                       lab=lab_name, simulated=simulated, summary=[p.strip() for p in summary.split("\n\n") if p.strip()],
                       runs=runs, log=log[-200:], notes=list(notes), references=list(references))
+
+# ------------------------------------------------------------------ results, as every report and the digest read them
+
+
+def kept_lead(f: Dict[str, Any]) -> str:
+    """The parameter a kept fit is for, which heads a report: its first derived value (a graphene fit's mobility, a
+    resonator's Q), else what its model is for (an exp_irf's tau: fitting.Model.must), else its first fitted one."""
+    from .. import fitting
+    derived = [d for d in f.get("derived") or [] if isinstance(d, dict) and d.get("name")]
+    if derived:
+        return str(derived[0]["name"])
+    held = set(f.get("held") or [])
+    params = [str(p) for p in f.get("params") or [] if p not in held]
+    maker = fitting.MODELS.get(str(f.get("model") or ""))
+    must = list(maker().must) if maker is not None else []
+    return next((p for p in must if p in params), params[0] if params else "")
+
+
+def kept_chart(f: Dict[str, Any], fitting: Any) -> Chart:
+    spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
+    name, model = str(f.get("name") or "fit"), str(f.get("model") or "model")
+    x_key, y_key = str(spec.get("x") or "x"), str(spec.get("y") or name)
+    who = "kept " + _stamp(f.get("by"), f.get("account"), f.get("stored"))
+    good = _goodness(f)
+    failed = str(f.get("failed") or "")
+    title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
+    xs, ys = fitting.kept_points(f)
+    fx, fy = fitting.kept_curve(f)
+    warns = [str(w) for w in f.get("warnings") or [] if w]
+    return Chart(title, x_key, str(f.get("x_unit") or ""), str(f.get("y_unit") or ""),
+                 [Series(y_key, xs, ys), Series("fit", fx, fy, fit=True)],
+                 "%sDashed: the %s fit “%s”, %s%s.%s" % (
+                     "Failed (%s): its numbers are no result. " % failed if failed else "", model, name, who,
+                     "; %s %s" % good if good else "",
+                     " The fit warns: %s." % "; ".join(warned(w) for w in warns) if warns else ""), y_key=y_key)
+
+
+def kept_table(f: Dict[str, Any]) -> Table:
+    """A kept fit's values with their errors, what it warns of right under them, how good it is and its points (the
+    headline's choosers read its lead and warnings: chart.weighed)."""
+    spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
+    name, model = str(f.get("name") or "fit"), str(f.get("model") or "model")
+    x_key = str(spec.get("x") or "x")
+    who = "kept " + _stamp(f.get("by"), f.get("account"), f.get("stored"))
+    good = _goodness(f)
+    failed = str(f.get("failed") or "")
+    title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
+    held = set(f.get("held") or [])
+    rows = [["failed", failed]] if failed else []
+    rows += [[str(p), _fit_value(v, e, u or "") + (" (held)" if p in held else "")]
+             for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [],
+                                   _param_units(f))]
+    rows += [[str(d.get("name")), _fit_value(d.get("value"), d.get("error"), d.get("unit") or "")]
+             for d in f.get("derived") or [] if isinstance(d, dict)]
+    warns = [str(w) for w in f.get("warnings") or [] if w]
+    rows += [["warning", w] for w in warns]   # beside the numbers it questions, never only in the chat
+    if good:
+        rows.append(list(good))
+    window = ["where %s" % spec["where"]] if spec.get("where") else []
+    if isinstance(spec.get("x_range"), list):   # [low, high], either end open
+        lo, hi = (list(spec["x_range"]) + [None, None])[:2]
+        xu = str(f.get("x_unit") or "")   # in x's unit, both ends: as its axis reads
+        ends = range_ends(float(lo), float(hi), xu) if _numbers(lo) and _numbers(hi) else (
+            si(lo, xu) if _numbers(lo) else "its start", si(hi, xu) if _numbers(hi) else "its end")
+        window.append("%s from %s to %s" % ((x_key,) + tuple(ends)))
+    rows.append(["points", "%s%s" % (f.get("n", 0), " (%s)" % "; ".join(window) if window else "")])
+    # key: the reading it fitted, which the run's issues may question (its points lag: chart.questioned)
+    return Table(["Quantity", "Value"], rows, "%s vs %s: %s fit, %s" % (title, x_key, model, who), kept=name,
+                 lead=kept_lead(f), warnings=warns, key=str(spec.get("y") or ""))
+
+
+def readings_not_results(lab: Any, meta: Dict[str, Any], plan: Any, measures: Sequence[Dict[str, Any]]) -> List[str]:
+    """The readings of a run that are no result of it (chart.weighed's guards, which lead only where it has nothing
+    else), decided here for every report and the digest: its guards, the read-backs of what it set, swept or moved
+    with a sweep, and any reading a card names as a setting's read-back (a magnet's B_actual under a field the run
+    held: '-874 mT mean' led Tomás's laser test, round 3). lab: for the cards (None: its recorded guards alone)."""
+    from ..analysis import card_readbacks
+    out = [str(g) for g in meta.get("guards") or [] if g]
+    if lab is None:
+        return out
+    plan = plan if isinstance(plan, dict) else {}
+    keys: List[str] = []
+    for part in ("setup", "sweep", "sets"):
+        if isinstance(plan.get(part), dict):
+            keys += [str(k) for k in plan[part]]
+    for spec in (plan.get("sweep") or {}).values() if isinstance(plan.get("sweep"), dict) else ():
+        if isinstance(spec, dict) and isinstance(spec.get("with"), dict):
+            keys += [str(k) for k in spec["with"]]
+    for key in dict.fromkeys(keys):
+        try:
+            readback = getattr(lab.resolve(key)[1], "readback", None)
+        except Exception:   # a name that is no setting of this lab
+            continue
+        if readback and "." in key:
+            out.append("%s.%s" % (key.split(".")[0], readback))
+    try:
+        out += list(card_readbacks(lab, [m for m in measures if isinstance(m, dict) and m.get("key")]).values())
+    except Exception:   # a lab without the run's cards: its own guards and read-backs
+        pass
+    return list(dict.fromkeys(out))
+
+
+def runnotes_flag(folder: Path) -> str:
+    """The flag a person set on a run (bad, check, key; "" for none): a run flagged bad or to check heads nothing."""
+    try:
+        from .. import runnotes
+        return runnotes.flag_of(runnotes.standing(runnotes.read(folder)))
+    except Exception:   # notes that can't be read: no flag
+        return ""
+
+
+def results_tables(analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] = None,
+                   imported: bool = False) -> List[Table]:
+    """A run's analysis as results tables, as every report shows them and the headline's choosers read them
+    (chart.weighed). columns: the run's, to tell a file's clock from a sweep: a slope or a curvature against an
+    imported clock is no result of the sample (Okafor's '(2.362 ± 0.002)e-7 Ohm/s² curvature' against a partner lab's
+    timestamps headed her report)."""
+    from ..analysis import spread_column
+    columns = columns or {}
+    clocks = {str(a.get("key")) for a in columns.get("axes") or [] if isinstance(a, dict) and a.get("unit") == "s"
+              and (a.get("kind") == "imported" or imported)}
+    # the run's columns, to tell an uncertainty beside the column it is of (sigma_x beside x) from a result (sigma_xy)
+    keys = [str(c.get("key")) for part in ("axes", "measures") for c in columns.get(part) or []
+            if isinstance(c, dict) and c.get("key")] + [str(s.get(k)) for s in analysis.get("series") or []
+                                                         for k in ("x", "y") if s.get(k)]
+    tables: List[Table] = []
+    by_y: Dict[str, List[Dict[str, Any]]] = {}
+    for s in analysis.get("series") or []:
+        if s.get("results"):   # a reading its chain names by its name, as its plot (R_xx in kΩ, not lockin.X)
+            by_y.setdefault(s.get("name") or s["y"], []).append(s)
+    for y, series in by_y.items():
+        if len(series) == 1 and not series[0].get("group"):
+            s = series[0]
+            r2 = (s.get("fit") or {}).get("r2") if isinstance(s.get("fit"), dict) else None
+            why = "a %s against the clock" % ("curvature" if s.get("kind") == "quadratic" else "slope") \
+                if s.get("kind") in ("linear", "quadratic") and s.get("x") in clocks else \
+                SPREAD_WHY if spread_column(s["y"], keys) else ""
+            # a fit kept with the run that is its result (analyze_run with accept) warns where its numbers head
+            tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]],
+                                ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
+                                + (", the accepted fit" if s.get("accepted") else ""),
+                                r2=float(r2) if _numbers(r2) else None, key=s["y"], excluded=why,
+                                warnings=[str(w) for w in s.get("warnings") or [] if w]))
+            continue
+        # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
+        # blank for the rows whose fit gave it at -2 T (2026-12-22)
+        def column(name: str) -> str:
+            return re.sub(r"= -(?=\d)", "= ", name)
+        names: List[str] = []
+        for s in series:
+            for r in s["results"]:
+                if column(r["name"]) not in [column(n) for n in names]:
+                    names.append(r["name"])
+        names = names[:4]
+        rows = []
+        for s in series[:MAX_GROUPS]:
+            values = {column(r["name"]): (numbers.result(r) + ("" if r["name"] in names else " (%s)" % (
+                r["name"].split(" ", 2)[-1] if r["name"].startswith("change at ") else r["name"])))
+                for r in s["results"]}
+            rows.append([s.get("group") or ""] + [values.get(column(n), "—") for n in names])
+        if len(series) > MAX_GROUPS:   # said, never cut silently (Priya)
+            rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
+        first = series[0]
+        tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", "")),
+                            key=first["y"], excluded=SPREAD_WHY if spread_column(first["y"], keys) else ""))
+    return tables
 
 
 def pick_runs(runs_dir: Path, runs: Optional[Sequence[str]] = None, day: str = "", last: int = 0) -> List[str]:

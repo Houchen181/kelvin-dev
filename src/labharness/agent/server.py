@@ -1413,16 +1413,18 @@ def build_server(rt: LabRuntime) -> MCPServer:
         """Re-analyse a recorded run. column: one measured instr.param (or the name its measurement chain gives
         it, R_xx); model: linear, quadratic, lorentzian,
         gaussian, double_lorentzian, exponential or oscillation to force that fit (default: chosen automatically,
-        one model for every row of the run). accept: once the person agrees
-        this is the right fit, make it the run's result (in run.h5), in place of the automatic one; its reports
-        show it as the run's fit from then on (fit_run's kept fits are shown beside it)."""
+        one model for every row of the run), or any of fit_run's models (exp_irf, biexp_irf, graphene...): the
+        run's newest fit of it kept with fit_run, else one fitted with fit_run's defaults. accept: once the person
+        agrees this is the right fit, make it the run's result (in run.h5), in place of the automatic one; its
+        reports, the catalog and the digest headline it from then on (tau first for an exp_irf)."""
         return rt.analyze(run_id, column, model, accept=accept)
 
     # ---- analysis on kept runs (datatools.py): they read runs and write only their own results, never an instrument
     @server.tool(annotations=ACT, structured_output=False, description=(
         "Fit a model to a run's data: its parameters with errors, chi-squared, what to watch, and a picture of the "
         "fit with its residuals; kept with the run (run.h5: /fits/<name>, with the covariance and residuals), and "
-        "shown in its reports with who kept it and when (analyze_run with accept makes a fit the run's result). "
+        "shown in its reports with who kept it and when, with any warning beside its numbers (analyze_run with this "
+        "model and accept: true makes the newest such fit the run's result). "
         "model: one of Kelvin's (%s) or your own expression in x, e.g. 'a*exp(-x/tau) + c' (its other names are "
         "parameters; the run's columns may appear too). x, y: columns or expressions of them (default: the "
         "innermost swept axis and the first reading); a trace column fits one point's trace (row, default the "

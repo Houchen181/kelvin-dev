@@ -294,21 +294,22 @@ def charts_caption(charts: Sequence[Chart]) -> str:
     many = len(charts) > 1
     for n, ch in enumerate(charts, 1):
         where = ("Plot %d%s: " % (n, " (%s)" % _place(n, len(charts)) if many else "")) if many else "Plot: "
-        xs = [x for s in ch.series if not s.fit for x in s.xs]
-        ys = [y for s in ch.series if not s.fit for y in s.ys]
+        data = [s for s in ch.series if not s.fit and not s.guide]   # a guard's limit or trip is no data (in red)
+        xs = [x for s in data for x in s.xs]
+        ys = [y for s in data for y in s.ys]
         (x0, x1), (y0, y1) = _range(xs), _range(ys)
-        points = max((sum(1 for x in s.xs if x is not None) for s in ch.series if not s.fit), default=0)   # not gaps
+        points = max((sum(1 for x in s.xs if x is not None) for s in data), default=0)   # not gaps
         text = "%s%s%s vs %s%s" % (where, ch.title, " (%s)" % ch.y_unit if ch.y_unit else "", ch.x_key,
                                    " (%s)" % ch.x_unit if ch.x_unit else "")
         if x0 is not None and y0 is not None:   # each range in one prefix, to the figures that tell its ends apart
             from .units import ends   # (Sam: "y from 12.5 mW to 12.5 mW")
             text += "; x from %s to %s, y from %s to %s" % (ends(x0, x1, ch.x_unit) + ends(y0, y1, ch.y_unit))
-        real = [s for s in ch.series if not s.fit]
+        real = data
         if len(real) > 1:
             colors = []
             k = 0
             for s in ch.series:
-                if s.fit:
+                if s.fit or s.guide:
                     continue
                 name = COLOR_NAMES[PALETTE.index(s.color)] if s.color in PALETTE else COLOR_NAMES[k % len(PALETTE)]
                 colors.append("%s %s" % (s.name, name))

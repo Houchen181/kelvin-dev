@@ -3320,10 +3320,14 @@ class LabRuntime:
                 accept: bool = False, by: str = "agent") -> str:
         """Re-analyse a recorded run, optionally one column and/or with a chosen fit model. accept: keep these fits
         as the run's (in run.h5), and its scan report shows them."""
-        from ..analysis import MODELS, analyze_run, card_readbacks, dark
+        from .. import fitting
+        from ..analysis import MODELS, analyze_run, card_readbacks, dark, guard_columns, guarding
         from ..chain import derived_readings
         if model and model not in MODELS and model not in ("linear", "quadratic"):
-            return "unknown model %r (choose: linear, quadratic, %s)" % (model, ", ".join(MODELS))
+            if fitting.ALIASES.get(model, model) in fitting.MODELS:   # fit_run's own (exp_irf...): its kept fit
+                return self._fit_run_result(run_id, fitting.ALIASES.get(model, model), column, accept, by)
+            return "unknown model %r (choose: linear, quadratic, %s; or any of fit_run's: %s)" % (
+                model, ", ".join(MODELS), ", ".join(fitting.MODELS))
         try:
             rec = rundata.load(self._run_dir(run_id))
             rows, meta = [r for r in rec.rows if not r.get("stabilizing")], rec.meta   # as the run analysed them
@@ -3336,13 +3340,18 @@ class LabRuntime:
             return "unknown column %r (have: %s)" % (column, ", ".join(
                 [m["key"] for m in cols["measures"]] + [d[1] for d in derive.values()]))
         commands = self._run_dir(run_id) / "commands.jsonl"   # a lab script's: what it set and read
-        if not meta.get("guards") and commands.is_file():
-            guarded = self._script_guards(commands, rows, cols["measures"])
-            if guarded:   # a lab script's run of before it kept them: its columns that guard what it drove
-                meta = dict(meta, guards=guarded)
-        from ..engine import own_chain   # none on record: a measured lock-in's own sine output, as its card said
+        driven, read, set_values = self._script_commands(commands) if commands.is_file() else ({}, {}, {})
+        if commands.is_file() and not meta.get("guarding"):
+            which: Dict[str, str] = {}
+            guarded = guard_columns(self.gate, driven, read, rows, cols["measures"], which)
+            if guarded:   # a lab script's run of before it kept them: its columns that guard what it drove, and what
+                found = guarding(self.gate.lab, driven)   # each guards
+                meta = dict(meta, guards=meta.get("guards") or guarded,
+                            guarding={c: found[k] for c, k in which.items() if k in found})
+        elif meta.get("guards") and not meta.get("guarding"):   # a run of before Kelvin kept what each guards
+            meta = dict(meta, guarding=guarding(self.gate.lab))
         unlit = dark(self.gate, cols["axes"] + cols.get("set", []), meta.get("setup"), rec.snapshots.get("start"),
-                     own_chain(self.lab, [m["key"] for m in cols["measures"]], meta.get("chain")))
+                     meta.get("chain"), [m["key"] for m in cols["measures"]] + list(read), set_values)
         a = analyze_run(rows, cols["axes"], cols["measures"], dict(meta, dark=unlit) if unlit else meta, force=model,
                         only=column, derive=derive, moved=cols.get("set"),
                         readbacks={} if meta.get("imported") else card_readbacks(self.gate.lab, cols["measures"]))
@@ -3351,13 +3360,92 @@ class LabRuntime:
             lines.append(self._accept_fit(run_id, rec.analysis or {}, a, model, by))
         return "\n".join(lines)
 
-    def _script_guards(self, path: Path, rows: List[Dict[str, Any]], measures: List[Dict[str, str]]) -> List[str]:
-        """A lab script's columns that guard what it drove, from its commands.jsonl (what it set, and what it read
-        from the lab's guard readings): analysis.guard_columns, for a script's run recorded before its run kept
-        them."""
-        from ..analysis import guard_columns
+    def _fit_run_result(self, run_id: str, model: str, column: Optional[str], accept: bool, by: str) -> str:
+        """analyze_run with one of fit_run's models (exp_irf, biexp_irf, graphene...), which the automatic analysis
+        doesn't fit: the run's newest fit of that model kept with it (fit_run), else one fitted now with fit_run's
+        defaults (x: the innermost axis, y: column or the first reading); with accept, that fit becomes the run's
+        result, its parameters in the run's analysis (what reports, the catalog and the digest headline: tau first for
+        an exp_irf), the fit itself marked accepted. Kenji: fit_run said "analyze_run with accept makes a fit the run's
+        result", and analyze_run answered "unknown model 'exp_irf'" (round 3)."""
+        from .. import datatools, fitting
+        try:
+            folder = self._run_dir(run_id)
+            rec = rundata.load(folder, with_rows=False)
+        except (KeyError, OSError, ValueError) as e:
+            return "cannot analyse %s: %s" % (run_id, e)
+
+        def newest() -> Optional[Dict[str, Any]]:
+            try:
+                return next((f for f in reversed(fitting.stored(folder, with_data=True)) if f.get("model") == model
+                             and not f.get("failed") and (not column or (f.get("spec") or {}).get("y") == column)),
+                            None)
+            except Exception:   # no h5py, or its fits can't be read now
+                return None
+        lines: List[str] = []
+        kept = newest()
+        if kept is None:
+            try:
+                # kept unless it failed (keep None, as fit_run's own): a failed fit is kept only when a person asks
+                _, text = datatools.fit_run(self, run_id, model, "", column or "", "", None, None, None, None, None,
+                                            None, "", "%s result" % model if accept else "", None if accept else False,
+                                            None, None, "", "")
+            except datatools.ToolError as e:
+                return "not fitted: %s" % e
+            lines.append(text)
+            kept = newest() if accept else None
+        else:
+            lines.append("%s: the fit kept as “%s” (%s, kept %s)" % (run_id, kept.get("name"), model,
+                                                                      str(kept.get("stored") or "")[:16]))
+        if not accept:
+            return "\n".join(lines + ["not kept as the run's result: analyze_run with accept: true makes it so"])
+        if kept is None:
+            return "\n".join(lines + ["nothing kept as the run's result: the fit failed or couldn't be kept"])
+        series = self._fit_as_series(kept, fitting)
+        lines.append(self._accept_fit(run_id, rec.analysis or {}, {"series": [series]}, model, by,
+                                      accepted_fit={"name": kept.get("name"), "model": model, "y": series["y"]}))
+        return "\n".join(lines)
+
+    @staticmethod
+    def _fit_as_series(f: Dict[str, Any], fitting: Any) -> Dict[str, Any]:
+        """A kept fit as a series of the run's analysis, so every path that reads a run's results (reports, the catalog,
+        the digest, query_runs) has its parameters: the one it is for first (collect.kept_lead: tau), each with its
+        error and unit, what it warns of as its flags and its warnings, which go beside its numbers where they head a
+        report or the digest (collect.results_tables: an accepted exp_irf's tau headed without its warning)."""
+        from ..analysis import _fmt_pm, _numeric
+        from ..reports.collect import _param_units, kept_lead
+        spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
+        held = set(f.get("held") or [])
+        found = []
+        for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [], _param_units(f)):
+            name = str(p) + (" (held)" if p in held else "")
+            found.append({"name": name, "value": _fmt_pm(v, e, u or ""), **_numeric(v, e, u or "")})
+        for d in f.get("derived") or []:
+            if isinstance(d, dict) and d.get("name"):
+                found.append({"name": str(d["name"]), "value": _fmt_pm(d.get("value"), d.get("error"),
+                                                                       d.get("unit") or ""),
+                              **_numeric(d.get("value"), d.get("error"), d.get("unit") or "")})
+        lead = kept_lead(f)
+        found.sort(key=lambda r: r["name"] != lead)   # stable: the parameter it is for first
+        try:
+            fx, fy = fitting.kept_curve(f)
+        except Exception:   # its numbers stand without the curve
+            fx, fy = [], []
+        y, x = str(spec.get("y") or f.get("name") or "y"), str(spec.get("x") or "x")
+        warns = [str(w) for w in f.get("warnings") or [] if w]
+        return {"x": x, "y": y, "kind": str(f.get("model") or "fit"), "results": found, "flags": warns,
+                "warnings": list(warns),
+                "fit": {"model": str(f.get("model") or ""), "r2": f.get("r2"), "x": fx, "y": fy,
+                        "name": str(f.get("name") or "")},
+                "summary": "%s: %s fit “%s”, %s" % (y, f.get("model"), f.get("name"),
+                                                    "; ".join("%s %s" % (r["name"], r["value"]) for r in found[:3]))}
+
+    @staticmethod
+    def _script_commands(path: Path) -> Tuple[Dict[str, None], Dict[str, List[Any]], Dict[str, List[Any]]]:
+        """What a lab script's commands.jsonl says it did: the settings it set ({key: None}), what it read ({key: its
+        values}) and each value it set ({key: [values]}), for a re-analysis (analysis.guard_columns, analysis.dark)."""
         driven: Dict[str, None] = {}
         read: Dict[str, List[Any]] = {}
+        values: Dict[str, List[Any]] = {}
         try:
             with open(path, encoding="utf-8") as f:
                 for line in f:
@@ -3369,17 +3457,20 @@ class LabRuntime:
                         continue
                     if e.get("action") in ("set", "no-change"):
                         driven[e["key"]] = None
+                        values.setdefault(e["key"], []).append(e.get("value"))
                     elif e.get("action") == "read":
                         read.setdefault(e["key"], []).append(e.get("value"))
         except OSError:
-            return []
-        return guard_columns(self.gate, driven, read, rows, measures)
+            pass
+        return driven, read, values
 
     def _accept_fit(self, run_id: str, kept: Dict[str, Any], new: Dict[str, Any], model: Optional[str],
-                    by: str) -> str:
+                    by: str, accepted_fit: Optional[Dict[str, Any]] = None) -> str:
         """Keep a re-analysis's fits as the run's own: each of its series replaces the kept one for the same column
         (and group), marked accepted (by whom, for which person signed in, when, which model), in run.h5; then the
-        run's scan report is written again, so it shows the fit that was accepted rather than the automatic one."""
+        run's scan report is written again, so it shows the fit that was accepted rather than the automatic one.
+        accepted_fit: the fit kept with the run (fit_run) that is now its result ({name, model}); an automatic
+        analysis's accept leaves none."""
         stamp = {"by": by, "account": self.user, "at": datetime.now().isoformat(timespec="seconds"),
                  "model": model or "chosen automatically"}
         fresh = [dict(s, accepted=stamp) for s in new.get("series") or [] if s.get("fit") or s.get("results")]
@@ -3388,6 +3479,10 @@ class LabRuntime:
         done = {(s.get("y"), s.get("group")) for s in fresh}
         merged = dict(kept, series=[s for s in kept.get("series") or [] if (s.get("y"), s.get("group")) not in done]
                       + fresh)
+        if accepted_fit:
+            merged["accepted_fit"] = dict(accepted_fit, **stamp)
+        elif isinstance(kept.get("accepted_fit"), dict) and kept["accepted_fit"].get("y") in {y for y, _ in done}:
+            merged.pop("accepted_fit", None)   # another fit of its column is the result now
         if not kept.get("series"):
             merged.update(assessment=new.get("assessment", ""), next=new.get("next", ""))
         d = self._run_dir(run_id)
@@ -4311,24 +4406,21 @@ class LabRuntime:
         return "\n".join(lines)
 
     def _cited_result(self, r: Dict[str, Any]) -> str:
-        """A run's key result as its reports pick it (pdf._key_result): the first of chart.weighed over its result
-        tables (a parabola's change across the sweep, never its vertex; never a read-back's tracking), rounded as
-        reports write it; else, or where its only numbers are a guard's reading or a read-back of what it set
-        (Collector._readbacks), its assessment's first clause, rounded alike. The digest once cited each run by its
-        card's first result, unrounded: 'minimum 9.6908 ± 0.0032 µV' (Adeyemi), and Kenji's delay scan by its stage's
-        read-back, '149.9 µm/1 slope, stage.position_actual' (review 2026-12-22)."""
+        """A run's key result as its reports pick it (chart.run_headlines, the one rule every report chooses by: a kept
+        fit's main parameter with what it warns of, a parabola's change across the sweep, never its vertex, a
+        read-back's tracking, a no-signal mean, an uncertainty column, a clock's curvature, nor a stopped or flagged
+        run's number), rounded as reports write it; else, or where its only numbers are a guard's reading or a
+        read-back (collect.readings_not_results), its assessment's first clause, rounded alike (a stopped run's says
+        where it stopped). The digest once cited each run by its card's first result, unrounded: 'minimum 9.6908 ±
+        0.0032 µV' (Adeyemi), and Kenji's delay scan by its stage's read-back (review 2026-12-22)."""
         from ..reports import numbers
-        from ..reports.chart import weighed
+        from ..reports import kinds as report_kinds_
         analysis: Dict[str, Any] = {}
         try:
-            rec = rundata.load(self._run_dir(r["run_id"]), with_rows=False)
-            analysis = rec.analysis or {}
-            c = self._collector()
-            plan = yaml.safe_load(rec.plan_text or "") or {}
-            guards = [str(g) for g in rec.meta.get("guards") or [] if g] + c._readbacks(plan if isinstance(plan, dict)
-                                                                                          else {})
-            top = weighed(c._results(analysis), guards,
-                          [str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")])
+            d = self._run_dir(r["run_id"])
+            dg = report_kinds_.digest(d, self.lab)
+            analysis = rundata.load(d, with_rows=False).analysis or {}
+            top = dg.headlines() if dg is not None else []
         except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
             top = []
         said = str(analysis.get("assessment") or r.get("assessment") or "").split(". ")[0]
@@ -13123,7 +13215,7 @@ class LabRuntime:
     def write_scan_report(self, run_id: str, fmt: Optional[str] = None) -> List[str]:
         """The scan report, on its fixed outline, in the run's own folder: report.pdf and/or report.pptx."""
         d = self._run_dir(run_id)
-        dg = report_kinds.digest(d)
+        dg = report_kinds.digest(d, self.lab)
         if dg is None:
             raise KeyError("run %s has not finished" % run_id)
         part = self._collector().run(run_id, self._own_events(d, self.gate.log.events()))
@@ -13162,7 +13254,7 @@ class LabRuntime:
     def _digests(self) -> List[report_kinds.Digest]:
         out = []
         for d in self.runs.iterdir():
-            dg = report_kinds.digest(d)
+            dg = report_kinds.digest(d, self.lab)
             if dg is not None:
                 out.append(dg)
         return sorted(out, key=lambda dg: dg.run_id)
