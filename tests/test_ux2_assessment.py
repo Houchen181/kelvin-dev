@@ -341,6 +341,16 @@ def test_an_imported_tables_swept_field_is_its_axis_not_the_clock(rt, tmp_path):
     assert "datum" not in head and "/s" not in out, out
     b = next(s for s in a["series"] if s["y"] == "messung_b12_mr_4k2_juelich.b")
     assert b["kind"] == "tracking" and "is the sweep: from -2 T to 2 T in 40 steps of 100 mT" in b["summary"], b
+    # its plot (the report's, look_at's) and fit_run go by the same axis: a fit in mT once lay across a plot against
+    # datum in s, and fit_run fitted against the clock
+    from labharness import datatools
+    chart = next(c for c in rt._collector().run(run_id, []).charts if c.title == "messung_b12_mr_4k2_juelich.r")
+    assert chart.x_key == "messung_b12_mr_4k2_juelich.b" and chart.x_unit == "mT", (chart.x_key, chart.x_unit)
+    for s in chart.series:
+        xs = [x for x in s.xs if x is not None]
+        assert min(xs) >= -2000.5 and max(xs) <= 2000.5, (s.name, min(xs), max(xs))
+    _, text = datatools.fit_run(rt, run_id, "quadratic", y="messung_b12_mr_4k2_juelich.r", keep=False)
+    assert "messung_b12_mr_4k2_juelich.r vs messung_b12_mr_4k2_juelich.b" in text, text
 
 
 def test_an_imported_tables_row_counter_is_never_its_sweep(rt, tmp_path):
