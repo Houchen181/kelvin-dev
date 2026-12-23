@@ -176,6 +176,26 @@ def _numbers(v: Any, what: str) -> Any:
         raise ToolError("%s must be a list of numbers" % what)
 
 
+def _in_unit(values: Any, own: str, asked: str, what: str, notes: List[str]) -> Tuple[Any, str]:
+    """A run's values in the unit a fit asked for them, and that unit: converted where they have one of their own (mT
+    asked as T is divided by 1000; relabelled, an MR in kOhm and mT was kept as "R0 2.76 Ω, c2 per T²"), taken as
+    they are where they have none (said). ToolError for a unit they can't be given in."""
+    from . import plotting
+    if not asked or asked == own:
+        return values, own or asked
+    if not own:
+        notes.append("%s has no unit of its own: its values are taken to be in %s as they are (scale the expression "
+                     "to convert them)" % (what, asked))
+        return values, asked
+    try:
+        factor = plotting.convert(own, asked)
+    except ValueError as e:
+        raise ToolError("%s: %s" % (what, e))
+    if factor != 1.0:
+        notes.append("%s converted from %s to %s" % (what, own, asked))
+    return values * factor, asked
+
+
 def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str = "", where: str = "",
             sigma: Any = None, start: Optional[Dict[str, Any]] = None, fix: Optional[Dict[str, Any]] = None,
             bounds: Optional[Dict[str, Any]] = None, x_range: Optional[Sequence[Any]] = None,
@@ -210,6 +230,8 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
             xv, yv, xu, yu, r = src.trace(yn, row)
             row = r   # kept with the fit: the point whose trace it was
             xn = "frequency" if xu == "Hz" else "x"
+            xv, xu = _in_unit(xv, xu, x_unit, xn, notes)
+            yv, yu = _in_unit(yv, yu, y_unit, yn, notes)
             ph = src.trace(phase, r)[1] if phase else None
             pu = src.units.get(phase, "") if phase else ""
             mask = np.ones(xv.size, dtype=bool)
@@ -222,12 +244,14 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
             yn = (y or "").strip() or (src.scalars[0] if src.scalars else "")
             if not yn:
                 raise ToolError("%s measured no scalar column: say y (a column or an expression)" % src.run_id)
-            xv, xu0 = src.values(xn)
+            xv, xu = _in_unit(*src.values(xn), x_unit, xn, notes)
             yv, yu0 = src.values(yn)
-            xu, yu = x_unit or xu0, y_unit or yu0
+            yv, yu = _in_unit(yv, yu0, y_unit, yn, notes)
             mask = src.mask(where)
             if isinstance(sigma, str) and sigma.strip():
-                sig, _ = src.values(sigma)
+                sig, su = src.values(sigma)
+                if su or yu0:   # in y's unit as fitted (a sigma column without a unit is in y's own)
+                    sig, _ = _in_unit(sig, su or yu0, yu, "sigma", [])
             else:
                 sig = sigma
             if phase:
@@ -300,7 +324,7 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         lines.append(_keep_fit(rt, src, m, result, name, {
             "model": model, "x": xn, "y": yn, "where": where, "sigma": sigma if isinstance(sigma, (int, float, str))
             else None, "start": start, "fix": fix, "bounds": bounds, "x_range": list(x_range) if x_range else None,
-            "row": row, "phase": phase, "notes": notes or None}))
+            "row": row, "phase": phase, "x_unit": x_unit, "y_unit": y_unit, "notes": notes or None}))
     picture = None
     try:
         fig = plotting.fit_figure(result, fitting.curve(m, result), xn, yn,
@@ -422,6 +446,28 @@ def _onto(src: Source, fitted: str, shown: str, axis: str, name: str) -> Tuple[f
         name, axis, fitted, shown, fitted))
 
 
+def _own_units(src: Source, kept: Dict[str, Any], fx: Any, fy: Any, x: Tuple[str, str], y: Tuple[str, str]
+               ) -> Tuple[Any, Any]:
+    """A kept fit's curve in its columns' own units, where fit_run converted them to units asked for (T for a field
+    in mT): x and y are (the curve's column, its unit). A fit kept before fit_run converted (its spec names no unit)
+    was fitted on the values as they are."""
+    from . import plotting
+    np = _np()
+    spec = kept.get("spec") if isinstance(kept.get("spec"), dict) else {}
+    out = []
+    for axis, values, (shown, unit) in (("x", fx, x), ("y", fy, y)):
+        values = np.asarray(values, dtype=float)
+        asked, key = str(spec.get(axis + "_unit") or ""), str(spec.get(axis) or "")
+        own = unit if key in ("", shown) else src.units.get(key, "")
+        if asked and own and asked != own:
+            try:
+                values = values * plotting.convert(asked, own)
+            except ValueError:
+                pass
+        out.append(values)
+    return out[0], out[1]
+
+
 def _before_steps(steps: Sequence[Any]) -> Optional[Tuple[float, float]]:
     """What the Analysis pane's steps did to the values a fit was kept on, where they only cropped, binned, smoothed or
     scaled them: (k, c), the fitted values being k * the column's + c (a scale to µV: 1e6, 0). None after any other
@@ -533,6 +579,7 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
                 raise ToolError("%s keeps no fit %r (it keeps: %s)" % (src.run_id, spec["fit"], ", ".join(fits) or
                                                                        "none"))
             fx, fy = kept_curve(f)
+            fx, fy = _own_units(src, f, fx, fy, (xn, xu), (yn, yu))
             if yu in DB_UNITS and f.get("y_unit") not in DB_UNITS:
                 # fitted on the column's linear values (fit_run and the Analysis pane fit a line in dB on its power,
                 # a resonator on its |S21|): drawn in dB again, over the curve, not in linear power along its bottom

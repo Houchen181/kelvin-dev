@@ -1,0 +1,85 @@
+"""Fits, as ten simulated researchers used them on the virtual lab with Kelvin 0.3.59 (second UX round, 2026-12-22):
+fit_run's x_unit and y_unit relabelled a run's columns instead of converting them; a fit's residuals sat beside its
+points, not under them; exp_irf started from the wrong side of a pump-probe trace with little negative delay; a forced
+exponential gave a rise-then-decay trace a decay length; a Lorentzian whose power fits below zero was kept by fit_run
+and refused by analyze_run; a Rabi's π time ignored the fitted phase; a weighted fit whose sigma were too small said
+only that; the noise was called rms; and a report gave one slope two ways."""
+import math
+import re
+
+import pytest
+
+np = pytest.importorskip("numpy")
+pytest.importorskip("h5py")
+
+from labharness import ScriptedApprover, datatools, fitting  # noqa: E402
+from labharness.agent.runtime import LabRuntime  # noqa: E402
+from simlab import build_virtual_lab  # noqa: E402
+
+
+@pytest.fixture
+def rt(tmp_path):
+    return LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 50), tmp_path / "data")
+
+
+def imported(rt, tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    out = rt.import_data(str(path))
+    assert out.startswith("imported "), out
+    return re.search(r" as run (\S+): ", out).group(1)   # not the newest id: two made in one second sort by name
+
+
+def value(text, name):
+    """A parameter's value as fit_text writes it ('  R0 = 2760.0 ± 0.1 Ω'): the number before ±."""
+    m = re.search(r"^  %s = \(?([-\d.]+)(?: ± [\d.]+\)?(e[-+]?\d+))?" % re.escape(name), text, re.M)
+    assert m, text
+    return float(m.group(1) + (m.group(2) or ""))
+
+# ------------------------------------------------------------------ F002, F011: units asked are converted to
+
+
+MR_LOG = "B (mT),R (kOhm)\n" + "".join(
+    "%d,%.6f\n" % (b, 2.76 * (1 + 0.065 * (b / 1000.0) ** 2) + 0.0004 * math.sin(7 * k))
+    for k, b in enumerate(range(-2000, 2001, 100)))
+
+
+def test_fit_run_converts_a_columns_values_to_the_units_asked(rt, tmp_path):
+    """Ngozi fitted a Jülich MR log in kOhm against mT with x_unit 'T' and y_unit 'Ohm': 'R0 = 2.75992' (kΩ, said
+    as Ω), 'c2 = 6.5e-8' (per mT², said per T²), residuals '0.0005 Ohm rms' and an x axis '(kT)' from -2 to 2.
+    datatools relabelled the columns (x_unit or the column's own) without converting them."""
+    run = imported(rt, tmp_path, "mr_juelich.csv", MR_LOG)
+    png, text = datatools.fit_run(rt, run, "R0*(1 + c2*x**2)", x="b", y="mr_juelich.r", x_unit="T",
+                                  y_unit="Ohm", name="MR_relative")
+    assert abs(value(text, "R0") - 2760) < 1 and abs(value(text, "c2") - 0.065) < 0.001, text
+    assert "b converted from mT to T" in text and "mr_juelich.r converted from kOhm to Ohm" in text, text
+    assert re.search(r"residuals 0\.[0-9]+ Ohm rms", text), text   # 0.3 Ω, not 0.0003
+    (kept,) = fitting.stored(rt._run_dir(run), with_data=True)
+    assert kept["x_unit"] == "T" and kept["y_unit"] == "Ohm" and abs(max(kept["x"]) - 2.0) < 1e-9, kept["x_unit"]
+    # a model's own units follow: the curvature per T², not per mT² called T²
+    _, text = datatools.fit_run(rt, run, "quadratic", x="b", y="mr_juelich.r", x_unit="T",
+                                y_unit="kOhm", keep=False)
+    assert abs(value(text, "c") - 2.76 * 0.065) < 0.002 and "kOhm/T²" in text, text
+    # a unit the values can't be given in is refused, never written over them
+    with pytest.raises(datatools.ToolError, match="mT can't be shown in s"):
+        datatools.fit_run(rt, run, "quadratic", x="b", y="mr_juelich.r", x_unit="s")
+    # values with no unit of their own are taken in the one given, and it says so
+    _, text = datatools.fit_run(rt, run, "quadratic", x="b / 1000", y="mr_juelich.r", x_unit="T",
+                                keep=False)
+    assert "b / 1000 has no unit of its own: its values are taken to be in T as they are" in text, text
+
+
+def test_a_fit_kept_in_converted_units_is_drawn_on_its_column_in_its_own(rt, tmp_path):
+    """The fit kept in T and Ω, drawn over the column in mT and kOhm (plot_runs with fit), lies over the points: in
+    the column's own units again, not 1000 times off."""
+    run = imported(rt, tmp_path, "mr_juelich.csv", MR_LOG)
+    datatools.fit_run(rt, run, "R0*(1 + c2*x**2)", x="b", y="mr_juelich.r", x_unit="T", y_unit="Ohm",
+                      name="MR_relative")
+    src = datatools.Source(rt, run)
+    (kept,) = fitting.stored(src.folder, with_data=True)
+    fx, fy = fitting.kept_curve(kept)
+    fx, fy = datatools._own_units(src, kept, fx, fy, ("b", "mT"), ("mr_juelich.r", "kOhm"))
+    assert abs(fx.min() + 2000) < 1e-6 and abs(fx.max() - 2000) < 1e-6, (fx.min(), fx.max())
+    assert abs(fy.min() - 2.76) < 0.001 and abs(fy.max() - 2.76 * 1.26) < 0.002, (fy.min(), fy.max())
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "b", "y": "mr_juelich.r", "fit": "MR_relative"}])
+    assert "failed" not in text, text
