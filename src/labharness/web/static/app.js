@@ -5541,9 +5541,9 @@
     try { s = await api("/api/state" + (opened.length ? "?fresh=" + encodeURIComponent(opened.join(",")) : ""), { timeout: POLL_MS }); }
     catch (e) { opened.forEach((n) => FRESH.add(n)); reach(false); return; }
     finally { clearTimeout(slow); }
-    reach(true);
     // a card answered here after this poll was sent is answered: never back as waiting (answeredHere)
-    if (Array.isArray(s.pending)) s.pending = s.pending.filter((p) => !(S.answeredAt.get(p.id) >= sent));
+    if (s && Array.isArray(s.pending)) s.pending = s.pending.filter((p) => !(S.answeredAt.get(p.id) >= sent));
+    reach(true);
     part("the state line", () => {
       $("agent-state").textContent = s.busy ? String(s.busy).charAt(0).toUpperCase() + String(s.busy).slice(1) : "Idle";
       $("agent-state").classList.toggle("busy", !!s.busy);

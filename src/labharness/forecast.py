@@ -170,8 +170,8 @@ def applies(inst: Any, spec: Any, value_of: Callable[[str], Any], set_by: Set[st
         if key in set_by and d.name in spec.enables:   # parked at safe as the switch goes on, whatever it was: a
             # newcomer read "it applies smu.V" beside "smu.V: now 2 V" as 2 V the moment the output went on; "at 0 V
             # first (its safe value, then as its own line says)" read as a riddle (Mei, F111)
-            bits.append("%s (%s, its safe value, as %s goes on, then as its own line says)" % (
-                key, d.show(d.safe), spec.name))
+            bits.append("%s (%s, its safe value, as %s.%s goes on, then as its own line says)" % (
+                key, d.show(d.safe), inst.name, spec.name))
         elif key in set_by:   # its own line says what the run sets it to: said so, never a bare key left dangling at
             bits.append("%s (as its own line says)" % key)   # the end of the line (Mei, F069)
         elif d.name in spec.enables:

@@ -2312,7 +2312,6 @@ select.ed-in { min-height: var(--target); padding: 4px 6px; text-overflow: ellip
 /* what a Run or a Save was refused for has the footer's whole width, over the buttons: it was a narrow red column of
    twelve short lines beside them (Jordan, F101) */
 .ed-foot:has(.ed-msg.bad) > .ed-state { flex: 1 1 100%; }
-.ed-msg.bad { max-height: 8.5em; overflow-y: auto; }
 /* the plan text of the last check, while the next is asked */
 .ed-plan pre.stale { opacity: .55; }
 /* a tick box's label is its target: 30 px tall, so 24 px or more at every page size */
