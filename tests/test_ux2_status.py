@@ -188,6 +188,21 @@ def test_refusals_fold_only_where_they_say_the_same():
     assert fold_refusals(["a.x: held", "interlock: b.y needs c.z < 1", "a.y: held", "a.z: limits"]) == [
         "a.x, a.y: held", "interlock: b.y needs c.z < 1", "a.z: limits"]
     assert fold_refusals(["smu.V: beyond 5 V"]) == ["smu.V: beyond 5 V"] and fold_refusals([]) == []
+    assert fold_refusals(["a.x, a.y: held", "interlock: b.y", "a.x, a.y, b.z: held"]) == [
+        "a.x, a.y, b.z: held", "interlock: b.y"]                            # folded already: folded again
+
+
+def test_a_queues_refusal_under_hands_on_says_its_reason_once_with_its_on_abort_drives(tmp_path):
+    """Review: a queue whose plan's on_abort sets a drive the plan doesn't was refused under Hands on the sample with
+    the same sentence twice, "smu.output, smu.V: ..." and "smu.output, smu.V, lockin.amplitude: ...": its two
+    approvals' lists, each folded, were merged by whole lines."""
+    rt = runtime(tmp_path)
+    rt.queue_add("plan: q1\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 0, to: 1, step: 0.5}}\nmeasure: [smu.I]\n"
+                 "on_abort: {lockin.amplitude: 0.01}\n")
+    rt.hands_on("Folake Adeyemi")
+    said = rt.queue_start()
+    assert said.count("has hands on the sample") == 1, said
+    assert "\nsmu.output, smu.V, lockin.amplitude: Folake Adeyemi has hands on the sample (since " in said, said
 
 
 # ------------------------------------------------------------------- F104: kelvin_help on one of this lab's instruments

@@ -6354,7 +6354,9 @@ class LabRuntime:
                                                           asking=bool(starting or running or every), whole_path=True,
                                                           later=self._queue_later(items))
         grants.update(every)
-        refusals += [r for r in refused if r not in refusals] + self._queue_interlocks(items)
+        # one reason for the drives of both lists, said once (each list folded already names a different set of drives)
+        from ..gate import fold_refusals
+        refusals = fold_refusals(refusals + [r for r in refused if r not in refusals]) + self._queue_interlocks(items)
         if refusals:
             return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8]))}
         duration = forecast.seconds or None

@@ -356,12 +356,13 @@ def reading_away(spec: ParamSpec, reading: Any) -> bool:
             and abs(reading - spec.safe) > max(spec.tol, 1e-12))
 
 
-_KEYED = re.compile(r"^([^\s:]+\.[^\s:]+): (.+)$", re.S)
+_KEYED = re.compile(r"^([^\s:,]+\.[^\s:,]+(?:, [^\s:,]+\.[^\s:,]+)*): (.+)$", re.S)
 
 
 def fold_refusals(problems: List[str]) -> List[str]:
     """Refusals that say the same of several drives ("smu.V: <why>", "smu.output: <why>"), said once with each drive
     named, in the order they came: a plan under Hands on the sample was refused with one sentence three times over.
+    Refusals folded already fold again (a queue's two lists, with and without its on_abort drives, said it twice).
     Every other refusal stays as it was."""
     out: List[Any] = []   # a refusal's words, or the list of drives the shared words go with
     by_why: Dict[str, List[str]] = {}
@@ -369,12 +370,13 @@ def fold_refusals(problems: List[str]) -> List[str]:
         m = _KEYED.match(p)
         if m is None:
             out.append(p)
-        elif m.group(2) in by_why:
-            if m.group(1) not in by_why[m.group(2)]:
-                by_why[m.group(2)].append(m.group(1))
-        else:
-            by_why[m.group(2)] = [m.group(1)]
+            continue
+        if m.group(2) not in by_why:
+            by_why[m.group(2)] = []
             out.append((m.group(2), by_why[m.group(2)]))
+        for key in m.group(1).split(", "):
+            if key not in by_why[m.group(2)]:
+                by_why[m.group(2)].append(key)
     return [x if isinstance(x, str) else "%s: %s" % (", ".join(x[1]), x[0]) for x in out]
 
 
