@@ -1355,9 +1355,12 @@ def _bend(out: Dict[str, Any], res: Callable[..., None], q: Dict[str, Any], xs: 
         out["summary"] = "%s %s with %s from %s to %s, curving (quadratic fit, R² %.4f)" % (
             y_name, "rises" if y_hi > y_lo else "falls", x_name, si(y_lo, y_unit), si(y_hi, y_unit), q["r2"])
         # where it would turn, for the next step (never "its curvature"): past the end a parabola that follows it
-        # bends toward; one that doesn't says nothing of where (a flank's parabola turned below 0 V, its peak at 1.5 V)
-        out["turns_beyond"] = "beyond %s to %s" % (si(lo, x_unit), si(hi, x_unit)) if rough else \
-            "past %s" % si(hi, x_unit) if xv > (lo + hi) / 2 else "below %s" % si(lo, x_unit)
+        # bends toward; one that doesn't says nothing of where (a flank's parabola turned below 0 V, its peak at 1.5 V).
+        # One that turns inside the sweep, near an end, turns there: a minimum at 1 V of 0 to 10 V was "it curves
+        # without turning inside the sweep"
+        if rough or not lo < xv < hi:
+            out["turns_beyond"] = "beyond %s to %s" % (si(lo, x_unit), si(hi, x_unit)) if rough else \
+                "past %s" % si(hi, x_unit) if xv > (lo + hi) / 2 else "below %s" % si(lo, x_unit)
     curvature = _per(y_unit, x_unit, "²")
     if rough:
         out["flags"].append("a parabola doesn't follow its shape closely (what it leaves runs in long stretches, %.0f "

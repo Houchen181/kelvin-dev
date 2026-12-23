@@ -413,3 +413,16 @@ def test_a_parabola_that_follows_the_curve_keeps_its_curvature():
     rt_ = analyze_curve(t.tolist(), (2900 - 40 * t + 0.6 * t ** 2 + rng.normal(0, 1, t.size)).tolist(), "tc.T_sample",
                         "R", "K", "Ω")
     assert "curvature" in rt_["params"] and rt_["turns_beyond"] == "past 19 K", rt_
+
+
+def test_a_parabola_that_turns_near_an_end_of_the_sweep_is_never_told_it_turns_beyond_it():
+    """A minimum at 1 V of a sweep from 0 to 10 V, with 4 points before it, was 'It curves without turning inside the
+    sweep: widen smu.V below 0 V': the turn lies inside the sweep."""
+    rng = np.random.default_rng(3)
+    v = np.arange(0, 10.01, 0.25)
+    rows = [{"smu.V": float(x), "lockin.X": 1e-6 * (1 + 0.05 * (x - 1) ** 2) + rng.normal(0, 2e-9)} for x in v]
+    a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"}],
+                    [{"key": "lockin.X", "unit": "V", "kind": "scalar"}], {"status": "done", "points": len(rows)})
+    (s,) = a["series"]
+    assert s["kind"] == "quadratic" and s["params"]["vertex"][0] == pytest.approx(1, abs=0.05), s["summary"]
+    assert "without turning inside the sweep" not in a["next"] and not s.get("turns_beyond"), a["next"]
