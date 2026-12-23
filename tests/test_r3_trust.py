@@ -613,3 +613,181 @@ def test_a_trip_mark_is_drawn_in_every_writer():
     names = [name for name, *_ in geo.legend]
     assert "guard |smu.I| ≤ 1 nA" in names and "tripped at smu.V = 2 V" in names, names
     assert any(dashed for _, dashed, _ in geo.lines) and len(geo.markers) == 2, geo
+
+# ------------------------------------------------------------------ the review of these fixes (0.3.61)
+
+
+T_GUARD = {"tc.T_sample": {"drives": ["laser.power"], "drive_unit": "mW", "unit": "K", "limit": 20.0}}
+BLIND = [   # (the gate's reason, swept, readbacks): a guard that couldn't be read, or read no number
+    ("laser.power tripped at 25 mW: tc.T_sample can't be read (read timed out after 2 s); back to 0 mW; emission off",
+     {"laser.power"}, {}),
+    ("laser.power tripped at 5 mW: tc.T_sample reads nan, not a number; back to 0 mW; emission off", {"tc.setpoint"},
+     {"tc.setpoint": "tc.T_sample"}),
+    ("smu.V tripped at 3 V: smu.I can't be read (timeout); back to 0 V; output off", {"smu.V"}, {})]
+
+
+@pytest.mark.parametrize("reason, swept, readbacks", BLIND)
+def test_a_guard_that_went_blind_is_a_fault_to_find_never_where_the_sweep_reached(reason, swept, readbacks):
+    """Review: a guard nobody can watch is the fault the gate stops for, yet a thermometer that read nan, or timed
+    out, was told 'the sweep of laser.power reached its guard ... not a fault to look for', or 'took tc.T_sample past
+    laser.power's guard'."""
+    from labharness.analysis import _trip_next, trip_of
+    t = trip_of({"status": "aborted", "reason": reason, "guarding": T_GUARD}, swept, readbacks)
+    nxt = _trip_next(t)
+    assert t["blind"] and not t["by"] and not t["planned"], t
+    assert "check the device before going further" in nxt and "gave no number" in nxt, nxt
+    for said_ in ("reached its guard", "past", "not a fault", "points before it stand"):
+        assert said_ not in nxt, nxt
+
+
+SWEPT_INTO = [   # (reason, swept, readbacks, guarding, coverage, planned)
+    ("psu.I tripped at 40 A: |psu.V| = 5.2 V > 5 V; holding", {"psu.I"}, {},   # a magnet's coil voltage: a quench
+     {"psu.V": {"drives": ["psu.I"], "drive_unit": "A", "unit": "V", "limit": 5.0}},
+     {"psu.I": {"planned": [0, 60]}}, False),
+    ("smu.I tripped at 50 µA: |smu.V| = 10.3 V > 10 V; back to 0 A; output off", {"smu.I"}, {},   # an open contact
+     {"smu.V": {"drives": ["smu.I"], "drive_unit": "A", "unit": "V", "limit": 10.0}}, {}, False),
+    ("laser.power tripped at 25 mW: |tc.T_sample| = 20.1 K > 20 K; back to 0 mW; emission off", {"laser.power"}, {},
+     T_GUARD, {"laser.power": {"planned": [0, 30]}}, False),
+    # a set point's own guard on its read-back, swept past the guard's limit as its card said: the plan took it there
+    ("tc.setpoint tripped at 22 K: |tc.T_sample| = 20.1 K > 20 K; holding", {"tc.setpoint"},
+     {"tc.setpoint": "tc.T_sample"}, {"tc.T_sample": {"drives": ["tc.setpoint"], "drive_unit": "K", "unit": "K",
+                                                      "limit": 20.0}}, {"tc.setpoint": {"planned": [2, 30]}}, True),
+    ("tc.setpoint tripped at 16 K: |tc.T_sample| = 20.1 K > 20 K; holding", {"tc.setpoint"},   # an overshoot
+     {"tc.setpoint": "tc.T_sample"}, {"tc.T_sample": {"drives": ["tc.setpoint"], "drive_unit": "K", "unit": "K",
+                                                      "limit": 20.0}}, {"tc.setpoint": {"planned": [2, 18]}}, False)]
+
+
+@pytest.mark.parametrize("reason, swept, readbacks, guarding, coverage, planned", SWEPT_INTO)
+def test_a_guard_its_own_sweep_reached_is_no_fault_only_where_the_plan_took_it_there(reason, swept, readbacks,
+                                                                                      guarding, coverage, planned):
+    """Review: any guard that is no leakage, on a drive the run swept, was 'where the guard stops it, not a fault to
+    look for': a magnet's coil voltage on its current ramp (a quench), a four-probe voltage on a current sweep (an open
+    contact). Only a trip the plan's own range said it would reach (a swept setting that is the guard's reading or
+    drives it, planned past its limit, as the card says) is none; any other asks what took the reading there."""
+    from labharness.analysis import _trip_next, trip_of
+    t = trip_of({"status": "aborted", "reason": reason, "guarding": guarding, "coverage": coverage}, swept, readbacks)
+    nxt = _trip_next(t)
+    assert t["by"] == t["drive"] and t["planned"] == planned, t
+    assert nxt.startswith("The sweep of %s reached its guard at " % t["drive"]), nxt
+    assert ("not a fault to look for" in nxt) == planned, nxt
+    if not planned:
+        assert "find out what took %s past its guard before going further" % t["reading"] in nxt, nxt
+    assert "check the device" not in nxt and "breakdown" not in nxt, nxt
+
+
+def test_a_maps_last_row_stopped_half_way_is_never_a_decay():
+    """Review (F024 with an outer loop): truncated was decided over every row, so once an earlier row covered the
+    field's range, the last row, stopped half way, was 'falls exponentially with magnet.B toward 53.74 ± 0.27 µV, by 1/e
+    over 632 ± 19 mT'."""
+    np = needs_numpy()
+    from labharness.analysis import analyze_run, cut_short
+    rng = np.random.default_rng(3)
+    b = np.linspace(-1, 1, 81)
+    rows = [{"tc.setpoint": t, "magnet.B": float(x), "lockin.R": float(100 * (1 + 0.2 * x * x) + rng.normal(0, 0.02))}
+            for t in (8.0, 12.0) for x in (b if t == 8.0 else b[:34])]
+    meta = {"status": "aborted", "points": len(rows), "planned_points": 162, "reason": "lockin.X read timed out",
+            "coverage": {"tc.setpoint": {"planned": [8.0, 12.0], "covered": [8.0, 12.0]},
+                         "magnet.B": {"planned": [-1.0, 1.0], "covered": [-1.0, 1.0]}}}
+    axes = [{"key": "tc.setpoint", "unit": "K", "kind": "instrument"}, {"key": "magnet.B", "unit": "T",
+                                                                         "kind": "instrument"}]
+    assert cut_short(meta, rows, axes[1], axes[0])["truncated"]   # the row it was cut in
+    assert not cut_short(meta, rows[:81], axes[1], axes[0])["truncated"]   # stopped after a whole row: none
+    a = analyze_run(rows, axes, [{"key": "lockin.R", "unit": "Ohm", "kind": "scalar"}], meta)
+    text = " ".join([a["assessment"], a["next"]] + a["issues"] + [s["summary"] for s in a["series"]])
+    assert "relaxation" not in {s["kind"] for s in a["series"]}, [s["kind"] for s in a["series"]]
+    assert "exponential" not in text and "1/e" not in text and "τ" not in text, text
+    assert a["next"].startswith("The run ended early"), a["next"]   # never from the half-measured curve's shape
+
+
+def test_tomas_mr_map_stopped_in_its_second_field_sweep_is_never_a_decay(rt):
+    """Review: MR_map over two excitations, a person's Stop at 57 of 82 points: 'lockin.X (lockin.amplitude = 200 mV):
+    the sweep covers only 1.2 τ; measure ≥ 5 τ', 'falls exponentially with magnet.B toward 53.74 ± 0.27 µV'."""
+    plan = ("plan: MR_map\nsetup: {lockin.amplitude: 0.1}\nsweep:\n  lockin.amplitude: {values: [0.1, 0.2]}\n"
+            "  magnet.B: {from: -1, to: 1, step: 0.05}\nsettle: 0.6\nmeasure: [lockin.X]\n"
+            "after: {magnet.B: 0, lockin.amplitude: 0}\n")
+    out, run_id, rec = ran(rt, plan, stop_after=41 + 16)
+    assert rec.meta["status"] == "aborted" and rec.meta["coverage"]["magnet.B"]["covered"] == [-1, 1], rec.meta
+    for text in (out, rt.analyze(run_id)):
+        assert said(text, "assessment").startswith("Stopped on request at magnet.B = "), text
+        assert "exponential" not in text and "1/e" not in text and "τ" not in text, text
+
+
+@pytest.mark.parametrize("guarding", [None, T_GUARD], ids=["not on record", "on record"])
+def test_a_guard_at_its_limit_is_told_by_what_it_is_whatever_is_on_record(guarding):
+    """Review: the next step after a guard at a limit matched its issue's words, not what the guard is, so a
+    thermometer pinned at 20 K whose drive wasn't on record (a run re-analysed after the lab's guards changed) was
+    'Check the device before going further: tc.T_sample, which guards magnet.B, sits at a limit ..., and a jump in
+    leakage can be breakdown'. A leakage at its compliance is still the device's to check."""
+    np = needs_numpy()
+    from labharness.analysis import analyze_run
+    rng = np.random.default_rng(5)
+    rows = [{"magnet.B": float(b), "lockin.X": float(1e-6 / (1 + ((b - 0.7) / 0.05) ** 2) + rng.normal(0, 1e-9)),
+             "tc.T_sample": float(min(2.0 + 30 * b, 20.0))} for b in np.linspace(0.0, 1.5, 31)]
+    meta = dict({"status": "done", "points": len(rows), "guards": ["tc.T_sample"]},
+                **({"guarding": guarding} if guarding else {}))
+    a = analyze_run(rows, [{"key": "magnet.B", "unit": "T", "kind": "instrument"}],
+                    [{"key": "lockin.X", "unit": "V", "kind": "scalar"},
+                     {"key": "tc.T_sample", "unit": "K", "kind": "scalar"}], meta)
+    text = " ".join([a["next"]] + a["issues"])
+    assert "leakage" not in text and "breakdown" not in text and "check the device" not in text.lower(), text
+    assert "guards magnet.B" not in text, text
+    assert a["next"].startswith("tc.T_sample, the temperature that guards %s" % (
+        "laser.power (|tc.T_sample| ≤ 20 K)" if guarding else "the run's drives")), a["next"]
+    leak = [{"smu.V": float(v), "lockin.X": float(1e-6 / (1 + ((v - 5) / 0.4) ** 2) + rng.normal(0, 1e-9)),
+             "smu.I": float(1e-12 * v if v < 10 else 1e-9)} for v in np.linspace(0, 14, 57)]
+    a = analyze_run(leak, [{"key": "smu.V", "unit": "V", "kind": "instrument"}],
+                    [{"key": "lockin.X", "unit": "V", "kind": "scalar"},
+                     {"key": "smu.I", "unit": "A", "kind": "scalar"}],
+                    {"status": "done", "points": len(leak), "guards": ["smu.I"]})
+    assert a["next"].startswith("Check the device before going further: smu.I, which guards smu.V, sits at a "
+                                "limit"), (a["next"], a["issues"])
+
+
+def _sr860():
+    """A lab of one bundled SR860 card (its sine out's amplitude, and its DC offset, both drives in volts)."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import labharness
+    from labharness.cards import load_card
+    card = load_card(Path(labharness.__file__).parent / "data" / "cards" / "instruments" / "srs_sr860.yaml")
+
+    class Lab:
+        instruments = {"lockin": SimpleNamespace(name="lockin", card=card)}
+
+        def resolve(self, key):
+            name, _, param = key.partition(".")
+            return self.instruments[name], card.params[param]
+    return SimpleNamespace(lab=Lab()), card
+
+
+def test_a_lock_ins_dc_offset_at_zero_is_never_its_output_at_zero():
+    """Review: every drive of a lock-in card in volts counted as its own output, so an SR860 whose sine out drove the
+    sample at 100 mV, its DC offset at its usual 0 V, was 'No signal: lockin.offset was 0 V, so the lock-in's own
+    output drove nothing'. Its sine out's amplitude is its output; an offset or an AUX output never is."""
+    from labharness.analysis import dark, sine_out
+    gate, card = _sr860()
+    assert [p.name for p in card.drives if sine_out(p)] == ["amplitude"]
+    assert dark(gate, [{"key": "smu.V"}], {"lockin.amplitude": 0.1}, {"lockin": {"amplitude": 0.1, "offset": 0.0}},
+                None, ["lockin.X"]) == []
+    assert dark(gate, [{"key": "smu.V"}], {}, {"lockin": {"amplitude": 0.0, "offset": 0.0}}, None,
+                ["lockin.X"]) == ["lockin.amplitude was 0 V, so the lock-in's own output drove nothing"]
+    from types import SimpleNamespace as P
+    assert sine_out(P(name="amplitude", label="Output amplitude", unit="V"))   # an MFLI's
+    assert not any(sine_out(P(name=n, label=lab, unit="V")) for n, lab in (
+        ("aux_out1", "AUX output 1"), ("offset", "Sine out DC offset"), ("dc", "DC level"), ("bias", "Bias")))
+
+
+@pytest.mark.parametrize("key, others, spread", [
+    ("hall.sigma_xy", ["B", "hall.T"], False), ("sigma_xx", ["B"], False), ("sigma", ["B"], False),
+    ("V_noise", ["f"], False), ("noise.psd_noise", ["f"], False), ("noise", ["f"], False),
+    ("amp.noise_temp", ["temp"], False),
+    ("sigma_x", ["x"], True), ("lockin.X_noise", ["lockin.X"], True), ("R_sigma", ["R"], True),
+    ("q_vs_n.q_loaded_err", [], True), ("R_err", [], True), ("err_R", [], True), ("T_std", [], True),
+    ("unc", [], True), ("R_stderr", [], True)])
+def test_a_column_is_an_uncertainty_only_where_its_name_says_so(key, others, spread):
+    """Review: 'sigma' and 'noise' marked every such column an uncertainty, so a Hall conductivity σ_xy (or a noise
+    thermometer's V_noise) headed nothing and was left out of its own assessment. An error column is one by its name;
+    a sigma or a noise only beside the column it is of."""
+    from labharness.analysis import spread_column
+    assert spread_column(key, others + [key]) == spread

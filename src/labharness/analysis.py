@@ -54,9 +54,13 @@ TRACE_ROWS = 12           # a run's traces looked at: spread over its rows, the 
 CURVE_ROWS = 12           # an outer loop's curves looked at: spread over its values, the first and the last among them
 RISE = 2 * math.atanh(0.8)   # a tanh step's rise from 10 % to 90 % of its change, in its widths
 DB_UNITS = ("dB", "dBm", "dBc", "dBV", "dBW")
-# a column that is an uncertainty or a noise (q_loaded_err, R_err, sigma_x): never a sweep, never a report's headline
-SPREAD = re.compile(r"(^|[._ ])(err|errs|error|errors|sigma|std|stdev|stderr|unc|uncertainty|noise)($|[._ ])|"
-                    r"_(err|error|std|sigma|unc)$", re.I)
+# a column that is an uncertainty (q_loaded_err, R_err, std_x): never a sweep, a report's headline nor an assessment's
+# lead (spread_column)
+SPREAD = re.compile(r"(^|[._ ])(err|errs|error|errors|std|stdev|stderr|unc|uncertainty)($|[._ ])", re.I)
+# sigma and noise name a result as often as an uncertainty (a Hall conductivity sigma_xy, a noise thermometer's
+# V_noise, an amplifier's noise_temp): an uncertainty only beside the column it is of (sigma_x beside x, X_noise
+# beside X)
+SPREAD_OF = re.compile(r"^(?:sigma[._ ](?P<a>.+)|(?P<b>.+)[._ ](?:sigma|noise))$", re.I)
 PEAKS = ("lorentzian", "gaussian")
 LINES = PEAKS + ("double_lorentzian",)
 # what a pulse protocol (pulses.PROTOCOLS) shows along the axis it sweeps (told by its unit)
@@ -1871,6 +1875,18 @@ def _ratios(rows: List[Dict[str, Any]], measures: List[Dict[str, str]]) -> Dict[
 
 
 OWN_OUTPUT = "the lock-in's own output drove nothing"
+# a lock-in's own output that drives a sample is its sine out, by its amplitude (an SR860's amplitude, an MFLI's
+# output amplitude); never its sine out's DC offset nor an AUX output, which sit at 0 V while the sine out drives it
+SINE_OUT = re.compile(r"amplitude|\bampl\b|sine|slvl", re.I)
+NOT_SINE = re.compile(r"offset|\bdc\b|aux|bias", re.I)
+
+
+def sine_out(spec: Any) -> bool:
+    """Whether a lock-in card's drive is its own sine output's level, by its name and label (dark): an SR860's
+    'offset' (Sine out DC offset, 0 V) once said "the lock-in's own output drove nothing" of a sample it drove at
+    100 mV."""
+    words = "%s %s" % (getattr(spec, "name", ""), getattr(spec, "label", "") or "")
+    return getattr(spec, "unit", "") in ("V", "A") and bool(SINE_OUT.search(words)) and not NOT_SINE.search(words)
 
 
 def unexcited(key: str, shown: str, chain: bool) -> str:
@@ -1924,11 +1940,11 @@ def dark(gate: Any, axes: Sequence[Dict[str, str]], setup: Any, start: Any, chai
     source = ((chain.get("excitation") or {}).get("source") or "") if isinstance(chain, dict) else ""
     sources = [source] if source else []
     for name in dict.fromkeys(str(k).split(".")[0] for k in measured if "." in str(k)):
-        try:   # a lock-in's own output: its drives in volts or amperes (the sine out that drives the sample)
+        try:   # a lock-in's own output: its sine out's level, in volts or amperes (sine_out)
             inst = gate.lab.instruments[name]
             if inst.card.kind != "lock-in":
                 continue
-            sources += ["%s.%s" % (name, d.name) for d in inst.card.drives if d.unit in ("V", "A")]
+            sources += ["%s.%s" % (name, d.name) for d in inst.card.drives if sine_out(d)]
         except Exception:   # an instrument this lab no longer has
             continue
     for key in dict.fromkeys(sources):
@@ -2073,11 +2089,15 @@ def trip_of(meta: Dict[str, Any], swept: Iterable[str] = (), readbacks: Optional
             ) -> Optional[Dict[str, Any]]:
     """A run a guard stopped, decided here for every place that tells it (the next step, the assessment's first
     sentence, the report's plots): the drive that tripped and where (at), the reading past its guard, its value and
-    the guard's limit (numbers in the reading's base unit), whether it is a leakage (guard_of), and the swept setting
-    that took it there (by: the drive itself, or a setting whose read-back the guard reads; "" for none). Erik's
-    set-point sweep took tc.T_sample past laser.power's 20 K guard, as the run's card said it would, and was told
-    "check the device before going further". None for a run no guard stopped. swept: the run's swept columns and
-    the settings that moved with them; readbacks: {setting: its read-back} (card_readbacks)."""
+    the guard's limit (numbers in the reading's base unit), whether it is a leakage (guard_of), whether the guard
+    went blind (blind: it couldn't be read, or read no number, which is no reading past its limit and nothing a sweep
+    took there: a guard nobody can watch is the fault the gate stops for), the swept setting that took it there (by:
+    the drive itself, or a setting whose read-back the guard reads; "" for none) and whether the plan meant it to
+    (planned: a swept setting that is the guard's reading or drives it, planned past the guard's limit, as the run's
+    card says "at 22 K, laser.power's guard fails": gate.trips). Erik's set-point sweep took tc.T_sample past
+    laser.power's 20 K guard, as the run's card said it would, and was told "check the device before going further".
+    None for a run no guard stopped. swept: the run's swept columns and the settings that moved with them; readbacks:
+    {setting: its read-back} (card_readbacks)."""
     if meta.get("status") != "aborted":
         return None
     m = _TRIP.match(str(meta.get("reason") or ""))
@@ -2087,7 +2107,8 @@ def trip_of(meta: Dict[str, Any], swept: Iterable[str] = (), readbacks: Optional
     at = _quantity(at_text)
     out: Dict[str, Any] = {"drive": drive, "at": at[0] if at else None, "at_text": at_text, "detail": detail,
                            "reading": "", "value": None, "value_text": "", "limit": None, "limit_text": "",
-                           "unit": "", "leak": False, "by": "", "guard": "", "clip": ""}
+                           "unit": "", "leak": False, "blind": False, "by": "", "planned": False, "guard": "",
+                           "clip": ""}
     # past its limit; or held at it by the source's own limit (a compliance equal to the guard: gate._tripped)
     past = re.match(r"\|(\S+)\| = (.+?) > (.+)$", detail) or \
         re.match(r"\|(\S+)\| = ([^,]+), at (\S+) .*?the guard's (.+?):", detail)
@@ -2099,33 +2120,57 @@ def trip_of(meta: Dict[str, Any], swept: Iterable[str] = (), readbacks: Optional
                    unit=value[1] if value else "", clip=past.group(3) if clipped else "")
     else:   # a guard that couldn't be read, or read no number: what it was is said as the gate said it
         out["reading"] = (re.match(r"(\S+) (?:can't be read|reads )", detail) or re.match(r"(\S*)", "")).group(1)
+        out["blind"] = bool(out["reading"])
+    info = meta.get("guarding") if isinstance(meta.get("guarding"), dict) else {}
     if out["reading"]:
         drive_unit = at[1] if at else ""
-        info = meta.get("guarding") if isinstance(meta.get("guarding"), dict) else {}
         g = guard_of(out["reading"], {out["reading"]: dict({"drives": [drive], "drive_unit": drive_unit,
                                                             "unit": out["unit"]}, **(info.get(out["reading"]) or {}))})
         out["leak"] = g["leak"]
         out["guard"] = si(out["limit"], out["unit"]) if out["limit"] is not None else out["limit_text"]
+    if out["blind"] or not out["reading"]:   # nothing took a reading past its limit: no sweep reached the guard
+        return out
     rb = readbacks or {}
     swept = set(swept)
     out["by"] = drive if drive in swept or rb.get(drive) in swept else next(
-        (s for s in sorted(swept) if out["reading"] and rb.get(s) == out["reading"]), "")
+        (s for s in sorted(swept) if rb.get(s) == out["reading"]), "")
+    # the limit in the reading's own unit, as the lab's guard has it (the plan's values are in its settings' units)
+    kept = (info.get(out["reading"]) or {}).get("limit") if isinstance(info.get(out["reading"]), dict) else None
+    limit = float(kept) if _number(kept) else out["limit"]
+    cov = meta.get("coverage") if isinstance(meta.get("coverage"), dict) else {}
+    for s in sorted(swept):
+        planned = (cov.get(s) or {}).get("planned") if isinstance(cov.get(s), dict) else None
+        if (s == out["reading"] or rb.get(s) == out["reading"]) and limit is not None and \
+                isinstance(planned, list) and planned and all(_number(v) for v in planned) and \
+                max(abs(float(v)) for v in planned) > limit:
+            out["planned"] = True
     return out
 
 
 def _trip_next(t: Dict[str, Any]) -> str:
-    """The next step after a guard trip (trip_of): a leakage's is a device's (a jump in it can be breakdown); a guard
-    the run's own sweep reached says so, its points standing (never "check the device" for a thermometer the set-point
-    sweep warmed); any other asks what took the reading there."""
+    """The next step after a guard trip (trip_of): a guard that went blind is a fault to find before anything goes on
+    (one nobody can watch is what the gate stops for: never "the sweep reached its guard"); a leakage's is a device's
+    (a jump in it can be breakdown); a guard the run's own sweep reached says so, its points standing, and only one
+    the plan took there on purpose is no fault to look for (never "check the device" for a thermometer the set-point
+    sweep warmed; a coil's voltage on a current ramp, a quench, is a fault); any other asks what took the reading
+    there."""
     drive, reading = t["drive"], t["reading"]
+    if t.get("blind"):
+        return "%s tripped at %s: %s, and a guard nobody can watch stops what it guards: find out why %s gave no " \
+               "number (its sensor, cable or instrument) and check the device before going further." % (
+                   drive, t["at_text"], t["detail"], reading)
     if t["leak"] or not reading:
         return "%s tripped at %s (%s): check the device before going further%s." % (
             drive, t["at_text"], t["detail"], "; a jump in leakage can be breakdown" if t["leak"] else "")
     past = t["detail"]
-    if t["by"] == drive:
-        return "The sweep of %s reached its guard at %s (%s): the points before it stand, and %s goes no further " \
-               "than that while the guard holds; this is where the guard stops it, not a fault to look for." % (
-                   drive, t["at_text"], past, drive)
+    if t["by"] == drive and t.get("planned"):
+        return "The sweep of %s reached its guard at %s (%s), as its plan said it would: the points before it stand, " \
+               "and %s goes no further than that while the guard holds; this is where the guard stops it, not a " \
+               "fault to look for." % (drive, t["at_text"], past, drive)
+    if t["by"] == drive:   # nothing in the plan took the reading there: what did is still to be found
+        return "The sweep of %s reached its guard at %s (%s): the points before it stand; find out what took %s " \
+               "past its guard before going further, never a finer or further sweep through it." % (
+                   drive, t["at_text"], past, reading)
     if t["by"]:
         return "The sweep of %s took %s past %s's guard (%s), and %s went to safe: the points before it stand; to " \
                "measure beyond it, take that range with %s at safe, never a finer or further sweep through the " \
@@ -2134,14 +2179,16 @@ def _trip_next(t: Dict[str, Any]) -> str:
         drive, t["at_text"], past, reading)
 
 
-def cut_short(meta: Dict[str, Any], rows: Sequence[Dict[str, Any]], axis: Optional[Dict[str, str]]
-              ) -> Optional[Dict[str, Any]]:
+def cut_short(meta: Dict[str, Any], rows: Sequence[Dict[str, Any]], axis: Optional[Dict[str, str]],
+              outer: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
     """Whether a run ended before its plan did, decided here for the analysis and the reports: how (tripped, stopped,
     declined, failed), its points of those planned, and what it covered of its innermost swept axis against what was
     planned (the engine's coverage), the last value it reached; truncated when the sweep's planned range wasn't covered
     (or isn't known). A truncated sweep shows part of a curve, which a model fits as something it is not: Tomás's MR
     sweep stopped at 47 of 122 points "falls exponentially with magnet.B_actual ... by 1/e over 524 mT; measure ≥ 5 τ".
-    None for a run that finished."""
+    outer: the run's outer loop, whose last row alone is the sweep it was cut in (an earlier row that covered the
+    whole range left a map's half-measured last row "falls exponentially ... by 1/e over 632 mT"). None for a run
+    that finished."""
     if meta.get("status") != "aborted":
         return None
     reason = str(meta.get("reason") or "")
@@ -2152,7 +2199,13 @@ def cut_short(meta: Dict[str, Any], rows: Sequence[Dict[str, Any]], axis: Option
                            "planned": None, "last": None, "truncated": True}
     if axis is not None:
         key = axis["key"]
-        xs = [float(r[key]) for r in rows if _number(r.get(key))]
+        last = list(rows)
+        if outer is not None and rows:   # the rows of the outer loop's last value, as the run took them
+            k, at = len(rows), rows[-1].get(outer["key"])
+            while k > 0 and rows[k - 1].get(outer["key"]) == at:
+                k -= 1
+            last = list(rows[k:])
+        xs = [float(r[key]) for r in last if _number(r.get(key))]
         out.update(axis=key, unit=axis.get("unit", ""))
         if xs:
             out.update(covered=[min(xs), max(xs)], last=xs[-1])
@@ -2329,6 +2382,21 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
     return text
 
 
+def spread_column(key: str, keys: Iterable[str] = ()) -> bool:
+    """Whether a column is an uncertainty or a noise of another, decided here for the analysis' sweep and lead and for
+    every report's headline (results_tables, chart.not_a_headline): q_loaded_err, R_std; sigma_x or X_noise only
+    beside x or X (keys: the run's other columns), as sigma_xy is a Hall conductivity and V_noise a noise
+    thermometer's reading, results both (an imported σ_xy against B was left out of its own assessment)."""
+    name = str(key).rsplit(".", 1)[-1]
+    if SPREAD.search(name):
+        return True
+    m = SPREAD_OF.match(name)
+    if not m:
+        return False
+    of = (m.group("a") or m.group("b")).lower()
+    return any(str(k).rsplit(".", 1)[-1].lower() == of for k in keys if str(k) != str(key))
+
+
 def _swept_column(rows: List[Dict[str, Any]], measures: Sequence[Dict[str, str]]) -> Optional[Dict[str, str]]:
     """An imported table's column that steps one way in equal steps (to 1 %) from its first row to its last (a field
     from -2000 mT to 2000 mT in 41 steps of 100 mT, beside the date and time the file kept), beside other columns to
@@ -2343,7 +2411,7 @@ def _swept_column(rows: List[Dict[str, Any]], measures: Sequence[Dict[str, str]]
         return None
     for m in scalars:
         if m.get("unit") == "s" or re.sub(r"[^a-z_]", "", m["key"].rsplit(".", 1)[-1].lower()) in COUNTERS or \
-                SPREAD.search(m["key"].rsplit(".", 1)[-1]):   # an uncertainty that grows evenly is no sweep
+                spread_column(m["key"], [c["key"] for c in measures]):   # an uncertainty that grows evenly: no sweep
             continue
         values = [r.get(m["key"]) for r in rows]
         if len(values) < 6 or not all(_number(v) for v in values):
@@ -2425,9 +2493,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         "peaks": {k: max(abs(float(r[k])) for r in rows if _number(r.get(k))) for k in guards
                   if any(_number(r.get(k)) for r in rows)},
         "trip": trip_of(meta, swept_keys, readbacks),
-        "cut": cut_short(meta, rows, x_axis) if rows else None}
+        "cut": cut_short(meta, rows, x_axis, outer) if rows else None}
     cut = decided["cut"]
-    # a sweep cut short is no curve to fit a decay to (its protocol's own decay aside, in analyze_curve)
+    # a sweep cut short is no curve to fit a decay to (its protocol's own decay aside, in analyze_curve): an outer
+    # loop's last row, the one the run was cut in
     truncated = cut is not None and cut["truncated"]
 
     status, done, planned = meta.get("status"), meta.get("points", len(rows)), meta.get("planned_points")
@@ -2530,7 +2599,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             ys = [r.get(m["key"]) * factor if _number(r.get(m["key"])) else None for r in grows]
             s = analyze_curve(xs, ys, x_axis["key"], name, x_axis.get("unit", ""), unit, force, deadline, protocol,
                               models,   # an outer loop's last row is the cut; a held read-back's settling is no shape
-                              cut=truncated and k == len(items) - 1 and m["key"] not in held)
+                              cut=truncated and (outer is None or gval == rows[-1].get(outer["key"]))
+                              and m["key"] not in held)
             s["y"] = m["key"]
             if how:   # told in ohms; drawn over the reading as recorded
                 s["name"], s["chain"] = name, how
@@ -2589,6 +2659,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     quiet = ("flat", "steady")
     guarded = any(s["y"] in guards and s["kind"] not in quiet and rank.get(s["kind"], 0) >= 0 for s in series)
     lit_x = {s["y"] for s in series if s["kind"] not in quiet and rank.get(s["kind"], 0) >= 0}
+    columns = [m["key"] for m in measures] + [a["key"] for a in real_axes]   # what a sigma_x or an X_noise is of
 
     def quadrature(y: str) -> bool:
         """A lock-in's Y beside its X that shows a signal (lockin.Y, or an import's scan1.y beside scan1.x): it never
@@ -2608,7 +2679,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             2 if not still else 1 if not guard else 0
         # an uncertainty or noise column leads nothing it stands beside (Priya's import led with "q_loaded_err is
         # linear in p_vna_dbm", the reports' choosers likewise: chart.not_a_headline)
-        spread = bool(SPREAD.search(str(s["y"]).rsplit(".", 1)[-1]))
+        spread = spread_column(s["y"], columns)
         return (not spread, r >= 0, s["y"] not in parts, level, not quadrature(s["y"]), r, -k)
     primary = max(enumerate(series), key=lead)[1] if series else None
     if primary is not None and primary.get("group"):
@@ -2744,8 +2815,9 @@ def _guarded(flag: str, g: Dict[str, Any], axis: str) -> str:
     """A guard reading's flag without advice that takes the sweep further, worded by what the guard is (guard_of): a
     gate's breakdown was "under-resolved ...: use a step ≤ 62.5 mV between 11.31 V and 12.81 V" (docs: the reading
     that guards a sweep is never told to go further), and a thermometer's edge was "go no further without checking the
-    device". axis: what it guards where its drive isn't on record (a script's)."""
-    drive = g.get("drive") or axis
+    device". axis: what a leakage guards where its drive isn't on record (a gate's leakage guards the gate it sweeps);
+    any other guard's is said as the run's drives, never the swept axis (a thermometer "guards magnet.B")."""
+    drive = g.get("drive") or (axis if g.get("leak") else "the run's drives")
     within = g.get("within") or ""
     for pattern, leak, other in GUARDED:
         if pattern.search(flag):
@@ -2817,12 +2889,20 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
                "breakdown; never sweep through it finer or further." % (primary["y"], g["drive"] or primary["x"],
                                                                         what, clipped)
     # a guard at its limit (_guarded), whatever leads: a straight leakage up to its compliance was told "work within
-    # it, and go further only as far as the measurement needs", and a lock-in's line beside it "extend the range"
-    limit = next((g for g in (re.match(r"(\S+)(?: \([^)]*\))?: .*: at a limit \(.*\(it guards (\S+)\)$", i)
-                              for i in issues) if g), None)
-    if limit:
-        return "Check the device before going further: %s, which guards %s, sits at a limit (a compliance or a " \
-               "range), and a jump in leakage can be breakdown; never sweep further." % limit.groups()
+    # it, and go further only as far as the measurement needs", and a lock-in's line beside it "extend the range"; told
+    # by what the guard is (guard_of), never by its issue's words: a thermometer pinned at 20 K whose drive wasn't on
+    # record was "a jump in leakage can be breakdown"
+    at_limit = next((m for m in (re.match(r"(\S+)(?: \([^)]*\))?: .*: at a limit \(.*\(it guards ([^,)]+)", i)
+                                 for i in issues) if m), None)
+    if at_limit:
+        key, axis = at_limit.groups()
+        lg = guards.get(key) or guard_of(key, meta.get("guarding"))
+        if lg["leak"]:
+            return "Check the device before going further: %s, which guards %s, sits at a limit (a compliance or a " \
+                   "range), and a jump in leakage can be breakdown; never sweep further." % (key, lg["drive"] or axis)
+        return "%s, the %s that guards %s%s, sits at a limit (a range), so it may be larger still there: go no " \
+               "further while it reads out of range, never a finer or further sweep toward its limit." % (
+                   key, lg["noun"], lg["drive"] or "the run's drives", " (%s)" % lg["within"] if lg["within"] else "")
     # a line no shape tried tells (_unfollowed): what would help it, after what a run's rows say (re-centre, average
     # where the noise hides it), which only they can
     own = primary.get("unfollowed")
