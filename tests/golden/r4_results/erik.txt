@@ -1,4 +1,4 @@
-=== report.pdf, page 1
+=== report.pdf
 REPORT NV characterisation # runs, <day> Virtual Lab <day>, <time> SIMULATED DATA Shortened to fit # pages, as
 asked: each run's own report (report.pdf in its folder) and its data (run.h#) have the rest. # ± # GHz center
 #, cw_odmr_fine # ± # ns p time (the fit's first turn)… Runs # runs, <day> # Run Device Measured Points Key
@@ -12,20 +12,18 @@ double_lorentzian fit center #… ± # GHz FWHM #… ± # MHz depth #… ± # ce
 mw.frequency (GHz) counter.signal double_lorentzian fit counter.signal has two dips, at mw.frequency = # ± #
 GHz and # ± # GHz (# ± # MHz apart, centred at # ± # GHz; FWHM # MHz and # MHz; two Lorentzians, R² #) center
 #… ± # GHz FWHM #… ± # MHz depth #… ± # counts center #… ± # GHz FWHM #… ± # MHz depth #… ± # counts splitting
-# ± # MHz background # ± # counts Virtual Lab (simulated instruments) · made with Kelvin page # of #
-=== report.pdf, page 2
-counter.reference vs mw.frequency #… counter.reference (counts) #… mw.frequency (GHz) counter.reference does
-not depend on mw.frequency: # ± # counts (fluctuations # counts rms, point to point) mean # ± # counts noise
-(rms, point to point) # counts drift (slope) (# ± #)e-# counts/Hz #. rabi_lower_line <day>, <time> (# s) · #
-of # points counter.contrast oscillates with pg.tau at # ± # MHz (period # ns) (R² #); p time # ± # ns (the
-fit's first turn). All # points recorded. counter.contrast vs pg.tau #… counter.contrast #… pg.tau (µs)
-counter.contrast oscillation fit frequency # ± # MHz period # ± # ns half period # ± # ns p time (the fit's
-first turn) # ± # ns p /# time # ± # ns amplitude # ± # offset # ± # counter.signal vs pg.tau #…
-counter.signal (counts) #… pg.tau (µs) counter.signal varies non-monotonically: max # counts at pg.tau = # ns,
-min # counts at pg.tau = # µs maximum # counts at pg.tau # ns minimum # counts at pg.tau # µs What's next from
-the runs' suggestions cw_odmr_fine Set the microwave to a line's center (# ± # GHz or # ± # GHz) and run a
-Rabi there for its p pulse. rabi_lower_line Use the p time as the p pulse (and the p /# time for p /#), then
-run pulsed ODMR or Ramsey with it. Virtual Lab (simulated instruments) · made with Kelvin page # of #
+# ± # MHz background # ± # counts counter.reference vs mw.frequency #… counter.reference (counts) #…
+mw.frequency (GHz) counter.reference does not depend on mw.frequency: # ± # counts (fluctuations # counts rms,
+point to point) mean # ± # counts noise (rms, point to point) # counts drift (slope) (# ± #)e-# counts/Hz #.
+rabi_lower_line <day>, <time> (# s) · # of # points counter.contrast oscillates with pg.tau at # ± # MHz
+(period # ns) (R² #); p time # ± # ns (the fit's first turn). All # points recorded. counter.contrast vs
+pg.tau #… counter.contrast #… pg.tau (µs) counter.contrast oscillation fit frequency # ± # MHz period # ± # ns
+half period # ± # ns p time (the fit's first turn) # ± # ns p /# time # ± # ns amplitude # ± # offset # ± #
+counter.signal vs pg.tau #… counter.signal (counts) #… pg.tau (µs) counter.signal varies non-monotonically:
+max # counts at pg.tau = # ns, min # counts at pg.tau = # µs maximum # counts at pg.tau # ns minimum # counts
+at pg.tau # µs What's next from the runs' suggestions cw_odmr_fine Set the microwave to a line's center (# ± #
+GHz or # ± # GHz) and run a Rabi there for its p pulse. rabi_lower_line Use the p time as the p pulse (and the
+p /# time for p /#), then run pulsed ODMR or Ramsey with it.
 === report.pptx, slide 1
 Summary # runs, <day> NV characterisation # cw_odmr_fine (# of # points): counter.contrast has two dips, at
 mw.frequency = # ± # GHz and # ± # GHz (# ± # MHz apart, centred at # ± # GHz; FWHM # MHz and # MHz; two

@@ -1,4 +1,4 @@
-=== scan.pdf, page 1
+=== scan.pdf
 SCAN REPORT dirac_sweep General · # points · started by Kelvin's AI Virtual Lab <day>, <time> (# s) SIMULATED
 DATA # ± # V x#, kept fit “dirac_peak” Result lockin.X has a peak at smu.V = # ± # V (FWHM # ± # V ;
 lorentzian fit, R² #). All # points recorded; no problems found. Kept fit “dirac_peak” vs smu.V #… lockin.X
@@ -6,8 +6,6 @@ lorentzian fit, R² #). All # points recorded; no problems found. Kept fit “di
 residual rms # nV. Kept fit “dirac_peak” vs smu.V: lorentzian fit, kept by Kelvin's AI on <day>, <time> y#… ±
 # µV A # ± # µV x#… ± # V fwhm # ± # V residual rms # nV points # lockin.X vs smu.V #… lockin.X (µV) -#… smu.V
 (V) lockin.X lorentzian fit center # ± # V FWHM # ± # V height # ± # µV background # ± # µV signal / noise #
-Virtual Lab (simulated instruments) · made with Kelvin page # of #
-=== scan.pdf, page 2
 lockin.Y vs smu.V #… lockin.Y (µV) -#… smu.V (V) lockin.Y lorentzian fit lockin.Y has a peak at smu.V = # ± #
 V (FWHM # ± # V; lorentzian fit, R² #) center # ± # V FWHM # ± # V height # ± # µV background # ± # nV signal
 / noise # smu.I vs smu.V -# -#… smu.I (pA) -#… smu.V (V) smu.I linear fit smu.I is linear in smu.V: slope # ±
@@ -17,7 +15,7 @@ smu.I smu as found: V_range # V, V_autorange on, compliance_I # µA, nplc # PLC 
 Hz, tc # ms, sensitivity # V Also not at safe tc.setpoint # K; magnet.rate # T/min; vna.power -# dBm Approvals
 and alarms <time> Run plan dirac_sweep: # points, ~# s: approved (asked by Kelvin's AI) In the run's folder:
 run.h# (every point, trace and camera frame, every instrument setting at the start and the end, the plan and
-the fits in full (HDF#)). Virtual Lab (simulated instruments) · made with Kelvin page # of #
+the fits in full (HDF#)).
 === scan.pptx, slide 1
 SCAN REPORT dirac_sweep General · <day>, <time> (# s) · # points · started by Kelvin's AI # ± # V x#, kept fit
 “dirac_peak” # ± # V FWHM, lockin.X # ± # µV height, lockin.X lockin.X has a peak at smu.V = # ± # V (FWHM # ±

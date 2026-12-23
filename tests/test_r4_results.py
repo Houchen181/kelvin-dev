@@ -8,11 +8,13 @@ names; long labels, page fill, slide kickers, a kept fit's colour), then a regre
 (each docstring names its persona), then the round-3 journeys with their golden report snapshots (text extracted from
 the PDF and the PowerPoint, normalised; KELVIN_GOLDEN=write writes them again) whose every key number traces to the
 RunResult."""
+import difflib
 import itertools
 import json
 import os
 import re
 import textwrap
+import time
 import zlib
 import zipfile
 from pathlib import Path
@@ -576,6 +578,7 @@ def adeyemi_runs(rt):
     gate = ran(rt, "plan: gate_sweep_FA07\nsetup: {smu.output: on, lockin.amplitude: 0.1, lockin.frequency: 17.77, "
                    "lockin.tc: 0.1}\nsweep: {smu.V: {from: -5, to: 5, step: 0.2}}\nsettle: 0.5\n"
                    "measure: [lockin.X, lockin.Y, smu.I]\nafter: {smu.V: 0, smu.output: off, lockin.amplitude: 0}\n")
+    time.sleep(1.1)   # a later second: runs started in one are ordered by their names (MR_... before gate_...)
     mr = ran(rt, "plan: MR_at_Dirac_FA07\nsetup: {smu.output: on, smu.V: 1.5, lockin.amplitude: 0.1, magnet.rate: 0.5}\n"
                  "sweep: {magnet.B: {from: 0, to: 0.5, step: 0.05}}\nsettle: 1\n"
                  "measure: [lockin.X, lockin.Y, smu.I, magnet.B_actual, tc.T_sample]\n"
@@ -654,8 +657,18 @@ def normal(text):
 
 
 def snapshot(texts):
-    return "".join("=== %s, %s %d\n%s" % (name, "page" if name.endswith("pdf") else "slide", k, normal(t))
-                   for name, pages in texts.items() for k, t in enumerate(pages, 1))
+    """A PDF's pages as one text, each page's foot left out (where a page breaks follows how long each line of
+    simulated numbers came out); a deck slide by slide."""
+    out = []
+    for name, pages in texts.items():
+        if name.endswith("pdf"):
+            body = "\n".join("\n".join(line for line in page.split("\n")
+                                       if "made with Kelvin" not in line and not re.match(r"page \d+ of \d+$", line))
+                             for page in pages)
+            out.append("=== %s\n%s" % (name, normal(body)))
+        else:
+            out += ["=== %s, slide %d\n%s" % (name, k, normal(t)) for k, t in enumerate(pages, 1)]
+    return "".join(out)
 
 
 BRAND_RGB = b"0.106 0.212 0.365 rg"   # the key numbers' colour (pdf.BRAND), at 22 pt
@@ -708,4 +721,5 @@ def test_round_3_journeys_match_their_golden_reports_and_every_number_traces_to_
         path.write_text(got, encoding="utf-8", newline="\n")
     assert path.is_file(), "no snapshot for %s: KELVIN_GOLDEN=write makes it" % who
     want = path.read_text(encoding="utf-8")
-    assert got == want, "%s's reports changed from their snapshot (KELVIN_GOLDEN=write keeps the new one)" % who
+    assert got == want, "%s's reports changed from their snapshot (KELVIN_GOLDEN=write keeps the new one):\n%s" % (
+        who, "\n".join(difflib.unified_diff(want.splitlines(), got.splitlines(), "snapshot", "now", lineterm="")))

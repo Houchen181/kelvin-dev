@@ -1,4 +1,4 @@
-=== scan.pdf, page 1
+=== scan.pdf
 SCAN REPORT res#G_power_sweep General · # points · started by Kelvin's AI Virtual Lab <day>, <time> (# s)
 SIMULATED DATA Result vna.S# (vna.power = -# dBm) has a peak at frequency = # ± # GHz (# s ), but no
 Lorentzian, Gaussian or pair of Lorentzians on #^(dB/#) follows its shape (the closest, a gaussian, tells #%
@@ -15,11 +15,9 @@ around it, to tell vna.S# (last of #) vs frequency -# -# -# -# -# -# -# vna.S# (
 # ± # GHz vna.power = -# dBm — — — # ± # GHz Conditions Swept vna.power: -# dBm to -# dBm, step # dBm Set
 vna.f_start # GHz; vna.f_stop # GHz; vna.points #; vna.ifbw # kHz; vna.averages #; vna.rf on Measured vna.S#
 Also not at safe smu.compliance_I # µA; tc.setpoint # K; magnet.rate # T/min Left changed vna.power -# dBm ->
--# dBm Virtual Lab (simulated instruments) · made with Kelvin page # of #
-=== scan.pdf, page 2
-Approvals and alarms <time> Run plan res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI) In the
-run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and the end,
-the plan and the fits in full (HDF#)). Virtual Lab (simulated instruments) · made with Kelvin page # of #
+-# dBm Approvals and alarms <time> Run plan res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI)
+In the run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and
+the end, the plan and the fits in full (HDF#)).
 === scan.pptx, slide 1
 SCAN REPORT res#G_power_sweep General · <day>, <time> (# s) · # points · started by Kelvin's AI vna.S#
 (vna.power = -# dBm) has a peak at frequency = # ± # GHz (#σ), but no Lorentzian, Gaussian or pair of
