@@ -267,6 +267,20 @@ def test_an_expression_fits_parameters_have_the_units_its_form_fixes_also_on_a_d
         {"p0": "", "A": "", "x0": "Hz", "w": "Hz"}
 
 
+def test_a_form_linear_in_db_keeps_its_parameters_db(rt):
+    """Review: y's unit was dropped whenever it was dB, so a form linear in it lost the units it had: the report's kept
+    fit of 'c + A/(1 + ((x - x0)/w)**2)' on vna.S21 read 'c -40.02 ± 0.03' and 'A 24.94 ± 0.12', and a + b*x had no
+    dB/Hz slope. Only a form that can't be in dB (10*log10(...)) does without it."""
+    from labharness import units
+    assert units.model_units("a + b*x", ["a", "b"], "Hz", "dB") == {"a": "dB", "b": "dB/Hz"}
+    run = ran(rt, RES)
+    datatools.fit_run(rt, run, "c + A/(1 + ((x - x0)/w)**2)", y="vna.S21", row=0, name="own_lor",
+                      start={"c": -15, "A": -25, "x0": 4e9, "w": 2e5})
+    (table,) = [t for t in rt._collector().run(run, []).results if t.title.startswith("Kept fit")]
+    shown = dict((r[0], r[1]) for r in table.rows)
+    assert shown["c"].endswith(" dB") and shown["A"].endswith(" dB") and shown["x0"].endswith("Hz"), table.rows
+
+
 # ------------------------------------------------------------------ F086, F114, F120, F123, F125: labels and units
 
 GATE = ("plan: gate\nsetup: {lockin.amplitude: 0.05, smu.output: on}\nsweep: {smu.V: {from: 0, to: 3, points: 61}}\n"
