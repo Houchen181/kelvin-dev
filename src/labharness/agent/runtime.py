@@ -4994,7 +4994,7 @@ class LabRuntime:
                 stays.append("%s %s (was %s)" % (key, spec.show(value), spec.show(before)))
             except (KeyError, ValueError):
                 continue
-        said = ["still at the safe values Hands on the sample set (set again what the next measurement needs): %s"
+        said = ["Still at safe after Hands on the sample (set again what your next measurement needs): %s"
                 % ", ".join(stays)] if stays else []
         return said + self._write_caps(by)
 

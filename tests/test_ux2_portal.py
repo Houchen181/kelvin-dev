@@ -168,3 +168,21 @@ console.log(JSON.stringify({ on: on.textContent, off: off.textContent, label: sw
     assert out["on"].index(said) < out["on"].index("Output off")   # above the outputs it could be taken for
     assert said not in out["off"] and "Off: no commands, readings or alarms." in out["off"]
     assert out["label"] == "Kelvin's connection to smu" and out["checked"] == "true"
+
+
+# ------------------------------------------------------------------ F081: the unlock's words
+
+def test_the_unlock_says_what_stays_at_safe_in_a_sentence(tmp_path):
+    """Jordan (F081): the unlock's toast read "Unlocked. still at the safe values Hands on the sample set (set again
+    what the next measurement needs): smu Compliance 1 nA (was 100 µA), ..." (whether to restore them is the lab
+    owner's to decide: only the words changed)."""
+    rt = runtime(tmp_path)
+    try:
+        rt.hands_on("Jordan")
+        said = rt.hands_off("Jordan")[0]
+    finally:
+        rt.close_instruments(5)
+    assert said == ("Still at safe after Hands on the sample (set again what your next measurement needs): "
+                    "smu.compliance_I 1 nA (was 100 µA), vna.power -90 dBm (was -30 dBm)"), said
+    # the toast puts it after "Unlocked.", as the Lab panel names the settings
+    assert 'toast("Unlocked." + (r.lines.length ? " " + asInPanel(r.lines.join("; ")) : ""));' in JS
