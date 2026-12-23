@@ -117,16 +117,18 @@ def result(r: Dict[str, Any]) -> str:
 _NUMBER = r"[-+]?\d+(?:\.\d+)?"
 _UNIT = r"(?: ([^\s,;:()]+))?"
 _PM = re.compile(r"\((%s) ± (%s)\)e([-+]?\d+)%s|(%s) ± (%s)%s" % (_NUMBER, _NUMBER, _UNIT, _NUMBER, _NUMBER, _UNIT))
-_PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
-_BASE = ("V", "A", "Ω", "Hz", "T", "K", "s", "W", "F")
+_BASE = ("V", "A", "Ω", "Hz", "T", "K", "s", "W", "F")   # the units cards.si gives prefixes, as tables show them
 
 
 def _unprefixed(unit: str) -> Tuple[float, str]:
     """(1e9, "Ω") for "GΩ": the prefix a sentence's number was written with, taken off so the number is shown as a
-    table shows it (R = 1000 ± 30 GΩ is 1.00 ± 0.03 TΩ); on a compound unit, its numerator's (pA/V)."""
+    table shows it (R = 1000 ± 30 GΩ is 1.00 ± 0.03 TΩ); on a compound unit, its numerator's (pA/V). The prefix is
+    read as every unit is (units.split), so a report and the notebook's number check read "TΩ" alike."""
+    from ..units import _name, split
     top, slash, rest = unit.partition("/")
-    if len(top) > 1 and top[0] in _PREFIX and top[1:] in _BASE:
-        return _PREFIX[top[0]], top[1:] + slash + rest
+    parts = split(_name(top)) if len(top) > 1 else None
+    if parts is not None and parts[0] and parts[1] in _BASE:
+        return 10.0 ** parts[0], parts[1] + slash + rest
     return 1.0, unit
 
 

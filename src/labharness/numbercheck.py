@@ -5,7 +5,9 @@ A number matches a record's value when it rounds to it as written ("1.5 K" match
 ("50 mV" matches 0.05 V), and in the same unit when the record says its own ("50 mV" never matches 50 V; a record's
 value without a unit matches any, in SI; as written only a number of an expression on named columns: "10 mm" matches a
 fit's "(stage_position_mm - 10) * 6.6713", never a count of 10 points). Both ends of a range ("1.5-9.9 kOhm", "2 mm-4
-mm") and an uncertainty ("4.2 ± 0.1 K") are checked. Compound units are read whole ("59100 cm²/(V·s)" is
+mm", "from 3.998 to 4.002 GHz") and an uncertainty ("4.2 ± 0.1 K") are checked; a span ("over 4 MHz") against the
+ends of a sweep the records hold. Units are read as units.py reads them, so Kelvin's own spellings pass ("1.008 TΩ",
+"cm^2/(V s)"); compound units are read whole ("59100 cm²/(V·s)" is
 5.91 m²/(V·s), never 59100 cm), a fit's "units" beside its "values" and "errors", and femto too ("513 fs"). A value
 matches by its rounding alone, with no floor: 0.004 ps once matched any 0 the records held (Kenji and Mei, 2026-12-22).
 A whole number's trailing zeros are its rounding after three figures (59100 is 591 hundreds) and in an uncertainty
@@ -20,26 +22,31 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-PREFIX = {"f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9}
-UNITS = ("V", "A", "K", "T", "Hz", "W", "s", "Ω", "Ohm", "ohm", "F", "H", "m", "eV", "dB", "dBm", "rad", "deg", "Pa",
-         "bar", "mbar", "Torr", "S", "G", "Oe")
+# units the number check knows that take no SI prefix here; the rest are read as every unit is (units.split, units.parse:
+# 1.008 TΩ, cm^2/(V s)), so a number Kelvin's own reports print reads the same here (Adeyemi, Mei: 0.3.60)
+OWN_UNITS = ("dB", "dBm", "rad", "deg", "bar", "mbar", "Torr", "%", "°", "°C")
 SAME_UNIT = {"Ω": "Ohm", "ohm": "Ohm", "°": "deg"}
 _NUM = r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
-# a unit, compound too: cm²/(V·s), cm⁻², F/m2, cm2/Vs, m^-3 (a bare power only on a length: 5 V-3 V is no V⁻³, nor
-# 1 kOhm-3 kOhm Ohm⁻³; and never a range's next end: 2 mm-4 mm is no mm⁻⁴)
+# a unit, compound too: cm²/(V·s), cm^2/(V s), cm⁻², F/m2, cm2/Vs, m^-3 (a bare power only on a length: 5 V-3 V is no
+# V⁻³, nor 1 kOhm-3 kOhm Ohm⁻³; and never a range's next end: 2 mm-4 mm is no mm⁻⁴)
 _SYM = r"[a-zA-Zµμ°Ω%]+"
 _LENGTH = r"(?:(?<=[^a-zA-Zµμ°Ω%][fpnuµμcmkMG]m)|(?<=[^a-zA-Zµμ°Ω%]m))"   # just after m, cm, mm, µm, nm...
 _BARE_POW = r"-?[1-4](?!\d|[.,]\d|\s*[fpnuµμcmkMG]?m(?![a-zA-Zµμ°Ω%]))"
 _POW = r"(?:\^[-−]?\d|[⁻]?[¹²³⁴⁰]+|%s%s)" % (_LENGTH, _BARE_POW)
 _FACTOR = _SYM + _POW + "?"
-_UNIT_BODY = r"%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:[·⋅*]%s)*\)|%s(?:[·⋅*]%s)*))?" % ((_FACTOR,) * 6)
+# units side by side in brackets are a product, as SI writes them: (V s) is V·s
+_UNIT_BODY = r"%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:(?:[·⋅*]|\s+)%s)*\)|%s(?:[·⋅*]%s)*))?" % ((_FACTOR,) * 6)
 _UNIT = r"((?:%s)?)" % _UNIT_BODY
 _SUP = str.maketrans("⁻¹²³⁴⁰−", "-12340-")
 NUMBER = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")(?:\s*[×x]\s*10\^?([-+−]?\d+))?"
                     r"(?:\s*(±|\+/-)\s*(" + _NUM + r"))?\s*" + _UNIT)
 # a range, its unit after its second end: the number after the hyphen was never looked at, and the first was checked
-# without its unit
-RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|\.\.)\s*(" + _NUM + r")\s*" + _UNIT)
+# without its unit; in words too: "from 3.998 to 4.002 GHz" (Priya's "not found: 3.998 to")
+RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|\.\.|\s+to\s+)\s*([-+−]?" + _NUM + r")\s*" +
+                   _UNIT)
+# a span: "over 4 MHz", "across 2 V", "a span of 4 MHz": the difference of a sweep's ends, not either end
+SPAN_WORDS = re.compile(r"\b(?:over|across|spanning|span of|width of|range of)\s+(" + _NUM + r")\s*" + _UNIT, re.I)
+_ENDS = (("from", "to"), ("start", "stop"), ("lo", "hi"), ("min", "max"), ("first", "last"), ("low", "high"))
 # a range with its unit at each end: "2 mm-4 mm", "1 kOhm-3 kOhm" (read as mm⁻⁴ and Ohm⁻³, the second end unread)
 SPAN = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(" + _UNIT_BODY + r")\s*(?:-|–|—|\.\.)\s*(" + _NUM +
                   r")\s*" + _UNIT)
@@ -64,19 +71,20 @@ def _float(text: str) -> float:
 
 
 def _simple(unit: str) -> Tuple[bool, float, Optional[str]]:
-    if unit in UNITS or unit in ("%", "°", "°C"):
+    """(known, SI scale, the unit without its prefix) of one unit, read as units.py reads it (TΩ is 1e12 Ω)."""
+    from .units import _name, split
+    if unit in OWN_UNITS:
         return True, 1.0, SAME_UNIT.get(unit, unit)
-    if len(unit) > 1 and unit[0] in PREFIX and unit[1:] in UNITS:
-        return True, PREFIX[unit[0]], SAME_UNIT.get(unit[1:], unit[1:])
-    if unit == "cm":
-        return True, 1e-2, "m"
+    parts = split(_name(unit)) if unit else None
+    if parts is not None:
+        return True, 10.0 ** parts[0], SAME_UNIT.get(parts[1], parts[1])
     return False, 1.0, None
 
 
 def _factors(text: str, power: int, dims: Dict[str, int]) -> Optional[float]:
     """The SI scale of a product of units ("V·s", "cm²", "Vs"), each power added to dims; None: not all known."""
     scale = 1.0
-    for part in re.split(r"[·⋅*]", text.strip("()")):
+    for part in re.split(r"[·⋅*]|\s+", text.strip("()").strip()):
         m = re.fullmatch(r"(%s)(%s)?" % (_SYM, _POW.replace(_LENGTH, "")), part)
         if not m:
             return None
@@ -129,12 +137,23 @@ def _step(raw: str, figures: int = 3) -> float:
     return 0.5 * 10.0 ** (-len(raw.split(".")[1]))
 
 
-def numbers_in(text: str, counts: bool = True) -> List[Found]:
+def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = None) -> List[Found]:
     """(as written, value, its SI scale, its rounding, its unit without prefix or None) of each number worth checking
     in text (counts: leave out small whole numbers without a unit, which count things): both ends of a range, and an
-    uncertainty after ±, each in the unit written after them."""
+    uncertainty after ±, each in the unit written after them. spans: given, a span ("over 4 MHz") goes there, to be
+    checked against the ends of a sweep, not as a value."""
     out: List[Found] = []
     clean = SKIP.sub(lambda m: " " * len(m.group(0)), str(text or ""))
+    if spans is not None:
+        mine: List[Found] = []
+
+        def spanned(m: "re.Match[str]") -> str:
+            raw, unit = m.group(1), m.group(2) or ""
+            known, scale, base = unit_of(unit)
+            mine.append(("%s %s" % (raw, unit) if unit else raw, _float(raw), scale, _step(raw), base))
+            return " " * len(m.group(0))
+        clean = SPAN_WORDS.sub(spanned, clean)
+        spans.extend(mine)
 
     def add(written: str, raw: str, exp: Optional[str], unit: str, err: str = "") -> None:
         try:   # an uncertainty rounds at one figure; a value written with one, where it does
@@ -273,6 +292,49 @@ def expression_numbers(record: Any) -> List[float]:
     return out
 
 
+_TEXT_END = re.compile(r"([\w.]*?)(from|start|lo|min|first|low)\s*:\s*([-+]?" + _NUM + r")(?:[ \t]*" + _UNIT + ")?")
+
+
+def span_values(record: Any) -> List[Tuple[float, Optional[str]]]:
+    """The spans a record holds, in SI with their unit (None: not said): the difference of a sweep's two ends ({from,
+    to}, start and stop, vna.f_start and vna.f_stop, lo and hi, min and max), in its fields or written in a plan's
+    text. Only a span written as one ("over 4 MHz") is checked against these."""
+    out: List[Tuple[float, Optional[str]]] = []
+    ends = dict(_ENDS)
+
+    def number(x: Any) -> bool:
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
+
+    def walk(v: Any, unit: Tuple[bool, float, Optional[str]]) -> None:
+        if isinstance(v, dict):
+            said = v.get("unit")
+            here = unit_of(said) if isinstance(said, str) and said else unit
+            for k, x in v.items():
+                for a, b in ends.items():
+                    other = str(k)[:-len(a)] + b if str(k).endswith(a) else None
+                    if other is not None and number(x) and number(v.get(other)):
+                        out.append((abs(float(v[other]) - float(x)) * here[1], here[2]))
+                walk(x, here)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x, unit)
+        elif isinstance(v, str) and len(v) < 200000:
+            for m in _TEXT_END.finditer(v):
+                head, a = m.group(1), m.group(2)
+                far = re.search(r"(?<![\w.])%s%s\s*:\s*([-+]?%s)(?:[ \t]*%s)?" % (re.escape(head), ends[a], _NUM, _UNIT),
+                                v)
+                if far is None:
+                    continue
+                one, other = unit_of(m.group(4) or ""), unit_of(far.group(2) or "")
+                try:
+                    out.append((abs(_float(far.group(1)) * other[1] - _float(m.group(3)) * one[1]),
+                                one[2] if one[0] else other[2] if other[0] else None))
+                except (ValueError, OverflowError):
+                    pass
+    walk(record, (False, 1.0, None))
+    return out
+
+
 def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     """{"checked": how many numbers, "found": [as written], "missing": [as written: no cited record holds it]}."""
     records = list(records)
@@ -283,7 +345,16 @@ def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     written_as = sorted(set(expression_numbers(records)))
     found: List[str] = []
     missing: List[str] = []
-    for written, v, scale, step, base in numbers_in(text):
+    spans: List[Found] = []
+    numbers = numbers_in(text, spans=spans)
+    widths = span_values(records)
+    for written, v, scale, step, base in spans:   # "over 4 MHz": a sweep's span, or a value the records hold
+        target, tol = v * scale, abs(step * scale) * (1 + 1e-9)
+        ok = any(abs(w - target) <= tol and (base is None or u is None or u == base) for w, u in widths) or any(
+            abs(abs(x) - target) <= tol and (base is None or None in units[x] or base in units[x])
+            for x in _near(values, target, tol) + _near(values, -target, tol))
+        (found if ok else missing).append(written)
+    for written, v, scale, step, base in numbers:
         target = v * scale
         tol = abs(step * scale) * (1 + 1e-9)   # its rounding alone: a floor let 0.004 ps match any 0
 
