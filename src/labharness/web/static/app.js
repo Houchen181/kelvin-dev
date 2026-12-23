@@ -1237,6 +1237,7 @@
     $("runpane").hidden = !RUNS.open;
     $("toggle-runs").setAttribute("aria-pressed", String(RUNS.open));
     $("toggle-runs").classList.toggle("on", RUNS.open);
+    if (RUNS.open) ROOM.underEd = false;   // back: nothing for the editor's × to bring back
     if (RUNS.open && !was) showView(RUNS.view);   // opened: its lists as they are now
     fitLayout();
     seqSight();
@@ -1638,7 +1639,8 @@
   // when each pane was last looked at (opened, or a press or the focus inside it), as a count that only grows; the
   // panes open at the last layout; whether the window is still changing size (wait); and whether the pane opening now
   // was asked for by the person or a waiting request (asked: paneShow)
-  const LOOK = {}, ROOM = { looks: 0, shown: [], wait: false, timer: 0, away: null, asked: false };
+  // underEd: Runs was put away while the scan editor was open (closeEditor brings it back)
+  const LOOK = {}, ROOM = { looks: 0, shown: [], wait: false, timer: 0, away: null, asked: false, underEd: false };
   const look = (id) => { LOOK[id] = ++ROOM.looks; };
   const byLook = (ids) => [...ids].sort((a, b) => (LOOK[a] || 0) - (LOOK[b] || 0));   // least recently looked at first
   // the pane being typed in: the one that holds the focus in a field
@@ -1701,6 +1703,7 @@
     const away = byLook(open.filter((id) => id !== typing))[0];
     if (open.length > 1 && !FULL.length && !ROOM.wait && !document.hidden && ROOM.away !== away &&
         sum(open.map(least)) > paneRoom()) {
+      if (away === "runpane" && ED.open) ROOM.underEd = true;   // the scan editor's × gives it its place back
       ROOM.away = away;   // once: a toggle that kept it open would come back here
       try { TOGGLE[away](false); } finally { ROOM.away = null; }
       return;
@@ -7100,10 +7103,14 @@
     await edSave(false);
     return !edDirty();   // a refusal keeps it open, said under it
   }
-  // ×: the editor closes; with changes, once the person has said what becomes of them
+  // ×: the editor closes; with changes, once the person has said what becomes of them. Runs, put away while it was open
+  // (it takes Runs' place where both don't fit), comes back where it now fits: the editor's × seemed to close Runs
   async function closeEditor() {
     if (edDirty() && !(await edLeave())) return;
+    const back = ROOM.underEd;
+    ROOM.underEd = false;
     toggleEditor(false);
+    if (back && !RUNS.open && fitsBeside("runpane")) toggleRuns(true);
   }
   // what a box holds: a number when it is one, else the text as typed (the check says what is wrong), empty: none
   const edParse = (s) => { const t = String(s).trim(); if (t === "") return null; const x = Number(t); return isFinite(x) ? x : t; };

@@ -78,3 +78,36 @@ console.log(JSON.stringify(out));
     # noticeEnded shows it by the rule a run that starts follows: never a pane put away for it
     ended = _between(JS, "  function noticeEnded(runId, plan) {", "  // a run the page hears of by itself")
     assert "showNewRun(runId, plan);" in ended and "paneShow" not in ended and "toggleRuns" not in ended
+
+
+# ------------------------------------------------------------------ F024, F047: the editor's x gives Runs its place back
+
+@needs_node
+def test_the_scan_editors_x_brings_back_the_runs_pane_it_took_the_place_of(tmp_path):
+    """Jordan (F024, F047): where Runs and the scan editor don't both fit, the editor (and the Lab panel with an
+    approval card) took Runs' place; closing the editor then left Runs closed ("closing the scan editor closed the whole
+    Runs pane"), so the run just approved was out of sight. The x now brings Runs back where it fits; Runs the person
+    opened or closed meanwhile is left as they left it."""
+    code = _between(JS, "  async function closeEditor() {", "  // what a box holds: a number when it is one")
+    out = _node(tmp_path, """
+const ROOM = { underEd: false }, RUNS = { open: false }, did = [];
+let room = true;
+""" + _scope(code, {"ROOM": "ROOM", "RUNS": "RUNS", "edDirty": "() => false", "edLeave": "async () => true",
+                    "toggleEditor": "(on) => did.push('editor ' + on)",
+                    "fitsBeside": "(id) => room",
+                    "toggleRuns": "(on) => { RUNS.open = on; did.push('runs ' + on); }"}, ["closeEditor"]) + """
+const out = [];
+const close = async () => { did.length = 0; await k.closeEditor(); out.push(did.slice()); };
+ROOM.underEd = true; await close();                     // put away for the editor: back
+RUNS.open = false; await close();                       // nothing put away since: the x closes the editor alone
+ROOM.underEd = true; room = false; await close();       // no room beside what is open now: it waits for its button
+out.push(ROOM.underEd);
+console.log(JSON.stringify(out));
+""")
+    assert out[0] == ["editor false", "runs true"]
+    assert out[1] == ["editor false"] and out[2] == ["editor false"] and out[3] is False
+    fit = _between(JS, "  function fitLayout() {", "  // a pane's left edge, dragged")
+    assert 'if (away === "runpane" && ED.open) ROOM.underEd = true;' in fit
+    assert fit.index("ROOM.underEd = true;") < fit.index("try { TOGGLE[away](false); }")
+    assert "if (RUNS.open) ROOM.underEd = false;" in _between(JS, "  function toggleRuns(open) {", "  // a run asked for")
+    assert "(its × gives Runs its place back, where it fits)" in (DOCS / "portal.md").read_text(encoding="utf-8")
