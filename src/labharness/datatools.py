@@ -228,11 +228,11 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
         trace_y = (y or "").strip() in src.traces or (row is not None and not y and src.traces)
         if trace_y:
             yn = (y or "").strip() or src.traces[0]
-            xv, yv, xu, yu, r = src.trace(yn, row)
+            xv, yv, xu, yu0, r = src.trace(yn, row)
             row = r   # kept with the fit: the point whose trace it was
             xn = "frequency" if xu == "Hz" else "x"
             xv, xu = _in_unit(xv, xu, x_unit, xn, notes)
-            yv, yu = _in_unit(yv, yu, y_unit, yn, notes)
+            yv, yu = _in_unit(yv, yu0, y_unit, yn, notes)
             ph = src.trace(phase, r)[1] if phase else None
             pu = src.units.get(phase, "") if phase else ""
             mask = np.ones(xv.size, dtype=bool)
@@ -260,6 +260,10 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
             else:
                 ph, pu = None, ""
             columns = list(src.table.numbers)
+        if isinstance(sig, (int, float)) and not isinstance(sig, bool):
+            # one number is in y's own unit too, as a column or an expression is (and as all were in 0.3.59): left as
+            # it was, a kOhm column's 0.0004 fitted in Ohm read reduced chi-squared 5.06e+05, "0.0004" 0.506
+            sig = _in_unit(float(sig), yu0, yu, "sigma", [])[0]
         if x_range:
             lo, hi = (list(x_range) + [None, None])[:2]
             with np.errstate(invalid="ignore"):

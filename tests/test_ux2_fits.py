@@ -69,6 +69,18 @@ def test_fit_run_converts_a_columns_values_to_the_units_asked(rt, tmp_path):
     assert "b / 1000 has no unit of its own: its values are taken to be in T as they are" in text, text
 
 
+def test_a_sigma_given_as_a_number_is_in_ys_own_unit_as_one_given_as_text(rt, tmp_path):
+    """The review: with y_unit 'Ohm' on a kOhm column, sigma "0.0004" was converted with y (reduced chi-squared 0.506)
+    and sigma 0.0004 was not (5.06e+05, its errors 700 times too small). In 0.3.59 both were in the column's unit."""
+    run = imported(rt, tmp_path, "mr_juelich.csv", MR_LOG)
+    reds = []
+    for sigma in (0.0004, "0.0004"):
+        _, text = datatools.fit_run(rt, run, "quadratic", x="b", y="mr_juelich.r", x_unit="T", y_unit="Ohm",
+                                    sigma=sigma, keep=False)
+        reds.append(float(re.search(r"\(reduced ([\d.e+-]+)\)", text).group(1)))
+    assert reds[0] == pytest.approx(reds[1]) and reds[0] < 2, reds
+
+
 def test_a_fit_kept_in_converted_units_is_drawn_on_its_column_in_its_own(rt, tmp_path):
     """The fit kept in T and Ω, drawn over the column in mT and kOhm (plot_runs with fit), lies over the points: in
     the column's own units again, not 1000 times off."""
