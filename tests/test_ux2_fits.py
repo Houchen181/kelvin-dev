@@ -83,3 +83,21 @@ def test_a_fit_kept_in_converted_units_is_drawn_on_its_column_in_its_own(rt, tmp
     assert abs(fy.min() - 2.76) < 0.001 and abs(fy.max() - 2.76 * 1.26) < 0.002, (fy.min(), fy.max())
     _, text = datatools.plot_runs(rt, [{"run": run, "x": "b", "y": "mr_juelich.r", "fit": "MR_relative"}])
     assert "failed" not in text, text
+
+# ------------------------------------------------------------------ F090: residuals under their points
+
+
+def test_a_fits_residuals_sit_under_its_points():
+    """Ngozi's quadratic on the Jülich MR: the main panel's x = -2 tick at about px 46, the residual panel's at 68,
+    x = 0 at 488 and 499. Each panel took its left margin from its own y labels (2.95 against -0.5)."""
+    from labharness import plotting
+    from labharness.reports.chart import AXIS
+    b = np.arange(-2000.0, 2001.0, 100.0)
+    r = 2759.9 * (1 + 0.065 * (b / 1000) ** 2) + 0.4 * np.sin(7 * np.arange(b.size))
+    result = fitting.fit(fitting.MODELS["quadratic"](), b, r, x_unit="mT", y_unit="Ohm")
+    ops, _ = plotting.layout(plotting.fit_figure(result, fitting.curve(fitting.MODELS["quadratic"](), result), "B",
+                                                 "R"))
+    # each panel's y axis: the long vertical line at its plot's left edge
+    lefts = [op[1][0][0] for op in ops if op[0] == "line" and op[2] == AXIS and len(op[1]) == 2 and
+             op[1][0][0] == op[1][1][0] and abs(op[1][1][1] - op[1][0][1]) > 40]
+    assert len(lefts) == 2 and lefts[0] == lefts[1], lefts
