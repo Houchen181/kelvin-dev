@@ -59,3 +59,41 @@ def test_a_card_a_script_raises_as_it_runs_names_the_script_its_run_and_what_it_
     assert raw_card.items[0].startswith("beyond.py (run %s) sends 'SOUR:VOLT 9' as it runs, beyond what its run's "
                                         "card approved (smu.V " % report.run_id), raw_card.items
     assert "smu.V 800 mV → 9 V" in raw_card.items[1], raw_card.items   # the change itself, as ever
+
+
+# ------------------------------------------------------------------ F097: a refusal's lines, numbered as queue_show
+
+def queue_runtime(tmp_path, answers=()):
+    pytest.importorskip("mcp")
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover(list(answers)), tmp_path / "data", None)
+    rt.auto_report = "off"
+    return rt
+
+
+ZERO_FIELD = """plan: R_zero_field_12K
+setup: {smu.V: 0, lockin.amplitude: 0.01}
+time: {every: 5, for: 30}
+measure: [lockin.X, tc.T_sample]"""
+
+
+def test_a_queue_refusal_says_each_line_once_and_numbers_items_as_queue_show_does(tmp_path):
+    """Tomás's case (F097): with the field held at 583.7 mT, queue_start answered 'interlock: magnet.B needs
+    tc.T_sample < 10, but it would be at 583.7 mT while tc.T_sample is at 12 K (#1 stabilize at 12 K sets ...)' twice,
+    and called the 12 K step #1, its place among the waiting items, where queue_show called it #11."""
+    rt = queue_runtime(tmp_path, [True] * 3)
+    rt.queue_add("step: a moment\nwait: 1")
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(60)
+    assert "1. [done] step a moment" in rt.queue_show()
+    assert rt.set("magnet", "B", 0.5).startswith("magnet.B 0 T → 500 mT")   # held up, as a stopped sweep left it
+    rt.queue_add("step: stabilize at 12 K\nset: {tc.heater_range: medium, tc.setpoint: 12}")
+    rt.queue_add(ZERO_FIELD)
+    said = rt.queue_start()
+    line = ("interlock: magnet.B needs tc.T_sample < 10, but it would be at 500 mT while tc.T_sample is at 12 K "
+            "(#2 stabilize at 12 K sets tc.setpoint to 12 K)")
+    assert said.startswith("the queue did not start") and line in said, said
+    assert said.count("interlock: magnet.B needs") == 1, said
+    assert "2. [waiting] step stabilize at 12 K" in rt.queue_show()

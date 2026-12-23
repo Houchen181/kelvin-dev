@@ -5974,7 +5974,8 @@ class LabRuntime:
             found = techniques.driving(self.lab, plan)
             if found:
                 keys += [k for k in found if k not in keys]
-                lines += ["#%d %s: %s" % (n, item.name, line) for line in techniques.lines(self.gate, plan)]
+                lines += ["#%d %s: %s" % (self._place(n, item), item.name, line)
+                          for line in techniques.lines(self.gate, plan)]
         return keys, lines
 
     def _queue_later(self, items: List[Item]) -> List[str]:
@@ -5999,9 +6000,17 @@ class LabRuntime:
             used.update(keys)
         return later
 
+    def _place(self, n: int, item: Item) -> int:
+        """An item's place in the queue, as queue_show numbers it (the copies a start works on keep their ids); n, its
+        place among those, for one that isn't there: a refusal once named the 11th item #1, its place among the
+        waiting ones (Tomás, 2026-12-22)."""
+        return next((k for k, i in enumerate(list(self.queue.items), 1) if i.id == item.id), n)
+
     def _item_line(self, n: int, item: Item, text: Any = None, cache: Optional[Dict[Any, Any]] = None) -> str:
-        """A queue item by its place and name ("#2 gate_sweep"), with what is said of it (text), as the viewer of this
-        thread may read it: an item of unshared work it may not see goes unnamed."""
+        """A queue item by its place in the queue and name ("#2 gate_sweep"; n: its place among these items, for one
+        that isn't in the queue), with what is said of it (text), as the viewer of this thread may read it: an item of
+        unshared work it may not see goes unnamed."""
+        n = self._place(n, item)
         if self.may_see(item.whose(), cache):
             return "#%d %s" % (n, item.name) + (": %s" % text if text is not None else "")
         unnamed = "#%d (an item of unshared work)" % n
@@ -6033,9 +6042,13 @@ class LabRuntime:
         for n, item in enumerate(items, 1):
             who = self._item_line(n, item)
             if item.kind == "plan":
-                out += self.engine.interlock_problems(self._plan(item.text), state, who)
+                found = self.engine.interlock_problems(self._plan(item.text), state, who)
             elif item.kind == "step":
-                out += self.engine.interlock_problems(None, state, who, sets=load_step(item.text).sets)
+                found = self.engine.interlock_problems(None, state, who, sets=load_step(item.text).sets)
+            else:
+                continue
+            # once each: a field held up from before met by a warm-up step was said again by the scan after it
+            out += [p for p in found if p not in out]
         return out
 
     def _rehearse(self, items: List[Item], since: Optional[int] = None) -> Tuple[float, List[str]]:
@@ -6176,7 +6189,7 @@ class LabRuntime:
                 return REHEARSAL % "queue_start" + "\nnot finished: a person pressed Stop while it was rehearsed"
             _, _, refusals = self.gate.plan_approval(self._queue_drives(items), whole_path=True,
                                                      later=self._queue_later(items))
-            refusals += self._queue_interlocks(items)
+            refusals += [r for r in self._queue_interlocks(items) if r not in refusals]
             self._dry_ran("\n".join(item.text for item in items), failed + refusals)
             scripts = sum(1 for i in items if i.kind == "script" and self._covered_item(i) is None)
             return "\n".join([REHEARSAL % "queue_start", "the %d waiting item%s would take ~%s%s" % (
@@ -6253,7 +6266,9 @@ class LabRuntime:
                                                           asking=bool(starting or running or every), whole_path=True,
                                                           later=self._queue_later(items))
         grants.update(every)
-        refusals += [r for r in refused if r not in refusals] + self._queue_interlocks(items)
+        for r in refused + self._queue_interlocks(items):   # each once: one interlock line came twice (Tomás)
+            if r not in refusals:
+                refusals.append(r)
         if refusals:
             return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8]))}
         duration = forecast.seconds or None
