@@ -245,6 +245,23 @@ def test_the_queues_dry_run_holds_the_lab_only_to_copy_it(lab, folder, tmp_path,
     assert rt.lock.owner() == (None, None) and rt.queue.state == "idle"
 
 
+def test_the_queues_card_says_its_time_leaves_out_its_scripts(lab, folder, tmp_path):
+    """A review of F074's and F101's fixes: the queue's dry run counts its scripts' rehearsed time ('~10.5 min'), but
+    the very next card read 'Run the queue: 1 script and 1 step, ~30 s', nothing said of the script's time, while
+    safety.md said the card and the dry run count the same way. The card's time is 'at least', and it names what it
+    leaves out."""
+    from labharness import ScriptedApprover
+    write(folder, "iv_gate.py", IV_GATE)
+    rt = script_runtime(lab, folder, tmp_path)
+    rt.queue_add("script: iv_gate.py\ndrives: {smu.V: [0, 2]}")
+    rt.queue_add("step: settle\nset: {smu.output: on}\nwait: 30")
+    rt.gate.approver = ScriptedApprover([False])
+    assert rt.queue_start().startswith("declined")
+    card = rt.gate.approver.requests[0]
+    assert card.title == "Run the queue: 1 script and 1 step, at least ~30 s", card.title
+    assert "Not in the ~30 s: #1 iv_gate.py, a script, whose time is its own" in card.items, card.items
+
+
 def test_the_queues_dry_run_says_a_reading_that_would_not_settle(tmp_path):
     """Tomás's case (F071): a stabilize window of 5 mK on a thermometer with 2 mK of noise waited its whole hour at
     2 K, 'measured anyway', and nothing said so before the night. The dry run, on the simulated lab, says which

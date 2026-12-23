@@ -5956,13 +5956,16 @@ class LabRuntime:
         from ..forecast import Forecast
         from .. import techniques
         forecast = Forecast(self.engine, "the queue")
-        for item in items:
+        for n, item in enumerate(items, 1):
             if item.kind == "plan":
                 plan = self._plan(item.text)
                 forecast.plan(plan)
                 techniques.account(forecast, self.lab, plan)   # its techniques' time, which the walk doesn't count
-            elif item.kind == "step":   # a script's time and what it leaves can't be known before it runs
+            elif item.kind == "step":
                 forecast.queue_step(load_step(item.text))
+            else:   # a script's time and what it leaves can't be known before it runs: the card's time is "at least",
+                # and says so (its dry run counts what the script's rehearsal took; the card said nothing of it)
+                forecast.unknown.append("%s, a script, whose time is its own" % self._item_line(n, item))
         return forecast
 
     def _queue_techniques(self, items: List[Item]) -> Tuple[List[str], List[str]]:
