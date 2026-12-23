@@ -1826,17 +1826,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     lab, _, info = open_home_lab(home, Settings(home / "settings.json").switched_off, collection)
     envelope = load_envelope(args.envelope, lab.config, lab.registry) if args.envelope else None
     approver = WebApprover(timeout=args.approval_timeout)
-    runtime = LabRuntime(lab, approver, args.data_dir or home / "agents", envelope)
-    runtime.lab_info = info
-    runtime.cards_dir = Path.home() / "Kelvin" / "cards"
-    from ..accounts import LabRoles, OwnerPin
-    runtime.owner = OwnerPin(home)   # the lab owner's PIN, when one is set in the app
-    runtime.roles = LabRoles(home)   # the lab's roles: nobody signs in here, so with roles a yes takes the PIN
-    runtime.lab_memory_dir = home    # the lab's memory, the same notes the app's chats have (labmemory.py)
-    runtime.sample_in_setup()        # the sample the app's people left in the setup: its protection holds here too
-    from .. import expstore
-    runtime.experiments = expstore.Store(home / "experiments")   # the lab's experiments, the app's too
-    runtime.labview_map = home / "labview-map.yaml"
+    # wired as the app is (wiring.py): the owner's PIN, the lab's roles (nobody signs in here, so with roles a yes
+    # takes the PIN), the lab's memory, experiments and the sample the app's people left in the setup
+    from .wiring import build_runtime, start
+    runtime = build_runtime(lab, approver, args.data_dir or home / "agents", home, envelope, lab_info=info,
+                            watch=False)
     folders, folded = fold_folders(args.scripts)   # as Settings: one twice kept once, one in another left out
     for note in folded:
         print("Kelvin: --scripts %s" % note, file=sys.stderr, flush=True)
@@ -1847,8 +1841,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     envs.cleanup()
     envs.attach(envs.DRIVERS)   # makers' packages Kelvin installed for its built-in drivers (envs.py)
     runtime.collection = collection
-    runtime.start_watching()   # the watches; what a restart left; outputs left on idle
-    runtime.tidy_later()   # runs a crash ended, and runs from before run.h5, kept as run.h5 and catalogued
+    start(runtime)   # the watches; what a restart left; outputs left on idle; runs a crash ended, catalogued
     ui = ApprovalServer(runtime, port=args.ui_port).start()
 
     print("Kelvin: approval page %s" % ui.url, file=sys.stderr, flush=True)
