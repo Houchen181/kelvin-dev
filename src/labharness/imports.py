@@ -468,9 +468,9 @@ def _cells(lines: List[str], sep: Optional[str]) -> List[List[str]]:
 
 def split_rows(text: str) -> Tuple[List[List[str]], bool]:
     """A text table's lines as rows of cells, split where its numbers are: by tab, comma, semicolon, | or spaces
-    (whichever gives the most lines of numbers as wide as most of them, the fewest words among them: a line of
-    settings with a number and a time in it, split at its spaces, once outvoted a tab-separated log's every row).
-    Returns the rows, and whether a decimal comma may be written (cells aren't split at commas)."""
+    (whichever gives the most lines of numbers filling as many cells as most of them, the fewest words among them: a
+    line of settings with a number and a time in it, split at its spaces, once outvoted a tab-separated log's every
+    row). Returns the rows, and whether a decimal comma may be written (cells aren't split at commas)."""
     lines = [ln for ln in text.splitlines() if ln.strip()]
     hint = None
     if lines and re.match(r"^\s*sep=.\s*$", lines[0]):   # Excel's hint of the separator
@@ -481,13 +481,14 @@ def split_rows(text: str) -> Tuple[List[List[str]], bool]:
     choices: List[Optional[str]] = [hint] if hint else ["\t", ",", ";", "|", None]
     for rank, sep in enumerate(choices):
         comma = sep != ","
-        widths: Counter = Counter()   # lines of numbers by their number of cells, and the words among them
-        worded: Counter = Counter()
+        widths: Counter = Counter()   # lines of numbers by their number of filled cells, and the words among them
+        worded: Counter = Counter()   # (filled: a tab log's rows, some ending in a tab, are as wide as split at spaces)
         for row in _cells(sample, sep):
             kinds = [_scan(c, comma) for c in row]
             if sum(1 for k in kinds if k in ("n", "t")) >= 2:
-                widths[len(row)] += 1
-                worded[len(row)] += kinds.count("w")
+                filled = sum(1 for c in row if c.strip())
+                widths[filled] += 1
+                worded[filled] += kinds.count("w")
         width, ok = widths.most_common(1)[0] if widths else (0, 0)
         words = worded[width]
         score = (ok, -words, -rank)

@@ -59,6 +59,18 @@ def test_a_tab_log_after_a_line_of_words_is_split_at_its_tabs(rt, tmp_path):
     assert "pc_relax_log_us_afternoon.r relaxes exponentially" in out, out
 
 
+def test_a_tab_log_whose_rows_end_in_a_tab_or_not_is_split_at_its_tabs(tmp_path):
+    """Review: two loggers appending to one file, two rows in three ending in a tab. Counted by their cells, the tab
+    rows were of two widths and the rows split at spaces of one, so spaces won: x was the resistance (no unit), the
+    header split at its spaces and the time column gone, without a note."""
+    lines = ["Time (s)\tR (Ohm)\tT (K)"] + ["%d\t%.2f\t4.200%s" % (k, 100 + k, "\t" if k % 3 else "")
+                                            for k in range(40)]
+    (tmp_path / "ragged_tabs.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    t = imports.read(tmp_path / "ragged_tabs.txt")
+    assert (t.x_key, t.x_unit, t.x[-1]) == ("time", "s", 39.0)
+    assert {k: u for k, (u, _) in t.columns.items()} == {"ragged_tabs.r": "Ohm", "ragged_tabs.temperature": "K"}
+
+
 def test_an_import_whose_x_never_changes_says_its_columns_may_be_misread(rt, tmp_path):
     """Ngozi: the analysis reported nonsense ('over timestamp 0 s to 0 s') without a word that the import looked
     broken. An x the same on every row is said first, so the assessment carries it."""
