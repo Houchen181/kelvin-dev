@@ -111,3 +111,30 @@ console.log(JSON.stringify(out));
     assert fit.index("ROOM.underEd = true;") < fit.index("try { TOGGLE[away](false); }")
     assert "if (RUNS.open) ROOM.underEd = false;" in _between(JS, "  function toggleRuns(open) {", "  // a run asked for")
     assert "(its × gives Runs its place back, where it fits)" in (DOCS / "portal.md").read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------------ F049: no model: Settings says why
+
+@needs_node
+def test_a_message_with_no_model_opens_settings_on_models_saying_why(tmp_path):
+    """Jordan (F049): every starter (Check the lab, Set up my instruments, ...) and "/help" opened Settings on the page
+    left last (Models, with API keys and ChatGPT's sign-in), with no word that the chat needs a model and the Lab and
+    Runs panes work without one."""
+    code = _between(JS, "  function needModel() {", "  function openSettings() {")
+    out = _node(tmp_path, """
+const did = [];
+$("models-why").hidden = true;
+""" + _scope(code, {"$": "$", "openSettings": "() => did.push('settings')",
+                    "settingsPage": "(p) => did.push('page ' + p)"}, ["needModel"]) + """
+k.needModel();
+console.log(JSON.stringify({ did, shown: !$("models-why").hidden }));
+""")
+    assert out == {"did": ["settings", "page models"], "shown": True}
+    send = _between(JS, "  async function sendMessage(text) {", "    const extra = compareOn()")
+    assert "if (!model) { needModel(); return; }" in send and "openSettings()" not in send
+    opening = _between(JS, "  function openSettings() {", "    settingsPage(store(")
+    assert '$("models-why").hidden = true;' in opening      # Settings opened any other way says nothing of it
+    why = HTML[HTML.index('<p id="models-why"'):]
+    why = why[:why.index("</p>")]
+    assert "hidden" in why and "needs a model" in why and "The Lab panel, Runs and Home work without one." in why
+    assert HTML.index('id="models-why"') > HTML.index('<section class="set-page" data-page="models" hidden>')

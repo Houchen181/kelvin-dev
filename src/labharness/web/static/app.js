@@ -4356,7 +4356,7 @@
     if (!text && ATT.items.length) text = ATT.items.length > 1 ? "Look at the attached files." : "Look at the attached file.";
     if (!text) return;
     const model = $("model").value;
-    if (!model) { openSettings(); return; }
+    if (!model) { needModel(); return; }
     const extra = compareOn() ? S.compare.filter((k) => k !== model) : [];   // Compare, when Settings has it on
     if (extra.length) return sendCompare(text, [model, ...extra]);
     const files = ATT.items.slice();   // given back with the text if the message is refused
@@ -9260,7 +9260,15 @@
       try { await save(on); } catch (e) { swSet(sw, !on); } finally { sw.removeAttribute("aria-busy"); }
     });
   }
+  // a message with no model to answer it (a starter, /help, words typed): Settings on Models, saying why and what
+  // works without one. It opened on the page left last, with no word: every starter seemed to lead to the API keys
+  function needModel() {
+    openSettings();
+    settingsPage("models");
+    $("models-why").hidden = false;
+  }
   function openSettings() {
+    $("models-why").hidden = true;   // only a message with no model to answer it says why (needModel)
     settingsPage(store("lh.settingsPage") || "models");
     showPage();   // Page size (fitTiers)
     for (const el of document.querySelectorAll(".own-keys")) el.hidden = !!(S.settings && S.settings.own_keys === false);   // the user version
