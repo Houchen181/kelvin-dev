@@ -210,10 +210,12 @@ def _rules_of(question: str, instruments: Iterable[str]) -> List[str]:
     if not named:
         return []
     one = len(named) == 1
+    # what auto mode may do is a range on most drives, auto: never on some (a laser's): never "auto: never" for all
     return ["describe_instrument %s gives this lab's own rules for %s: its limits, guards and interlocks, the lab "
-            "watches that act on %s and auto: never (lab_config has them as written); Kelvin's documentation, below, "
-            "says how such rules work." % (named[0] if one else "(for each of %s)" % ", ".join(named),
-                                           named[0] if one else "them", "it" if one else "them")]
+            "watches that act on %s, and each drive's auto range or auto: never (lab_config has them as written); "
+            "Kelvin's documentation, below, says how such rules work." % (
+                named[0] if one else "(for each of %s)" % ", ".join(named), named[0] if one else "them",
+                "it" if one else "them")]
 
 
 def search(question: str, limit: int = 4, instruments: Iterable[str] = ()) -> str:

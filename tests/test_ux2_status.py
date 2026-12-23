@@ -233,6 +233,16 @@ def test_kelvin_help_sends_a_question_about_this_labs_laser_to_its_own_rules(tmp
     assert "auto: never" in rules and "a lab watch sets it off when tc.T_sample is above 20 K" in rules
 
 
+def test_kelvin_helps_pointer_never_says_auto_never_of_an_instrument_auto_mode_may_drive(tmp_path):
+    """Review: kelvin_help("Can auto mode change the smu gate voltage?") began "describe_instrument smu gives this
+    lab's own rules for smu: ... and auto: never", while smu.V has an auto range of -5 to 5 V."""
+    rt = runtime(tmp_path)
+    first = ask_help(rt, "Can auto mode change the smu gate voltage?").split("\n\n")[0]
+    assert first.startswith("describe_instrument smu gives this lab's own rules for smu")
+    assert "and auto: never" not in first and "each drive's auto range or auto: never" in first
+    assert "auto: -5 … 5 V" in rt.describe("smu")
+
+
 # ------------------------------------------------------------------- F136: safety.md in short
 
 def test_safety_md_opens_with_the_rules_in_short_and_says_guards_are_read_while_a_drive_moves():
