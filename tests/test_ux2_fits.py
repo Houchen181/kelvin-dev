@@ -195,6 +195,24 @@ def test_a_lorentzian_whose_power_fits_below_zero_fails_in_fit_run_as_in_analyze
     assert "FAILED" not in text and "below zero" not in text, text
 
 
+@pytest.mark.parametrize("seed", [3, 4])
+def test_a_dip_whose_power_fits_below_zero_within_its_error_is_kept_by_both(seed):
+    """The review: an overcoupled notch's deep dip in power, |1 - 0.995/(1 + i d)|² with complex noise of 0.02, in dB.
+    fit_run kept it, its power 'below zero (-0.0025 ± 0.0088 at x = 4 GHz), within twice its error'; analyze_run
+    model lorentzian refused it, 'its power fits below zero' (8 seeds of 30), as it refused any power below zero."""
+    from labharness.analysis import analyze_curve
+    f = np.linspace(3.996e9, 4.004e9, 401)
+    d = 2 * (f - 4e9) / 1e6
+    rng = np.random.default_rng(seed)
+    db = 10 * np.log10(np.abs(1 - 0.995 / (1 + 1j * d) + rng.normal(0, 0.02, f.size) +
+                              1j * rng.normal(0, 0.02, f.size)) ** 2)
+    _, text = datatools.fit_run(None, "", "lorentzian", x_values=f.tolist(), y_values=db.tolist(), x_unit="Hz",
+                                y_unit="dB")
+    assert not text.startswith("FAILED") and "within twice its error" in text, text
+    a = analyze_curve(f, db, "frequency", "vna.S21", "Hz", "dB", force="lorentzian")
+    assert a["kind"] == "dip", a["summary"]
+
+
 def test_a_kept_fit_whose_power_goes_below_zero_is_failed_and_its_plot_says_why(rt):
     """Priya's kept lor_m30, drawn over the trace in dB, dropped to -50 dB at ±2.5 MHz from the centre: its fitted
     power crosses zero there. Such a fit now fails (kept only when asked, marked failed), and the plot says why it

@@ -245,12 +245,26 @@ def fit(model: str, xs: Sequence[float], ys: Sequence[float], p0: Optional[Seque
         return None
     r2 = 1 - chi / (float((vs * vs).sum()) or 1e-300)
     extra = {}
-    if db:   # the same fit, against the dB values it came from (none for a power below zero: no such line)
+    if db:   # the same fit, against the dB values it came from where its power is above zero (none for a power below
+        # zero by more than twice its error: no such line, as fitting.fit fails it; within that, the power there is
+        # only unresolved from zero, and refusing it refused deep dips fit_run kept, 8 seeds in 30)
         level = yc + ys_ * f(us, p)
+        k = int(np.argmin(level))
+        low, err = float(level[k]), 0.0
+        if low <= 0:
+            cov, grad = np.asarray(sol.cov) * chi / dof, np.zeros(len(p))
+            for j in range(len(p)):
+                q = np.array(p, dtype=float)
+                q[j] += 1e-6 * max(abs(q[j]), 1e-3)
+                grad[j] = (float(f(us[k:k + 1], q)[0]) - float(f(us[k:k + 1], p)[0])) * ys_ / (q[j] - p[j])
+            err = math.sqrt(max(float(grad @ cov @ grad), 0.0))
+        physical = bool(low > -2 * err)
+        up = (level > 0) & physical
         with np.errstate(all="ignore"):
-            shown = float(((y - 10 * np.log10(level)) ** 2).sum()) if level.min() > 0 else math.inf
-        extra = {"r2_db": 1 - shown / (float(((y - y.mean()) ** 2).sum()) or 1e-300), "rms_db": math.sqrt(shown / n),
-                 "physical": bool(level.min() > 0)}
+            shown = float(((y[up] - 10 * np.log10(level[up])) ** 2).sum()) if up.any() else math.inf
+        kept = y[up] if up.any() else y
+        extra = {"r2_db": 1 - shown / (float(((kept - kept.mean()) ** 2).sum()) or 1e-300),
+                 "rms_db": math.sqrt(shown / kept.size), "physical": physical}
     # back to data units
     if model == "step":   # the level after it, b + a: its error with the two's correlation (they share points)
         extra["after_error"] = math.sqrt(max(0.0, float(sol.cov[0][0] + sol.cov[1][1] + 2 * sol.cov[0][1]) * chi
@@ -725,9 +739,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         return xs_s[0] < c < xs_s[-1] and 1 <= int(np.argmin(np.abs(xs_s - c))) <= n - 2
 
     def physical(f: Dict[str, Any]) -> bool:
-        """A line fitted in linear power has power above zero (a negative background is no line, and its height in
-        "dB" would be linear values)."""
-        return not f.get("on_power") or bool(f.get("physical") and f["values"][0] > 0)
+        """A line fitted in linear power has power above zero, or below it by no more than twice its error, as
+        fit_run keeps it (a negative background is no line; one unresolved from zero is told in linear values)."""
+        return not f.get("on_power") or bool(f.get("physical") and f["values"][0] > -2 * f["errors"][0])
 
     def near(f: Dict[str, Any]) -> bool:
         """Most of the curve told, and little more than noise left (twice it at most, on the values as recorded):
@@ -850,11 +864,12 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         """Why a shape the person chose (force) is no result on these points: (what kind of reason, in words), ("",
         "") when it is one. The kind says what would help: "noise" (more averaging), "beyond" (a longer sweep) or
         "model" (another shape). A line that follows a single point (a noise spike's "Q of 9.5e5" and "under-resolved:
-        use a step ≤ 838 Hz"), or whose power goes below zero; a decay whose 1/e scale lies far beyond the sweep; a
-        shape a flat line fits about as well (a noise-limited row's center "shifting" 251 kHz, a pump-probe trace's
-        "exponential" at R² 0.000, "resolved"), or whose own numbers the points leave undetermined (a width, a time, a
-        place: as fitting's FAILED). A low R² alone is no reason: noisy points keep it low under the right model (a T1
-        at R² 0.30 with τ = 20.5 ± 5.4 µs, a Lorentzian's 962 ± 60 mV line at R² 0.32)."""
+        use a step ≤ 838 Hz"), or whose power goes below zero by more than twice its error; a decay whose 1/e scale
+        lies far beyond the sweep; a shape a flat line fits about as well (a noise-limited row's center "shifting" 251
+        kHz, a pump-probe trace's "exponential" at R² 0.000, "resolved"), or whose own numbers the points leave
+        undetermined (a width, a time, a place: as fitting's FAILED). A low R² alone is no reason: noisy points keep it
+        low under the right model (a T1 at R² 0.30 with τ = 20.5 ± 5.4 µs, a Lorentzian's 962 ± 60 mV line at R²
+        0.32)."""
         m, v, e = f["model"], f["values"], f["errors"]
         lines = [(v[2], e[2], v[3], e[3])] if m in PEAKS else \
             [(v[2], e[2], v[3], e[3]), (v[5], e[5], v[6], e[6])] if m == "double_lorentzian" else []
@@ -864,7 +879,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             return "noise", "the fit follows a single point (FWHM %s, under the %s step there)" % (
                 si(w, x_unit), si(spacing(c, w), x_unit))
         if m in LINES and not physical(f):
-            return "model", "its power fits below zero"
+            return "model", "its power fits below zero by more than twice its error"
         if m == "exponential" and v[2] > 10 * reach:   # a straight line, bent a hair (by 1/e over "9.4e+06 Gs" of ps)
             ratio = v[2] / reach
             times = "%.0f times" % ratio if ratio < 1e3 else "over 10^%d times" % int(math.floor(math.log10(ratio)))
@@ -1104,7 +1119,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
                 res("height" if a > 0 else "depth", abs(change), abs(10 / math.log(10) * ea / (b + a)), "dB")
             res("background", level_db, 10 / math.log(10) * eb / b, y_unit)
             out["params"] = {"center": [c, ec, x_unit], width: [w, ew, x_unit], "background": [level_db, None, y_unit]}
-        else:   # (a line in dB forced on a power below zero: its values stay linear, never labelled dB)
+        else:   # (a line in dB on a background below zero, forced or unresolved from zero: its values stay linear)
             unit = "" if on_power else y_unit
             res("height" if a > 0 else "depth", abs(a), ea, unit)
             res("background", b, eb, unit)
@@ -1300,7 +1315,7 @@ def _two_lines(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any],
                                    _fmt_pm(gap, egap, x_unit), _fmt_pm(mid, emid, x_unit), width, si(w1, x_unit),
                                    si(w2, x_unit), " on 10^(dB/10)" if on_power else "", f["r2"])
     depth = "height" if a1 > 0 else "depth"
-    linear = "" if on_power else y_unit   # a power below zero (forced) stays in linear values, never labelled dB
+    linear = "" if on_power else y_unit   # a power below zero (forced, or within its error) stays in linear values
     for k, (c, ec, w, ew, a, ea) in enumerate(((c1, ec1, w1, ew1, a1, ea1), (c2, ec2, w2, ew2, a2, ea2)), 1):
         res("center %d" % k, c, ec, x_unit)
         res("%s %d" % (width, k), w, ew, x_unit)
