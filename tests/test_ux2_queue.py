@@ -165,3 +165,43 @@ def test_the_queues_dry_run_says_a_reading_that_would_not_settle(tmp_path):
     said = rt.queue_start(dry_run=True)
     assert "  #1 stabilize at 2 K: ~10" in said and "tc.T_sample did not settle within 500 µK in 10.0 min" in said, \
         said
+
+
+# ------------------------------------------------------------------ F139, F071: the queue's replies and its account
+
+def test_the_morning_account_says_a_step_that_never_settled(tmp_path):
+    """Tomás's case (F071): queue item 1 'did not settle within 5 mK in 60.0 min; measured anyway', an hour gone, and
+    the account of the night listed it only as 'Done: #1 stabilize at 2 K'."""
+    rt = queue_runtime(tmp_path, [True])
+    rt.queue_add("step: stabilize at 2 K\nset: {tc.heater_range: low, tc.setpoint: 2}\n"
+                 "stabilize: {read: tc.T_sample, within: 0.0005, for: 60, timeout: 600}")
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(120)
+    account = rt.queue_show().split("last run:")[1]
+    assert "Done: #1 stabilize at 2 K: tc.T_sample did not settle within 500 µK in 10.0 min" in account, account
+
+
+TOO_WARM = ("step: stabilize at 12 K\nset: {tc.heater_range: low, tc.setpoint: 12}\n"
+            "stabilize: {read: tc.T_sample, within: 0.02, for: 60, timeout: 3600}")
+
+
+def test_the_queues_replies_say_a_failure_once(tmp_path):
+    """Tomás's case (F139): each queue_edit and queue_change 'again' answered with the whole queue and a 'last run'
+    block that said the same 12 K alarm sentence three or four times (the queue's state, the account's first line, the
+    item's line, its alarm). queue_show says it on the item's line and in the account; an edit's answer, once."""
+    rt = queue_runtime(tmp_path, [True] * 3)
+    rt.queue_add(TOO_WARM, note="T point 12 K")
+    rt.queue_add("step: back to base temperature\nset: {tc.setpoint: 2}")
+    assert rt.queue_start().startswith("queue started")
+    rt._queue_thread.join(120)
+    words = "T_sample has not got closer to 12 K"
+    shown = rt.queue_show()
+    assert rt.queue.items[0].status == "failed" and words in rt.queue.items[0].message, shown
+    assert shown.splitlines()[0] == "queue: paused (at #1 stabilize at 12 K: its line says why)", shown
+    assert shown.count(words) == 2, shown                       # its line, and the account's
+    assert "and paused at #1 stabilize at 12 K, below" in shown, shown
+    assert "the alarm #1 stabilize at 12 K stopped on, as above" in shown, shown   # named by the item it stopped
+    edited = rt.queue_edit(2, "step: back to base temperature\nset: {tc.setpoint: 2}\nwait: 5")
+    assert edited.count(words) == 1 and edited.endswith("last run: queue_show has its account"), edited
+    again = rt.queue_change("again", 1)
+    assert again.count(words) == 1 and "1. [waiting] step stabilize at 12 K" in again, again

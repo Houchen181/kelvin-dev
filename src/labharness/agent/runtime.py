@@ -5157,13 +5157,14 @@ class LabRuntime:
     def queue_show(self) -> str:
         return self._queue_text()
 
-    def _queue_text(self) -> str:
+    def _queue_text(self, last: bool = True) -> str:
         """The queue in lines, as the viewer of this thread may see it: an item of unshared work it may not see shows
-        only its place and state."""
+        only its place and state. last: with the account of the last run (queue_show's; an edit's answer says only
+        where it is)."""
         if _VIEWER.get() is None:
-            return self.queue.text()
+            return self.queue.text(last=last)
         cache: Dict[Any, Any] = {}
-        return self.queue.text(lambda item: not self.may_see(item.whose(), cache))
+        return self.queue.text(lambda item: not self.may_see(item.whose(), cache), last=last)
 
     def queue_view(self) -> Dict[str, Any]:
         """The queue for the portal's Sequence (and /api/state, polled every few seconds): ScanQueue.view, its
@@ -5607,7 +5608,7 @@ class LabRuntime:
         self.gate.log.write("queue_edit", by=by, item=item.id, name=item.name)
         kept = "; its note stays %r (note= changes it)" % item.note \
             if note is None and item.note and item.text != before else ""
-        return "changed %s%s\n%s" % (item.name, kept, self._queue_text())
+        return "changed %s%s\n%s" % (item.name, kept, self._queue_text(last=False))
 
     def _unseen_item(self, item: Item) -> Optional[str]:
         """Why the viewer of this thread doesn't change this item's text: it is unshared work the viewer may not see
@@ -5650,13 +5651,13 @@ class LabRuntime:
             elif op == "clear":
                 n = self.queue.clear_finished()
                 self.gate.log.write("queue_clear", by=by, removed=n)
-                return "removed %d finished items\n%s" % (n, self._queue_text())
+                return "removed %d finished items\n%s" % (n, self._queue_text(last=False))
             else:
                 return "unknown queue change %r" % op
         except (KeyError, ValueError, TypeError) as e:
             return "not changed: %s" % (e.args[0] if e.args else e)
         self.gate.log.write("queue_" + op, by=by, item=item.id, name=item.name)
-        return self._queue_text()
+        return self._queue_text(last=False)
 
     def queue_set_on_error(self, value: str, by: str = "human") -> None:
         if value not in ("pause", "continue"):

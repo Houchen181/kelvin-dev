@@ -712,14 +712,19 @@ class ScanQueue:
             skipped = [(n, i) for n, i in enumerate(self.items, 1) if i.status == "skipped" and not i.started
                        and (i.finished or 0) >= started]   # held back meanwhile (a restore before it didn't finish)
             state, reason = self.state, self.reason
-        lines = ["The queue ran %s to %s (%s) and %s" % (_at(started), _at(end), _span(end - started),
-                                                        "finished" if state == "idle" else "paused: %s" % reason)]
+        # the item it paused at, whose words its own line below says: named here, not said again
+        failed = next(((n, i) for n, i in ran + unstarted if _failed_on(reason, i) and _why(i.message) == i.message),
+                      None)
+        lines = ["The queue ran %s to %s (%s) and %s" % (
+            _at(started), _at(end), _span(end - started), "finished" if state == "idle" else
+            "paused at #%d %s, below" % (failed[0], failed[1].name) if failed is not None else "paused: %s" % reason)]
         done, partial, empty = [], [], []
         for n, i in ran:
             got = points(i.run_id) if i.run_id else None
             label = "#%d %s" % (n, i.name)
-            if i.status == "done":
-                done.append(label + (" (%d points, run %s)" % (got[0], i.run_id) if got else ""))
+            if i.status == "done":   # with what it warned of (a reading that never settled cost an hour, unsaid)
+                done.append(label + (" (%d points, run %s)" % (got[0], i.run_id) if got else "")
+                            + (": %s" % i.message if i.message and not i.run_id else ""))
             elif got and got[0]:
                 partial.append("%s, %s points kept (run %s): %s" % (   # 16 points, never 16 of 0 (a script's)
                     label, "%d of %s%d" % (got[0], "about " if got[0] > got[1] else "", got[1]) if got[1] > 0
@@ -742,9 +747,13 @@ class ScanQueue:
         # a guard's trip is one of them (monitor.Monitor.from_gate); so is an alarm that went up before and again now
         raised = sorted((a for a in alarms if (getattr(a, "last", None) or getattr(a, "raised", 0)) >= started),
                         key=lambda a: a.raised)
+
+        def alarm_said(a: Any) -> str:   # the words an item's line said already: named by that item
+            by = next(((n, i) for n, i in ran + unstarted if a.text and a.text == _why(i.message)), None)
+            return a.text if by is None else "the alarm #%d %s stopped on, as above" % (by[0], by[1].name)
         lines.append("Alarms while it ran: " + "; ".join(
-            "%s %s%s (%s)" % (_at(a.raised), a.text, " (%d times)" % a.count if getattr(a, "count", 1) > 1 else "",
-                              "cleared %s" % _at(a.cleared) if a.cleared else "still on")
+            "%s %s%s (%s)" % (_at(a.raised), alarm_said(a), " (%d times)" % a.count if getattr(a, "count", 1) > 1
+                              else "", "cleared %s" % _at(a.cleared) if a.cleared else "still on")
             for a in raised) if raised else "No alarm was raised while it ran.")
         named = [i for _, i in ran + unstarted + skipped + waiting]
         with self.lock:
@@ -754,15 +763,20 @@ class ScanQueue:
             self.save()
         return lines
 
-    def text(self, hidden: Optional[Callable[[Item], bool]] = None) -> str:
+    def text(self, hidden: Optional[Callable[[Item], bool]] = None, last: bool = True) -> str:
         """The queue in lines. hidden(item): an item of unshared work the reader may not see, which shows only its
         place and state, without its name, note and run; nor is the reason it paused the queue, or the account of the
-        last run that names it, shown."""
+        last run that names it, shown. last: with the account of the last run (an edit's answer leaves it out, and says
+        where it is: a failure's words came back four times with every edit, Tomás, 2026-12-22)."""
         v = self.view()
         out = {i.id for i in self.items if hidden is not None and hidden(i)}
         reason = v["reason"]
         if reason and any(i.name in reason for i in self.items if i.id in out):
             reason = "at an item of unshared work"
+        else:   # the failure of an item whose line says it: named, its words said once, on its line
+            failed = next(((n, i) for n, i in enumerate(self.items, 1) if _failed_on(reason, i)), None)
+            if failed is not None:
+                reason = "at #%d %s: its line says why" % (failed[0], failed[1].name)
         lines = ["queue: %s%s" % (v["state"], " (%s)" % reason if reason else "")]
         if self.name and not out:   # a person's own words, which may name unshared work: only when all is seen
             lines.append("name: %s" % self.name)
@@ -780,6 +794,8 @@ class ScanQueue:
         if self.last and v["state"] not in ("running", "pausing"):
             if out & set(self.last.get("items") or []):
                 lines.append("last run: its account names unshared work, which isn't shown here")
+            elif not last:
+                lines.append("last run: queue_show has its account")
             else:
                 lines += ["last run:"] + ["  " + line for line in self.last.get("lines") or []]
         return "\n".join(lines)
@@ -791,6 +807,11 @@ def _at(t: float) -> str:
 
 def _span(seconds: float) -> str:
     return "%.0f min" % (seconds / 60) if seconds < 5400 else "%.1f h" % (seconds / 3600)
+
+
+def _failed_on(reason: str, item: Item) -> bool:
+    """Whether the queue paused for this item's failure, in the item's own words ("<name>: <its message>")."""
+    return bool(reason and item.message) and reason == "%s: %s" % (item.name, item.message)
 
 
 def _why(message: str) -> str:
