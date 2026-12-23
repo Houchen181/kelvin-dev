@@ -2,20 +2,21 @@
 by eye (a peak's shape, noise, a jump, hysteresis, where a beam sits), as a physicist glances at a plot.
 
 Kelvin draws them itself with NumPy, so the app needs no image or plotting library. The plots are the reports' own:
-reports/chart.py lays them out and this module draws that layout into pixels, at twice the size and then averaged
-down (smooth lines), with a small built-in bitmap font for the labels. Each picture comes with a caption that says
+reports/chart.py lays them out and this module draws that layout into pixels, at three times the size and then
+averaged down (smooth lines), its labels in DejaVu Sans from glyph pictures Kelvin brings (data/plotfont.json). Each picture comes with a caption that says
 its numbers in words, for models that read only text and because the numbers, not the pixels, are the values."""
 from __future__ import annotations
 
 import math
 import struct
+import threading
 import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .reports.chart import AXIS, GRID, INK, MUTED, PALETTE, Chart, layout, scale_of, tick_labels, ticks
+from .reports.chart import AXIS, GRID, INK, MUTED, PALETTE, Chart, layout, scale_of, tick_labels, ticks, ticks_inside
 
-SS = 2                  # drawn at twice the size, then averaged down
+SS = 3                  # drawn at three times the size, then averaged down
 MAX_SIDE = 1024         # a frame's longest side in the picture
 COLOR_NAMES = ["blue", "orange", "green", "yellow", "pink", "dark green", "purple", "red"]
 
@@ -41,85 +42,79 @@ def png_size(data: bytes) -> Tuple[int, int]:
         raise ValueError("not a PNG")
     return struct.unpack(">II", data[16:24])
 
-# ------------------------------------------------------------------ the font: 5 x 8 cells (7 rows and a descender)
+# ------------------------------------------------------------------ the font: DejaVu Sans, anti-aliased
 
 
-_GLYPHS = {
-    " ": "", "!": "00100 00100 00100 00100 00100 00000 00100", '"': "01010 01010 01010",
-    "#": "01010 01010 11111 01010 11111 01010 01010", "$": "00100 01111 10100 01110 00101 11110 00100",
-    "%": "11000 11001 00010 00100 01000 10011 00011", "&": "01100 10010 10100 01000 10101 10010 01101",
-    "'": "01100 00100 01000", "(": "00010 00100 01000 01000 01000 00100 00010",
-    ")": "01000 00100 00010 00010 00010 00100 01000", "*": "00000 00100 10101 01110 10101 00100",
-    "+": "00000 00100 00100 11111 00100 00100", ",": "00000 00000 00000 00000 01100 00100 01000",
-    "-": "00000 00000 00000 11111", ".": "00000 00000 00000 00000 00000 01100 01100",
-    "/": "00000 00001 00010 00100 01000 10000", ":": "00000 01100 01100 00000 01100 01100",
-    ";": "00000 01100 01100 00000 01100 00100 01000", "<": "00010 00100 01000 10000 01000 00100 00010",
-    "=": "00000 00000 11111 00000 11111", ">": "01000 00100 00010 00001 00010 00100 01000",
-    "?": "01110 10001 00001 00010 00100 00000 00100", "@": "01110 10001 00001 01101 10101 10101 01110",
-    "0": "01110 10001 10011 10101 11001 10001 01110", "1": "00100 01100 00100 00100 00100 00100 01110",
-    "2": "01110 10001 00001 00010 00100 01000 11111", "3": "11111 00010 00100 00010 00001 10001 01110",
-    "4": "00010 00110 01010 10010 11111 00010 00010", "5": "11111 10000 11110 00001 00001 10001 01110",
-    "6": "00110 01000 10000 11110 10001 10001 01110", "7": "11111 00001 00010 00100 01000 01000 01000",
-    "8": "01110 10001 10001 01110 10001 10001 01110", "9": "01110 10001 10001 01111 00001 00010 01100",
-    "A": "01110 10001 10001 10001 11111 10001 10001", "B": "11110 10001 10001 11110 10001 10001 11110",
-    "C": "01110 10001 10000 10000 10000 10001 01110", "D": "11100 10010 10001 10001 10001 10010 11100",
-    "E": "11111 10000 10000 11110 10000 10000 11111", "F": "11111 10000 10000 11110 10000 10000 10000",
-    "G": "01110 10001 10000 10111 10001 10001 01111", "H": "10001 10001 10001 11111 10001 10001 10001",
-    "I": "01110 00100 00100 00100 00100 00100 01110", "J": "00111 00010 00010 00010 00010 10010 01100",
-    "K": "10001 10010 10100 11000 10100 10010 10001", "L": "10000 10000 10000 10000 10000 10000 11111",
-    "M": "10001 11011 10101 10101 10001 10001 10001", "N": "10001 10001 11001 10101 10011 10001 10001",
-    "O": "01110 10001 10001 10001 10001 10001 01110", "P": "11110 10001 10001 11110 10000 10000 10000",
-    "Q": "01110 10001 10001 10001 10101 10010 01101", "R": "11110 10001 10001 11110 10100 10010 10001",
-    "S": "01111 10000 10000 01110 00001 00001 11110", "T": "11111 00100 00100 00100 00100 00100 00100",
-    "U": "10001 10001 10001 10001 10001 10001 01110", "V": "10001 10001 10001 01010 01010 00100 00100",
-    "W": "10001 10001 10001 10101 10101 10101 01010", "X": "10001 10001 01010 00100 01010 10001 10001",
-    "Y": "10001 10001 10001 01010 00100 00100 00100", "Z": "11111 00001 00010 00100 01000 10000 11111",
-    "[": "01110 01000 01000 01000 01000 01000 01110", "\\": "00000 10000 01000 00100 00010 00001",
-    "]": "01110 00010 00010 00010 00010 00010 01110", "^": "00100 01010 10001",
-    "_": "00000 00000 00000 00000 00000 00000 11111", "`": "01000 00100 00010",
-    "a": "00000 00000 01110 00001 01111 10001 01111", "b": "10000 10000 10110 11001 10001 10001 11110",
-    "c": "00000 00000 01110 10000 10000 10001 01110", "d": "00001 00001 01101 10011 10001 10001 01111",
-    "e": "00000 00000 01110 10001 11111 10000 01110", "f": "00110 01001 01000 11100 01000 01000 01000",
-    "g": "00000 00000 01111 10001 10001 01111 00001 01110", "h": "10000 10000 10110 11001 10001 10001 10001",
-    "i": "00100 00000 01100 00100 00100 00100 01110", "j": "00010 00000 00110 00010 00010 00010 10010 01100",
-    "k": "10000 10000 10010 10100 11000 10100 10010", "l": "01100 00100 00100 00100 00100 00100 01110",
-    "m": "00000 00000 11010 10101 10101 10001 10001", "n": "00000 00000 10110 11001 10001 10001 10001",
-    "o": "00000 00000 01110 10001 10001 10001 01110", "p": "00000 00000 11110 10001 10001 11110 10000 10000",
-    "q": "00000 00000 01111 10001 10001 01111 00001 00001", "r": "00000 00000 10110 11001 10000 10000 10000",
-    "s": "00000 00000 01110 10000 01110 00001 11110", "t": "01000 01000 11100 01000 01000 01001 00110",
-    "u": "00000 00000 10001 10001 10001 10011 01101", "v": "00000 00000 10001 10001 10001 01010 00100",
-    "w": "00000 00000 10001 10001 10101 10101 01010", "x": "00000 00000 10001 01010 00100 01010 10001",
-    "y": "00000 00000 10001 10001 10001 01111 00001 01110", "z": "00000 00000 11111 00010 00100 01000 11111",
-    "{": "00010 00100 00100 01000 00100 00100 00010", "|": "00100 00100 00100 00100 00100 00100 00100",
-    "}": "01000 00100 00100 00010 00100 00100 01000", "~": "00000 00000 01000 10101 00010",
-    "µ": "00000 00000 10001 10001 10001 10011 11101 10000", "°": "01100 10010 10010 01100",
-    "Ω": "01110 10001 10001 10001 01010 01010 11011", "±": "00100 00100 11111 00100 00100 00000 11111",
-    "²": "01100 10010 00100 01000 11110", "³": "11100 00010 01100 00010 11100", "·": "00000 00000 00000 01100 01100",
-    "×": "00000 10001 01010 00100 01010 10001", "Δ": "00100 00100 01010 01010 10001 10001 11111",
-    "…": "00000 00000 00000 00000 00000 10101 10101",
-}
-_SAME = {"μ": "µ", "–": "-", "—": "-", "−": "-", "’": "'", "‘": "'", "“": '"', "”": '"', " ": " ", "Å": "A"}
-_FONT: Dict[str, Any] = {}
+# the letters as pictures of DejaVu Sans, regular and bold (data/plotfont.json, from tools/make_plotfont.py), each
+# drawn at its size by area, so a label is as smooth at 9 px as at 30, and no font library is needed
+_SAME = {"μ": "µ", "\u00a0": " ", "\u2009": " ", "\u202f": " "}
+_FACES: Dict[bool, Dict[str, Any]] = {}
+_SIZED: Dict[Tuple[str, bool, int, int], Any] = {}
+_EM = 64.0   # the glyphs' own size in pixels (the file says it)
+_LOADING = threading.Lock()   # two chats' first plots at once: both faces are there before either is used
 
 
-def _glyph(c: str) -> Any:
-    import numpy as np
+def _face(bold: bool = False) -> Dict[str, Any]:
+    """{char: (advance, left, top, coverage 0..1)} at the glyphs' own size; left and top from the pen on the
+    baseline."""
+    global _EM
+    with _LOADING:
+        if not _FACES:
+            import base64
+            import json
+            import numpy as np
+            d = json.loads((Path(__file__).parent / "data" / "plotfont.json").read_text(encoding="utf-8"))
+            faces = {}
+            for b in (False, True):
+                f = d["bold" if b else "regular"]
+                blob = zlib.decompress(base64.b64decode(f["coverage"]))
+                faces[b] = {c: (adv, left, top, np.frombuffer(blob, np.uint8, w * h, off).reshape(h, w)
+                                / np.float32(255) if w * h else None) for c, adv, left, top, w, h, off in f["glyphs"]}
+            _EM = float(d["em"])
+            _FACES.update(faces)
+    return _FACES[bold]
+
+
+def _char(c: str, face: Dict[str, Any]) -> str:
     c = _SAME.get(c, c)
-    if c not in _GLYPHS:
-        c = "?"
-    if c not in _FONT:
-        rows = [r for r in _GLYPHS[c].split()] + ["00000"] * 8
-        _FONT[c] = np.array([[ch == "1" for ch in r] for r in rows[:8]], dtype=bool)
-    return _FONT[c]
+    return c if c in face else "?"
 
 
-def _scale(size: float) -> int:
-    return max(1, int(round(size / 7.0)))
+def measure(text: str, size: float, bold: bool = False) -> float:
+    """The width of text in pixels at this size (size: the font's em, as in the SVG and the PDF)."""
+    face = _face(bold)
+    return sum(face[_char(c, face)][0] for c in str(text)) * size / _EM
 
 
-def measure(text: str, size: float) -> float:
-    """The width of text in pixels at this size (a cell is 6 x 8 font pixels; size ~ the capitals' height)."""
-    return len(str(text)) * 6 * _scale(size)
+def _area(n: int, scale: float, shift: float) -> Any:
+    """Weights taking n glyph pixels onto the canvas at this scale, the glyph's edge `shift` canvas pixels in: a row
+    per canvas pixel, the share of it each glyph pixel covers."""
+    import numpy as np
+    m = int(math.ceil(shift + n * scale)) + 1
+    edges = (np.arange(m + 1) - shift) / scale   # the canvas pixels' edges, in glyph pixels
+    src = np.arange(n)
+    lo = np.maximum(edges[:-1, None], src[None, :])
+    hi = np.minimum(edges[1:, None], src[None, :] + 1)
+    return (np.clip(hi - lo, 0, None) * scale).astype(np.float32)
+
+
+def _sized(c: str, bold: bool, px: float, quarter: int) -> Tuple[int, int, Any]:
+    """A glyph's coverage on the canvas at an em of px canvas pixels, the pen a quarter-pixel into its pixel: (left,
+    top, coverage) from the pen's pixel on the baseline; None for a blank."""
+    key = (c, bold, int(round(px * 8)), quarter)
+    got = _SIZED.get(key)   # one look: another thread may clear it between two
+    if got is None:
+        import numpy as np
+        if len(_SIZED) > 20000:
+            _SIZED.clear()
+        _, left, top, cov = _face(bold)[c]
+        s = px / _EM
+        x, y = quarter / 4 + left * s, top * s
+        ix, iy = math.floor(x), math.floor(y)
+        a = None if cov is None else np.clip(_area(cov.shape[0], s, y - iy) @ cov @ _area(cov.shape[1], s, x - ix).T,
+                                             0, 1)
+        got = _SIZED[key] = (ix, iy, a)
+    return got
 
 # ------------------------------------------------------------------ drawing
 
@@ -147,10 +142,13 @@ class Canvas:
         dy, dx = np.mgrid[-k:k + 1, -k:k + 1]
         inside = dx * dx + dy * dy <= r * r + 0.25
         dx, dy = dx[inside], dy[inside]
-        xi = np.rint(xs).astype(np.int64)[:, None] + dx[None, :]
-        yi = np.rint(ys).astype(np.int64)[:, None] + dy[None, :]
-        ok = (xi >= 0) & (xi < self.px.shape[1]) & (yi >= 0) & (yi < self.px.shape[0])
-        self.px[yi[ok], xi[ok]] = _rgb(color)
+        xs, ys = np.rint(xs).astype(np.int64), np.rint(ys).astype(np.int64)
+        step = max(1, 2_000_000 // dx.size)   # a few million pixels at a time: a long noisy trace's index arrays stay
+        for i in range(0, len(xs), step):     # tens of MB, never GB
+            xi = xs[i:i + step, None] + dx[None, :]
+            yi = ys[i:i + step, None] + dy[None, :]
+            ok = (xi >= 0) & (xi < self.px.shape[1]) & (yi >= 0) & (yi < self.px.shape[0])
+            self.px[yi[ok], xi[ok]] = _rgb(color)
 
     def line(self, points: Sequence[Tuple[float, float]], color: str, width: float = 1.0,
              dashed: bool = False) -> None:
@@ -201,24 +199,27 @@ class Canvas:
     def text(self, x: float, y: float, text: str, size: float, color: str = INK, align: str = "left",
              bold: bool = False) -> None:
         """Text with its baseline at y; align left, center or right of x."""
+        np = self.np
         text = str(text)
-        s = _scale(size) * SS
-        width = len(text) * 6 * s
-        x0 = x * SS - (width / 2 if align == "center" else width if align == "right" else 0)
-        top = int(round(y * SS)) - 7 * s
-        rgb = _rgb(color)
+        face = _face(bold)
+        px = size * SS   # the em in canvas pixels
+        pen = x * SS - measure(text, size, bold) * SS * {"center": 0.5, "right": 1.0}.get(align, 0.0)
+        base = int(round(y * SS))
+        rgb = np.array(_rgb(color), np.float32)
         H, W = self.px.shape[:2]
-        for i, c in enumerate(text):
-            g = _glyph(c)
-            if not g.any():
-                continue
-            big = g.repeat(s, 0).repeat(s, 1)
-            gx = int(round(x0 + i * 6 * s))
-            for dx in ((0, s // 2) if bold else (0,)):
-                ys, xs = self.np.nonzero(big)
-                ys, xs = ys + top, xs + gx + dx
-                ok = (xs >= 0) & (xs < W) & (ys >= 0) & (ys < H)
-                self.px[ys[ok], xs[ok]] = rgb
+        for c in text:
+            c = _char(c, face)
+            whole = math.floor(pen)
+            ix, iy, a = _sized(c, bold, px, int((pen - whole) * 4))
+            if a is not None:
+                x0, y0 = whole + ix, base + iy
+                cx0, cy0 = max(0, x0), max(0, y0)
+                cx1, cy1 = min(W, x0 + a.shape[1]), min(H, y0 + a.shape[0])
+                if cx1 > cx0 and cy1 > cy0:   # blended over what is there (a heat map, a grid line)
+                    cov = a[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0, None]
+                    under = self.px[cy0:cy1, cx0:cx1].astype(np.float32)
+                    self.px[cy0:cy1, cx0:cx1] = np.rint(under + (rgb - under) * cov).astype(np.uint8)
+            pen += face[c][0] * px / _EM
 
     def png(self) -> bytes:
         a = self.px.reshape(self.h, SS, self.w, SS, 3).mean(axis=(1, 3))
@@ -296,7 +297,7 @@ def charts_caption(charts: Sequence[Chart]) -> str:
         xs = [x for s in ch.series if not s.fit for x in s.xs]
         ys = [y for s in ch.series if not s.fit for y in s.ys]
         (x0, x1), (y0, y1) = _range(xs), _range(ys)
-        points = max((len(s.xs) for s in ch.series if not s.fit), default=0)
+        points = max((sum(1 for x in s.xs if x is not None) for s in ch.series if not s.fit), default=0)   # not gaps
         text = "%s%s%s vs %s%s" % (where, ch.title, " (%s)" % ch.y_unit if ch.y_unit else "", ch.x_key,
                                    " (%s)" % ch.x_unit if ch.x_unit else "")
         if x0 is not None and y0 is not None:
@@ -410,10 +411,15 @@ def map_png(title: str, outs: Sequence[float], ins: Sequence[float], z: Any, x_k
     c.text(left + pw / 2, top + ph + f * 3.2, "%s%s" % (x_key, " (%s)" % xs_unit if xs_unit else ""), f, MUTED,
            align="center")
     c.text(8, top - f * 0.6, "%s%s" % (y_key, " (%s)" % ys_unit if ys_unit else ""), f, MUTED)
-    bx = left + pw + 28   # the color scale, with its ends labeled
+    bx = left + pw + 28   # the color scale, with ticks along it (its ends where it has no two)
     c.image(bx, top, 22, ph, colormap(np.linspace(1, 0, 256))[:, None, :].repeat(4, axis=1))
-    c.text(bx + 30, top + f * 0.8, "%.4g" % _snap(hi / zf, lo / zf), f, MUTED)
-    c.text(bx + 30, top + ph, "%.4g" % _snap(lo / zf, hi / zf), f, MUTED)
+    zt = ticks_inside(lo, hi) if hi > lo else []
+    marks = list(zip(zt, tick_labels(zt, zf))) if len(zt) > 1 else \
+        [(hi, "%.4g" % _snap(hi / zf, lo / zf)), (lo, "%.4g" % _snap(lo / zf, hi / zf))][:2 if hi > lo else 1]
+    for v, label in marks:
+        y = top + ph - (v - lo) / span * ph
+        c.line([(bx + 22, y), (bx + 27, y)], AXIS, 1.0)
+        c.text(bx + 30, y + f * 0.4, label, f, MUTED)
     return c.png()
 
 

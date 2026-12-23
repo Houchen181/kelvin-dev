@@ -70,7 +70,7 @@ RESHAPING = ("fields", "$fields", "callback", "$callback", "alt", "$alt")
 MAX_BODY = 40 * 2 ** 20       # bytes of one request: pictures and PDFs ride in it
 MAX_METERED = 32 * 2 ** 20    # bytes of a whole (not streamed) answer read for its token counts
 DEFAULT_BUDGET = 20.0         # dollars per person per month, until the owner sets another
-SEARCH_USD = 0.01             # Claude's web search, per search
+SEARCH_USD = 0.01             # a web search: Claude's and GPT's, per search; Gemini's grounding, per query it searched
 STREAM_S = 900                # an answer still counted as running after this is taken as gone
 LIMITS = {"per_minute": 60, "at_once": 4, "alert_at": 0.8, "fallback_price": {"input": 15.0, "output": 75.0}}
 TABLES = """
@@ -219,6 +219,12 @@ class Meter:
                           cache_write_1h=hour.get("ephemeral_1h_input_tokens") if isinstance(hour, dict) else None,
                           searches=(u.get("server_tool_use") or {}).get("web_search_requests"))
         elif self.service == "gemini":
+            grounded = [c.get("groundingMetadata") for c in obj["candidates"] if isinstance(c, dict)] \
+                if isinstance(obj.get("candidates"), list) else []
+            queries = sum(len(g["webSearchQueries"]) for g in grounded
+                          if isinstance(g, dict) and isinstance(g.get("webSearchQueries"), list))
+            if queries:   # Google Search grounding, charged by the service
+                self._set(searches=queries)
             u = obj.get("usageMetadata")
             if isinstance(u, dict):
                 cached = u.get("cachedContentTokenCount") or 0
@@ -227,6 +233,13 @@ class Meter:
         else:   # OpenAI's Chat Completions and Responses, and services in its format
             # the Responses API's last event: completed, cut short (max_output_tokens) or failed
             done = obj.get("type") in ("response.completed", "response.incomplete", "response.failed")
+            # its web searches, charged by the service: as each ends, then all of them in the answer (or a whole one)
+            out = (obj.get("response") or {}).get("output") if done else obj.get("output")
+            item = obj.get("item") if obj.get("type") == "response.output_item.done" else None
+            if isinstance(out, list):
+                self._set(searches=sum(1 for i in out if isinstance(i, dict) and i.get("type") == "web_search_call"))
+            elif isinstance(item, dict) and item.get("type") == "web_search_call":
+                self.used["searches"] += 1
             u = (obj.get("response") or {}).get("usage") if done else obj.get("usage")
             if isinstance(u, dict):   # the prompt's tokens include those read from and written to the cache
                 chat = "prompt_tokens" in u   # Chat Completions; else the Responses API
@@ -469,11 +482,12 @@ class Gateway:
             fresh = con.execute("INSERT OR IGNORE INTO llm_alerts (scope, ref, month) VALUES ('user', ?, ?)",
                                 (user["id"], month)).rowcount
         if fresh:   # the mail goes in its own thread: SMTP can take seconds
-            threading.Thread(target=self.hub.mail, daemon=True, args=(
+            threading.Thread(target=self.hub.mail, daemon=True, args=(   # the name only once the address is theirs
                 user["email"], "Kelvin: %d%% of this month's model budget used" % round(100 * spent / budget),
-                "Hello %s,\n\nYou have used $%.2f of your $%.2f model budget on the Kelvin hub this month. When it is "
+                "Hello%s,\n\nYou have used $%.2f of your $%.2f model budget on the Kelvin hub this month. When it is "
                 "used up, Kelvin's hub models stop until %s; the hub's owner can raise it.\n" % (
-                    user["name"], spent, budget, renews(month)))).start()
+                    " " + user["name"] if user.get("email_confirmed_at") else "", spent, budget,
+                    renews(month)))).start()
 
     def report(self, month: Optional[str] = None) -> Dict[str, Any]:
         """For the owner console: the month's total, and by person, model and lab."""

@@ -173,12 +173,12 @@ sets: { top.V: "5*n" }
     for sweep, sets, why in (({"n": {"from": 0, "to": 1, "points": 2}}, None, "a variable that sets: works"),
                              ({"a.b": {"from": 0, "to": 1, "points": 2}}, {"c.d": "x * 2"}, "x is not swept"),
                              ({"a.b": {"from": 0, "to": 1, "points": 2}}, {"a.b": "1"}, "the sweep sets a.b already"),
-                             ({"a.b": {"from": 0, "to": 1, "points": 2}}, {"c.d": "log(a.b)"}, "math domain"),
+                             ({"a.b": {"from": 0, "to": 1, "points": 2}}, {"c.d": "log(a.b)"}, "math domain|positive input"),
                              ({"a.b": {"from": 0, "to": 1, "points": 2}}, {"c.d": "mean(a.b)"}, "a whole column")):
         data = dict({"plan": "x", "sweep": sweep}, **({"sets": sets} if sets else {}))
         with pytest.raises(PlanError) as e:
             load_plan(data)
-        assert why in str(e.value), (why, str(e.value))
+        assert any(w in str(e.value) for w in why.split("|")), (why, str(e.value))   # Python 3.14 says it its way
 
 
 def test_a_point_expression_needs_no_numpy_and_says_what_it_uses():

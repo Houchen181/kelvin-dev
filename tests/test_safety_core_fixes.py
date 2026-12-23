@@ -136,7 +136,8 @@ def test_a_reset_goes_out_only_once_every_drive_is_at_safe(lab, make_gate):
         write(command)
     backend.write = recording
     r = gate.raw("magnet", "*RST")
-    assert r.ok and r.message == "magnet: drives brought to safe, then sent '*RST'"
+    assert r.ok and r.message.startswith("magnet: drives brought to safe (magnet.B 1 T → 0 T") \
+        and r.message.endswith("then sent '*RST'"), r.message   # what it moved, said (test_ux_safety)
     assert [c for c, _ in sent] == ["FIELd:TARGet 0", "*RST"] and abs(sent[-1][1]) <= 0.001   # the field was down
 
 

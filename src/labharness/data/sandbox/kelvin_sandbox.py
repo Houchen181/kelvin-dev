@@ -337,9 +337,19 @@ class Run:
     def __init__(self, run_id, info):
         self.id, self.folder = run_id, info.get("folder")
         self.path = info.get("h5") or info.get("npz")
-        self.data, self.units, self.meta, self.fits, self._x = {}, {}, {}, {}, {}
+        self._data, self._units, self._meta, self._fits, self._x = {}, {}, {}, {}, {}
         self._info = info
         self._loaded = False
+
+    # read on first use, whichever comes first: run.data[key] before anything else was {} (a KeyError)
+    data = property(lambda self: self._loaded_part("_data"))
+    units = property(lambda self: self._loaded_part("_units"))
+    meta = property(lambda self: self._loaded_part("_meta"))
+    fits = property(lambda self: self._loaded_part("_fits"))
+
+    def _loaded_part(self, name):
+        self._load()
+        return getattr(self, name)
 
     def _load(self):
         if self._loaded:
@@ -349,43 +359,43 @@ class Run:
         if self._info.get("h5"):
             import h5py
             with h5py.File(self.path, "r") as f:
-                self.meta = json.loads(f.attrs.get("meta_json", "{}"))
+                self._meta = json.loads(f.attrs.get("meta_json", "{}"))
                 for k, ds in _columns(f.get("points")):
                     v = ds[()]
-                    self.data[k] = np.array([x.decode("utf-8") if isinstance(x, bytes) else str(x) for x in v]) \
+                    self._data[k] = np.array([x.decode("utf-8") if isinstance(x, bytes) else str(x) for x in v]) \
                         if ds.dtype.kind in "OSU" else np.asarray(v, dtype=float)
-                    self.units[k] = str(ds.attrs.get("unit", ""))
+                    self._units[k] = str(ds.attrs.get("unit", ""))
                 traces = dict(_columns(f.get("traces")))
                 for k, ds in traces.items():
                     base = k.rsplit(".", 1)[0]
                     if k.endswith((".x", ".axis")) and base in traces:
                         self._x[k] = ds[()]
                     elif not k.endswith(".length"):
-                        self.data[k] = ds[()]
-                        self.units[k] = str(ds.attrs.get("unit", ""))
-                        self.units[k + " x"] = str(ds.attrs.get("x_unit", ""))
+                        self._data[k] = ds[()]
+                        self._units[k] = str(ds.attrs.get("unit", ""))
+                        self._units[k + " x"] = str(ds.attrs.get("x_unit", ""))
                 for name, g in f.get("fits", {}).items():
                     item = {k: _value(v) for k, v in g.attrs.items()}
                     item.update({k: g[k][()] for k in g})
-                    self.fits[name] = item
+                    self._fits[name] = item
             if self._info.get("derived"):   # fits kept after the run (derived.h5): run.h5 never changes once kept
                 with h5py.File(self._info["derived"], "r") as f:
                     for name, g in f.get("fits", {}).items():
                         item = {k: _value(v) for k, v in g.attrs.items()}
                         item.update({k: g[k][()] for k in g})
-                        self.fits[name] = item
+                        self._fits[name] = item
         else:
             with np.load(self.path, allow_pickle=False) as z:
                 for k in z.files:
                     if k == "meta.json":
-                        self.meta = json.loads(str(z[k]))
+                        self._meta = json.loads(str(z[k]))
                     elif k == "columns.json":
                         cols = json.loads(str(z[k]))
-                        self.units.update({c: (v or {}).get("unit", "") for c, v in cols.items()})
+                        self._units.update({c: (v or {}).get("unit", "") for c, v in cols.items()})
                     elif k.endswith((".x", ".axis")) and k.rsplit(".", 1)[0] in z.files:
                         self._x[k] = z[k]
                     else:
-                        self.data[k] = z[k]
+                        self._data[k] = z[k]
 
     def keys(self):
         self._load()
@@ -431,7 +441,8 @@ def _namespace(job, scratch, have):
 
     def plot(*curves, title="", x_label="", y_label="", x_unit="", y_unit="", x_log=False, y_log=False, name=""):
         """A figure without Matplotlib, drawn by Kelvin: plot((x, y), (x2, y2, "label"), title=..., y_log=True).
-        Saved as a PNG in the scratch folder (and shown); returns its path."""
+        An axis drawn from a run's own column (run['smu.V']) is named by it, in its unit, unless x_label or y_label
+        says otherwise. Saved as a PNG in the scratch folder (and shown); returns its path."""
         from labharness import plotting
         drawn = []
         for c in curves:
@@ -440,8 +451,20 @@ def _namespace(job, scratch, have):
             drawn.append(plotting.Curve(c[0], c[1], c[2] if len(c) == 3 else ""))
         for c, color in zip(drawn, plotting.colors_for(len(drawn))):
             c.color = color
+
+        def column(values):   # a run's own column, as run[key] gave it: (its key, its unit); else none
+            for r in runs.values():
+                for k, v in r.data.items():
+                    if v is values:
+                        return k, r.units.get(k, "")
+            return None
+        named = {}
+        for axis, i in (("x", 0), ("y", 1)):   # an axis is named by its column when every curve's is that one
+            found = {column(c[i]) for c in curves}
+            named[axis] = found.pop() if len(found) == 1 and None not in found else ("", "")
         counter["n"] += 1
-        fig = plotting.Figure([plotting.Panel(drawn, x_label or "x", x_unit, y_label or "y", y_unit, bool(x_log),
+        fig = plotting.Figure([plotting.Panel(drawn, x_label or named["x"][0], x_unit or named["x"][1],
+                                              y_label or named["y"][0], y_unit or named["y"][1], bool(x_log),
                                               bool(y_log))], title)
         path = os.path.join(scratch, (name or "plot-%d" % counter["n"]) + ".png")
         with open(path, "wb") as f:

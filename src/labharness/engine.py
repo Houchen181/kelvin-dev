@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import expr, frames, pulses, techniques
 from ._version import __version__
-from .analysis import analyze_run
+from .analysis import analyze_run, dark
 from .cards import num
 from .chain import derived_readings
 from .conditions import typed
@@ -23,6 +23,7 @@ from .forecast import Forecast, action_of, floats, runs
 from .gate import ApprovalRequest, SafetyGate, SimulationApprover, _dur, applied_by, feeds_of, paces
 from .instrument import InstrumentOff, SensorError, Stopped
 from .lab import error_words
+from .labconfig import Allowed
 from .monitor import Approach, rate_per_s, switch_words
 from .plans import MAX_POINTS, Axis, Plan, PlanError, Stabilize, Step, load_plan
 from .timing import Took, away as away_from_safe, settings_of, steps as timing_steps
@@ -156,9 +157,18 @@ class RunEngine:
 
     def held(self, plan: Plan, snapshot: Dict[str, Any]) -> Dict[str, str]:
         """The conditions a run was taken in, with units: every drive away from its safe value that the plan
-        doesn't sweep, and the temperature and field readings (for the run's card and catalog)."""
+        doesn't sweep, and the temperature and field readings (for the run's card and catalog), never the reading a
+        swept drive's readback follows (a set point swept 10 to 300 K held T_sample at its start, 1.6 K: Okafor,
+        2026-12-22)."""
         swept = {a.key for a in plan.axes} | {self.followed(a) for a in plan.axes if a.kind == "ramp"} \
             | {k for k, _ in plan.swept_settings()}
+        for key in list(swept):
+            try:
+                inst, spec = self.lab.resolve(str(key))
+            except (KeyError, ValueError):
+                continue
+            if spec.readback:
+                swept.add("%s.%s" % (inst.name, spec.readback))
         out: Dict[str, str] = {}
         for name, values in (snapshot or {}).items():
             inst = self.lab.instruments.get(name)
@@ -873,7 +883,9 @@ class RunEngine:
         """What refuses this plan before anything is asked or set, read now: the plan itself (validate), the
         instruments it uses (preflight, for what it needs of them: needs), and its preconditions. (why it is refused,
         None when it may go on; what it is told: readings that failed which it doesn't need). Only reads. fresh: ask
-        an instrument that passed lately again (by default when the plan drives the sample: it checks them now)."""
+        an instrument that passed lately again (by default when the plan drives the sample: it checks them now). Told
+        too: a measured instrument's time constant (a lock-in's) that the settle after each step doesn't cover five
+        times over, so each reading still lags the step before it (a pump-probe decay smeared along its delay)."""
         errors = self.validate(plan)
         if errors:
             return "plan invalid: " + "; ".join(errors[:5]), []
@@ -888,6 +900,32 @@ class RunEngine:
         stop += self.read_needed([i for i in needs if i not in plan.requires], needs)
         if stop:
             return "preflight failed: " + "; ".join(stop), told
+        # the shortest hold after a step of the inner sweep, as the run takes them (settle_first, else the plan's
+        # settle; 0 s, none, is the worst: a plan without a settle line was never told), and a stabilize's least wait
+        inner = next((a for a in reversed(plan.axes) if a.kind == "instrument"), None)
+        holds = [plan.settle if h is None else h for h in (inner.settle_first(k) for k in range(len(inner.values)))] \
+            if inner is not None and inner.values else [plan.settle]
+        hold = min(holds) + (inner.stabilize.duration if inner is not None and inner.stabilize else 0.0)
+        wait = "the wait after each step (settle and stabilize), %s," if inner is not None and inner.stabilize else \
+            "the shortest settle, %s," if len(set(holds)) > 1 else "settle %s"
+        set_up = {(s.instr, s.param): s.value for s in plan.setup}
+        for name in dict.fromkeys(i for i, _ in plan.measure) if inner is not None else ():
+            inst = self.lab.instruments.get(name)
+            spec = next((p for p in inst.card.params.values() if p.name in ("tc", "time_constant") or
+                         p.label.lower() == "time constant"), None) if inst is not None else None
+            if spec is None:
+                continue
+            try:
+                value = set_up[(name, spec.name)] if (name, spec.name) in set_up else self.lab.read(name, spec.name)
+                text = str(spec.show(value) if not isinstance(value, str) else value).replace("us", "µs")
+                number, unit = re.match(r"\s*([-+0-9.eE]+)\s*(\S*)", text).groups()
+                seconds = float(number) * {"s": 1.0, "ms": 1e-3, "µs": 1e-6, "ks": 1e3}[unit or "s"]
+            except Exception:   # not read now, or no time it gives: nothing told
+                continue
+            if hold < 5 * seconds:
+                told = list(told) + ["%s is under 5 × %s.%s (5 × %s = %s): each reading still lags the step before "
+                                     "it; settle ≥ %s" % (wait % (num(hold) + " s"), name, spec.name, text,
+                                                          num(5 * seconds) + " s", num(5 * seconds) + " s")]
         return self._preconditions_problem(plan), told
 
     def _preconditions_problem(self, plan: Plan) -> Optional[str]:
@@ -904,9 +942,17 @@ class RunEngine:
 
     # ------------------------------------------------------------------ dry run and run
 
+    def unit_of(self, key: str) -> Optional[str]:
+        """A number setting's unit, for a plan's values written with theirs (plans.with_units); None for any other."""
+        try:
+            spec = self.lab.resolve(key)[1]
+        except KeyError:
+            return None
+        return spec.unit if spec.numeric else None
+
     def simulate(self, plan: Any) -> RunReport:
         """Run the plan on a simulated copy of the lab. The real lab is untouched."""
-        plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names)
+        plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names, units=self.unit_of)
         twin = self.lab.make_twin()
         approver = SimulationApprover()
         gate = SafetyGate(twin, approver, EventLog(None, twin.clock), envelope=self.gate.envelope, operator="dry-run")
@@ -916,6 +962,23 @@ class RunEngine:
         report.would_ask = [str(r) for r in approver.requests]
         report.message = "dry run: " + report.message
         return report
+
+    def _as_recorded(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        """The plan as its record keeps it: a list setting's value by its card's name (YAML reads a bare off as false:
+        tc.heater_range went to off, and the plan as it ran said false)."""
+        out = dict(source)
+        for part in ("setup", "after", "on_abort"):
+            if not isinstance(out.get(part), dict):
+                continue
+            named = {}
+            for key, value in out[part].items():
+                try:
+                    spec = self.lab.resolve(key)[1] if isinstance(value, bool) else None
+                    named[key] = spec.coerce(value) if spec is not None and spec.type == "enum" else value
+                except (KeyError, ValueError):
+                    named[key] = value
+            out[part] = named
+        return out
 
     def run(self, plan: Any, dry_run: bool = False, meta: Optional[Dict[str, Any]] = None,
             folder: Any = None, since: Optional[Tuple[int, int]] = None, notes: Iterable[str] = (),
@@ -930,7 +993,7 @@ class RunEngine:
         # a stop while it is checked or approved ends it too: its card, then, is never shown (gate.work_since)
         since = since or (self.gate.stop_generation, self.lab.stops.count)
         try:
-            plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names)
+            plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names, units=self.unit_of)
         except PlanError as e:
             return self._refuse("?", "plan invalid: %s" % e)
         why, told = checked if checked is not None else self.checked(plan)
@@ -976,6 +1039,11 @@ class RunEngine:
             request = ApprovalRequest(title, items)
             pulses.illustrate_plan(request, self.lab, plan)   # a generator it plays: its timing, drawn and exact
             auto, why = self.gate.auto_plan(grants, sim)
+            if self.gate.auto and forecast.aborts:   # what its on_abort sets after a failure, judged as a queue's is
+                ok, said = self.gate.auto_drives({k: Allowed.of(self.lab.resolve(k)[1], vs)
+                                                  for k, vs in forecast.aborts.items()})
+                if not ok:
+                    auto, why = False, (list(why or []) if not auto else []) + ["its on_abort: " + w for w in said]
             if firing:
                 auto, why = False, list(why or []) + ["it fires %s" % ", ".join(firing)]
             if starting:   # as do_action: an action that drives the sample is a person's to start
@@ -1087,7 +1155,7 @@ class RunEngine:
         took = Took()
         # reports say where a run was taken, even after the lab changes; meta: whose work it is, its queue item
         ai = gate.log.ai_now()   # the AI whose chat started it (its model), kept with the run
-        rec = self.store.create(plan.name, plan.source, gate.operator, folder, meta=dict(
+        rec = self.store.create(plan.name, self._as_recorded(plan.source), gate.operator, folder, meta=dict(
             {"lab": lab.config.name, "simulated": all(i.simulated for i in lab.instruments.values())},
             **dict({"ai": ai} if ai else {}, **(meta or {}))))
         # the lab as it starts: its own instruments read, every other one only looked at (Lab.snapshot's needed),
@@ -1095,7 +1163,8 @@ class RunEngine:
         start = lab.snapshot(needed=plan.requires)
         try:   # its record's first lines: a folder that can't be written (its drive went away, a full disk) starts none
             rec.snapshot("start", start)
-            gate.log.write("run_start", by=gate.operator, run=rec.run_id, plan=plan.name, points=plan.points)
+            gate.log.write("run_start", by=rec.meta.get("operator") or gate.operator, run=rec.run_id, plan=plan.name,
+                           points=plan.points)   # its operator: who started the queue that runs it, else the gate's
             cols = self.columns(plan)
             rec.set_columns(cols)
             rec.note(units=self.units(start), planned_points=plan.points)
@@ -1564,7 +1633,7 @@ class RunEngine:
         try:   # whatever happens on its way out, its end goes out (a record that couldn't be finished left it running)
             if status == "aborted":
                 self._emit(event="phase", run_id=rec.run_id, phase="stopping", eta_s=None)
-                cleanup = self._on_abort(plan)
+                cleanup = self._on_abort(plan, reason)
             duration = clock.now() - t0
             try:
                 # a run that stopped or failed only looks, its own instruments too: what ended it may hold one
@@ -1584,8 +1653,13 @@ class RunEngine:
             analysis = None
             points = [r for r in rec.rows if not r.get("stabilizing")]   # not the ones logged while it waited
             if self.analyze and points:
-                try:   # with how it measured (protocol, guards) and the device's measurement chain (readings in ohms)
+                try:   # with how it measured (protocol, guards), what it knew kept the sample dark as it started (an
+                    # output off, the chain's excitation at 0) and the device's measurement chain (readings in ohms)
                     known = {k: rec.meta[k] for k in ("protocol", "guards") if k in rec.meta}
+                    unlit = dark(gate, cols["axes"] + cols.get("set", []), rec.meta.get("setup"), start,
+                                 rec.meta.get("chain"))
+                    if unlit:
+                        known["dark"] = unlit
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])
                     analysis = analyze_run(points, cols["axes"], cols["measures"], dict(meta, **known), derive=derive)
                     rec.set_analysis(analysis)
@@ -1606,8 +1680,9 @@ class RunEngine:
             except Exception as e:   # its folder's drive went away, a full disk: said, and people hear of it
                 saved = False
                 warnings.append(self._unwritten(rec, e, ended=True))
-            gate.log.write("run_end", by=gate.operator, run=rec.run_id, status=status, reason=reason, points=n,
-                           duration_s=round(duration, 3), uuid=rec.meta.get("uuid"), sha256=rec.sha256)
+            gate.log.write("run_end", by=rec.meta.get("operator") or gate.operator, run=rec.run_id, status=status,
+                           reason=reason, points=n, duration_s=round(duration, 3), uuid=rec.meta.get("uuid"),
+                           sha256=rec.sha256)   # by whom its run_start is: who started the queue that ran it
             self._emit(event="end", run_id=rec.run_id, status=status, done=n, total=max(plan.points, n))
             told = True
         finally:
@@ -1681,12 +1756,12 @@ class RunEngine:
                         "the way (a ramp: sweep measures while it ramps)" % (
                             step.key, _dur(waited), step.instr, spec.readback, spec.show(spec.coerce(step.value))))
 
-    def _on_abort(self, plan: Plan) -> List[str]:
+    def _on_abort(self, plan: Plan, reason: str = "") -> List[str]:
         """After a stop or a failure, first every drive the plan touched goes to safe, in its card's safe order, or
         holds where the lab config's safe_actions says hold. Then the plan's own on_abort steps, which add to that
         and never replace it: a plan's on_abort that only zeroed a voltage once left the output on, and one ramped a
         magnet the lab holds. A set point the instrument ramps to by itself is set and not waited for, so a stop never
-        hangs on a cool-down (gate.abort_to_safe)."""
+        hangs on a cool-down (gate.abort_to_safe). reason: what ended it, which a card its on_abort asks says first."""
         by = "abort:" + plan.name
         keys = list(self.drive_values(plan))
         for step in plan.setup + plan.after:   # an action that drives (a waveform started) switched its output on
@@ -1696,24 +1771,29 @@ class RunEngine:
                 keys += ["%s.%s" % (inst.name, p.name) for p in inst.card.drives
                          if p.enables and "%s.%s" % (inst.name, p.name) not in keys]
         out = [r.message for r in self.gate.abort_to_safe(keys, by)]
-        for step in plan.on_abort or []:
-            if action_of(self.lab, step.instr, step.param) is not None:   # one that doesn't drive (validate)
-                if getattr(self.lab.instruments.get(step.instr), "simulated", True):
-                    continue   # a twin has nothing to stop
-                try:   # the clean-up goes on whatever this instrument answers
-                    out.append(self.gate.act(step.instr, step.param, in_plan=True).message)
+        # its cards say why they ask: after a trip they once read as ordinary requests, nothing of the trip or the plan
+        why = str(reason or "").split("; ")[0][:200]
+        with self.gate.asking_for("After plan %s stopped, its on_abort asks" % plan.name,
+                                  "After plan %s stopped%s, its on_abort (going to safe is done) asks for:"
+                                  % (plan.name, " (%s)" % why if why else "")):
+            for step in plan.on_abort or []:
+                if action_of(self.lab, step.instr, step.param) is not None:   # one that doesn't drive (validate)
+                    if getattr(self.lab.instruments.get(step.instr), "simulated", True):
+                        continue   # a twin has nothing to stop
+                    try:   # the clean-up goes on whatever this instrument answers
+                        out.append(self.gate.act(step.instr, step.param, in_plan=True).message)
+                    except Exception as e:
+                        out.append("%s: %s" % (step.key, str(e).splitlines()[0][:160] if str(e) else type(e).__name__))
+                    continue
+                if self.lab.config.safe_actions.get(step.key) == "hold":
+                    out.append("%s stays held: the lab config holds it on a stop (on_abort asked for %s)"
+                               % (step.key, self.lab.resolve(step.key)[1].show(step.value)))
+                    continue
+                try:   # the clean-up goes on whatever this step meets
+                    r = self.gate._set(step.instr, step.param, step.value, False, by, record_undo=False)
                 except Exception as e:
                     out.append("%s: %s" % (step.key, str(e).splitlines()[0][:160] if str(e) else type(e).__name__))
-                continue
-            if self.lab.config.safe_actions.get(step.key) == "hold":
-                out.append("%s stays held: the lab config holds it on a stop (on_abort asked for %s)"
-                           % (step.key, self.lab.resolve(step.key)[1].show(step.value)))
-                continue
-            try:   # the clean-up goes on whatever this step meets
-                r = self.gate._set(step.instr, step.param, step.value, False, by, record_undo=False)
-            except Exception as e:
-                out.append("%s: %s" % (step.key, str(e).splitlines()[0][:160] if str(e) else type(e).__name__))
-                continue
-            if r.action != "no-change":
-                out.append(r.message)
+                    continue
+                if r.action != "no-change":
+                    out.append(r.message)
         return out

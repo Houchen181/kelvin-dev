@@ -12,6 +12,7 @@ from test_reports import check_pdf, check_pptx, pdf_strings
 SWEEP = """plan: gate_sweep
 setup: { lockin.amplitude: 0.05, smu.output: on }
 sweep: { smu.V: {from: 0, to: 4, step: 0.2} }
+settle: 0.5
 measure: [lockin.X, smu.I]
 after: { smu.V: 0 }"""
 

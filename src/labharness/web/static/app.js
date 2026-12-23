@@ -749,10 +749,17 @@
     const codes = [];
     s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return "\u0000" + (codes.length - 1) + "\u0000"; });
     s = esc(s);
-    s = s.replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    // a link's markup is put back after the emphasis: an _ or * in its URL, or target="_blank", is no text
+    const links = [];
+    s = s.replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (_, text, url) => {
+      links.push(url);
+      return "\u0001" + (links.length - 1) + "\u0001" + text + "\u0001\u0001";
+    });
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
     s = s.replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, "$1<em>$2</em>");
+    s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => '<a href="' + links[+i] + '" target="_blank" rel="noopener noreferrer">')
+      .replace(/\u0001\u0001/g, "</a>");
     return s.replace(/\u0000(\d+)\u0000/g, (_, i) => "<code>" + esc(codes[+i]) + "</code>");
   }
   const LIST = /^\s*([-*+]|\d+[.)])\s+(.*)$/;
@@ -828,7 +835,11 @@
     return n.toString() + (unit ? " " + p + unit : "");
   }
   function niceTicks(lo, hi, count) {
-    if (!(hi > lo)) { const d = Math.abs(lo) * 0.1 || 1; lo -= d; hi += d; }
+    // a range within rounding of its values (0.1 + 0.2 beside 0.3) is one value: its step would be under half a unit
+    // in the last place, which a sum never moves past. A few units in the last place, no more: 100 Hz at 429 THz (an
+    // optical frequency in Hz) is a real range, its points spread across the plot
+    const flat = !(hi - lo > 16 * Number.EPSILON * Math.max(Math.abs(lo), Math.abs(hi)));
+    if (flat) { const d = Math.abs(lo) * 0.1 || 1; lo -= d; hi += d; }
     const raw = (hi - lo) / count;
     const mag = Math.pow(10, Math.floor(Math.log10(raw)));
     const norm = raw / mag;
@@ -836,8 +847,8 @@
     const start = Math.floor(lo / step + 1e-9) * step;
     const end = Math.ceil(hi / step - 1e-9) * step;
     const ticks = [];
-    for (let v = start; v <= end + step / 2; v += step) ticks.push(Number(v.toPrecision(12)));
-    return { ticks, lo: start, hi: end, step };
+    for (let i = 0, n = Math.min(Math.round((end - start) / step), 100); i <= n; i++) ticks.push(Number((start + i * step).toPrecision(12)));
+    return { ticks, lo: start, hi: end, step, flat };
   }
   function tickText(v, f, step) {
     const d = Math.max(0, Math.min(6, -Math.floor(Math.log10(step / f) + 1e-9)));
@@ -862,7 +873,7 @@
     const X = niceTicks(Math.min(...xs), Math.max(...xs), 5);
     const Y = niceTicks(Math.min(...ys), Math.max(...ys), 4);
     const xRange = [Math.min(...xs), Math.max(...xs)];
-    if (!(xRange[1] > xRange[0])) { xRange[0] = X.lo; xRange[1] = X.hi; }
+    if (X.flat) { xRange[0] = X.lo; xRange[1] = X.hi; }
     const [xf, xp] = prefixFor(Math.max(...X.ticks.map(Math.abs)), xUnit);
     const [yf, yp] = prefixFor(Math.max(...Y.ticks.map(Math.abs)), yUnit);
     const box = h("div", { class: "plot" });
@@ -1322,7 +1333,7 @@
     // ran, Run again (the lab read each time it opens) and the table
     v.results = h("div", { class: "rv-results" });
     v.table = h("div", { class: "table-wrap", "data-region": "run" });
-    v.tbl = rvFold("Table", v.table, () => v.table.replaceChildren(runTable(runViewData(tab))));
+    v.tbl = rvFold("Table", v.table, () => v.table.replaceChildren(runTable(runViewData(tab), !tab.final)));
     v.planBox = h("div", { class: "rv-plan" }, h("pre", {}));   // as it ran
     v.againBox = h("div", { class: "rv-again" }, h("div", { class: "ra-body" }));
     v.keys = rvFold("Key results", v.results);
@@ -1540,7 +1551,7 @@
         tab.timer = 0;
         if (tab.final) return;
         v.charts.replaceChildren(runCharts(runViewData(tab), 6));
-        if (!v.table.hidden) v.table.replaceChildren(runTable(runViewData(tab)));
+        if (!v.table.hidden) v.table.replaceChildren(runTable(runViewData(tab), true));
       }, 300);
     }
   }
@@ -1945,6 +1956,7 @@
     $("close-runs").addEventListener("click", () => toggleRuns(false));
     $("open-scan").addEventListener("click", () => showView("scan"));
     $("open-schedule").addEventListener("click", () => showView("schedule"));
+    $("scan-wait-lab").addEventListener("click", () => paneShow("labpanel"));
     $("runs-seg").addEventListener("keydown", runsSegKeys);
     $("scans-filter").addEventListener("input", renderScans);
     $("scans-import").addEventListener("click", importScript);
@@ -1998,12 +2010,15 @@
     return card;
   }
 
-  function runTable(data) {
-    const cols = [...data.axes, ...data.scalars];
+  // 500 rows at most, said when there are more: a run measuring (newest) its newest, else its first; a reading not
+  // taken (NaN, sent as null, or not in that row) a dash
+  function runTable(data, newest) {
+    const cols = [...data.axes, ...data.scalars], n = data.rows.length;
     const head = h("tr", {}, ...cols.map((c) => h("th", {}, c.key + (c.unit ? " (" + c.unit + ")" : ""))));
-    const rows = data.rows.slice(0, 500).map((r) => h("tr", {}, ...cols.map((c) =>
-      h("td", {}, typeof r[c.key] === "number" ? Number(r[c.key].toPrecision(6)).toString() : String(r[c.key])))));
-    return h("table", {}, h("thead", {}, head), h("tbody", {}, ...rows));
+    const rows = (newest ? data.rows.slice(-500) : data.rows.slice(0, 500)).map((r) => h("tr", {}, ...cols.map((c) =>
+      h("td", {}, typeof r[c.key] === "number" ? Number(r[c.key].toPrecision(6)).toString() : r[c.key] == null ? "—" : String(r[c.key])))));
+    return h("table", {}, n > 500 ? h("caption", { class: "hint" }, "The " + (newest ? "last" : "first") + " 500 of " + n + " rows") : null,
+      h("thead", {}, head), h("tbody", {}, ...rows));
   }
 
   // the files Kelvin keeps in a run's folder: its report, slides and data, opened on this computer; a script run's
@@ -2254,7 +2269,10 @@
       const r = await api("/api/mount", { body: device ? { project, device } : {} });
       MOUNT.key = "x"; showMounted(r.mounted);
       if ((r.watches || []).length) toast(r.watches.join(" "));   // the watches made for the sample taken out ended
-    } catch (e) { toast(e.message); }
+    } catch (e) {   // refused (the owner's PIN, a trainee): the select shows what is mounted, as Unlock reads it
+      toast(e.message);
+      MOUNT.key = "x"; showMounted(PROT.mounted);
+    }
   }
   async function newDevice() {
     const chat = S.chats.find((c) => c.id === S.chatId);
@@ -2290,6 +2308,12 @@
       ...(m.protection_missing || []).map((k) => h("li", { class: "bad" }, k + " is not in this lab")));
   }
   function showHands(hands) {
+    // what a Run was refused for the lock is old once the lock changes (it stayed up after Unlock until the next Run)
+    if (!!hands !== !!PROT.hands) {
+      for (const id of ["ed-msg", "queue-msg"]) {
+        if (/hands on the sample/i.test($(id).textContent)) { $(id).textContent = ""; $(id).classList.remove("bad"); }
+      }
+    }
     PROT.hands = hands || null;
     $("hands-banner").hidden = !hands;
     $("hands-locked").hidden = !hands;
@@ -2300,13 +2324,21 @@
     $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + (who && who !== "portal" ? " from " + who : "")
       + ". Drives stay at safe until you unlock.";
   }
+  // Kelvin's lines with each instrument.parameter as the Lab panel names it ("smu.compliance_I 100 µA → 1 nA" is
+  // "smu Compliance 100 µA → 1 nA"): a toast read "Locked. Smu.compliance_I …", a key capitalised
+  function asInPanel(text) {
+    const names = new Map();
+    for (const i of PANEL.instruments || []) {
+      for (const p of [...(i.drives || []), ...(i.settings || []), ...(i.readings || [])]) names.set(i.name + "." + p.name, i.name + " " + p.label);
+    }
+    return String(text).replace(/\b[A-Za-z_][\w-]*\.[A-Za-z_]\w*\b/g, (k) => names.get(k) || k);
+  }
   async function handsOn() {   // at once, also while Kelvin works: it stops that work (no dialog on the stop path)
     $("hands-on").disabled = true;
     try {
       const r = await api("/api/hands", { body: { on: true } });
       showHands(r.hands_on);
-      const said = r.lines.join("; ");
-      toast("Locked. " + said.charAt(0).toUpperCase() + said.slice(1));
+      toast("Locked: drives stay at safe until you unlock; " + asInPanel(r.lines.join("; ")));
     } catch (e) { toast(e.message); }
     finally { $("hands-on").disabled = false; }
     pollState();
@@ -2322,7 +2354,7 @@
   }
   async function bringToSafe() {   // a person's press is the approval: every instrument to its declared safe values
     $("lab-safe").disabled = true;   // no dialog: a browser can suppress one, and this only ever moves toward safe
-    try { const r = await api("/api/safe", { body: {} }); toast(r.lines.join("; ")); }
+    try { const r = await api("/api/safe", { body: {} }); toast(asInPanel(r.lines.join("; "))); }
     catch (e) { toast(e.message); }
     finally { $("lab-safe").disabled = false; }
     pollState();
@@ -2340,7 +2372,7 @@
       showHands(r.hands_on);
       MOUNT.key = "x";
       showMounted(r.mounted);
-      toast("Unlocked." + (r.lines.length ? " " + r.lines.join("; ") : ""));
+      toast("Unlocked." + (r.lines.length ? " " + asInPanel(r.lines.join("; ")) : ""));
     } catch (e) {
       $("hands-msg").textContent = e.message;
       $("hands-unlock").disabled = false;
@@ -4628,7 +4660,7 @@
     const held = [n(there.chats, "chat", "chats"), n(there.runs, "run record", "run records")].filter(Boolean).join(" and ");
     if (!st.sharing) {
       if (st.syncing) return "Taking back what Kelvin shared…";
-      return st.taking_back ? "Taking back what Kelvin shared: " + (held || "a few items") + " still on the hub." : "Nothing of yours from this computer is on the hub.";
+      return st.taking_back ? "Taking back what Kelvin shared: " + (held || "a few items") + " still on the hub." : "Nothing this Kelvin shared is on the hub.";
     }
     if (st.syncing) return "Sharing now…";
     if (st.waiting) return st.waiting;
@@ -5069,7 +5101,7 @@
     const head = inst.readings.find((r) => r.name === inst.headline);
     const [hv, hu] = head ? splitValue(head.value) : ["", ""];
     const state = inst.state === "unavailable" ? "not connected" : inst.enabled === false ? "disconnected from Kelvin"
-      : inst.state === "error" ? "not responding" : inst.state === "active" ? inst.active + " active" : "safe";
+      : inst.state === "error" ? "not responding" : inst.state === "active" ? inst.active + " away from safe" : "safe";
     return { hv, hu, tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
   }
   // everything else a row draws: it is drawn again only when this changes, so a press on it is not lost to a redraw
@@ -5230,8 +5262,10 @@
     const errors = all.filter((i) => i.state === "error").length;
     const off = all.filter((i) => i.state === "off").length;
     const unconnected = all.filter((i) => i.state === "unavailable").length;
-    $("inst-summary").textContent = all.length + " · " + active + " active" + (errors ? " · " + errors + " not responding" : "")
+    // "away from safe", not "active": "10 · 0 active" read as none connected beside Home's 10 / 10 instruments
+    $("inst-summary").textContent = all.length + " · " + active + " away from safe" + (errors ? " · " + errors + " not responding" : "")
       + (unconnected ? " · " + unconnected + " not connected" : "") + (off ? " · " + off + " off" : "");
+    $("inst-summary").title = $("inst-summary").textContent;   // whole, where the head cuts it short
     $("seg-active").textContent = "Active" + (active + errors ? " (" + (active + errors) + ")" : "");
     segMark($("inst-seg"), PANEL.activeOnly ? "active" : "all");
     // a pointer down on the list: nothing in it is replaced until it is let go (holdInstruments), or its click is lost
@@ -5435,6 +5469,7 @@
       const badge = $("lab-badge");
       badge.textContent = String(s.pending.length);
       badge.hidden = !s.pending.length;
+      scanWaits(s.pending.filter((p) => PANEL.loose.has(p.id)));
       // a request no conversation shows: the Lab panel to the screen, even in full screen; there already, its head rings
       if (fresh) Kelvin.paneShow("labpanel");
     });
@@ -6010,6 +6045,14 @@
     RUNS.view = "scan";
     if (RUNS.open) showView("scan"); else toggleRuns(true);
     seqSight(message);
+  }
+  // a run, a script or the queue whose card waits in the Lab panel (no chat shows it): the Scan says so, with the way
+  // there. It said only "queue started" while the scan's own card waited. The cards: "Run plan x: …", "Run the queue: 1
+  // scan, ~3 s", "Run script x?", a kept experiment's "Run iv-scan, version 2?"; never "Run a command on … over SSH?"
+  function scanWaits(pending) {
+    const run = (pending || []).find((p) => /^Run (plan |script |the queue\b|\S+, version \d)/.test(String(p.title || "")));
+    $("scan-wait").hidden = !run;
+    $("scan-wait-text").textContent = run ? "Waiting for your approval in the Lab panel: " + run.title : "";
   }
   function toggleSeq(open, message) {   // the Sequence shown (true), the pane closed if it shows it (false), or either
     const shown = RUNS.open && RUNS.view === "schedule";
@@ -7539,6 +7582,9 @@
   // a change: the buttons now, the check a moment after typing stops (each newer one replaces the one before: the one
   // asked before it is dropped, here and by Kelvin)
   function edChanged(redraw) {
+    // a choice made: what the check said is about the scan as it was until it answers again (a Setup row switched from
+    // Voltage to Output still said V needs a number)
+    if (redraw && ED.check) ED.check = Object.assign({}, ED.check, { problems: [] });
     if (redraw) edRedraw();
     edSay("");   // what the last Save or Run said is about the scan as it was
     edButtons();
@@ -7567,10 +7613,35 @@
     ED.check = c;
     renderEdCheck();
   }
+  // a value not given yet is Python's None to Kelvin ("setup: output needs on/off, got None"): never shown, in the
+  // check's lines or in what Run, Add to sequence or Save were refused for ("not added: setup: …, got None")
+  function edPlain(text) {
+    return String(text == null ? "" : text).replace(/, got None\b/g, "");
+  }
   // which loop a problem is about (load_plan's sweep.<key>: …, the gate's sweep: <key> …, the editor's loop n: …)
   function loopOf(problem, loops) {
     return loops.findIndex((l, i) => l.key && (problem.includes("sweep." + l.key + ":") || problem.includes("sweep." + l.key + ".")
       || problem.startsWith("sweep: " + l.key + " ") || problem.startsWith(l.key + " is stepped")) || problem.startsWith("loop " + (i + 1) + ":"));
+  }
+  // the boxes of a range its loop's problems are about: those a problem names (sweep.smu.V.to: …), else, for "needs
+  // from, to and a nonzero step or points", each of from, to and its step or points that holds no number (1V typed in
+  // to: no box was marked)
+  const ED_BOX = { from: "-from", to: "-to", step: "-step", points: "-pts" };
+  function edBadBoxes(loop, problems) {
+    if (!loop || loop.mode !== "range" || !problems.length) return [];
+    const named = Object.keys(ED_BOX).filter((k) => problems.some((t) => t.startsWith("sweep." + loop.key + "." + k + ":")));
+    if (named.length || !problems.some((t) => t.includes("needs from, to and a nonzero step or points"))) return named;
+    return ["from", "to", loop.by === "points" ? "points" : "step"].filter((k) => !edNum(loop[k]) || (k === "step" && !loop[k])
+      || (k === "points" && loop[k] < (loop.log ? 2 : 1)));
+  }
+  // what a marked box needs, in place of "needs from, to and a nonzero step or points": from, to and step a number in the
+  // loop's unit, a step not 0 (0 is a number: "a number (not “0”)" said otherwise), points a count (no unit), at least 1
+  // (2 for a log sweep)
+  function edBoxSays(loop, k, unit) {
+    const v = loop[k], given = !(v == null || v === ""), not = given ? " (not “" + v + "”)" : "";
+    if (k === "step" && v === 0) return "step: not 0";
+    if (k === "points") return "points: " + (edNum(v) ? (loop.log ? "2 or more for a log sweep" : "1 or more") : "a number" + not);
+    return k + ": a number" + (unit ? " in " + unit : "") + not;
   }
   function renderEdCheck() {
     const c = ED.check || {}, loops = Array.isArray(ED.parts.loops) ? ED.parts.loops : [];
@@ -7579,7 +7650,8 @@
     // each bit whole ("~5.8 min" never split): a narrow footer breaks only after the dot
     $("ed-status").textContent = bits.map((b) => b.replace(/ /g, "\u00a0")).join(" · ");
     const mine = new Map(), rest = [];
-    for (const problem of c.problems || []) {
+    for (const said of c.problems || []) {
+      const problem = edPlain(said);
       const at = loopOf(problem, loops);
       const card = at >= 0 ? String(at) : /^time[:.]/.test(problem) && $("ed-loops").querySelector('[data-i="time"]') ? "time" : null;
       if (card === null) { rest.push(problem); continue; }
@@ -7590,9 +7662,17 @@
     const lines = (list) => list.map((t) => h("li", t === "Choose what it changes." ? { class: "ed-todo" } : {}, t));
     $("ed-problems").replaceChildren(...lines(rest));
     for (const li of $("ed-loops").children) {   // each card's own, and its points (a ramp's: the check's estimate)
-      const list = li.querySelector(".ed-loop-problems");
-      if (list) list.replaceChildren(...lines(mine.get(li.dataset.i) || []));
-      const count = li.querySelector(".ed-count"), loop = loops[li.dataset.i];
+      const list = li.querySelector(".ed-loop-problems"), loop = loops[li.dataset.i];
+      let said = mine.get(li.dataset.i) || [];
+      const bad = li.dataset.i === "time" ? [] : edBadBoxes(loop, said), unit = bad.length ? ED.unitOf.get(loop.key) || "" : "";
+      for (const [k, end] of Object.entries(ED_BOX)) {   // each box it is about, marked
+        const box = li.querySelector('[data-f="l' + li.dataset.i + end + '"]');
+        if (box && bad.includes(k)) box.setAttribute("aria-invalid", "true"); else if (box) box.removeAttribute("aria-invalid");
+      }
+      if (bad.length) said = said.map((t) => (!t.includes("needs from, to and a nonzero step or points") ? t
+        : bad.map((k) => edBoxSays(loop, k, unit)).join("; ")));
+      if (list) list.replaceChildren(...lines(said));
+      const count = li.querySelector(".ed-count");
       if (count && loop && li.dataset.i !== "time") count.textContent = loopCount(loop);
     }
     $("ed-plan-text").textContent = c.text || "";
@@ -7608,7 +7688,7 @@
     $("ed-revert").disabled = busy || !dirty;
   }
   function edSay(text, bad) {
-    $("ed-msg").textContent = text;
+    $("ed-msg").textContent = edPlain(text);
     $("ed-msg").classList.toggle("bad", !!bad);
   }
   // the scan the editor now edits: the entry it was saved as (the one it came from stays in the library; a queue item
@@ -10014,7 +10094,7 @@
   // numbers checked against the runs they cite) and people's; Sign and Witness are people's alone; Draft asks the
   // notebook subagent (the message box's model); then the reports made that day and the day's record, as the person
   // in this chat sees the lab; the download gives the day to another lab notebook (eln.py)
-  const NB = { day: "", data: null, edit: null, drafting: null };
+  const NB = { day: "", data: null, edit: null, editor: null, drafting: null };
   const nbToday = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const nbChat = () => "&chat=" + encodeURIComponent(S.chatId || "");   // this chat's view: never another project's unshared work
   async function loadNotebook(day) {
@@ -10065,7 +10145,8 @@
       h("button", { class: "chip line", type: "button", title: "Open run " + r + " in Analysis", onclick: () => nbOpenRun(r) }, r))) : null;
     const can = (role) => !!me && !mine.some((s) => s.role === role && s.version === e.version);
     const acts = h("div", { class: "nb-actions" },
-      h("button", { class: "btn small", type: "button", onclick: () => { NB.edit = e; drawNotebook(); } }, "Edit"),
+      h("button", { class: "btn small", type: "button", onclick: async () => {
+        if (await nbLeave()) { NB.edit = Object.assign({}, e); drawNotebook(); } } }, "Edit"),
       e.status === "draft" || e.status === "amended"
         ? h("button", { class: "btn small primary", type: "button", disabled: !can("author"),
                         title: me ? "Sign this version as its author" : "Sign in to Kelvin to sign",
@@ -10076,29 +10157,43 @@
     return h("article", { class: "kcard nb-entry", "data-entry": e.id }, h("h3", null, e.title), meta,
       e.aim ? h("p", { class: "nb-aim" }, e.aim) : null, h("div", { class: "nb-text", html: text }), runs, acts);
   }
+  // the entry being written (NB.edit, a copy) has one editor (NB.editor), kept across redraws: a Draft's steps, a Sign,
+  // another day. What is typed, and where, stays
   function nbEditor(e) {
     const title = h("input", { maxlength: "200", placeholder: "Title", "aria-label": "Title", value: e.title || "" });
     const aim = h("input", { maxlength: "1000", placeholder: "Aim", "aria-label": "Aim", value: e.aim || "" });
     const body = h("textarea", { placeholder: "What was done, what was seen. Cite a run as [run:its id].", "aria-label": "Entry" });
     body.value = e.body || "";
-    const save = async () => {
+    const save = async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;   // one entry per press: an entry is never deleted
       try {
         await api("/api/notebook", { body: { entry: e.id || "", title: title.value, aim: aim.value, body: body.value, day: NB.day } });
         NB.edit = null;
         loadNotebook(NB.day);
-      } catch (err) { toast(err.message); }
+      } catch (err) { btn.disabled = false; toast(err.message); }
     };
     setTimeout(() => (e.id ? body : title).focus(), 0);
-    return h("div", { class: "kcard nb-entry nb-edit" }, title, aim, body, h("div", { class: "nb-actions" },
+    const el = h("div", { class: "kcard nb-entry nb-edit" }, title, aim, body, h("div", { class: "nb-actions" },
       h("button", { class: "btn small primary", type: "button", onclick: save }, e.id ? "Save version" : "Save"),
       h("button", { class: "btn small", type: "button", onclick: () => { NB.edit = null; drawNotebook(); } }, "Cancel")));
+    NB.editor = { of: e, el, typed: () => title.value !== (e.title || "") || aim.value !== (e.aim || "") || body.value !== (e.body || "") };
+    return el;
+  }
+  // New, or Edit on another entry: what is typed in the open editor goes only when the person says so
+  async function nbLeave() {
+    const ed = NB.edit && NB.editor && NB.editor.of === NB.edit ? NB.editor : null;
+    return !ed || !ed.typed() || askYes("Discard what you wrote?\nThe entry you are writing isn't saved.",
+      { ok: "Discard", cancel: "Keep editing", danger: true });
   }
   function drawNotebook() {
     const box = $("nb-body"), d = NB.data || { entries: [], record: [] };
+    const typing = NB.editor && NB.editor.el.contains(document.activeElement) ? document.activeElement : null;
     box.textContent = "";
     if (d.error) { box.append(h("p", { class: "nb-empty" }, d.error)); return; }
-    if (NB.edit && !NB.edit.id) box.append(nbEditor(NB.edit));
-    for (const e of d.entries) box.append(NB.edit && NB.edit.id === e.id ? nbEditor(e) : nbEntryEl(e));
+    const ed = NB.edit && (NB.editor && NB.editor.of === NB.edit ? NB.editor.el : nbEditor(NB.edit));
+    if (NB.edit && !NB.edit.id) box.append(ed);
+    for (const e of d.entries) box.append(NB.edit && NB.edit.id === e.id ? ed : nbEntryEl(e));
     if (NB.drafting) box.append(h("p", { class: "nb-steps", role: "status" }, NB.drafting));
     if (!d.entries.length && !NB.edit && !NB.drafting) box.append(h("p", { class: "nb-empty" }, "No entries."));
     if ((d.reports || []).length) box.append(reportFiles(d.reports));   // the reports made that day: Open, Download
@@ -10106,6 +10201,7 @@
       box.append(h("details", { class: "nb-record" }, h("summary", null, "Record · " + d.record.length),
         h("ol", null, ...d.record.map((line) => h("li", null, line)))));
     }
+    if (typing && typing.isConnected) typing.focus();   // the person goes on typing where they were
   }
   async function nbSign(id, role, version) {   // the version shown: never one written since the page showed it
     try { await api("/api/notebook/sign", { body: { entry: id, role, version } }); loadNotebook(NB.day); }
@@ -10141,7 +10237,7 @@
       const cite = ev.target.closest(".nb-cite");
       if (cite) nbOpenRun(cite.dataset.run);
     });
-    $("nb-new").addEventListener("click", () => { NB.edit = {}; drawNotebook(); });
+    $("nb-new").addEventListener("click", async () => { if (await nbLeave()) { NB.edit = {}; drawNotebook(); } });
     $("nb-draft").addEventListener("click", nbDraft);
     $("nb-download").addEventListener("click", () => {   // the day as Markdown with its plots, for another notebook
       const day = NB.day || nbToday();

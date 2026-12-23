@@ -167,7 +167,8 @@ def test_pdfs_have_the_look_chosen_on_2026_11_15(runtime):
     c = P.Canvas()
     c.text(10, 20, "R = 990 ± 20 GΩ", 9, "serif")
     assert b"/F5 9 Tf" in c.ops[0] and b"(W) Tj" in c.ops[0] and b"/F6 9 Tf" in c.ops[0]
-    assert P.measure("Ω", 10, "serif") == pytest.approx(7.68) and P.measure("Ω", 10) > 20   # Helvetica: "Ohm"
+    assert P.measure("Ω", 10, "serif") == pytest.approx(7.68) == P.measure("Ω", 10)   # Helvetica (plot_runs) too
+    assert P.measure("Ω", 10, "mono") == pytest.approx(18)                           # Courier: "Ohm"
     assert P.spans("at 1.600 V; done", values=True) == [("at", False, False), ("1.600", True, False),
                                                          ("V", True, False), (";", False, True), ("done", False, False)]
     line = P.lines_of(P.spans("at 1.600 V; done", values=True), 10, 400)[0]

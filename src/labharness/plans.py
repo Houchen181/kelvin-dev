@@ -498,7 +498,7 @@ def _stabilize(spec: Any, path: str, errors: List[str]) -> Optional[Stabilize]:
     try:
         within, duration = float(spec.get("within", 0)), float(spec.get("for", 10))
         timeout = float(spec.get("timeout", 900))
-        if within <= 0 or duration <= 0 or timeout <= 0:
+        if not all(math.isfinite(x) and x > 0 for x in (within, duration, timeout)):   # NaN never settled
             raise ValueError
     except (TypeError, ValueError):
         errors.append("%s: within, for and timeout must be positive numbers" % path)
@@ -774,6 +774,64 @@ def with_names(data: Any, names: Dict[str, str], keep: Any = ()) -> Any:
     return out
 
 
+def with_units(data: Any, unit_of: Callable[[str], Optional[str]]) -> Any:
+    """A plan (a mapping) with the values written with their units ("9 mm", "2.82 GHz", "0.02 W") as numbers in their
+    settings' units (unit_of(key): a number setting's unit, None for any other or one the lab doesn't have): in setup,
+    after and on_abort, a sweep's from, to, step and values, its with: and its ramp's legs. A unit of the same kind
+    with an SI prefix converts (50 um is 0.05 in mm). PlanError: a value that is no number in its setting's unit,
+    named with its place in the plan."""
+    if not isinstance(data, dict):
+        return data
+    from .cards import in_unit
+    errors: List[str] = []
+
+    def number(value: Any, unit: Optional[str], where: str, strict: bool) -> Any:
+        if unit is None or not isinstance(value, str):
+            return value
+        try:
+            float(value)
+            return value
+        except ValueError:
+            pass
+        try:
+            x = in_unit(value, unit)
+        except ValueError:
+            x = None
+        if x is None and strict:   # a sweep's ends: said as such, not as a sweep without them
+            errors.append("%s: %r isn't a number in %s" % (where, value, unit) if unit else
+                          "%s: %r isn't a number" % (where, value))
+        return value if x is None else x
+
+    def values(spec: Any, unit: Optional[str], where: str) -> Any:
+        if not isinstance(spec, dict):
+            return [number(v, unit, where, True) for v in spec] if isinstance(spec, list) else spec
+        spec = dict(spec)
+        for part in ("from", "to", "step"):
+            if part in spec:
+                spec[part] = number(spec[part], unit, "%s.%s" % (where, part), True)
+        if isinstance(spec.get("values"), list):
+            spec["values"] = [number(v, unit, where + ".values", True) for v in spec["values"]]
+        if isinstance(spec.get("with"), dict):
+            spec["with"] = {k: values(v, unit_of(k) if isinstance(k, str) else None, "%s.with.%s" % (where, k))
+                            for k, v in spec["with"].items()}
+        if isinstance(spec.get("ramp"), list):
+            spec["ramp"] = [dict(leg, to=number(leg["to"], unit, where + ".ramp.to", True))
+                            if isinstance(leg, dict) and "to" in leg else leg for leg in spec["ramp"]]
+        return spec
+
+    out = dict(data)
+    for part in ("setup", "after", "on_abort"):
+        if isinstance(out.get(part), dict):
+            out[part] = {k: number(v, unit_of(k) if isinstance(k, str) else None, "%s.%s" % (part, k), False)
+                         for k, v in out[part].items()}
+    if isinstance(out.get("sweep"), dict):
+        out["sweep"] = {k: values(spec, unit_of(k) if isinstance(k, str) else None, "sweep.%s" % k)
+                        for k, spec in out["sweep"].items()}
+    if errors:
+        raise PlanError(errors)
+    return out
+
+
 def _axes(data: Dict[Any, Any], errors: List[str], make: bool = True) -> Tuple[List[Axis], int]:
     """The plan's loops, outer first (repeat:, sweep:'s keys, time:), and the points they make, counted from their
     shape. make=False: no value is made (they make more points than a plan may have)."""
@@ -873,15 +931,19 @@ def _retry(spec: Any, errors: List[str]) -> Optional[Retry]:
     return Retry(n, w)
 
 
-def load_plan(source: Any, names: Optional[Dict[str, str]] = None) -> Plan:
+def load_plan(source: Any, names: Optional[Dict[str, str]] = None,
+              units: Optional[Callable[[str], Optional[str]]] = None) -> Plan:
     """From a mapping, a .yaml path or YAML text. names: the lab's own names for its settings (the lab config's
-    names:), put back as instrument.parameter first (with_names)."""
+    names:), put back as instrument.parameter first (with_names). units: a number setting's unit in the lab, for
+    values written with theirs (with_units)."""
     data, _ = read_yaml(source)
     errors: List[str] = []
     if not isinstance(data, dict):
         raise PlanError(["a plan must be a mapping"])
     if names:
         data = with_names(data, names)
+    if units:
+        data = with_units(data, units)
     for key in data:
         if key not in _KEYS:
             errors.append("unknown key %r (allowed: %s)" % (key, ", ".join(sorted(_KEYS))))
@@ -933,11 +995,9 @@ def load_plan(source: Any, names: Optional[Dict[str, str]] = None) -> Plan:
     setup = _steps(data.get("setup"), "setup", errors)
     after = _steps(data.get("after"), "after", errors)
     on_abort = _steps(data.get("on_abort"), "on_abort", errors) if "on_abort" in data else None
-    try:
-        settle = float(data.get("settle", 0) or 0)
-    except (TypeError, ValueError):
-        errors.append("settle: must be seconds")
-        settle = 0.0
+    # as each loop's settle: .inf once ran until a Stop (on the simulated clock, an OverflowError mid-run), -5 passed
+    settle = _seconds(data.get("settle", 0) or 0, "settle", errors)
+    settle = 0.0 if settle is None else settle
 
     sets = _sets(data.get("sets"), axes, errors, make=points <= MAX_POINTS)
     plan = Plan(name=name, description=str(data.get("description", "")), preconditions=preconditions,

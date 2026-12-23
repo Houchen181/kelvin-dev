@@ -12,12 +12,13 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .store import MAX_INSTRUCTIONS
+from .store import IN_USE_TRIES, MAX_INSTRUCTIONS
 
 ENV = {
     "anthropic_api_key": "ANTHROPIC_API_KEY",
@@ -300,6 +301,7 @@ def _sealed(value: Any) -> bool:
 class Settings:
     def __init__(self, path: Any):
         self.path = Path(path)
+        self._io = threading.RLock()   # one save at a time: from the portal's loop and worker threads (lab_changed)
         self._lab: Dict[str, Any] = _load(self.path)
         self._user: Dict[str, Any] = self._lab   # without accounts, one file
         self.user_path: Optional[Path] = None
@@ -363,6 +365,10 @@ class Settings:
         return "environment" if self.get(name) else None
 
     def update(self, values: Dict[str, Any]) -> None:
+        """Every value checked first, then all kept: one that can't work (ValueError) keeps none of them."""
+        if not isinstance(values, dict):
+            raise ValueError("Send the settings as an object of names and values.")
+        kept: Dict[str, Any] = {}
         for name, value in values.items():
             if name not in EDITABLE or value is None:
                 continue
@@ -413,8 +419,8 @@ class Settings:
             if name == "auto_report":  # a report after each run and queue: both (the default), pdf, pptx or off
                 value = value if value in ("pdf", "pptx", "off") else ""
             if name == "report_kinds":  # which reports Kelvin keeps up to date: scan, device, project (all by default)
-                kept = [k for k in ("scan", "device", "project") if k in value.split(",")]
-                value = "" if len(kept) == 3 else ",".join(kept) or "none"
+                kinds = [k for k in ("scan", "device", "project") if k in value.split(",")]
+                value = "" if len(kinds) == 3 else ",".join(kinds) or "none"
             if name == "webhook" and value and not value.startswith(("https://", "http://")):
                 raise ValueError("The notification webhook must be an http(s) URL.")
             if name == "heartbeat" and value and not value.startswith(("https://", "http://")):
@@ -427,13 +433,16 @@ class Settings:
                 value = value.lower() if value.lower() in ("ssl", "none") else ""
             if name in ("smtp_host", "smtp_port", "smtp_to", "smtp_from"):
                 from ..notify import email_from
-                mail = {k: self._at(k).get(k) for k in ("smtp_host", "smtp_port", "smtp_to", "smtp_from")}
+                mail = {k: (kept[k] or None) if k in kept else self._at(k).get(k)   # with this save's own
+                        for k in ("smtp_host", "smtp_port", "smtp_to", "smtp_from")}
                 mail[name] = value
                 email_from(mail["smtp_host"] or "x", mail["smtp_to"] or "x@y", mail["smtp_port"], None, None, None,
                            mail["smtp_from"])   # ValueError for settings that can't work
             if name == "notify_kinds":  # which notices also go to the webhook
                 from ..notify import KINDS
                 value = ",".join(k for k in value.split(",") if k in KINDS) or "none"
+            kept[name] = value
+        for name, value in kept.items():
             if value:
                 self._at(name)[name] = value
             else:
@@ -769,8 +778,17 @@ class Settings:
         return h if isinstance(h, dict) and h.get("since") else None
 
     def set_hands_on(self, hands: Optional[Dict[str, Any]]) -> None:
+        """The lock as it is, with what it set to safe (changed: [key, before, value] each), which the unlock says
+        after a restart too (a restart once lost it: smu.compliance_I at 1 nA went unsaid)."""
         if hands:
-            self._lab["hands_on"] = {"by": str(hands.get("by") or ""), "since": str(hands.get("since") or "")}
+            kept: Dict[str, Any] = {"by": str(hands.get("by") or ""), "since": str(hands.get("since") or "")}
+            plain = (str, int, float, bool, type(None))
+            changed = [[str(c[0]), c[1], c[2]] for c in hands.get("changed") or []
+                       if isinstance(c, (list, tuple)) and len(c) == 3 and isinstance(c[1], plain)
+                       and isinstance(c[2], plain)]
+            if changed:
+                kept["changed"] = changed
+            self._lab["hands_on"] = kept
         else:
             self._lab.pop("hands_on", None)
         self._save()
@@ -842,16 +860,24 @@ class Settings:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-            os.replace(tmp, path)
+            for attempt in range(IN_USE_TRIES):   # Windows: a file another program has open a moment (a virus scanner)
+                try:
+                    os.replace(tmp, path)
+                    return
+                except PermissionError:
+                    if attempt == IN_USE_TRIES - 1:
+                        raise
+                time.sleep(min(0.05, 0.005 * (attempt + 1)))
 
-        write(self.path, self._lab)
-        if self.user_path is not None and self._user is not self._lab:
-            mine = json.loads(json.dumps(self._user))
-            if self.cipher is not None:   # their password protects their keys
-                for name in SEALED:
-                    if mine.get(name) and not _sealed(mine[name]):
-                        mine[name] = self.cipher.encrypt(str(mine[name]))
-                for s in mine.get("services") or []:
-                    if isinstance(s, dict) and s.get("api_key") and not _sealed(s["api_key"]):
-                        s["api_key"] = self.cipher.encrypt(str(s["api_key"]))
-            write(self.user_path, mine)
+        with self._io:   # two saves at once once shared settings.tmp, and one failed (WinError 32)
+            write(self.path, self._lab)
+            if self.user_path is not None and self._user is not self._lab:
+                mine = json.loads(json.dumps(self._user))
+                if self.cipher is not None:   # their password protects their keys
+                    for name in SEALED:
+                        if mine.get(name) and not _sealed(mine[name]):
+                            mine[name] = self.cipher.encrypt(str(mine[name]))
+                    for s in mine.get("services") or []:
+                        if isinstance(s, dict) and s.get("api_key") and not _sealed(s["api_key"]):
+                            s["api_key"] = self.cipher.encrypt(str(s["api_key"]))
+                write(self.user_path, mine)

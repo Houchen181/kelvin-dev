@@ -48,8 +48,9 @@ def test_a_queue_approval_covers_its_whole_path_so_nothing_asks_in_the_night(tmp
     assert rt.queue.state == "idle"
 
 
-def test_the_queue_approval_covers_what_a_plan_sets_after_a_stop(tmp_path):
-    """A plan's on_abort runs after a stop or a failure, in the night too: the one approval covers what it sets."""
+def test_the_queue_approval_covers_what_a_plan_sets_after_a_failure(tmp_path):
+    """A plan's on_abort runs after a failure or a guard trip, in the night too: the one approval covers what it sets.
+    After a Stop it moves nothing away from safe (test_ux_safety)."""
     rt = runtime(tmp_path, [True])
     rt.queue_add(SWEEP.format(name="first") + "\non_abort: { smu.V: 0.5 }")
     out = rt.queue_start(dry_run=True)

@@ -123,6 +123,48 @@ def _last_hash(path: Path) -> Optional[str]:
     return line_hash(lines[-1]) if lines else None
 
 
+LOCK_AT = 1 << 40        # the byte, far past any record's end, whose lock keeps two Kelvins' lines apart (Windows)
+LOCK_WAIT_S = 1.0        # how long a write waits for another Kelvin's: past it, the line goes on without
+
+
+@contextmanager
+def _across(f: BinaryIO) -> Iterator[None]:
+    """The record file held against other processes (two Kelvins writing one data folder, on a share) while its end
+    is read and its lines appended: in turns, each line after the other's, where they once wrote over each other and
+    Verify called it tampering. On Windows a byte past the end is locked, so readers never wait; where a drive keeps
+    no locks the lines go on as before."""
+    fd = f.fileno()
+    if os.name == "nt":
+        import msvcrt
+
+        def lock(how: int) -> None:
+            os.lseek(fd, LOCK_AT, os.SEEK_SET)   # appends still go to the end
+            msvcrt.locking(fd, how, 1)
+        take, give = (lambda: lock(msvcrt.LK_NBLCK)), (lambda: lock(msvcrt.LK_UNLCK))
+    else:   # flock: advisory, so readers never wait, and kept while the end is read through another handle
+        import fcntl
+        take = lambda: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # noqa: E731
+        give = lambda: fcntl.flock(fd, fcntl.LOCK_UN)                    # noqa: E731
+    held, until = False, time.monotonic() + LOCK_WAIT_S
+    while True:
+        try:
+            take()
+            held = True
+            break
+        except OSError as e:   # another's turn: wait it out; no locks here (or it took too long): go on
+            if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) or time.monotonic() > until:
+                break
+            time.sleep(0.001)
+    try:
+        yield
+    finally:
+        if held:
+            try:
+                give()
+            except OSError:
+                pass
+
+
 def _chained(path: Path, held: Optional[BinaryIO], tail: List[Any], *records: Dict[str, Any]) -> None:
     """Append lines to a chained record file in one write, each keeping the hash of the line before it (prev). tail:
     [the last line's hash, the file's size] as this Kelvin left them, brought up to date when someone else wrote to the
@@ -131,26 +173,27 @@ def _chained(path: Path, held: Optional[BinaryIO], tail: List[Any], *records: Di
     opened for the lines."""
     f = held if held is not None else open(path, "ab")
     try:
-        size = os.fstat(f.fileno()).st_size if held is not None else f.tell()
-        last = tail[0] if size == tail[1] else _last_hash(path)
-        # a line the file took only in part (a full disk, a share that went away mid-line, the NUL bytes NTFS leaves
-        # after a power cut) is ended first: the next line was glued onto it, which made that line unreadable and every
-        # reader of the record fail from then on (audit 0.3.52, D3). The part stays, a line of its own, which Verify
-        # names; the chain goes on from it.
-        lead = b"" if size == tail[1] or _ends_line(path, size) else b"\n"
-        lines = []
-        for record in records:
-            line = (json.dumps(dict(record, prev=last or GENESIS), ensure_ascii=False) + "\n").encode("utf-8")
-            lines.append(line)
-            last = line_hash(line)
-        data = memoryview(lead + b"".join(lines))
-        while data:   # an unbuffered file may take only part of it
-            n = f.write(data)
-            if not n:
-                raise OSError("%s took nothing of the record" % path)
-            data = data[n:]
-        f.flush()
-        tail[0], tail[1] = last, size + len(lead) + sum(len(x) for x in lines)
+        with _across(f):   # its end read and the lines written in one turn, against another Kelvin's too
+            size = os.fstat(f.fileno()).st_size
+            last = tail[0] if size == tail[1] else _last_hash(path)
+            # a line the file took only in part (a full disk, a share that went away mid-line, the NUL bytes NTFS
+            # leaves after a power cut) is ended first: the next line was glued onto it, which made that line
+            # unreadable and every reader of the record fail from then on (audit 0.3.52, D3). The part stays, a line
+            # of its own, which Verify names; the chain goes on from it.
+            lead = b"" if size == tail[1] or _ends_line(path, size) else b"\n"
+            lines = []
+            for record in records:
+                line = (json.dumps(dict(record, prev=last or GENESIS), ensure_ascii=False) + "\n").encode("utf-8")
+                lines.append(line)
+                last = line_hash(line)
+            data = memoryview(lead + b"".join(lines))
+            while data:   # an unbuffered file may take only part of it
+                n = f.write(data)
+                if not n:
+                    raise OSError("%s took nothing of the record" % path)
+                data = data[n:]
+            f.flush()
+            tail[0], tail[1] = last, size + len(lead) + sum(len(x) for x in lines)
     finally:
         if held is None:
             f.close()

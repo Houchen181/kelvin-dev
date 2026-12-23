@@ -55,6 +55,7 @@ CONSENT_VERSION_ACCOUNTS = "2026-10-29"
 # screen, its notice, Settings → Account: POST /api/consent), never on a page of the hub's they would sign in to
 NEW_TERMS = "The Kelvin hub's terms changed. Agree to them in Kelvin first: the notice at its top, or Settings → Account."
 SESSION_TTL = 30 * 86400
+SIGNED_IN_LATELY = 30 * 86400    # a computer an account signed in on this lately still tries past strangers' guesses
 CODE_TTL = {"connect": 600, "confirm": 7 * 86400, "reset": 3600}
 MIN_PASSWORD = 8
 MAX_NAME = 80
@@ -749,10 +750,11 @@ class Hub:
             log.error("could not keep a mail in outbox/ (%s)", type(e).__name__)
 
     def send_confirmation(self, user: Dict[str, Any]) -> None:
+        """Without the name: whoever registered chose it, perhaps with someone else's address."""
         code = self.new_code("confirm", user["id"])
         self.mail(user["email"], "Confirm your Kelvin hub account",
-                  "Hello %s,\n\nTo confirm this email address for your Kelvin hub account, open:\n%s/confirm?code=%s\n\n"
-                  "If you didn't make an account, ignore this message." % (user["name"], self.base_url, code))
+                  "Hello,\n\nTo confirm this email address for a Kelvin hub account, open:\n%s/confirm?code=%s\n\n"
+                  "If you didn't make an account, ignore this message." % (self.base_url, code))
 
     def confirm_email(self, code: Any) -> Dict[str, Any]:
         user_id, _ = self.take_code("confirm", code)
@@ -771,10 +773,10 @@ class Hub:
                 self.audit(con, "user", "password reset asked", row["id"], None, ip)
         if row is not None:
             code = self.new_code("reset", row["id"])
-            self.mail(row["email"], "Reset your Kelvin hub password",
-                      "Hello %s,\n\nTo choose a new password, open this link within an hour:\n%s/reset/new?code=%s\n\n"
+            self.mail(row["email"], "Reset your Kelvin hub password",   # the name only once the address is theirs
+                      "Hello%s,\n\nTo choose a new password, open this link within an hour:\n%s/reset/new?code=%s\n\n"
                       "If you didn't ask for this, ignore this message; your password stays as it is."
-                      % (row["name"], self.base_url, code))
+                      % (" " + row["name"] if row["email_confirmed_at"] else "", self.base_url, code))
 
     def finish_reset(self, code: Any, password: Any, ip: Optional[str] = None) -> Dict[str, Any]:
         """A new password from a reset link. A password that won't do leaves the link working. Signs out every
@@ -986,12 +988,22 @@ class Hub:
         return [dict(r) for r in rows]
 
     def signs_in_on(self, email: Any, installation: Any) -> bool:
-        """Is this account signed in on this computer (or phone)? Wrong passwords strangers try for the email never
-        hold off its sign-ins there (server.py api_signin)."""
-        with self.connect() as con:
-            return con.execute("SELECT 1 FROM tokens t JOIN users u ON u.id = t.user_id WHERE u.email = ? AND"
-                               " t.installation_id = ? AND t.kind = 'app' LIMIT 1",
-                               (str(email or "").strip().lower(), str(installation or ""))).fetchone() is not None
+        """Is this account signed in on this computer (or phone), or was it lately (a sign-out ended its token since)?
+        Not once the person disconnected it, or the password was changed or reset, or the owner disabled the account
+        since: whoever signed in there may not be welcome. Wrong passwords strangers try for the email never hold off
+        its sign-ins there (server.py api_signin)."""
+        email, inst = str(email or "").strip().lower(), str(installation or "")
+        with self.connect() as con:   # a disconnect an older hub kept without its computer counts for every one
+            row = con.execute("SELECT 1 FROM tokens t JOIN users u ON u.id = t.user_id WHERE u.email = ? AND"
+                              " t.installation_id = ? AND t.kind = 'app' UNION ALL SELECT 1 FROM audit a JOIN users u"
+                              " ON u.id = a.user_id WHERE u.email = ? AND a.actor = 'app' AND a.action IN"
+                              " ('signed in from Kelvin', 'connected') AND a.at > ?"
+                              " AND json_extract(a.detail, '$.installation') = ? AND NOT EXISTS (SELECT 1 FROM audit b"
+                              " WHERE b.user_id = a.user_id AND b.id > a.id AND (b.action IN ('password changed',"
+                              " 'password reset', 'disabled') OR b.action = 'disconnected'"
+                              " AND COALESCE(json_extract(b.detail, '$.installation'), ?) = ?)) LIMIT 1",
+                              (email, inst, email, time.time() - SIGNED_IN_LATELY, inst, inst, inst)).fetchone()
+        return row is not None
 
     def sign_out_app(self, token: Any, ip: Optional[str] = None) -> bool:
         """A Kelvin or a phone signs out: its token stops working at once."""
@@ -1028,9 +1040,12 @@ class Hub:
 
     def revoke(self, user_id: int, token_id: Any, ip: Optional[str] = None, actor: str = "user") -> None:
         with self.connect() as con:
-            cur = con.execute("DELETE FROM tokens WHERE id = ? AND user_id = ? AND kind = 'app'", (token_id, user_id))
-            if cur.rowcount:
-                self.audit(con, actor, "disconnected", user_id, {"token": token_id}, ip)
+            row = con.execute("SELECT installation_id FROM tokens WHERE id = ? AND user_id = ? AND kind = 'app'",
+                              (token_id, user_id)).fetchone()
+            if row is not None and con.execute("DELETE FROM tokens WHERE id = ?", (token_id,)).rowcount:
+                # which computer: it no longer gets past strangers' guesses for the email (signs_in_on)
+                self.audit(con, actor, "disconnected", user_id, {"token": token_id,
+                                                                  "installation": row["installation_id"]}, ip)
 
     # ------------------------------------------------------------------ labs
 

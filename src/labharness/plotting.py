@@ -1,8 +1,8 @@
 """Figures Kelvin draws itself: curves from runs side by side or overlaid (derived quantities in their units, log axes,
 error bars, fits), maps as heat maps, and a fit with its residuals; saved as PNG, SVG and PDF.
 
-One layout, drawn three ways: PNG through pictures.Canvas (NumPy and Kelvin's bitmap font, as look_at draws), SVG as
-text, and PDF with the standard Helvetica (reports/pdf.py's widths). No plotting library is needed, so every Kelvin
+One layout, drawn three ways: PNG through pictures.Canvas (NumPy and the DejaVu Sans glyphs Kelvin brings, as
+look_at draws), SVG as text, and PDF with the standard Helvetica and Symbol (reports/pdf.py's widths). No plotting library is needed, so every Kelvin
 draws the same figure. A figure's caption says its numbers in words: they, not the pixels, are the values."""
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .cards import _PREFIX_OF, SI_UNITS, thin
-from .reports.chart import AXIS, FIT, GRID, INK, MUTED, PALETTE, scale_of, tick_labels, ticks
+from .reports.chart import AXIS, FIT, GRID, INK, MUTED, PALETTE, scale_of, tick_labels, ticks, ticks_inside
 
 W, H = 960, 600          # a figure's size (pixels; points in SVG; 0.6 of it in PDF points)
 FONT = 14.0
@@ -73,6 +73,12 @@ class Figure:
 # ------------------------------------------------------------------ units
 
 
+def spelled(unit: str) -> str:
+    """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people write them, are Ω, kΩ and µV."""
+    from .units import _name
+    return _name(unit) if unit else unit
+
+
 def convert(unit_from: str, unit_to: str) -> float:
     """The factor taking values in unit_from to unit_to when they differ only by an SI prefix (V -> mV: 1000).
     ValueError when they don't."""
@@ -80,6 +86,7 @@ def convert(unit_from: str, unit_to: str) -> float:
         return 1.0
 
     def split(u: str) -> Tuple[float, str]:
+        u = spelled(u)
         if u in SI_UNITS:
             return 1.0, u
         if len(u) > 1 and u[0] in _PREFIX_OF and u[1:] in SI_UNITS:
@@ -93,6 +100,11 @@ def convert(unit_from: str, unit_to: str) -> float:
         raise ValueError("%s can't be shown in %s" % (unit_from or "a number without a unit", unit_to))
     return fa / fb
 
+
+def prefixed(unit: str) -> bool:
+    """Whether a unit carries an SI prefix (µV, mm, kΩ; uV as people type it), not a bare one (V)."""
+    return unit not in SI_UNITS and len(unit) > 1 and unit[1:] in SI_UNITS and (unit[0] in _PREFIX_OF or unit[0] == "u")
+
 # ------------------------------------------------------------------ axes
 
 
@@ -104,6 +116,8 @@ class Axis:
     ticks: List[float]
     labels: List[str]
     title: str
+    said: str = ""                 # the title as the caption says it, beside the values as they are: a log axis says
+                                   # so there, not on the picture; an axis drawn ×10⁻¹² is named without it
 
     def at(self, v: Any, start: float, length: float) -> Any:
         np = _np()
@@ -119,6 +133,14 @@ class Axis:
 def _np() -> Any:
     import numpy
     return numpy
+
+
+def decade(v: float) -> str:
+    """A log axis's tick: 10⁵, 10⁻³ (never 100000 or 1e+06)."""
+    return "10" + str(int(round(math.log10(v)))).translate(_SUPER)
+
+
+_SUPER = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 
 
 def axis(values: Sequence[float], unit: str, label: str, log: bool,
@@ -145,8 +167,8 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
         if not limits:
             lo, hi = 10.0 ** k0, 10.0 ** k1
         shown = [d for d in decades if lo * 0.999 <= d <= hi * 1.001]
-        return Axis(lo, hi, True, shown, ["%g" % d for d in shown], "%s (%s, log)" % (label, unit) if unit else
-                    "%s (log)" % label)
+        return Axis(lo, hi, True, shown, [decade(d) for d in shown], "%s (%s)" % (label, unit) if unit else label,
+                    "%s (%s, log)" % (label, unit) if unit else "%s (log)" % label)
     if hi == lo:
         d = abs(lo) * 0.05 or 1.0
         lo, hi = lo - d, hi + d
@@ -162,16 +184,17 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
         t = [x for x in t if lo - 1e-9 * abs(hi - lo) <= x <= hi + 1e-9 * abs(hi - lo)] or [lo, hi]
     factor, shown = (1.0, unit) if fixed else scale_of(t or [lo, hi], unit)
     labels = tick_labels(t, factor) if len(t) > 1 else ["%g" % (x / factor) for x in t]
-    return Axis(lo, hi, False, t, labels, "%s (%s)" % (label, shown) if shown else label)
+    said = ("%s (%s)" % (label, unit) if unit else label) if shown.startswith("×10") else ""   # its ticks' power of ten
+    return Axis(lo, hi, False, t, labels, "%s (%s)" % (label, shown) if shown else label, said)
 
 # ------------------------------------------------------------------ the layout: a list of drawing operations
 
 
 def _measure(text: str, size: float) -> float:
-    """Text's width, the wider of the bitmap font (PNG) and Helvetica (SVG, PDF), so it fits in all three."""
-    from .pictures import measure as bitmap
+    """Text's width, the wider of DejaVu Sans (PNG) and Helvetica (SVG, PDF), so it fits in all three."""
+    from .pictures import measure as dejavu
     from .reports.pdf import measure as helvetica
-    return max(bitmap(text, size), helvetica(text, size))
+    return max(dejavu(text, size), helvetica(text, size))
 
 
 def _hex(rgb: Sequence[int]) -> str:
@@ -281,15 +304,17 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
     else:
         legend = [(c.label, c.color, c.style) for c in p.curves if c.label]
     y = y0 + 4
-    if legend and (len(p.curves) > 1 or any(c.style == "fit" for c in p.curves)):
+    if legend:   # every curve that has a name (one alone, unnamed, is the axis's)
         x = x0
         for name, color, style in legend:
             need = f * 2.4 + _measure(name, f * 0.9) + f * 1.2
             if x + need > x0 + w and x > x0:
                 x, y = x0, y + f * 1.4
-            if style != "none":
+            if style in ("line", "both", "fit"):   # its sample drawn as the curve is: a line, dots, or both
                 ops.append(("line", [(x, y + f * 0.55), (x + f * 1.8, y + f * 0.55)], color or INK, 2.0,
                             style == "fit"))
+            if style in ("points", "both"):
+                ops.append(("dots", [(x + f * 0.9, y + f * 0.55)], color or INK, 2.6))
             ops.append(("text", x + f * 2.3, y + f * 0.95, name, f * 0.9, MUTED, "left", False))
             x += need
         y += f * 1.6
@@ -298,7 +323,8 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
     left = x0 + max([_measure(t, f) for t in ay.labels] + [f]) + f * 0.8
     right = x0 + w - f * 1.2
     if heat is not None:   # room for the color scale and its labels
-        right -= f * 3.0 + max(_measure(t, f * 0.85) for t in _heat_labels(np, heat))
+        right -= f * 3.2 + max(_measure(t, f * 0.85) for t in [_heat_labels(np, heat)[2]] +
+                               [label for _, label in _heat_ticks(np, heat)])
     bottom = y0 + h - (f * 3.6 if last else f * 2.2)
     box = (left, y, right - left, max(10.0, bottom - y))
     bl, bt, bw, bh = box
@@ -367,6 +393,25 @@ def _heat_labels(np: Any, heat: Heat) -> Tuple[str, str, str]:
     return "%.4g" % (hi / factor), "%.4g" % (lo / factor), unit
 
 
+def _heat_ticks(np: Any, heat: Heat) -> List[Tuple[float, str]]:
+    """The color scale's ticks, three to five: (where, from 0 at its bottom to 1 at its top; label, in _heat_labels'
+    unit; decades on a log scale)."""
+    _, lo, hi = _heat_range(np, heat)
+    span = hi - lo
+    if span <= 0:
+        return [(0.5, _heat_labels(np, heat)[0])]
+    if heat.log:   # its decades, or its ends when it spans less than two
+        marks = list(range(math.ceil(lo - 1e-9), math.floor(hi + 1e-9) + 1))
+        if len(marks) < 2:
+            return [(0.0, "%.3g" % 10 ** lo), (1.0, "%.3g" % 10 ** hi)]
+        return [((k - lo) / span, decade(10.0 ** k)) for k in marks[::max(1, math.ceil(len(marks) / 5))]]
+    factor = scale_of([lo, hi], heat.unit)[0]
+    t = ticks_inside(lo, hi)
+    if len(t) < 2:
+        return [(0.0, "%.4g" % (lo / factor)), (1.0, "%.4g" % (hi / factor))]
+    return [((v - lo) / span, label) for v, label in zip(t, tick_labels(t, factor))]
+
+
 def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, box: Tuple[float, ...]) -> str:
     from .pictures import colormap
     bl, bt, bw, bh = box
@@ -385,15 +430,17 @@ def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, b
     top_label, bottom_label, unit = _heat_labels(np, heat)
     if unit:
         ops.append(("text", cx, bt - f * 0.4, unit + (" (log)" if heat.log else ""), f * 0.85, MUTED, "left", False))
-    ops.append(("text", cx + f * 1.6, bt + f * 0.8, top_label, f * 0.85, MUTED, "left", False))
-    ops.append(("text", cx + f * 1.6, bt + bh, bottom_label, f * 0.85, MUTED, "left", False))
+    for at, label in _heat_ticks(np, heat):   # ticks along the scale, not only its ends
+        py = bt + bh * (1 - at)
+        ops.append(("line", [(cx + f * 1.3, py), (cx + f * 1.6, py)], AXIS, 1.0, False))
+        ops.append(("text", cx + f * 1.8, py + f * 0.3, label, f * 0.85, MUTED, "left", False))
     missing = int(z.size - np.isfinite(z).sum())
     at = np.unravel_index(int(np.nanargmax(z)), z.shape) if np.isfinite(z).any() else None
     text = "Heat map: %s%s as color%s (dark purple %s to yellow %s), %d x %d points" % (
         heat.label, " (%s)" % heat.unit if heat.unit else "", ", log scale" if heat.log else "",
         bottom_label, top_label, hx.size, hy.size)
     if at is not None:
-        text += "; largest at %s = %.6g, %s = %.6g" % (ax.title, hx[at[1]], ay.title, hy[at[0]])
+        text += "; largest at %s = %.6g, %s = %.6g" % (ax.said or ax.title, hx[at[1]], ay.said or ay.title, hy[at[0]])
     if missing:
         text += "; %d points not measured (gray)" % missing
     return text + "."
@@ -401,14 +448,32 @@ def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, b
 
 def _panel_caption(np: Any, p: Panel, ax: Axis, ay: Axis) -> str:
     real = [c for c in p.curves if c.style != "fit"]
-    parts = ["%s vs %s" % (ay.title, ax.title)]
+    parts = ["%s vs %s" % (ay.said or ay.title, ax.said or ax.title)]
     if real:
         xs = np.concatenate([np.asarray(c.xs, dtype=float).ravel() for c in real])
         ys = np.concatenate([np.asarray(c.ys, dtype=float).ravel() for c in real])
         ok = np.isfinite(xs) & np.isfinite(ys)
+        sides = [(k, v, [None if e is None else float(e) for e in (list(r or []) + [None, None])[:2]])
+                 for k, v, r in (("x", xs, p.x_range), ("y", ys, p.y_range))]
+        with np.errstate(invalid="ignore"):   # the points in the window asked for, where one was
+            for _, v, (lo, hi) in sides:
+                tol = 1e-9 * (abs(hi - lo) if lo is not None and hi is not None else abs(lo or hi or 0.0))
+                if lo is not None:
+                    ok &= v >= lo - tol
+                if hi is not None:
+                    ok &= v <= hi + tol
+
+        def ends(v: Any, lo: Optional[float], hi: Optional[float]) -> str:
+            """An axis's range: the ends asked for, each said to be, and the data's own where one wasn't."""
+            if lo is not None and hi is not None:
+                return "%.6g to %.6g (as asked)" % (lo, hi)
+            own = "the data's %.6g" if lo is not None or hi is not None else "%.6g"   # beside an end asked for
+            return "%s to %s" % ("%.6g (as asked)" % lo if lo is not None else own % v[ok].min(),
+                                 "%.6g (as asked)" % hi if hi is not None else own % v[ok].max())
         if ok.any():
-            parts.append("x from %.6g to %.6g, y from %.6g to %.6g" % (
-                xs[ok].min(), xs[ok].max(), ys[ok].min(), ys[ok].max()))
+            parts.append(", ".join("%s from %s" % (k, ends(v, lo, hi)) for k, v, (lo, hi) in sides))
+        elif p.x_range or p.y_range:
+            parts.append("no points in the range asked for")
         if len(real) > 1:
             names = [c.label or "curve %d" % (i + 1) for i, c in enumerate(real)]
             if len(real) <= MAX_LEGEND:
@@ -486,8 +551,9 @@ def to_svg(fig: Figure) -> bytes:
 
 
 def to_pdf(fig: Figure) -> bytes:
-    """One page the figure's size (scaled to PDF_SCALE): vector lines and Helvetica text; a heat map as an image."""
-    from .reports.pdf import _esc as pdf_esc, encode, measure as helvetica
+    """One page the figure's size (scaled to PDF_SCALE): vector lines and Helvetica text (Greek letters Symbol's); a
+    heat map as an image."""
+    from .reports.pdf import SYMBOL, _esc as pdf_esc, _parts, _show, encode, measure as helvetica
     ops, caption = layout(fig)
     s = PDF_SCALE
     pw, ph = fig.width * s, fig.height * s
@@ -529,13 +595,13 @@ def to_pdf(fig: Figure) -> bytes:
             body.append(("q %s 0 0 %s %s %s cm /Im%d Do Q" % (n(w), n(-h), n(x), n(y + h), len(images))).encode())
         elif kind == "text":
             x, y, text, size, color, align, bold = op[1:8]
-            font = "F2" if bold else "F1"
-            width = helvetica(text, size, "bold" if bold else "regular")
+            face = "bold" if bold else "regular"
+            width = helvetica(text, size, face)
             x -= width if align == "right" else width / 2 if align == "center" else 0
             # text upright again inside the flipped frame
-            body.append(b"BT /" + font.encode() + b" " + n(size).encode() + b" Tf " + rgb(color).encode() +
-                        b" rg 1 0 0 -1 " + n(x).encode() + b" " + n(y).encode() + b" Tm (" + pdf_esc(encode(text)) +
-                        b") Tj ET")
+            runs = b" ".join(_show(code, data, raised, size) for code, data, raised in _parts(text, face))
+            body.append(b"BT " + rgb(color).encode() + b" rg 1 0 0 -1 " + n(x).encode() + b" " + n(y).encode() +
+                        b" Tm " + runs + b" ET")
     body.append(b"Q")
     objects: List[bytes] = []
 
@@ -545,6 +611,7 @@ def to_pdf(fig: Figure) -> bytes:
     catalog, pages = add(b""), add(b"")
     f1 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     f2 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    greek = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>")   # its own encoding: D is Delta
     xobjects = []
     for i, pix in enumerate(images, 1):
         a = _np().ascontiguousarray(pix, dtype=_np().uint8)
@@ -557,8 +624,8 @@ def to_pdf(fig: Figure) -> bytes:
     content = zlib.compress(b"\n".join(body))
     stream = add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(content) + content + b"\nendstream")
     page = add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources << /Font << /F1 %d 0 R /F2 %d 0 R "
-               b">> /XObject << %s >> >> /Contents %d 0 R >>" % (pages, n(pw).encode(), n(ph).encode(), f1, f2,
-                                                                 b" ".join(xobjects), stream))
+               b"/%s %d 0 R >> /XObject << %s >> >> /Contents %d 0 R >>" % (
+                   pages, n(pw).encode(), n(ph).encode(), f1, f2, SYMBOL.encode(), greek, b" ".join(xobjects), stream))
     objects[catalog - 1] = b"<< /Type /Catalog /Pages %d 0 R >>" % pages
     objects[pages - 1] = b"<< /Type /Pages /Kids [%d 0 R] /Count 1 >>" % page
     info = add(b"<< /Title (" + pdf_esc(encode(fig.title or "Kelvin figure")) + b") /Creator (Kelvin) /CreationDate (D:"

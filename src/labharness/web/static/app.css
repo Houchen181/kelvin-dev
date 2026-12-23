@@ -207,7 +207,9 @@ html.k-pointer :focus-visible:not(textarea, input:is(:not([type]), [type="text"]
 .tool-pics { margin: 2px 0 8px 26px; }
 .media-img { display: block; max-width: min(100%, 420px); max-height: 280px; border: 1px solid var(--line); border-radius: 8px;
   background: #fff; cursor: zoom-in; }
-.media-img.big { max-width: 100%; max-height: none; cursor: zoom-out; }
+/* a plot Kelvin drew or looked at: big enough that its labels read without a click */
+.tool-pics .media-img { max-width: min(100%, 640px); max-height: 400px; }
+.media-img.big, .tool-pics .media-img.big { max-width: 100%; max-height: none; cursor: zoom-out; }
 .file-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line-strong);
   border-radius: 10px; font-size: 13px; color: var(--text-2); }
 .file-chip svg { width: 15px; height: 15px; flex: none; }
@@ -568,6 +570,7 @@ body:not(.incognito) #empty-sub { display: none; }
 .table-wrap table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
 .table-wrap th, .table-wrap td { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 .table-wrap th { position: sticky; top: 0; background: var(--card); font-weight: 600; }
+.table-wrap caption { padding: 4px 10px; text-align: left; }   /* a run's table: which 500 of its rows it shows */
 
 /* ---------- composer ---------- */
 .composer-wrap { padding: 0 20px 14px; }
@@ -1601,6 +1604,7 @@ body.resizing .plot-svg { pointer-events: none; }
 .ed-in:where(:not(select)):focus, :where(html:not(.k-pointer) select).ed-in:focus-visible {
   border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .ed-in:disabled { color: var(--muted); background: transparent; }
+.ed-in[aria-invalid="true"] { border-color: var(--danger); }   /* the box a loop's problem is about */
 .ed-in::placeholder { color: var(--muted); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-style: italic; }
 .ed-short { width: 66px; }
 .ed-name { flex: 1 1 150px; }
@@ -2103,6 +2107,7 @@ dialog[open]::backdrop { animation: k-fade .15s ease; }
 .scan-live:has(> .run-view:not([hidden])) { flex: 1.4 1 0; border-bottom: 1px solid var(--line); }
 .scan-idle { margin: 0; padding: var(--sp-2, 8px) var(--sp-3, 12px) 0; font-size: 13px; color: var(--muted); }
 .scan-idle[hidden] { display: none; }
+.scan-wait { color: var(--text); }   /* a run or the queue waiting for a yes in the Lab panel */
 .scan-fns { flex: 1 1 0; min-height: 120px; display: flex; flex-direction: column; }
 .rv-head .rv-close { margin-left: -4px; }
 /* its head: Scan | Sequence at the left, the rest at the right; all of it on one line down to its least width (346,

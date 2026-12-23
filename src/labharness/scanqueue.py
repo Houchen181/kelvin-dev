@@ -14,6 +14,7 @@ or one of the lab's own scripts, run as run_script runs it (scriptrun.py), with 
     params: { VMAX: 2 }
     args: [--fast]
     version: 20261031-101500-sweep.py   # optional: that run's script.py, as it ran then
+    drives: { smu.V: [0, 3] }   # optional: a drive's range it works out as it runs, as run_script's drives
 
 Items can be added at any position, moved, edited or removed while the queue runs; only the item that is running
 is fixed. A person approves the whole queue once, before it starts: every drive range its scans and steps use. A
@@ -51,7 +52,7 @@ from .yamlio import _Dumper as _YamlDumper
 
 STATES = ("waiting", "running", "done", "failed", "stopped", "skipped")
 STEP_KEYS = {"step", "set", "stabilize", "wait", "note"}
-SCRIPT_KEYS = {"script", "params", "args", "python", "version", "note", "action"}
+SCRIPT_KEYS = {"script", "params", "args", "python", "version", "note", "action", "drives"}
 KINDS = {"plan": "scan", "step": "step", "script": "script"}   # each kind of item, in words
 MAX_WAIT = 7 * 24 * 3600.0
 MAX_NAME = 80        # a sequence's name, as a person gives it
@@ -65,6 +66,11 @@ _KEEP = object()     # item_with: a value not given (None takes it out)
 def new_name(when: Optional[float] = None) -> str:
     """The name a new sequence gets: the minute its first item went in (when; now when None)."""
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(when or None))
+
+
+def given_name(name: str) -> str:
+    """A sequence's name as a person gave it ("overnight MR vs T"); "" for the minute a new one gets (new_name)."""
+    return "" if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$", name or "") else (name or "")
 
 
 class _ItemDumper(_YamlDumper):
@@ -155,6 +161,9 @@ class ScriptItem:
     version: Optional[str] = None   # a run whose script.py runs, as it ran then; None: the file as it is
     note: str = ""
     action: str = ""              # an experiment's action to run (experiment.py); "": the one marked main
+    # a drive's range the agent gives, as run_script's drives ({"smu.V": [0, 3]}): its card asks for that, not every
+    # value within its limits, and a value beyond it asks again as the script sets it
+    drives: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -196,10 +205,14 @@ def load_script_item(source: Any) -> ScriptItem:
     if not isinstance(action, str):
         errors.append("action: the name of one of the experiment's actions")
         action = ""
+    drives = data.get("drives") or {}
+    if not isinstance(drives, dict) or not all(isinstance(k, str) for k in drives):
+        errors.append("drives: a mapping of instrument.parameter: [low, high], as run_script takes it")
+        drives = {}
     if errors:
         raise PlanError(errors)
     return ScriptItem(path.strip(), dict(params), [str(a) for a in args], python.strip(), version,
-                      str(data.get("note") or ""), action.strip())
+                      str(data.get("note") or ""), action.strip(), dict(drives))
 
 
 @dataclass
@@ -403,6 +416,10 @@ class ScanQueue:
         self.last: Optional[Dict[str, Any]] = None   # the account of its last run (summarize), until it runs again
         self.name = ""               # the sequence's name: a person's, or the minute its first item went in
         self.name_kept = False       # a person named it while it was empty: its first item keeps that name
+        # a person's name was kept over a Clear finished (clear_finished): once only, for the items added next. The
+        # next clear gives it up, and a Run into the emptied queue starts a sequence of its own (queue_run_now): a
+        # name kept that way once titled every later queue report, a one-off Run days after too
+        self.name_cleared = False
         # the item the queue picked to run next while it is checked (a plan's instruments, for what it needs of them):
         # it shows as starting, is changed or taken out as the running one is, and is marked running only once its
         # checks passed; a refusal marks it failed, saying why. Never kept: after a restart it waits again
@@ -433,6 +450,7 @@ class ScanQueue:
         self.last = data.get("last") if isinstance(data.get("last"), dict) else None
         self.name = data.get("name") if isinstance(data.get("name"), str) else ""
         self.name_kept = bool(data.get("name_kept")) and not self.items
+        self.name_cleared = bool(data.get("name_cleared"))
         if not self.name and self.items:   # kept before a sequence had a name: the minute its first item went in
             self.name = new_name(min(i.added for i in self.items) or None)
         if any(i.status == "waiting" for i in self.items):
@@ -445,7 +463,8 @@ class ScanQueue:
         if self.path is None:
             return
         text = json.dumps({"items": [i.view() for i in self.items], "on_error": self.on_error,
-                           "last": self.last, "name": self.name, "name_kept": self.name_kept or None},
+                           "last": self.last, "name": self.name, "name_kept": self.name_kept or None,
+                           "name_cleared": self.name_cleared or None},
                           indent=1, ensure_ascii=False)
         _write_later(self.path, text).wait(SAVE_WAIT_S)
 
@@ -504,6 +523,7 @@ class ScanQueue:
         with self.lock:
             self.name = text or new_name()
             self.name_kept = not self.items
+            self.name_cleared = False   # given now: kept over the next Clear finished again
             self.save()
             return self.name
 
@@ -614,11 +634,21 @@ class ScanQueue:
             return item
 
     def clear_finished(self) -> int:
+        """Finished items out. A name a person gave the sequence stays for the items added next, though it empties
+        (they go on with it), as one given to an empty queue does, over one clear: the next that empties it gives the
+        name up, so the sequence after is a new one, named by its minute; the minute's name is a new one's at once."""
         with self.lock:
             before = len(self.items)
             self.items = [i for i in self.items if i.status in ("waiting", "running")]
+            if not self.items and given_name(self.name) and not self.name_kept and not self.name_cleared:
+                self.name_kept = self.name_cleared = True
             self.save()
             return before - len(self.items)
+
+    def kept_over_clear(self) -> bool:
+        """Is the empty queue's name one a person gave before a Clear finished (not one given to it empty)?"""
+        with self.lock:
+            return not self.items and self.name_kept and self.name_cleared
 
     # ------------------------------------------------------------------ running
 
@@ -690,8 +720,9 @@ class ScanQueue:
             if i.status == "done":
                 done.append(label + (" (%d points, run %s)" % (got[0], i.run_id) if got else ""))
             elif got and got[0]:
-                partial.append("%s, %d of %d points kept (run %s): %s" % (label, got[0], got[1], i.run_id,
-                                                                         _why(i.message)))
+                partial.append("%s, %s points kept (run %s): %s" % (   # 16 points, never 16 of 0 (a script's)
+                    label, "%d of %s%d" % (got[0], "about " if got[0] > got[1] else "", got[1]) if got[1] > 0
+                    else got[0], i.run_id, _why(i.message)))
             else:
                 empty.append("%s: %s" % (label, _why(i.message) or i.status))
         if done:
@@ -772,18 +803,20 @@ def saved_queues(folder: Path) -> List[str]:
 
 
 def save_named(folder: Path, name: str, items: List[Item]) -> Path:
-    """A queue kept for later, as YAML: the items' texts, separated by ---."""
+    """A queue kept for later, as YAML: the items' texts, separated by ---, each with its note and its mark of text
+    from outside the lab (Item.outside), which it keeps when it is loaded again."""
     if not SAVED_NAME.match(name or ""):
         raise ValueError("name it with letters, digits, spaces, . _ -")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (name.strip() + ".yaml")
-    body = "\n---\n".join(("# note: %s\n" % i.note if i.note else "") + i.text.strip() for i in items)
+    body = "\n---\n".join(("# note: %s\n" % i.note if i.note else "") + (
+        "# outside: %s\n" % " ".join(i.outside.split()) if i.outside else "") + i.text.strip() for i in items)
     path.write_text(body + "\n", encoding="utf-8")
     return path
 
 
-def load_named(folder: Path, name: str) -> List[Tuple[str, str]]:
-    """[(text, note)] of a saved queue."""
+def load_named(folder: Path, name: str) -> List[Tuple[str, str, Optional[str]]]:
+    """[(text, note, outside)] of a saved queue."""
     path = folder / (str(name).strip() + ".yaml")
     if path.parent.resolve() != folder.resolve() or not path.exists():
         raise KeyError("no saved queue %r (have: %s)" % (name, ", ".join(saved_queues(folder)) or "none"))
@@ -792,9 +825,12 @@ def load_named(folder: Path, name: str) -> List[Tuple[str, str]]:
         part = part.strip()
         if not part:
             continue
-        note = ""
+        note, outside = "", None
         if part.startswith("# note: "):
             first, _, part = part.partition("\n")
             note = first[len("# note: "):]
-        out.append((part, note))
+        if part.startswith("# outside: "):
+            first, _, part = part.partition("\n")
+            outside = first[len("# outside: "):].strip() or None
+        out.append((part, note, outside))
     return out

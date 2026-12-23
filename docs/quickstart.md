@@ -1,0 +1,45 @@
+# Quick starts
+
+Three short walk-throughs: a first measurement, your own scripts, and a lab set up by its PI. The other pages have the details.
+
+## A first gate sweep with a lock-in
+
+A device on a back gate, its gate on a source-meter (`smu`) and its resistance read by a lock-in (`lockin`). Your instruments may have other names: the **Lab** panel lists them.
+
+1. **Instruments.** **Lab** → **Set up…** finds what is connected. **Limits…** beside each instrument sets the lab's own limits, tighter than the maker's.
+2. **The device.** In the Lab panel, choose it under **Sample** (or **New device…**), then **Protect this device…**: each gate's dielectric and thickness give its limit (0.3 V/nm for hBN and SiO₂), and a gate stops and goes back to 0 once its leakage passes 1 nA. Nothing gets past these while it is mounted.
+3. **The wiring.** Tell Kelvin how the sample is wired: "the lock-in's sine out, 100 mV rms, through 10 MΩ; lockin.X reads R_xx". Kelvin keeps it with the device, and its runs and reports give lockin.X as R_xx, the sample's resistance in ohms.
+4. **Ask.** "Sweep the gate from -5 to 5 V in 0.05 V steps and record the lock-in." Kelvin writes a plan:
+
+```yaml
+plan: gate_sweep
+setup: { lockin.amplitude: 0.1, smu.output: on }
+sweep: { smu.V: { from: -5, to: 5, step: 0.05 } }
+measure: [lockin.X, smu.I]
+after: { smu.V: 0 }
+```
+
+5. **Approve.** One card, with **Approve** and **Decline**, shows each drive the run changes, its range and ramp, and how long it takes. Read its warnings: "smu.output is off, so smu.V won't reach the sample" means the gate never sees a volt. An excitation at 0 measures only noise.
+6. **The result.** Kelvin fits what it measured (a peak: its center, width and height, each with its error) and writes the run's report, `report.pdf`, beside its data, `run.h5`. "No signal above the noise": check the excitation and the output first.
+
+Before you touch the sample, press **Hands on the sample**. **Bring to safe** sets every instrument to its safe values. More: [Plans](data.md#plans), [Protecting the sample](safety.md#protecting-the-sample).
+
+## Your own Python scripts
+
+1. **Where they are.** **Settings** → **Instruments** → **Your lab's scripts** → **Add folder…**. Kelvin runs scripts from these folders, or one you import in the **Runs** pane, and nowhere else.
+2. **Run one.** "Run iv_sweep.py with VMAX at 2." Kelvin reads it first, without running it: the instruments it opens and the drives it sets. Its settings are its module constants (`VMAX = 5   # top of the sweep, V`) and its `main()`'s defaults; a value you change goes into a copy for that run, never into your file.
+3. **Approve.** One card for each run, with the drives and their ranges. A drive whose values the script works out as it runs is approved anywhere within its limits, and the card says so: ask Kelvin to narrow it ("smu.V from 0 to 2 V only").
+4. **It runs as it is,** in your lab's Python, and every command to a lab instrument goes through the safety gate. A change beyond what you approved asks again; one beyond the limits is refused, and the script gets an error (`KelvinRefused`; for a Stop, `KeyboardInterrupt`), so its `finally:` still runs. Its readings are the run's rows, plotted and fitted like a plan's.
+5. **Overnight.** In **Runs** → **Sequence** a script is an item of the queue (`script: iv_sweep.py` with `params: { VMAX: 2 }`). The queue's one approval covers its plans and steps but not a script: a script asks you as it starts. When nobody answers at the computer, the question goes to your phone, email or webhook if you set one up; else it is declined after 5 minutes, and the queue pauses there unless you chose to go on. For a night with no questions, measure what a plan can measure with a plan.
+
+More: [Your own scripts](data.md#your-own-scripts), [The queue](data.md#the-queue), [Your lab's own scripts](safety.md#your-labs-own-scripts).
+
+## Setting up a lab as its PI
+
+1. **The owner's PIN.** **Settings** → **Instruments** → **Lab owner's PIN** (4 to 12 digits). Until one is set, anyone at this computer can widen limits, turn on auto mode and unlock **Hands on the sample**, and `lab_status` says so. Once it is set, those take the PIN; narrowing never does.
+2. **Limits.** The lab's own in **Lab** → **Set up…** → **Limits…**; each device's with **Protect this device…**. Kelvin refuses anything beyond them, whoever asks.
+3. **Roles, if you want them** (people sign in with their accounts). **Lab roles**, under the PIN: owner, operator or trainee for each account. A trainee's yes needs an operator or the owner to confirm it at the card; limits, the lab config and auto mode are not for trainees.
+4. **Auto mode.** **Ask first** is the default and comes back at every start. **Auto for low risk** (under the message box) lets small changes and runs go ahead without asking: each drive within a quarter of the way from safe to its limit (`auto_fraction`), on instruments whose card a person reviewed, setting off no guard or watch. `auto: never` in the lab config keeps an instrument, such as a laser, out of it.
+5. **Who changed what.** **Lab config history…** (Settings → **Instruments**) keeps every change to the lab config and the cards: who, when, why, and whether it widened Kelvin's reach; **Roll back** puts an earlier version back. **Where my notifications go** sends you each widening change, auto mode turned on and each unlock, whoever made it.
+
+More: [The lab owner's PIN](safety.md#the-lab-owners-pin), [Lab roles](safety.md#lab-roles), [Auto mode](safety.md#auto-mode), [The lab config's history](safety.md#the-lab-configs-history).

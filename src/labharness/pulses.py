@@ -46,7 +46,8 @@ numbers with units (20 ns, 3 us, 1.5e-6 is seconds) and the sequence's own let: 
 
 A sequence is checked when it is written (its names, channels and loops), and again at the times it will play
 (check): pulses shorter than the generator makes, pulses on one channel that overlap, a microwave duty cycle above
-the lab's limit, a period too long, more segments than the generator holds. A plan's sweep is checked at every
+the lab's limit, a period too long, more segments than the generator holds, a counter window outside the laser's
+light (notes: a microwave pulse under the readout's light, said but not refused). A plan's sweep is checked at every
 value before the run starts (plan_problems), and an approval card that starts a generator shows the timing as a
 picture (svg) and as exact edges (lines)."""
 from __future__ import annotations
@@ -77,6 +78,7 @@ class Sequence:
     channels: Dict[str, List[Window]]                     # on-intervals within one period, after delays
     windows: List[Tuple[str, float, float]]                # (signal|reference, start, end) counter windows
     params: Dict[str, float] = field(default_factory=dict)
+    delays: Dict[str, float] = field(default_factory=dict)  # each late channel's lag, by which it starts early
 
     def on_time(self, channel: str) -> float:
         return sum(b - a for a, b in self.channels.get(channel, []))
@@ -211,6 +213,7 @@ def _delay(seq: Sequence, delays: Optional[Dict[str, float]]) -> None:
     for ch, lag in (delays or {}).items():   # a late channel is started early by its lag, wrapping around the period
         if lag and ch in seq.channels:
             seq.channels[ch] = _shift(seq.channels[ch], -float(lag), seq.period)
+            seq.delays[ch] = float(lag)
 
 
 def _shift(spans: Iterable[Window], dt: float, period: float) -> List[Window]:
@@ -226,10 +229,23 @@ def _shift(spans: Iterable[Window], dt: float, period: float) -> List[Window]:
     return sorted(out)
 
 
+def _lit(seq: Sequence, channel: str) -> List[Window]:
+    """A channel's pulses as they reach the sample: its lag put back (a late AOM's light), each pulse whole again
+    where starting it early wrapped it around the period."""
+    out: List[Window] = []
+    for a, b in _shift(seq.channels.get(channel) or [], seq.delays.get(channel, 0.0), seq.period):
+        if out and a <= out[-1][1] + 1e-12:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
 def check(seq: Sequence, limits: Optional[Dict[str, float]] = None) -> List[str]:
     """What is wrong with a sequence before it plays: pulses shorter than the generator can make, windows that
     overlap, a microwave duty cycle above the lab's limit, a period too long, more segments than the generator
-    holds, counter windows it can't tell apart."""
+    holds, counter windows it can't tell apart or that count outside the laser's light (as it reaches the sample,
+    after the AOM's lag: a reference window that ran 200 ns past the pulse once passed)."""
     lim = dict(LIMITS, **(limits or {}))
     res = lim["resolution"]
     problems = []
@@ -254,9 +270,11 @@ def check(seq: Sequence, limits: Optional[Dict[str, float]] = None) -> List[str]
                                 % (ch, _si(b - a), _si(res)))
                 break
     duty = seq.mw_duty()
-    if duty > lim["max_mw_duty"]:
-        problems.append("the microwave is on %.0f%% of the time, above the lab's %.0f%% limit (heating): lengthen "
-                        "t_wait or shorten the MW pulses" % (100 * duty, 100 * lim["max_mw_duty"]))
+    if duty > lim["max_mw_duty"]:   # in as many digits as tell the two apart (never "50%, above the 50% limit")
+        shown = next(("%.*f" % (d, 100 * duty) for d in range(6) if round(100 * duty, d) != round(
+            100 * lim["max_mw_duty"], d)), "%.6g" % (100 * duty))
+        problems.append("the microwave is on %s%% of the time, above the lab's %g%% limit (heating): lengthen "
+                        "t_wait or shorten the MW pulses" % (shown, 100 * lim["max_mw_duty"]))
     if seq.period > lim["max_period"]:
         problems.append("the period %s is longer than %s" % (_si(seq.period), _si(lim["max_period"])))
     most = lim.get("max_segments")
@@ -265,6 +283,13 @@ def check(seq: Sequence, limits: Optional[Dict[str, float]] = None) -> List[str]
         if n > most:
             problems.append("it has %d segments, more than the generator holds (%d): fewer loops or pulses"
                             % (n, int(most)))
+    light = _lit(seq, "laser")
+    for w, a, b in seq.windows if light else ():   # a window that counts in the dark reads no spins
+        if not any(la - 1e-12 <= a and b <= lb + 1e-12 for la, lb in light):
+            problems.append("the %s window (%s → %s) is not inside a laser pulse (%s): the counter would count in "
+                            "the dark; keep it within the pulse (a reference window ends with it: start: t_laser - "
+                            "t_gate)" % (w, exact(a), exact(b), ", ".join("%s → %s" % (exact(la), exact(lb))
+                                                                           for la, lb in light)))
     labels = [w for w, _, _ in seq.windows]
     if len(labels) > 2 or len(set(labels)) < len(labels):
         problems.append("the counter reads one signal and one reference window per period; the gate has %d windows "
@@ -273,12 +298,36 @@ def check(seq: Sequence, limits: Optional[Dict[str, float]] = None) -> List[str]
 
 
 def describe(seq: Sequence) -> str:
-    """A short text for a person or a model: the protocol, its times, duty cycles and every edge."""
+    """A short text for a person or a model: the protocol, its times, duty cycles and every edge, and what to look at
+    twice (notes)."""
     keys = [k for k in ("t_pi", "tau", "t_laser", "t_gate", "t_wait") if k in seq.params]
     times = ", ".join("%s %s" % (k, _si(seq.params[k])) for k in keys)
     return "%s: %s; period %s, MW duty %.1f%%, laser duty %.0f%%\n%s" % (
         seq.protocol, times, _si(seq.period), 100 * seq.mw_duty(), 100 * seq.duty("laser"),
-        "\n".join(lines(seq, most=40)))
+        "\n".join(lines(seq, most=40) + ["note: " + n for n in notes(seq)]))
+
+
+def notes(seq: Sequence) -> List[str]:
+    """What may be meant but is worth a second look, not refused: a microwave pulse that overlaps the laser pulse the
+    signal window reads in (the spins driven while they are read out), as the light and the microwave reach the
+    sample. CW ODMR does that on purpose."""
+    if seq.protocol == "cw":
+        return []
+    light = _lit(seq, "laser")
+    signal = next(((a, b) for w, a, b in seq.windows if w == "signal"), None)
+    readout = next(((la, lb) for la, lb in light if signal and la - 1e-12 <= signal[0] < lb), None)
+    if readout is None:
+        return []
+    out = []
+    for ch in seq.order():
+        if not is_mw(ch):
+            continue
+        for a, b in _lit(seq, ch):
+            if a < readout[1] - 1e-12 and b > readout[0] + 1e-12:
+                out.append("the %s pulse %s → %s overlaps the readout's laser pulse (%s → %s): the spins are driven "
+                           "while they are read" % (ch, exact(a), exact(b), exact(readout[0]), exact(readout[1])))
+                break
+    return out
 
 
 def counts_split(values: Seq[float]) -> Tuple[float, float]:
@@ -822,8 +871,7 @@ def png(seq: Sequence, title: str = "") -> bytes:
             c.line([(x1, y1), (x2, y2)], color, width)
         else:
             _, x, y, text, size, color, anchor, bold = op
-            c.text(x, y, str(text).replace("→", "-"), size, color, {"start": "left", "middle": "center",
-                                                                    "end": "right"}[anchor], bold)
+            c.text(x, y, str(text), size, color, {"start": "left", "middle": "center", "end": "right"}[anchor], bold)
     return c.png()
 
 

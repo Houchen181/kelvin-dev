@@ -87,8 +87,9 @@ def test_run_folder_names_stay_short(tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="Windows paths")
 def test_a_deep_data_folder_shortens_the_name_and_never_fails_silently(tmp_path):
     deep = tmp_path
-    while len(str(deep)) < 170:
+    while len(str(deep)) < 150:
         deep = deep / "a_rather_long_folder_name"
+    deep = deep / ("x" * (179 - len(str(deep))))   # 180 exactly: never the test's own temp folder's length (pytest-189)
     store = RunStore(deep / "runs")
     rec = store.create("R_T sanity check at 300 K with the 6221 on, first cool-down", {}, "agent")
     assert len(str(rec.path)) + 48 <= 259 and rec.path.is_dir()
@@ -120,13 +121,13 @@ def test_a_report_keeps_to_the_length_asked(tmp_path):
         rt.run(SWEEP)
     ids = [r["run_id"] for r in rt.runs_index(10)]
     full = rt.make_report(ids, title="Gate sweeps")
-    assert "1 pages" not in full and int(full.split(", ")[1].split(" ")[0]) > 1
+    assert "1 page)" not in full and int(full.split(", ")[1].split(" ")[0]) > 1
     one = rt.make_report(ids, title="Gate sweeps for my advisor", pages=1)
-    assert "(4 runs, 1 pages)" in one
+    assert "(4 runs, 1 page" in one   # 1 page, never "1 pages" (ux, R3)
     path = rt.reports_dir / one.split("report: ")[1].split(" (")[0]
     assert check_pdf(path) == 1
     text = " ".join(pdf_strings(path))
-    assert "Shortened to 1 page, as asked" in text and "gate_sweep" in text
+    assert "Shortened to fit 1 page, as asked" in text and "gate_sweep" in text
     deck = rt.make_report(ids, fmt="pptx", pages=3)
     assert "3 slides" in deck
     assert len(check_pptx(rt.reports_dir / deck.split("report: ")[1].split(" (")[0])) == 3

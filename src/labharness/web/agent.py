@@ -21,9 +21,9 @@ import math
 import re
 import sys
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from mcp import Client
 
@@ -851,6 +851,7 @@ class ChatAgent:
         self.tools: List[Dict[str, Any]] = []
         self.turns: Dict[str, _Turn] = {}   # the chats answering now, by chat id (each its own turn, side by side)
         self._choosing: Set[str] = set()   # chats whose comparison's answer is being changed (choose_off_loop)
+        self._held: Set[str] = set()   # chats read and written outside a turn now: a rename, an opinion (holding)
         self._lab: Optional[asyncio.Lock] = None   # one chat's lab call at a time, filed under that chat
         self.lab_holder: Optional[str] = None   # the chat whose call works the lab now
         self._exit = AsyncExitStack()
@@ -924,6 +925,8 @@ class ChatAgent:
             raise Busy("This conversation is still answering.")
         if chat_id in self._choosing:   # another model's answer is being put in its place (choose_off_loop)
             raise Busy("This conversation is changing to another model's answer; send it again in a moment.")
+        if chat_id in self._held:   # its file is being changed (holding): a moment
+            raise Busy("This conversation is being saved; send it again in a moment.")
         if len(self.turns) >= MAX_TURNS:
             raise Busy("Kelvin is answering in %d conversations; wait for one of them to finish." % MAX_TURNS)
 
@@ -2387,7 +2390,7 @@ class ChatAgent:
                                                             args))
         if name == "analyze":
             return _without_opinion(await self._analyze(args, emit))
-        if name in QUEUE_FILED or name == "stop_run":
+        if name in QUEUE_FILED or name in ("stop_run", "queue_edit"):
             if not isinstance(args, dict):
                 return "the arguments were not valid JSON; send the call again", True, None
             return _without_opinion(await asyncio.to_thread(self._beside_the_lab, chat, name, args))
@@ -2410,7 +2413,8 @@ class ChatAgent:
     def _beside_the_lab(self, chat: Dict[str, Any], name: str, args: Dict[str, Any]) -> Tuple[str, bool]:
         """queue_add and queue_load, filed under this chat (its project, folder, incognito) as its runs are, though
         they go beside another chat's call that changes the lab, whose chat the lab's own attribution names
-        meanwhile; stop_run, said to be this chat's in the record."""
+        meanwhile; queue_edit, with what this chat read (an item stays filed as it was); stop_run, said to be this
+        chat's in the record."""
         rt = self.runtime
         if name == "stop_run":
             return rt.stop_work(str(args.get("reason") or ""), by="agent (in “%s”)" % chat.get("title", "a chat")), False
@@ -2420,6 +2424,10 @@ class ChatAgent:
             if name == "queue_load":
                 text = rt.queue_load(str(args.get("name") or ""))
                 return text, not text.startswith("added")
+            if name == "queue_edit":
+                text = rt.queue_edit(str(args.get("item") or ""), str(args.get("text") or ""),
+                                     note=None if args.get("note") is None else str(args["note"]))
+                return text, text.startswith("not changed")
             try:
                 position = int(args["position"]) if args.get("position") not in (None, "") else None
             except (TypeError, ValueError):
@@ -2599,17 +2607,36 @@ class ChatAgent:
         chat = await self._load(chat_id)
         self.check_model(chat, model_key)
         prompt = review.answer_context(chat["messages"])   # ValueError when there is nothing to review
+        target = _answered(chat)
         text, lookups = await asyncio.wait_for(self._review_loop(provider, model_id, review.ANSWER_CHECK, prompt,
                                                                  self.viewer_for(chat, model_key),
                                                                  bool(chat.get("incognito"))), REVIEW_S)
         opinion = dict(review.findings_of(text, "answer"), kind="answer", model=model_key, label=self.label(model_key),
                        lookups=lookups, at=time.time())
-        chat = await self._load(chat_id)   # it may have been saved meanwhile
-        target = _answered(chat)
-        if target is not None:
-            target["review"] = opinion
-            await self._save(chat)
+
+        def keep(m: Dict[str, Any]) -> bool:
+            m["review"] = opinion
+            return True
+        await self._keep_review(chat, target, keep)
         return opinion
+
+    async def _keep_review(self, chat: Dict[str, Any], target: Optional[Dict[str, Any]],
+                           keep: Callable[[Dict[str, Any]], bool]) -> None:
+        """An opinion kept with the answer it is on (target, in the chat as read before the reviewer worked), never
+        with a later one: a turn may have run meanwhile. keep(answer) puts it there (False: nothing to keep). While a
+        turn answers in the chat, after it ends: the turn saves its own copy of the chat, which would wipe it out."""
+        at = next((i for i, m in enumerate(chat["messages"]) if m is target), -1)
+        while target is not None:
+            try:
+                with self.holding(chat["id"]):   # no turn starts between the read and the write
+                    now = await self._load(chat["id"])   # it may have been saved meanwhile
+                    m = now["messages"][at] if 0 <= at < len(now["messages"]) else None
+                    if m is not None and m.get("role") == "assistant" and m.get("blocks") == target.get("blocks") \
+                            and keep(m):
+                        await self._save(now)
+                    return
+            except Busy:
+                await asyncio.sleep(0.25)
 
     async def recheck_review(self, chat_id: str, model_key: str) -> Dict[str, Any]:
         """Another model checks the findings of the second opinion on the chat's latest answer, against the lab's
@@ -2630,11 +2657,13 @@ class ChatAgent:
                                                                  bool(chat.get("incognito"))), REVIEW_S)
         checked = review.apply_recheck(copy.deepcopy(opinion), text, "answer", self.label(model_key))
         checked.update(given=False, recheck_lookups=lookups)   # the main model sees it with the next message
-        chat = await self._load(chat_id)
-        target = _answered(chat)
-        if target is not None and target.get("review", {}).get("at") == opinion.get("at"):
-            target["review"] = checked
-            await self._save(chat)
+
+        def keep(m: Dict[str, Any]) -> bool:
+            if (m.get("review") or {}).get("at") != opinion.get("at"):   # another opinion since
+                return False
+            m["review"] = checked
+            return True
+        await self._keep_review(chat, target, keep)
         return checked
 
     async def _review_loop(self, provider: Provider, model_id: str, system: str, prompt: str,
@@ -2905,7 +2934,7 @@ class ChatAgent:
     async def choose_off_loop(self, chat_id: str, index: int) -> Dict[str, Any]:
         """choose, its chat read and written off the server's loop. The chat is held meanwhile, so no turn starts on it
         between the read and the write (_may_start), as none could while choose ran on the loop."""
-        if chat_id in self.turns or chat_id in self._choosing:
+        if chat_id in self.turns or chat_id in self._choosing or chat_id in self._held:
             raise Busy("Wait until the answers are finished.")
         self._choosing.add(chat_id)
         try:
@@ -2916,9 +2945,22 @@ class ChatAgent:
         finally:
             self._choosing.discard(chat_id)
 
+    @contextmanager
+    def holding(self, chat_id: str) -> Iterator[None]:
+        """The chat held while something outside a turn reads and writes it (a rename, its folder, a second opinion
+        kept): no turn starts on it meanwhile (_may_start), so neither saves its own copy of the chat over the other's.
+        Busy: it is answering, or held already."""
+        if chat_id in self.turns or chat_id in self._choosing or chat_id in self._held:
+            raise Busy("This conversation is still answering.")
+        self._held.add(chat_id)
+        try:
+            yield
+        finally:
+            self._held.discard(chat_id)
+
     def choose(self, chat_id: str, index: int) -> Dict[str, Any]:
         """Continue the chat with another model's answer from the last comparison."""
-        if chat_id in self.turns or chat_id in self._choosing:
+        if chat_id in self.turns or chat_id in self._choosing or chat_id in self._held:
             raise Busy("Wait until the answers are finished.")
         chat = self.store.load(chat_id)
         out = self._chosen(chat, index)
@@ -3443,7 +3485,11 @@ class ChatAgent:
                 if not a.get("text"):
                     raise KeyError("no text for %s" % one["name"])
                 self.store.media(chat_id, str(a["text"]))
-                one.update(text=str(a["text"]), pages=int(a.get("pages") or 0), bytes=len(data))
+                try:
+                    pages = int(a.get("pages") or 0)
+                except (TypeError, ValueError):
+                    pages = 0
+                one.update(text=str(a["text"]), pages=pages, bytes=len(data))
             elif ext == "dat":   # a data file, a run since it was attached: Kelvin's words for it go to the model
                 if not a.get("summary"):
                     raise KeyError("no summary for %s" % one["name"])

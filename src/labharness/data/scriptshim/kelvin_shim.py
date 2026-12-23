@@ -55,10 +55,12 @@ import _thread
 
 _REAL_SOCKET = socket.socket
 _REAL = {name: getattr(socket.socket, name) for name in
-         ("connect", "connect_ex", "send", "sendall", "recv", "recv_into", "close", "getpeername")}
+         ("connect", "connect_ex", "send", "sendall", "recv", "recv_into", "close", "shutdown", "getpeername")}
 _REAL_CREATE_CONNECTION = socket.create_connection
 _REAL_SLEEP = time.sleep
 _LINK = None
+_OURS = {}   # the KELVIN_ settings the script started with: a process it starts gets them too (_carry)
+_HERE = os.path.normcase(os.path.dirname(os.path.abspath(__file__)))   # this folder, first on a child's PYTHONPATH
 _FENCED = False   # a fenced run (a rehearsal, a kept experiment, a run auto mode approved): no VISA library is loaded
 CONNECT_S = 30   # how long the stand-in waits to reach Kelvin as the script starts
 
@@ -252,10 +254,11 @@ class _Link(object):
         """A lab instrument's name for this address, or None; nothing is opened and nobody is asked."""
         return self.request("lookup", address=address).get("instrument")
 
-    def past(self, address, how):
-        """A way to an address past the stand-ins (how: socket.connect, socket.sendto, socket.sendmsg, device, visa):
-        Kelvin says, KelvinRefused when it may not (a lab instrument's, which also ends the run)."""
-        return self.request("past", address=address, how=how)
+    def past(self, address, how, why=""):
+        """A way to an address past the stand-ins (how: socket.connect, socket.sendto, socket.sendmsg, device, visa;
+        program: a program that won't load the stand-in, its command line, and why): Kelvin says, KelvinRefused when it
+        may not (a lab instrument's, which also ends the run)."""
+        return self.request("past", address=address, how=how, why=why)
 
     def library(self, module):
         """May the script import this maker's library? Kelvin says once: yes with the run, unless it stops."""
@@ -500,7 +503,7 @@ def _patch_pyvisa(module):
     link, fenced = _LINK, _FENCED   # bound now: a script that rebinds kelvin_shim's names changes nothing here
 
     def open_resource(self, resource_name, *args, **kwargs):
-        name = link.open(str(resource_name), "visa")
+        name = link.open(_unaliased(self, resource_name, real_info), "visa")
         if name is None:
             return real_open(self, resource_name, *args, **kwargs)
         return _Resource(link, name, str(resource_name), kwargs)
@@ -508,7 +511,7 @@ def _patch_pyvisa(module):
     def open_bare_resource(self, resource_name, *args, **kwargs):
         """A bare VISA session (the session number only): a lab instrument's would be one past the stand-in, so Kelvin
         refuses it (and ends the run); any other address as open_resource's (a person allowed it)."""
-        link.past(str(resource_name), "visa")
+        link.past(_unaliased(self, resource_name, real_info), "visa")
         return real_bare(self, resource_name, *args, **kwargs)
 
     def resource_info(self, resource_name, extended=True):   # PyMeasure asks it before it opens
@@ -524,7 +527,7 @@ def _patch_pyvisa(module):
             rm = real_new(cls) if real_new is object.__new__ else real_new(cls, *args, **kwargs)
         except Exception as e:
             return _Manager("%s: %s" % (type(e).__name__, e), link)
-        _guard_visalib(rm, link)
+        _guard_visalib(rm, link, real_info)
         return rm
 
     open_resource.kelvin = True
@@ -538,7 +541,22 @@ def _patch_pyvisa(module):
     rm_class.__new__ = staticmethod(__new__)
 
 
-def _guard_visalib(rm, link):
+def _unaliased(rm, resource_name, real_info):
+    """The address a name that is no VISA address stands for, as the VISA library reads it: an alias (NI MAX's
+    SMU2400 for GPIB0::24::INSTR) once went to Kelvin as an address outside the lab, and a person's yes let the script's
+    own session reach the lab's instrument past the gate. Any other name as it is, and so is one the library can't
+    read (it can't open it either)."""
+    text = str(resource_name)
+    if "::" in text or "://" in text or real_info is None:
+        return text
+    try:
+        found = str(getattr(real_info(rm, text, True), "resource_name", "") or "")
+    except Exception:
+        return text
+    return found or text
+
+
+def _guard_visalib(rm, link, real_info=None):
     """The VISA library's own open (rm.visalib.open), below open_resource: a session it opens at a lab instrument's
     address goes past the stand-in (a review of 2026-11-15: rm.visalib.write on one), so Kelvin is asked first, as for
     open_bare_resource; the library is shared by every manager, so it is put in place once."""
@@ -548,7 +566,7 @@ def _guard_visalib(rm, link):
         return
 
     def open(session, resource_name, *args, **kwargs):
-        link.past(str(resource_name), "visa")
+        link.past(_unaliased(rm, resource_name, real_info), "visa")
         return real(session, resource_name, *args, **kwargs)
     open.kelvin = True
     try:
@@ -669,6 +687,39 @@ def _patch_serial(module):
             if self._kelvin_lines is None:
                 return real.flush(self)
 
+        # a setting changed once the port is open (laser.timeout = 1, baudrate, DTR): pyserial applies it to the port
+        # handle, which a lab port's stand-in never has (SerialException "Can only operate on a valid port handle"
+        # ended the script); Kelvin's own connection has the lab's settings
+        def _reconfigure_port(self, *args, **kwargs):
+            if self._kelvin_lines is None:
+                return real._reconfigure_port(self, *args, **kwargs)
+
+        def _update_dtr_state(self):
+            if self._kelvin_lines is None:
+                return real._update_dtr_state(self)
+
+        def _update_rts_state(self):
+            if self._kelvin_lines is None:
+                return real._update_rts_state(self)
+
+        def _update_break_state(self):
+            if self._kelvin_lines is None:
+                return real._update_break_state(self)
+
+        @property
+        def out_waiting(self):
+            if self._kelvin_lines is None:
+                return real.out_waiting.__get__(self)
+            return 0
+
+        def cancel_read(self):
+            if self._kelvin_lines is None:
+                return real.cancel_read(self)
+
+        def cancel_write(self):
+            if self._kelvin_lines is None:
+                return real.cancel_write(self)
+
     Serial.__name__ = Serial.__qualname__ = "Serial"
     module.Serial = Serial
 
@@ -748,6 +799,10 @@ def _patch_socket(link):
         _SOCKETS.pop(self, None)
         return _REAL["close"](self)
 
+    def shutdown(self, how):   # a stand-in's own socket was never connected: the usual shutdown before close is done
+        if lines(self) is None:
+            return _REAL["shutdown"](self, how)
+
     def getpeername(self):
         found = lines(self)
         if found is not None:
@@ -782,10 +837,11 @@ def _patch_socket(link):
         _windows_events.IocpProactor.connect = refuse_loop_connect(_windows_events.IocpProactor.connect)
     except (ImportError, AttributeError):
         pass
-    for fn in (connect, connect_ex, send, sendall, recv, recv_into, close, getpeername, create_connection):
+    for fn in (connect, connect_ex, send, sendall, recv, recv_into, close, shutdown, getpeername, create_connection):
         fn.kelvin = True
     for name, fn in (("connect", connect), ("connect_ex", connect_ex), ("send", send), ("sendall", sendall),
-                     ("recv", recv), ("recv_into", recv_into), ("close", close), ("getpeername", getpeername)):
+                     ("recv", recv), ("recv_into", recv_into), ("close", close), ("shutdown", shutdown),
+                     ("getpeername", getpeername)):
         setattr(socket.socket, name, fn)
     socket.create_connection = create_connection
 
@@ -810,7 +866,64 @@ class _Libraries(importlib.abc.MetaPathFinder):
         return None
 
 
+def _patch_spawn(module):
+    """multiprocessing's spawn (Windows' only way, macOS's default, Linux's forkserver): each process of a pool runs the
+    script's __main__ again, as __mp_main__, from its file as it is on disk (a review of 2026-12-21: a pool's workers
+    used the file's VMAX, not the run's, and ran code saved after the card). Here the script's own runs the text Kelvin
+    runs (KELVIN_SOURCE: the one the person approved, its values set); any other main as multiprocessing has it."""
+    by_path = getattr(module, "_fixup_main_from_path", None)
+    by_name = getattr(module, "_fixup_main_from_name", None)
+    by_line = getattr(module, "get_command_line", None)
+    if by_path is None or getattr(by_path, "kelvin", False):
+        return
+    source, script, name = (os.environ.get(k) or "" for k in ("KELVIN_SOURCE", "KELVIN_SCRIPT", "KELVIN_MODULE"))
+    ours = dict(_OURS)
+
+    def get_command_line(**kwds):   # a process it starts gets the stand-in, should the script have changed os.environ
+        _carry(os.environ, ours, _HERE)   # (a venv's copies it, after this, before the process starts)
+        return by_line(**kwds)
+
+    def approved(path, spec=None):
+        with open(source, encoding="utf-8-sig") as f:
+            text = f.read()
+        module.old_main_modules.append(sys.modules["__main__"])
+        main = types.ModuleType("__mp_main__")
+        main.__dict__.update(__file__=path, __builtins__=builtins, __cached__=None)
+        if spec is not None:   # a package's module, as python -m runs it: its package imported first
+            main.__dict__.update(__package__=spec.parent, __spec__=spec, __loader__=spec.loader)
+        sys.modules["__mp_main__"] = main
+        exec(compile(text, path, "exec"), main.__dict__)
+        sys.modules["__main__"] = main
+
+    def _fixup_main_from_path(main_path):
+        if not source or not _same_file(main_path, script) or \
+                getattr(sys.modules["__main__"], "__file__", None) == main_path:
+            return by_path(main_path)
+        approved(main_path)
+
+    def _fixup_main_from_name(mod_name):
+        if not source or mod_name != name or mod_name.endswith(".__main__") or \
+                getattr(getattr(sys.modules["__main__"], "__spec__", None), "name", None) == mod_name:
+            return by_name(mod_name)
+        import importlib
+        import importlib.util
+        if mod_name.rpartition(".")[0]:
+            importlib.import_module(mod_name.rpartition(".")[0])
+        spec = importlib.util.find_spec(mod_name)
+        if spec is None or not getattr(spec, "origin", None):
+            return by_name(mod_name)
+        approved(spec.origin, spec)
+
+    _fixup_main_from_path.kelvin = True
+    module._fixup_main_from_path = _fixup_main_from_path
+    if by_line is not None and ours:
+        module.get_command_line = get_command_line
+    if by_name is not None:
+        module._fixup_main_from_name = _fixup_main_from_name
+
+
 _PATCHES = {"pyvisa": _patch_pyvisa, "serial": _patch_serial}
+_ONLY_LATE = {"multiprocessing.spawn": _patch_spawn}   # patched as it loads, never loaded for it
 
 
 class _Patching(object):
@@ -842,7 +955,7 @@ class _Late(importlib.abc.MetaPathFinder):
     same. One that can't be patched doesn't load."""
 
     def find_spec(self, fullname, path=None, target=None):
-        patch = _PATCHES.get(fullname)
+        patch = _PATCHES.get(fullname) or _ONLY_LATE.get(fullname)
         if patch is None or fullname in sys.modules:
             return None
         for finder in sys.meta_path:
@@ -873,6 +986,7 @@ def install():
     rehearsal = bool(os.environ.get("KELVIN_REHEARSAL"))
     run_dir = os.environ.get("KELVIN_RUN_DIR") or os.getcwd()
     _FENCED = bool(fence or rehearsal)
+    _OURS.update((k, v) for k, v in os.environ.items() if k.startswith("KELVIN_") and v)
     try:   # the run's record as Kelvin made it, before anything the script loads writes there
         record = os.listdir(run_dir)
     except OSError:
@@ -890,6 +1004,9 @@ def install():
             patch(module)
         except Exception as e:   # never let a script reach the instruments unwatched
             raise RuntimeError("Kelvin could not put its stand-in into %s (%s: %s)" % (name, type(e).__name__, e))
+    for name, patch in _ONLY_LATE.items():
+        if name in sys.modules:
+            patch(sys.modules[name])
     _patch_socket(link)
     _no_input()
     sys.meta_path.insert(0, _Libraries(link))
@@ -1448,14 +1565,120 @@ def _device(path, writing=False):
     return None
 
 
+# a program the script starts (audit events, PEP 578), and where the environment it gets is among their arguments
+# (None: it gets the script's own, os.environ); a pool's processes: _patch_spawn
+_STARTS = {"subprocess.Popen": 3, "os.spawn": 3, "os.exec": 2, "os.posix_spawn": 2, "os.system": None,
+           "os.startfile": None}
+_OWN_ENV = "it gets an environment of its own, without Kelvin's stand-in"
+
+
+def _carry(env, ours, here, change=True):
+    """Whether a child's environment loads Kelvin's stand-in (this folder first on PYTHONPATH, where Kelvin listens:
+    ours, the KELVIN_ settings the script started with); change: put them there. A script that gives a program an
+    environment of its own (env['PYTHONPATH'] = the lab's library) once started a Python that reached the lab's source
+    past the gate, at 5 times its limit."""
+    raw = any(isinstance(k, bytes) for k in env)
+    enc = os.fsencode if raw else str
+
+    def key(name):
+        if os.name == "nt":   # Windows' names are one whatever their case
+            for k in env:
+                if isinstance(k, str) and k.upper() == name:
+                    return k
+        return enc(name)
+    ok = True
+    for name, value in ours.items():
+        k = key(name)
+        if env.get(k) != enc(value):
+            ok = False
+            if change:
+                env[k] = enc(value)
+    k, sep = key("PYTHONPATH"), enc(os.pathsep)
+    path = env.get(k) or enc("")
+    first = os.fsdecode(path.split(sep)[0]) if path else ""
+    if not first or os.path.normcase(os.path.abspath(first)) != os.path.normcase(here):
+        ok = False
+        if change:
+            env[k] = enc(here) + (sep + path if path else enc(""))
+    return ok
+
+
+def _argv(event, args):
+    """A program's command line from its audit event: (the program, its arguments)."""
+    if event == "subprocess.Popen":
+        program, argv = (args[0] if args else None), (args[1] if len(args) > 1 else ())
+    elif event == "os.spawn":
+        program, argv = (args[1] if len(args) > 1 else None), (args[2] if len(args) > 2 else ())
+    elif event in ("os.exec", "os.posix_spawn"):
+        program, argv = (args[0] if args else None), (args[1] if len(args) > 1 else ())
+    elif event == "os.system":
+        program, argv = None, (args[0] if args else "")
+    else:
+        return None, []
+    if isinstance(argv, (str, bytes)):   # one line (a shell's, or Windows' own, which subprocess made of a list)
+        import shlex
+        text = os.fsdecode(argv)
+        try:
+            argv = [a.strip('"') for a in shlex.split(text, posix=os.name != "nt")]
+        except ValueError:
+            argv = text.split()
+    argv = [os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in (argv or ())]
+    program = os.fsdecode(program) if isinstance(program, (str, bytes, os.PathLike)) else (argv[0] if argv else "")
+    return program, argv
+
+
+def _bare_python(program, argv):
+    """Why a Python this command line starts won't load Kelvin's stand-in, in words, or None: -I or -E (PYTHONPATH
+    not read), -S (no sitecustomize), a ._pth file beside it (an embeddable Python's: PYTHONPATH not read)."""
+    name = os.path.basename(program or "").lower()
+    name = name[:-4] if name.endswith(".exe") else name
+    if name.rstrip("0123456789.") not in ("python", "pythonw", "py", "pyw"):
+        return None
+    skip = False
+    for a in argv[1:]:
+        if skip:
+            skip = False
+            continue
+        if a.startswith("--"):
+            continue
+        if not a.startswith("-") or a == "-":
+            break
+        if a[1:2].isdigit() or a.startswith("-V:"):   # the py launcher's version
+            continue
+        for i, c in enumerate(a[1:]):
+            if c in "IES":
+                return "it is started with -%s, so it doesn't load Kelvin's stand-in" % c
+            if c in "cm":
+                skip = None
+                break
+            if c in "WX":   # an option's value: the rest of it, or the next argument
+                skip = i == len(a) - 2
+                break
+        if skip is None:
+            break
+    if not os.path.isabs(program):
+        import shutil
+        program = shutil.which(program) or ""
+    try:
+        if program and any(f.lower().endswith("._pth") for f in os.listdir(os.path.dirname(program))):
+            return "it is an embeddable Python (its ._pth file), which doesn't read PYTHONPATH, so it doesn't load " \
+                   "Kelvin's stand-in"
+    except OSError:
+        pass
+    return None
+
+
 def _guard(link, pairing, ipc=None):
     """Every run (a run a person approved; a fenced one too, first): a way to a lab instrument past the stand-ins that
     the script's own process takes is put to Kelvin first (an audit hook, PEP 578; op past): a socket's own connection
     or datagram (the stand-in patches socket.socket's methods; _socket's own, sendto and sendmsg went past them: a
     review of 2026-11-15 had a raw _socket send SLVL 4.5 to the lab's lock-in), and a device file opened as a file
     (COM5, /dev/ttyUSB0). A lab instrument's address, or another way into one, is refused and ends the run; any other
-    goes as the stand-ins' own would. Its state is its own (a closure): a script can't switch it off by a module's name
-    (the review: kelvin_shim._GUARD.on = True did)."""
+    goes as the stand-ins' own would. A program it starts gets Kelvin's stand-in in its environment (_carry), however
+    the script made that; a Python that won't load it (_bare_python), or a program whose environment was read before
+    it could be put there (os.spawnve, os.execve), is put to Kelvin (op past, how: program), who asks a person. Its
+    state is its own (a closure): a script can't switch it off by a module's name (the review: kelvin_shim._GUARD.on =
+    True did)."""
     if not hasattr(sys, "addaudithook"):
         return
     said = {}
@@ -1463,13 +1686,14 @@ def _guard(link, pairing, ipc=None):
     host, _, port = (ipc or ":").rpartition(":")
     kelvin = (host, int(port)) if port.isdigit() else None
     write_flags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC | getattr(os, "O_TEMPORARY", 0)
+    ours, here = dict(_OURS), _HERE
 
-    def check(where, how, _link=link, _said=said, _busy=busy):
+    def check(where, how, why="", _link=link, _said=said, _busy=busy):
         key = (where, how)
         if key not in _said:
             _busy.on = True
             try:
-                _link.past(where, how)
+                _link.past(where, how, why)
                 _said[key] = ""
             except KelvinRefused as e:
                 _said[key] = str(e)
@@ -1480,7 +1704,8 @@ def _guard(link, pairing, ipc=None):
 
     def hook(event, args, _busy=busy, _check=check, _address=_socket_address, _device=_device, _pairing=pairing,
              _kelvin=kelvin, _flags=write_flags, _isinstance=isinstance, _len=len, _int=int, _str=str,
-             _tuple=tuple, _any=any, _getattr=getattr):
+             _tuple=tuple, _any=any, _getattr=getattr, _starts=_STARTS, _argv=_argv, _carry=_carry,
+             _bare_python=_bare_python, _environ=os.environ, _ours=ours, _here=here, _OWN_ENV=_OWN_ENV):
         if _getattr(_busy, "on", False):
             return
         if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
@@ -1500,6 +1725,25 @@ def _guard(link, pairing, ipc=None):
             device = _device(args[0], writing)
             if device:
                 _check(device, "device")
+        elif event in _starts:
+            at = _starts[event]
+            env = args[at] if at is not None and _len(args) > at else None
+            program, argv = _argv(event, args)
+            line = " ".join(argv)[:300] or program or event
+            if env is None:   # the script's own: the stand-in put back, should the script have changed it there
+                _carry(_environ, _ours, _here)
+            elif _getattr(env, "items", None) is None:
+                pass
+            elif event == "subprocess.Popen":   # its own, read after this: the stand-in put into it
+                try:
+                    _carry(env, _ours, _here)
+                except (TypeError, AttributeError):   # a mapping that can't be changed: asked
+                    _check(line, "program", _OWN_ENV)
+            elif not _carry(env, _ours, _here, change=False):   # read already (os.spawnve, os.execve): asked
+                _check(line, "program", _OWN_ENV)
+            why = _bare_python(program, argv)
+            if why:
+                _check(line, "program", why)
 
     sys.addaudithook(hook)
     return hook

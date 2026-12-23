@@ -82,6 +82,27 @@ def _got(value: Any, most: int = 80) -> str:
     return text if len(text) <= most else "%s… (%d characters)" % (text[:most], len(text))
 
 
+_AMOUNT = re.compile(r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*([^\d\s.+-][^\s]{0,11})\s*$")   # 9 mm, 1V
+
+
+def in_unit(value: Any, unit: str) -> Optional[float]:
+    """A value written with its unit ("9 mm", "2.82 GHz", "1V") as a number in unit: the unit as written, or an SI
+    prefix of the same unit (50 um in mm is 0.05; 0.02 W in mW is 20). None when value isn't a number with a unit;
+    ValueError when its unit isn't unit's."""
+    m = _AMOUNT.match(value) if isinstance(value, str) else None
+    if m is None:
+        return None
+    from decimal import Decimal
+    from .units import _name, split
+    number, written = m.group(1), m.group(2)
+    if written == unit:
+        return float(number)
+    given, want = split(_name(written)), split(_name(unit)) if unit else None
+    if given is None or want is None or given[1] != want[1]:
+        raise ValueError("%r isn't a number in %s" % (value, unit or "this setting's unit (it has none)"))
+    return float(Decimal(number).scaleb(given[0] - want[0]))
+
+
 UNREAD = "unknown (no answer)"   # how a value Kelvin couldn't read is shown, whatever its type
 
 
@@ -228,7 +249,13 @@ class ParamSpec:
             try:
                 x = float(value)
             except (TypeError, ValueError):
-                raise ValueError("%s needs a number, got %s" % (self.name, _got(value)))
+                try:   # with its unit: 0.02 W for a power in mW
+                    x = in_unit(value, self.unit)
+                except ValueError:
+                    x = None
+                if x is None:
+                    raise ValueError("%s needs a number%s, got %s" % (self.name, " in " + self.unit if self.unit
+                                                                     else "", _got(value)))
             if not math.isfinite(x):
                 raise ValueError("%s needs a finite number" % self.name)
             if t == "int":

@@ -73,7 +73,8 @@ class Allowed:
     def covers(self, value: Any) -> bool:
         if self.values is not None:
             return value in self.values
-        eps = 1e-9 * max(1.0, abs(self.lo), abs(self.hi))
+        # a value's last digits, relative to the range: 1e-9 of a unit once let an auto range [1, 2] nA cover 2.9 nA
+        eps = 1e-9 * max(abs(self.lo), abs(self.hi))
         return self.lo - eps <= value <= self.hi + eps
 
     @classmethod

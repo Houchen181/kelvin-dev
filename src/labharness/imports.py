@@ -59,6 +59,7 @@ class Table:
     # whether Kelvin's automatic fits suit it: they are made for its sweeps, and mislead on a voltammogram, an
     # impedance spectrum, a cycler's record or a stack of frames (fit_run fits those with a model a person chooses)
     fits: bool = True
+    started: Optional[datetime] = None   # when it was measured: the first date and time of its x (or a column of them)
 
 
 def key_of(text: Any, fallback: str) -> str:
@@ -75,6 +76,17 @@ def column_key(name: Any, fallback: str) -> str:
     text = re.sub(r"<([^<>]+)>", r"\1_mean", text)
     text = re.sub(r"^[-−]\s*(?=[A-Za-z(])", "minus_", text)
     return key_of(text, fallback)
+
+
+def header_key(name: Any, unit: str, fallback: str) -> str:
+    """column_key of a header's name with its unit: a temperature's T (T (K), T_mK, T (°C)) is temperature, where its
+    key t sat beside Kelvin's own t, each point's time, and read as it. A T in seconds (Gamry's) stays t."""
+    if str(name or "").strip() in ("T", "t") and unit:
+        from .units import _name, split
+        parts = split(_name(unit))
+        if unit == "°C" or (parts is not None and parts[1] == "K"):
+            return "temperature"
+    return column_key(name, fallback)
 
 
 # ------------------------------------------------------------------ units
@@ -94,6 +106,15 @@ _SAME = {"sec": "s", "secs": "s", "seconds": "s", "ohm": "Ohm", "ohms": "Ohm", "
 _UNIT_TEXT = re.compile(r"^[A-Za-zµ°%Ω²³·.\-/^*0-9]{1,12}$")
 # a unit after the column's name, as BioLogic writes them ("Ewe/V", "Q charge/discharge/mA.h"), longest first
 _SLASHED = sorted(UNITS, key=len, reverse=True)
+# or after an _, as a script's header writes it (stage_position_mm, lockin_X_V): an SI unit only, so a name's last
+# word (Vg_min, photon_counts) stays the name's
+_UNDERSCORED = re.compile(r"^(.+?)_+([A-Za-zµΩ]{1,4})$")
+# a one-letter unit after an _ is more often a symbol's index (R_s a sheet resistance, n_s a sheet density, V_T a
+# threshold voltage, f_T, R_K, rho_s): it is read after the symbol it is the unit of (B_T, T_K, t_s, P_W), or after a
+# word (heater_W, sample_K, lockin_X_V), never T after a word, a temperature's symbol too (sample_T, mxc_T)
+_SYMBOL_UNIT = {"B": "T", "T": "K", "t": "s", "P": "W"}
+_GREEK = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "omicron",
+          "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega"}
 
 
 def unit_of(text: Any) -> str:
@@ -114,7 +135,23 @@ def split_unit(title: Any) -> Tuple[str, str]:
     for u in _SLASHED:
         if title.endswith("/" + u) and len(title) > len(u) + 1:
             return title[:-len(u) - 1].strip(), unit_of(u)
+    tail = _UNDERSCORED.match(title) if m is None else None
+    if tail and _unit_after(tail.group(1), tail.group(2)):
+        return tail.group(1), unit_of(tail.group(2))
     return (m.group(1).strip() if m else title), ""
+
+
+def _unit_after(name: str, unit: str) -> bool:
+    """Whether a header's last part after an _ is its unit (split_unit): an SI unit; one letter long only after the
+    symbol it is the unit of (B_T), or after a word of three letters or more that isn't a Greek letter's name, and
+    never T there (_SYMBOL_UNIT). A single A, C or G is more often a name's (R_A)."""
+    from .units import _name, split
+    if unit not in UNITS or split(_name(unit_of(unit))) is None:
+        return False
+    if len(unit) > 1 or _SYMBOL_UNIT.get(name) == unit:
+        return True
+    return unit in ("V", "K", "s", "W") and len(name.replace("_", "")) >= 3 and \
+        name.split("_")[0].lower() not in _GREEK
 
 
 # ------------------------------------------------------------------ cells: numbers, dates and times
@@ -122,7 +159,7 @@ def split_unit(title: Any) -> Tuple[str, str]:
 _MISSING = {"", "-", "--", "na", "n/a", "#n/a", "null", "none", "#div/0!", "#value!", "#ref!", "#num!", "#name?",
             "#null!", "nil"}
 _TIME = r"(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2}(?:[.,]\d*)?))?\s*([AaPp][Mm])?)?"
-_YMD = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})" + _TIME + r"\s*(?:Z|[+-]\d{2}:?\d{2})?$")
+_YMD = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})" + _TIME + r"\s*(Z|[+-]\d{2}:?\d{2})?$")   # ISO 8601's offset
 _DMY = re.compile(r"^(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})" + _TIME + "$")
 _HMS = re.compile(r"^(\d{1,3}):(\d{2})(?::(\d{2}(?:[.,]\d*)?))?\s*([AaPp][Mm])?$")
 _DHMS = re.compile(r"^(\d{1,3}):(\d{1,2}):(\d{2}):(\d{2}(?:[.,]\d*)?)$")   # day:hours:minutes:seconds (IRIG)
@@ -170,6 +207,14 @@ def _clock(h: Any, m: Any, s: Any, ampm: Any) -> float:
     return hours * 3600 + int(m or 0) * 60 + float((s or "0").replace(",", "."))
 
 
+def _offset(text: Optional[str]) -> float:
+    """An ISO 8601 time's UTC offset in seconds ("Z", "+02:00", "-0530"); 0 without one."""
+    if not text or text == "Z":
+        return 0.0
+    digits = text[1:].replace(":", "")
+    return (-1 if text[0] == "-" else 1) * (int(digits[:2]) * 3600 + int(digits[2:]) * 60)
+
+
 def _date(kind: str, m: Any, day_first: bool) -> Optional[datetime]:
     if kind == "ymd":
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -201,7 +246,11 @@ def parse_time(text: Any) -> Optional[datetime]:
 
 def seconds_of(cells: Sequence[Any]) -> Tuple[List[Optional[float]], Optional[datetime], str]:
     """A column of dates or times as seconds from its first, that first date (None for times of day or spans), and
-    the kind read. Day and month: day first where a day comes first ("25/01/2004", "25.01.2004"), else month first."""
+    the kind read. Day and month: day first where a day comes first ("25/01/2004", "25.01.2004"), else month first,
+    unless nothing tells and the clock says day first: a row a minute on across midnight read day first, a month on
+    read month first (01-03-26 23:59 then 02-03-26 00:00). Month first with nothing to tell is a guess, the kind read
+    then "dmy?". Times with a UTC offset ("+02:00", "Z") are taken at it: a log across a change of daylight saving
+    runs on, the start said at the first one's offset."""
     texts = [c.strip() if isinstance(c, str) else c for c in cells]
     sample = texts[::max(1, len(texts) // 2000)]
     kinds = Counter(k for k in (("dt" if isinstance(c, datetime) else time_kind(c) if isinstance(c, str) else None)
@@ -227,29 +276,58 @@ def seconds_of(cells: Sequence[Any]) -> Tuple[List[Optional[float]], Optional[da
         return [None if v is None else v - first for v in out], None, kind
     pattern = _YMD if kind == "ymd" else _DMY
     matches = [pattern.match(c) if isinstance(c, str) else None for c in texts]
+
+    def read(day_first: bool) -> Tuple[List[Optional[float]], float]:
+        """The column in seconds since the start of year 1 (UTC where it says its offset), and the first's offset."""
+        values: List[Optional[float]] = []
+        zone = None
+        for c, m in zip(texts, matches):   # a day's number, then its clock
+            if isinstance(c, datetime):
+                values.append(c.toordinal() * 86400.0 + c.hour * 3600 + c.minute * 60 + c.second +
+                              c.microsecond / 1e6)
+                zone = 0.0 if zone is None else zone
+                continue
+            if m is None:
+                values.append(None)
+                continue
+            shift = 0.0
+            if kind == "ymd":
+                y, month, day, clock = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.groups()[3:7]
+                shift = _offset(m.group(8))
+            else:
+                a, b, y = int(m.group(1)), int(m.group(3)), int(m.group(4))
+                day, month = (a, b) if day_first else (b, a)
+                y = y + (2000 if y < 70 else 1900) if y < 100 else y
+                clock = m.groups()[4:8]
+            number = _day(y, month, day)
+            if number is not None and zone is None:
+                zone = shift
+            values.append(None if number is None else number * 86400.0 + _clock(*clock) - shift)
+        return values, zone or 0.0
     # the whole column says which comes first: a 13th of the month late in a log settles it
     day_first = kind == "dmy" and any(m.group(2) == "." or int(m.group(1)) > 12 for m in matches if m)
-    for c, m in zip(texts, matches):   # seconds since the start of year 1: a day's number, then its clock
-        if isinstance(c, datetime):
-            out.append(c.toordinal() * 86400.0 + c.hour * 3600 + c.minute * 60 + c.second + c.microsecond / 1e6)
-            continue
-        if m is None:
-            out.append(None)
-            continue
-        if kind == "ymd":
-            y, month, day, clock = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.groups()[3:7]
-        else:
-            a, b, y = int(m.group(1)), int(m.group(3)), int(m.group(4))
-            day, month = (a, b) if day_first else (b, a)
-            y = y + (2000 if y < 70 else 1900) if y < 100 else y
-            clock = m.groups()[4:8]
-        number = _day(y, month, day)
-        out.append(None if number is None else number * 86400.0 + _clock(*clock))
+    out, zone = read(day_first)
+    if kind == "dmy" and not day_first and not any(int(m.group(3)) > 12 for m in matches if m):
+        # nothing in a date tells: month first, unless the log's clock says day first and never month first. A US
+        # log of one row a month (01/01/26, 02/01/26) moves less read day first, and is month first all the same
+        other, _ = read(True)
+        day, month = _overnight(other, out), _overnight(out, other)
+        if day and not month:
+            out = other
+        elif (day or not month) and any(m.group(1) != m.group(3) for m in matches if m):
+            kind = "dmy?"   # a guess, which the import's notes say
     first = next((v for v in out if v is not None), None)
     if first is None:
         return [None] * len(cells), None, kind
-    start = datetime.fromordinal(int(first // 86400)) + timedelta(seconds=first % 86400)
+    start = datetime.fromordinal(int((first + zone) // 86400)) + timedelta(seconds=(first + zone) % 86400)
     return [None if v is None else v - first for v in out], start, kind
+
+
+def _overnight(one: Sequence[Optional[float]], other: Sequence[Optional[float]]) -> bool:
+    """Whether some row is under a day after the one before read one way and a month after it read the other: across
+    midnight (01-03-26 23:59 then 02-03-26 00:00, a minute on day first, a month on month first)."""
+    pairs = [(a, b) for a, b in zip(one, other) if a is not None and b is not None]
+    return any(0 < a2 - a1 < 86400 and b2 - b1 > 27 * 86400 for (a1, b1), (a2, b2) in zip(pairs, pairs[1:]))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -549,7 +627,7 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
         unit_list.append(unit)
     keys: List[str] = []
     for k, name in enumerate(names):
-        key = column_key(name, "x" if k == 0 else "y%d" % k)
+        key = header_key(name, unit_list[k], "x" if k == 0 else "y%d" % k)
         base, n = key, 2
         while key in keys:
             key, n = "%s_%d" % (base, n), n + 1
@@ -564,6 +642,14 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
         filled = counts["n"] + counts["t"] + counts["w"]
         kinds.append("" if not filled else "n" if counts["n"] > filled / 2 else
                      "t" if counts["t"] > filled / 2 else "w")
+    joined: Dict[int, int] = {}
+    for k in range(width - 1):   # a logger's date and clock in columns of their own (Bluefors: 15-03-26,00:00:05) are
+        # one time: the date alone was x, the same for a whole day, and the clock a column of values
+        if kinds[k] == kinds[k + 1] == "t" and _date_then_clock(cells[k], cells[k + 1]):
+            cells[k] = ["%s %s" % (d.strip(), t.strip()) if isinstance(d, str) and isinstance(t, str) and t.strip()
+                        else None for d, t in zip(cells[k], cells[k + 1])]   # no clock: no time (never midnight)
+            kinds[k + 1] = ""
+            joined[k] = k + 1
     values: Dict[int, List[Optional[float]]] = {}
     starts: Dict[int, Tuple[Optional[datetime], str]] = {}
     for k in range(width):
@@ -632,11 +718,55 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
     if words:
         table.notes.append("%s: text column%s left out: %s" % (filename, "" if len(words) == 1 else "s",
                                                                ", ".join(words)))
+        table.notes += ["%s: %s" % (filename, odd) for odd in (_odd_rows(keys[k], cells[k]) for k in range(width)
+                                                               if kinds[k] == "w") if odd]
+    dated = [first for k, (first, _) in sorted(starts.items(), key=lambda kv: kv[0] != choice) if k in kept and first]
+    table.started = dated[0] if dated else None
     for k, (first, how) in starts.items():
         if k in kept:
-            table.notes.append("%s: %s, as seconds from %s" % (
-                filename, keys[k], first.isoformat(sep=" ", timespec="seconds") if first else "its first time"))
+            table.notes.append("%s: %s, as seconds from %s%s" % (
+                filename, keys[k] + (" and " + keys[joined[k]] if k in joined else ""),
+                first.isoformat(sep=" ", timespec="seconds") if first else "its first time",
+                "; read month first, a guess: nothing in the file tells day from month" if how == "dmy?" else ""))
     return table
+
+
+def _odd_rows(key: str, cells: Sequence[Any]) -> str:
+    """Where a text column left out holds something other than its usual value (a status column's one warning among
+    its OKs, a log's few comments), by data row, never by its words (a file's words don't reach the model): "" when
+    its rows are all alike, or are mostly different (names)."""
+    values = ["" if c is None else str(c).strip() for c in cells]
+    usual = Counter(values).most_common(1)[0][0] if values else ""
+    odd = [i + 1 for i, v in enumerate(values) if v and v != usual]
+    if not odd or len(odd) > max(3, len(values) // 10):
+        return ""
+    return "%d of %d rows of %s %s other text than the rest: data row%s %s (read %s in the file)" % (
+        len(odd), len(values), key, "holds" if len(odd) == 1 else "hold", "" if len(odd) == 1 else "s",
+        ", ".join(map(str, odd)), "it" if len(odd) == 1 else "them")
+
+
+def _date_then_clock(dates: Sequence[Any], clocks: Sequence[Any]) -> bool:
+    """Whether a column of dates without a time of day is followed by one of times of day: each before 24:00 (1 to 12
+    with AM or PM), never back within a day by more than daylight saving's hour. An elapsed time past a day, or each
+    row's duration, is a column of its own: joined, it was counted on top of the date."""
+    d = next((c.strip() for c in dates if isinstance(c, str) and c.strip()), "")
+    m = _YMD.match(d) or _DMY.match(d)
+    if m is None or m.group(4 if m.re is _YMD else 5) is not None:
+        return False
+    last: Tuple[Any, float] = (None, 0.0)
+    clocked = False
+    for day, c in zip(dates, clocks):
+        t = _HMS.match(c.strip()) if isinstance(c, str) else None
+        if t is None:
+            continue
+        h, mi, s, ampm = t.groups()
+        if not (1 <= int(h) <= 12 if ampm else int(h) < 24) or int(mi) > 59 or int((s or "0")[:2]) > 60:
+            return False
+        day, at = day.strip() if isinstance(day, str) else day, _clock(h, mi, s, ampm)
+        if day == last[0] and at < last[1] - 3600:
+            return False
+        last, clocked = (day, at), True
+    return clocked
 
 
 def _blocks(values: List[float]) -> bool:
@@ -680,7 +810,7 @@ def table_from_columns(stem: str, filename: str, named: Sequence[Tuple[str, Any]
     cols: List[Tuple[str, str, List[float]]] = []
     for title, values in named:
         name, unit = split_unit(title)
-        key = column_key(name, "y%d" % len(keys))
+        key = header_key(name, unit, "y%d" % len(keys))
         if key in drop:
             continue
         base, n = key, 2
@@ -889,7 +1019,7 @@ def merge(tables: List[Table]) -> Table:
     if len(tables) > 1 and framed is not None:
         raise DataError("%s holds camera frames: import it on its own" % framed.name)
     out = Table(first.name, first.x_key, first.x_unit, list(first.x), dict(first.columns), list(first.notes),
-                first.outer, first.frames, all(t.fits for t in tables))
+                first.outer, first.frames, all(t.fits for t in tables), first.started)
     for t in tables[1:]:
         if len(t.x) != len(out.x) or any(abs(a - b) > 1e-6 * max(1.0, abs(a)) for a, b in zip(t.x, out.x)):
             raise DataError("%s's x values differ from %s's: import them one at a time (or export them on the "

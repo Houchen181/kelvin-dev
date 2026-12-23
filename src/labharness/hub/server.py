@@ -543,9 +543,10 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
     """llm_transport: how the model gateway reaches the model services (httpx; tests pass a pretend service)."""
     if hosts is None:
         hosts = {urlsplit(hub.base_url).netloc, "127.0.0.1:%d" % port, "localhost:%d" % port}
-    signin_tries = Limiter(10, 900)
+    signin_tries = Limiter(10, 900)       # also "account:<id>": the account page's and Kelvin's password checks (own)
     spray_tries = Limiter(30, 3600)       # wrong passwords for one email from anywhere (Kelvin's sign-in)
     form_tries = Limiter(20, 3600)        # registrations and reset mails per address
+    mail_tries = Limiter(3, 3600)         # confirmation mails sent again, per email
     token_tries = Limiter(30, 900)
     operator_tries = Limiter(5, 900)
     operators: Dict[str, Dict[str, Any]] = {}   # operator sessions, in memory: a restart asks for the key again
@@ -556,6 +557,11 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
     gateway = llm.Gateway(hub, catalog, llm_transport)   # the model gateway (llm.py)
 
     # ------------------------------------------------------------------ helpers
+
+    def own(user: Dict[str, Any]) -> str:
+        """Where the person's own sessions and Kelvins count wrong passwords, as signing in does (a stolen cookie or
+        token can't guess on): never the sign-in's key, which anyone can fill for the email."""
+        return "account:%d" % user["id"]
 
     def ip_of(request: Request) -> Optional[str]:
         """The client's address. client_ip_header (e.g. CF-Connecting-IP) counts only when the request came from a
@@ -849,6 +855,12 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         except HubError as err:
             return page("Choose a new password", '<p><a href="/reset">Ask for a new link</a>.</p>', status=400,
                         error=str(err))
+        # the new password lifts what wrong ones held off for the email, on every computer, and the account page's
+        # (as the 429s say)
+        spray_tries.clear("signin:" + user["email"])
+        for key in [k for k in signin_tries.seen if k == "signin:" + user["email"]
+                    or k.startswith("signin:%s " % user["email"])] + [own(user)]:
+            signin_tries.clear(key)
         return await call(begin_session, RedirectResponse("/account?note=password", 303), request, user["id"])
 
     # ------------------------------------------------------------------ the account page
@@ -867,6 +879,8 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
                          'Send it again</button></form></div>' % (e(user["email"]), csrf))
         if hub.sharing:
             await sharing_sections(parts, uid, csrf)
+        else:
+            kelvins_section(parts, await call(hub.connections, uid), csrf)
         offered, usage = await asyncio.gather(call(gateway.offered), call(gateway.usage_of, uid))
         if offered:   # the model gateway (llm.py): what this person used of their budget
             parts.append('<h2>Models through Kelvin</h2><p>$%.2f of your $%.2f this month (%s). It renews on %s.</p>'
@@ -995,6 +1009,11 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
                                 when(r["created_at"])) for r in shared["runs"]))
         if not (shared["projects"] or shared["chats"] or shared["runs"]):
             parts.append('<p class="muted">Nothing yet. What your Kelvin shares shows here.</p>')
+        kelvins_section(parts, connections, csrf)
+
+    def kelvins_section(parts: List[str], connections: List[Dict[str, Any]], csrf: str) -> None:
+        """The Kelvins and phones the person signs in on, each with Disconnect: a sign-in they don't know ends here,
+        also on a hub that keeps accounts only."""
         parts.append('<h2>Your Kelvins</h2>')
         if connections:
             parts.append('<div class="scroll"><table><tr><th>Kelvin</th><th>Last used</th><th></th></tr>%s</table>'
@@ -1024,6 +1043,10 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         return endpoint
 
     async def resend(request: Request, sess: Dict[str, Any], f: Dict[str, str]) -> Response:
+        if mail_tries.blocked("confirm:" + sess["user"]["email"]):   # anyone can register with someone else's address
+            raise HubError("We sent the link several times this hour. Look for it in your mail, its spam folder too, "
+                           "or ask again in an hour.")
+        mail_tries.hit("confirm:" + sess["user"]["email"])
         await call(hub.send_confirmation, sess["user"])
         return RedirectResponse("/account?note=sent", 303)
 
@@ -1031,9 +1054,20 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         await call(hub.set_profile, sess["user"]["id"], f.get("name"), f.get("orcid"))
         return RedirectResponse("/account?note=profile", 303)
 
+    async def checked(key: str, fn: Any, *args: Any) -> Any:
+        """A form that checks the person's password: wrong ones count as at sign-in, so a session can't guess it."""
+        if signin_tries.blocked(key):
+            raise HubError("Too many tries. Wait 15 minutes, or reset your password.")
+        try:
+            return await call(fn, *args)
+        except HubError as err:
+            if str(err).startswith("Wrong email or password"):
+                signin_tries.hit(key)
+            raise
+
     async def password(request: Request, sess: Dict[str, Any], f: Dict[str, str]) -> Response:
-        await call(hub.change_password, sess["user"]["id"], f.get("old"), f.get("new"), request.cookies.get(COOKIE),
-                   ip_of(request))
+        await checked(own(sess["user"]), hub.change_password, sess["user"]["id"], f.get("old"), f.get("new"),
+                      request.cookies.get(COOKIE), ip_of(request))
         return RedirectResponse("/account?note=password", 303)
 
     async def make_lab(request: Request, sess: Dict[str, Any], f: Dict[str, str]) -> Response:
@@ -1055,7 +1089,7 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
     async def delete_account(request: Request, sess: Dict[str, Any], f: Dict[str, str]) -> Response:
         if f.get("sure") != "yes":
             raise HubError("Tick the box to confirm that you want your account deleted.")
-        await call(hub.authenticate, sess["user"]["email"], f.get("password"), ip_of(request))
+        await checked(own(sess["user"]), hub.authenticate, sess["user"]["email"], f.get("password"), ip_of(request))
         await call(hub.delete_user, sess["user"]["id"], "user", ip_of(request))
         response = page("Your account is deleted", '<p>Your account and everything your Kelvins shared to the hub '
                                                    'are gone. Thanks for trying the hub.</p>')
@@ -1348,7 +1382,9 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         """Kelvin's sign-in: {email, password, installation: {id, name, platform, version}} -> a token for this
         Kelvin and who the person is. Wrong passwords count per email and computer (its installation id), and per
         address, so strangers elsewhere never lock a person out of their own computer. Past spray_tries' many for an
-        email from anywhere, only computers the account is signed in on still try for that hour."""
+        email from anywhere, only computers the account is signed in on, or signed in on in the last 30 days and not
+        disconnected since, nor before a password change, reset or Disable (hub.signs_in_on), still try for that hour.
+        A reset by mail lifts that hold (reset_new)."""
         try:
             body = await json_body(request)
         except (HubError, ValueError) as err:
@@ -1444,7 +1480,7 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
             body = await json_body(request)
         except (HubError, ValueError) as err:
             return api_error(str(err))
-        key = "signin:" + app["user"]["email"]
+        key = own(app["user"])
         if signin_tries.blocked(key):
             return api_error("Too many tries. Wait 15 minutes, or reset your password.", 429)
         try:
@@ -2107,7 +2143,7 @@ def create_app(hub: Hub, port: int = 8780, hosts: Optional[Iterable[str]] = None
         Route("/labs", labs_only(account_action(make_lab)), methods=["POST"]),
         Route("/labs/join", labs_only(account_action(join_lab)), methods=["POST"]),
         Route("/labs/{lab_id:int}/leave", labs_only(account_action(leave_lab)), methods=["POST"]),
-        Route("/connections/{token_id:int}/revoke", sharing_only(account_action(revoke)), methods=["POST"]),
+        Route("/connections/{token_id:int}/revoke", account_action(revoke), methods=["POST"]),
         Route("/shared/chats/{chat_id:int}", sharing_only(shared_chat)),
         Route("/shared/runs/{run_id:int}", sharing_only(shared_run)),
         Route("/shared/runs/{run_id:int}/files/{name:path}", sharing_only(shared_run_file)),

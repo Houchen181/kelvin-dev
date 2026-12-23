@@ -8,7 +8,7 @@ network (off until the user switches it on). There, only phones' own tokens work
   lock the lab while hands are on the sample (never unlock it);
 - "control" devices can also chat with Kelvin, approve requests and unlock, write in the team chat, and use the
   Analysis pane (keeping a fit with its run);
-- settings, the lab config, instruments and approval mode are for this computer only.
+- settings, the lab config, instruments, approval mode and the folders chats work in are for this computer only.
 Traffic on a plain Wi-Fi network is not encrypted, so away from a trusted network use a VPN such as Tailscale."""
 from __future__ import annotations
 

@@ -10,8 +10,9 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import yaml
 
 from ..cards import ParamSpec, num, si, trace_x
+from ..gate import card_said
 from . import numbers
-from .chart import PALETTE, Chart, Series, Table
+from .chart import FIT, PALETTE, Chart, Series, Table
 from .model import Report, RunPart
 
 MAX_CHARTS = 5
@@ -55,13 +56,50 @@ def _duration(seconds: Any) -> str:
 
 
 def _fit_value(value: Any, err: Any, unit: str) -> str:
-    """A kept fit's value as reports show it (numbers.py); a carrier type (electrons, holes) is a word."""
+    """A kept fit's value as reports show it (numbers.py), its ± kept (numbers.KEPT); a carrier type (electrons,
+    holes) is a word."""
     from .. import fitting
-    return fitting.fmt(value, err, unit) if unit in ("electrons", "holes") else numbers.shown(value, err, unit)
+    return fitting.fmt(value, err, unit) if unit in ("electrons", "holes") else \
+        numbers.shown(value, err, unit, figures=numbers.KEPT)
+
+
+def _goodness(f: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """How well a fit fits, as reports say it: a weighted fit's reduced chi-squared; an unweighted one's residual
+    rms in y's unit, as its chi-squared is only the data's scale (5.7e-13 in V: Kenji, 2026-12-22)."""
+    chi2 = f.get("chi2_red", f.get("chi2r"))
+    if f.get("weighted") is not None and not f.get("weighted"):
+        total, n = f.get("chi2"), f.get("n")
+        if _numbers(total) and _numbers(n) and n > 0 and total >= 0:
+            return "residual rms", numbers.shown((total / n) ** 0.5, None, str(f.get("y_unit") or ""))
+        return None
+    return ("reduced chi-squared", num(chi2)) if _numbers(chi2) else None
+
+
+def _param_units(f: Dict[str, Any]) -> List[str]:
+    """A kept fit's parameters' units; an expression's, where its form fixes them (units.model_units: R0/(1+x/T0)
+    has R0 in y's unit and T0 in x's), as the fit kept none."""
+    given = [str(u or "") for u in f.get("units") or []]
+    params = [str(p) for p in f.get("params") or []]
+    given += [""] * (len(params) - len(given))
+    if all(given) or f.get("model") != "expression":
+        return given
+    from .. import units
+    spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
+    found = units.model_units(str(f.get("formula") or spec.get("model") or ""), params, f.get("x_unit") or None,
+                              f.get("y_unit") or None)
+    return [u or found.get(p, "") for p, u in zip(params, given)]
 
 
 def _numbers(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def points_text(done: Any, planned: Any) -> str:
+    """A run's points as records say them: 63 of 63; 361 of about 360, a ramp past its estimate; 16, a total never
+    known (a script's): '361 of 360' and '16 of 0' read as errors (Tomás, Alex, 2026-12-22)."""
+    if not _numbers(planned) or planned <= 0:
+        return str(done)
+    return "%s of %s%s" % (done, "about " if _numbers(done) and done > planned else "", planned)
 
 
 def _stamp(by: Any, account: Any, when: Any) -> str:
@@ -88,10 +126,31 @@ def _fit_words(s: Dict[str, Any]) -> str:
     if isinstance(window, (list, tuple)) and len(window) == 2:
         bits.append("window %s to %s" % (num(window[0]), num(window[1])) if all(map(_numbers, window)) else
                     "window %s" % (window,))
-    chi2 = fit.get("chi2_red", fit.get("chi2r"))
-    if _numbers(chi2):
-        bits.append("reduced chi-squared %s" % num(chi2))
+    good = _goodness(fit)
+    if good:
+        bits.append("%s %s" % good)
     return ", ".join(bits[:1]) + (" (%s)" % "; ".join(bits[1:]) if len(bits) > 1 else "")
+
+
+def _legs(rows: List[Dict[str, Any]], key: str, name: str) -> List[Tuple[str, List[Optional[Dict[str, Any]]]]]:
+    """A there-and-back sweep's points as its way up and its way down (along key), a curve each: the turn's point
+    ends one leg and starts the next, and the legs one way (each repeat's) are kept apart by a gap (None)."""
+    legs: List[List[Any]] = []   # [way, rows]
+    for prev, r in zip(rows, rows[1:]):
+        a, b = prev.get(key), r.get(key)
+        way = ("up" if b > a else "down" if b < a else "") if _numbers(a) and _numbers(b) else ""
+        if legs and way in ("", legs[-1][0]):
+            legs[-1][1].append(r)
+        elif legs and not legs[-1][0]:   # the first steps went nowhere: they belong to the first way
+            legs[-1][0] = way
+            legs[-1][1].append(r)
+        else:
+            legs.append([way, [prev, r]])
+    ways: Dict[str, List[Optional[Dict[str, Any]]]] = {}
+    for way, leg in legs:
+        got = ways.setdefault(way or name, [])
+        got += ([None] if got else []) + leg
+    return list(ways.items()) or [(name, list(rows))]
 
 
 def _unread(v: Any) -> bool:
@@ -143,8 +202,9 @@ class Collector:
         return num(value) if _numbers(value) else str(value)
 
     def _line(self, e: Dict[str, Any]) -> Tuple[str, str]:
-        if e.get("type") == "ask":   # the request's first line says what was asked; its note, who answered and when
-            first = str(e.get("request", "")).splitlines()[0] if e.get("request") else ""
+        if e.get("type") == "ask":   # its title, and what it asked where the title says no more (a drive change's
+            title, item = card_said(e.get("request"))   # change, a raw command): its note, who answered and when
+            first = title + (" " + item.split(";")[0] if item else "")
             note = str(e.get("note") or "")
             said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (
                 e.get("answer", "asked"), " (%s)" % note if note else "")
@@ -166,16 +226,22 @@ class Collector:
         except yaml.YAMLError:
             plan = {}
         status = meta.get("status") or "unfinished"
+        axes = (rec.columns or {}).get("axes") or []
+        dated = rundata.measured_at(meta, (axes[-1].get("key") or "") if axes else "")   # an import's, by its file
         part = RunPart(run_id=run_id, plan=str(plan.get("plan") or meta.get("plan") or run_id.split("-", 2)[-1]),
-                       status=status, when=_when(meta.get("started"), meta.get("finished")),
+                       status=status, when=_when(dated or meta.get("started"), None if dated else meta.get("finished")),
                        duration=_duration(meta.get("duration_s")),
-                       points="%s of %s" % (meta.get("points", len(rows)), meta.get("planned_points", len(rows))),
+                       points=points_text(meta.get("points", len(rows)), meta.get("planned_points", len(rows))),
                        operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
                        plan_text=plan_text)
         part.assessment = numbers.prose(str(analysis.get("assessment") or ""), [   # rounded as reports show
             r for s in analysis.get("series") or [] for r in s.get("results") or []])
         part.next = str(analysis.get("next") or "")
         part.device = str(meta.get("device_name") or "")
+        part.project = str(meta.get("project_name") or "")
+        part.protection = [str(x) for x in meta.get("protection") or [] if x]
+        from .. import runnotes
+        part.notes = [runnotes.line(n) for n in runnotes.standing(runnotes.read(d))]
         part.issues = [str(i) for i in analysis.get("issues") or []]
         part.setup = ["%s %s" % (k, self._show(k, v)) for k, v in (plan.get("setup") or {}).items()]
         part.sweep = self._sweep_lines(plan)
@@ -193,14 +259,23 @@ class Collector:
         part.found = self._found(start, plan)
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
+        part.guards = [str(g) for g in meta.get("guards") or [] if g]   # never its key numbers (picks)
+        if isinstance(meta.get("computed"), dict):   # on the run, never the whole report (Priya)
+            part.badge = "computed by %s, not measured" % (meta["computed"].get("by") or "code")
+        if plan_text.strip():   # a report shows these instruments' states; run.h5 keeps every one's (Tomás)
+            part.used = [name for name, _ in part.conditions if re.search(r"(?<![\w.])%s\." % re.escape(name),
+                                                                         plan_text)
+                         or any(c.startswith(name + ".") for c in part.changes)]
         t0, t1 = meta.get("started"), meta.get("finished")
         if t0:
             part.events = [self._line(e) for e in events if e.get("type") in RUN_EVENT_TYPES
                            and t0 <= str(e.get("wall", "")) <= (t1 or "9999")]
-            asked = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
-                     and "Run plan %s" % part.plan in str(e.get("request", ""))]
-            if asked and self._line(asked[-1]) not in part.events:   # its approval, just before (or as) it starts
-                part.events.insert(0, self._line(asked[-1]))
+            from ..provenance import run_cards   # its own card and its queue's, as its provenance credits them
+            own, queue = run_cards(meta, part.plan, events)
+            if own is not None and self._line(own) not in part.events:   # just before (or as) it starts
+                part.events.insert(0, self._line(own))
+            if queue is not None and self._line(queue) not in part.events:   # a queue item's
+                part.events.insert(0, self._line(queue))
         return part
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:
@@ -235,7 +310,8 @@ class Collector:
     def _charts(self, rows: List[Dict[str, Any]], cols: Optional[Dict[str, List[Dict[str, str]]]],
                 plan: Dict[str, Any], analysis: Dict[str, Any],
                 derive: Optional[Dict[str, Tuple[float, str, str, str]]] = None) -> List[Chart]:
-        """Each measured column against the innermost axis (one line per outer value, with its fit), and each trace.
+        """Each measured column against the innermost axis (one line per outer value, with its fit; without one, a
+        line per repeat, or a there-and-back sweep's way up and way down), and each trace.
         derive: readings to plot as the sample's resistance, from the measurement chain (in ohms, not volts)."""
         derive = derive or {}
         if not rows:
@@ -244,19 +320,25 @@ class Collector:
             axes = [{"key": k, "unit": ""} for k in (plan.get("sweep") or {})]
             measures = [{"key": str(m), "unit": "", "kind": "trace" if isinstance(rows[-1].get(str(m)), list)
                          else "scalar"} for m in plan.get("measure") or []]
+            repeat = "repeat" if plan.get("repeat") else None
         else:
             axes = [a for a in cols["axes"] if a.get("kind") != "repeat"]
             measures = cols["measures"]
+            repeat = next((a["key"] for a in cols["axes"] if a.get("kind") == "repeat"), None)
         fits = [s for s in analysis.get("series") or [] if s.get("fit") and s["fit"].get("x")]
         charts: List[Chart] = []
         if axes and len(rows) > 1:
             xa = axes[-1]
             outer = axes[0] if len(axes) > 1 else None
+            swept = (plan.get("sweep") or {}).get(xa["key"])
+            back = not outer and isinstance(swept, dict) and bool(swept.get("back"))   # its way up and way down
+            passes = list(dict.fromkeys(r.get(repeat) for r in rows)) if repeat and not (outer or back) else []
+            each = 1 < len(passes) <= MAX_GROUPS   # a line per repeat (more: one line, broken at each new start)
             for m in [m for m in measures if m.get("kind") not in ("trace", "image")   # frames are files
                       and any(_numbers(r.get(m["key"])) for r in rows)]:
                 groups: Dict[Any, List[Dict[str, Any]]] = {}
                 for r in rows:
-                    groups.setdefault(r.get(outer["key"]) if outer else None, []).append(r)
+                    groups.setdefault(r.get(outer["key"]) if outer else r.get(repeat) if each else None, []).append(r)
                 series: List[Series] = []
                 model = ""
                 factor, title, y_unit, how = derive.get(m["key"]) or (1.0, m["key"], m.get("unit", ""), "")
@@ -270,15 +352,21 @@ class Collector:
                         return ys
                     return [y * factor * (at_start / o if source and _numbers(at_start) and _numbers(o) and o else 1)
                             if _numbers(y) else y for y, o in zip(ys, own)]
-                for k, (gval, grows) in enumerate(list(groups.items())[:MAX_GROUPS]):
+                shown = list(groups.items())[:MAX_GROUPS]
+                for k, (gval, grows) in enumerate(shown):
                     if outer:   # the same label the analysis gives this group
                         name = "%s = %s" % (outer["key"], si(gval, outer.get("unit", "")) if _numbers(gval) else gval)
+                    elif each:
+                        name = "repeat %s" % (num(gval) if _numbers(gval) else gval)
                     else:
                         name = title
-                    color = PALETTE[k % len(PALETTE)] if outer else ""
-                    series.append(Series(name, [r.get(xa["key"]) for r in grows],
-                                         scaled([r.get(m["key"]) for r in grows], [r.get(source) for r in grows]),
-                                         color=color))
+                    color = PALETTE[k % len(PALETTE)] if outer or each else ""
+                    for leg, lrows in (_legs(grows, xa["key"], name) if back else [(name, grows)]):
+                        series.append(Series(leg, [r.get(xa["key"]) if r else None for r in lrows],
+                                             scaled([r.get(m["key"]) if r else None for r in lrows],
+                                                    [r.get(source) if r else None for r in lrows]), color=color))
+                    if not outer and k < len(shown) - 1:
+                        continue   # the run's one fit, after all its lines
                     fit = next((f for f in fits if f["y"] == m["key"]
                                 and (f.get("group") == name if outer else not f.get("group"))), None)
                     if fit:
@@ -286,7 +374,8 @@ class Collector:
                         xs = fit["fit"]["x"]
                         own = (xs if source == xa["key"] else
                                [gval] * len(xs) if outer and source == outer["key"] else [None] * len(xs))
-                        series.append(Series("fit", xs, scaled(fit["fit"]["y"], own), fit=True, color=color))
+                        series.append(Series("fit", xs, scaled(fit["fit"]["y"], own), fit=True,
+                                             color=color if outer else FIT if each or back else ""))
                 caption = ("Dashed: %s fit%s to %s." % (model, "s" if outer and len(groups) > 1 else "", m["key"])
                            if model else "")
                 if how:   # a derived quantity says how it was worked out
@@ -330,16 +419,24 @@ class Collector:
                                     ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
                                     + (", the accepted fit" if s.get("accepted") else "")))
                 continue
+            # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
+            # blank for the rows whose fit gave it at -2 T (2026-12-22)
+            def column(name: str) -> str:
+                return re.sub(r"= -(?=\d)", "= ", name)
             names: List[str] = []
             for s in series:
                 for r in s["results"]:
-                    if r["name"] not in names:
+                    if column(r["name"]) not in [column(n) for n in names]:
                         names.append(r["name"])
             names = names[:4]
             rows = []
             for s in series[:MAX_GROUPS]:
-                values = {r["name"]: numbers.result(r) for r in s["results"]}
-                rows.append([s.get("group") or ""] + [values.get(n, "") for n in names])
+                values = {column(r["name"]): (numbers.result(r) + ("" if r["name"] in names else " (%s)" % (
+                    r["name"].split(" ", 2)[-1] if r["name"].startswith("change at ") else r["name"])))
+                    for r in s["results"]}
+                rows.append([s.get("group") or ""] + [values.get(column(n), "—") for n in names])
+            if len(series) > MAX_GROUPS:   # said, never cut silently (Priya)
+                rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
             first = series[0]
             tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", ""))))
         return tables
@@ -378,7 +475,7 @@ class Collector:
         name, model = str(f.get("name") or "fit"), str(f.get("model") or "model")
         x_key, y_key = str(spec.get("x") or "x"), str(spec.get("y") or name)
         who = "kept " + _stamp(f.get("by"), f.get("account"), f.get("stored"))
-        chi2 = f.get("chi2_red")
+        good = _goodness(f)
         failed = str(f.get("failed") or "")
         title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
         xs, ys = fitting.kept_points(f)
@@ -387,16 +484,16 @@ class Collector:
                       [Series(y_key, xs, ys), Series("fit", fx, fy, fit=True)],
                       "%sDashed: the %s fit “%s”, %s%s." % (
                           "Failed (%s): its numbers are no result. " % failed if failed else "", model, name, who,
-                          "; reduced chi-squared %s" % num(chi2) if _numbers(chi2) else ""))
+                          "; %s %s" % good if good else ""))
         held = set(f.get("held") or [])
         rows = [["failed", failed]] if failed else []
         rows += [[str(p), _fit_value(v, e, u or "") + (" (held)" if p in held else "")]
                  for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [],
-                                       f.get("units") or [])]
+                                       _param_units(f))]
         rows += [[str(d.get("name")), _fit_value(d.get("value"), d.get("error"), d.get("unit") or "")]
                  for d in f.get("derived") or [] if isinstance(d, dict)]
-        if _numbers(chi2):
-            rows.append(["reduced chi-squared", num(chi2)])
+        if good:
+            rows.append(list(good))
         window = ["where %s" % spec["where"]] if spec.get("where") else []
         if isinstance(spec.get("x_range"), list):   # [low, high], either end open
             lo, hi = (list(spec["x_range"]) + [None, None])[:2]
