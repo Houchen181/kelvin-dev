@@ -36,7 +36,7 @@ More: [Your own scripts](data.md#your-own-scripts), [The queue](data.md#the-queu
 
 ## Setting up a lab as its PI
 
-1. **The owner's PIN.** **Settings** → **Instruments** → **Lab owner's PIN** (4 to 12 digits). Until one is set, anyone at this computer can widen limits, turn on auto mode and unlock **Hands on the sample**, and `lab_status` says so. Once it is set, those take the PIN; narrowing never does.
+1. **The owner's PIN.** **Settings** → **Instruments** → **Lab owner's PIN** (4 to 12 digits). Until one is set, auto mode can't be turned on, anyone at this computer can widen limits and unlock **Hands on the sample**, and `lab_status` says so. Once it is set, those take the PIN; narrowing never does.
 2. **Limits.** The lab's own in **Lab** → **Set up…** → **Limits…**; each device's with **Protect this device…**. Kelvin refuses anything beyond them, whoever asks.
 3. **Roles, if you want them** (people sign in with their accounts). **Lab roles**, under the PIN: owner, operator or trainee for each account. A trainee's yes needs an operator or the owner to confirm it at the card; limits, the lab config and auto mode are not for trainees.
 4. **Auto mode.** **Ask first** is the default and comes back at every start. **Auto for low risk** (under the message box) lets small changes and runs go ahead without asking: each drive within a quarter of the way from safe to its limit (`auto_fraction`), on instruments whose card a person reviewed, setting off no guard or watch. `auto: never` in the lab config keeps an instrument, such as a laser, out of it.
