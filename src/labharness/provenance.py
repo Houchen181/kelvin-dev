@@ -76,9 +76,10 @@ def imported_lines(meta: Dict[str, Any], full: bool = False) -> List[str]:
                        "unknown") for s in sources))
     elif computed is None and start:
         out.append("measured (as its file says): %s" % span(start, meta.get("measured_until")))
-    elif computed is None:   # (a computed run was never measured: said above)
-        out.append("measured: unknown (%s no date or time)" % ("their files give" if len(sources) > 1 else
-                                                               "its file gives"))
+    elif computed is None:   # (a computed run was never measured: said above). An .mpr's day alone is no start:
+        # 'gives no date or time' sat below its note 'recorded on 2021-07-13' (makers' starts: imports.dated_by_header)
+        out.append("measured: unknown (%s)" % ("their files don't say when they started" if len(sources) > 1 else
+                                               "its file doesn't say when it started"))
     out.append("imported (this computer's clock): %s" % _when(meta.get("imported_at") or meta.get("started")))
     for s in sources:
         sha = str(s.get("sha256") or "?")

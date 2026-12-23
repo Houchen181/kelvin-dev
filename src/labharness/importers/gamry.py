@@ -10,10 +10,11 @@ measurement is left out, and said so."""
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from ..imports import DataError, Table, key_of, number_of, parse_time, table_from_rows, unit_of
+from ..imports import DataError, Table, dated_by_header, key_of, number_of, parse_time, table_from_rows, unit_of
 
 # experiments by their TAG: (in Kelvin's words, the keys of its x, in order of preference)
 TAGS = {
@@ -82,6 +83,7 @@ def read_dta(p: Path, text: str) -> Table:
         about.append("%d curves one after another" % len(main))
     about += _settings(settings)
     table.notes.insert(0, "%s: Gamry Framework data%s" % (p.name, "".join(", " + a for a in about)))
+    dated_by_header(table, _started(settings))   # when it was measured, as its note says
     table.fits = False   # Kelvin's automatic fits are made for its sweeps
     others = [t for t in tables if t not in main and t[3]]
     for name, _, _, body in others:
@@ -101,11 +103,16 @@ def _unit(text: str) -> str:
     return unit_of(text)
 
 
+def _started(settings: Dict[str, Tuple[str, str]]) -> Optional[datetime]:
+    """When it started: its DATE and TIME."""
+    date, time = settings.get("DATE", ("", ""))[0], settings.get("TIME", ("", ""))[0]
+    return parse_time(("%s %s" % (date, time)).strip()) if date else None
+
+
 def _settings(settings: Dict[str, Tuple[str, str]]) -> List[str]:
     """When it started, and the settings that are numbers people ask about (area, scan rate), in Kelvin's words."""
     out = []
-    date, time = settings.get("DATE", ("", ""))[0], settings.get("TIME", ("", ""))[0]
-    when = parse_time(("%s %s" % (date, time)).strip()) if date else None
+    when = _started(settings)
     if when is not None:
         out.append("started %s" % when.isoformat(sep=" ", timespec="seconds"))
     for key, word in (("AREA", "area"), ("SCANRATE", "scan rate")):

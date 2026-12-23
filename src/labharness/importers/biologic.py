@@ -19,8 +19,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..imports import (DataError, MAX_ROWS, Table, key_of, number_of, parse_time, table_from_columns,
-                       table_from_rows, unit_of)
+from ..imports import (DataError, MAX_ROWS, Table, dated_by_header, key_of, number_of, parse_time,
+                       table_from_columns, table_from_rows, unit_of)
 
 # technique names as EC-Lab writes them in a file's settings: (in Kelvin's words, its x)
 TECHNIQUES = {
@@ -76,7 +76,17 @@ def read_mpt(p: Path, text: str) -> Table:
                             prefer=_x_for(techniques), drop=FLAGS_LEFT_OUT, grid=False)
     table.notes.insert(0, "%s: BioLogic EC-Lab text%s%s" % (
         p.name, ", " + _what(techniques) if techniques else "", "".join("; " + s for s in _settings(settings))))
+    dated_by_header(table, _started(settings))   # when it was measured, as its note says
     return _finish(table, p.name)
+
+
+def _started(lines: List[str]) -> Optional[datetime]:
+    """When the acquisition started, as EC-Lab's settings say ("Acquisition started on : 07/13/2021 15:32:04.123")."""
+    for ln in lines:
+        key, sep, value = ln.partition(" : ")
+        if sep and key.strip().lower() == "acquisition started on":
+            return parse_time(value.strip())
+    return None
 
 
 def _what(techniques: List[Tuple[str, str]]) -> str:
@@ -93,7 +103,7 @@ def _settings(lines: List[str]) -> List[str]:
         if not sep:
             continue
         if key == "acquisition started on":
-            t = parse_time(value)
+            t = _started([ln])
             if t is not None:
                 out.append("started %s" % t.isoformat(sep=" ", timespec="seconds"))
         elif key in ("electrode surface area", "characteristic mass", "mass of active material"):

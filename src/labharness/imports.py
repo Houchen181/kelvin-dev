@@ -13,8 +13,9 @@ compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits):
 - NumPy's .npy and .npz, and TIFF images: an array of numbers, a table, or camera frames (a frame or a stack of them,
   one point per frame, which look_at shows).
 
-Several files with the same x values go into one run side by side, to compare, normalise or subtract; files whose
-clocks start at different times only on a column they share (assemble). Every import's columns are named and its x
+Several files with the same x values go into one run side by side, to compare, normalise or subtract; files on their
+elapsed seconds whose dates don't say they started together (different, or not given) only on a column they share
+(assemble). Every import's columns are named and its x
 chosen in one place (assemble), and each file it read is kept by its SHA-256, its own dates and a copy (source_of,
 keep_copies).
 
@@ -1087,14 +1088,40 @@ def _close(a: Sequence[float], b: Sequence[float]) -> bool:
     return len(a) == len(b) and all(abs(u - v) <= 1e-6 * max(1.0, abs(u)) or (u != u and v != v) for u, v in zip(a, b))
 
 
-def _together(tables: List[Table]) -> bool:
-    """Whether the files' clocks start together: within a second, or a row's step of the first's clock."""
-    starts = [t.started for t in tables]
-    if any(s is None for s in starts):
-        return True
+def _timed(t: Table) -> bool:
+    """Whether a file's x is its time: its clock (dates and times as seconds), or seconds named as a time (time (s),
+    Elapsed (s), t (s)), its own or a column of dates beside it."""
+    return t.x_unit == "s" and (t.clock == t.x_key or t.x_key in ("t", "x_t") or bool(_CLOCK_NAME.search(t.x_key)))
+
+
+def _apart(tables: List[Table]) -> str:
+    """Whether files' clocks may start apart: "" when their dates say they start together (within a second, or a
+    row's step of the first's clock); "different" when they say otherwise; "unknown" when a file gives no date. A
+    start not known was taken for one shared: two undated logs, one cooling and one warming, went side by side."""
+    starts = [t.started for t in tables if t.started is not None]
     steps = [abs(b - a) for a, b in zip(tables[0].x, tables[0].x[1:]) if a == a and b == b and b != a]
     step = sorted(steps)[len(steps) // 2] if steps else 0.0
-    return (max(starts) - min(starts)).total_seconds() <= max(1.0, step)
+    if starts and (max(starts) - min(starts)).total_seconds() > max(1.0, step):
+        return "different"
+    return "unknown" if len(starts) < len(tables) else ""
+
+
+def dated_by_header(table: Table, when: Optional[datetime]) -> Table:
+    """A maker's file's start as its header gives it (LabVIEW's Date and Time, EC-Lab's "Acquisition started on",
+    Gamry's DATE and TIME) as when it was measured: its clock (its x, or its time column, in s) and its end by that
+    clock. Kept only in a note, it was 'measured: unknown (its file gives no date or time)' a few lines above the
+    note's date, and two LabVIEW logs of two dates went side by side on their elapsed seconds (review of 0.3.62)."""
+    if when is None or table.started is not None:
+        return table
+    timed = [k for k, (u, _) in table.columns.items() if u == "s" and _CLOCK_NAME.search(k.rsplit(".", 1)[-1])]
+    key = table.x_key if table.x_unit == "s" and _CLOCK_NAME.search(table.x_key) else min(
+        timed, key=lambda k: k.rsplit(".", 1)[-1] != "time", default="")   # time before EC-Lab's step time
+    table.started = when
+    if key:
+        table.clock = key
+        finite = [v for v in (table.x if key == table.x_key else table.columns[key][1]) if v == v]
+        table.ended = when + timedelta(seconds=max(finite) - min(finite)) if finite else None
+    return table
 
 
 def _when(t: Table) -> str:
@@ -1131,9 +1158,9 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
     paired: "" for one file, "x" on their x values, else the column they were paired on). On their x values as they
     are when those agree and their clocks start together, or when pair_on says "time" (said, with both dates); on a
     column every file has (pair_on: temperature), the first's values as x and the others' columns interpolated onto
-    them. Files whose clocks start at different times are never paired on their elapsed seconds unasked: row k of one
-    sat beside row k of the other, measured weeks apart at another temperature (Ngozi, F020). DataError: refused,
-    saying why and what would do."""
+    them. Files on their elapsed seconds are paired on them unasked only when their dates say they started together
+    (_apart): row k of one sat beside row k of the other, measured weeks apart at another temperature (Ngozi, F020),
+    and so did undated logs. DataError: refused, saying why and what would do."""
     first = tables[0]
     notes = [n for t in tables for n in t.notes]
     x = (first.x_key, first.x_unit, list(first.x))
@@ -1143,22 +1170,28 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
     if framed is not None:
         raise DataError("%s holds camera frames: import it on its own" % framed.name)
     how = str(pair_on or "").strip()
-    clocks = all(t.started is not None and t.clock == t.x_key for t in tables)
+    # on their elapsed seconds only when their dates say they started together: a file's x in seconds of its own
+    # (time (s), Elapsed beside its dates, a maker's) from another day, or from a day it doesn't give, is another
+    # measurement's row k (F020, F040; the review of 0.3.62)
+    apart = _apart(tables) if any(_timed(t) for t in tables) else ""
     names = ", ".join("%s (%s)" % (t.name, _when(t)) for t in tables)
+    known = apart == "different"
     if not how or how.lower() in PAIR_AS_IS:
-        if clocks and not _together(tables) and not how:
+        if apart and not how:
             from .rundata import quantity_of
             shared = sorted(set.intersection(*[{c.short for c in _cols(n, t)} | {t.x_key} for n, t in
                                                enumerate(tables)]) - {first.x_key})
             units = {c.short: c.unit for c in _cols(0, first)}
             shared = [s for s in shared if quantity_of(s, units.get(s, "")) in SWEPT] or shared   # an axis, not R
             raise DataError(
-                "these files' clocks start at different times: %s. Side by side on their elapsed seconds, row k of "
-                "one would sit beside row k of the other, measured at another time. Import them one "
-                "at a time, as runs of their own, or pair them on a column they share (pair_on: %s, the others' "
-                "values interpolated onto the first's)%s, or say pair_on: 'time' to pair them on elapsed seconds all "
-                "the same" % (names, " or ".join("'%s'" % s for s in shared[:3]) if shared else
-                              "the name of a column every file has", "" if shared else " (they share none)"))
+                "%s: %s. Side by side on their elapsed seconds, row k of one would sit beside row k of the other, "
+                "%smeasured at another time. Import them one at a time, as runs of their own, or pair them on a "
+                "column they share (pair_on: %s, the others' values interpolated onto the first's)%s, or say pair_on: "
+                "'time' to pair them on elapsed seconds all the same" % (
+                    "these files' clocks start at different times" if known else
+                    "nothing says these files' clocks start together", names, "" if known else "perhaps ",
+                    " or ".join("'%s'" % s for s in shared[:3]) if shared else "the name of a column every file has",
+                    "" if shared else " (they share none)"))
         for t in tables[1:]:
             if not _close(t.x, first.x):
                 raise DataError("%s's x values differ from %s's: import them one at a time, or pair them on a column "
@@ -1166,9 +1199,10 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
             if (t.outer is None) != (first.outer is None) or (t.outer is not None and first.outer is not None
                                                               and not _close(t.outer[2], first.outer[2])):
                 raise DataError("%s's scan differs from %s's: import them one at a time" % (t.name, first.name))
-        if clocks and not _together(tables):
-            notes.insert(0, "paired on their elapsed seconds, as asked, though their clocks start at different times: "
-                            "%s" % names)
+        if apart:
+            notes.insert(0, "paired on their elapsed seconds, as asked, though %s: %s" % (
+                "their clocks start at different times" if known else "nothing says their clocks start together",
+                names))
         return x, first.outer, [c for n, t in enumerate(tables) for c in _cols(n, t)], notes, "x"
     if any(t.outer for t in tables):
         raise DataError("2-D scans are paired only on their own axes: import them one at a time")

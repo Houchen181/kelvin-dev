@@ -292,6 +292,111 @@ def test_files_on_different_x_values_offer_a_column_to_pair_on(tmp_path):
         imports.assemble([a, b])
 
 
+def elapsed(tmp_path, name, temps, start=None, step=60):
+    """A log on elapsed seconds: 'time (s),T (K),R (Ohm)', or, with a start, 'Elapsed (s),Date,Time,T (K),R (Ohm)'."""
+    if start is None:
+        return table(tmp_path, name, "time (s),T (K),R (Ohm)\n" + "".join(
+            "%d,%.3f,%.4f\n" % (step * k, t, 10 + 0.1 * t) for k, t in enumerate(temps)))
+    return table(tmp_path, name, "Elapsed (s),Date,Time,T (K),R (Ohm)\n" + "".join(
+        "%d,%s,%s,%.3f,%.4f\n" % (step * k, (start + timedelta(seconds=step * k)).strftime("%Y-%m-%d"),
+                                  (start + timedelta(seconds=step * k)).strftime("%H:%M:%S"), t, 10 + 0.1 * t)
+        for k, t in enumerate(temps)))
+
+
+COOL = [40 - 0.5 * k for k in range(20)]
+WARM = [2 + 0.5 * k for k in range(20)]
+
+
+def test_files_on_elapsed_seconds_without_their_dates_are_never_paired_unasked(tmp_path):
+    """Review of 0.3.62 (F020, F040): two undated 'time (s),T (K),R (Ohm)' logs, one cooling 40 → 30.5 K, one warming
+    2 → 11.5 K, went side by side without a word (cool_a.temperature - warm_b.temperature: 19 to 38 K), and so did a
+    dated log beside an undated one: _together took a start it didn't know for one it shared."""
+    a, b = elapsed(tmp_path, "cool_a.csv", COOL), elapsed(tmp_path, "warm_b.csv", WARM)
+    c = table(tmp_path, "dated_c.csv", dated({"T (K)": COOL, "R (Ohm)": [10 + 0.1 * t for t in COOL]},
+                                             datetime(2019, 3, 14, 23, 40)))
+    for files, names in (([a, b], "cool_a (no date), warm_b (no date)"),
+                         ([c, b], "dated_c (2019-03-14 23:40:00), warm_b (no date)")):
+        with pytest.raises(imports.DataError) as e:
+            imports.assemble(files)
+        said = str(e.value)
+        assert said.startswith("nothing says these files' clocks start together: %s" % names), said
+        assert "pair_on: 'temperature'" in said and "one at a time" in said and "pair_on: 'time'" in said, said
+    out = imports.assemble([a, b], pair_on="time")   # asked: paired, and said
+    assert out.notes[0] == "paired on their elapsed seconds, as asked, though nothing says their clocks start " \
+                           "together: cool_a (no date), warm_b (no date)"
+
+
+def test_files_on_elapsed_seconds_beside_their_dates_are_never_paired_across_dates(tmp_path):
+    """Review of 0.3.62 (F020, F040): 'Elapsed (s),Date,Time,T (K),R (Ohm)' logs of 2019-03-14 and 2019-04-05 went
+    side by side on their elapsed seconds: their dates were known, but their clock was a column, not x."""
+    a = elapsed(tmp_path, "a.csv", COOL, datetime(2019, 3, 14, 23, 40))
+    b = elapsed(tmp_path, "b.csv", WARM, datetime(2019, 4, 5, 10, 15))
+    with pytest.raises(imports.DataError, match=re.escape("these files' clocks start at different times: a "
+                                                          "(2019-03-14 23:40:00), b (2019-04-05 10:15:00)")):
+        imports.assemble([a, b])
+    same = elapsed(tmp_path, "same.csv", WARM, datetime(2019, 3, 14, 23, 40))   # one start: side by side
+    assert imports.assemble([a, same]).x_key == "elapsed"
+
+
+LVM_HEAD = ("LabVIEW Measurement\t\nWriter_Version\t2\t\nReader_Version\t2\t\nSeparator\tTab\t\nDecimal_Separator\t.\t\n"
+            "Multi_Headings\tNo\t\nX_Columns\tOne\t\nTime_Pref\tRelative\t\nOperator\tsomeone\t\nDate\t%s\t\n"
+            "Time\t%s\t\n***End_of_Header***\t\n\t\nChannels\t2\t\nSamples\t%d\t%d\t\nDate\t%s\t%s\t\n"
+            "Time\t%s\t%s\t\nY_Unit_Label\tKelvin\tOhms\t\nX_Dimension\tTime\tTime\t\nX0\t0.0E+0\t0.0E+0\t\n"
+            "Delta_X\t10\t10\t\n***End_of_Header***\t\nX_Value\tTemperature\tResistance\tComment\n")
+
+
+def lvm(path, date, time, temps):
+    """A LabVIEW .lvm log: its header dated (Date, Time), x its time every 10 s, a temperature and a resistance."""
+    n = len(temps)
+    path.write_text(LVM_HEAD % (date, time, n, n, date, date, time, time) + "".join(
+        "%g\t%g\t%g\n" % (10 * k, t, 10 + 0.1 * t) for k, t in enumerate(temps)), encoding="utf-8")
+    return path
+
+
+def test_a_makers_file_dated_in_its_header_is_measured_then_and_never_paired_across_dates(tmp_path):
+    """Review of 0.3.62: LabVIEW, EC-Lab and Gamry headers' start went into a note alone: two .lvm logs of 2019-03-14
+    and 2019-04-05 were paired on their elapsed seconds without a word (cool.temperature - warm.temperature: 9 to 38
+    K), and each one's provenance said 'measured: unknown (its file gives no date or time)'."""
+    cool = imports.read(lvm(tmp_path / "cool.lvm", "2019/03/14", "23:40:00", COOL))
+    warm = imports.read(lvm(tmp_path / "warm.lvm", "2019/04/05", "10:15:30", WARM))
+    assert (cool.started, cool.ended, cool.clock) == (datetime(2019, 3, 14, 23, 40), datetime(2019, 3, 14, 23, 43, 10),
+                                                      "time")
+    assert imports.measured(cool) == {"measured_at": "2019-03-14T23:40:00.000",
+                                      "measured_until": "2019-03-14T23:43:10.000"}
+    with pytest.raises(imports.DataError, match=re.escape("clocks start at different times: cool (2019-03-14 "
+                                                          "23:40:00), warm (2019-04-05 10:15:30)")):
+        imports.assemble([cool, warm])
+    import datafiles as D
+    mpt = tmp_path / "cv.mpt"
+    mpt.write_text(D.mpt(["mode", "time/s", "Ewe/V", "<I>/mA"], [[2, 0.5 * k, 0.1 * k, 0.01 * k] for k in range(6)],
+                         ["", "Cyclic Voltammetry", "", "Acquisition started on : 07/13/2021 15:32:04.123"]),
+                   encoding="utf-8")
+    t = imports.read(mpt)
+    assert (t.started, t.clock, t.ended) == (datetime(2021, 7, 13, 15, 32, 4, 123000), "cv.time",
+                                             datetime(2021, 7, 13, 15, 32, 6, 623000))
+    dta = tmp_path / "ca.dta"
+    dta.write_text(D.dta("CHRONOA", [("CURVE", ["Pt", "T", "Vf", "Im"], ["#", "s", "V vs. Ref.", "A"],
+                                      [[k, 0.5 * k, 0.2, 1e-6 * k] for k in range(6)])],
+                         [("DATE", "LABEL", "3/21/2019", "Date"), ("TIME", "LABEL", "14:52:42", "Time")]),
+                   encoding="utf-8")
+    t = imports.read(dta)
+    assert (t.started, t.clock, t.ended) == (datetime(2019, 3, 21, 14, 52, 42), "time",
+                                             datetime(2019, 3, 21, 14, 52, 44, 500000))
+
+
+@full
+def test_a_makers_files_header_date_is_its_runs_measured_time_in_every_wording(rt, tmp_path):
+    """Review of 0.3.62 (F074's class): cool.lvm's reply and provenance said 'measured: unknown (its file gives no
+    date or time)' a few lines above 'note: cool.lvm: a LabVIEW measurement file, started 2019-03-14 23:40:00', and
+    run.h5 had no entry/start_time."""
+    run = run_of(rt.import_data(str(lvm(tmp_path / "cool.lvm", "2019/03/14", "23:40:00", COOL))))
+    prov = rt.run_provenance(run)
+    assert "measured (as its file says): 2019-03-14 23:40:00 to 2019-03-14 23:43:10" in prov and "unknown" not in prov
+    import h5py
+    with h5py.File(str(rt._run_dir(run) / "run.h5"), "r") as f:
+        assert f["entry/start_time"][()].decode() == "2019-03-14T23:40:00.000"
+
+
 def test_interpolation_never_reaches_past_the_values_it_has():
     nan = imports._interp([0.0, 1.5, 3.0, 9.0], [1.0, 2.0, 2.0, 3.0], [10.0, 20.0, 30.0, 40.0])
     assert nan[0] != nan[0] and nan[3] != nan[3]   # outside: empty, never extrapolated
@@ -377,7 +482,7 @@ def test_every_import_keeps_its_files_hash_copy_and_times_and_says_them_one_way(
         assert "SHA-256 %s" % sha in prov and "a copy kept in the run's folder (source/" in prov, prov
         assert "did not end" not in prov and "conditions at the end" not in prov and "0.0 s measured" not in prov
         assert ("measured (as its file says): %s" % dates[0][:19].replace("T", " ") if dates[0] else
-                "measured: unknown (its file gives no date or time)") in prov, prov
+                "measured: unknown (its file doesn't say when it started)") in prov, prov
         assert "imported (this computer's clock): %s" % meta["imported_at"][:19].replace("T", " ") in prov
         # the reply, the record and the provenance say it in one wording
         for line in provenance.imported_lines(meta):
