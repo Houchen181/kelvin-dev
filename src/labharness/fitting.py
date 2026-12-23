@@ -1403,11 +1403,19 @@ def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: L
                     names[a], names[b], round(100 * abs(rho))))
     if out["weighted"]:
         red = out["chi2_red"]
-        if red > 3:
+        if red > 3:   # the errors stay the sigma's: said how far off they are if the sigma are (Kenji's half as large)
             w.append("reduced chi-squared %.3g: the residuals are larger than the sigma given (or the model misses "
-                     "something)" % red)
+                     "something); the errors above take the sigma as right, and scaled by √(reduced chi-squared), as "
+                     "a fit without sigma scales them, they would be %.2g times larger" % (red, math.sqrt(red)))
         elif red < 0.2:
             w.append("reduced chi-squared %.3g: the sigma given are larger than the scatter" % red)
+        s = np.asarray(sig, dtype=float).ravel() if sig is not None else np.zeros(0)
+        jitter = float(np.median(np.abs(np.diff(np.log(s))))) if s.size > 10 and np.all(s > 0) else 0.0
+        if jitter > 0.3:   # a standard deviation of 3 repeats: neighbours' differ by a factor of about 1.8
+            w.append("the sigma given scatter from point to point (neighbours' differ by a factor of %.2g, at the "
+                     "median), as the standard deviation of a few repeats does: the points whose sigma came out "
+                     "smallest weigh most, and the reduced chi-squared runs high; one sigma for all, or sigma "
+                     "smoothed along x, weighs the points fairly" % math.exp(jitter))
     if np.iscomplexobj(res):
         return
     signs = res > np.median(res)

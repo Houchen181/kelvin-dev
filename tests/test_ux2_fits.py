@@ -238,3 +238,25 @@ def test_a_rabis_next_step_uses_the_pi_time():
                     [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
                     {"status": "done", "points": len(rows), "protocol": "rabi"})
     assert a["next"].startswith("Use the π time as the π pulse (and the π/2 time for π/2)"), a["next"]
+
+# ------------------------------------------------------------------ F113: sigma from a few repeats
+
+
+def test_a_weighted_fit_says_when_its_sigma_scatter_and_how_far_its_errors_would_grow():
+    """Kenji weighted exp_irf on the mean of three scans by their standard error: tau 8.436 ± 0.033 ps, reduced chi²
+    4.89, half the error from the scatter, with only 'the residuals are larger than the sigma given'. A standard
+    deviation of three repeats scatters by half: the points whose sigma came out smallest weigh most."""
+    x = pump_probe(seed=1)[0]
+    scans = np.array([pump_probe(seed=s)[1] for s in (1, 2, 3)])
+    mean, sem = scans.mean(axis=0), scans.std(axis=0, ddof=1) / math.sqrt(3)
+    r = fitting.fit(fitting.MODELS["exp_irf"](), x, mean, sigma=sem, x_unit="mm", y_unit="µV")
+    text = "\n".join(fitting.fit_text(r))
+    assert r["chi2_red"] > 3, r["chi2_red"]
+    assert "the errors above take the sigma as right, and scaled by √(reduced chi-squared)" in text, text
+    assert "they would be %.2g times larger" % math.sqrt(r["chi2_red"]) in text, text
+    assert "the sigma given scatter from point to point" in text and "a few repeats" in text, text
+    # one sigma for all, or sigma that change smoothly, say neither
+    r = fitting.fit(fitting.MODELS["exp_irf"](), x, mean, sigma=0.3 / math.sqrt(3), x_unit="mm", y_unit="µV")
+    assert not any("scatter from point to point" in w for w in r["warnings"]), r["warnings"]
+    r = fitting.fit(fitting.MODELS["exp_irf"](), x, mean, sigma=0.17 + 0.01 * mean, x_unit="mm", y_unit="µV")
+    assert not any("scatter from point to point" in w for w in r["warnings"]), r["warnings"]
