@@ -403,6 +403,12 @@ def test_a_scan_report_keeps_to_its_page_and_times_only_a_generator_its_plan_ran
     for flow in (tight, roomy):
         flow.drawing(760.0, 192.0, [])
     assert tight.y - TOP == roomy.y - TOP > 120
+    # a report of runs' deck: its Conditions slide had no timing at all (review)
+    said = rt.make_report([ids[0]], fmt="pptx")
+    deck = pptx_slides(rt.reports_dir / re.search(r"report: (\S+\.pptx)", said).group(1))
+    (conditions,) = [s for s in deck if "\nConditions\n" in s]
+    assert "\nTiming\n" in conditions and "gate: signal 220 ns → 520 ns, reference 2.92 µs → 3.22 µs" in conditions \
+        and "(at pg.tau = 200 ns, the sweep's last)" in conditions, conditions
 
 
 def test_a_setting_as_found_reads_as_a_reading(tmp_path):
