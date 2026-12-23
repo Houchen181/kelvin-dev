@@ -959,9 +959,11 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     real = [c for c in drawn if c.style != "fit"]
     for c, color in zip(real, plotting.colors_for(len(real))):
         c.color = color
-    for fit, owner in owners:   # each fit in its curve's color; a curve alone has its fit dark, over it
-        if owner is not None and len(real) > 1:
-            fit.color = owner.color
+    # each kept fit dark, a colour none of the curves has, over the curve it fits, in the legend as a fit (plotting:
+    # one entry for several): dashed in its curve's colour it vanished into that curve's points and error bars
+    # (Kenji's fig_sampleB_decay_v2, round 3)
+    for fit, _ in owners:
+        fit.color = FIT
     if len(drawn) == len(real) == 1 and not any(isinstance(c, dict) and c.get("label") for c in curves):
         real[0].label = ""   # one curve, no label given: the axis names it, and no legend
     if len({plotting.spelled(u) for u in units_y if u}) > 1 and not all(units.same(u, units_y[0]) for u in units_y):
