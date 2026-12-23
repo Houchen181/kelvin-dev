@@ -1,6 +1,8 @@
 """What ten simulated researchers found in Kelvin's records (2026-12-22), kept fixed: the notebook's number check,
 report headlines and tables, the page budget, kept fits, the run's held conditions, the ELN export, provenance, the
 digest and the activity view."""
+import re
+
 import pytest
 
 from labharness import numbercheck
@@ -477,7 +479,8 @@ def test_the_digest_cites_a_runs_key_result_as_reports_pick_it_and_lists_a_refus
     said = rt.digest("7d")
     field, gate = rt.pick_runs(last=2)
     assert "[run:%s] field, done: 20.0 %% change at magnet.B = 1 T, lockin.X" % field in said, said
-    assert "[run:%s] gate, done: 1.500 V center, lockin.X" % gate in said, said
+    # the centre with the ± and the digits its uncertainty sets (the owner, 2026-12-23), as reports write it
+    assert re.search(r"\[run:%s\] gate, done: 1\.\d{4,6} ± 0\.0000\d+ V center, lockin\.X" % gate, said), said
     safety = said.split("- safety and approvals:")[1]
     assert "refused: smu.V 1 kV (1000 V) is outside" in safety, said
 
