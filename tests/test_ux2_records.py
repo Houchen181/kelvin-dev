@@ -57,3 +57,54 @@ def test_settings_a_loop_moves_with_it_are_said_as_swept_never_as_found(rt):
     assert lines[1].startswith("stage.x with stage.y: 93") and lines[2] == "smu.V worked out at each point: 0.1*n", \
         lines
     assert c._stepped({"sweep": {"n": {"from": 0, "to": 1, "points": 2}}, "sets": {"smu.V": "0.1*n"}}) == ["n", "smu.V"]
+
+
+# ------------------------------------------------------------------ F005, F015: a reading that moved is never held
+
+GATE_SWEEP = ("plan: gate_sweep_D7\nsetup: {lockin.amplitude: 0.01, smu.output: true}\nsweep: {smu.V: {from: 0, to: "
+              "1.4, step: 0.05}}\nsettle: 0.5\nmeasure: [lockin.X, smu.I]\nafter: {smu.V: 0, smu.output: false, "
+              "lockin.amplitude: 0}\n")
+
+
+def test_a_field_still_ramping_down_is_said_to_have_moved_never_held(rt):
+    """Adeyemi: Bring to safe left magnet.B_actual ramping down from 480 mT; her gate sweep then said 'held:
+    magnet.B_actual: 479.6 mT' in describe_run and run_provenance (run.h5's end had 0.3297 T), its assessment 'no
+    problems found', and no report mentioned the field."""
+    assert "approved" in rt.set("magnet", "B", 0.48)
+    rt.bring_to_safe(by="Folake")
+    said = rt.run(GATE_SWEEP)
+    run = run_id(said)
+    meta = meta_of(rt, run)
+    assert "magnet.B_actual" not in meta["held"] and "tc.T_sample" in meta["held"], meta["held"]
+    assert set(meta["drifted"]) == {"magnet.B_actual"}, meta.get("drifted")
+    assert any(w.startswith("magnet.B_actual moved ") and "not taken at a held field" in w
+               for w in meta["warnings"]), meta["warnings"]
+    text = rt.run_provenance(run)
+    held = next(line for line in text.splitlines() if line.startswith("held while it measured"))
+    assert "B_actual" not in held and "warning: magnet.B_actual moved" in text, text
+    assert "magnet.B_actual moved" in rt.describe_run(run)
+    part = rt._collector().run(run, [])
+    assert any("magnet.B_actual moved" in i for i in part.issues) and "no problems found" not in part.assessment
+
+
+def test_a_reading_a_plans_setup_changed_is_no_condition_read_before_it():
+    """With the drift check: a set point the setup changed takes its reading away from where the run's start read
+    it, so that start value is never held (nor said to have moved while it measured)."""
+    from labharness.engine import RunEngine
+    from labharness.plans import load_plan
+    from simlab import build_virtual_lab
+    from labharness import SafetyGate, ScriptedApprover
+    lab = build_virtual_lab(seed=1)
+    engine = RunEngine(SafetyGate(lab, ScriptedApprover([])))
+    plan = load_plan("plan: warm\nsetup: {tc.setpoint: 10}\nsweep: {smu.V: {from: 0, to: 1, step: 1}}\n"
+                     "measure: [smu.I]\n")
+    start = {"tc": {"setpoint": 1.6, "T_sample": 1.6}, "magnet": {"B": 0.0, "B_actual": 0.0}}
+    measuring = {"tc": {"setpoint": 10.0, "T_sample": 1.6}, "magnet": {"B": 0.0, "B_actual": 0.0}}
+    held = engine.held(plan, measuring, start)
+    assert "tc.T_sample" not in held and "magnet.B_actual" in held and "tc.setpoint" in held, held
+    end = {"tc": {"setpoint": 10.0, "T_sample": 10.0}, "magnet": {"B": 0.0, "B_actual": 0.0004}}
+    assert engine.drifted(plan, held, start, end, False) == {}   # within magnet.B's 1 mT
+    end["magnet"]["B_actual"] = 0.002
+    assert engine.drifted(plan, held, start, end, False) == {"magnet.B_actual": "0 T → 2 mT"}
+    after = load_plan("plan: f\nsweep: {smu.V: {from: 0, to: 1, step: 1}}\nmeasure: [smu.I]\nafter: {magnet.B: 0}\n")
+    assert engine.drifted(after, held, start, end, False) == {}   # its after: may have moved it

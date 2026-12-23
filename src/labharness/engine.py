@@ -155,11 +155,12 @@ class RunEngine:
             return None
         return "%s.%s" % (axis.instr, readback) if readback else None
 
-    def held(self, plan: Plan, snapshot: Dict[str, Any]) -> Dict[str, str]:
+    def held(self, plan: Plan, snapshot: Dict[str, Any], before: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
         """The conditions a run was taken in, with units: every drive away from its safe value that the plan
         doesn't sweep, and the temperature and field readings (for the run's card and catalog), never the reading a
         swept drive's readback follows (a set point swept 10 to 300 K held T_sample at its start, 1.6 K: Okafor,
-        2026-12-22)."""
+        2026-12-22). before: the lab as the run started, before its setup; a reading on an instrument the setup
+        changed was read before that change, so it is no condition the run measured in."""
         swept = {a.key for a in plan.axes} | {self.followed(a) for a in plan.axes if a.kind == "ramp"} \
             | {k for k, _ in plan.swept_settings()}
         for key in list(swept):
@@ -174,16 +175,50 @@ class RunEngine:
             inst = self.lab.instruments.get(name)
             if inst is None or not isinstance(values, dict):
                 continue
+            was = (before or {}).get(name)
+            set_up = before is not None and isinstance(was, dict) and was != values
             for pname, v in values.items():
                 key = "%s.%s" % (name, pname)
                 if key in swept or isinstance(v, (list, dict)) or v is None:
                     continue
                 try:
                     spec = inst.spec(pname)
-                    if (spec.is_drive and spec.distance(v) > 0) or (not spec.is_drive and spec.unit in ("K", "T")):
+                    if (spec.is_drive and spec.distance(v) > 0) or (not spec.is_drive and spec.unit in ("K", "T")
+                                                                    and not set_up):
                         out[key] = spec.show(v)
                 except Exception:
                     continue
+        return out
+
+    def drifted(self, plan: Plan, held: Dict[str, Any], start: Dict[str, Any], end: Dict[str, Any],
+                aborted: bool) -> Dict[str, str]:
+        """The readings held() kept from the run's start (a temperature, a field) that its end shows moved: {key:
+        "479.8 mT → 406.2 mT"}. A field still ramping down after Bring to safe was "held" at its start value through
+        a gate sweep that took it 150 mT lower (Adeyemi, 2026-12-22). Moved means by more than the tolerance of the
+        drive it reads back (magnet.B's 1 mT, tc.setpoint's 50 mK) and 1 % of the reading. A reading on an instrument
+        the plan's after: or a stop's clean-up changed is left out: that, not the run, may have moved it."""
+        skip = {s.instr for s in plan.after}
+        if aborted:
+            skip |= {k.split(".")[0] for k in self.drive_values(plan)} | {s.instr for s in plan.on_abort or []}
+        out: Dict[str, str] = {}
+        for key in held:
+            name, _, pname = key.partition(".")
+            inst = self.lab.instruments.get(name)
+            if inst is None or name in skip:
+                continue
+            a, b = (start.get(name) or {}).get(pname), (end.get(name) or {}).get(pname)
+            if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in (a, b)):
+                continue
+            try:
+                spec = inst.spec(pname)
+            except KeyError:
+                continue
+            if spec.is_drive:   # a drive nothing set stays where it was: a reading follows it, or not
+                continue
+            tol = max([spec.tol or 0.0, 0.01 * max(abs(a), abs(b))] +
+                      [p.tol or 0.0 for p in inst.card.params.values() if p.readback == pname])
+            if abs(b - a) > tol:
+                out[key] = "%s → %s" % (spec.show(a), spec.show(b))
         return out
 
     def measured_with(self, plan: Plan, measuring: Dict[str, Any]) -> Dict[str, Any]:
@@ -1590,7 +1625,7 @@ class RunEngine:
                     known = self.measured_with(plan, measuring)
                 except Exception:   # what the analysis would like to know never stops a run
                     known = {}
-                rec.note(held=self.held(plan, measuring),
+                rec.note(held=self.held(plan, measuring, start),
                          setup={"%s.%s" % (s.instr, s.param): s.value for s in plan.setup}, **known)
                 fixed: Dict[str, Any] = {}   # what sets: works out from no loop: set once, kept on every point
                 for c in plan.sets:
@@ -1644,8 +1679,19 @@ class RunEngine:
                 rec.snapshot("end", end_values)
             except Exception:
                 pass
+            held = rec.meta.get("held") if isinstance(rec.meta.get("held"), dict) else {}
+            try:   # a reading that moved while it measured was no condition held: said, never kept as held
+                moved = self.drifted(plan, held, start, rec.snapshots.get("end") or {}, status != "done") \
+                    if held else {}
+            except Exception:
+                moved = {}
+            for key, how in moved.items():
+                warnings.append("%s moved %s while it measured: the run was not taken at a held %s" % (
+                    key, how, "field" if lab.resolve(key)[1].unit == "T" else "temperature"))
             meta = dict(status=status, reason=reason, points=n, planned_points=plan.points,
                         duration_s=round(duration, 3), cleanup=cleanup, warnings=warnings, labharness=__version__)
+            if moved:
+                meta.update(held={k: v for k, v in held.items() if k not in moved}, drifted=moved)
             # how it went, where a plan asked for more than a fixed grid: a ramp's legs, each stabilize, the readings
             # taken again, and the loops its until: or while: ended early
             meta.update({k: v for k, v in (("legs", legs), ("stabilized", settled), ("gaps", gaps), ("ended", ended))
