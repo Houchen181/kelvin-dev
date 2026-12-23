@@ -1916,6 +1916,14 @@ class Prepared:
         return values, whole, lines
 
 
+def as_kept(prep: Prepared) -> Prepared:
+    """A script prepared as one of the lab's kept experiments runs (a VI's translation, checked before it is kept):
+    fenced, its real run and its rehearsal writing only in their own folders (ScriptRun._real_writes), so what the
+    fence would refuse in its real run fails its rehearsal too."""
+    prep.fenced = True
+    return prep
+
+
 def declared_drives(lab: Any, drives: Optional[Dict[str, Any]]) -> Dict[str, List[Any]]:
     """The agent's own ranges for drives the script sets: {"smu.V": [0, 5]} (a range), {"smu.output": [true]}."""
     out: Dict[str, List[Any]] = {}
@@ -4603,8 +4611,8 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
     refused = [str(r) for r in job.bye.get("refused") or []]
     if refused:   # the error a refusal raised in it says the same: the refusal, said once (Alex, 2026-12-23)
         problems = [p for p in problems if not any(r in p for r in refused)]
-    for r in refused:   # what its process refused, also when the experiment carried on
-        line = "its process refused: %s" % r
+    for r in refused:   # what its process refused, also when the experiment carried on, and why: once
+        line = "its process refused: %s (a rehearsal reaches only the simulated lab)" % r
         if line not in problems:
             problems.append(line)
     problems = [_short_paths(p, prep) for p in problems]   # the script's name, not its folder's whole path, twice

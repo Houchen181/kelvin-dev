@@ -10096,8 +10096,8 @@ class LabRuntime:
 
     def _vi_prepare(self) -> Callable[[Path, str], Any]:
         from .. import scriptrun
-        return lambda path, action: scriptrun.prepare(self.lab, str(path), [str(Path(path).parent)],
-                                                      python=self.scripts_python() or "", action=action)
+        return lambda path, action: scriptrun.as_kept(scriptrun.prepare(   # a translation: a kept experiment's to be
+            self.lab, str(path), [str(Path(path).parent)], python=self.scripts_python() or "", action=action))
 
     def _describe(self, path: Path) -> Dict[str, Any]:
         """A VI's full description, read whole in Kelvin's LabVIEW reader process; ValueError when its diagram

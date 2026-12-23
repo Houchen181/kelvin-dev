@@ -626,7 +626,7 @@ def test_a_rehearsal_loads_no_native_library(lab, folder):
     r = scriptrun.rehearse(lab, prepared(lab, folder, "native.py"))
     # refused as ctypes loads it, or as the experiment does (ctypes' own import loads kernel32 on Windows: refused
     # there, it fails as AttributeError); either way the process says what it refused
-    assert not r.ok and "its process refused: ctypes.dlopen" in r.problems, r.problems
+    assert not r.ok and any(p.startswith("its process refused: ctypes.dlopen") for p in r.problems), r.problems
 
 
 def test_a_rehearsal_writes_only_in_its_own_folder(lab, folder, tmp_path):

@@ -345,7 +345,7 @@ def _is_safety(problem: str) -> bool:
 
 
 def _default_prepare(lab: Any) -> Callable[[Path, str], Any]:
-    return lambda path, action: scriptrun.prepare(lab, str(path), [path.parent], action=action)
+    return lambda path, action: scriptrun.as_kept(scriptrun.prepare(lab, str(path), [path.parent], action=action))
 
 
 STOPPED = "stopped by a person"   # scriptrun.Rehearsal.ended for a rehearsal a person's Stop ended
