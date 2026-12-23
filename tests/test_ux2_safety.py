@@ -52,6 +52,20 @@ def test_a_compliance_above_the_guard_leaves_the_guard_as_it_was(lab, make_engin
     assert "compliance" not in report.message
 
 
+def test_a_compliance_well_under_the_guard_is_no_trip(lab, make_engine):
+    """A forward-bias IV that reached its 10 mA compliance under a 100 mA guard stopped at its first point there ("the
+    source holds smu.I there, so the guard can't see past it"), though its current can't pass 10 mA, well inside the
+    guard. Only a compliance at the guard's own limit (F006: 1 nA under 1 nA) hides what the guard is there for."""
+    from labharness.labconfig import Guard
+    lab.instruments["smu"].config.guards["V"] = [Guard("smu", "I", 1e-6)]   # 1 µA
+    lab.instrument("smu").write("compliance_I", 1e-8)                        # 10 nA, which the sweep reaches
+    engine, gate, approver = make_engine([True])
+    report = engine.run(GATE_PUSH)
+    assert report.status == "done", report.message
+    assert max(abs(r["smu.I"]) for r in report.rows) >= 0.99e-8, [r["smu.I"] for r in report.rows]
+    assert "holds smu.I there" not in str(approver.requests[0])
+
+
 def test_the_card_says_a_compliance_no_higher_than_the_guard_holds_the_reading_there(lab, make_engine):
     """Sam (F016): the card read "it applies smu.V and smu.compliance_I at 1 nA (as it is now)" and "stops if |smu.I|
     > 1e-09 A", with nothing to say the guard could never trip. A compliance the plan sets itself counts as set."""

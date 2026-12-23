@@ -360,8 +360,8 @@ UNDO_DEPTH = 20      # changes each chat can undo, the latest first
 OUTSIDE_S = 1800   # how long Kelvin's own approvals pause after the model read such text, for clients without chats
 ARRIVED_SETTLE = 5.0   # lab seconds a reading may take to settle once its stage's status says the move is over
 WAIT_STALL_S = 600.0   # a wait for a set point ends once its reading has not got closer for this long (lab seconds)
-# a guard's reading this close to the source's current limit, where that limit is no higher than the guard's, is held
-# there by the source (in compliance): it trips the guard, which could never see past it (_clip_limit)
+# a guard's reading this close to the source's current limit, where that limit is this close to the guard's (and no
+# higher), is held there by the source (in compliance): it trips the guard, which could never see past it (_clip_limit)
 CLIPPED = 0.99
 # The two kinds of text a model reads that could try to steer it (outside_reason). From outside the lab (WEB: a web
 # page, search results, a paper, a file in a chat's folder, the team chat): every approval Kelvin would give itself
@@ -2454,10 +2454,12 @@ class SafetyGate:
 
     def _clip_limit(self, inst: Instrument, spec: ParamSpec, g: Guard, level: Any = None,
                     reading: Any = None) -> Optional[Tuple[str, ParamSpec, float]]:
-        """The drive's own current limit (a source-meter's compliance), when it holds the guard's reading at or below
-        the guard's limit: the reading can then never pass the guard, which sits blind (a gate swept through breakdown
-        to 14 V at 1 nA compliance under a 1 nA leakage guard, its leakage pinned at 1 nA, and ended "done"). A
-        reading at it trips the guard too (_guard_trip). (its key, its spec, its value), or None. level: its value as
+        """The drive's own current limit (a source-meter's compliance), when it holds the guard's reading at the guard's
+        own limit (within CLIPPED): the reading can then never pass the guard, which sits blind (a gate swept through
+        breakdown to 14 V at 1 nA compliance under a 1 nA leakage guard, its leakage pinned at 1 nA, and ended "done").
+        A reading at it trips the guard too (_guard_trip). Not a limit well under the guard: what it holds can't reach
+        the guard either (a diode's IV at its 10 mA compliance under a 100 mA guard was stopped for it), so nothing
+        past the guard flows. (its key, its spec, its value), or None. level: its value as
         a run will have it, for a card; else as Kelvin last set it, or read now unless the guard's reading (reading)
         is below the least the limit can be set to, where no limit could hold it (a gate's fA leakage at each step)."""
         name = spec.current_limit
@@ -2476,7 +2478,7 @@ class SafetyGate:
             except Exception:
                 return None
         if not isinstance(level, (int, float)) or isinstance(level, bool) or not math.isfinite(level) or level <= 0 \
-                or level > g.max_abs * (1 + 1e-9):
+                or not g.max_abs * CLIPPED <= level <= g.max_abs * (1 + 1e-9):
             return None
         return "%s.%s" % (inst.name, name), lspec, float(level)
 
