@@ -393,13 +393,15 @@ def grid_binned(rows: Sequence[Dict[str, Any]], outer: str, inner: str, key: str
 
 
 def _rounded(values: Sequence[float]) -> Dict[float, float]:
-    """Each value, as the first of those a float's rounding apart from it (0.0333333333333 and 0.0333333333334)."""
+    """Each value, as the first of those a float's rounding apart from it (0.0333333333333 and 0.0333333333334): apart
+    by its own size, not a billionth of the axis' span, which made 1, 1.26, 1.58 and 2 mHz one column of a sweep to
+    1 MHz. Near 0, by a far smaller part of the span: a ramp back to 0 T read 0, 1.3e-14 and 1.9e-14 T."""
     ordered = sorted(set(values))
-    tol = 1e-9 * ((ordered[-1] - ordered[0]) if ordered else 0.0)
+    floor = 1e-12 * ((ordered[-1] - ordered[0]) if ordered else 0.0)
     out: Dict[float, float] = {}
     first = None
     for v in ordered:
-        if first is None or v - first > tol:
+        if first is None or v - first > max(1e-9 * max(abs(v), abs(first)), floor):
             first = v
         out[v] = first
     return out

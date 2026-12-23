@@ -157,6 +157,21 @@ def test_a_ramps_readings_stay_as_measured_where_no_caption_says_they_were_binne
     assert any("hysteresis" in i for i in a["issues"]), a["issues"]
 
 
+def test_a_log_sweeps_lowest_values_are_columns_of_their_own():
+    """Review: values were one column when a billionth of the axis' span apart, not of their own size: a stepped
+    sweep from 1 mHz to 1 MHz, 10 a decade, put 1.26, 1.58 and 2 mHz in the 1 mHz column, and lost their points."""
+    from labharness import pictures
+    f = np.logspace(-3, 6, 91).tolist()
+    rows = [{"g": g, "f": v, "z": 10 * g + k} for g in (0.0, 1.0, 2.0) for k, v in enumerate(f)]
+    outs, ins, z = pictures.grid_of(rows, "g", "f", "z")
+    assert ins == f and int(np.isfinite(z).sum()) == len(rows)
+    near = [{"g": g, "f": v * (1 + 3e-12 * g), "z": 1.0} for g in (0.0, 1.0) for v in f]   # a float's rounding apart
+    assert len(pictures.grid_of(near, "g", "f", "z")[1]) == len(f)
+    back = [{"g": g, "b": b, "z": 1.0} for g, zero in ((0.0, 0.0), (1.0, 1.3e-14), (2.0, 1.9e-14))   # a ramp back to 0
+            for b in (zero, 0.5, 1.0, 2.0)]
+    assert pictures.grid_of(back, "g", "b", "z")[1] == [0.0, 0.5, 1.0, 2.0]
+
+
 def test_a_ramp_there_and_back_is_drawn_as_its_way_up_and_its_way_down(rt):
     """Tomás: look_at drew MR_2K_up_down's field ramp to 2 T and back in one color, as one curve (a back: true sweep's
     legs were told apart, a ramp's weren't)."""
