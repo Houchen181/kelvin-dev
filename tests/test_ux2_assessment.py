@@ -244,6 +244,35 @@ def test_a_gate_maps_headline_is_its_strongest_slice_and_names_it():
     assert lead["group"] == "smu.V = 0 V", lead["group"]
     assert [s["group"] for s in a["series"]][:2] == ["smu.V = -8 V", "smu.V = -4 V"]   # the rows keep their order
 
+# ------------------------------------------------------------------ an imported table's sweep
+
+
+def test_an_imported_tables_swept_field_is_its_axis_not_the_clock(rt, tmp_path):
+    """Ngozi's Messung_B12_MR_4K2_Juelich.csv (F057): B from -2000 to 2000 mT in equal steps beside the date and time
+    the file kept, and every column was fitted against the clock: 'curvature (1.79466 ± 0.00067)e-5 kOhm/s²; change at
+    datum = 400 s 26.01 %', the report's key result."""
+    pytest.importorskip("h5py")
+    from labharness import rundata
+    lines = ["Messprogramm MR-Mess 1.7;;;;;", "Probe;B12;;;;", "Datum;Uhrzeit;B (mT);R (kOhm);T_Probe (K);Status"]
+    rng = np.random.default_rng(5)
+    for k in range(41):
+        b = (-2000 + 100 * k) / 1000
+        r, t = 2.76 * (1 + 0.065 * b * b) + rng.normal(0, 4e-4), 4.2 + rng.normal(0, 0.002)
+        lines.append("03.04.2017;22:%02d:%02d;%d;%s;%s;OK" % ((10 * k) // 60, (10 * k) % 60, -2000 + 100 * k,
+                                                             ("%.6f" % r).replace(".", ","),
+                                                             ("%.3f" % t).replace(".", ",")))
+    path = tmp_path / "Messung_B12_MR_4K2_Juelich.csv"
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("cp1252"))
+    out = rt.import_data(str(path))
+    run_id = re.search(r" as run (\S+): ", out).group(1)
+    a = rundata.load(rt._run_dir(run_id)).analysis
+    head = assessment(out)
+    assert re.match(r"messung_b12_mr_4k2_juelich\.r rises as messung_b12_mr_4k2_juelich\.b² from 2\.76 kOhm", head), \
+        head
+    assert "datum" not in head and "/s" not in out, out
+    b = next(s for s in a["series"] if s["y"] == "messung_b12_mr_4k2_juelich.b")
+    assert b["kind"] == "tracking" and "is the sweep: from -2 T to 2 T in 40 steps of 100 mT" in b["summary"], b
+
 # ------------------------------------------------------------------ a parabola that doesn't follow the curve
 
 

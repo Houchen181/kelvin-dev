@@ -1988,6 +1988,38 @@ def _trend(series: List[Dict[str, Any]], key: str) -> Optional[str]:
     return text
 
 
+def _swept_column(rows: List[Dict[str, Any]], measures: Sequence[Dict[str, str]]) -> Optional[Dict[str, str]]:
+    """An imported table's column that steps one way in near-equal steps from its first row to its last (a field
+    from -2000 mT to 2000 mT in 41 steps of 100 mT, beside the date and time the file kept): the sweep, which the other
+    columns are told against, not the clock (an MR file's R was "curvature (1.79466 ± 0.00067)e-5 kOhm/s²; change at
+    datum = 400 s 26%"). A column of readings only drifts, or wanders: never this steady."""
+    np = _np()
+    for m in measures:
+        if m.get("kind", "scalar") != "scalar" or m.get("unit") == "s":
+            continue
+        values = [r.get(m["key"]) for r in rows]
+        if len(values) < 6 or not all(_number(v) for v in values):
+            continue
+        d = np.diff(np.asarray(values, dtype=float))
+        mid = float(np.median(d))
+        if mid and np.all(np.sign(d) == math.copysign(1.0, mid)) and float(np.max(np.abs(d - mid))) <= 0.1 * abs(mid):
+            return m
+    return None
+
+
+def _swept_said(rows: List[Dict[str, Any]], m: Dict[str, str], clock: Dict[str, str]) -> Dict[str, Any]:
+    """An imported table's sweep (_swept_column), as a row of the analysis that is no finding of its own."""
+    values = [float(r[m["key"]]) for r in rows]
+    unit = m.get("unit", "")
+    step = (values[-1] - values[0]) / (len(values) - 1)
+    return {"x": clock["key"], "y": m["key"], "kind": "tracking", "fit": None, "flags": [],
+            "summary": "%s is the sweep: from %s to %s in %d steps of %s (the other columns are told against it, not "
+                       "against %s)" % (m["key"], si(values[0], unit), si(values[-1], unit), len(values) - 1,
+                                        si(abs(step), unit), clock["key"]),
+            "results": [{"name": "from", "value": si(values[0], unit), **_numeric(values[0], None, unit)},
+                        {"name": "to", "value": si(values[-1], unit), **_numeric(values[-1], None, unit)}]}
+
+
 def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures: List[Dict[str, str]],
                 meta: Optional[Dict[str, Any]] = None, force: Optional[str] = None,
                 only: Optional[str] = None, readbacks: Optional[Dict[str, str]] = None,
@@ -2023,6 +2055,14 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     real_axes = [a for a in axes if a["key"] not in ("repeat",) and a.get("kind") != "repeat"]
     x_axis = real_axes[-1] if real_axes else None
     outer = real_axes[0] if len(real_axes) > 1 else None
+    imported = bool(meta.get("imported")) or any(a.get("kind") == "imported" for a in axes)
+    swept = _swept_column(rows, measures) if imported and outer is None and x_axis is not None and \
+        x_axis.get("unit") == "s" else None
+    if swept is not None:   # an imported table's sweep, beside the clock its file kept: the others told against it
+        series.append(_swept_said(rows, swept, x_axis))
+        x_axis = {"key": swept["key"], "unit": swept.get("unit", ""), "kind": "imported"}
+        real_axes = [x_axis]
+        measures = [m for m in measures if m["key"] != swept["key"]]
     protocol = meta.get("protocol") if isinstance(meta.get("protocol"), str) else None
     guards = set(meta.get("guards") or [])
     # the read-backs of settings the run held (neither swept nor moved with the sweep): a thermometer under a set point
@@ -2246,7 +2286,6 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     else:
         sentences.append("%s%s." % (_cap(quality[0] if quality else "run complete"),
                                     "" if issues else "; no problems found"))
-    imported = bool(meta.get("imported")) or any(a.get("kind") == "imported" for a in axes)
     nxt = _next_step(primary, issues, trends, protocol, meta, imported)
     # the leading column's results first, a ratio's parts last: a report's key result is the first (an echo's
     # headline was a window's counts, "11.2 ± 0.5 µs time constant tau (T2), counter.signal")
