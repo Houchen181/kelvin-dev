@@ -121,6 +121,27 @@ def test_a_read_back_of_what_a_plan_sets_is_left_out_of_its_key_numbers(tmp_path
         all(q != "stage.position_actual" for _, _, q in picks(run.results, run.guards)), run.results
 
 
+DELAY = """plan: pp_delay
+sweep: { delay_ps: {from: 0, to: 30, step: 3} }
+sets: { stage.position: "25 + delay_ps / 6.67" }
+measure: [lockin.X, stage.position_actual]"""
+
+
+def test_the_digest_cites_a_run_as_its_reports_do_never_a_read_back(tmp_path):
+    """Review: Kenji's delay scan, whose only result was its stage's read-back, had its assessment in the report's runs
+    table, but the digest still cited '149.9 µm/1 slope, stage.position_actual' (2026-12-22)."""
+    pytest.importorskip("numpy")   # the run's results are its analysis'
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from labharness.reports.pdf import _key_result
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 5), tmp_path / "data")
+    run_id = re.search(r"run (\d{8}-\d{6}-pp_delay)", rt.run(DELAY)).group(1)
+    cited = rt._cited_result({"run_id": run_id})
+    assert not cited.endswith("slope, stage.position_actual"), cited   # its assessment, as the runs table gives it
+    assert cited == _key_result(rt._collector().run(run_id, [])), cited
+
+
 # ------------------------------------------------------------------ which plots a page limit keeps
 
 def test_a_page_limit_fills_its_pages_with_the_plots_it_left_out(tmp_path):

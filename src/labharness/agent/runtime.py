@@ -4108,23 +4108,29 @@ class LabRuntime:
         return "\n".join(lines)
 
     def _cited_result(self, r: Dict[str, Any]) -> str:
-        """A run's key result as its reports pick it: the first of chart.picks over its result tables (a parabola's
-        change across the sweep, never its vertex; never a read-back's tracking or a guard's reading), rounded as
-        reports write it; else its assessment's first clause, rounded alike. The digest once cited each run by its
-        card's first result, unrounded: 'minimum 9.6908 ± 0.0032 µV' (Adeyemi, review 2026-12-22)."""
+        """A run's key result as its reports pick it (pdf._key_result): the first of chart.weighed over its result
+        tables (a parabola's change across the sweep, never its vertex; never a read-back's tracking), rounded as
+        reports write it; else, or where its only numbers are a guard's reading or a read-back of what it set
+        (Collector._readbacks), its assessment's first clause, rounded alike. The digest once cited each run by its
+        card's first result, unrounded: 'minimum 9.6908 ± 0.0032 µV' (Adeyemi), and Kenji's delay scan by its stage's
+        read-back, '149.9 µm/1 slope, stage.position_actual' (review 2026-12-22)."""
         from ..reports import numbers
-        from ..reports.chart import picks
+        from ..reports.chart import weighed
         analysis: Dict[str, Any] = {}
         try:
             rec = rundata.load(self._run_dir(r["run_id"]), with_rows=False)
             analysis = rec.analysis or {}
-            top = picks(self._collector()._results(analysis), [str(g) for g in rec.meta.get("guards") or [] if g])
+            c = self._collector()
+            plan = yaml.safe_load(rec.plan_text or "") or {}
+            guards = [str(g) for g in rec.meta.get("guards") or [] if g] + c._readbacks(plan if isinstance(plan, dict)
+                                                                                          else {})
+            top = weighed(c._results(analysis), guards)
         except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
             top = []
-        if top:
-            value, name, quantity = top[0]
-            return "%s %s, %s" % (value, name, quantity)
         said = str(analysis.get("assessment") or r.get("assessment") or "").split(". ")[0]
+        if top and (top[0][3] >= 0 or not said):
+            value, name, quantity, _ = top[0]
+            return "%s %s, %s" % (value, name, quantity)
         return numbers.prose(said, [x for s in analysis.get("series") or [] for x in s.get("results") or []])
 
     def verify_records(self, since: str = "", runs: str = "") -> str:
