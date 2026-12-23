@@ -108,3 +108,41 @@ def test_the_lightfield_note_says_it_concerns_only_a_lab_with_that_camera(tmp_pa
     assert "Princeton Instruments' camera and spectrograph software" in status
     assert "no instrument of this lab uses it. Only for a lab with that camera" in status
     assert "a lab without it can leave this" in status
+
+
+# ------------------------------------------------------------------- F137, F135: Hands on the sample's words
+
+def test_hands_on_says_a_field_stays_as_it_is_not_that_it_doesnt_touch_the_sample(tmp_path):
+    """F137, Sam, and F135, Prof. Adeyemi: with 1 T on the magnet, Hands on the sample said "kept as they are (they
+    don't touch the sample): tc, magnet, counter", in a report a safety review reads; a field acts on the sample."""
+    rt = runtime(tmp_path)
+    assert rt.gate.set("magnet", "B", 1.0).ok and rt.gate.set("smu", "output", True).ok
+    lines = rt.hands_on("Sam (portal)")
+    assert not any("don't touch the sample" in line for line in lines)
+    [kept] = [line for line in lines if line.startswith("kept as they are")]
+    assert kept == ("kept as they are (the sample's surroundings and meters: Hands on the sample changes no "
+                    "temperature or field): tc, magnet, counter; still away from safe among them: magnet.B 1 T "
+                    "(B_actual 1 T)")
+    assert rt.lab.read("magnet", "B") == 1.0 and rt.lab.read("smu", "output") is False   # as before: only words
+
+
+def test_a_plans_refusal_under_hands_on_says_its_reason_once_for_every_drive(tmp_path):
+    """F135, Prof. Adeyemi: a plan under Hands on the sample was refused with one sentence said three times over,
+    for lockin.amplitude, smu.output and smu.V."""
+    rt = runtime(tmp_path)
+    rt.hands_on("Folake Adeyemi")
+    said = rt.run("plan: gate_sweep\nsetup: {smu.output: on, lockin.amplitude: 0.01}\n"
+                  "sweep: {smu.V: {from: 0, to: 1, step: 0.5}}\nmeasure: [smu.I]\n")
+    assert said.count("has hands on the sample") == 1, said
+    assert re.search(r"refused: smu.output, lockin.amplitude, smu.V: Folake Adeyemi has hands on the sample \(since "
+                     r"[^)]+\), so every drive stays at safe until a person unlocks it in the Lab panel", said), said
+    assert rt.lab.read("smu", "output") is False and rt.lab.read("lockin", "amplitude") == 0
+
+
+def test_refusals_fold_only_where_they_say_the_same():
+    """The fold names each drive once and keeps every refusal that says something else as it was."""
+    from labharness.gate import fold_refusals
+    assert fold_refusals(["a.x: held", "interlock: b.y needs c.z < 1", "a.y: held", "a.z: limits"]) == [
+        "a.x, a.y: held", "interlock: b.y needs c.z < 1", "a.z: limits"]
+    assert fold_refusals(["smu.V: beyond 5 V"]) == ["smu.V: beyond 5 V"] and fold_refusals([]) == []
+

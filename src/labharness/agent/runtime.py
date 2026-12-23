@@ -5045,8 +5045,14 @@ class LabRuntime:
             self.hands["changed"] = [[r.target, r.before, r.value] for r in done
                                      if r.ok and r.action == "set" and r.before is not None]
         lines = lines or ["everything that reaches the sample was already at safe"]
-        if kept:
-            lines.append("kept as they are (they don't touch the sample): %s" % ", ".join(kept))
+        if kept:   # a field at 1 T was "kept as they are (they don't touch the sample)": said as it is, and why kept
+            try:
+                still = self.left_on(look=beside, names=kept)
+            except Exception:   # never a reason the lock's account fails: what it set to safe is done
+                still = []
+            lines.append("kept as they are (the sample's surroundings and meters: Hands on the sample changes no "
+                         "temperature or field): %s%s" % (", ".join(kept), "; still away from safe among them: %s"
+                                                          % ", ".join(still) if still else ""))
         if held:
             lines.append("held where they are, nothing on them moves until you unlock: %s" % ", ".join(held))
         self.gate.log.write("hands_on", by=by, steps=lines, beside=beside or None)
@@ -13607,7 +13613,7 @@ class LabRuntime:
         self._look_after(started)
         return lines
 
-    def left_on(self, look: bool = False) -> List[str]:
+    def left_on(self, look: bool = False, names: Optional[Iterable[str]] = None) -> List[str]:
         """What is away from safe now, read from the instruments, in words: what a stop left on (a stop once left a
         laser emitting 6 mW with its shutter open, and a magnet at -2.5 T, and nothing said so). Each output that
         reaches the sample with its levels, and temperature, field and the like, a set point with its reading: one set
@@ -13615,14 +13621,16 @@ class LabRuntime:
         at 2.5 T was once left out). A level whose switch is off doesn't reach the sample and isn't listed, nor is how
         a drive is applied (its rate, range, current limit). What reaches the sample comes first. The caller holds the
         lock; look: it doesn't, and each instrument is only looked at (Lab.snapshot's looks: one that isn't answering
-        now is named, not waited for, and none waits behind other work that has its connection)."""
+        now is named, not waited for, and none waits behind other work that has its connection). names: only these
+        instruments."""
         from ..instrument import patience
         from ..lab import LOOK_S, not_now
         out: List[str] = []
         quiet: Dict[str, str] = {}   # a GPIB bus one of whose instruments didn't answer in this look
+        only = None if names is None else set(names)
         for name, inst in sorted(self.lab.instruments.items(),
                                  key=lambda kv: not protection.applies_to_sample(kv[1].card)):
-            if not inst.enabled:
+            if not inst.enabled or only is not None and name not in only:
                 continue
             if not look:
                 out += self._left_on_of(name, inst)

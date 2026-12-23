@@ -356,6 +356,28 @@ def reading_away(spec: ParamSpec, reading: Any) -> bool:
             and abs(reading - spec.safe) > max(spec.tol, 1e-12))
 
 
+_KEYED = re.compile(r"^([^\s:]+\.[^\s:]+): (.+)$", re.S)
+
+
+def fold_refusals(problems: List[str]) -> List[str]:
+    """Refusals that say the same of several drives ("smu.V: <why>", "smu.output: <why>"), said once with each drive
+    named, in the order they came: a plan under Hands on the sample was refused with one sentence three times over.
+    Every other refusal stays as it was."""
+    out: List[Any] = []   # a refusal's words, or the list of drives the shared words go with
+    by_why: Dict[str, List[str]] = {}
+    for p in problems:
+        m = _KEYED.match(p)
+        if m is None:
+            out.append(p)
+        elif m.group(2) in by_why:
+            if m.group(1) not in by_why[m.group(2)]:
+                by_why[m.group(2)].append(m.group(1))
+        else:
+            by_why[m.group(2)] = [m.group(1)]
+            out.append((m.group(2), by_why[m.group(2)]))
+    return [x if isinstance(x, str) else "%s: %s" % (", ".join(x[1]), x[0]) for x in out]
+
+
 UNDO_DEPTH = 20      # changes each chat can undo, the latest first
 OUTSIDE_S = 1800   # how long Kelvin's own approvals pause after the model read such text, for clients without chats
 ARRIVED_SETTLE = 5.0   # lab seconds a reading may take to settle once its stage's status says the move is over
@@ -1177,7 +1199,7 @@ class SafetyGate:
         items = [text for asks, text in lines if asks] + [text for asks, text in lines if not asks]
         if forecast is not None:
             forecast.asked = [text for asks, text in lines if asks]
-        return items if asking or any(asks for asks, _ in lines) else [], grants, problems
+        return items if asking or any(asks for asks, _ in lines) else [], grants, fold_refusals(problems)
 
     # ------------------------------------------------------------------ internals
 
