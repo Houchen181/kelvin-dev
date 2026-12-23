@@ -21,7 +21,8 @@ FIGURES = 4     # most significant figures of a value shown with its uncertainty
 BARE = 3        # significant figures of a value shown without one
 KEPT = 6        # most significant figures of a kept fit's parameter with its uncertainty
 # results a report lists but does not lead with (its key numbers are centres, widths, slopes, a steady level)
-SECONDARY = {"background", "signal / noise", "noise (rms)", "intercept", "drift (slope)", "mean"}
+SECONDARY = {"background", "signal / noise", "noise (rms)", "noise (rms, point to point)",   # bare: older runs'
+             "noise (rms, about the mean)", "noise (rms, about the median)", "intercept", "drift (slope)", "mean"}
 
 
 def prefixed(x: float, unit: str) -> Tuple[float, str]:
@@ -151,6 +152,7 @@ def prose(text: str, results: Iterable[Dict[str, Any]] = ()) -> str:
     out = _PM.sub(one, text or "")
     for r in results:
         value, unit = r.get("num"), str(r.get("unit") or "")
-        if r.get("name") == "noise (rms)" and isinstance(value, (int, float)) and math.isfinite(value) and value:
+        if str(r.get("name") or "").startswith("noise (rms") and isinstance(value, (int, float)) and \
+                math.isfinite(value) and value:
             out = out.replace(si(value, unit) + " rms", shown(value, None, unit) + " rms")
     return out

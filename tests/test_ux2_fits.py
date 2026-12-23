@@ -286,3 +286,40 @@ def test_a_reports_sentence_and_table_give_a_slope_alike():
     # a slope the sentence rounded up past the table's: the result it was written from decides
     near = {"name": "slope", "num": 9.9451e-13, "err": 3.8e-14, "unit": "A/V"}
     assert numbers.prose("slope (9.95 ± 0.38)e-13 A/V", [near]) == "slope %s" % numbers.result(near)
+
+# ------------------------------------------------------------------ F079: the noise says how it was measured
+
+
+JORDAN_I = [1.58567832723e-16, 1.33371274537e-14, 3.78810582266e-15, 1.60169789075e-15, -5.59244804327e-15,
+            -9.78845744297e-15, 1.25097534923e-14, 3.89004416167e-15, -1.0770869203e-14, -9.76485364611e-15,
+            6.97664434468e-15, -1.15139873422e-14, 7.21887902631e-15, -8.42008596869e-15, 1.26305754463e-15,
+            1.14956973151e-14, -1.76126845692e-14, -1.93658595354e-15, 1.79284225096e-16, 1.08174669882e-14,
+            3.14735046313e-15]
+
+
+def test_a_flat_runs_noise_says_it_is_measured_point_to_point():
+    """Jordan's first I-V with the output off: the report's 'noise (rms) 11.4 fA', where the CSV's 21 currents have a
+    standard deviation of 8.9 fA. The number is a robust estimate from second differences (insensitive to a drift),
+    labelled as if it were the values' rms."""
+    from labharness.analysis import analyze_curve
+    from labharness.reports import numbers
+    v = np.round(np.arange(21) * 0.1, 1)
+    s = analyze_curve(v, JORDAN_I, "smu.V", "smu.I", "V", "A")
+    names = [r["name"] for r in s["results"]]
+    assert s["kind"] == "flat" and "noise (rms, point to point)" in names and "noise (rms)" not in names, names
+    noise = next(r for r in s["results"] if r["name"] == "noise (rms, point to point)")
+    assert noise["num"] == pytest.approx(11.4e-15, abs=0.1e-15), noise
+    assert "rms, point to point)" in s["summary"], s["summary"]
+    assert numbers.prose(s["summary"], s["results"]).endswith("(11.4 fA rms, point to point)"), s["summary"]
+    assert "noise (rms, point to point)" in numbers.SECONDARY
+    # slow fluctuations no shape tells (a temperature log): their standard deviation, said so
+    import random
+    rng, t, walk = random.Random(6), 1.6, []
+    [rng.gauss(0, 1e-9) for _ in range(50)]   # test_analysis's log, draw for draw
+    for _ in range(31):
+        t = 1.6 + 0.7 * (t - 1.6) + rng.gauss(0, 0.002)
+        walk.append(t)
+    s = analyze_curve([10.0 * i for i in range(31)], walk, "time", "tc.T_sample", "s", "K")
+    spread = next(r for r in s["results"] if r["name"].startswith("noise (rms, "))
+    assert s["kind"] == "steady" and spread["name"] == "noise (rms, about the mean)", s["results"]
+    assert spread["num"] == pytest.approx(float(np.std(walk, ddof=1))), spread

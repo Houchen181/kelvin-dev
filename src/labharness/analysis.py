@@ -605,27 +605,34 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         """A fit that leaves only noise behind on the values as recorded (dB for a line fitted in linear power)."""
         return bool(f) and adequate({"rms": f.get("rms_db", f["rms"])}, sigma, min(n, SELECT_POINTS))
 
-    def constant(noise: float, maybe: str = "") -> Dict[str, Any]:
-        """No systematic dependence on x: a steady value, or no signal at all. maybe: a line too weak to call one,
-        said as such (then never "does not depend")."""
+    def noisiness() -> Tuple[float, str]:
+        """The noise and how it was measured: point to point (second differences, which a trend leaves alone, robust
+        to a glitch), or for points that have none, their spread about their median."""
+        return (sigma, "point to point") if sigma else (_mad_sigma(ys_s), "about the median")
+
+    def constant(noise: float, how: str, maybe: str = "") -> Dict[str, Any]:
+        """No systematic dependence on x: a steady value, or no signal at all. how: how its noise was measured, said
+        with it (a robust point-to-point estimate labelled bare "noise (rms)" read as the values' standard deviation:
+        11.4 fA where theirs was 8.9, Jordan). maybe: a line too weak to call one, said as such (then never "does not
+        depend")."""
         mean = float(ys_s.mean())
         depends = "shows no clear dependence on " if maybe else "does not depend on "
         if abs(mean) > 5 * noise and not db:
             out["kind"] = "steady"
-            out["summary"] = "%s %s: %s (fluctuations %s rms)" % (
+            out["summary"] = "%s %s: %s (fluctuations %s rms, %s)" % (
                 y_name, "is stable over " + si(float(xs_s[-1] - xs_s[0]), x_unit) if x_name == "time" else
-                depends + x_name, _fmt_pm(mean, noise / math.sqrt(n), y_unit), si(noise, y_unit))
+                depends + x_name, _fmt_pm(mean, noise / math.sqrt(n), y_unit), si(noise, y_unit), how)
         elif db:
             out["kind"] = "steady"
-            out["summary"] = "%s %s%s: %s (fluctuations %s rms)" % (
-                y_name, depends, x_name, _fmt_pm(mean, noise / math.sqrt(n), y_unit), si(noise, y_unit))
+            out["summary"] = "%s %s%s: %s (fluctuations %s rms, %s)" % (
+                y_name, depends, x_name, _fmt_pm(mean, noise / math.sqrt(n), y_unit), si(noise, y_unit), how)
         else:
             out["kind"] = "flat"
-            out["summary"] = "%s shows no signal above the noise (%s rms)" % (y_name, si(noise, y_unit))
+            out["summary"] = "%s shows no signal above the noise (%s rms, %s)" % (y_name, si(noise, y_unit), how)
         if maybe:
             out["flags"].append(maybe)
         res("mean", mean, noise / math.sqrt(n), y_unit)
-        res("noise (rms)", noise, None, y_unit)
+        res("noise (rms, %s)" % how, noise, None, y_unit)
         if lin:
             res("drift (slope)", lin["values"][1], lin["errors"][1], "")
             out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + _per(y_unit, x_unit)).strip()
@@ -633,7 +640,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         return out
 
     if force is None and (span == 0 or (sigma > 0 and span < 5 * sigma)):
-        return constant(sigma or _mad_sigma(ys_s))
+        return constant(*noisiness())
     # no trend a line can see: only a line (or two), or what the protocol looks for, could still stand out
     level = force is None and adequate(lin) and abs(lin["values"][1]) < 3 * lin["errors"][1]
 
@@ -858,9 +865,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             return "beyond", "its 1/e scale is %s the %s sweep: no decay is measured" % (times, si(reach, x_unit))
         turn = _rises_first(np, ys_s, v[1], sigma) if m == "exponential" else None
         if turn is not None:   # a pump-probe trace's "1/e over 3.47 mm" for 1.27, and "the sweep covers only 2.3 τ"
-            return "model", "%s %s to %s at %s = %s before it decays, and an exponential from the sweep's start can't " \
-                            "follow that: fit the decay from there on (fit_run exponential with x_range), or with " \
-                            "the instrument's response (fit_run exp_irf)" % (
+            return "model", "%s %s to %s at %s = %s before it decays, and an exponential from the sweep's start " \
+                            "can't follow that: fit the decay from there on (fit_run exponential with x_range), or " \
+                            "with the instrument's response (fit_run exp_irf)" % (
                                 y_name, "rises" if v[1] > 0 else "falls", si(float(ys_s[turn]), y_unit), x_name,
                                 si(float(xs_s[turn]), x_unit))
         widths = [w for _, _, w, _ in lines]
@@ -908,7 +915,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     elif level and not missed:
         chosen = lines()
         if chosen is None:
-            return constant(sigma or _mad_sigma(ys_s), possible())
+            return constant(*noisiness(), maybe=possible())
     elif lin and (lin["r2"] >= 0.995 or adequate(lin) and not missed):
         chosen = lin
     if chosen is None and not force:
@@ -972,7 +979,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     if chosen is None and force is None and lin and abs(lin["values"][1]) < 3 * lin["errors"][1] \
             and max(f["r2"] for m, f in candidates.items() if m not in ("double_lorentzian", "step")) < 0.75:
         # slow fluctuations (correlated noise) around a constant: no model explains them well
-        constant(float(ys_s.std(ddof=1)), possible())
+        constant(float(ys_s.std(ddof=1)), "about the mean", possible())
         mid, spread = float(np.median(ys_s)), _mad_sigma(ys_s)
         k = int(np.argmax(np.abs(ys_s - mid)))
         if spread > 0 and abs(float(ys_s[k]) - mid) > 5 * spread:
@@ -1010,7 +1017,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             # a resonance whose line isn't found in noise this large: noise-limited, its possible line said, never
             # the noise's own extremes (a power sweep's -40 dBm row: "max -11.53 dB at 4 GHz, min -38.07 dB at
             # 4.002 GHz")
-            constant(sigma or _mad_sigma(ys_s), possible() or "no line stands out of the noise (%s rms): average "
+            constant(*noisiness(), maybe=possible() or "no line stands out of the noise (%s rms): average "
                      "longer to find one" % si(sigma, y_unit))
             out["summary"] = "%s is noise-limited (%s rms): no line clear enough of it to fit" % (y_name,
                                                                                                si(sigma, y_unit))
@@ -1047,7 +1054,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         out["kind"] = "no fit"
         out["limited"] = cause   # what would help: more averaging, a longer sweep, another shape (_trend says)
         out["summary"] = "%s: the %s fit doesn't describe these data: %s" % (y_name, force, why)
-        res("noise (rms)", sigma, None, y_unit)
+        res("noise (rms, point to point)", sigma, None, y_unit)
         return out
     v, e = chosen["values"], chosen["errors"]
     if chosen["model"] == "linear":
@@ -1133,7 +1140,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         res("period", 1 / fr, ef / fr ** 2, x_unit)
         if timed:
             res("half period", 0.5 / fr, 0.5 * ef / fr ** 2, x_unit)
-            if protocol == "rabi":   # driven spins: the π pulse where the fitted cosine first turns, its phase counted in
+            if protocol == "rabi":   # driven spins: the π pulse where the fitted cosine first turns, phase and all
                 tpi, etpi = _rabi_turn(chosen, 1.0)
                 res("π time (the fit's first turn)", tpi, etpi, x_unit)
                 res("π/2 time", *_rabi_turn(chosen, 0.5), x_unit)
