@@ -279,6 +279,7 @@ class Model:
     columns: Tuple[str, ...] = ()                            # run columns an expression model reads
     sizes: Optional[Callable[[Any, Any], Dict[str, float]]] = None   # how much each parameter matters, for steps
     must: Tuple[str, ...] = ()                               # what the fit is for: not determined, it failed
+    hints: Dict[str, str] = field(default_factory=dict)      # what a value it needs is, with a typical one
 
 
 def _median(np: Any, a: Any) -> float:
@@ -896,7 +897,9 @@ def _graphene() -> Model:
                  "(puddle) density and the Dirac point. fix C_g (the gate's capacitance per area, F/m²; 285 nm "
                  "SiO2: 1.21e-4) and aspect (length/width of the channel)",
                  lower={"mu": 0.0, "n0": 0.0, "R_c": 0.0}, needs=("C_g", "aspect"), constants=("C_g", "aspect"),
-                 derived=derived, must=("mu", "V_D"))
+                 derived=derived, must=("mu", "V_D"),
+                 hints={"C_g": "the gate's capacitance per area; 285 nm SiO2: 1.21e-4",
+                        "aspect": "the channel's length over its width, e.g. 3 for 6 µm by 2 µm"})
 
 
 def _hall() -> Model:
@@ -1090,9 +1093,13 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
             "the model" if model.name == "expression" else model.name, ", ".join(sorted(set(unknown))),
             ", ".join(model.params)))
     missing = [k for k in model.needs if k not in fix]
-    if missing:
-        raise FitError("%s needs %s held at known values: give fix: {%s}" % (
-            model.name, " and ".join(missing), ", ".join("%s: ..." % k for k in missing)))
+    if missing:   # each with its unit and a typical value: "give fix: {C_g: ..., aspect: ...}" said neither (Mei, F112)
+        units = model.units("", "")
+        said = ["%s in %s (%s)" % (k, units[k], model.hints[k]) if units.get(k) and k in model.hints
+                else "%s, no unit (%s)" % (k, model.hints[k]) if k in model.hints
+                else "%s in %s" % (k, units[k]) if units.get(k) else k for k in missing]
+        raise FitError("%s needs %s held at known values: give fix: {%s}, with %s" % (
+            model.name, " and ".join(missing), ", ".join("%s: ..." % k for k in missing), "; ".join(said)))
     loose = [k for k in model.constants if k in start or k in bounds]
     if loose:
         raise FitError("%s %s known, not fitted: give %s with fix" % (
