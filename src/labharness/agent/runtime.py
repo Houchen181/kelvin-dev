@@ -2267,12 +2267,18 @@ class LabRuntime:
                 except (TypeError, ValueError):
                     unread.append("%s.%s" % (name, spec.name))
                     continue
-                text = "%s.%s %s" % (name, spec.name, spec.show(v))
+                notes = []
                 if spec.readback and spec.readback in values and spec.readback in inst.card.params:
                     reading = values[spec.readback]
                     if not (isinstance(reading, str) and reading.startswith("ERROR")):
-                        text += " (%s %s)" % (spec.readback, inst.card.params[spec.readback].show(reading))
-                away.append(text)
+                        notes.append("%s %s" % (spec.readback, inst.card.params[spec.readback].show(reading)))
+                # a field at a rate of 0 can't come down, said as left_on says it: Bring to safe closes its card
+                rate = values.get(spec.rate_param) if spec.readback and spec.rate_param else None
+                stuck = self.gate._no_rate(inst, spec, rate) if rate is not None else None
+                if stuck:
+                    notes.append(stuck)
+                away.append("%s.%s %s%s" % (name, spec.name, spec.show(v),
+                                            " (%s)" % "; ".join(notes) if notes else ""))
             unknown += [name] if told and len(unread) == len(told) else unread   # none read: the instrument, once
         for name in list(self.lab.switched_off) + list(self.lab.unavailable):   # Kelvin sends them nothing
             inst = self.lab.instruments.get(name)

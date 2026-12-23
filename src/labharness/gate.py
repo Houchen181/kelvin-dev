@@ -1542,16 +1542,18 @@ class SafetyGate:
         return ("%s: %s has hands on the sample (since %s), so nothing on %s moves until a person unlocks it in the "
                 "Lab panel" % (what, hands.get("by") or "someone", hands.get("since") or "now", inst.name))
 
-    def _no_rate(self, inst: Instrument, spec: ParamSpec) -> Optional[str]:
+    def _no_rate(self, inst: Instrument, spec: ParamSpec, rate: Any = None) -> Optional[str]:
         """A set point the instrument moves to at its own rate can't move while that rate is zero: said now, not after
-        a wait that gets nowhere (a stop once zeroed a magnet's rate, and the field couldn't come down)."""
+        a wait that gets nowhere (a stop once zeroed a magnet's rate, and the field couldn't come down). rate: its
+        value as already read (lab_status's look, which asks nothing again); None: read now."""
         rspec = inst.card.params.get(spec.rate_param or "")
         if spec.ramp != "instrument" or rspec is None or rspec.set_cmd is None:   # one Kelvin can't set: the maker's
             return None
-        try:
-            rate = inst.read(spec.rate_param)
-        except Exception:
-            return None
+        if rate is None:
+            try:
+                rate = inst.read(spec.rate_param)
+            except Exception:
+                return None
         if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate > 0:
             return None
         return "%s.%s is %s, so %s.%s can't move: set %s.%s first" % (

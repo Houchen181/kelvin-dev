@@ -41,6 +41,18 @@ def test_a_field_still_ramping_down_after_bring_to_safe_is_said_and_starred(tmp_
     assert field + "*" in magnet and "B 0 T," in magnet                     # the reading is away, its set point at safe
 
 
+def test_a_field_held_up_by_a_rate_of_0_after_bring_to_safe_says_it_cant_move(tmp_path):
+    """Review: Bring to safe said "magnet.rate is 0 T/min, so magnet.B can't move" and closed the card; the next
+    lab_status said only "away from safe now: magnet.B 0 T (B_actual 1 T)", as of a field on its way down."""
+    rt = runtime(tmp_path)
+    assert rt.gate.set("magnet", "B", 1.0).ok and rt.gate.set("magnet", "rate", 0).ok
+    said = rt.bring_to_safe("Folake (portal)")
+    assert "magnet.rate is 0 T/min, so magnet.B can't move" in said[-1] and rt.incident is None
+    assert away_line(rt.lab_status()).startswith(
+        "away from safe now: magnet.B 0 T (B_actual 1 T; magnet.rate is 0 T/min, so magnet.B can't move: set "
+        "magnet.rate first)")
+
+
 def test_the_stars_are_explained_above_the_values_and_settings_that_act_on_nothing_are_not_the_labs_state(tmp_path):
     """F064, Prof. Adeyemi, and F121, Mei: a PI asking "is anything away from safe?" saw "setpoint 1.6 K*" with the
     heater off, "compliance_I 100 µA*" with the output off and "rate 0.2 T/min*", but no star on a field still at
