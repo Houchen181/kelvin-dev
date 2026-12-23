@@ -1071,6 +1071,9 @@ class LabRuntime:
         # on this computer
         self.scripts_folders: Callable[[], List[str]] = lambda: []
         self.scripts_python: Callable[[], str] = lambda: ""
+        # how a person names one, as this Kelvin takes it: the app's Settings, or kelvin-mcp's --scripts (an agent over
+        # MCP was sent to Settings, which it has none of: Alex, 2026-12-22)
+        self.scripts_added = self.SCRIPTS_ADDED
         self.setup_status: Dict[str, Any] = {"state": "idle"}   # setting up connected instruments (autosetup.py)
         self.data_problem: Optional[str] = None   # why the chosen data folder is not in use, if it is not
         # the data folder a lab keeps its data in when nobody chose one (labfolders.py), given (lab, info); None
@@ -5261,13 +5264,14 @@ class LabRuntime:
     def queue_show(self) -> str:
         return self._queue_text()
 
-    def _queue_text(self) -> str:
+    def _queue_text(self, last: bool = True) -> str:
         """The queue in lines, as the viewer of this thread may see it: an item of unshared work it may not see shows
-        only its place and state."""
+        only its place and state. last: with the account of the last run (queue_show's; an edit's answer says only
+        where it is)."""
         if _VIEWER.get() is None:
-            return self.queue.text()
+            return self.queue.text(last=last)
         cache: Dict[Any, Any] = {}
-        return self.queue.text(lambda item: not self.may_see(item.whose(), cache))
+        return self.queue.text(lambda item: not self.may_see(item.whose(), cache), last=last)
 
     def queue_view(self) -> Dict[str, Any]:
         """The queue for the portal's Sequence (and /api/state, polled every few seconds): ScanQueue.view, its
@@ -5711,7 +5715,7 @@ class LabRuntime:
         self.gate.log.write("queue_edit", by=by, item=item.id, name=item.name)
         kept = "; its note stays %r (note= changes it)" % item.note \
             if note is None and item.note and item.text != before else ""
-        return "changed %s%s\n%s" % (item.name, kept, self._queue_text())
+        return "changed %s%s\n%s" % (item.name, kept, self._queue_text(last=False))
 
     def _unseen_item(self, item: Item) -> Optional[str]:
         """Why the viewer of this thread doesn't change this item's text: it is unshared work the viewer may not see
@@ -5754,13 +5758,13 @@ class LabRuntime:
             elif op == "clear":
                 n = self.queue.clear_finished()
                 self.gate.log.write("queue_clear", by=by, removed=n)
-                return "removed %d finished items\n%s" % (n, self._queue_text())
+                return "removed %d finished items\n%s" % (n, self._queue_text(last=False))
             else:
                 return "unknown queue change %r" % op
         except (KeyError, ValueError, TypeError) as e:
             return "not changed: %s" % (e.args[0] if e.args else e)
         self.gate.log.write("queue_" + op, by=by, item=item.id, name=item.name)
-        return self._queue_text()
+        return self._queue_text(last=False)
 
     def queue_set_on_error(self, value: str, by: str = "human") -> None:
         if value not in ("pause", "continue"):
@@ -6056,13 +6060,16 @@ class LabRuntime:
         from ..forecast import Forecast
         from .. import techniques
         forecast = Forecast(self.engine, "the queue")
-        for item in items:
+        for n, item in enumerate(items, 1):
             if item.kind == "plan":
                 plan = self._plan(item.text)
                 forecast.plan(plan)
                 techniques.account(forecast, self.lab, plan)   # its techniques' time, which the walk doesn't count
-            elif item.kind == "step":   # a script's time and what it leaves can't be known before it runs
+            elif item.kind == "step":
                 forecast.queue_step(load_step(item.text))
+            else:   # a script's time and what it leaves can't be known before it runs: the card's time is "at least",
+                # and says so (its dry run counts what the script's rehearsal took; the card said nothing of it)
+                forecast.unknown.append("%s, a script, whose time is its own" % self._item_line(n, item))
         return forecast
 
     def _queue_techniques(self, items: List[Item]) -> Tuple[List[str], List[str]]:
@@ -6078,7 +6085,8 @@ class LabRuntime:
             found = techniques.driving(self.lab, plan)
             if found:
                 keys += [k for k in found if k not in keys]
-                lines += ["#%d %s: %s" % (n, item.name, line) for line in techniques.lines(self.gate, plan)]
+                lines += ["#%d %s: %s" % (self._place(n, item), item.name, line)
+                          for line in techniques.lines(self.gate, plan)]
         return keys, lines
 
     def _queue_later(self, items: List[Item]) -> List[str]:
@@ -6103,9 +6111,17 @@ class LabRuntime:
             used.update(keys)
         return later
 
+    def _place(self, n: int, item: Item) -> int:
+        """An item's place in the queue, as queue_show numbers it (the copies a start works on keep their ids); n, its
+        place among those, for one that isn't there: a refusal once named the 11th item #1, its place among the
+        waiting ones (Tomás, 2026-12-22)."""
+        return next((k for k, i in enumerate(list(self.queue.items), 1) if i.id == item.id), n)
+
     def _item_line(self, n: int, item: Item, text: Any = None, cache: Optional[Dict[Any, Any]] = None) -> str:
-        """A queue item by its place and name ("#2 gate_sweep"), with what is said of it (text), as the viewer of this
-        thread may read it: an item of unshared work it may not see goes unnamed."""
+        """A queue item by its place in the queue and name ("#2 gate_sweep"; n: its place among these items, for one
+        that isn't in the queue), with what is said of it (text), as the viewer of this thread may read it: an item of
+        unshared work it may not see goes unnamed."""
+        n = self._place(n, item)
         if self.may_see(item.whose(), cache):
             return "#%d %s" % (n, item.name) + (": %s" % text if text is not None else "")
         unnamed = "#%d (an item of unshared work)" % n
@@ -6137,53 +6153,86 @@ class LabRuntime:
         for n, item in enumerate(items, 1):
             who = self._item_line(n, item)
             if item.kind == "plan":
-                out += self.engine.interlock_problems(self._plan(item.text), state, who)
+                found = self.engine.interlock_problems(self._plan(item.text), state, who)
             elif item.kind == "step":
-                out += self.engine.interlock_problems(None, state, who, sets=load_step(item.text).sets)
+                found = self.engine.interlock_problems(None, state, who, sets=load_step(item.text).sets)
+            else:
+                continue
+            # once each: a field held up from before met by a warm-up step was said again by the scan after it
+            out += [p for p in found if p not in out]
         return out
 
-    def _rehearse(self, items: List[Item], since: Optional[int] = None) -> Tuple[float, List[str]]:
+    def _rehearse(self, items: List[Item], since: Optional[int] = None,
+                  each: Optional[List[Tuple[str, bool, bool]]] = None, twin: Any = None) -> Tuple[float, List[str]]:
         """The whole queue, in order, on a simulated copy of the lab: (lab seconds it takes, what went wrong). A
         person's Stop on the lab since `since` (the gate's stops when the queue was asked to start; else now) ends it:
-        what is left isn't rehearsed, and it is never a clean rehearsal."""
+        what is left isn't rehearsed, and it is never a clean rehearsal. each: the queue's dry run, which also rehearses
+        its scripts as run_script's dry_run does (an experiment that reaches no further than kelvin.lab: the queue's
+        dry run said none could be, Alex 2026-12-22), and gets each item's (its line: the lab time it took and a reading
+        that didn't settle, or why it wasn't rehearsed; whether it was; whether it ended by itself: a script's
+        rehearsal stopped when its time ran out, one that never ends, was given as its time). Without it, only an
+        approved experiment's version is, which the queue's approval covers. twin: the simulated copy, made by the
+        caller while it held the lab (making one reads every instrument); else made here."""
         from .. import scriptrun
         from ..gate import SimulationApprover
         since = self.gate.stop_generation if since is None else since
-        twin = self.lab.make_twin()
+        twin = self.lab.make_twin() if twin is None else twin
         gate = SafetyGate(twin, SimulationApprover(), EventLog(None, twin.clock), envelope=self.gate.envelope,
                           operator="dry-run")
         engine = RunEngine(gate, RunStore(None))
         engine.analyze = False
-        t0, problems, warnings = twin.clock.now(), [], []
+        t0, problems = twin.clock.now(), []
         for n, item in enumerate(items, 1):
             if self.gate.stop_generation != since:
                 problems.append("a person pressed Stop, so the rehearsal ended before %s"
                                 % self._item_line(n, item))
                 break
+            began, why, warnings, whole = twin.clock.now(), "", [], True
             if item.kind == "plan":
                 r = engine.run(self._plan(item.text), dry_run=False)
                 if r.status != "done":
                     problems.append(self._item_line(n, item, r.message))
-                continue
-            if item.kind == "script":   # a script can't be rehearsed; an approved experiment's version is
+                warnings += [w for w in r.warnings if "did not settle" in w]
+            elif item.kind == "script":
                 covered = self._covered_item(item)
-                if covered is not None:
+                prep = covered[0] if covered is not None else None
+                if prep is None and each is not None:   # prepared as the queue prepares it to run (_queue_script)
                     try:
-                        r = scriptrun.rehearse(self.lab, covered[0], envelope=self.gate.envelope, twin=twin,
+                        spec = load_script_item(item.text)
+                        prep = self._prepare_script(spec.path, spec.params, spec.args, spec.drives,
+                                                    version=spec.version, python=spec.python, action=spec.action)
+                    except (scriptrun.ScriptError, PlanError, KeyError, OSError, ValueError) as e:
+                        why = str(e.args[0] if e.args else e)
+                if prep is not None:
+                    try:
+                        r = scriptrun.rehearse(self.lab, prep, envelope=self.gate.envelope, twin=twin,
                                                real=self.gate, since=since)
+                        if each is not None:   # its own card says how long, as it found
+                            self._rehearsed(prep, r)
+                        whole = r.ended != "on Stop"   # stopped, not ended: it takes at least that (or never ends)
                         if not r.ok:
                             problems.append(self._item_line(n, item, "; ".join(r.problems) or r.message))
-                    except scriptrun.ScriptError as e:
-                        problems.append(self._item_line(n, item, str(e)))
-                continue
-            step = load_step(item.text)
-            for instr, param, value in step.sets:
-                r = gate._set(instr, param, value, True, "dry-run")
-                if not r.ok:
-                    problems.append(self._item_line(n, item, r.message))
-            if step.stabilize:
-                engine._stabilize(step.stabilize, gate.stop_generation, warnings)
-            twin.clock.sleep(step.wait)
+                    except scriptrun.ScriptError as e:   # one the queue's approval covers: never a clean rehearsal
+                        if covered is not None:
+                            problems.append(self._item_line(n, item, str(e)))
+                        else:
+                            why = str(e)
+            else:
+                step = load_step(item.text)
+                for instr, param, value in step.sets:
+                    r = gate._set(instr, param, value, True, "dry-run")
+                    if not r.ok:   # it ends there, as the queue's step does (_queue_step): no settle, no wait
+                        problems.append(self._item_line(n, item, r.message))
+                        break
+                else:
+                    if step.stabilize:
+                        engine._stabilize(step.stabilize, gate.stop_generation, warnings)
+                    twin.clock.sleep(step.wait)
+            if each is not None:   # its line as the viewer may read it (unshared work's name left out of its words)
+                took = "~" + _dur(twin.clock.now() - began) if whole else "at least ~%s: it hadn't ended by itself " \
+                    "when its rehearsal was stopped" % _dur(twin.clock.now() - began)
+                each.append((self._item_line(n, item, "not rehearsed: %s" % why if why else "; ".join(
+                    [took] + warnings)), not why, whole))
         return twin.clock.now() - t0, problems
 
     @staticmethod
@@ -6271,25 +6320,40 @@ class LabRuntime:
         def check() -> List[str]:
             return self._queue_checked(items)
 
-        def rehearse() -> str:
+        made: Dict[str, Any] = {}
+
+        def copy() -> str:   # with the lab held: the items checked, the lab copied (its instruments read)
             problems = check()
             if problems:
                 return REHEARSAL % "queue_start" + "\nnot rehearsed:\n" + "\n".join(problems[:8])
-            duration, failed = self._rehearse(items, since)
-            if self.gate.stop_generation != since:   # cut short: no forecast from part of it
-                return REHEARSAL % "queue_start" + "\nnot finished: a person pressed Stop while it was rehearsed"
             _, _, refusals = self.gate.plan_approval(self._queue_drives(items), whole_path=True,
                                                      later=self._queue_later(items))
-            refusals += self._queue_interlocks(items)
+            made["refusals"] = refusals + [r for r in self._queue_interlocks(items) if r not in refusals]
+            made["twin"] = self.lab.make_twin()
+            return ""
+
+        def rehearse() -> str:   # on the copy, the lab not held: a script's rehearsal takes up to a minute of real
+            # time, and the queue's held every chat's work on the lab meanwhile (run_script's dry_run holds it so too)
+            said = self._do("copying the lab to rehearse the queue", copy)
+            if "twin" not in made:
+                return said
+            refusals = made["refusals"]
+            each: List[Tuple[str, bool, bool]] = []   # item by item: a night is planned from them (Alex, 2026-12-22)
+            duration, failed = self._rehearse(items, since, each, made["twin"])
+            if self.gate.stop_generation != since:   # cut short: no forecast from part of it
+                return REHEARSAL % "queue_start" + "\nnot finished: a person pressed Stop while it was rehearsed"
             self._dry_ran("\n".join(item.text for item in items), failed + refusals)
-            scripts = sum(1 for i in items if i.kind == "script" and self._covered_item(i) is None)
-            return "\n".join([REHEARSAL % "queue_start", "the %d waiting item%s would take ~%s%s" % (
-                len(items), "" if len(items) == 1 else "s", _dur(duration), " without %s (a script can't be "
-                "rehearsed)" % ("its script" if scripts == 1 else "its %d scripts" % scripts) if scripts else "")]
+            skipped = sum(1 for _, rehearsed, _ in each if not rehearsed)
+            return "\n".join([REHEARSAL % "queue_start", "the %d waiting item%s would take %s~%s of lab time%s:" % (
+                len(items), "" if len(items) == 1 else "s", "" if all(whole for _, _, whole in each) else "at least ",
+                _dur(duration), ", without %s it couldn't rehearse" % (
+                    "the script" if skipped == 1 else "the %d scripts" % skipped) if skipped else "")]
+                + ["  " + line for line, _, _ in each[:40]] + (["  … and %d more" % (len(each) - 40)]
+                                                                if len(each) > 40 else [])
                 + ["would fail: " + f for f in failed[:8]] + ["would be refused: " + r for r in refusals[:8]])
 
         if dry_run:
-            return self._do("rehearsing the queue", rehearse)
+            return rehearse()
 
         def prepare() -> str:
             with self.queue.lock:   # it may have started meanwhile, from another chat or the Runs panel
@@ -6357,7 +6421,9 @@ class LabRuntime:
                                                           asking=bool(starting or running or every), whole_path=True,
                                                           later=self._queue_later(items))
         grants.update(every)
-        refusals += [r for r in refused if r not in refusals] + self._queue_interlocks(items)
+        for r in refused + self._queue_interlocks(items):   # each once: one interlock line came twice (Tomás)
+            if r not in refusals:
+                refusals.append(r)
         if refusals:
             return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8]))}
         duration = forecast.seconds or None
@@ -6373,7 +6439,8 @@ class LabRuntime:
                         "the lab's experiment %s, version %d, approved: this approval covers it, as it covers a "
                         "scan%s%s" % (c[1].name, c[1].number, ", rehearsed with the queue" if self.gate.auto else "",
                                       self._drives_given(i, covered=True)))
-                        if c else "a script: it asks you itself when it starts, as it can't be rehearsed%s%s" % (
+                        if c else "a script: it asks you itself when it starts, as a person approves each run of the "
+                                  "lab's own scripts%s%s" % (
                             ", unless it is one of Kelvin's own and auto mode covers it then, fenced, as it covers "
                             "run_script's" if self.gate.auto else "", self._drives_given(i))))
             pause = ["The queue pauses after %s" % self._item_line(len(items), items[-1])] \
@@ -6829,12 +6896,12 @@ class LabRuntime:
 
     @_lookups_kept
     def _queue_script(self, item: Item, position: int, gen: int, by: str = "agent") -> Tuple[bool, str]:
-        """A script item, run as run_script runs one: it can't be rehearsed, so it asks a person as it starts (the
-        queue's approval doesn't cover it), unless it is one of Kelvin's own and auto mode covers it as it covers
-        run_script's run, fenced (_auto_judged; never one a chat queued after it read text from outside the lab: its
-        item's outside), and its run records its place in the queue. gen: the stop generation when
-        the queue picked it (a stop since then, or while its card waited, is a stop, not a failure). by: who started
-        the queue, its run's operator."""
+        """A script item, run as run_script runs one: a person approves each run of the lab's own scripts, so it asks
+        one as it starts (the queue's approval doesn't cover it), unless it is one of Kelvin's own and auto mode covers
+        it as it covers run_script's run, fenced (_auto_judged; never one a chat queued after it read text from outside
+        the lab: its item's outside), and its run records its place in the queue. gen: the stop generation when the
+        queue picked it (a stop since then, or while its card waited, is a stop, not a failure). by: who started the
+        queue, its run's operator."""
         from .. import scriptrun
         q = self.queue
         try:
@@ -10106,11 +10173,14 @@ class LabRuntime:
             return prep
         folders, chosen = self.scripts_folders(), self.library.chosen()
         source = sha = None
-        if version:   # that run's copy runs in the file's folder, under its name, though the file may be gone
-            source, sha = self._script_as_run(version, scriptrun.locate(path, folders, chosen, missing=True))
-        prep = scriptrun.prepare(self.lab, path, folders, params=params, args=args, drives=drives,
-                                 python=self.scripts_python() or "", chosen=chosen, source=source, sha256=sha,
-                                 version=version, named=python, action=action)
+        try:
+            if version:   # that run's copy runs in the file's folder, under its name, though the file may be gone
+                source, sha = self._script_as_run(version, scriptrun.locate(path, folders, chosen, missing=True))
+            prep = scriptrun.prepare(self.lab, path, folders, params=params, args=args, drives=drives,
+                                     python=self.scripts_python() or "", chosen=chosen, source=source, sha256=sha,
+                                     version=version, named=python, action=action)
+        except scriptrun.ScriptError as e:
+            raise self._no_folder(e) from None
         from .. import folderfiles
         if folderfiles.written(prep.path) is not None:   # Kelvin's own: what auto mode needs of it, with its modules,
             prep.own = scriptrun.own_script(prep)        # and what changed since a person's yes, for its card
@@ -10204,8 +10274,11 @@ class LabRuntime:
         if kept is not None:   # one of the lab's experiments: its version's file
             path, text = kept.path, scriptrun.source_of(kept.path)
         else:
-            path = scriptrun.locate(spec.path, self.scripts_folders(), self.library.chosen(),
-                                    missing=bool(spec.version))
+            try:
+                path = scriptrun.locate(spec.path, self.scripts_folders(), self.library.chosen(),
+                                        missing=bool(spec.version))
+            except scriptrun.ScriptError as e:
+                raise self._no_folder(e) from None
             text = self._script_as_run(spec.version, path)[0] if spec.version else scriptrun.source_of(path)
         source, _ = scriptrun.with_params(text, dict(spec.params))
         try:
@@ -10240,6 +10313,15 @@ class LabRuntime:
         return path
 
     SCRIPTS = "kelvin_scripts"   # the folder of Kelvin's own scripts, in the lab's first scripts folder (save_script)
+    SCRIPTS_ADDED = "a person adds one in Settings (Instruments → Your lab's scripts → Add folder…) or Lab → Set up…"
+
+    def _no_folder(self, e: Exception) -> Exception:
+        """A script that can't run for want of a scripts folder, said as this Kelvin adds one (scripts_added)."""
+        from .. import scriptrun
+        if str(e) == scriptrun.NO_FOLDER and self.scripts_added != self.SCRIPTS_ADDED:
+            return scriptrun.ScriptError("this lab has no scripts folder: %s; Kelvin runs only the scripts in them"
+                                         % self.scripts_added)
+        return e
 
     def save_script(self, name: str, code: str) -> str:
         """A script of Kelvin's own, saved where run_script runs it (asked for 2026-11-15: "for the script it should be
@@ -10251,8 +10333,7 @@ class LabRuntime:
         from .. import folderfiles
         folders = [f for f in self.scripts_folders() if f]
         if not folders:
-            return ("not saved: this lab has no scripts folder, where run_script runs scripts: a person adds one in "
-                    "Settings (Instruments → Your lab's scripts → Add folder…) or Lab → Set up…")
+            return "not saved: this lab has no scripts folder, where run_script runs scripts: %s" % self.scripts_added
         stem = str(name or "").strip()
         stem = stem[:-3] if stem.lower().endswith(".py") else stem
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,63}", stem):
@@ -10311,6 +10392,7 @@ class LabRuntime:
         def run(gate: Any = None) -> str:
             gate = self.gate if gate is None else gate
             request, grants, problems = scriptrun.approval(gate, prep)
+            request.items.insert(len(request.items) - 1, self._how_long(prep))   # as its run's card says it
             refused.extend(problems)
             settings = scriptrun.parameters(prep.original)
             lines = ["%s in %s" % (prep.name, prep.path.parent)]
@@ -10407,6 +10489,36 @@ class LabRuntime:
             return said
         return self._do("running script %s" % prep.name, lambda: self._run_script(prep, mark, since), stoppable=True)
 
+    @staticmethod
+    def _text_key(prep: Any) -> Tuple[str, str, str, Tuple[str, ...]]:
+        """A script's run as it would run: its file, the text that runs (its values set), its action and arguments."""
+        import os
+        from .. import scriptrun
+        return os.path.normcase(str(prep.path)), scriptrun.fingerprint(prep.source), prep.action, tuple(prep.args)
+
+    def _rehearsed(self, prep: Any, rehearsal: Any = None) -> Optional[Tuple[str, str]]:
+        """The latest rehearsal of a script's run as it would run now (run_script's dry_run, the queue's): (when, how
+        it went: "it ended by itself after 19 s of lab time, ..."), or None. rehearsal: one just done, kept (the
+        latest 50) for its run's card."""
+        kept = self.__dict__.setdefault("_rehearsals", {})
+        key = self._text_key(prep)
+        if rehearsal is not None:
+            kept.pop(key, None)
+            kept[key] = (time.strftime("%H:%M"), str(rehearsal.message).split(": ", 1)[-1])
+            while len(kept) > 50:
+                kept.pop(next(iter(kept)))
+        return kept.get(key)
+
+    def _how_long(self, prep: Any) -> str:
+        """A script's card's line on how long its run takes (each card says it: a script's said nothing, Alex
+        2026-12-22): what its rehearsal on the simulated lab found, when this very text was rehearsed; else that it
+        isn't known before it runs."""
+        took = self._rehearsed(prep)
+        if took is not None:
+            return "How long: its rehearsal on the simulated lab at %s: %s" % took
+        return "How long: not known before it runs (a script's time is its own%s)" % (
+            "; run_script with dry_run rehearses it and says" if prep.found.experiment else "")
+
     def rehearse_script(self, prep: Any) -> str:
         """A prepared experiment rehearsed on a simulated copy of the lab (scriptrun.rehearse), in words: how it
         ended, what went wrong, and what a person would be asked in the real run. Copying the lab reads its
@@ -10427,6 +10539,7 @@ class LabRuntime:
             r = scriptrun.rehearse(self.lab, prep, envelope=self.gate.envelope, twin=made["twin"], real=self.gate)
         except scriptrun.ScriptError as e:
             return "not rehearsed: %s" % e
+        self._rehearsed(prep, r)
         return "\n".join([r.message] + ["problem: %s" % p for p in r.problems] +
                          ["a person would be asked: %s" % a for a in r.asked])
 
@@ -10563,6 +10676,7 @@ class LabRuntime:
             return "script not run: preflight failed: " + "; ".join(bad), None
         # said right under what runs: the person approves the file, and what it imports beside it, as they are now
         request.items[1:1] = self._changed_since(prep) + ["Can't be read now: %s" % u for u in unread]
+        request.items.insert(len(request.items) - 1, self._how_long(prep))   # before who approves it
         kept = self._kept_version(prep.path)
         if kept is not None:   # one of the lab's experiments: which version, and what changed in a new one
             if not kept.intact:

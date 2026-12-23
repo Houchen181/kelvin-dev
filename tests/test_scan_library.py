@@ -252,7 +252,8 @@ def test_the_queue_runs_a_script_item_which_asks_for_itself(tmp_path, scripts):
     assert out.startswith("added script sweep.py as #1"), out
     assert rt.queue.items[0].note == "the usual check"
     rehearsed = rt.queue_start(dry_run=True)
-    assert "without its script (a script can't be rehearsed)" in rehearsed and rt.queue.state == "idle", rehearsed
+    assert "without the script it couldn't rehearse" in rehearsed and rt.queue.state == "idle", rehearsed
+    assert "#1 sweep.py: not rehearsed: sweep.py doesn't use kelvin.lab" in rehearsed, rehearsed   # and why not
     started = rt.queue_start()
     assert started.startswith("queue started: 1 script"), started   # nothing for the queue's own card
     finish(rt)
