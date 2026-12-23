@@ -3275,10 +3275,11 @@ class LabRuntime:
                 entry.update(status="running", points=live["done"], planned_points=live["total"])
                 meta = self.running_meta
             else:
-                try:
-                    meta = rundata.meta(d)
+                try:   # its planned points as its reports count them: a ramp's recorded before never "51/1" (Okafor)
+                    rec = rundata.load(d, with_rows=False)
+                    meta = rec.meta
                     entry.update(status=meta.get("status") or "unfinished", points=meta.get("points"),
-                                 planned_points=meta.get("planned_points"), reason=meta.get("reason"))
+                                 planned_points=rundata.planned_of(meta, rec.plan_text), reason=meta.get("reason"))
                 except (KeyError, OSError, ValueError):
                     pass
             if not self.may_see(meta, cache):

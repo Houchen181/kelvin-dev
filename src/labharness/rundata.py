@@ -494,6 +494,34 @@ def dated(card: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def planned_of(meta: Dict[str, Any], plan: Any) -> Any:
+    """A run's planned points, as its record keeps them; none for a ramp Kelvin had no estimate for, which runs
+    recorded as one point a leg, times its other loops', before Kelvin recorded none ("51 of about 1": Okafor,
+    2026-12-22). plan: the plan as it ran, a mapping or its text."""
+    n = meta.get("planned_points")
+    if not isinstance(n, (int, float)) or isinstance(n, bool) or "ramp" not in str(plan):
+        return n
+    try:
+        import yaml
+        data = yaml.safe_load(plan) if isinstance(plan, str) else plan
+        sweep = data.get("sweep") if isinstance(data, dict) else None
+        if not isinstance(sweep, dict) or not any(isinstance(s, dict) and "ramp" in s for s in sweep.values()):
+            return n
+        from .plans import _axes
+        legs = _axes(data, [], make=False)[1]   # each loop's count, a ramp's one a leg: what such a run recorded
+    except Exception:
+        return n
+    return None if n == legs else n
+
+
+def recounted(card: Dict[str, Any], meta: Dict[str, Any], plan_text: str) -> Dict[str, Any]:
+    """A card kept before Kelvin knew a ramp with no estimate has no planned count, with its points as make_card
+    gives them now: never "51 of 1" (Okafor, review 2026-12-22)."""
+    if " of " in str(card.get("points", "")) and not planned_of(meta, plan_text):
+        card["points"] = meta.get("points", card["points"])
+    return card
+
+
 def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The run in a few lines, for an AI to read before it asks for any data: what was swept and measured (with
     units and ranges), the conditions held, the fitted results with uncertainties, the assessment and the issues."""
@@ -523,7 +551,7 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
             if series.get("group"):
                 label += " (%s)" % series["group"]
             results.append("%s: %s %s" % (label, r.get("name"), r.get("value")))
-    done, planned = meta.get("points", len(rec.rows)), meta.get("planned_points")
+    done, planned = meta.get("points", len(rec.rows)), planned_of(meta, rec.plan_text)
     card = {"run": meta.get("run_id"), "plan": meta.get("plan"), "status": meta.get("status"),
             "points": "%s of %s" % (done, planned) if planned else done,
             "started": meta.get("started"),
@@ -1117,15 +1145,20 @@ def meta(folder: Path) -> Dict[str, Any]:
 def card(folder: Path) -> Dict[str, Any]:
     folder = Path(folder)
     if (folder / RUN_FILE).exists() and have_h5():
+        kept: Optional[Dict[str, Any]] = None
         later = derived_text(folder, "card")   # after a re-analysis
         if later:
             try:
-                return json.loads(later or "{}")
+                kept = json.loads(later or "{}")
             except ValueError:   # one that can't be read: the card the run was kept with
                 pass
+        if kept is not None and " of " not in str(kept.get("points", "")):
+            return kept
         with h5_file(folder / RUN_FILE, "r") as f:
-            if "card" in f:
-                return json.loads(_text(f["card"]) or "{}")
+            if kept is None and "card" in f:
+                kept = json.loads(_text(f["card"]) or "{}")
+            if kept is not None:   # one kept before: a ramp's points as make_card gives them now
+                return recounted(kept, json.loads(f.attrs.get("meta_json", "{}")), _text(f.get("plan")))
     return make_card(load(folder))
 
 

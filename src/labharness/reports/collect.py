@@ -11,6 +11,7 @@ import yaml
 
 from ..cards import ParamSpec, num, si, si_parts, trace_x
 from ..gate import card_said
+from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
 from . import numbers
 from .chart import FIT, PALETTE, Chart, Series, Table
 from .model import Drawing, Report, RunPart
@@ -92,15 +93,6 @@ def _param_units(f: Dict[str, Any]) -> List[str]:
 
 def _numbers(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
-
-
-def planned_of(meta: Dict[str, Any], plan: Dict[str, Any]) -> Any:
-    """A run's planned points, as its record keeps them; none for a ramp Kelvin had no estimate for, which runs
-    recorded as one point a leg before Kelvin recorded none ("51 of about 1": Okafor, 2026-12-22)."""
-    n = meta.get("planned_points")
-    sweep = plan.get("sweep") if isinstance(plan.get("sweep"), dict) else {}
-    legs = sum(len(s["ramp"]) for s in sweep.values() if isinstance(s, dict) and isinstance(s.get("ramp"), list))
-    return None if legs and _numbers(n) and n <= legs else n
 
 
 def points_text(done: Any, planned: Any) -> str:
@@ -697,12 +689,15 @@ class Collector:
         log: List[Tuple[str, str]] = []
         chosen = set(run_ids)
         windows = []   # each run's own stretch of the log: its approval just before, through its end
+        uncounted = set()   # runs that recorded a ramp's one point a leg as planned: their start says no count
         from .. import rundata
         for r, part in zip(run_ids, runs):
             try:
                 meta = rundata.meta(self.runs_dir / r)
             except (KeyError, OSError, ValueError):
                 meta = {}
+            if meta.get("planned_points") and planned_of(meta, part.plan_text) is None:
+                uncounted.add(r)
             try:
                 t0 = datetime.fromisoformat(meta["started"])
                 t1 = datetime.fromisoformat(meta["finished"]) if meta.get("finished") else datetime.max
@@ -726,6 +721,8 @@ class Collector:
             else:
                 keep = any(t0 <= wall <= end for t0, _, end, _ in windows)
             if keep:
+                if kind == "run_start" and e.get("run") in uncounted:   # never "started, 1 points" (Okafor)
+                    e = dict(e, points=None)
                 t, text = self._line(e)
                 log.append((wall[5:10] + " " + t[:5] if len(days) > 1 else t, text))
         return Report(title=title or "Experiment report", subtitle=subtitle,

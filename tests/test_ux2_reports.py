@@ -274,6 +274,42 @@ def test_a_ramp_with_no_estimate_has_no_planned_count(tmp_path):
     assert planned_of({"planned_points": 1}, plan) is None and planned_of({"planned_points": 360}, plan) == 360
 
 
+def test_a_ramp_recorded_before_has_no_planned_count_anywhere(tmp_path, monkeypatch):
+    """Review: Okafor's ramp recorded before (planned_points 1) read '51' in a report's runs table, but 'started, 1
+    points' in its lab log, 'done, 51/1 points' in list_runs and '51 of 1' on its card; and a ramp inside an outer
+    loop, or written as one target, kept its count of one point a leg (2026-12-22)."""
+    from pathlib import Path
+    from labharness import ScriptedApprover, rundata
+    from labharness.agent.runtime import LabRuntime
+    from labharness.rundata import planned_of
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 5), tmp_path / "data")
+    run_id = re.search(r"run (\d{8}-\d{6}-rt_ramp)", rt.run(RAMP)).group(1)
+    load = rundata.load
+
+    def recorded_before(folder, *args, **kwargs):   # as Kelvin kept it then: one point a leg
+        rec = load(folder, *args, **kwargs)
+        if Path(folder).name == run_id:
+            rec.meta = dict(rec.meta, planned_points=1)
+        return rec
+    monkeypatch.setattr(rundata, "load", recorded_before)
+    c = rt._collector()
+    events = c.events()
+    c.events = lambda: [dict(e, points=1) if e.get("type") == "run_start" else e for e in events]
+    report = c.report([run_id])
+    rec = rundata.load(rt._run_dir(run_id), with_rows=False)
+    done = rec.meta["points"]
+    assert report.runs[0].points == str(done) and any(t.endswith("run %s started" % run_id) for _, t in report.log), \
+        report.log
+    assert "%s: done, %d points" % (run_id, done) in rt.list_runs(1), rt.list_runs(1)
+    assert rundata.make_card(rec)["points"] == done
+    assert rundata.recounted({"points": "%d of 1" % done}, rec.meta, rec.plan_text)["points"] == done
+    outer = {"sweep": {"magnet.B": {"values": [0, 1, 2]}, "tc.setpoint": {"ramp": [{"to": 19}], "every": 2}}}
+    single = {"sweep": {"tc.setpoint": {"ramp": 19, "every": 2}}}
+    assert planned_of({"planned_points": 3}, outer) is None and planned_of({"planned_points": 1}, single) is None
+    assert planned_of({"planned_points": 360}, single) == 360 and planned_of({"planned_points": 3}, {}) == 3
+
+
 # ------------------------------------------------------------------ a queue's report
 
 SWEEP = """plan: gate_sweep
@@ -387,8 +423,8 @@ def test_a_scan_report_keeps_to_its_page_and_times_only_a_generator_its_plan_ran
     from labharness.reports.pdf import TOP, Flow
     from simlab import build_virtual_lab
     rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 10), tmp_path / "data")
-    left_on = PODMR.replace("podmr_scan", "podmr_left").replace("points: 21", "points: 3").replace("pg.running: false, ",
-                                                                                                    "")
+    left_on = PODMR.replace("podmr_scan", "podmr_left").replace("points: 21", "points: 3")
+    left_on = left_on.replace("pg.running: false, ", "")   # after it, the generator plays on
     ids = [re.search(r"run (\d{8}-\d{6}-%s)" % name, rt.run(text)).group(1)
            for name, text in (("rabi_short", RABI), ("podmr_scan", PODMR), ("podmr_left", left_on),
                               ("field_scan", FIELD))]
