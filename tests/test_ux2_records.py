@@ -209,3 +209,22 @@ def test_a_queue_a_person_started_is_asked_by_them(rt):
     asked = [text for _, text in part.events if text.startswith("Run the queue")]
     assert asked and asked[0].endswith("(asked by human (portal))"), part.events
     assert "asked by human (portal)" in rt.run_provenance(run)
+
+
+# ------------------------------------------------------------------ F034, F065: a refused change in the day's records
+
+def test_an_interlock_refusal_is_in_the_days_record_and_a_reports_lab_log(rt):
+    """Adeyemi: set_value tc.setpoint 15 K with magnet.B at 0.5 T was refused by the interlock; export_eln {day:
+    today} and make_report {day: today} went from 19:50:57 to 19:51:13 without it, though refused plans are kept."""
+    from pathlib import Path
+    from labharness import eln
+    assert "approved" in rt.set("magnet", "B", 0.5)
+    refused = rt.set("tc", "setpoint", 15)
+    assert refused.startswith("refused: interlock"), refused
+    assert rt.get("smu", "nothing").startswith("refused")   # a read of a name mistyped is no refusal to keep
+    said = rt.run("plan: iv\nsweep: {smu.V: {from: 0, to: 0.5, step: 0.25}}\nmeasure: [smu.I]\n")
+    text = Path(eln.export(rt, day="today")["path"]).read_text(encoding="utf-8")
+    kept = [line for line in text.splitlines() if "refused" in line]
+    assert len(kept) == 1 and kept[0].endswith("agent: " + refused), kept
+    log = rt._collector().report([run_id(said)]).log
+    assert [text for _, text in log if "refused" in text] == ["agent: " + refused], log

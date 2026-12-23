@@ -24,6 +24,12 @@ LOG_TYPES = {"ask", "run_start", "run_end", "run_refused", "run_declined", "trip
 RUN_EVENT_TYPES = {"ask", "trip", "alarm", "alarm_cleared", "stop"}
 
 
+def refused_command(e: Dict[str, Any]) -> bool:
+    """A change the gate refused (an interlock, a limit, a blocked command): records keep it as they keep a refused
+    plan; the other commands (every step of every sweep, a read of a name mistyped) they leave to events.jsonl."""
+    return e.get("type") == "command" and e.get("action") == "refused" and e.get("method") != "get"
+
+
 def _read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -643,7 +649,8 @@ class Collector:
                             (t1 + timedelta(minutes=1)).isoformat() if t1 != datetime.max else "9999", part.plan))
         for e in events:
             kind, wall = e.get("type"), str(e.get("wall", ""))
-            if kind not in LOG_TYPES or (kind == "preflight" and e.get("ok")):
+            refused = refused_command(e)   # an interlock's refusal, as a refused plan (Adeyemi, 2026-12-22)
+            if (kind not in LOG_TYPES and not refused) or (kind == "preflight" and e.get("ok")):
                 continue
             if kind in ("run_start", "run_end"):
                 keep = e.get("run") in chosen   # never another project's runs
@@ -654,6 +661,8 @@ class Collector:
                 keep = any(t0 <= wall <= end for t0, _, end, _ in windows)
             if keep:
                 t, text = self._line(e)
+                if refused:
+                    text = "%s: %s" % (e.get("by") or "?", text)
                 log.append((wall[5:10] + " " + t[:5] if len(days) > 1 else t, text))
         return Report(title=title or "Experiment report", subtitle=subtitle,
                       created=datetime.now().strftime("%b %d %Y, %H:%M").replace(" 0", " "),

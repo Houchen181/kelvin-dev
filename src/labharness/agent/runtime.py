@@ -54,7 +54,7 @@ from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, given_name, load_na
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
 from ..reports.pdf import unshown
 from ..reports.pptx import every_run
-from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES
+from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES, refused_command
 from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
 from ..timing import Timing
@@ -12682,7 +12682,7 @@ class LabRuntime:
     def _seen_log(self) -> List[Dict[str, Any]]:
         """The lab record's events a report or record made in this thread may hold (the kinds reports read): only
         those the viewer of this thread may see (seen_events), as recent_events shows them."""
-        return self.seen_events(e for e in self.gate.log.events() if e.get("type") in LOG_TYPES)
+        return self.seen_events(e for e in self.gate.log.events() if e.get("type") in LOG_TYPES or refused_command(e))
 
     def _own_events(self, d: Path, events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The lab record's events a run's own report may hold (its scan report, its part of its device's and its
