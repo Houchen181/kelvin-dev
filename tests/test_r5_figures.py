@@ -171,6 +171,19 @@ def test_w035_kenji_limit_refusal_names_the_value_and_how_far_it_goes(rt):
     assert "the furthest 312.3007 mm" in said and "stage.position 300 mm is" not in said, said
 
 
+def test_a_sweeps_note_counts_only_values_outside_the_limits(rt):
+    """0.3.63's review: a sweep inside smu.V's limits [-15, 15] V but past the 2 V range it runs on was refused with
+    '; 8 of its values are outside them, the furthest 9 V': 9 V is inside them. And a sweep past both counted the
+    range's refusals as values outside the limits."""
+    plan = ("plan: fixed\nsetup: {smu.V_autorange: off, smu.V_range: 2, smu.output: on}\n"
+            "sweep: {smu.V: {from: %s, to: %s, points: 11}}\nmeasure: [smu.I]\nafter: {smu.V: 0}\n")
+    said = rt.run(plan % (0, 9))
+    assert "smu.V 2.7 V is beyond its fixed range (2 V)" in said and "outside them" not in said, said
+    said = rt.run(plan % (20, 0))
+    assert "smu.V 20 V is outside the lab config's limits [-15, 15] V" in said, said
+    assert "; 3 of its values are outside them, the furthest 20 V" in said, said
+
+
 def test_a_value_outside_its_limits_reads_outside_them():
     """Property (0.3.63's review of W035): every limit refusal writes the value and the limits so that, read back as
     written, the value is outside them: limits with every digit (never [0, 300] for 299.995), the value to the figures

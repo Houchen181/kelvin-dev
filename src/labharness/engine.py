@@ -602,12 +602,22 @@ class RunEngine:
                     item.values = numbers   # a million-point sweep was checked value by value
                 else:
                     del errors[before:]
-                    item.values = [check_value(inst, spec, v, where) for v in item.values]
+                    values, first = [], None   # first: the value the one message is about
+                    for v in item.values:
+                        n = len(errors)
+                        values.append(check_value(inst, spec, v, where))
+                        if first is None and len(errors) > n:
+                            first = values[-1]
+                    item.values = values
                     lim = inst.limits(spec.name) if numbers is not None else None
-                    if len(errors) > before + 1 and lim:   # the first value outside, and how far they go (Kenji's
-                        far = max(numbers, key=lambda v: max(lim[0] - v, v - lim[1]))   # 300.0007 mm; 312.3 mm)
+                    out = [v for v in numbers if not lim[0] <= v <= lim[1]] if lim else []
+                    # the first value outside, and how far they go (Kenji's 300.0007 mm; 312.3 mm): the values
+                    # outside the limits only, after a refusal of the limits only (a fixed range's refusal of a value
+                    # inside them once named it "the furthest outside them": 0.3.63's review)
+                    if len(out) > 1 and first is not None and not lim[0] <= first <= lim[1]:
+                        far = max(out, key=lambda v: max(lim[0] - v, v - lim[1]))
                         errors[before] += "; %d of its values are outside them, the furthest %s" % (
-                            len(errors) - before, spec.show(far))
+                            len(out), spec.show(far))
                 del errors[before + 1:]
             return spec
 
