@@ -254,6 +254,25 @@ def test_f179_jordan_watch_rule_in_its_prefix(lab, make_gate):
     assert monitor.list()[0]["rule"] == "smu.I above 1 µA for 5s"
 
 
+def test_a_set_point_held_at_its_reading_holds_what_its_message_says(rt):
+    """0.3.63's review: set_value tc.setpoint 4.2 with the heater off said 'set back to 1.6 K', then get_value said
+    'tc.setpoint = 1.6003976 K' and lab_status 'setpoint 1.6003976 K*': the reading's noise written into a setting,
+    which shows every digit it holds. Held at the reading's four figures, on its side toward safe (held_at)."""
+    said = rt.set("tc", "setpoint", 4.2)
+    shown = re.search(r"tc\.setpoint set back to ([\d.]+ K), where T_sample is", said).group(1)
+    assert rt.get("tc", "setpoint") == "tc.setpoint = " + shown and "setpoint %s*" % shown in rt.lab_status(), shown
+    assert figures(float(shown.split()[0])) <= 4, shown
+    from labharness.gate import held_at
+    spec, b = rt.lab.resolve("tc.setpoint")[1], rt.lab.resolve("magnet.B")[1]   # both safe at 0
+    assert held_at(spec, 1.6003976) == 1.6 and held_at(spec, 4.2019) == 4.201 and held_at(spec, 12.3456) == 12.34
+    assert held_at(b, -0.1234567) == -0.1234 and held_at(b, 0.1234567) == 0.1234
+    rng = random.Random(13)
+    for _ in range(300):   # never further from safe than the reading, never more than four figures
+        v = rng.uniform(-3, 3) * 10 ** -rng.randint(0, 6)
+        h = held_at(b, v)
+        assert b.distance(h) <= b.distance(v) and figures(h) <= 4 and abs(h - v) <= 1e-3 * abs(v), (v, h)
+
+
 def test_f226_tomas_ramp_card_says_its_sub_second_interval(rt):
     """Tomás (F226, F233): a ramp measuring every 0.2 s said 'measures every 0 s while magnet.B ramps'."""
     from labharness.engine import RunEngine
