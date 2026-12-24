@@ -889,7 +889,10 @@ class Story:
             got = [f for f in found if f is not None]
             if len(got) >= 2 and measurement(got[0]) == key:
                 first, last = got[0], got[-1]
-                return ("%s → %s" % (first.text, last.text),
+                unit = last.text.rsplit(" ", 1)[-1] if " " in last.text else ""
+                unit = unit if re.search(r"[^\d.()e+\-±]", unit) else ""   # a unit, never an uncertainty's digits
+                head = first.text[:-len(unit)].rstrip() if unit and first.text.endswith(" " + unit) else first.text
+                return ("%s → %s" % (head, last.text),   # one unit, at its end, as a key number has room for
                         "%s, %s, over %s (%d runs)" % (first.said, first.label, self.span, len(got)))
         return None
 

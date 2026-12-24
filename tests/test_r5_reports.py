@@ -588,7 +588,7 @@ def test_across_runs_is_decided_once_for_every_measurement_whose_runs_differ_by_
     assert not R.across([run("MR_a", 2, 23.6), run("MR_b", 2, 23.7)])   # nothing differs
     assert not R.across([run("MR", 2, 23.6), run("GT", 4, 1.0, sweep="smu.V")])   # two measurements
     keys = R.key_numbers([(p.plan, R.run_result(p)) for p in parts], stories=R.across(parts))
-    assert keys[0][0] == "23.60 ± 0.10 µV/T² → 12.00 ± 0.10 µV/T²" and "over setpoint 2 K to 8 K (4 runs)" in \
+    assert keys[0][0] == "23.60 ± 0.10 → 12.00 ± 0.10 µV/T²" and "over setpoint 2 K to 8 K (4 runs)" in \
         keys[0][1], keys
 
 
