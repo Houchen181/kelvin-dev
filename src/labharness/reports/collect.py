@@ -336,15 +336,17 @@ class Collector:
                                                                          plan_text)
                          or any(c.startswith(name + ".") for c in part.changes)]
         t0, t1 = meta.get("started"), meta.get("finished")
+        from ..provenance import operator_of, run_cards   # its own card and its queue's, as its provenance credits them
+        own, queue = run_cards(meta, part.plan, events)
         if t0:
             part.events = [self._line(e) for e in events if e.get("type") in RUN_EVENT_TYPES
                            and t0 <= str(e.get("wall", "")) <= (t1 or "9999")]
-            from ..provenance import run_cards   # its own card and its queue's, as its provenance credits them
-            own, queue = run_cards(meta, part.plan, events)
             if own is not None and self._line(own) not in part.events:   # just before (or as) it starts
                 part.events.insert(0, self._line(own))
             if queue is not None and self._line(queue) not in part.events:   # a queue item's
                 part.events.insert(0, self._line(queue))
+        # the person responsible, and what submitted it (Kelvin's AI): as the ELN and run_provenance name them
+        part.operator, part.submitted = operator_of(meta, own, queue)
         return part
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:
@@ -358,6 +360,8 @@ class Collector:
                 continue
             if "values" in spec and isinstance(spec["values"], list):
                 out.append("%s: %s" % (key, self._values(key, spec["values"])))
+            elif "ramp" in spec:   # its legs in words, each with the rate it set ("ramp [{'to': 2, 'rate': 0.5}]")
+                out.append(self._ramp_line(str(key), spec))
             elif "from" in spec and "to" in spec:
                 step = spec.get("step") or spec.get("points")
                 out.append("%s: %s to %s%s" % (key, self._show(key, spec["from"], True),
@@ -380,6 +384,32 @@ class Collector:
         if plan.get("repeat"):
             out.append("repeated %s times" % plan["repeat"])
         return out
+
+    def _ramp_line(self, key: str, spec: Dict[str, Any]) -> str:
+        """A ramp as its run's record says it: "magnet.B: ramp to 2 T at 0.5 T/min (magnet.rate), measured every 3 s"."""
+        legs = spec["ramp"] if isinstance(spec["ramp"], list) else [spec["ramp"]]
+        rate_key = ""
+        own = self._spec(key)
+        if own is not None and own.rate_param:
+            rate_key = "%s.%s" % (key.split(".")[0], own.rate_param)
+        said = []
+        for leg in legs:
+            to, rate = (leg.get("to"), leg.get("rate", spec.get("rate"))) if isinstance(leg, dict) else \
+                (leg, spec.get("rate"))
+            said.append("%s%s" % (self._show(key, to, True), " at %s" % self._show(rate_key, rate, True)
+                                  if rate is not None and rate_key else " at %s" % rate if rate is not None else ""))
+        every = spec.get("every")
+        return "%s: ramp to %s%s%s" % (key, ", then ".join(said), " (%s)" % rate_key if rate_key and any(
+            " at " in s for s in said) else "", ", measured every %s s" % every if every is not None else "")
+
+    def _ramp_rates(self, plan: Dict[str, Any]) -> List[str]:
+        """The rate settings a plan's ramps set (engine.ramp_rates): never "settings the plan left as they were"."""
+        try:
+            from ..engine import ramp_rates
+            from ..plans import load_plan
+            return list(ramp_rates(self.lab, load_plan(plan)))
+        except Exception:   # a plan this lab can't read now: none named
+            return []
 
     def _values(self, key: str, vals: List[Any]) -> str:
         shown = ", ".join(self._show(key, v, True) for v in vals[:6]) + (", …" if len(vals) > 6 else "")
@@ -689,7 +719,7 @@ class Collector:
                 named += [str(k) for k in plan[part]]
         named += [str(m) for m in plan.get("measure") or [] if isinstance(m, str)]
         setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
-        touched = set(stepped) | {str(k) for k in setup}
+        touched = set(stepped) | {str(k) for k in setup} | set(self._ramp_rates(plan))   # a ramp's legs set its rate
         out = []
         for inst in dict.fromkeys(k.split(".")[0] for k in named):
             values = snapshot.get(inst)
@@ -875,7 +905,7 @@ class Collector:
                     e = dict(e, points=None)
                 t, text = self._line(e)
                 if refused:
-                    text = "%s: %s" % (actor_text(e.get("by")), text)
+                    text = "%s: %s" % (actor_text(e.get("by"), e.get("account")), text)
                 log.append((wall[5:10] + " " + t[:5] if len(days) > 1 else t, text))
         return Report(title=title or "Experiment report", subtitle=subtitle,
                       created=datetime.now().strftime("%b %d %Y, %H:%M").replace(" 0", " "),

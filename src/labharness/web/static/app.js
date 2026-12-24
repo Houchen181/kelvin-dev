@@ -2340,9 +2340,11 @@
     $("hands-on").hidden = !!hands;
     if (!hands) return;
     const at = String(hands.since || "").slice(11, 16);
-    const who = String(hands.by || "").replace(/^human \((.*)\)$/, "$1");
-    $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + (who && who !== "portal" ? " from " + who : "")
-      + ". Drives stay at safe until you unlock.";
+    // whose hands, in the server's words (words.who: "Jordan Patel (portal)", "a person (portal)" with nobody signed in)
+    const said = String(hands.by_said || "");
+    const who = said && !said.startsWith("a person") ? " by " + said
+      : String(hands.by || "").replace(/^human \((.*)\)$/, "$1").replace(/^(.+)$/, (w) => w !== "portal" ? " from " + w : "");
+    $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + who + ". Drives stay at safe until you unlock.";
   }
   // Kelvin's lines with each instrument.parameter as people read them (words.py decides the rule and the labels;
   // this only puts them in): each
@@ -2804,7 +2806,11 @@
     const count = h("span", { class: "muted small" });
     const yes = h("button", { class: "btn primary", type: "button" }, cardSay("Approve"));
     const no = h("button", { class: "btn", type: "button" }, cardSay("Decline"));
-    const actions = h("div", { class: "approval-actions" }, yes, no, count);
+    // the person's reason, if they give one: kept with their answer in the lab's record, the ELN and the run's
+    // provenance, and said to whoever asked (Hana's and Prof. Adeyemi's reasons were kept nowhere: 2026-12-23)
+    const why = h("input", { type: "text", class: "approval-reason", maxlength: "500",
+      placeholder: cardSay("Reason (optional)"), "aria-label": "Your reason (optional), kept with your answer" });
+    const actions = h("div", { class: "approval-actions" }, why, yes, no, count);
     // Fix it: what the card found that a person can fix from it ("Switch on smu Output first"). The card is declined,
     // saying so, and the fix is the person's own set through the gate (a card of its own where it drives harder);
     // then the run is asked for again, with the lab as it is then (runtime.answer_with_fix). Jordan declined, found
@@ -2869,8 +2875,9 @@
     async function answer(approve) {
       card.choice = approve;  // the server's "closed" notice can arrive before this request returns
       yes.disabled = no.disabled = true;
+      const reason = why.value.trim();
       try {
-        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: { approve } });
+        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: reason ? { approve, reason } : { approve } });
         card.close(approve ? "Approved" : "Declined", approve);
         answeredHere(ev.id);
       } catch (e) {

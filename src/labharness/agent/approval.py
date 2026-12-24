@@ -20,7 +20,7 @@ import time
 from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Set
+from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 
 from ..gate import ApprovalRequest, Approver
 
@@ -43,19 +43,35 @@ _KELVIN_AI = re.compile(r"\b[Kk]elvin \(agent\)")   # the config history's "Kelv
 _DRIVE_LINE = re.compile(r"^[A-Za-z_][\w-]*\.[\w.\[\]-]+: now ")
 
 
-def actor_text(by: Any) -> str:
-    """Who did something, as the record's `by` names them, in words people read: the internal operator name "agent" is
-    Kelvin's AI, "human" a person ("human (portal)": "a person (portal)"; "queue (started by agent)": "queue (started
-    by Kelvin's AI)"). A plan's or a script's own name, and a chat's title in quotes ('agent (in “Ask the agent”)'),
-    are never touched. Records keep `by` as it is: only what people read says it so (Adeyemi's records read
-    'approved; asked by agent', 2026-12-23)."""
+def actor_text(by: Any, account: Any = None) -> str:
+    """Who did something, as the record's `by` names them, in words people read: the one rule every record and view
+    says who by. The internal operator name "agent" is Kelvin's AI; "human" is the person: by their account when one
+    was signed in (the record keeps it beside by: "human (portal)" with account Ada is "Ada (portal)"), else "a person"
+    ("a person (portal)"; "queue (started by agent)": "queue (started by Kelvin's AI)"). A plan's or a script's own
+    name, and a chat's title in quotes ('agent (in “Ask the agent”)'), are never touched. Records keep `by` as it is:
+    only what people read says it so (Adeyemi's records read 'approved; asked by agent', and her auto mode, mount and
+    unlock 'a person (portal)' while she was signed in: 2026-12-23)."""
     text = str(by or "").strip()
     if not text:
         return "?"
     if text.startswith(("plan:", "script:", "abort:")):
         return text
-    return "".join(part if n % 2 else _ACTOR.sub(lambda m: _ACTOR_WORDS[m.group(1)], _KELVIN_AI.sub(AI, part))
+    person = " ".join(str(account or "").split())
+    said = dict(_ACTOR_WORDS, human=person) if person else _ACTOR_WORDS
+    return "".join(part if n % 2 else _ACTOR.sub(lambda m: said[m.group(1)], _KELVIN_AI.sub(AI, part))
                    for n, part in enumerate(_QUOTED.split(text)))
+
+
+def event_actor(e: Dict[str, Any]) -> str:
+    """Who did what an event of the lab's record says, in words (actor_text with the account the record kept)."""
+    return actor_text(e.get("by"), e.get("account"))
+
+
+def names_account(e: Dict[str, Any]) -> bool:
+    """Whether an event's own words name the signed-in person already (a person's act, with their account): a view
+    adds no "[Ada]" before "Ada (portal): ..." then."""
+    from ..eventlog import by_person
+    return bool(e.get("account")) and by_person(e.get("by"))
 
 
 def done_by(by: Any, account: Any = None) -> str:
@@ -89,8 +105,36 @@ def requested_stop(reason: Any) -> bool:
 
 
 def asked_by(e: Dict[str, Any]) -> str:
-    """Who asked a card, from its "ask" event: "asked by Kelvin's AI", "asked by a person (portal)"."""
-    return "asked by %s" % actor_text(e.get("by"))
+    """Who asked a card, from its "ask" event: "asked by Kelvin's AI", "asked by Ada (portal)"."""
+    return "asked by %s" % event_actor(e)
+
+
+REASON_MAX = 500   # characters of a person's reason kept with their answer
+# a person's answer as a card's note keeps it (WebApprover.approve): "approved by Ada (portal) at 10:17:07", then what
+# they fix first ("; to fix it first: …, then ask again") and their reason ('; reason: “…”'), each only when given
+_NOTE = re.compile(r"^(approved|declined) by (.+?) at (\d\d:\d\d(?::\d\d)?)(.*)$", re.S)
+_REASON = re.compile(r"; reason: “(.*)”$", re.S)
+
+
+def reason_text(reason: Any) -> str:
+    """A person's reason for their answer, as the record keeps it: one line, at most REASON_MAX characters ("" for
+    none). Hana's and Prof. Adeyemi's reasons for a decline were kept nowhere (2026-12-23)."""
+    text = " ".join(str(reason or "").split()).replace("“", "\"").replace("”", "\"")
+    return text if len(text) <= REASON_MAX else text[:REASON_MAX - 1].rstrip() + "…"
+
+
+def note_parts(note: Any) -> Optional[Tuple[str, str, str, str]]:
+    """A person's answer read back from a card's note: (approved or declined, who, at, the rest: what they fix first
+    and their reason), or None for a note that isn't one (auto mode's, a timeout's, a Stop's). The one reader of a
+    note: a reason may say " at " too."""
+    m = _NOTE.match(str(note or ""))
+    return (m.group(1), m.group(2), m.group(3), m.group(4)) if m else None
+
+
+def note_reason(note: Any) -> str:
+    """The reason a person gave with their answer, as its note keeps it ("" for none)."""
+    m = _REASON.search(str(note or ""))
+    return m.group(1) if m else ""
 
 
 def card_drives(request: Any) -> List[str]:
@@ -251,6 +295,8 @@ class WebApprover(Approver):
                                                time.strftime("%H:%M:%S", time.localtime(entry["decided"])))
             if entry["who"].get("fix"):   # declined to fix what it found first: whoever asked hears what, and asks again
                 request.note += "; to fix it first: %s, then ask again" % entry["who"]["fix"]
+            if entry["who"].get("reason"):   # the person's own why: whoever asked hears it, and the record keeps it
+                request.note += "; reason: “%s”" % entry["who"]["reason"]
         elif entry["by"] != "human":
             request.note = "declined by %s" % entry["by"]
         return bool(entry["answer"])
@@ -399,7 +445,8 @@ class WebApprover(Approver):
                           "answer": "approved" if e["answer"] else "declined",
                           "by": who_text(e["who"]) if e.get("who") else e["by"], "where": e.get("where"),
                           "at": time.strftime("%H:%M:%S", time.localtime(e["decided"]))},
-                         **({"unshared": True} if e.get("unshared") else {}))
+                         **({"unshared": True} if e.get("unshared") else {}),
+                         **({"reason": e["who"]["reason"]} if (e.get("who") or {}).get("reason") else {}))
                     for e in self._history]
 
 
@@ -490,7 +537,8 @@ class ApprovalServer:
                     answer = getattr(server.runtime, "answer", None)
                     try:   # nobody signs in here: with roles, a yes takes the owner's PIN (accounts.LabRoles)
                         ok = answer(str(body.get("id")), bool(body.get("approve")), "human (approval page)",
-                                    "approval page", pin=body.get("pin")) if answer else \
+                                    "approval page", pin=body.get("pin"), reason=str(body.get("reason") or "")) \
+                            if answer else \
                             server.runtime.approver.answer(str(body.get("id")), bool(body.get("approve")))
                     except PermissionError as e:
                         return self._json(403, {"error": str(e), "pin": True})

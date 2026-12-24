@@ -38,7 +38,8 @@ def test_no_agent_tool_can_switch_the_mode(runtime, tmp_path):  # noqa: F811
     assert "approvals: auto mode" not in status
     with_pin(runtime, tmp_path).set_approval_mode("auto", pin="2468")
     (status,) = call(runtime, ("lab_status", {}))
-    assert "approvals: auto mode (a person turned it on)" in status
+    # who, when, and that it took the owner's PIN (0.3.63: Prof. Adeyemi read "a person turned it on")
+    assert "approvals: auto mode (a person turned it on at " in status and "with the lab owner's PIN)" in status
 
 
 def test_mode_starts_as_ask_and_is_logged(tmp_path):

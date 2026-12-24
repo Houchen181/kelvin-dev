@@ -66,19 +66,19 @@ def clock(iso: Any) -> str:
     return m.group(1) if m else str(iso or "")
 
 
-def who(by: Any) -> str:
-    """Who did something, as the record's by names them, in words (agent/approval.actor_text: "human (portal)" is "a
-    person (portal)", "agent" Kelvin's AI)."""
+def who(by: Any, account: Any = None) -> str:
+    """Who did something, as the record's by names them, in words (agent/approval.actor_text: "human (portal)" is the
+    signed-in person's "Ada (portal)", "a person (portal)" with nobody signed in; "agent" Kelvin's AI)."""
     from .agent.approval import actor_text
-    return actor_text(by)
+    return actor_text(by, account)
 
 
 def hands_held(hands: Dict[str, Any]) -> str:
-    """Who has their hands on the sample, and since when, as a refusal says it: "a person (portal) has hands on the
+    """Who has their hands on the sample, and since when, as a refusal says it: "Ada (portal) has hands on the
     sample (since 10:17)". A refusal read "human (portal) has hands on the sample (since 2026-12-23T10:17:07)" (Jordan,
-    F030)."""
+    F030), then "a person (portal)" while Jordan was signed in."""
     by = hands.get("by")
-    return "%s has hands on the sample (since %s)" % (who(by) if by else "someone",
+    return "%s has hands on the sample (since %s)" % (who(by, hands.get("account")) if by else "someone",
                                                       clock(hands.get("since")) if hands.get("since") else "now")
 
 

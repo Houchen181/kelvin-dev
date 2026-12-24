@@ -33,7 +33,8 @@ def routes(runtime: Any, settings: Any, accounts: Any, needs_owner: Callable[...
         out = {k: v for k, v in e.items() if k != "sha"}
         if e.get("type") == "version":
             out["gone"] = not e.get("sha")
-        out["by_said"] = actor_text(e.get("by"))   # what a row shows: "Kelvin's AI", never the kept "Kelvin (agent)"
+        # what a row shows: "Kelvin's AI", never the kept "Kelvin (agent)"; a person by the account it kept
+        out["by_said"] = actor_text(e.get("by"), e.get("account"))
         return out
 
     async def history(request: Request) -> Response:

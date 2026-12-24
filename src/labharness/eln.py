@@ -26,6 +26,7 @@ MAX_DAY_LINES = 400    # the day's lab record, its latest lines
 # the lab record's events a day's page keeps: what was run, approved, stopped, changed; not every command sent
 DAY_TYPES = {"ask", "answer", "run_start", "run_end", "run_refused", "run_declined", "trip", "alarm", "alarm_cleared",
              "stop", "lab_changed", "approval_mode", "preflight", "queue_start", "queue_end", "queue_declined",
+             "queue_refused", "bring_to_safe",
              "queue_pause", "mount", "unmount", "protection", "limits", "lab_reviewed", "hands_on", "hands_off",
              "owner_pin", "calibration", "instrument_switched", "instrument_added", "instrument_removed", "incident",
              "incident_safe", "idle_off", "data_folder", "report", "watch", "review", "queue_pause_taken_back",
@@ -84,7 +85,7 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
     out += _table(["", ""], [r for r in (
         ("When", part.when), ("Duration", part.duration), ("Points", part.points), ("Status", part.status),
         ("Why it stopped", part.reason if part.status != "done" else ""), ("Operator", part.operator),
-        ("Project", part.project), ("Device", part.device), ("Device protection", "; ".join(part.protection)),
+        ("Submitted by", getattr(part, "submitted", "")), ("Project", part.project), ("Device", part.device), ("Device protection", "; ".join(part.protection)),
         ("Lab", meta.get("lab") or ""), ("Instruments", "simulated" if meta.get("simulated") else ""),
         ("Run folder", meta.get("folder") or "")) if r[1]])
     if part.notes:   # how people judged it afterwards: flags, tags, comments (annotate)
@@ -175,27 +176,33 @@ def _figures(part: Any, folder: Path) -> List[Tuple[str, str, str]]:
 
 
 def _day_log(events: Sequence[Dict[str, Any]], day: str, line: Any) -> List[str]:
-    """That day's lab record in words, oldest first: a command the gate refused too (an interlock, a limit), with who
+    """That day's lab record in words, oldest first, one line per decision as Activity reads it (provenance.together:
+    a person's answer, its card's record and the run's own record of a decline are one line; Hana's and Adeyemi's
+    ELN listed each decline three times, 2026-12-23): a command the gate refused too (an interlock, a limit), with who
     sent it, as a refused plan is (Adeyemi, 2026-12-22: her interlock refusal was left out)."""
-    from .agent.approval import actor_text   # who, in words: never the internal "agent"
+    from .agent.approval import actor_text, event_actor   # who, in words: never the internal "agent"
+    from .provenance import group_line, together
     from .reports.collect import refused_command
-    out = []
+    picked = []
     for e in events:
         if not str(e.get("wall", "")).startswith(day):
             continue
+        if not refused_command(e) and (e.get("type") not in DAY_TYPES or
+                                       e.get("type") == "preflight" and e.get("ok")):
+            continue
+        picked.append(e)
+    out = []
+    for group in together(picked, steps=False):
+        e = group[0]
         if refused_command(e):
-            out.append("%s %s: %s" % (str(e.get("wall", ""))[11:19], actor_text(e.get("by")), e.get("message") or ""))
-            continue
-        if e.get("type") not in DAY_TYPES:
-            continue
-        if e.get("type") == "preflight" and e.get("ok"):
-            continue
-        if e.get("type") == "calibration":
+            out.append("%s %s: %s" % (str(e.get("wall", ""))[11:19], event_actor(e), e.get("message") or ""))
+        elif e.get("type") == "calibration":
             out.append("%s %s: %s calibration recorded, due %s%s" % (
-                str(e.get("wall", ""))[11:19], actor_text(e.get("by") or "human"), e.get("instrument"), e.get("due"),
-                " (certificate %s)" % e["certificate"] if e.get("certificate") else ""))
-            continue
-        out.append(line(e))
+                str(e.get("wall", ""))[11:19], actor_text(e.get("by") or "human", e.get("account")),
+                e.get("instrument"), e.get("due"), " (certificate %s)" % e["certificate"] if e.get("certificate")
+                else ""))
+        else:
+            out.append(group_line(group, line))
     return out[-MAX_DAY_LINES:]
 
 
@@ -261,7 +268,9 @@ def export(rt: Any, runs: Optional[List[str]] = None, day: str = "", last: int =
         used = [n for n, _ in part.conditions]   # the instruments its start snapshot read
         calibration[part.run_id] = _calibration_lines(home, used, metas.get(part.run_id, {}).get("started", ""))
     log = _day_log(events, day, getattr(rt, "sample_event_line", event_line)) if day else []
-    text = markdown(report, figures, metas, calibration, log, exported_by=getattr(rt, "user", None) or by, left=left)
+    from .agent.approval import actor_text   # who exported it, in words: never the internal "agent"
+    text = markdown(report, figures, metas, calibration, log, exported_by=getattr(rt, "user", None) or actor_text(by),
+                    left=left)
     path = folder / (name + ".md")
     tmp = path.with_suffix(".md.tmp")
     tmp.write_text(text, encoding="utf-8")

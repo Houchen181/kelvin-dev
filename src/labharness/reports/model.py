@@ -17,8 +17,9 @@ class RunPart:
     when: str                         # "Oct 17 2026, 22:17-22:22"
     duration: str
     points: str                       # "63 of 63"
-    operator: str
+    operator: str                     # the person responsible (provenance.operator_of): never Kelvin's AI
     reason: str = ""
+    submitted: str = ""               # what submitted it, when not the operator: "Kelvin's AI"
     at: str = ""                      # when its data was taken (ISO): an import's by its file, as when says
     device: str = ""                  # the sample measured, if one was mounted
     project: str = ""                 # its project ("General" outside every project)

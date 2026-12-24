@@ -1214,7 +1214,9 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
         rows.append(("Device protection", "; ".join(run.protection)))
     if run.timing:   # the pulse sequence it played
         rows += [("Timing", run.timing[0])] + [("", line) for line in run.timing[1:]]
-    rows.append(("Started by", run.operator))
+    rows.append(("Operator", run.operator))   # the person responsible; Kelvin's AI only as what submitted it
+    if getattr(run, "submitted", ""):
+        rows.append(("Submitted by", run.submitted))
     flow.kv(rows)
     if run.drawing and detail < 2:
         flow.drawing(*run.drawing)

@@ -782,6 +782,8 @@ class Settings:
         after a restart too (a restart once lost it: smu.compliance_I at 1 nA went unsaid)."""
         if hands:
             kept: Dict[str, Any] = {"by": str(hands.get("by") or ""), "since": str(hands.get("since") or "")}
+            if hands.get("account"):   # whose hands, by name, after a restart too
+                kept["account"] = str(hands["account"])
             plain = (str, int, float, bool, type(None))
             changed = [[str(c[0]), c[1], c[2]] for c in hands.get("changed") or []
                        if isinstance(c, (list, tuple)) and len(c) == 3 and isinstance(c[1], plain)

@@ -68,7 +68,8 @@ def test_run_provenance_says_what_kelvin_kept(tmp_path):
     run_id = rt.runs_index(1)[0]["run_id"]
     text = rt.run_provenance(run_id)
     assert "run %s: gate_sweep, done" % run_id in text and "this computer's clock" in text
-    assert "signed-in person Ada" in text and "device D3" in text
+    # the person who approved it is its operator, Kelvin's AI what submitted it (0.3.63: Prof. Adeyemi's W019)
+    assert "operator Ada (phone, Pixel 7); submitted by Kelvin's AI" in text and "device D3" in text
     assert "its approval: Run plan gate_sweep" in text and "approved by Ada (phone, Pixel 7)" in text
     assert "conditions at the start" in text and "set by the plan: lockin.amplitude 50 mV" in text
     assert "left changed: smu.output off → on" in text                      # the plan left the output on
@@ -104,7 +105,8 @@ def test_activity_is_attributed_and_in_wall_clock_time(tmp_path):
     text = rt.activity(since="1h")
     assert "this computer's clock, not the simulated lab's time" in text
     assert "run_start" not in text and "gate_sweep" in text or "started" in text
-    assert "[Ada] " in text and "a person (portal): stopped" in text         # who, for the stop, in words
+    # who, for the stop, in words: the signed-in person by name (0.3.63: Jordan's "a person (portal)"), once
+    assert "Ada (portal): Stop" in text and "[Ada] Ada" not in text and "a person" not in text
     approvals = rt.activity(since="today", kinds="approvals")
     assert "Run plan gate_sweep" in approvals and "stopped" not in approvals
     assert "0 events" in rt.activity(since="1h", who="nobody-here")

@@ -4212,8 +4212,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         return error(400, "action is safe or dismiss")
 
     async def approval(request: Request) -> Response:
-        """POST {approve, approver: {name, password}, pin}: a person's answer. With the lab's roles, a trainee's yes
-        takes an operator's or the owner's password, or the owner's PIN (403 {approver: true} asks for them)."""
+        """POST {approve, reason?, approver: {name, password}, pin}: a person's answer, with their reason if they gave
+        one. With the lab's roles, a trainee's yes takes an operator's or the owner's password, or the owner's PIN (403
+        {approver: true} asks for them)."""
         body = await request.json()
         if body.get("approve") and role_of(request) == "watch":
             return error(403, "This phone can watch and decline, not approve. Approve on the Kelvin computer.")
@@ -4229,8 +4230,10 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         try:
             # on a thread of its own (own_thread): a decline only makes the lab safer, and never waits for one of
             # the server's shared threads (every one of them was once held by polls on a stalled data folder)
+            # reason: the person's own why from the card's box, kept with the answer and said to whoever asked
             ok = await own_thread(runtime.answer, request.path_params["request_id"], bool(body.get("approve")),
-                                  person(request), *channel(request), body.get("approver"), body.get("pin"))
+                                  person(request), *channel(request), body.get("approver"), body.get("pin"), "",
+                                  str(body.get("reason") or ""))
         except PermissionError as e:   # a trainee's yes, not confirmed (accounts.LabRoles.vouch)
             return JSONResponse({"error": str(e), "approver": True, "approvers": runtime.roles.approvers(),
                                  "pin_set": bool(runtime.owner and runtime.owner.is_set)}, status_code=403)

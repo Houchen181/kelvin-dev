@@ -202,9 +202,11 @@ async function api(path, body) {
   return res.json();
 }
 
-async function answer(id, approve, buttons) {
+async function answer(id, approve, buttons, why) {
   buttons.forEach((b) => (b.disabled = true));
-  try { await api("/api/answer", { id, approve }); say(""); } catch (e) {
+  // the person's reason, if they gave one: kept with the answer in the record, and said to whoever asked
+  const reason = why ? why.value.trim() : "";
+  try { await api("/api/answer", reason ? { id, approve, reason } : { id, approve }); say(""); } catch (e) {
     buttons.forEach((b) => (b.disabled = false));   // to try again; 409: already answered, or declined by itself
     if (!e.cancelled) say(e.status === 409 ? "" : "Your answer didn't reach Kelvin (" + e.message + "): try again.");
   }
@@ -221,8 +223,10 @@ function renderPending(list) {
     if (!card) {
       const ok = el("button", { class: "primary" }, "Approve");
       const no = el("button", {}, "Decline");
-      ok.addEventListener("click", () => answer(r.id, true, [ok, no]));
-      no.addEventListener("click", () => answer(r.id, false, [ok, no]));
+      const why = el("input", { type: "text", maxlength: "500", placeholder: "Reason (optional)",
+        "aria-label": "Your reason (optional): kept with your answer" });
+      ok.addEventListener("click", () => answer(r.id, true, [ok, no], why));
+      no.addEventListener("click", () => answer(r.id, false, [ok, no], why));
       const left = el("span", { class: "muted" });
       card = { left, node: el("div", { class: "request" },
         el("h3", {}, (r.where ? "[" + r.where + "] " : "") + r.title),
@@ -231,7 +235,7 @@ function renderPending(list) {
         ...(r.figures || []).map((f) => el("img", { class: "figure", alt: f.caption || "",
           src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(String(f.svg || "")) })),
         ...((r.lessons || []).length ? [el("p", { class: "lessons" }, "From the lab's memory: " + r.lessons.join(" · "))] : []),
-        el("div", { class: "actions" }, ok, no, left)) };
+        el("div", { class: "actions" }, why, ok, no, left)) };
       CARDS.set(r.id, card);
       box.append(card.node);   // the server lists them oldest first: a new one comes last
     }

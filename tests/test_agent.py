@@ -205,7 +205,8 @@ def test_stop_declines_waiting_requests_and_leaves_drives_alone(runtime, page):
     status, body = http(page, "/api/stop", {})
     t.join(5)
     assert status == 200 and json.loads(body) == {"ok": True, "declined": 1}
-    assert result["r"] == "declined: smu.V stays 0 V (declined by stop button)"
+    # whose Stop, never "stop button" (0.3.63: Sam's decline was credited to the button)
+    assert result["r"] == "declined: smu.V stays 0 V (declined by the Stop a person (approval page) pressed)"
     assert runtime.lab.read("smu", "output") is True          # nothing is sent to safe
     assert http(page, "/api/safe_state", {})[0] == 404
     assert any("stopped the current ramp or plan; declined 1 open request(s)" in e
