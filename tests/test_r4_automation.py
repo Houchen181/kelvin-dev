@@ -4,6 +4,7 @@ ranges from its own settings; save_script without a scripts folder; queue item n
 
 Each class of finding is tested as a class (a matrix over its cases), then by the journey that met it, then by a
 regression test per finding, its docstring naming the persona."""
+import os
 import sys
 import threading
 import time
@@ -743,6 +744,27 @@ def test_a_rehearsal_keeps_what_h5py_writes_in_its_own_folder(lab, folder, tmp_p
     assert sorted(p.name for p in folder.rglob("*")) == before
     with h5py.File(str(folder / "old.h5"), "r") as f:
         assert sorted(f) == ["old"]
+
+
+SLOW_WMI = (
+    'import platform\n'
+    'def slow(*args, **kwargs):\n'
+    '    raise OSError("WMI did not answer in time")\n'
+    'platform._wmi_query = slow\n'
+    'platform._uname_cache = None\n'
+    'print("windows", platform.uname().release)\n')
+
+
+@pytest.mark.skipif(os.name != "nt" or not hasattr(__import__("platform"), "_wmi_query"),
+                    reason="platform runs cmd /c ver only on Windows, when its WMI query fails (Python 3.12 on)")
+def test_a_rehearsal_on_a_busy_machine_starts_no_program_for_platform(lab, folder, tmp_path):
+    """The full suite of 0.3.62, on a loaded machine: h5py's import asks platform for Windows' version, WMI didn't
+    answer in time, and platform ran cmd /c ver instead, which the fence refused; the rehearsal ended by itself but
+    said "problem: its process refused: msvcrt.get_osfhandle". platform takes Python's own version of Windows now."""
+    write(folder, "w.py", WRITES.replace("{write}", SLOW_WMI))
+    rt = script_runtime(lab, folder, tmp_path)
+    out = rt.run_script("w.py", dry_run=True)
+    assert "it ended by itself" in out and "problem:" not in out and "refused" not in out, out
 
 
 def test_a_rehearsal_says_a_write_among_your_files_it_couldnt_keep_in_its_own_folder(lab, folder, tmp_path,

@@ -1496,6 +1496,7 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
         import numpy  # noqa: F401  loaded before the fence: its own loading may use what the fence refuses
     except Exception:
         pass
+    sandbox.quiet_platform()   # platform's fallback for a slow WMI (cmd /c ver) is no program start the fence sees
     if os.name == "nt":   # each path as the system resolves it now (the folder it is in may change: os.chdir)
         import nt
         full, fold, sep = nt._getfullpathname, str.lower, "\\"

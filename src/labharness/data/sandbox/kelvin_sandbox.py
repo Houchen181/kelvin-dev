@@ -91,6 +91,25 @@ def _low_integrity():
         return "%s: %s" % (type(e).__name__, e)
 
 
+def quiet_platform():
+    """Windows, for a fenced script run (kelvin_shim.py), which shares this module: platform asks WMI for Windows'
+    version (h5py's import asks it, through platform.uname), and when WMI doesn't answer in time (a busy machine) it
+    runs cmd /c ver instead: a program, which the fence refuses. The script went on, but its run said "its process
+    refused: msvcrt.get_osfhandle" (the full suite of 0.3.62, on a loaded machine). Here platform takes the version
+    Python itself has (sys.getwindowsversion), as it does when ver says nothing, and starts no program. (run_python's
+    code runs on: its hook refuses quietly, and platform carries on the same way.)"""
+    if os.name != "nt":
+        return
+    try:
+        import platform
+    except Exception:
+        return
+
+    def _syscmd_ver(system="", release="", version="", supported_platforms=None):
+        return system, release, version
+    platform._syscmd_ver = _syscmd_ver
+
+
 def _preload():
     """What the code may use, loaded before the hook (later loads may need what the hook refuses)."""
     have = {}
