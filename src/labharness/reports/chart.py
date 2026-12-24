@@ -288,6 +288,9 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
         return top + ph - (v - yt[0]) / (yt[-1] - yt[0]) * ph
 
     lines, markers = [], []
+    # a fit over the data: the data's points marked above it, so a misfit shows (Mei's R_xx under a dashed fit that
+    # missed by 190 Ω rms, Adeyemi's line under its fit: F286, F327); a dense curve's every few
+    fitted = any(s.fit and not s.guide for s in chart.series)
     for (s, pts), color in zip(data, colors):
         segments: List[List[Point]] = []
         current: List[Point] = []
@@ -307,6 +310,9 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             lines.append((color, s.fit or s.guide, segments))
         if (not s.fit and not s.guide and n <= MARKERS_UP_TO) or (s.guide and n == 1):
             markers.append((color, [p for seg in segments for p in seg]))
+        elif fitted and not s.fit and not s.guide:
+            every = max(1, -(-n // 150))
+            markers.append((color, [p for seg in segments for p in seg][::every]))
     return Geometry(title=title, box=(left, top, pw, ph),
                     x_ticks=[(round(sx(v), 2), lab) for v, lab in zip(xt, x_labels)],
                     y_ticks=[(round(sy(v), 2), lab) for v, lab in zip(yt, y_labels)],

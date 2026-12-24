@@ -194,6 +194,15 @@ def _turns(legs: Any, start: Any) -> bool:
     return len({b > a for a, b in zip(seq, seq[1:]) if b != a}) > 1
 
 
+def _one_turn(values: List[Any]) -> bool:
+    """Whether recorded x values go one way and then back, once, each way three points or more: a script's sweep up
+    and down, which its order says (Alex's iv_gate.py was one curve where a plan's is two: F247)."""
+    seq = [v for v in values if _numbers(v)]
+    ways = [b > a for a, b in zip(seq, seq[1:]) if b != a]
+    flips = [k for k in range(1, len(ways)) if ways[k] != ways[k - 1]]
+    return len(flips) == 1 and min(flips[0], len(ways) - flips[0]) >= 3
+
+
 def _unread(v: Any) -> bool:
     """A setting the snapshot couldn't read: an instrument that stopped answering leaves "ERROR: ..." in its place."""
     return v is None or isinstance(v, list) or (isinstance(v, str) and v.startswith("ERROR"))
@@ -457,6 +466,8 @@ class Collector:
                 ramp = next((s for s in (plan.get("sweep") or {}).values() if isinstance(s, dict) and "ramp" in s),
                             None)
                 back = ramp is not None and _turns(ramp["ramp"], rows[0].get(xa["key"]))
+            if not outer and not back and swept is None and not plan.get("sweep"):   # a script's, by its order
+                back = _one_turn([r.get(xa["key"]) for r in rows])
             passes = list(dict.fromkeys(r.get(repeat) for r in rows)) if repeat and not (outer or back) else []
             each = 1 < len(passes) <= MAX_GROUPS   # a line per repeat (more: one line, broken at each new start)
             # frames are files; an import's clock, a column of its own, is charted no more than a run's own t
@@ -487,7 +498,8 @@ class Collector:
                 shown = list(groups.items())[:MAX_GROUPS]
                 for k, (gval, grows) in enumerate(shown):
                     if outer:   # the same label the analysis gives this group
-                        name = "%s = %s" % (outer["key"], si(gval, outer.get("unit", "")) if _numbers(gval) else gval)
+                        name = "%s = %s" % (outer["key"], si(gval, outer.get("unit", ""), None) if _numbers(gval)
+                                            else gval)
                     elif each:
                         name = "repeat %s" % (num(gval) if _numbers(gval) else gval)
                     else:
@@ -524,26 +536,38 @@ class Collector:
                 charts.append(Chart(title, xm["key"], xm.get("unit", ""), y_unit, series, caption, summary,
                                     reading=m["key"]))
         for m in [m for m in measures if m.get("kind") == "trace"]:
-            last = next((r for r in reversed(rows) if isinstance(r.get(m["key"]), list)), None)
+            have = [r for r in rows if isinstance(r.get(m["key"]), list)]
+            last = have[-1] if have else None
             if not last:
                 continue
-            ys = last[m["key"]]
-            xs = trace_x(last, m["key"], len(ys))
-            series = [Series(m["key"], xs, ys)]
+            # a sweep's traces overlaid, up to MAX_GROUPS spread over it, each named by every axis that sets it apart
+            # (vna.power = -50 dBm, vna.ifbw = 100 Hz): its last alone hid how the line moved ("vna.S21 (last of 13)":
+            # Priya, Aisha, F312, Q216); plot_runs' heat_map with z the trace draws all of them as a map
+            k = min(len(have), MAX_GROUPS)
+            picks = sorted({round(i * (len(have) - 1) / max(1, k - 1)) for i in range(k)}) if axes else [len(have) - 1]
+            series = []
+            for n, at in enumerate(picks):
+                r = have[at]
+                named = ", ".join("%s = %s" % (a["key"], si(r.get(a["key"]), a.get("unit", ""), None))
+                                  for a in reversed(axes) if _numbers(r.get(a["key"])))
+                series.append(Series(named if len(picks) > 1 and named else m["key"], trace_x(r, m["key"],
+                                     len(r[m["key"]])), r[m["key"]], color=PALETTE[n % len(PALETTE)]
+                                     if len(picks) > 1 else ""))
             # the drawn row's own fit, never the first row's (its line may have moved since): the analysis's last
             # series of this trace, where it is that row's, by the same label the analysis gives it
-            label = "%s = %s" % (axes[-1]["key"], si(last.get(axes[-1]["key"]), axes[-1].get("unit", ""))) \
+            label = "%s = %s" % (axes[-1]["key"], si(last.get(axes[-1]["key"]), axes[-1].get("unit", ""), None)) \
                 if axes and len(rows) > 1 else None
             own = [s for s in analysis.get("series") or [] if s.get("y") == m["key"]]
             fit = own[-1] if own and own[-1].get("group") == label and own[-1] in fits else None
             if fit:
                 series.append(Series("fit", fit["fit"]["x"], fit["fit"]["y"], fit=True))
             x_unit = m.get("x_unit", "")
-            charts.append(Chart(m["key"] + (" (last of %d)" % len(rows) if len(rows) > 1 else ""),
-                                {"Hz": "frequency", "nm": "wavelength", "s": "delay"}.get(x_unit, "x"), x_unit,
-                                m.get("unit", ""), series,
-                                "Dashed: %s fit to %s." % (_fit_words(fit, x_unit), m["key"]) if fit else "",
-                                reading=m["key"]))
+            said = "Dashed: %s fit to %s%s." % (_fit_words(fit, x_unit), m["key"], " (%s)" % label if label and
+                                                len(picks) > 1 else "") if fit else ""
+            if len(picks) < len(have):
+                said = ("%s %d of its %d traces, spread over the run." % (said, len(picks), len(have))).strip()
+            charts.append(Chart(m["key"], {"Hz": "frequency", "nm": "wavelength", "s": "delay"}.get(x_unit, "x"),
+                                x_unit, m.get("unit", ""), series, said, reading=m["key"]))
         return charts   # every one: the run's result orders them before a report keeps MAX_CHARTS (Collector.run)
 
     def _trip_marks(self, trip: Any, m: Dict[str, Any], xm: Dict[str, Any], series: List[Series],
@@ -573,7 +597,9 @@ class Collector:
             x = next((r.get(xm["key"]) for r in reversed(rows) if _numbers(r.get(xm["key"]))), None)
         if x is None:
             return []
-        where = "%s = %s" % (drive, trip.get("at_text")) if follows else "after the last point"
+        # "tripped at smu.V = 12.05 V", or "tripped after the last point" where the drive isn't this plot's x (it read
+        # "tripped at after the last point": Sam, F221)
+        where = "at %s = %s" % (drive, trip.get("at_text")) if follows else "after the last point"
         out: List[Series] = []
         if m["key"] == trip.get("reading") and trip.get("limit") is not None:
             sign = -1.0 if ys[-1] < 0 else 1.0
@@ -583,10 +609,10 @@ class Collector:
                 out.append(Series("guard |%s| ≤ %s" % (m["key"], trip.get("guard") or trip.get("limit_text")),
                                   [min(xs + [x]), max(xs + [x])], [sign * limit, sign * limit], guide=True))
             if value is not None:
-                out.append(Series("tripped at %s (%s)" % (where, trip.get("value_text")), [x], [sign * value],
+                out.append(Series("tripped %s (%s)" % (where, trip.get("value_text")), [x], [sign * value],
                                   guide=True))
         if not out:   # another reading's plot: where it tripped
-            out.append(Series("tripped at %s: %s" % (where, trip.get("detail")), [x, x], [min(ys), max(ys)],
+            out.append(Series("tripped %s: %s" % (where, trip.get("detail")), [x, x], [min(ys), max(ys)],
                               guide=True))
         return out
 

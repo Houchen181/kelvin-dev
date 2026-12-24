@@ -8635,6 +8635,7 @@ class LabRuntime:
             from ..chain import derived_readings
             derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), rec.snapshots.get("start"),
                                       measures)   # a reading its chain names (R_xx) is plotted under that name
+            chained = column in {d[1] for d in derive.values()}   # R_xx asked: drawn as R_xx, in Ω
             column = {d[1]: k for k, d in derive.items()}.get(column, column)
             if column and column not in names:
                 return None, "%s measured %s, not %s" % (run_id, ", ".join(names) or "nothing", column)
@@ -8654,8 +8655,12 @@ class LabRuntime:
                 grid = pictures.grid_of(rec.rows, axes[0]["key"], axes[-1]["key"], m["key"]) if m else None
                 if grid and len(grid[0]) > 8:
                     outs, ins, z = grid
-                    args = (m["key"], outs, ins, z, axes[-1]["key"], axes[-1].get("unit", ""), axes[0]["key"],
-                            axes[0].get("unit", ""), m.get("unit", ""))
+                    name, unit = m["key"], m.get("unit", "")
+                    d = derive.get(m["key"]) if chained else None
+                    if d is not None and not getattr(d, "source", ""):   # the reading its chain names, as asked: R_xx
+                        z, name, unit = z * d[0], d[1], d[2]   # in Ω, not lockin.X in µV (Tomás, F232)
+                    args = (name, outs, ins, z, axes[-1]["key"], axes[-1].get("unit", ""), axes[0]["key"],
+                            axes[0].get("unit", ""), unit)
                     others = [s["key"] for s in scalars if s is not m]
                     return pictures.map_png(*args), "%s. %s%s" % (head, pictures.map_caption(*args), (
                         " Also measured: %s (look_at with column)." % ", ".join(others)) if others else "")

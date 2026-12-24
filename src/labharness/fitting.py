@@ -1829,9 +1829,34 @@ def _derived(np: Any, model: Model, p: Any, free: List[int], cov: Any, xu: str, 
     return out
 
 
+def drawn_grid(lo: float, hi: float, x_data: Any, at: Optional[Callable[[Any], Any]] = None,
+               points: int = CURVE_POINTS) -> Any:
+    """Where a fitted model is drawn: evenly over [lo, hi], at each of the data's own x in it, and finely around the
+    model's furthest excursion (at: the model at an array of x). A line narrower than the even grid's step was stepped
+    over: Aisha's 750 kHz resonance on a 1 GHz span peaked at -33 dB on its plot for a fit of -15 dB (F035). Every
+    fit Kelvin draws (fit_run's, a kept one, the analysis's) is drawn on it."""
+    np = _np()
+    x = np.asarray(x_data, dtype=float).ravel()
+    x = x[np.isfinite(x) & (x >= lo) & (x <= hi)]
+    grid = np.union1d(np.linspace(lo, hi, max(2, int(points))), x)
+    if at is None or grid.size < 5:
+        return grid
+    try:
+        with np.errstate(all="ignore"):
+            y = np.broadcast_to(np.asarray(at(grid), dtype=float), grid.shape)
+        ok = np.isfinite(y)
+        if ok.sum() < 5:
+            return grid
+        k = int(np.argmax(np.where(ok, np.abs(y - np.median(y[ok])), -1.0)))
+        fine = np.linspace(grid[max(0, k - 2)], grid[min(grid.size - 1, k + 2)], 41)
+        return np.union1d(grid, fine)
+    except (TypeError, ValueError):   # a complex model, or one whose shape isn't one value per x: the grid as it is
+        return grid
+
+
 def curve(model: Model, result: Dict[str, Any], points: int = CURVE_POINTS) -> Tuple[List[float], List[Any]]:
-    """The fitted model drawn smoothly over the data's x range (only at the data's own x for a model that reads
-    other columns of the run too)."""
+    """The fitted model drawn smoothly over the data's x range, at its own x and around its peak (drawn_grid; only at
+    the data's own x for a model that reads other columns of the run too)."""
     np = _np()
     x = np.asarray(result["x"], dtype=float)
     if model.columns or x.size < 2:
@@ -1839,9 +1864,12 @@ def curve(model: Model, result: Dict[str, Any], points: int = CURVE_POINTS) -> T
     p = {q["name"]: q["value"] for q in result["params"]}
     p.update(_si(model, result.get("x_unit") or "", result.get("y_unit") or ""))
     x0 = result.get("x_start") or 0.0
-    grid = np.linspace(float(x.min()), float(x.max()), points)
+
+    def at(g: Any) -> Any:
+        return model.f(g - x0, p, None) if model.name == "expression" else model.f(g - x0, p)
+    grid = drawn_grid(float(np.nanmin(x)), float(np.nanmax(x)), x, None if model.complex else at, points)
     with np.errstate(all="ignore"):
-        y = model.f(grid - x0, p, None) if model.name == "expression" else model.f(grid - x0, p)
+        y = at(grid)
     y = np.broadcast_to(np.asarray(y), grid.shape)
     return grid.tolist(), _plain(np, y)
 

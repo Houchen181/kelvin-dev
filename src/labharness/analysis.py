@@ -321,7 +321,8 @@ def fit(model: str, xs: Sequence[float], ys: Sequence[float], p0: Optional[Seque
         b, a, tau = p
         vals = [yc + b * ys_, a * ys_, abs(tau) * xs_]
         errv = [errs[0] * ys_, errs[1] * ys_, errs[2] * xs_]
-    grid = np.linspace(x0, x1, FIT_POINTS)
+    from .fitting import drawn_grid   # at the data's own x and around the peak: a narrow line is never stepped over
+    grid = drawn_grid(x0, x1, x, lambda g: f((g - xc) / xs_, p), FIT_POINTS)
     curve = yc + ys_ * f((grid - xc) / xs_, p)   # in linear power for a line in dB
     rms = math.sqrt(chi / n) * ys_
     return dict({"model": model, "names": list(names), "values": [float(v) for v in vals],
@@ -2981,7 +2982,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                 if s.get("fit"):
                     s["fit"]["y"] = _recorded(s["fit"], grows, swept, x_axis["key"], start)
             if outer is not None:
-                s["group"] = "%s = %s" % (outer["key"], si(gval, outer.get("unit", ""))) if _number(gval) else str(gval)
+                # a swept value with every digit it was set to (mw.frequency = 2.8695 GHz, not 2.87 twice): the
+                # report's plots name it alike (reports.collect)
+                s["group"] = "%s = %s" % (outer["key"], si(gval, outer.get("unit", ""), None)) if _number(gval) \
+                    else str(gval)
             if m["key"] in period_of and s["kind"] not in ("flat", "steady", "none", "tracking"):
                 _period_part(s, grows, x_axis, period_of[m["key"]], unit, k == 0)
             pairs = [(x, y) for x, y in zip(xs, ys) if _number(x) and _number(y)]   # kept together: one gap shifts none
@@ -3357,10 +3361,13 @@ def _trace_series(rows: List[Dict[str, Any]], m: Dict[str, str], x_axis: Optiona
         s = analyze_curve(xs, ys, "frequency" if m.get("x_unit") == "Hz" else "x", m["key"], m.get("x_unit", ""),
                           m["unit"], force, deadline, protocol, models, recipe=recipe)
         if x_axis is not None and len(rows) > 1:
-            s["group"] = "%s = %s" % (x_axis["key"], si(r.get(x_axis["key"]), x_axis.get("unit", "")))
-        # keep curves light for the browser
+            s["group"] = "%s = %s" % (x_axis["key"], si(r.get(x_axis["key"]), x_axis.get("unit", ""), None))
+        # keep curves light for the browser, each stretch's lowest and highest kept: every other point stepped over a
+        # narrow resonance's top (Aisha, F035)
         if s.get("fit"):
-            s["fit"]["x"], s["fit"]["y"] = s["fit"]["x"][::2], s["fit"]["y"][::2]
+            from .cards import thin
+            keep = thin(s["fit"]["y"], max(FIT_POINTS, len(s["fit"]["y"]) // 2))
+            s["fit"]["x"], s["fit"]["y"] = [s["fit"]["x"][i] for i in keep], [s["fit"]["y"][i] for i in keep]
         return s
     out = []
     for k in range(len(items)):
