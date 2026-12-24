@@ -120,6 +120,47 @@ def test_hands_on_and_auto_mode_say_whose_in_refusals_the_banner_and_lab_status(
         rt.close_instruments(5)
 
 
+def test_the_config_history_the_owners_notice_and_a_pause_say_who_by_the_actor_rule(tmp_path):
+    """Review of 0.3.63 (class 1): who did it was still decided outside actor_text in three places. An instrument
+    Kelvin's AI took out of the lab config read "by Ada" in lab_status (whose session, not who acted); the owner's
+    notice of Ada's auto mode read "By Ada (owner), a person (portal)"; Ada's Pause of the queue, "paused by a person
+    (portal)"."""
+    import time
+    rt = lab_runtime(tmp_path, user="Ada")
+    try:
+        now = time.strftime("%Y-%m-%dT%H:%M:%S")
+
+        class History:   # the lab config's history (configversions), as it keeps who: by, and the account signed in
+            def history(self, name, limit=100):
+                return [{"at": now, "by": "Kelvin (agent)", "account": "Ada",
+                         "changes": [{"text": "qick taken out of the lab"}]},
+                        {"at": now, "by": "human (portal)", "account": "Ada",
+                         "changes": [{"text": "board taken out of the lab"}]}]
+        rt.versions = History()
+        lines = rt._taken_out_lines()
+        assert any(line.startswith("qick: taken out of the lab config on ") and " by Kelvin's AI;" in line
+                   for line in lines), lines
+        assert any(line.startswith("board: ") and " by Ada (portal);" in line for line in lines), lines
+        told = []
+        rt.notifier.tell_owner = lambda title, text: told.append(text)
+        rt.roles = type("Roles", (), {"role": lambda self, user: "owner"})()
+        rt._tell_owner(["auto mode on"], "human (portal)")
+        rt._tell_owner(["added smu2"], "Kelvin (agent)")
+        assert told[0].startswith("By Ada (owner, portal) at "), told
+        assert told[1].startswith("By Ada (owner), Kelvin's AI at "), told
+        rt.roles = None
+        with rt.queue.lock:
+            rt.queue.state = "running"   # a queue on its item, as a Pause finds it
+        assert rt.queue_pause("human (portal)") == "the queue pauses after the item that is running"
+        assert rt.queue.view()["reason_said"] == "paused by Ada (portal)", rt.queue.view()
+        assert "queue: pausing (paused by Ada (portal))" in rt.queue.text()
+        assert rt.queue.reason == "paused by human (portal)"   # as the take-back keys on it
+        with rt.queue.lock:
+            rt.queue.state, rt.queue.reason = "idle", ""
+    finally:
+        rt.close_instruments(5)
+
+
 def test_the_actor_rule_in_words():
     """actor_text: the one rule's table, with the account the record kept."""
     from labharness.agent.approval import actor_text

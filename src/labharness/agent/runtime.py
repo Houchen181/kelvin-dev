@@ -2656,7 +2656,9 @@ class LabRuntime:
                 if name is None or name in said or name in self.lab.instruments:
                     continue
                 said.add(name)
-                who = e.get("account") or e.get("by") or "someone"
+                # who acted, by the actor rule: Kelvin's AI's removal read "by Ada" (whose session it was), and a
+                # person's with nobody signed in "by human (portal)"
+                who = actor_text(e["by"], e.get("account")) if e.get("by") else e.get("account") or "someone"
                 out.append("%s: taken out of the lab config on %s by %s%s; it isn't in the lab now (add_instrument, or "
                            "the person's Lab setup, puts it back)" % (
                                name, str(e.get("at") or "").replace("T", " ")[:16], who,
@@ -5931,8 +5933,17 @@ class LabRuntime:
     def _tell_owner(self, lines: List[str], by: str, why: str = "", versions: Optional[List[int]] = None) -> None:
         """A safety change, to the lab owner wherever they set (notify.Notifier.tell_owner) and the in-app list."""
         role = self.role()   # by in words: "Kelvin (agent)" once reached the owner as it is kept (2026-12-23)
-        person = "%s%s, %s" % (self.user, " (%s)" % role if role else "", actor_text(by)) if self.user else \
-            actor_text(by)
+        # a person's own act by their account (actor_text), with their role: "Ada (owner, portal)"; it read "Ada
+        # (owner), a person (portal)"
+        if by_person(by) and self.user:
+            person, head = actor_text(by, self.user), self.user + " ("
+            if role:
+                person = head + role + ", " + person[len(head):] if person.startswith(head) else \
+                    "%s (%s)" % (person, role)
+        elif self.user:   # Kelvin's AI's, in their session: "Ada (owner), Kelvin's AI"
+            person = "%s%s, %s" % (self.user, " (%s)" % role if role else "", actor_text(by))
+        else:
+            person = actor_text(by)
         title = "%s: %s%s" % (self.lab.config.name, lines[0], " (and %d more)" % (len(lines) - 1)
                               if len(lines) > 1 else "")
         text = "\n".join(["By %s at %s:" % (person, time.strftime("%H:%M"))] + ["- " + line for line in lines[:12]]
@@ -7439,8 +7450,8 @@ class LabRuntime:
                     return ("the queue is %s\n" % ("stopping already: %s" % self._stopping_words()
                                                    if q.state == "pausing" else "not running")) + self._queue_text()
                 return "not changed: " + ("already " + q.state if q.state in ("pausing", "paused") else "not running")
-            else:
-                q.state, q.reason = "pausing", "paused by %s" % by
+            else:   # kept as by (the take-back keys on it), said by who was signed in (scanqueue.reason_said)
+                q.state, q.reason, q.reason_account = "pausing", "paused by %s" % by, self.user
                 q.save()
         if want == "pausing":   # logged as the pause is: the lab's record, and the chats told (web/notices.py)
             self.gate.log.write("queue_pause_taken_back", by=by)
