@@ -295,8 +295,9 @@ def test_validate_plan_answers_beside_a_run_and_sends_nothing(tmp_path):
         said = rt.validate(plan)
     assert said.startswith("ok: iv") and "the latest values it has seen" in said, said
 
-    def asked(text):   # what the card would ask, a guard's reading of the moment (noise) left out
-        return [re.sub(r"\(now [^)]*\)", "", line) for line in text.split("\n")
+    def asked(text):   # what the card would ask, a guard's reading of the moment (noise) left out: "(now …)", and
+        # since 0.3.62 "(the lab's guard, now …)"
+        return [re.sub(r"\(now [^)]*\)|, now [^)]*", "", line) for line in text.split("\n")
                 if line.startswith(("needs approval", "no approval"))]
     assert asked(said) == asked(alone) and asked(said), said
     assert sent == []

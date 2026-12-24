@@ -377,7 +377,8 @@ console.log(JSON.stringify({ toast: toasts[0], other: k.peopleText("lockin.X and
                             "1 nA (safe state); vna Power (vna.power) -10 dBm → -90 dBm (safe state); held where they "
                             "are, nothing on them moves until you unlock: stage")
     assert out["other"] == "lockin.X and smu Voltage (smu.V) 1 V → 0 V, 2 s; e.g. 1.5 V"   # one the panel doesn't show stays
-    assert JS.count("peopleText(r.lines.join") == 3                      # Bring to safe's and Unlock's too
+    # Bring to safe's and Unlock's too, and every other toast of Kelvin's lines (the restart card's, Set them back's)
+    assert JS.count("peopleText(r.lines.join") == JS.count("r.lines.join") >= 3
 
 
 def test_w7_the_lab_header_counts_drives_away_from_safe_not_active():
