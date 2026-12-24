@@ -664,6 +664,32 @@ def test_a_scripts_folder_takes_the_owners_pin_and_says_so_up_front(tmp_path):
     assert box["said"].startswith("added ") and kept == [str(scripts.resolve())], box
 
 
+def test_a_kelvin_wired_by_the_builder_alone_keeps_an_added_folder_for_its_run(tmp_path):
+    """Y069, as round 4's own harness met it: a runtime wired by the builder alone (neither the app's Settings nor
+    kelvin-mcp's list) answered 'this Kelvin keeps no scripts folder that way'. It keeps one for its run; and one whose
+    folders are kept where its keeper doesn't write never says a folder was added that run_script won't look in."""
+    from labharness.agent.approval import WebApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), WebApprover(timeout=30), tmp_path / "data")
+    scripts = tmp_path / "lab_scripts"
+    scripts.mkdir()
+    box = {}
+    t = threading.Thread(target=lambda: box.update(said=rt.add_scripts_folder(str(scripts))), daemon=True)
+    t.start()
+    rt.answer(_waiting(rt)["id"], True, "human (portal)", "portal")
+    t.join(30)
+    assert box["said"].startswith("added ") and rt.scripts_folders() == [str(scripts.resolve())], box
+    other = tmp_path / "other"
+    other.mkdir()
+    rt.scripts_folders = lambda: [str(scripts)]   # kept elsewhere (a test's own, or a Settings not wired to it)
+    t = threading.Thread(target=lambda: box.update(said=rt.add_scripts_folder(str(other))), daemon=True)
+    t.start()
+    rt.answer(_waiting(rt)["id"], True, "human (portal)", "portal")
+    t.join(30)
+    assert box["said"].startswith("not added: this Kelvin's scripts folders are kept elsewhere"), box
+
+
 def test_a_no_adds_nothing(tmp_path):
     """A person's no on the card: nothing is kept, and the agent hears why."""
     rt, kept = _folder_runtime(tmp_path)
@@ -910,3 +936,22 @@ def test_the_client_key_is_for_a_program_on_this_computer(tmp_path, monkeypatch)
         assert {"find_runs", "query_runs", "describe_run", "get_run_data", "lab_status"} <= names, names
         assert not names & {"set_value", "run_plan", "queue_start", "read_web_page", "survey_scripts", "run_script"}
     assert key and key != portal.settings.access_key
+
+
+def test_the_tools_say_what_needs_a_person_and_the_owner_up_front(tmp_path):
+    """F014/Y082 (Aisha): what needs the owner was met after the fact, and save_experiment's description made vi
+    optional while it was refused. The tools an agent reads say it before the call: add_scripts_folder's card and the
+    owner's PIN, save_experiment without a VI, queue_save keeping the whole sequence."""
+    pytest.importorskip("mcp")
+    import anyio
+    from mcp import Client
+    from labharness.agent.server import build_server
+    rt = _client_runtime(tmp_path)
+
+    async def described():
+        async with Client(build_server(rt)) as client:
+            return {t.name: " ".join((t.description or "").split()) for t in (await client.list_tools()).tools}
+    tools = anyio.run(described)
+    assert "the yes takes it (the owner's, once)" in tools["add_scripts_folder"], tools["add_scripts_folder"]
+    assert "without vi, an experiment written by hand" in tools["save_experiment"], tools["save_experiment"]
+    assert "every item in order, whatever it is doing" in tools["queue_save"], tools["queue_save"]

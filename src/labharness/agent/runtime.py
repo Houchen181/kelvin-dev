@@ -1264,15 +1264,17 @@ class LabRuntime:
         # the lab's scripts folders a person named (Settings, Set up), the only ones run_script runs from, and the
         # Python a person set for those scripts ("" = the best one found); the app keeps both in Settings, for everyone
         # on this computer
-        self.scripts_folders: Callable[[], List[str]] = lambda: []
+        # (with neither, the folders add_scripts_folder added, kept for this run of Kelvin: _keep_added)
+        self._scripts_added: List[str] = []
+        self.scripts_folders: Callable[[], List[str]] = lambda: list(self._scripts_added)
         self.scripts_python: Callable[[], str] = lambda: ""
         # how a person names one, as this Kelvin takes it: the app's Settings, or kelvin-mcp's --scripts (an agent over
         # MCP was sent to Settings, which it has none of: Alex, 2026-12-22)
         self.scripts_added = self.SCRIPTS_ADDED
         # keeps one more of the lab's scripts folders once a person approved it on add_scripts_folder's card: (the
-        # folders now, what was folded); the app's Settings, kelvin-mcp's own list (and settings.json); None: this
-        # Kelvin keeps none that way
-        self.keep_scripts_folder: Optional[Callable[[str], Tuple[List[str], List[str]]]] = None
+        # folders now, what was folded); the app's Settings, kelvin-mcp's own list (and settings.json); a runtime
+        # wired by neither keeps it for this run (_keep_added). None: this Kelvin keeps none that way
+        self.keep_scripts_folder: Optional[Callable[[str], Tuple[List[str], List[str]]]] = self._keep_added
         self.setup_status: Dict[str, Any] = {"state": "idle"}   # setting up connected instruments (autosetup.py)
         self.data_problem: Optional[str] = None   # why the chosen data folder is not in use, if it is not
         # the data folder a lab keeps its data in when nobody chose one (labfolders.py), given (lab, info); None
@@ -11345,11 +11347,23 @@ class LabRuntime:
             folders, folded = self.keep_scripts_folder(str(found))
         except (OSError, ValueError) as e:
             return "not added: %s" % e
+        now = {os.path.normcase(str(Path(f).expanduser().resolve())) for f in self.scripts_folders() if f}
+        if os.path.normcase(str(found)) not in now:   # kept where run_script doesn't look: never said as added
+            return "not added: this Kelvin's scripts folders are kept elsewhere: %s" % self.scripts_added
         self.gate.log.write("scripts_folder", by=by, change="added", folder=str(found), note=request.note or None)
         self.audit_event("Scripts folder added: %s" % found.name, by)
-        return "added %s to the lab's scripts folders (%s, as %s)%s: run_script runs its scripts now, each run asking " \
-               "a person on its card" % (found, "; ".join(folders) or str(found), request.note or "approved",
-                                         "; " + "; ".join(folded) if folded else "")
+        others = [f for f in folders if os.path.normcase(str(Path(f).expanduser().resolve())) !=
+                  os.path.normcase(str(found))]
+        return "added %s to the lab's scripts folders (%s)%s%s: run_script runs its scripts now, each run asking a " \
+               "person on its card" % (found, request.note or "approved", "; the others: %s" % "; ".join(others)
+                                       if others else "", "; " + "; ".join(folded) if folded else "")
+
+    def _keep_added(self, folder: str) -> Tuple[List[str], List[str]]:
+        """A folder add_scripts_folder added, kept for this run of Kelvin, where neither the app's Settings nor
+        kelvin-mcp keeps the lab's folders (a runtime wired by the builder alone): folded as Settings folds them."""
+        from ..web.settings import fold_folders
+        self._scripts_added[:], said = fold_folders(self._scripts_added + [folder])
+        return list(self._scripts_added), list(said)
 
     def _scripts_folder_problem(self, folder: Path) -> Optional[str]:
         """Why a folder can't be one of the lab's scripts folders, or None: a drive's root or the home folder (every
