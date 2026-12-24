@@ -142,9 +142,10 @@ You are connected to a physics lab through Kelvin.
   sample is in, call mount_device; a plan can name another device on the same chip with device: <name>. Reports
   keep themselves up to date: each scan's report, each device's report and the project's master report.
 - A mounted device may carry protection a person set (shown in the lab status): its limits, a leakage stop on each
-  gate and caps in the source itself. While a person has their hands on the sample, every drive stays at safe and
-  nothing on a stage or positioner moves until they unlock it. Plan within these; when one refuses something, say
-  which and leave it to the person.
+  gate and caps in the source itself. While a person has their hands on the sample, nothing moves away from safe
+  (temperature and field stay as they are) and nothing on a stage or positioner moves until it is unlocked; the
+  refusal says who may unlock it. Plan within these; when one refuses something, say which and leave it to the
+  person.
 - To line up scans for later (overnight, or one after another), use the queue: queue_add each plan, and steps
   between them (step: name, set: {...}, stabilize: {read, within, for, timeout}, wait: seconds), or one of the
   lab's own scripts (script: its file, params, args), then queue_start. A person approves the whole queue once (a
@@ -492,10 +493,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
     def lab_status(detail: bool = False) -> str:
         """Every instrument's current values, under a first line that says what is away from safe now (what reaches the
         sample, then a field, a temperature or a position by its reading) or that nothing is; then only the notices that
-        apply now. * marks each setting away from its safe value, also one that acts on nothing now (a rate, a level
-        whose output is off). An instrument a run (or another change in progress) uses isn't asked meanwhile: its
-        latest values, with how old each is. detail=true adds what concerns this computer (programs installed here
-        that Kelvin can drive as instruments) and what the * marks, also when nothing is starred."""
+        apply now. * marks what that first line counts as away; (not applied) a level set away from safe whose switch
+        is off; a rate, a range or a current limit is never marked. An instrument a run (or another change in
+        progress) uses isn't asked meanwhile: its latest values, with how old each is, and the first line judges it by
+        them. detail=true adds what concerns this computer (programs installed here that Kelvin can drive as
+        instruments) and what the * marks, also when nothing is starred."""
         return at_most("the lab's instruments", lambda: rt.lab_status(detail=bool(detail)))
 
     @server.tool(annotations=READ, structured_output=False)
@@ -605,9 +607,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
             v = rt.add_watch(reading, above, below, for_seconds, note, source="agent", lab_wide=bool(lab_wide))
         except (KeyError, ValueError) as e:
             return "not watched: %s" % (e.args[0] if e.args else e)
-        return "watching %s (id %s%s); %s" % (v["rule"], v["id"], ", ends when %s is taken out"
-                                              % rt.shown_sample(v["device"]) if v.get("device") else "",
-                                              rt.alarms_reach())
+        return "watching %s (id %s%s); %s%s" % (v["rule"], v["id"], ", ends when %s is taken out"
+                                                % rt.shown_sample(v["device"]) if v.get("device") else "",
+                                                rt.alarms_reach(), "".join(" " + x for x in v.get("warnings") or []))
 
     @server.tool(annotations=READ, structured_output=False)
     def watches() -> str:

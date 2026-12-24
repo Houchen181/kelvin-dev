@@ -368,12 +368,13 @@ const lines = ["smu.compliance_I 100 µA → 1 nA (safe state)", "vna.power -10 
                "held where they are, nothing on them moves until you unlock: stage"];
 const api = async () => ({ hands_on: { by: "human (portal)" }, lines });
 """ + _scope(code, {"$": "$", "api": "api", "toast": "(t) => toasts.push(t)", "showHands": "() => {}",
-                    "pollState": "() => {}", "PANEL": "PANEL", "S": "{}"}, ["handsOn", "peopleText"]) + """
+                    "pollState": "() => {}", "PANEL": "PANEL", "S": "{}", "PROT": "{}"}, ["handsOn", "peopleText"]) + """
 await k.handsOn();
 console.log(JSON.stringify({ toast: toasts[0], other: k.peopleText("lockin.X and smu.V 1 V → 0 V, 2 s; e.g. 1.5 V") }));
 """)
-    # each setting by its label, its key beside it once (words.py's rule, 0.3.62: Jordan, F030)
-    assert out["toast"] == ("Locked: drives stay at safe until you unlock; smu Compliance (smu.compliance_I) 100 µA → "
+    # each setting by its label, its key beside it once (words.py's rule, 0.3.62: Jordan, F030); 0.3.63: never "until
+    # you unlock", as who unlocks is the server's to say (runtime.unlock_said)
+    assert out["toast"] == ("Locked: nothing moves away from safe; smu Compliance (smu.compliance_I) 100 µA → "
                             "1 nA (safe state); vna Power (vna.power) -10 dBm → -90 dBm (safe state); held where they "
                             "are, nothing on them moves until you unlock: stage")
     assert out["other"] == "lockin.X and smu Voltage (smu.V) 1 V → 0 V, 2 s; e.g. 1.5 V"   # one the panel doesn't show stays

@@ -71,6 +71,7 @@ def test_the_portal_asks_for_the_pin_before_anything_widens(tmp_path):
         r = client.post("/api/lab", json={"yaml": "lab: wide open\ninstruments: {}\n"}, headers=h)
         assert r.status_code == 403 and r.json()["pin"] and not (home / "lab.yaml").exists()
         assert client.post("/api/hands", json={"on": True}, headers=h).status_code == 200
+        rt.lab.config.hands_unlock = "owner"   # 0.3.63: the one who locked it unlocks it, unless the lab says owner
         r = client.post("/api/hands", json={"on": False}, headers=h)
         assert r.status_code == 403 and rt.hands is not None
         assert client.post("/api/hands", json={"on": False, "pin": "2468"}, headers=h).status_code == 200
@@ -78,7 +79,7 @@ def test_the_portal_asks_for_the_pin_before_anything_widens(tmp_path):
     events = [e["type"] for e in rt.gate.log.events()]
     assert "owner_pin" in events
     js = (__import__("labharness.web.app", fromlist=["STATIC"]).STATIC / "app.js").read_text(encoding="utf-8")
-    assert "function askPin(why, label)" in js and "data.pin && opts.body" in js
+    assert "function askPin(why, label, owner)" in js and "data.pin && opts.body" in js
 
 
 def test_marking_a_card_reviewed_and_lifting_a_protection_need_the_pin_too(tmp_path):

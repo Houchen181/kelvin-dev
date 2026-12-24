@@ -232,7 +232,8 @@ def test_lab_status_the_monitor_and_the_portal_agree_with_the_gate(tmp_path):
     magnet = next(i for i in state["instruments"] if i["name"] == "magnet")
     drives = {d["name"]: d for d in magnet["drives"]}
     assert magnet["state"] == "active" and magnet["active"] == 1 and drives["B"]["away"], magnet
-    assert any(line.startswith("magnet.B 0 T (B_actual 1.95 T") for line in rt.left_on()), rt.left_on()
+    # still coming down: lab_status now reads what the lab clock says is old (0.3.63, F071), which takes lab time
+    assert any(re.match(r"magnet\.B 0 T \(B_actual 1\.9\d* T", line) for line in rt.left_on()), rt.left_on()
 
 
 def test_the_monitor_takes_a_field_on_its_way_down_for_up(tmp_path):

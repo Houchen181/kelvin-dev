@@ -665,16 +665,22 @@ class Collector:
             return 0.0
 
     def _conditions(self, snapshot: Dict[str, Any]) -> List[Tuple[str, str]]:
+        from ..gate import AWAY, standings
         out = []
         for inst, values in snapshot.items():
             if not isinstance(values, dict):
                 continue
+            try:   # starred by each drive's standing, as "Also not at safe" and lab_status have it (gate.standing_in)
+                card = self.lab.instruments[inst].card
+                marks: Optional[Dict[str, str]] = {s.spec.name: s.state for s in standings(inst, card, values)}
+            except Exception:   # an instrument this lab no longer has: by its value alone
+                marks = None
             parts = []
             for name, v in values.items():
                 if _unread(v):
                     continue
                 key = "%s.%s" % (inst, name)
-                away = _away_from_safe(self._spec(key), v)
+                away = _away_from_safe(self._spec(key), v) if marks is None else marks.get(name) == AWAY
                 parts.append("%s %s%s" % (name, self._show(key, v), "*" if away else ""))
             out.append((inst, ", ".join(parts)))
         return out
@@ -722,11 +728,25 @@ class Collector:
                              self._show("%s.%s" % (inst, spec.readback), there))
 
     def _away(self, snapshot: Dict[str, Any]) -> List[str]:
+        """The drives away from safe at the start, by each one's standing as lab_status, the Lab panel and Bring to safe
+        have it (gate.standing_in): never a rate, nor a set point whose switch is off. "Also not at safe: tc.setpoint
+        1.6 K; magnet.rate 0.2 T/min" stood beside Bring to safe's "everything was at safe already" (Jordan,
+        2026-12-23). A run's instrument this lab no longer has is judged by its value alone."""
+        from ..gate import AWAY, standing_in
         out = []
         for inst, values in snapshot.items():
+            try:
+                card = self.lab.instruments[inst].card
+            except (AttributeError, KeyError, TypeError):
+                card = None
             for name, v in (values.items() if isinstance(values, dict) else []):
                 key = "%s.%s" % (inst, name)
                 spec = self._spec(key)
+                if card is not None and spec is not None and spec.is_drive and name in card.params:
+                    stands = standing_in(inst, card, spec, values)
+                    if stands is not None and stands.state == AWAY and not _unread(v):
+                        out.append("%s %s%s" % (key, self._show(key, v), self._reading_note(inst, spec, v, values)))
+                    continue
                 if _away_from_safe(spec, v, values):
                     out.append("%s %s%s" % (key, self._show(key, v), self._reading_note(inst, spec, v, values)))
         return out

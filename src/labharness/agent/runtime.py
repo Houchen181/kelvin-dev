@@ -36,6 +36,8 @@ from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
 from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
                     place_in, place_of, reading_away)
+from ..gate import AWAY, NOT_APPLIED, PACE, SAFE, UNKNOWN, standing_in, standings, switch_of as gate_switch_of
+from ..gate import _unreachable as gate_unreachable
 from ..instrument import briefly, ended_by
 from ..lab import Lab
 from ..lablock import HELD, LabLock
@@ -90,8 +92,9 @@ PANEL_FILE_S = 0.5     # how long the Lab panel's poll waits for its read of the
 PANEL_EVENTS = 200     # the record's latest events the Lab panel reads: a run's steps are one line of them
 PANEL_LINES = 25       # the lines its Activity shows (provenance.panel_lines: one per decision)
 # what the * on lab_status's values marks, said above them when one is starred
-STARS = ("a * below marks each setting away from its safe value, also one that acts on nothing now (a rate, a current "
-         "limit, a level whose output is off), and a set point's reading still away from safe")
+STARS = ("a * below marks what is away from safe, as the first line counts it: each setting that acts on the sample away "
+         "from its safe value, and a set point's reading still away from safe; (not applied) marks one set away from "
+         "safe whose switch is off. A rate, a range or a current limit is how a drive is applied, never marked")
 STUCK_S = 3.0          # an exchange (or a wait for an instrument's connection) this old: stop_run says what it waits for
 STOP_SETTLE_S = 0.35   # how long a Stop takes to end a wait on an instrument (adapters.STOP_SLICE_S and a margin)
 RESCUE_WAIT_S = 15.0   # how long Bring to safe waits for stopped work stuck on an instrument, then goes beside it
@@ -414,6 +417,7 @@ EVENT_WORDS: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "unmount": lambda e: "took the sample out",
     "protection": lambda e: "changed the protection of the mounted sample",
     "owner_pin": lambda e: "%s the lab owner's PIN" % ("set" if e.get("change") == "set" else "removed"),
+    "ask_owner": lambda e: "asked the lab owner%s" % (": %s" % e["what"] if e.get("what") else ""),
     "picam_locks_closed": lambda e: "closed what %s held of the camera" % (e.get("program") or "a program"),
     "reconnect_failed": lambda e: "could not connect %s again: %s" % (e.get("instrument"), e.get("error")),
     "report_failed": lambda e: "could not make the report of %s: %s" % (
@@ -1213,6 +1217,8 @@ class LabRuntime:
         lab.timing = self.timing
         self.gate = SafetyGate(lab, approver, self._new_log(lab.clock), envelope, operator="agent")
         self.gate.excitation_words = self._excitation_words   # the chain on record, said on an excitation's card
+        self.gate.unlock_said, self.gate.widen_said = self.unlock_said, self.widen_said   # who lifts them, named
+        self.session = hashlib.sha1(("%s %s" % (time.time(), id(self))).encode()).hexdigest()[:12]   # this run's
         self.engine = RunEngine(self.gate, self._store())
         self.engine.progress = self._on_progress
         self.lock = LabLock()   # one change at a time; each instrument's own lock for a reading (lablock.py)
@@ -1239,6 +1245,7 @@ class LabRuntime:
         self._status_at = 0.0
         self._status_lock = threading.Lock()   # a look at part of the lab merges what it read into _status
         self._looked: Dict[str, float] = {}        # when the Lab panel last read each instrument
+        self._looked_lab: Dict[str, float] = {}    # and by the lab clock (a simulated lab's runs ahead of the wall's)
         self._settings_at: Dict[str, float] = {}   # and its settings
         # the readings under way, each instrument's (what is read, since when, how long its card lets it take): a
         # reading that waits for one says what it waits for (an analyzer's sweep is not an instrument that won't answer)
@@ -1726,7 +1733,11 @@ class LabRuntime:
                     status[name] = kept
                     continue
                 looked = self._looked.get(name, 0.0)
-                if look_s and name not in fresh and now - looked < look_s and inst.changed_at <= looked:
+                # read lately by the lab clock too: a simulated wait of 2500 s between two looks a second apart left a
+                # field at 2 T in lab_status beside its own alarm's "at safe" and a get_value of 0 T (Tomás, F071)
+                lab_now = self._lab_now()
+                lately = lab_now is None or lab_now - self._looked_lab.get(name, lab_now) < look_s
+                if look_s and name not in fresh and now - looked < look_s and inst.changed_at <= looked and lately:
                     status[name] = kept   # read lately, and nothing sent to it since: what it read then
                     continue
                 hung = BUSES.text(bus)
@@ -1749,6 +1760,9 @@ class LabRuntime:
                         self._keep(name, values, "read")
                         status[name] = dict(kept, **values)   # a setting not read now: as it was read last
                         self._looked[name] = time.time()
+                        lab_now = self._lab_now()
+                        if lab_now is not None:
+                            self._looked_lab[name] = lab_now
                         if settings:
                             self._settings_at[name] = time.time()
                 if why is not None:
@@ -1765,6 +1779,13 @@ class LabRuntime:
                     self._status, self._status_held = merged, kept
         except Exception:
             pass
+
+    def _lab_now(self) -> Optional[float]:
+        """The lab clock now; None when it can't be read."""
+        try:
+            return float(self.lab.clock.now())
+        except Exception:
+            return None
 
     def _panel_refresh(self, fresh: List[str]) -> None:
         """The Lab panel's look at the instruments (_refresh), each instrument on a thread of its own (one at a time
@@ -2413,9 +2434,12 @@ class LabRuntime:
                                  "can widen limits or unlock Hands on the sample (Settings → Instruments → Lab owner's "
                                  "PIN sets one)")
                 elif self.roles is not None and self.roles.on:
+                    given = self.roles.all()
                     lines.append("lab roles: %s; anyone else is a trainee, whose yes an operator or the owner confirms"
-                                 % (", ".join("%s %s" % kv for kv in sorted(self.roles.all().items()))
-                                    or "none given now"))
+                                 % (", ".join("%s %s" % kv for kv in sorted(given.items())) or "none given now"))
+                    if "operator" not in given.values():   # said to the owner before students work unsupervised
+                        lines.append("no one is an operator: every trainee's yes waits for %s (give someone the "
+                                     "operator role in Settings → Instruments → Lab roles)" % self.owner_said())
             except Exception:   # never a reason the look at the lab fails
                 pass
             lines += self.monitor.lines()   # alarms on, and those that cleared before anyone said Got it
@@ -2428,9 +2452,10 @@ class LabRuntime:
                       % (after, " at %s" % at if at else "", " or press Bring to safe" if stop else "",
                          "of what it left on, " if stop else "", line)
                       for line in self.incident_lines()]
-            if self.hands:
-                lines.append("HANDS ON THE SAMPLE: %s; every drive stays at safe until a person unlocks it in the Lab "
-                             "panel" % words.hands_held(self.hands))
+            if self.hands:   # nothing moves away from safe (temperature and field stay as they are), and who unlocks
+                lines.append("HANDS ON THE SAMPLE: %s; sources, excitations, light and RF went to safe, temperature, "
+                             "field and positions stay as they are, and nothing moves away from safe until %s"
+                             % (words.hands_held(self.hands), self.unlock_said()))
             lines += self._protection_lines()
             unsure = [n for n, i in self.lab.instruments.items() if i.enabled and self.gate.unsure(i)]
             if unsure:
@@ -2438,7 +2463,7 @@ class LabRuntime:
                              "change on %s asks the person, auto mode included" % (", ".join(unsure),
                                                                                   "it" if len(unsure) == 1 else "them"))
             values = self._status_lines()
-            if detail or any(re.search(r"\*(,|$| \()", v) for v in values):   # explained where a value is starred
+            if detail or any(re.search(r"\*(,|$| \()", v) or " (not applied)" in v for v in values):   # where marked
                 lines.append(STARS)
             lines += values
             if self.lab.config.names:   # the lab's own names (its Special Measure channels): plans may use them
@@ -2457,80 +2482,60 @@ class LabRuntime:
         """lab_status's verdict, under the lab's name: what is away from safe now (_away_now), or that nothing is. A PI
         read the stars as the lab's state: a field still at 326 mT after Bring to safe had none (its set point was 0 T),
         while a set point whose heater was off and a rate were starred."""
-        away, unknown = self._away_now()
-        said = ("away from safe now: %s" % ", ".join(away)) if away else (
-            "nothing is away from safe now: no output reaches the sample, and no set point, field or position is away "
-            "from its safe value" + (" by what Kelvin could read" if unknown else ""))
+        away, idle, unknown = self._away_now()
+        if away:
+            said = "away from safe now: %s" % ", ".join(away)
+        else:   # never "no set point is away" above a starred one: a set point whose switch is off is said as such
+            said = ("nothing is away from safe now: no output reaches the sample, and no set point, field or position "
+                    "that acts on it is away from its safe value" + (" by what Kelvin could read" if unknown else ""))
+        if idle:
+            said += ("; set away from safe, not applied while its switch is off (switched on, it takes the sample "
+                     "there): %s" % ", ".join(idle))
+        try:   # an alarm on, said with the verdict it qualifies: a sample at 30 K under "nothing is away" (Sam)
+            on = len(self.monitor.active())
+        except Exception:
+            on = 0
+        if on:
+            said += "; %d alarm%s on (below)" % (on, "" if on == 1 else "s")
         return "%s%s" % (said, "; not known (not read now): %s" % ", ".join(unknown) if unknown else "")
 
-    def _away_now(self) -> Tuple[List[str], List[str]]:
-        """What is away from safe by the values lab_status just read (_status: nothing is asked again), as left_on says
-        it after a stop: each output that reaches the sample with its levels, then a field, a temperature, a position,
-        also one set to safe whose reading is still away (a field ramping down). Not how a drive is applied (a rate, a
-        range, a current limit), nor a level whose switch is off. And the drives it couldn't tell, by name: never
-        "nothing is on" for an instrument it didn't read."""
+    def _away_now(self) -> Tuple[List[str], List[str], List[str]]:
+        """What is away from safe by the values lab_status just read (_status: nothing is asked again), by each drive's
+        standing (gate.standing_in, as every view of the lab says it): each output that reaches the sample with its
+        levels, then a field, a temperature, a position, also one set to safe whose reading is still away (a field
+        ramping down). Not how a drive is applied (a rate, a range, a current limit). (away, set away from safe but not
+        applied now: their switch is off, the drives it couldn't tell, by name: never "nothing is on" for an instrument
+        it didn't read). An instrument a run has is judged by its latest values, said as such: one its script set to
+        250 mV with its output on was "not known" under "no output reaches the sample" (Alex, 2026-12-23)."""
         away: List[str] = []
+        idle: List[str] = []
         unknown: List[str] = []
         with self._status_lock:
             status = dict(self._status)
-            held = set(self._status_held)
+            held = dict(self._status_held)
         for name, inst in sorted(self.lab.instruments.items(),
                                  key=lambda kv: not protection.applies_to_sample(kv[1].card)):
             if not inst.enabled or not inst.card.drives:
                 continue
-            if name in held:   # not read now (a run's, its bus busy or hung): its kept values may predate the run's
-                unknown.append(name)   # setup (an output kept off that the run switched on): never an all-clear
-                continue
             values = status.get(name) or {}
-            hows = {n for p in inst.card.drives for n in (p.rate_param, p.range_param, p.autorange_param,
-                                                          p.current_limit) if n}
-            told: List[str] = []   # those of its drives that tell where it is
-            unread: List[str] = []
-            for spec in inst.card.drives:
-                if spec.name in hows or spec.type in ("str", "trace", "image") or \
-                        (spec.get_cmd is None and spec.name not in values):
-                    continue
-                told.append(spec.name)
-                v = values.get(spec.name)
-                if v is None or isinstance(v, str) and v.startswith("ERROR"):
-                    unread.append("%s.%s" % (name, spec.name))
-                    continue
-                there = values.get(spec.readback) if spec.readback and spec.ramp == "instrument" else None
-                bad = there is None or isinstance(there, str) and there.startswith("ERROR")
-                where = place_of("%s.%s" % (name, spec.name), spec, v, None if bad else there,
-                                 "not read now" if bad else "")   # the gate's one rule (gate.Place)
-                try:
-                    if not where.away():
-                        continue
-                    if not where.known and where.lagging():   # set to safe, its reading not read now: not known
-                        unread.append("%s.%s" % (name, spec.readback))
-                        continue
-                    switch = self.gate._switch_of(inst, spec)
-                    state = values.get(switch.name) if switch is not None else None
-                    if state is not None and not (isinstance(state, str) and state.startswith("ERROR")) and \
-                            switch.distance(state) == 0:
-                        continue   # its switch is off: it doesn't reach the sample (one not read: it may)
-                except (TypeError, ValueError):
-                    unread.append("%s.%s" % (name, spec.name))
-                    continue
-                notes = []
-                if spec.readback and spec.readback in values and spec.readback in inst.card.params:
-                    reading = values[spec.readback]
-                    if not (isinstance(reading, str) and reading.startswith("ERROR")):
-                        notes.append("%s %s" % (spec.readback, inst.card.params[spec.readback].show(reading)))
-                # a field at a rate of 0 can't come down, said as left_on says it: Bring to safe closes its card
-                rate = values.get(spec.rate_param) if spec.readback and spec.rate_param else None
-                stuck = self.gate._no_rate(inst, spec, rate) if rate is not None else None
-                if stuck:
-                    notes.append(stuck)
-                away.append("%s.%s %s%s" % (name, spec.name, spec.show(v),
-                                            " (%s)" % "; ".join(notes) if notes else ""))
+            told = [s for s in standings(name, inst.card, values) if s.state != PACE]
+            if name in held:   # not read now (a run's, its bus busy or hung): its latest values, never an all-clear
+                latest = [s.said() for s in told if s.state == AWAY]
+                if latest:
+                    away.append("%s (by its latest values: %s)" % (", ".join(latest), held[name]))
+                else:
+                    unknown.append(name)
+                continue
+            unread = ["%s.%s" % (name, s.spec.readback) if s.value is not None and s.spec.readback else s.key
+                      for s in told if s.state == UNKNOWN]
+            away += [s.said() for s in told if s.state == AWAY]
+            idle += [s.said() for s in told if s.state == NOT_APPLIED and s.armed]   # a level is parked as it goes on
             unknown += [name] if told and len(unread) == len(told) else unread   # none read: the instrument, once
         for name in list(self.lab.switched_off) + list(self.lab.unavailable):   # Kelvin sends them nothing
             inst = self.lab.instruments.get(name)
             if inst is not None and inst.card.drives and name not in unknown:
                 unknown.append(name)
-        return away, unknown
+        return away, idle, unknown
 
     def _programs_here(self) -> List[str]:
         """Makers' programs on this computer that Kelvin drives as instruments, not yet in the lab: told once to each
@@ -2580,9 +2585,14 @@ class LabRuntime:
             if name not in self.lab.instruments:
                 lines.append("%s: in the lab config (lab.yaml), but %s; tell the person" % (name, why))
         lines += self._taken_out_lines()
+        cannot = {}   # the lab watches whose action needs an instrument that is disconnected: they can't act
+        for w in self.monitor.list():
+            for i in w.get("cannot_act") or []:
+                cannot.setdefault(i, []).append("%s → %s" % (w["rule"], ", ".join(w["then"])))
         for name in self.lab.switched_off:
             lines.append("%s: disconnected from Kelvin in the Lab panel, so Kelvin sends it nothing "
-                         "(ask_to_switch_on asks the person)" % name)
+                         "(ask_to_switch_on asks the person)%s" % (name, "; this lab watch can't act meanwhile: %s"
+                                                                   % "; ".join(cannot[name]) if name in cannot else ""))
         for name, why in self.lab.unavailable.items():
             if why.startswith("set aside"):   # its lab.yaml entry has a problem: the person's to fix, not a reconnect
                 lines.append("%s: %s; tell the person" % (name, why))
@@ -2595,8 +2605,11 @@ class LabRuntime:
             card = self.lab.instruments[name].card
             held = self._status_held.get(name)   # not read now: its latest values, each with how old it is
             kept = self._kept(name) if held else {}
-            # a set point's reading still away from safe is starred too: "B 0 T, B_actual 326.3 mT" had no star at all
+            # a set point's reading still away from safe is starred too: "B 0 T, B_actual 326.3 mT" had no star at all.
+            # Marked by each drive's standing, as the verdict counts it (gate.standing_in): a 30 K set point with its
+            # heater off was starred under "nothing is away from safe" (Sam, 2026-12-23)
             ramps = {s.readback: s for s in card.drives if s.readback and s.ramp == "instrument"}
+            marks = {s.spec.name: s.state for s in standings(name, card, values)}
             parts = []
             for pname, v in values.items():
                 spec = card.params.get(pname)
@@ -2605,8 +2618,11 @@ class LabRuntime:
                 if isinstance(v, str) and v.startswith("ERROR"):
                     parts.append("%s ERROR" % pname)
                     continue
-                star = spec.is_drive and spec.distance(v) > 0 or pname in ramps and reading_away(ramps[pname], v)
-                parts.append("%s %s%s%s" % (pname, spec.show(v), "*" if star else "",
+                # a set point at safe whose reading lags is away by its reading, which carries the star
+                star = marks.get(pname) == AWAY and spec.distance(v) > 0 or pname in ramps and \
+                    marks.get(ramps[pname].name) == AWAY and reading_away(ramps[pname], v)
+                parts.append("%s %s%s%s" % (pname, spec.show(v), "*" if star else " (not applied)"
+                                            if marks.get(pname) == NOT_APPLIED else "",
                                             " (%s %s ago)" % (kept[pname][2], _dur(time.time() - kept[pname][1]))
                                             if pname in kept else ""))
             if held:
@@ -3105,6 +3121,8 @@ class LabRuntime:
         # under the lock decline_all takes), so no card shows after a Stop. The other way round, a card added between
         # the two (behind the queue's lock, a moment on a slow share) stayed open after the Stop, holding the lab.
         # Who stopped is said with what it stopped (stop_said): stop_run's Stop read "a person pressed Stop" (Alex)
+        # whether it stops anything: one that stopped nothing leaves no "AFTER THE STOP" notice (Tomás, F347)
+        worked = self.lock.owner()[0] is not None or self.running_now() is not None or self.gate.going_to_safe()
         self._press_stop(by)
         decline_all = getattr(self.approver, "decline_all", None)
         declined = decline_all("stop button") if decline_all else 0
@@ -3126,7 +3144,8 @@ class LabRuntime:
         except Exception:   # the stop went out all the same; a record that can't be written has its own alarm
             pass
         if report:
-            threading.Thread(target=self._after_stop, args=(by, self.gate.stop_generation), daemon=True,
+            threading.Thread(target=self._after_stop, args=(by, self.gate.stop_generation,
+                                                            worked or stopping or bool(declined)), daemon=True,
                              name="kelvin-after-stop").start()
         return declined
 
@@ -5617,7 +5636,9 @@ class LabRuntime:
         stay as they are. Measuring still works. Waits HANDS_WAIT_S for a stopped plan to finish its own safe-stop
         steps (a magnet's ramp down can take half an hour); past that it says so, and the rest goes to safe in the
         background as soon as the stopped work has ended, unless a person has unlocked meanwhile."""
-        hands = {"by": by, "since": datetime.now().isoformat(timespec="seconds")}
+        # who locked it, for who may unlock it (may_unlock): the account signed in, else this Kelvin run's session
+        hands = {"by": by, "since": datetime.now().isoformat(timespec="seconds"), "account": self.user or None,
+                 "session": self.session}
         self.hands = hands
         self.lab.hands_on = self.hands   # at once: nothing moves away from safe from here on, even before the stop lands
         self.stop(by, report=False)
@@ -5686,7 +5707,8 @@ class LabRuntime:
                          "temperature or field): %s%s" % (", ".join(kept), "; still away from safe among them: %s"
                                                           % ", ".join(still) if still else ""))
         if held:
-            lines.append("held where they are, nothing on them moves until you unlock: %s" % ", ".join(held))
+            lines.append("held where they are, nothing on them moves until %s: %s" % (self.unlock_said(),
+                                                                                      ", ".join(held)))
         self.gate.log.write("hands_on", by=by, steps=lines, beside=beside or None)
         if not beside:
             self._look_after(started)
@@ -5709,17 +5731,102 @@ class LabRuntime:
         return self.pin_set()
 
     def owner_check(self, pin: Any) -> None:
-        """PermissionError (why, in words) unless no owner's PIN is set or this is it (accounts.OwnerPin)."""
+        """PermissionError (why, in words, naming the owner: owner_refusal) unless no owner's PIN is set or this is
+        it (accounts.OwnerPin)."""
         why = self.owner.check(pin) if self.owner is not None else None
         if why:
-            raise PermissionError(why)
+            raise PermissionError(self.owner_refusal(why))
+
+    def owner_refusal(self, why: str) -> str:
+        """A refusal for want of the lab owner's PIN, naming the owner from the lab's roles and what to do without it
+        (accounts.pin_refusal): "this needs the lab owner's PIN" named nobody (Jordan, Mei, Kenji, 2026-12-23)."""
+        from ..accounts import pin_refusal
+        return pin_refusal(why, self.roles) or why
+
+    def owner_said(self) -> str:
+        """The lab owner by name where the roles name one ("Prof. Adeyemi, the lab's owner"), else "the lab owner"."""
+        from ..accounts import owner_named
+        return owner_named(self.roles)
+
+    session = ""   # this Kelvin run's own (set as it starts): without accounts, who locked Hands on is this session
+
+    def may_unlock(self, by: str) -> bool:
+        """Whether this person may unlock Hands on the sample without the lab owner's PIN: no PIN is set, or the lab
+        config's hands_unlock is locker (its default, the owner's decision 2026-12-23) and this is who locked it: the
+        same signed-in person, or without accounts the same channel (the portal, a phone by its name) in this Kelvin
+        run. A trainee who locked the lab in one click could never undo it (Jordan, Mei, Wei, 2026-12-23)."""
+        if not self.pin_set():
+            return True
+        hands = self.hands or {}
+        if getattr(self.lab.config, "hands_unlock", "locker") != "locker" or not hands:
+            return False
+        if hands.get("account") or self.user:
+            return bool(self.user) and str(hands.get("account") or "").lower() == str(self.user).lower()
+        return bool(self.session) and hands.get("session") == self.session and hands.get("by") == by
+
+    def unlock_said(self) -> str:
+        """Who may unlock Hands on the sample, in one clause, as every refusal, lab_status, Hands on's reply and the
+        portal's confirm before locking say it (decided by the lab's owner, 2026-12-23): "Jordan Lee, who locked it,
+        unlocks it in the Lab panel; anyone else needs the lab owner's PIN (ask Prof. Adeyemi, the lab's owner)".
+        With no lock held, what the rule will be for whoever locks it."""
+        if not self.pin_set():
+            return "anyone unlocks it in the Lab panel (no lab owner's PIN is set)"
+        owner = self.owner_said()
+        if getattr(self.lab.config, "hands_unlock", "locker") != "locker":
+            return "the lab owner's PIN unlocks it in the Lab panel (ask %s)" % owner
+        hands = self.hands or {}
+        by = str(hands.get("by") or "")
+        where = by[len("human ("):-1] if by.startswith("human (") and by.endswith(")") else "the portal"
+        if not hands:
+            lead = "whoever locks it unlocks it in the Lab panel"
+        elif hands.get("account"):
+            lead = "%s, who locked it, unlocks it in the Lab panel" % hands["account"]
+        else:   # no accounts: the same channel, in this Kelvin run (may_unlock)
+            lead = "whoever locked it (from %s, since Kelvin started) unlocks it in the Lab panel" % (
+                "this computer's portal" if where == "portal" else where)
+        return "%s; anyone else needs the lab owner's PIN (ask %s)" % (lead, owner)
+
+    def widen_said(self) -> str:
+        """Who widens the lab's limits, in words naming them, for the gate's limit refusal: "a person" sent an
+        operator to Limits…, which then asked for a PIN nobody named (Kenji, Lucas, 2026-12-23)."""
+        where = "with Limits… in Lab → Set up…"
+        if not self.pin_set():
+            return "a person changes them %s" % where
+        owner = self.owner_said()
+        if self.roles is not None and self.roles.on:
+            from ..accounts import closed, operators_named
+            return "%s changes them %s, with the lab owner's PIN (ask %s)" % (closed(operators_named(self.roles)),
+                                                                               where, owner)
+        return "they change %s, with the lab owner's PIN (ask %s)" % (where, owner)
+
+    def ask_owner(self, what: str, by: str) -> str:
+        """A person asks the lab owner for what needs them (unlocking Hands on the sample, widening a limit, auto
+        mode): to the owner wherever they hear of safety changes, and the app's list. Changes nothing."""
+        who = "%s (%s)" % (self.user, words.who(by)) if self.user else words.who(by)
+        text = "%s asks the lab owner: %s" % (who, str(what or "something that needs the owner")[:300])
+        self.gate.log.write("ask_owner", by=by, account=self.user, what=str(what or "")[:300])
+        try:
+            self.notifier.tell_owner("%s: %s" % (self.lab.config.name, text[:180]), text)
+        except Exception:   # asking never fails the person: the record has it
+            pass
+        return "asked %s" % self.owner_said()
 
     def hands_off(self, by: str, pin: Any = None) -> List[str]:
         """The person is done with the sample: drives may move again (each still within limits and approvals).
         The mounted device's caps are written into the instruments again, in case one was replaced or reset. With
-        an owner's PIN set, only with it (PermissionError). Two flags: no lab lock, so it never waits behind a run (the
-        caps wait for Kelvin to be idle, as always)."""
-        self.owner_check(pin)
+        an owner's PIN set, only with it (PermissionError), unless this person locked it and the lab lets them unlock
+        it (may_unlock). Two flags: no lab lock, so it never waits behind a run (the caps wait for Kelvin to be idle,
+        as always)."""
+        if not self.may_unlock(by):
+            try:
+                self.owner_check(pin)
+            except PermissionError as e:   # who else may, said with it: the person who locked it
+                hands = self.hands or {}
+                other = "" if getattr(self.lab.config, "hands_unlock", "locker") != "locker" or not hands else (
+                    "; %s, who locked it, unlocks it without the PIN when signed in" % hands["account"]
+                    if hands.get("account") else "; whoever locked it unlocks it without the PIN from where they "
+                    "locked it, until Kelvin restarts")
+                raise PermissionError("%s%s" % (e, other)) from None
         changed = (self.hands or {}).get("changed") or []
         self.hands = None
         self.lab.hands_on = None
@@ -5817,7 +5924,19 @@ class LabRuntime:
         operator's or the owner's (accounts.LabRoles)."""
         if self.role() == "trainee":
             from ..accounts import RoleRefused, trainee_refusal
-            raise RoleRefused(trainee_refusal(what))
+            raise RoleRefused(trainee_refusal(what, self.roles))
+
+    def terminal_refusal(self) -> Optional[str]:
+        """Why this person may not open the portal's Terminal, or None. Its shell runs past the gate and the roles, so
+        with the lab's roles it is for operators and the owner unless the lab config says `terminal: everyone`
+        (decided by the lab's owner, 2026-12-23: Prof. Adeyemi's unsupervised students had a shell past every rule)."""
+        if getattr(self.lab.config, "terminal", "operators") == "everyone" or self.role() != "trainee":
+            return None
+        from ..accounts import closed, operators_named
+        who = closed(operators_named(self.roles))
+        return ("The Terminal is for operators and the lab owner here: its shell runs past Kelvin's safety gate and "
+                "the lab roles. %s%s opens it (the lab config's terminal: everyone lets trainees too)"
+                % (who[0].upper(), who[1:]))
 
     def vouched(self, approver: Any = None, pin: Any = None) -> Optional[Dict[str, Any]]:
         """None when the person's own yes counts (no roles, an operator or the owner). For a trainee: who confirms
@@ -6302,8 +6421,11 @@ class LabRuntime:
         if problems:
             return "not added: " + "; ".join(problems[:5])
         item = self._queue_put(text, position, note, by, then_pause)
-        return "added %s %s as #%d of %d" % (item.kind, item.name, self.queue.items.index(item) + 1,
-                                             len(self.queue.items))   # the whole queue: queue_show
+        held = self._refused_now([item])   # as Add to sequence says it (F045)
+        return "added %s %s as #%d of %d%s" % (item.kind, item.name, self.queue.items.index(item) + 1,
+                                               len(self.queue.items),   # the whole queue: queue_show
+                                               "; it would be refused now: %s. It is checked again as it starts"
+                                               % "; ".join(held[:3]) if held else "")
 
     def _queue_put(self, text: str, position: Optional[int], note: str, by: str, then_pause: bool = False,
                    library: Optional[str] = None, marks: Optional[Dict[str, Any]] = None) -> Item:
@@ -8149,6 +8271,29 @@ class LabRuntime:
         saved = self.scan_save(parts, base_id, by)
         return dict(self.library_run(saved["entry"]["id"], at_end=at_end, by=by), entry=saved["entry"])
 
+    def _refused_now(self, items: List[Item]) -> List[str]:
+        """What of these queue items the lock on the lab would refuse if they started now, as Run refuses them: each
+        drive they set away from safe under Hands on the sample (or a stage it holds still). Reads nothing. Add to
+        sequence once took a scan the lock refused at Run, and said nothing (Jordan, F045)."""
+        if not self.hands and not getattr(self.lab, "protection_lost", None):
+            return []
+        try:
+            drives = self._queue_drives(items, aborts=False)
+        except Exception:   # never a reason an item isn't added: the queue checks it as it starts
+            return []
+        out: List[str] = []
+        for key, values in drives.items():
+            try:
+                inst, spec = self.lab.resolve(key)
+                away = [v for v in values if spec.distance(spec.coerce(v)) > 0]
+            except Exception:
+                continue
+            why = (self.gate._held_still(inst, key) or self.gate._hands_problem(key)) if away else None
+            if why and why not in out:
+                out.append(why)
+        from ..gate import fold_refusals
+        return fold_refusals(out)
+
     def queue_run_now(self, texts: List[str], at_end: bool = False, by: str = "human",
                       notes: Iterable[str] = (), restores: bool = False,
                       library: Optional[str] = None, at: Optional[int] = None) -> Dict[str, Any]:
@@ -8225,6 +8370,11 @@ class LabRuntime:
                         q.name, q.name_kept = set_aside, True
                         q.save()
                 raise ValueError(said)
+        if at_end:   # what Run would refuse now is said as it goes in, never only when the queue gets to it (F045)
+            held = self._refused_now(added)
+            if held:
+                said += ("; it would be refused now: %s. It waits in the queue, and is checked again as it starts"
+                         % "; ".join(held[:3]))
         return {"queue": self.queue_view(), "message": "\n".join(list(notes) + [said])}
 
     def lab_now(self, names: Iterable[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
@@ -9166,6 +9316,10 @@ class LabRuntime:
             values = status.get(name, {})
             readings, drives, settings = [], [], []
             errors = away = 0
+            # by each drive's standing, as lab_status, Bring to safe and the reports have it (gate.standing_in): a field
+            # set to 0 T still at 1.95 T showed here as safe (review of 0.3.61), and a magnet's rate as away beside
+            # Bring to safe's "everything was at safe already" (Jordan, 2026-12-23)
+            marks = {s.spec.name: s for s in standings(name, card, values)}
             for pname, value in values.items():
                 spec = card.params.get(pname)
                 if spec is None:   # read before the lab was loaded again with another card for it
@@ -9175,20 +9329,14 @@ class LabRuntime:
                 item = {"name": pname, "label": spec.title, "value": "no response" if bad else spec.show(value),
                         "error": bad}
                 if spec.is_drive:
-                    # by its place (gate.Place), as lab_status and the gate have it: a field set to 0 T still at 1.95 T
-                    # showed here as safe, the magnet "safe", while the gate refused a warm-up (review of 0.3.61)
-                    try:
-                        off_safe = not bad and value is not None and \
-                            place_in("%s.%s" % (name, pname), spec, values).away()
-                    except (TypeError, ValueError):
-                        off_safe = False
-                    applied = True
-                    if spec.applies_when:  # e.g. a voltage only reaches the sample while the output is on
-                        switch, gspec = values.get(spec.applies_when), card.params[spec.applies_when]
-                        applied = switch is not None and not isinstance(switch, str) and gspec.distance(switch) > 0
-                        item["switch"] = gspec.title
-                    item["away"] = off_safe and applied
-                    item["armed"] = off_safe and not applied
+                    mark = marks.get(pname)
+                    state = mark.state if mark is not None else None
+                    switch = gate_switch_of(card, spec)
+                    if switch is not None:  # e.g. a voltage only reaches the sample while the output is on
+                        item["switch"] = switch.title
+                    item["away"] = state == AWAY
+                    item["armed"] = state == NOT_APPLIED
+                    item["pace"] = state == PACE   # how a drive is applied (a rate, a current limit): never away
                     item["safe"] = spec.show(spec.safe)
                     away += item["away"]
                     drives.append(item)
@@ -9368,6 +9516,25 @@ class LabRuntime:
         self.gate.log.write("instrument_renamed", by=by, instrument=new, was=old, followed=followed or None,
                             experiments=named or None)
         return lines
+
+    def switch_off_said(self, name: str) -> str:
+        """What switching an instrument's connection off does, asked before it goes (the owner's decision, 2026-12-23):
+        it disconnects Kelvin from it, not its power, and names each lab watch whose action needs it, which can't act
+        meanwhile, and each watch that reads it, which isn't read. One click once disconnected a laser a lab watch
+        would switch off, the watch still listed as active (Jordan, 2026-12-23)."""
+        out = ["Disconnect %s from Kelvin? Kelvin then sends it nothing (no command, reading, health check or going to "
+               "safe) until a person switches it on again. This is Kelvin's connection, not the instrument's power: "
+               "its outputs stay as they are." % name]
+        acts = [w for w in self.monitor.list() if any(t.split(".")[0] == name for t in w.get("then") or [])]
+        if acts:
+            out.append("%s can't act while it is disconnected: %s." % (
+                "The lab watch that switches %s off" % name if len(acts) == 1 else
+                "The lab watches that switch %s off" % name,
+                "; ".join("%s → %s" % (w["rule"], ", ".join(w["then"])) for w in acts)))
+        reads = [w["rule"] for w in self.monitor.list() if w["key"].split(".")[0] == name]
+        if reads:
+            out.append("Not read meanwhile, so it raises no alarm: %s." % "; ".join(reads))
+        return " ".join(out)
 
     def switch_instrument(self, name: str, on: bool, by: str) -> None:
         """A person switches an instrument on or off for this lab (Lab panel). Off: Kelvin sends it nothing at all
@@ -13676,8 +13843,8 @@ class LabRuntime:
         from .. import collection as coll
         c = self.collection
         if c is None:
-            return ("the instrument collection is not switched on in this Kelvin (Settings, Instruments), so its "
-                    "experiments are not available here")
+            return ("the instrument collection is not switched on in this Kelvin, so its experiments are not available "
+                    "here; anyone at this computer switches it on in Settings, Instruments (no PIN needed)")
         if not c.index():
             return "Kelvin has no copy of the instrument collection yet; it fetches one when it can reach GitHub"
         if not experiment:
@@ -14291,6 +14458,9 @@ class LabRuntime:
             raise KeyError("%r is not a parameter in this lab" % key)
         if not spec.numeric or spec.get_cmd is None:
             raise ValueError("%s is not a numeric reading, so it has no range to watch" % key)
+        above, below = self._watch_edge(spec, above, "above"), self._watch_edge(spec, below, "below")
+        if above is None and below is None:
+            raise ValueError("give above, below or both, in %s" % (spec.unit or "its units"))
         device = "" if lab_wide else str((self.mounted or {}).get("device_name") or "")
         w = self.monitor.add(Watch(key, above, below, max(0.0, float(for_s)), 10.0, [], False, source, note[:200],
                                    device=device))
@@ -14303,7 +14473,65 @@ class LabRuntime:
         view = next(v for v in self.monitor.list() if v["id"] == w.id)
         self.gate.log.write("watch", by=source, change="added", watch=w.id, rule=view["rule"], device=device or None,
                             whose=whose)
+        view["warnings"] = self._watch_sense(key, spec, above, below)
+        now = self._latest_of(key)
+        view["said"] = "Watching %s%s.%s" % (view["rule"], " (it reads %s now)" % spec.show(now) if now is not None
+                                            else "", "".join(" " + x for x in view["warnings"]))
         return view
+
+    @staticmethod
+    def _watch_edge(spec: ParamSpec, value: Any, which: str) -> Optional[float]:
+        """A watch's threshold in its reading's unit: a number, or a number with its unit or an SI prefix of it ("10
+        mV" for a reading in V: cards.in_unit). The watch form took "1" with no unit shown (Jordan, F266)."""
+        if value is None or isinstance(value, str) and not value.strip():
+            return None
+        if isinstance(value, bool):
+            raise ValueError("%s must be a number" % which)
+        if isinstance(value, (int, float)):
+            return float(value)
+        text = str(value).strip()
+        try:
+            return float(text)
+        except ValueError:
+            pass
+        from ..cards import in_unit
+        got = in_unit(text, spec.unit or "")
+        if got is None:
+            raise ValueError("%s %r isn't a number%s" % (which, text, " in %s" % spec.unit if spec.unit else ""))
+        return got
+
+    def _latest_of(self, key: str) -> Any:
+        """The latest value Kelvin has of a reading (no instrument is asked), or None."""
+        instr, _, param = key.partition(".")
+        v = (self._status.get(instr) or {}).get(param)
+        if v is None:
+            got = self._kept(instr).get(param)
+            v = got[0] if got else None
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+    def _watch_sense(self, key: str, spec: ParamSpec, above: Optional[float], below: Optional[float]) -> List[str]:
+        """Why a watch's threshold may never be crossed, in words: beyond the readings its card calls plausible, or at
+        or past the full scale of its instrument's range in the same unit (a lock-in's sensitivity), where a reading
+        overloads. "lockin.R above 1 V" on a lock-in at 1 V full scale went in with "Watching lockin.R." (Jordan,
+        F266). Nothing is read: the latest values Kelvin has."""
+        out = []
+        lo, hi = spec.plausible if getattr(spec, "plausible", None) else (None, None)
+        if above is not None and hi is not None and above >= hi:
+            out.append("It can never go above %s: %s reads at most %s." % (spec.show(above), key, spec.show(hi)))
+        if below is not None and lo is not None and below <= lo:
+            out.append("It can never go below %s: %s reads at least %s." % (spec.show(below), key, spec.show(lo)))
+        instr = key.split(".")[0]
+        inst = self.lab.instruments.get(instr)
+        if inst is not None and above is not None and spec.unit:
+            for other in inst.card.params.values():
+                if other.is_drive or other.set_cmd is None or other.unit != spec.unit or \
+                        not re.search(r"sens|range|scale", other.name, re.I):
+                    continue
+                full = self._latest_of("%s.%s" % (instr, other.name))
+                if full is not None and full > 0 and abs(above) >= full:
+                    out.append("%s.%s is %s, its full scale: a reading there overloads, so this may never fire."
+                               % (instr, other.name, other.show(full)))
+        return out
 
     def remove_watch(self, watch_id: str, source: str = "person") -> None:
         w = self.monitor.remove(watch_id, source, why="the watch was removed by %s" % source)   # lab config's: there
@@ -14701,19 +14929,36 @@ class LabRuntime:
             except Exception:   # never the end of watching
                 pass
 
-    def _away(self, inst: Any, specs: Iterable[ParamSpec]) -> List[str]:
+    def _away(self, inst: Any, specs: Iterable[ParamSpec], said: bool = False) -> List[str]:
         """These drives of an instrument that are away from safe now, as read, by their place (gate.Place): ["smu.V
         1 V", "magnet.B 0 T (magnet.B_actual 1.5 T)", ...]. A restart's card once left out a field set to 0 T that
-        was still ramping down, while lab_status called it away (review of 0.3.61)."""
+        was still ramping down, while lab_status called it away (review of 0.3.61). said: for what people read, only
+        those that stand away as every view says it (_stands_away); without, every one for a decision."""
         out = []
         for spec in specs:
             try:
                 where = self.gate.place(inst, spec)   # None set: not set since Kelvin connected, no read-back
                 if where.set is not None and not isinstance(where.set, str) and where.away():
+                    if said and not self._stands_away(inst, spec, where):
+                        continue
                     out.append(where.said())
             except Exception:
                 continue
         return out
+
+    def _stands_away(self, inst: Any, spec: ParamSpec, where: Any) -> bool:
+        """Whether a drive away from safe by its place stands away as the lab's views say it (gate.standing_in): not
+        a rate or a current limit, nor a set point whose switch is off (a cryostat at base with its heater off)."""
+        values = {spec.name: where.set}
+        if where.reading is not None and spec.readback:
+            values[spec.readback] = where.reading
+        elif spec.readback and gate_unreachable(spec):
+            values[spec.readback] = inst.read(spec.readback)
+        switch = gate_switch_of(inst.card, spec)
+        if switch is not None:
+            values[switch.name] = self.gate._current(inst, switch)
+        stands = standing_in(inst.name, inst.card, spec, values)
+        return stands is None or stands.state in (AWAY, UNKNOWN) or stands.state == NOT_APPLIED and stands.armed
 
     def _outputs_on(self) -> Dict[str, List[str]]:
         """What applies something to the sample now (a source, an excitation, light, RF; not temperature, field or
@@ -14739,7 +14984,8 @@ class LabRuntime:
         self._look_after(started)
         return lines
 
-    def left_on(self, look: bool = False, names: Optional[Iterable[str]] = None) -> List[str]:
+    def left_on(self, look: bool = False, names: Optional[Iterable[str]] = None,
+                idle: Optional[List[str]] = None) -> List[str]:
         """What is away from safe now, read from the instruments, in words: what a stop left on (a stop once left a
         laser emitting 6 mW with its shutter open, and a magnet at -2.5 T, and nothing said so). Each output that
         reaches the sample with its levels, and temperature, field and the like, a set point with its reading: one set
@@ -14748,7 +14994,8 @@ class LabRuntime:
         a drive is applied (its rate, range, current limit). What reaches the sample comes first. The caller holds the
         lock; look: it doesn't, and each instrument is only looked at (Lab.snapshot's looks: one that isn't answering
         now is named, not waited for, and none waits behind other work that has its connection). names: only these
-        instruments."""
+        instruments. idle: gets each drive set away from safe whose switch is off (gate.standing_in's NOT_APPLIED), for
+        an account that says what it left (Bring to safe)."""
         from ..instrument import patience
         from ..lab import LOOK_S, not_now
         out: List[str] = []
@@ -14759,18 +15006,18 @@ class LabRuntime:
             if not inst.enabled or only is not None and name not in only:
                 continue
             if not look:
-                out += self._left_on_of(name, inst)
+                out += self._left_on_of(name, inst, idle=idle)
                 continue
             why = (not_now(inst) or self.lab._bus_held(inst, quiet)) if inst.card.drives else None
             if why:
                 out.append("%s couldn't be read (%s)" % (name, why))
                 continue
             with patience(LOOK_S):
-                out += self._left_on_of(name, inst, look=True, quiet=quiet)
+                out += self._left_on_of(name, inst, look=True, quiet=quiet, idle=idle)
         return out
 
     def _left_on_of(self, name: str, inst: Any, look: bool = False,
-                    quiet: Optional[Dict[str, str]] = None) -> List[str]:
+                    quiet: Optional[Dict[str, str]] = None, idle: Optional[List[str]] = None) -> List[str]:
         """What of one instrument is away from safe now, as left_on says it. look: a drive that couldn't be read now
         (the call a Stop left in its driver still there, its connection busy) is said as such, as it may be on: a
         report of "nothing is left on" never stands for one Kelvin didn't read."""
@@ -14795,6 +15042,21 @@ class LabRuntime:
                     continue
                 switch = self.gate._switch_of(inst, spec)
                 state = self.gate._current(inst, switch) if switch is not None else None
+                # the one standing of the drive (gate.standing_in), as lab_status and the Lab panel say it
+                values = {spec.name: v}
+                if there is not None:
+                    values[spec.readback] = there
+                if switch is not None and state is not None:
+                    values[switch.name] = state
+                stands = standing_in(name, inst.card, spec, values)
+                if stands.state == NOT_APPLIED:   # its switch is off: it doesn't reach the sample
+                    if idle is not None and stands.armed:   # "tc.setpoint 30 K (tc.heater_range off; T_sample ...)"
+                        idle.append(stands.said().replace(" (not applied: ", " (", 1)[:-1] + (
+                            "; its safe %s can't be reached)" % spec.show(spec.safe) if gate_unreachable(spec)
+                            else ")"))
+                    continue
+                if stands.state == SAFE:   # a cryostat at base with its heater off
+                    continue
             except Exception as e:
                 if look:
                     out.append("%s.%s couldn't be read now (%s)" % (
@@ -14833,10 +15095,12 @@ class LabRuntime:
             out.append(text + (" (%s)" % "; ".join(notes) if notes else ""))
         return out
 
-    def _after_stop(self, by: str, gen: int) -> None:
+    def _after_stop(self, by: str, gen: int, worked: bool = True) -> None:
         """Once the work a person's Stop ended has finished its safe-stop steps, say what is left on: in the record,
         as a notice, and on a card above the chat with Bring to safe (unless the restart's card is showing). A later
-        stop says it instead. Never raises: lab_status says what is on anyway."""
+        stop says it instead. worked: False for a Stop that stopped nothing (nothing ran, no card was open): the record
+        says what is on, and no card goes up, as lab_status's verdict says it anyway: one stayed hours, from a Stop that
+        stopped nothing, beside the alarm line (Tomás, F347). Never raises: lab_status says what is on anyway."""
         try:
             # the stopped work lets go of the lab first; meanwhile nothing is taken (a field test's every Stop held the
             # whole lab for its report, the lab frozen again behind an instrument still hung), then each instrument is
@@ -14852,6 +15116,8 @@ class LabRuntime:
             self.gate.log.write("left_on", by="kelvin", stopped_by=by, left=left or None)
             if self.incident is not None and self.incident.get("kind") != "stop":
                 return   # the restart's card says more, and stays
+            if not worked:   # nothing ran: no card of what "the stop left"; the verdict says what is on
+                return
             self.incident = None if not left else {
                 "kind": "stop", "at": datetime.now().isoformat(timespec="seconds"), "by": by, "outputs": [],
                 "on": left, "away": [], "runs": [], "queue": [], "alarms": [], "watches": {}, "unattended": False,
@@ -14899,19 +15165,57 @@ class LabRuntime:
         down, a heater off. Positions and a drive's rate stay. Pressing it is the approval: nothing asks. Says what it
         did, and what is still on."""
         self.stop(by, note="bring to safe", report=False)
+        idle: List[str] = []
         with self._rescue_lab() as beside:
             started = time.time()
             with self.gate.acting_as(by):
-                lines = [r.message for r in self.gate.all_to_safe(by)] or ["everything was at safe already"]
-            left = self.left_on(look=True)   # only looked at: never behind a call a Stop left in a driver
+                results = self.gate.all_to_safe(by)
+            lines = [r.message for r in results] + self._set_points_left(results)
+            left = self.left_on(look=True, idle=idle)   # only looked at: never behind a call a Stop left in a driver
             if not beside:
                 self._look_after(started)
+        # what it left away from safe and why, by each drive's standing as lab_status, the Lab panel and the reports
+        # have it (gate.standing_in): "everything was at safe already" beside a 1.6 K set point the panel and the
+        # report counted away (Jordan, 2026-12-23); a set point it left (its 0 K can't be reached) is said once
+        said = " ".join(lines)
+        idle = [s for s in idle if s.split(" ", 1)[0] + " " not in said]
+        if not lines:
+            lines = ["everything was at safe already" if not left and not idle else
+                     "nothing that acts on the sample was away from safe" if not left else "it changed nothing"]
         if beside:
             lines.insert(0, beside)
         if self.incident is not None and self.incident.get("kind") == "stop":
             self.incident = None   # done: the card goes
-        self.gate.log.write("bring_to_safe", by=by, steps=lines, left=left or None)
-        return lines + (["still on: %s" % ", ".join(left)] if left else [])
+        self.gate.log.write("bring_to_safe", by=by, steps=lines, left=left or None, idle=idle or None)
+        return lines + (["still on: %s" % ", ".join(left)] if left else []) + (
+            ["left set away from safe, not applied while its switch is off: %s" % ", ".join(idle)] if idle else [])
+
+    def _set_points_left(self, results: List[Any]) -> List[str]:
+        """What Bring to safe left of the set points a switch it turned off applied (a heater's set point), in words,
+        each as it stays: a second Bring to safe said only "tc.heater_range high → off" and nothing of the 30 K set
+        point beside a sample at 30 K (Sam, F225). One it held or moved is said by its own result already."""
+        from ..gate import applied_by
+        out: List[str] = []
+        moved = {str(r.target) for r in results}
+        for r in results:
+            if not (r.ok and r.action == "set"):
+                continue
+            try:
+                inst, switch = self.lab.resolve(str(r.target))
+                if switch.distance(inst.read(switch.name)) != 0:
+                    continue
+                for p in applied_by(inst, switch):
+                    key = "%s.%s" % (inst.name, p.name)
+                    v = inst.read(p.name)
+                    if key in moved or p.distance(v) == 0:
+                        continue
+                    out.append("%s stays at %s: with %s.%s %s it doesn't act on the sample (%s.%s %s)%s" % (
+                        key, p.show(v), inst.name, switch.name, switch.show(switch.safe), inst.name, p.readback,
+                        inst.card.params[p.readback].show(inst.read(p.readback)),
+                        "; its safe %s can't be reached" % p.show(p.safe) if gate_unreachable(p) else ""))
+            except Exception:   # never a reason Bring to safe's account fails
+                continue
+        return out
 
     def _incident_check(self) -> None:
         """Once after Kelvin starts, when its instruments are connected: what the last stop left behind, on a card
@@ -14950,9 +15254,9 @@ class LabRuntime:
             early = dict(self._early_on or {})   # what went to safe already: listed as it was found
             outputs = dict(early, **{n: v for n, v in outputs.items() if n not in early})
             away = []   # temperature, field, positions: as they were (a person decides; going to safe could warm up)
-            for inst in self.lab.instruments.values():
+            for inst in self.lab.instruments.values():   # as every view of the lab says it: never a magnet's rate
                 if inst.enabled and not protection.applies_to_sample(inst.card):
-                    away += self._away(inst, inst.card.drives)
+                    away += self._away(inst, inst.card.drives, said=True)
             cut = list(getattr(self.queue, "cut_short", []))
             queue = [i.name for i in cut]
             runs = list(self.interrupted)
@@ -15408,7 +15712,10 @@ class LabRuntime:
             if not self.pin_set():
                 from ..accounts import NO_PIN_AUTO, NoOwnerPin
                 raise NoOwnerPin(NO_PIN_AUTO)
-            self.owner_check(pin)
+            try:
+                self.owner_check(pin)
+            except PermissionError as e:   # what an operator has without it (Tomás, 2026-12-23)
+                raise PermissionError("%s. Without it, a plan or the queue asks once for all its steps" % e) from None
         if (mode == "auto") != self.gate.auto:
             self.gate.auto = mode == "auto"
             self.gate.log.write("approval_mode", by=by, mode=mode)
@@ -15432,20 +15739,19 @@ class LabRuntime:
             # as lab_status stars them (the gate's one rule, gate.Place): a set point whose reading is still away is
             # away, and so is that reading (a field set to 0 T at 1.95 T showed as at safe here)
             ramps = {s.readback: s for s in inst.card.drives if s.readback and s.ramp == "instrument"}
+            marks = {s.spec.name: s.state for s in standings(name, inst.card, values)}   # as instruments() has them
             for pname, v in values.items():
                 spec = inst.card.params.get(pname)
                 if spec is None:
                     continue
                 bad = isinstance(v, str) and v.startswith("ERROR")
-                away = False
+                away = armed = False
                 if not bad and spec.is_drive and v is not None:
-                    try:   # as the Lab panel's own rows have it (instruments)
-                        away = place_in("%s.%s" % (name, pname), spec, values).away()
-                    except (TypeError, ValueError):
-                        away = False
+                    away, armed = marks.get(pname) == AWAY, marks.get(pname) == NOT_APPLIED
                 elif not bad and pname in ramps:
-                    away = reading_away(ramps[pname], v)
-                row.append({"name": pname, "value": "ERROR" if bad else spec.show(v), "away": away})
+                    away = marks.get(ramps[pname].name) == AWAY and reading_away(ramps[pname], v)
+                row.append({"name": pname, "value": "ERROR" if bad else spec.show(v), "away": away, "armed": armed,
+                            "unit": spec.unit or ""})   # the watch form says its thresholds' unit (F266)
             status[name] = row
         parts: Dict[str, Callable[[], Any]] = {
             "pending": lambda: getattr(self.approver, "pending_list", lambda: [])(),
@@ -15461,9 +15767,12 @@ class LabRuntime:
             "live": lambda: {k: v for k, v in (self.live_view(10 ** 9) or {}).items()
                              if k in ("run_id", "plan", "done", "total", "eta_s", "lab_eta_s", "status")} or None,
             "events": lambda: self.panel_events(self.latest_events()),
-            "labels": lambda: words.labels(self.lab), "restore_offer": self.restore_offer_view}
+            "labels": lambda: words.labels(self.lab), "restore_offer": self.restore_offer_view,
+            # who may unlock Hands on the sample, said before locking (asked first while a PIN makes it matter)
+            "hands_rule": self.unlock_said, "hands_confirm": self.pin_set}
+        hands = {k: v for k, v in self.hands.items() if k != "session"} if self.hands else self.hands
         state: Dict[str, Any] = {"lab": self.lab.config.name, "busy": self.busy, "status": status,
-                                 "hands_on": self.hands, "approval_mode": "auto" if self.gate.auto else "ask",
+                                 "hands_on": hands, "approval_mode": "auto" if self.gate.auto else "ask",
                                  "lab_info": self.lab_info, "setup": self.setup_status, "survey": self.last_survey}
         viewer = _VIEWER.get()   # each viewer's own last parts: one's are never shown to another
         if len(self._ui_last) > 64:

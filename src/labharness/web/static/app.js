@@ -126,7 +126,7 @@
         try { data = await res.json(); msg = data.error || msg; } catch (e) { /* not JSON */ }
         if (res.status === 401 && data && data.signin) setTimeout(() => location.reload(), 300);   // signed out elsewhere
         if (res.status === 403 && data && data.pin && opts.body && !opts.noPin) {   // the lab owner's PIN: ask, try again
-          const pin = await askPin(msg);
+          const pin = await askPin(msg, undefined, data.owner);
           if (pin) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, { pin }) }));
         }
         if (res.status === 403 && data && data.approver && opts.body) {   // a trainee's yes: an operator confirms it
@@ -163,14 +163,22 @@
     }
   }
   // the lab owner's PIN (accounts.py OwnerPin), for what widens Kelvin's reach: limits, the lab config, auto mode,
-  // unlocking Hands on the sample. "" when the person cancels.
-  function askPin(why, label) {
+  // unlocking Hands on the sample. "" when the person cancels. owner: the lab owner as the server names them ("Prof.
+  // Adeyemi, the lab's owner"): an Ask button tells them, for a person without the PIN (Jordan, F095)
+  function askPin(why, label, owner) {
     return new Promise((resolve) => {
       const input = h("input", { type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12",
                                  "aria-label": label || "Lab owner's PIN" });
       const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
+      const ask = owner ? h("button", { class: "btn", type: "button", title: "Tell the owner you need them for this, "
+        + "where they hear of safety changes" }, "Ask " + String(owner).split(",")[0]) : null;
+      if (ask) ask.addEventListener("click", async () => {
+        ask.disabled = true;
+        try { const r = await api("/api/owner/ask", { body: { what: why } }); toast(r.message ? r.message[0].toUpperCase() + r.message.slice(1) + "." : "Asked."); }
+        catch (e) { toast(e.message); ask.disabled = false; }
+      });
       const form = h("form", { class: "pin-form" }, h("p", {}, why), input,
-        h("div", { class: "pin-actions" }, cancel, h("button", { class: "btn primary", type: "submit" }, "OK")));
+        h("div", { class: "pin-actions" }, ask, cancel, h("button", { class: "btn primary", type: "submit" }, "OK")));
       const dlg = h("dialog", { class: "pin-dialog" }, form);
       document.body.append(dlg);
       const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
@@ -214,7 +222,7 @@
     try {
       const r = await api("/api/owner-pin");
       $("owner-pin-state").textContent = r.set
-        ? "Set: changing limits or the lab config, turning on auto mode and unlocking Hands on the sample ask for it."
+        ? "Set: changing limits or the lab config, turning on auto mode and unlocking Hands on the sample ask for it (but for whoever locked it)."
         : "Not set: anyone at this computer can change limits, turn on auto mode and unlock Hands on the sample.";
       $("owner-pin-set").textContent = r.set ? "Change…" : "Set a PIN…";
       $("owner-pin-remove").hidden = !r.set;
@@ -243,7 +251,8 @@
     ROLESUI.data = r;
     $("roles-box").hidden = !r.accounts;   // roles are people's: they need accounts
     $("roles-state").textContent = (r.on ? "On" + (r.my_role ? ": you are " + AN[r.my_role] : "") + "."
-      : "Off: everyone at this computer is equal.") + (r.pin ? "" : " Roles need the lab owner's PIN.");
+      : "Off: everyone at this computer is equal.") + (r.pin ? "" : " Roles need the lab owner's PIN.")
+      + (r.note ? " " + r.note : "");   // no operator: every trainee's yes waits for the owner, said before it does
     if (!$("roles-list").children.length) rolesFill();
     $("roles-list").disabled = !r.pin;   // greyed without a PIN, the reason its tip
     $("roles-list").title = r.pin ? "" : "Roles need the lab owner's PIN";
@@ -2341,8 +2350,34 @@
     if (!hands) return;
     const at = String(hands.since || "").slice(11, 16);
     const who = String(hands.by || "").replace(/^human \((.*)\)$/, "$1");
-    $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + (who && who !== "portal" ? " from " + who : "")
-      + ". Drives stay at safe until you unlock.";
+    // who may unlock, named (runtime.unlock_said): "until you unlock" read as anyone, and only the owner's PIN did
+    // (Jordan, Wei, Mei, 2026-12-23)
+    const rule = PROT.rule ? " " + PROT.rule[0].toUpperCase() + PROT.rule.slice(1) + "." : "";
+    $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + (hands.account ? " by " + hands.account : "")
+      + (who && who !== "portal" ? " from " + who : "") + ". Nothing moves away from safe." + rule;
+  }
+  // before locking, who can unlock it (the owner's decision, 2026-12-23), when a PIN makes that matter: a dialog of
+  // the page's own (a browser may suppress confirm()), Lock focused so Enter locks at once. true: lock
+  function confirmLock(text) {
+    return confirmDialog(["Hands on the sample stops what runs and brings sources, excitations, light and RF to safe; "
+      + "nothing moves away from safe until it is unlocked.", text], "Lock");
+  }
+  // a question of the page's own, its paragraphs and the button that goes ahead (focused); true: go ahead
+  function confirmDialog(paragraphs, okLabel) {
+    return new Promise((resolve) => {
+      const lock = h("button", { class: "btn primary", type: "submit" }, okLabel);
+      const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
+      const form = h("form", { class: "pin-form" }, ...paragraphs.map((p) => h("p", {}, p)),
+        h("div", { class: "pin-actions" }, cancel, lock));
+      const dlg = h("dialog", { class: "pin-dialog" }, form);
+      document.body.append(dlg);
+      const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
+      form.addEventListener("submit", (e) => { e.preventDefault(); done(true); });
+      cancel.addEventListener("click", () => done(false));
+      dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(false); });
+      dlg.showModal();
+      lock.focus();
+    });
   }
   // Kelvin's lines with each instrument.parameter as people read them (words.py decides the rule and the labels;
   // this only puts them in): each
@@ -2373,12 +2408,14 @@
       return before + name + " (" + k + ")";
     }).replace(PEOPLE_ISO, "$1");
   }
-  async function handsOn() {   // at once, also while Kelvin works: it stops that work (no dialog on the stop path)
+  async function handsOn() {   // also while Kelvin works: it stops that work
+    // with a PIN set, who can unlock it is said first (the owner's decision); without one, anyone can: at once
+    if (PROT.confirm && PROT.rule && !(await confirmLock(PROT.rule[0].toUpperCase() + PROT.rule.slice(1) + "."))) return;
     $("hands-on").disabled = true;
     try {
       const r = await api("/api/hands", { body: { on: true } });
       showHands(r.hands_on);
-      toast("Locked: drives stay at safe until you unlock; " + peopleText(r.lines.join("; ")));
+      toast("Locked: nothing moves away from safe; " + peopleText(r.lines.join("; ")));
     } catch (e) { toast(e.message); }
     finally { $("hands-on").disabled = false; }
     pollState();
@@ -5223,10 +5260,13 @@
   }
   function kv(item) {
     let title = item.safe !== undefined ? "Safe value: " + item.safe : null;
-    if (item.armed) title = "Set, but not reaching the sample while " + item.switch + " is off. Safe value: " + item.safe;
+    // the drive's standing as lab_status, Bring to safe and the reports say it (gate.standing_in): "not applied" in
+    // words, where "armed" was read as on (Jordan, 2026-12-23); a rate or a current limit is never away from safe
+    if (item.armed) title = "Set away from safe, but not applied: it doesn't reach the sample while " + item.switch + " is off. Safe value: " + item.safe;
+    else if (item.pace) title = "How the drive is applied (its rate, range or current limit), not where it is: never counted away from safe";
     return h("div", { class: "kv" + (item.away ? " away" : "") + (item.armed ? " armed" : "") + (item.error ? " err" : ""), title },
       h("span", { class: "k" }, item.label),
-      h("span", { class: "v" }, item.armed ? h("span", { class: "tag-armed" }, "armed") : null, item.value));
+      h("span", { class: "v" }, item.armed ? h("span", { class: "tag-armed" }, "not applied") : null, item.value));
   }
   // an instrument's headline reading (its value and unit) and its row's tip, which repeats it: the part of a row that
   // moves at every poll, written in place (renderInstruments)
@@ -5378,7 +5418,14 @@
     sw.setAttribute("aria-checked", String(on));
     sw.setAttribute("aria-busy", "true");
     try {
-      const r = await api("/api/instruments/" + encodeURIComponent(name) + "/switch", { body: { on } });
+      const path = "/api/instruments/" + encodeURIComponent(name) + "/switch";
+      let r;
+      try { r = await api(path, { body: { on } }); }
+      catch (e) {   // off asks first: it disconnects Kelvin, not the power, and a lab watch may act on it (Jordan, F021)
+        if (!(e.data && e.data.confirm)) throw e;
+        if (!(await confirmDialog([e.message], "Disconnect"))) { PANEL.switching.delete(name); renderInstruments(); return; }
+        r = await api(path, { body: { on, confirm: true } });
+      }
       PANEL.instruments = r.instruments;
       PANEL.switchedAt.set(name, Date.now());
     } catch (e) {
@@ -5659,7 +5706,11 @@
     });
     part("the queue", () => { queueFromState(s.queue); });
     part("the mounted device", () => { showMounted(s.mounted); });
-    part("hands on the sample", () => { showHands(s.hands_on); showRestore(s.restore_offer); });
+    part("hands on the sample", () => {
+      PROT.rule = s.hands_rule || "";   // who may unlock (runtime.unlock_said), said before locking and while locked
+      PROT.confirm = !!s.hands_confirm;
+      showHands(s.hands_on); showRestore(s.restore_offer);
+    });
     PROT.busy = s.busy;
     S.last = s;
     part("the panes", () => { emit("state", s); });
@@ -5807,7 +5858,16 @@
         sel.replaceChildren(...keys.map((k) => new Option(k, k)));
         if (keys.includes(keep)) sel.value = keep;
       }
+      watchUnit(status);
     }
+  }
+  // the thresholds' unit beside them, as the chosen reading has it: "1" went in as 1 V on a lock-in (Jordan, F266)
+  function watchUnit(status) {
+    const [inst, name] = String($("watch-key").value || "").split(".");
+    const row = ((status || (S.last && S.last.status) || {})[inst] || []).find((p) => p.name === name);
+    const unit = row && row.unit ? row.unit : "";
+    $("watch-above").placeholder = "above" + (unit ? " (" + unit + ")" : "");
+    $("watch-below").placeholder = "below" + (unit ? " (" + unit + ")" : "");
   }
   function watchRows(watches) {
     return (watches.length ? watches.map((w) => {
@@ -5816,7 +5876,10 @@
       return h("li", { class: "watch" + (w.alarm ? " alarm" : ""), title: w.paused ? "Paused: its instrument is disconnected from Kelvin, so nothing is read" : null },
         h("span", { class: "dot" + (w.alarm ? " bad" : w.paused ? "" : " on") }),
         h("span", { class: "watch-rule" }, w.rule, w.paused ? h("span", { class: "watch-then" }, " (paused: instrument off)")
-          : w.then.length ? h("span", { class: "watch-then" }, " → " + w.then.join(", ")) : null),
+          : w.then.length ? h("span", { class: "watch-then" }, " → " + w.then.join(", ")) : null,
+          // its action's instrument disconnected from Kelvin: it can't act, said rather than shown as active
+          (w.cannot_act || []).length ? h("span", { class: "watch-then bad" }, " (can't act: " + w.cannot_act.join(", ")
+            + " disconnected from Kelvin)") : null),
         h("span", { class: "watch-src" }, w.source === "agent" ? "Kelvin" : ""), remove);
     }) : [h("li", { class: "inst-empty" }, "None")]);
   }
@@ -5825,10 +5888,10 @@
     const body = { key: $("watch-key").value, above: $("watch-above").value, below: $("watch-below").value, for_s: $("watch-for").value,
       lab_wide: !$("watch-sample").checked };
     try {
-      await api("/api/watches", { body });
+      const r = await api("/api/watches", { body });
       $("watch-form").reset();
       partForm("watch-form", false);
-      toast("Watching " + body.key + ".");
+      toast(r.said || "Watching " + body.key + ".");   // its rule with its unit, the reading now, and a doubt
       pollState();
     } catch (err) { toast(err.message); }
   }
@@ -11242,6 +11305,7 @@
     $("make-report").addEventListener("click", makeReport);
     $("watch-add-toggle").addEventListener("click", () => partForm("watch-form", $("watch-form").hidden));
     $("watch-form").addEventListener("submit", addWatch);
+    $("watch-key").addEventListener("change", () => watchUnit());
     $("alarm-history-btn").addEventListener("click", (e) => {   // a disclosure: a second press closes it
       const box = $("alarm-history");
       foldOpen(box, e.currentTarget, $("alarm-history-fold"), !box.classList.contains("open"), e);

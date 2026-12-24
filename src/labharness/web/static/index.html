@@ -587,7 +587,7 @@
           <ul id="mp-lines" class="mp-lines"></ul>
         </div>
         <div class="hands-row">
-          <button id="hands-on" class="btn small hands-btn" type="button" title="Before you touch the sample: Kelvin stops what runs, brings everything that reaches the sample to safe and keeps it there until you unlock"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22c4.4 0 8-3.6 8-8V9a2 2 0 0 0-4 0V5a2 2 0 0 0-4 0v-1a2 2 0 0 0-4 0v9l-1.6-1.6a2 2 0 0 0-2.9 2.8L8 18c1 2.4 2.4 4 4 4z"/></svg> Hands on the sample</button>
+          <button id="hands-on" class="btn small hands-btn" type="button" title="Before you touch the sample: Kelvin stops what runs, brings everything that reaches the sample to safe and keeps it there until it is unlocked (with a lab owner's PIN set, by whoever locked it, or with the PIN)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22c4.4 0 8-3.6 8-8V9a2 2 0 0 0-4 0V5a2 2 0 0 0-4 0v-1a2 2 0 0 0-4 0v9l-1.6-1.6a2 2 0 0 0-2.9 2.8L8 18c1 2.4 2.4 4 4 4z"/></svg> Hands on the sample</button>
           <div id="hands-locked" class="hands-locked" role="status" title="Hands on the sample: everything that reaches it stays at safe until someone unlocks, above" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22c4.4 0 8-3.6 8-8V9a2 2 0 0 0-4 0V5a2 2 0 0 0-4 0v-1a2 2 0 0 0-4 0v9l-1.6-1.6a2 2 0 0 0-2.9 2.8L8 18c1 2.4 2.4 4 4 4z"/></svg><span>Locked</span></div>
           <button id="lab-safe" class="btn small hands-btn" type="button" title="Every instrument to the safe values its card declares: what runs stops, outputs go off, levels and the field to safe, heaters off. Positions and ramp rates stay.">Bring to safe</button>
         </div>
@@ -623,8 +623,8 @@
         <div class="lab-part-body" data-region="lab-part">
           <form id="watch-form" class="watch-form" hidden>
             <select id="watch-key" aria-label="Reading to watch"></select>
-            <input id="watch-above" type="number" step="any" placeholder="above" title="Alarm when the reading goes above this" aria-label="Alarm above">
-            <input id="watch-below" type="number" step="any" placeholder="below" title="Alarm when the reading goes below this" aria-label="Alarm below">
+            <input id="watch-above" type="text" inputmode="decimal" placeholder="above" title="Alarm when the reading goes above this: a number in the reading's unit, or with its unit (10 mV)" aria-label="Alarm above">
+            <input id="watch-below" type="text" inputmode="decimal" placeholder="below" title="Alarm when the reading goes below this: a number in the reading's unit, or with its unit (10 mV)" aria-label="Alarm below">
             <input id="watch-for" type="number" step="any" min="0" placeholder="for (s)" title="Only if it stays there this many seconds" aria-label="For how many seconds">
             <button class="btn small" type="submit">Watch</button>
             <label id="watch-sample-row" class="check watch-sample" hidden><input id="watch-sample" type="checkbox" checked> <span id="watch-sample-name">This sample only</span></label>

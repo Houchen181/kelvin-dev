@@ -295,6 +295,9 @@ def test_bring_to_safe_holds_a_set_point_whose_safe_value_is_0_k(lab, make_gate)
     assert results[1].message.startswith("tc.setpoint held at 12") and results[1].message.endswith(
         "(its safe 0 K can't be reached)")
     assert lab.clock.now() - t0 < 1 and not alarms and lab.read("tc", "heater_range") == "off"
+    # 0.3.63: one at or below where the sample is, its heater off, is left as it was set (Lucas F285)
+    lab.instruments["tc"].backend.state.update(setpoint=1.6, T_sample=1.679)
+    assert gate.to_safe("tc") == [] and lab.read("tc", "setpoint") == 1.6
 
 
 # ------------------------------------------------------------------ 9. a twin of the lab
