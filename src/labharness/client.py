@@ -159,13 +159,17 @@ class Kelvin(object):
             return out
         end = None if timeout is None else time.time() + timeout
         while True:
-            mine = next((i for i in self.queue().get("items") or [] if i.get("id") == out["item"]), None)
+            q = self.queue()
+            mine = next((i for i in q.get("items") or [] if i.get("id") == out["item"]), None)
             if mine is None:
                 raise KelvinError("its item was taken out of the queue before it finished")
             if mine.get("status") in FINISHED:
                 out.update(status=mine["status"], run_id=mine.get("run_id"), message=mine.get("message") or
                            out["message"])
                 return out
+            if mine.get("status") == "waiting" and q.get("state") not in ("running", "pausing"):
+                # the queue was pausing as it was asked: it waits next in line for the queue's next Start
+                raise KelvinError("it waits next in line for the queue's next start: %s" % out["message"])
             if end is not None and time.time() > end:
                 raise KelvinError("it is still %s" % mine.get("status"))
             time.sleep(every)
