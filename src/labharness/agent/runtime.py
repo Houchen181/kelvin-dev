@@ -10868,14 +10868,22 @@ class LabRuntime:
         return ("saved %s version %d, edited from version %d: not approved yet; its first run asks a person, with what "
                 "changed.\n%s" % (name, v.number, latest.number, report.text()))
 
+    @staticmethod
+    def _origin(translation: Dict[str, Any], unknown: str = "?", path: bool = True) -> str:
+        """Where one of the lab's experiments came from, in words, for every view of it: "from x.vi (its path)", or
+        "written by hand, without a VI" for one save_experiment checked against none (by_hand). Only its keep card
+        said so; the experiments tool said "from ?" (review of 0.3.63). unknown: a VI's name it doesn't keep."""
+        if translation.get("by_hand"):
+            return "written by hand, without a VI"
+        vi = translation.get("vi") or {}
+        return "from %s%s" % (vi.get("name") or unknown, " (%s)" % vi["path"] if path and vi.get("path") else "")
+
     def _keep_lines(self, source: str, translation: Dict[str, Any], name: str) -> List[str]:
         from .. import experiment
-        vi = translation.get("vi") or {}
         lines = ["written without a VI (save_experiment): checked by Kelvin's rules for an experiment and rehearsed on "
                  "the simulated lab, never against a VI's calls, so what it sets is below"] if translation.get(
-            "by_hand") else ["from %s%s, translated by %s" % (vi.get("name") or "a VI", " (%s)" % vi["path"] if
-                                                              vi.get("path") else "", translation.get("model") or
-                                                              "the AI")]
+            "by_hand") else ["%s, translated by %s" % (self._origin(translation, "a VI"),
+                                                       translation.get("model") or "the AI")]
         try:
             exp = experiment.read(source)
             uses = experiment.uses(exp)
@@ -11018,16 +11026,15 @@ class LabRuntime:
             lines = []
             for n in names:
                 v = self.experiments.get(n)
-                vi = (v.translation().get("vi") or {}).get("name") or "?"
-                lines.append("%s: version %d (%s), from %s" % (n, v.number, self._standing(v), vi))
+                lines.append("%s: version %d (%s), %s" % (n, v.number, self._standing(v),
+                                                          self._origin(v.translation(), path=False)))
             return "\n".join(lines)
         versions = self.experiments.versions(name)
         if not versions:
             return "the lab has no experiment %r (it has: %s)" % (name, ", ".join(self.experiments.names()) or "none")
         v = versions[-1]
         t = v.translation()
-        vi = t.get("vi") or {}
-        lines = ["%s, from %s%s" % (name, vi.get("name") or "?", " (%s)" % vi["path"] if vi.get("path") else "")]
+        lines = ["%s, %s" % (name, self._origin(t))]
         for x in versions:
             lines.append("version %d: made by %s, %s%s%s; %s" % (
                 x.number, x.made_by, x.made_at, ", edited from version %d" % x.edited_from if x.edited_from else "",

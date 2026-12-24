@@ -1070,6 +1070,11 @@ def test_aishas_experiment_without_a_vi_is_saved_kept_and_run(tmp_path, folder):
     asked = person(rt)
     assert rt.keep_experiment(m.group(1), "vna-power-sweep").startswith("kept"), asked
     assert "written without a VI (save_experiment)" in asked[0] and "it sets smu.V" in asked[0], asked[0]
+    # every view of it says so, never "from ?" (the review of 0.3.63: only the keep card did)
+    listed = rt.experiments_view()
+    assert "vna-power-sweep: version 1 (" in listed and listed.endswith("written by hand, without a VI"), listed
+    assert rt.experiments_view("vna-power-sweep").startswith("vna-power-sweep, written by hand, without a VI\n")
+    assert "from ?" not in listed + rt.experiments_view("vna-power-sweep")
     assert "done" in rt.run_script("vna-power-sweep")
     bad = rt.save_experiment("raw-one", HAND + "\nimport os\n")
     assert bad.startswith("not saved") and "imports os" in bad, bad   # the same rules, without a VI too
