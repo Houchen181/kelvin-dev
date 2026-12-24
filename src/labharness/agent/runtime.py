@@ -9769,10 +9769,9 @@ class LabRuntime:
                          "SDK that calls the maker's library makes a library card (install_for_instrument, "
                          "library_api).")
         if not lines:
-            lines.append("Kelvin has no card for %r%s; draft_card finds the maker's manual and writes one." % (
-                query, "" if self.collection is not None and self.collection.index() else
-                " (and the instrument collection is %s)" % ("switched off" if self.collection is None else
-                                                             "not fetched yet")))
+            missing = self._collection_missing("its cards")
+            lines.append("Kelvin has no card for %r. %sdraft_card finds the maker's manual and writes one." % (
+                query, missing[:1].upper() + missing[1:] + ". Meanwhile " if missing else ""))
         return "\n".join(lines)
 
     def _card_origin(self, card: Any) -> str:
@@ -13689,20 +13688,29 @@ class LabRuntime:
 
     # ------------------------------------------------------------------ experiments (the instrument collection)
 
+    def _collection_missing(self, what: str) -> str:
+        """Why the instrument collection's what isn't here, and who changes that where, in a sentence; "" when the
+        collection is on and fetched. Every tool that reads it says it so: the card search said "(and the instrument
+        collection is switched off)" and no more, after experiment_guide said who and where (Erik, F254, F261;
+        0.3.63's review)."""
+        if self.collection is None:
+            return ("the instrument collection is off in this Kelvin, so %s aren't here. A person switches it on in "
+                    "the portal: Settings → Instruments → Use the collection (it fetches Kelvin's public cards and "
+                    "experiments; a card someone reviewed is never replaced)" % what)
+        if not self.collection.index():
+            return ("Kelvin has no copy of the instrument collection yet, so %s aren't here; it fetches one when it "
+                    "can reach GitHub" % what)
+        return ""
+
     def experiment_guide(self, experiment: str = "", query: str = "") -> str:
         """The instrument collection's experiments, or one of them with its plans' instrument names changed to this
         lab's (collection.adapt). Only reads the copy of the collection on this computer."""
         from .. import collection as coll
         c = self.collection
-        if c is None:
-            # who and where, and what there is meanwhile (Erik, F254, F261)
-            return ("the instrument collection is off in this Kelvin, so its experiments aren't here. A person "
-                    "switches it on in the portal: Settings → Instruments → Use the collection (it fetches Kelvin's "
-                    "public cards and experiments; a card someone reviewed is never replaced). Meanwhile kelvin_help "
-                    "has how spin experiments run (instruments.md, Spin experiments), and a plan can be written "
-                    "directly")
-        if not c.index():
-            return "Kelvin has no copy of the instrument collection yet; it fetches one when it can reach GitHub"
+        missing = self._collection_missing("its experiments")
+        if missing:   # and what there is meanwhile (Erik, F254, F261)
+            return missing + (". Meanwhile kelvin_help has how spin experiments run (instruments.md, Spin "
+                              "experiments), and a plan can be written directly" if c is None else "")
         if not experiment:
             found = c.experiments(query)
             if not found:

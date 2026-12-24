@@ -942,6 +942,24 @@ def test_the_experiment_guide_says_who_switches_the_collection_on(tmp_path):
     assert "kelvin_help has how spin experiments run" in said
 
 
+def test_the_card_search_says_who_switches_the_collection_on_too(tmp_path):
+    """0.3.63's review: the card search, a second place that said the collection was off, still said "(and the
+    instrument collection is switched off)", neither who switches it on nor where: Erik's complaint about a sibling
+    tool. Both say it from one place (runtime._collection_missing), and what there is meanwhile."""
+    rt = runtime(tmp_path)
+    try:
+        rt.collection = None
+        said = rt.find_card("Zorbatron 9000 frobnicator")
+        guide_said = rt.experiment_guide(query="NV ODMR")
+    finally:
+        rt.close_instruments(5)
+    where = "A person switches it on in the portal: Settings → Instruments → Use the collection"
+    assert said.startswith("Kelvin has no card for 'Zorbatron 9000 frobnicator'. The instrument collection is off in "
+                           "this Kelvin, so its cards aren't here. " + where), said
+    assert said.endswith("Meanwhile draft_card finds the maker's manual and writes one.") and "switched off" not in said
+    assert where in guide_said and "so its experiments aren't here" in guide_said
+
+
 def test_a_trace_read_with_its_source_off_says_so(tmp_path):
     """Aisha (F242): get_value vna.S21 with the RF off gave "min -112.6 dB ... max -106.3 dB" and no note, where
     set_value had warned that the RF was off."""
