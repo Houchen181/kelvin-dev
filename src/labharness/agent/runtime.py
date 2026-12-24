@@ -8768,9 +8768,10 @@ class LabRuntime:
         """An expression over a run's columns (expr.py): one number, or a value at each point shown against the
         swept axes, with its minimum and maximum and where they are; in its unit, as fit_run, plot_runs and the
         Analysis pane work it out (datatools.Source.quantity: an average of V columns is in V). where picks the points
-        shown, and those a result of one number is taken over (max(R) where B > 0); the references inside it (interp,
-        max, mean...) use every point unless where_first works the whole expression on those points alone, and the
-        answer says which (Source.shown: where once came first, unsaid, and an MR of 72 % read 0.05 %: Ngozi, W043)."""
+        shown, and those a result of one number's statistics are taken over (max(R) where B > 0); interp, and the
+        references inside a statistic, use every point unless where_first works the whole expression on those points
+        alone (as a diff, with no value per point, is worked), and the answer names each (expr.shown_at: where once
+        came first, unsaid, and an MR of 72 % read 0.05 %: Ngozi, W043)."""
         import numpy as np
         from .. import expr
         from ..datatools import Source, ToolError
@@ -8786,6 +8787,7 @@ class LabRuntime:
         picked = np.arange(table.n)
         narrowed: List[str] = []
         refs: List[str] = []
+        first = ""
         try:
             if where:
                 picked = np.asarray(self._where(table, where), dtype=int)
@@ -8794,8 +8796,8 @@ class LabRuntime:
             if where and not where_first:
                 mask = np.zeros(table.n, dtype=bool)
                 mask[picked] = True
-                q, narrowed, refs = src.shown(expression, mask)
-                if np.ndim(q.values) == 1 and q.values.size == table.n:
+                q, narrowed, refs, first = src.shown(expression, mask)
+                if not first and np.ndim(q.values) == 1 and q.values.size == table.n:
                     q = q._replace(values=q.values[picked])
             else:
                 q = src.quantity(expression, rows=picked, per_point=False)
@@ -8807,15 +8809,24 @@ class LabRuntime:
         unit = " " + q.unit if q.unit else ""   # the values as they are, in the unit they are in
         said = "" if q.unit is not None else "; its unit can't be told (%s)" % q.why
         scope = "%d points%s" % (picked.size, " where " + where if where else "")
-        how = ""   # what where did to the expression's references, said wherever it could change them
+        how = ""   # which points each reduction took, said wherever where could change what it sees
+
+        def named(fs: List[str]) -> str:
+            return "/".join(dict.fromkeys(f + "()" for f in fs))
         used = expr.reductions(expression) if where and where_first else []
         if used:
             how = "; where_first: the whole expression, its %s too, worked on those %d points alone" % (
-                "/".join(dict.fromkeys(f + "()" for f in used)), picked.size)
-        elif where and refs:
-            how = "; %s worked out over all %d points of the run (where picks the points %s: where_first: true " \
-                  "works it on those alone)" % ("/".join(dict.fromkeys(r + "()" for r in refs)), table.n,
-                                               "taken" if narrowed else "shown")
+                named(used), picked.size)
+        elif first:
+            how = "; %s gives no value per point, so where picked the points first: the whole expression worked on " \
+                  "those %d points alone" % (first, picked.size)
+        elif where and (narrowed or refs):
+            how = "; " + ", ".join(([("%s taken over those %d points" % (named(narrowed), picked.size))]
+                                    if narrowed else []) +
+                                   ([("%s worked out over all %d points of the run" % (named(refs), table.n))]
+                                    if refs else []))
+            if refs:
+                how += " (where_first: true works the whole expression on those %d alone)" % picked.size
         if value.ndim == 0:   # numbers to 12 significant figures (Columns.cell): where a narrow dip is, to the hertz
             return "%s = %.12g%s (over %s)%s%s" % (expression, float(value), unit, scope, said, how)
         if value.ndim > 1:

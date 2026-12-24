@@ -1663,9 +1663,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "shown against the swept axes with its minimum and maximum (lockin.X / smu.I, deriv(lockin.X, smu.V)). "
         "Columns by their names (instrument.parameter, i, t) in the run's own units; arithmetic, comparisons, "
         "and/or/not, a if cond else b, and the %s; unit(100, 'uA') is a number with its unit (vxy / unit(100, 'uA') "
-        "is in kΩ). where: the points meeting a condition, those shown and those a result of one number is taken over "
-        "(max(R) where B > 0); a reference inside (R / interp(0, B, R), R / max(R)) uses every point, as the answer "
-        "says, unless where_first: true works the whole expression on those points alone." % expr.HELP))
+        "is in kΩ). where: the points meeting a condition, those shown and those a result of one number's statistics "
+        "are taken over (max(R) where B > 0); interp() and a reference inside (R / interp(0, B, R), R / max(R)) use "
+        "every point, as the answer says, unless where_first: true works the whole expression on those points alone "
+        "(as an expression with diff() is worked)." % expr.HELP))
     def compute(run_id: str, expression: str, where: str = "", max_rows: int = 50, where_first: bool = False) -> str:
         return rt.compute(run_id, expression, where, max_rows, where_first)
 

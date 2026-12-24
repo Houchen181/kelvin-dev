@@ -316,18 +316,29 @@ def _mr_file(path):
     return path
 
 
-@pytest.mark.parametrize("expression,where,expect", [
-    ("100 * (resistance / interp(0, field, resistance) - 1)", "abs(field) > 19000", [72.45, 72.45]),
-    ("resistance / max(resistance)", "field > 19000", [1.0]),
-    ("resistance - mean(resistance)", "field == 0", [2651.31 - 2651.31 * (1 + 0.7245 * 0.35)]),
-    ("max(100 * (resistance / interp(0, field, resistance) - 1))", "abs(field) > 19000", 72.45),
-    ("mean(resistance)", "field > 0", 2651.31 * (1 + 0.7245 * sum((k / 20) ** 2 for k in range(1, 21)) / 20)),
-    ("interp(0, field, resistance)", "field != 0", 2651.31 * (1 + 0.7245 * 0.0025)),   # the outer one: on those
+MR_0 = 2651.31   # R(0) of _mr_file, and its R at B Oe: MR_0 * (1 + 0.7245 * (B / 20000) ** 2)
+
+
+@pytest.mark.parametrize("expression,where,expect,over,whole", [
+    ("100 * (resistance / interp(0, field, resistance) - 1)", "abs(field) > 19000", [72.45, 72.45], "", "interp()"),
+    ("resistance / max(resistance)", "field > 19000", [1.0], "", "max()"),
+    ("resistance - mean(resistance)", "field == 0", [MR_0 - MR_0 * (1 + 0.7245 * 0.35)], "", "mean()"),
+    ("max(100 * (resistance / interp(0, field, resistance) - 1))", "abs(field) > 19000", 72.45, "max()", "interp()"),
+    ("mean(resistance)", "field > 0", MR_0 * (1 + 0.7245 * sum((k / 20) ** 2 for k in range(1, 21)) / 20), "mean()",
+     ""),
+    # the review of 0.3.63: interp beside a statistic, as one number, took R(0) from the where points (MR 0 %)
+    ("100 * (max(resistance) / interp(0, field, resistance) - 1)", "abs(field) > 19000", 72.45, "max()", "interp()"),
+    ("100 * (mean(resistance) / interp(0, field, resistance) - 1)", "field > 15000",
+     100 * (sum(1 + 0.7245 * (b / 20) ** 2 for b in range(16, 21)) / 5 - 1), "mean()", "interp()"),
+    ("interp(0, field, resistance)", "field != 0", MR_0, "", "interp()"),   # y at 0 on the run's curve
+    ("at_max(resistance, field)", "field < 0", -20000, "at_max()", ""),
 ])
-def test_where_picks_the_points_and_references_use_every_point_unless_asked(rt, tmp_path, expression, where, expect):
+def test_where_picks_the_points_and_references_use_every_point_unless_asked(rt, tmp_path, expression, where, expect,
+                                                                           over, whole):
     """where never changes what interp/min/max see without saying so: the expression is worked out on every point,
-    where picks those shown (and those a result of one number is taken over), and the answer says which (Ngozi:
-    an MR of 72 % read ±0.05 %, its R(0) interpolated between the two ±2 T points: W043, Y057)."""
+    where picks those shown (and those a result of one number's statistics are taken over), interp is y at x0 on the
+    run's whole curve, and the answer names each (Ngozi: an MR of 72 % read ±0.05 %, its R(0) interpolated between the
+    two ±2 T points: W043, Y057; as one number, max(R) / interp(0, B, R) read 0 %: review of 0.3.63)."""
     run, _ = imported(rt, _mr_file(tmp_path / "us_MR_sampleC.csv"))
     out = rt.compute(run, expression, where=where)
     if isinstance(expect, list):
@@ -336,11 +347,32 @@ def test_where_picks_the_points_and_references_use_every_point_unless_asked(rt, 
     else:
         value = float(re.search(r" = ([-\d.e+]+)", out).group(1))
         assert value == pytest.approx(expect, rel=2e-3), out
-    if any(f + "(" in expression for f in ("interp", "max", "mean")):
-        assert "worked out over all 41 points" in out or "(over " in out, out
+    n = int(re.search(r"over (\d+) points where", out).group(1))
+    assert (("%s taken over those %d points" % (over, n)) in out) == bool(over), out
+    assert (("%s worked out over all 41 points of the run" % whole) in out) == bool(whole), out
     first = rt.compute(run, expression, where=where, where_first=True)
     if "interp(0" in expression and "abs(field)" in where:   # as before, said
         assert "where_first: the whole expression" in first and "interp()" in first, first
+
+
+@pytest.mark.parametrize("expression,where,expect", [
+    ("max(diff(r))", "b < 0.35", 5.0),               # the steps 1, 3, 5 of those 4 points; never the run's 39
+    ("diff(r)", "b > 1.75", [37.0, 39.0]),
+    ("diff(r)", "b < 0.25", [1.0, 3.0]),
+])
+def test_a_diff_under_where_is_of_where_points_and_said(rt, tmp_path, expression, where, expect):
+    """diff gives one value fewer than the points, which where can't pick: the whole expression is worked on where's
+    points, said, never the run's every difference under a where it didn't keep (review of 0.3.63)."""
+    p = tmp_path / "steps.csv"
+    p.write_text("B (T),R (Ohm)\n" + "".join("%g,%g\n" % (0.1 * k, 10 + k * k) for k in range(21)), encoding="utf-8")
+    run, _ = imported(rt, p)
+    out = rt.compute(run, expression, where=where)
+    assert "diff() gives no value per point, so where picked the points first" in out, out
+    if isinstance(expect, list):
+        values = [float(line.rsplit(",", 1)[1]) for line in out.splitlines() if re.match(r"^\d+,", line)]
+        assert values == pytest.approx(expect), out
+    else:
+        assert float(re.search(r" = ([-\d.e+]+)", out).group(1)) == pytest.approx(expect), out
 
 
 def test_w043_y057_ngozi_the_mr_at_2_t_is_72_percent_and_says_where_its_reference_came_from(rt, tmp_path):

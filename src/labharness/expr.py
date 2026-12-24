@@ -397,6 +397,12 @@ def _run(fn: Callable[[Callable[[str], Any]], Any], column: Callable[[str], Any]
 # functions that make one number of whole columns: a reference inside a value per point (R / interp(0, B, R)), or
 # the result itself (max(R))
 REDUCING = ("mean", "std", "min", "max", "sum", "median", "count", "interp", "at_min", "at_max")
+# those a result of one number takes over where's points: statistics of the points they are given. interp is no
+# statistic but y at x0 on the run's curve, which numpy clamps past the points it is given: max(R) / interp(0, B, R)
+# where abs(B) > 19000 took R(0) as R(2 T), and an MR of 72 % read 0 % (review of W043)
+OVER_POINTS = tuple(f for f in REDUCING if f != "interp")
+# functions that give other than one value per point (diff: one fewer), whose values where can't pick
+UNEVEN = ("diff",)
 
 
 def _reductions(node: Any) -> List[str]:
@@ -412,28 +418,48 @@ def reductions(text: str) -> List[str]:
         return []
 
 
-def shown_at(text: str, column: Callable[[str], Any], np: Any, rows: Any) -> Tuple[Any, List[str], List[str]]:
+class _Uneven(Exception):
+    """A part of an expression without one value per point, met where shown_at picks points (not an ExprError: the
+    functions' own errors become those)."""
+
+
+def shown_at(text: str, column: Callable[[str], Any], np: Any,
+             rows: Any) -> Tuple[Any, List[str], List[str], str]:
     """text worked out on every point, then for the points rows picks (compute's where, a boolean mask): a value per
-    point is the whole column (the caller shows rows of it); a value of one number takes its outer reductions (max,
-    mean, interp... not inside another's argument) over rows alone. A reference anywhere inside uses every point: where
-    picked the points first, so interp(0, B, R) interpolated R(0) between two ±2 T points and an MR of 72 % read 0.05 %
-    (Ngozi, W043). Returns (the value, the reductions taken over rows, the references worked out over every point)."""
+    point is the whole column (the caller shows rows of it); a value of one number takes its outer statistics (max,
+    mean, at_min... OVER_POINTS, not inside another's argument) over rows alone. interp anywhere, and a reference inside
+    a statistic, use every point: where picked the points first, so interp(0, B, R) interpolated R(0) between two ±2 T
+    points and an MR of 72 % read 0.05 % (Ngozi, W043). A part with no value per point (diff: UNEVEN) can't have its
+    points picked, so there the whole expression is worked on rows alone, as where_first does (its diff of all points
+    escaped where, unsaid: review of 0.3.63). Returns (the value, the statistics taken over rows, the reductions worked
+    out over every point, the functions that made where pick the points first: "" when none did)."""
     import copy
     text = str(text or "").strip()
     tree = _parsed(text)
     funcs = functions(np)
+    rows = np.asarray(rows, dtype=bool)
+
+    def first() -> Tuple[Any, List[str], List[str], str]:
+        uneven = [n.func.id + "()" for n in ast.walk(tree) if isinstance(n, ast.Call) and
+                  isinstance(n.func, ast.Name) and n.func.id in UNEVEN]
+        return (_run(_build(tree, np, funcs), lambda key: np.asarray(column(key))[rows], np), [], [],
+                "/".join(dict.fromkeys(uneven)) or "a part of it")
     full = _run(_build(tree, np, funcs), column, np)
     if np.ndim(full) != 0:
-        return full, [], _reductions(tree)
-    rows = np.asarray(rows, dtype=bool)
+        if np.ndim(full) != 1 or np.shape(full)[0] != rows.size:
+            return first()
+        return full, [], _reductions(tree), ""
     narrowed: List[str] = []
-    inside: List[str] = []
+    whole: List[str] = []
 
     def wrap(node: Any) -> None:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in REDUCING:
+            if node.func.id not in OVER_POINTS:   # interp: on the run's curve, as are the reductions inside it
+                whole.extend(_reductions(node))
+                return
             narrowed.append(node.func.id)
             for a in node.args:
-                inside.extend(_reductions(a))
+                whole.extend(_reductions(a))
             node.args = [ast.Call(func=ast.Name(id="_rows_", ctx=ast.Load()), args=[a], keywords=[])
                          for a in node.args]
             return
@@ -442,8 +468,15 @@ def shown_at(text: str, column: Callable[[str], Any], np: Any, rows: Any) -> Tup
     narrow = copy.deepcopy(tree)
     wrap(narrow.body)
     if not narrowed:
-        return full, [], []
+        return full, [], whole, ""
 
     def picked(a: Any) -> Any:   # a whole column's values at rows; a number as it is
-        return a[rows] if np.ndim(a) == 1 and np.shape(a)[0] == rows.size else a
-    return _run(_build(narrow, np, dict(funcs, _rows_=picked)), column, np), narrowed, inside
+        if np.ndim(a) == 0:
+            return a
+        if np.ndim(a) == 1 and np.shape(a)[0] == rows.size:
+            return a[rows]
+        raise _Uneven()
+    try:
+        return _run(_build(narrow, np, dict(funcs, _rows_=picked)), column, np), narrowed, whole, ""
+    except _Uneven:
+        return first()

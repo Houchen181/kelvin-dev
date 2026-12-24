@@ -140,10 +140,11 @@ class Source:
                 raise ToolError("%s doesn't give one value per point" % text)
         return units.Quantity(v, q.unit, q.why)
 
-    def shown(self, text: str, mask: Any) -> Tuple[units.Quantity, List[str], List[str]]:
+    def shown(self, text: str, mask: Any) -> Tuple[units.Quantity, List[str], List[str], str]:
         """An expression for the points mask picks (compute's where), worked out on every point (expr.shown_at): its
-        references (interp, max, mean...) use the whole run, and a result of one number takes its outer reductions over
-        mask's points. (its Quantity, the reductions over mask, the references over every point)."""
+        references (interp anywhere, a max or mean inside another) use the whole run, and a result of one number takes
+        its outer statistics over mask's points. (its Quantity, the statistics over mask, the reductions over every
+        point, the functions that made where pick the points first, as a diff: its values are mask's points' alone)."""
         np = _np()
         text = str(text or "").strip()
 
@@ -152,13 +153,13 @@ class Source:
                 raise KeyError(key)
             return self.units.get(key, "")
         try:
-            values, narrowed, refs = expr.shown_at(text, self.table.number, np, mask)
+            values, narrowed, refs, first = expr.shown_at(text, self.table.number, np, mask)
             unit, why = units.unit_and_why(text, unit_of)
         except ValueError as e:
             raise ToolError("%s: %s" % (text, self._lacks(e)))
         if text in self.table.numbers:
             unit, why = units.spelled(self.units.get(text, "")), ""
-        return units.Quantity(np.asarray(values, dtype=float), unit, why), narrowed, refs
+        return units.Quantity(np.asarray(values, dtype=float), unit, why), narrowed, refs, first
 
     def values(self, text: str) -> Tuple[Any, Optional[str]]:
         """A column's or an expression's values at every point, and its unit: None where it can't be told, never ""
