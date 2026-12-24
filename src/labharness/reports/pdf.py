@@ -556,14 +556,17 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     fitted = set(owner.values())
     style = {i: (SERIES[k % len(SERIES)], k % len(SERIES) != 0) for k, i in enumerate(curves)}
     count = {i: sum(len(r) for r in segs[i]) for i in curves}
+    # the curves under fits drawn one way, as points where every one of them has 250 or fewer, else as lines: a gate
+    # map's 227-point row alone was dots under its fit, a '•' in the legend beside the others' lines (Tomás, F059)
+    marked = fitted if fitted and max(count[i] for i in fitted) <= 250 else set()
     for i in curves:                       # lines first, markers over them, fits over everything
         color, hollow = style[i]
-        if i not in fitted or count[i] > 250:
+        if i not in marked:
             for run in segs[i]:
                 c.polyline(run, color, 0.75 if hollow else 1.1)
     for i in curves:
         color, hollow = style[i]
-        if count[i] <= (250 if i in fitted else 60):
+        if i in marked or count[i] <= 60:
             r = 1.9 if count[i] <= 60 else 1.2
             c.dots([p for run in segs[i] for p in run], color, r - (0.1 if hollow else 0), PAPER,
                    0.72 if hollow else 0.6, hollow)
@@ -586,7 +589,7 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     if len(curves) > 1 or owner or over or guides:
         for i in curves:
             color, hollow = style[i]
-            how = "marker" if i in fitted and count[i] <= 250 else "line+marker" if count[i] <= 60 else "line"
+            how = "marker" if i in marked else "line+marker" if count[i] <= 60 else "line"
             entries.append((how, color, hollow, data[i][0].name))
         if owner or over:
             one = len(owner) + len(over) == 1
