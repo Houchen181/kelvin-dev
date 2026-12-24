@@ -1975,7 +1975,14 @@ def rebuild_figure(rt: Any, figure: str, style: str = "", width: Any = "", heigh
 HEAT_KEYS = ("run", "x", "y", "z", "where", "unit", "log", "assume_unit")
 
 
-def _heat(rt: Any, spec: Dict[str, Any], assume_unit: bool = False, lenient: bool = False
+def _z_assumed(spec: Dict[str, Any], assume_unit: Any) -> bool:
+    """Whether assume_unit (the heat map's own, else the figure's) takes a map's z, its color, as it is: z is the value
+    a map draws, its y as a curve's is (true or ['y']), on both kinds of map. A figure's ['errors'] once switched it on
+    for a map of two swept columns and never for a trace's (0.3.63's review)."""
+    return assumes(assumed(spec.get("assume_unit", assume_unit)), "y")
+
+
+def _heat(rt: Any, spec: Dict[str, Any], assume_unit: Any = False, lenient: bool = False
           ) -> Tuple[Any, str, str, str, str, List[str]]:
     """A heat map's color, its axes' names and units, and what the caption adds. lenient: a saved figure's, whose keys
     no heat map takes are left out, said, as the Kelvin that drew it first took no notice of them."""
@@ -2003,8 +2010,8 @@ def _heat(rt: Any, spec: Dict[str, Any], assume_unit: bool = False, lenient: boo
         raise ToolError("say z, the value to color")
     (xv, xu, _), (yv, yu, _), qz = src.quantity(xn), src.quantity(yn), src.quantity(zn)
     # converted, as a curve's y is: the unit's name alone once put V's values on a µV scale
-    zv, zu = in_unit(qz.values, qz.unit, str(spec.get("unit") or ""), zn, notes,
-                     bool(spec.get("assume_unit", assume_unit)), qz.why)
+    zv, zu = in_unit(qz.values, qz.unit, str(spec.get("unit") or ""), zn, notes, _z_assumed(spec, assume_unit),
+                     qz.why)
     zu = zu or ""
     own = qz.unit
     fixed = bool(spec.get("unit")) and bool(own or plotting.prefixed(zu))   # shown in the unit asked for
@@ -2074,8 +2081,8 @@ def _trace_heat(src: Source, spec: Dict[str, Any], key: str, assume_unit: Any, n
         idx = sorted(last.values())
         ys, z = ys[idx], z[idx]
     yu = qy.unit
-    zv, zu = in_unit(z, src.units.get(key, ""), str(spec.get("unit") or ""), key, notes,
-                     assumes(assumed(spec.get("assume_unit", assume_unit)), "y"), "")
+    zv, zu = in_unit(z, src.units.get(key, ""), str(spec.get("unit") or ""), key, notes, _z_assumed(spec, assume_unit),
+                     "")
     zu = zu or ""
     fixed = bool(spec.get("unit"))
     notes.append("Map: %s against %s, a row per point (%d), its own %s across" % (key, yn, len(ys), xname))

@@ -598,6 +598,23 @@ def test_y039_priya_power_map_of_a_trace(rt):
         datatools.plot_runs(rt, heat_map={"run": rid, "x": "P", "z": "vna.S21"})
 
 
+def test_a_heat_maps_z_takes_assume_unit_as_a_curves_y_does(rt):
+    """0.3.63's review: plot_runs(assume_unit=['errors'], heat_map={z: lockin.X * smu.V, in V², unit: µV}) drew z
+    as µV with the assume_unit note: a map of two swept columns took any field's assume_unit for z, a trace's map only
+    y's. z is the map's y on both."""
+    from labharness import datatools
+    said = rt.run("plan: small_map\nsetup: {lockin.amplitude: 0.01, smu.output: on}\n"
+                  "sweep: {magnet.B: {from: 0, to: 0.02, points: 3}, smu.V: {from: 0, to: 0.2, points: 3}}\n"
+                  "measure: [lockin.X]\nafter: {smu.V: 0}")
+    heat = {"run": run_id(said), "x": "smu.V", "y": "magnet.B", "z": "lockin.X * smu.V", "unit": "µV"}
+    for asked in ({"assume_unit": ["errors"]}, {"heat_map": dict(heat, assume_unit=["errors"])}):
+        with pytest.raises(datatools.ToolError, match="assume_unit"):
+            datatools.plot_runs(rt, **dict({"heat_map": heat}, **asked))
+    for asked in ({"assume_unit": ["y"]}, {"heat_map": dict(heat, assume_unit=True)}):
+        _, text = datatools.plot_runs(rt, **dict({"heat_map": heat}, **asked))
+        assert "taken to be in µV as they are (assume_unit)" in text, text
+
+
 def test_f312_priya_look_at_and_report_overlay_a_sweeps_traces(rt):
     """Priya, Aisha (F312, F313, F079, Q102, Q216): look_at and the scan report showed 'vna.S21 (last of 13)', the
     axis titled so, never how the line moved with power."""

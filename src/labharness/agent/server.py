@@ -1497,8 +1497,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         refused); labels take T_{c}, m^{2}, μ0 lowered or raised; x_log, y_log: log axes; x_range, y_range: [low,
         high] (y scales to the points inside x_range). A unit Kelvin can't tell, or one a values' own can't be shown
         in (converted by hand), is refused unless assume_unit draws the values in it as they are. heat_map: {run, x,
-        y, z, where, unit, log}: a value over two swept axes as color, or a trace (z: vna.S21) against the column it
-        was swept with (y: vna.power), its own frequency across. style (the whole figure's, not a curve's): journal
+        y, z, where, unit, log, assume_unit (z is its y)}: a value over two swept axes as color, or a trace (z:
+        vna.S21) against the column it was swept with (y: vna.power), its own frequency across. style (the whole figure's, not a curve's): journal
         (for a paper: 3.4 in wide, 8 pt black text, no grid, thin lines, y title along its axis; PNG at 300 dpi, SVG
         and PDF), slides (8 x 4.5 in, 16 pt) or default (the screen's); width and height: single (3.4 in), double (7
         in) or a length (8.6 cm, 86 mm, 3.4 in); font_size (pt); grid; ticks (in, out); legend (above, inside, off)."""
