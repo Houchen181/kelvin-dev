@@ -115,7 +115,9 @@ class _Link(object):
         reader = threading.Thread(target=self._read, name="kelvin-link")
         reader.daemon = True
         reader.start()
-        hello = self.request("hello", token=self.token, pid=os.getpid(), python=sys.version.split()[0])
+        # its command line too: a card a child process raises names it (Alex, Q179)
+        argv = [str(a)[:200] for a in (getattr(sys, "orig_argv", None) or sys.argv or [])[:12]]
+        hello = self.request("hello", token=self.token, pid=os.getpid(), python=sys.version.split()[0], argv=argv)
         self.opaque = tuple(hello.get("opaque") or ())
 
     def reborn(self):

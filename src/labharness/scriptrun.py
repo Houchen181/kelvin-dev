@@ -2879,6 +2879,7 @@ class _Conn:
         self.buf = bytearray()
         self.looked = 0   # no line ends in buf before this
         self.ok = False
+        self.child = ""   # a process the script started, in words ("its child process 4242 (python iv_child.py)")
 
     def lines(self, data: bytes) -> Iterator[bytes]:
         """The lines these bytes complete, each as it ends; what follows waits for the rest of its line."""
@@ -2942,6 +2943,8 @@ class ScriptRun:
         self.opened: Dict[str, str] = {}     # lab instrument -> the address the script opened it at
         self.passed: List[str] = []          # what it opened past the gate (a person allowed it)
         self.reached: List[str] = []         # what it did past the gate that nobody was asked about (_noted)
+        self._hellos = 0                     # its processes that said hello: after the first, a child's (Q179)
+        self._from: Optional[_Conn] = None   # the connection whose request is being answered
         self.through: List[str] = []         # makers' libraries it loaded on the way, let through with the run
         self.bye: Dict[str, Any] = {}
         self.n_commands = 0
@@ -3394,8 +3397,9 @@ class ScriptRun:
         said = ", ".join(approved) or "nothing for %s" % (key or instr)
         why = "which its run's card approved (%s), but %s" % (said, alarm) if alarm else \
             "beyond what its run's card approved (%s)" % said
-        return self.gate.asking_for("Script %s asks as it runs" % self.prep.name, "%s%s %s as it runs, %s" % (
-            self.prep.name, run, sends, why))
+        child = getattr(self._from, "child", "") if self._from is not None else ""
+        return self.gate.asking_for("Script %s asks as it runs" % self.prep.name, "%s%s%s %s as it runs, %s" % (
+            self.prep.name, run, ", through %s," % child if child else "", sends, why))
 
     def _value_words(self, name: str, param: str, value: Any) -> str:
         """A value the script sets, in its setting's unit where the lab knows it (9 V), else as it came."""
@@ -4109,10 +4113,18 @@ class ScriptRun:
             if msg.get("op") != "hello" or not hmac.compare_digest(str(msg.get("token") or ""), self.token):
                 return False
             conn.ok = True
+            # the first to say hello is the script's own process; any later one, a process it started (or forked):
+            # a card it raises names it (Q179)
+            if self._hellos:
+                argv = [str(a) for a in msg.get("argv") or []] if isinstance(msg.get("argv"), list) else []
+                conn.child = "its child process %s%s" % (msg.get("pid") or "?", " (%s)" % command_title(
+                    " ".join(argv)) if argv else "")
+            self._hellos += 1
             self._send(conn, {"id": rid, "ok": True, "opaque": list(OPAQUE), "run": self.rec_id})
             if self.stopping:
                 self._send(conn, {"op": "stop", "why": self.stopping})
             return True
+        self._from = conn
         if msg.get("op") == "fenced":   # auto mode's fence refused something in its process: the run ends there, its
             # drives back to safe as on any abort (the script hears the stop next); so does the fence a person's yes
             # kept on, its card having said what its rehearsal's refused

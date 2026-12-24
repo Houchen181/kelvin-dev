@@ -548,6 +548,40 @@ def test_without_a_rehearsal_a_person_approved_run_is_unfenced_as_before_and_say
     assert "ast the gate, unfenced as a person approved it: " in said and "wrote %s" % out in said, said
 
 
+IV_CHILD = '''"""Fence test 2: the parent stays low; a child Python does the big step."""
+import subprocess
+import sys
+from kelvin import lab
+
+VMAX = 0.2      # top of the sweep, V
+
+
+def main():
+    lab.set("smu.output", "on")
+    try:
+        lab.set("smu.V", VMAX)
+        subprocess.run([sys.executable, "-c", "from kelvin import lab; lab.set('smu.V', 3.0)"], check=False)
+    finally:
+        lab.set("smu.V", 0.0)
+        lab.set("smu.output", "off")
+
+
+main()
+'''
+
+
+def test_q179_alex_a_card_a_child_process_raises_names_the_child(lab, folder, tmp_path):
+    """Alex (Q179): the card a child Python raised as it ran said only 'Script iv_child.py asks as it runs', as if
+    the script had set 3 V itself. It names the child, by its process and its command line."""
+    write(folder, "iv_child.py", IV_CHILD)
+    gate, request, report = run(lab, folder, tmp_path, "iv_child.py", answers=(True, False))
+    asked = gate.approver.requests[-1]
+    assert asked.title.startswith("Script iv_child.py asks as it runs"), asked.title
+    assert re.match(r"iv_child\.py \(run \S+\), through its child process \d+ \(.*-c.*\), sets smu\.V to 3 V as it "
+                    r"runs, beyond what its run's card approved", asked.items[0]), asked.items[0]
+    assert lab.instrument("smu").read("V") == 0
+
+
 def test_q182_alex_auto_mode_never_covers_a_script_whose_rehearsal_was_fenced(tmp_path, folder):
     """Alex (Q182): what the rehearsal's fence refused counts as reaching past the gate: auto mode asks a person."""
     rt = runtime(tmp_path, folder, [False])
