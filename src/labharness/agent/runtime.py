@@ -97,10 +97,14 @@ STILL_CLOSING = "(an earlier closing, still under way)"   # close_instruments' a
 # a queue card's word on open alarms (gate.alarm_open): its approval doesn't cover an instrument with one
 ALARM_UNCOVERED = ("While an instrument has an alarm nobody has said Got it to (a guard's trip, an interlock, a wait "
                    "that gave up, a watch that acted), this approval doesn't cover its changes: each asks a person first")
-# a queue card's one line on the lab's scripts it approves for that queue run (the owner's decision, 2026-12-23)
+# a queue card's one line on the lab's scripts it approves for that queue run (the owner's decision, 2026-12-23),
+# ending with what an unanswered card does, by the queue's on a failure: a declined script is a failed item
 QUEUE_SCRIPTS = ("The lab's own scripts below: your yes runs each in this queue run without asking again while its "
                  "file stays as it is now (its sha256 below) and its drives stay within its ranges below; a change, or "
-                 "more, asks again, and unanswered the queue pauses there")
+                 "more, asks again, and unanswered %s")
+QUEUE_UNANSWERED = {"pause": "the queue pauses there",
+                    "continue": "that script ends there, failed, and the queue goes on to the next (on a failure: "
+                                "continue)"}
 MAX_CONFIG_CHARS = 30000   # of the lab config shown at once; an instrument's own entry is always shown whole
 SETUP_STEPS = ("connecting", "scanning", "drafting", "reading")   # the instrument setup at work (autosetup.py)
 # a rehearsal is never a run (field tests: run_plan with dry_run: true went on to run for real)
@@ -1533,6 +1537,7 @@ class LabRuntime:
             view = {k: v for k, v in self.live.items() if k != "rows"}
             view["rows"] = list(self.live["rows"][since:])
             view["since"] = since
+        view["lab_eta_s"] = self.lab_time_left(view)   # only where the lab's clock is the one that means it
         job = self._live_run   # a running experiment's live inputs, as they are now: the portal changes them
         if job is not None and getattr(job, "rec_id", None) == view.get("run_id") and getattr(job, "live", None):
             with job._live_lock:
@@ -1832,14 +1837,22 @@ class LabRuntime:
             return "the queue (%s)" % ("an item of unshared work" if hide else self.busy_shown() or "between its items")
         return self.busy_shown() or "an earlier request"
 
-    def _time_left(self, live: Dict[str, Any]) -> str:
-        """", ~3.2 min left" of the running plan (held_by): on the computer's clock, or on the lab's own where that
-        passes at once (a simulated lab's: the computer's read "~0 s left" at point 26 of 122, Tomás 2026-12-23); ""
-        when it is under a second, never "~0 s left"."""
+    def lab_time_left(self, live: Dict[str, Any]) -> Optional[float]:
+        """A running plan's time left on the lab's own clock, when that is the clock that means something: one that
+        passes at once (a simulated lab's: the computer's read "~0 s left" at point 26 of 122, Tomás 2026-12-23) and
+        a run that tells it (the engine's points, lab_eta_s); None: the computer's eta_s means it. Decided here for
+        every view of a run's time left: held_by, the Runs pane and the Lab panel (live_view), the Sequence's block
+        (_seq_progress) and a chat's live card (web/agent.py)."""
         clock = self.lab.clock
         instant = getattr(clock, "simulated", False) and not getattr(clock, "speed", None)   # as _wall_until
-        lab = instant and live.get("lab_eta_s") is not None   # a run that tells it (engine's points)
-        eta = live.get("lab_eta_s") if lab else live.get("eta_s")
+        return live.get("lab_eta_s") if instant else None
+
+    def _time_left(self, live: Dict[str, Any]) -> str:
+        """", ~3.2 min left" of the running plan (held_by): on the computer's clock, or on the lab's own where that
+        means it (lab_time_left); "" when it is under a second, never "~0 s left"."""
+        left = self.lab_time_left(live)
+        lab = left is not None
+        eta = left if lab else live.get("eta_s")
         if not eta or eta < 0.5:
             return ""
         return ", ~%s left%s" % (_dur(eta), " on the simulated lab's clock" if lab else "")
@@ -5851,8 +5864,9 @@ class LabRuntime:
         return self._seq_lib[1], self._seq_lib[2], self._seq_lib[3]
 
     def _seq_progress(self, item_id: str) -> Optional[Dict[str, Any]]:
-        """How far the running item is: its run's points ({done, total, eta_s, phase, run_id}: a script's has no
-        total), or a step's {phase: stabilize | wait, until: when it ends at the latest, epoch seconds}."""
+        """How far the running item is: its run's points ({done, total, eta_s, lab_eta_s, phase, run_id}: a script's
+        has no total; lab_eta_s, the time left on a simulated lab's own clock: lab_time_left), or a step's {phase:
+        stabilize | wait, until: when it ends at the latest, epoch seconds}."""
         step = self._queue_step_now
         if step is not None and step.get("item") == item_id:
             return {"phase": step["phase"], "until": step["until"]}
@@ -5861,7 +5875,7 @@ class LabRuntime:
             if live is None or live.get("status") != "running" or live.get("queue_item") != item_id:
                 return None
             return {"done": live.get("done") or 0, "total": live.get("total"), "eta_s": live.get("eta_s"),
-                    "phase": live.get("phase"), "run_id": live.get("run_id")}
+                    "lab_eta_s": self.lab_time_left(live), "phase": live.get("phase"), "run_id": live.get("run_id")}
 
     def _queue_problems(self, text: str) -> List[str]:
         """What stops an item from running on this lab, before it joins the queue. It is checked beside whatever
@@ -6717,6 +6731,7 @@ class LabRuntime:
         or changed meanwhile), and its card says so. since: the gate's stops when it was asked for (else now): a
         person's Stop since then, while it is rehearsed or its card waits, is never an approval. The caller holds the
         lab."""
+        from .. import scriptrun
         since = self.gate.stop_generation if since is None else since
 
         def stopped(when: str) -> Optional[Dict[str, Any]]:
@@ -6757,24 +6772,26 @@ class LabRuntime:
         for n, i in enumerate(items, 1):
             if i.kind != "script":
                 continue
-            c = self._covered_item(i)
+            uncovered: List[str] = []
+            c = self._covered_item(i, uncovered)
             if c is not None:
                 scripts.append(self._item_line(n, i, (
                     "the lab's experiment %s, version %d, approved: this approval covers it, as it covers a "
                     "scan%s%s" % (c[1].name, c[1].number, ", rehearsed with the queue" if self.gate.auto else "",
                                   self._drives_given(i, covered=True)))))
                 continue
+            if uncovered:   # one of the lab's experiments this approval doesn't cover: it asks as it runs, saying why
+                scripts.append(self._item_line(n, i, "%s: it asks you itself when it starts" % "; ".join(uncovered)))
+                continue
             try:
-                kept = self._kept_version(load_script_item(i.text).path)
-                found = None if kept is not None else self._script_preapproval(i)
+                found = self._script_preapproval(i)
             except (PlanError, KeyError, OSError, ValueError) as e:   # it changed meanwhile: asked as it starts
                 scripts.append(self._item_line(n, i, "a script: it asks you itself when it starts (%s)" % (
                     e.args[0] if e.args else e)))
                 continue
-            if found is None:   # a new version of one of the lab's experiments: a person approves it once, as it runs
-                scripts.append(self._item_line(n, i, "version %d of the lab's experiment %s is new: it asks you itself "
-                                                     "when it starts, as a person approves a new version once"
-                                                     % (kept.number, kept.name)))
+            if found["hashes"].get(scriptrun.UNPINNED):   # what it runs can't all be pinned: never approved here
+                scripts.append(self._item_line(n, i, "a script: it asks you itself when it starts (%s)"
+                                               % found["hashes"][scriptrun.UNPINNED]))
                 continue
             if self.gate.auto and found["own"]:   # one of Kelvin's own: auto mode judges it as it starts, as ever
                 scripts.append(self._item_line(n, i, "one of Kelvin's own scripts: auto mode judges it when it starts, "
@@ -6782,7 +6799,7 @@ class LabRuntime:
                                                      "then%s" % self._drives_given(i)))
                 continue
             if not pre:   # what a yes does for each, said once (three scripts said it three times: F095's class)
-                scripts.append(QUEUE_SCRIPTS)
+                scripts.append(QUEUE_SCRIPTS % QUEUE_UNANSWERED.get(self.queue.on_error, QUEUE_UNANSWERED["pause"]))
             pre[i.id] = found
             scripts += self._preapproval_lines(n, i, found)
         if lines or starting or running or every or pre:   # an on_abort's alone, too: never granted unshown
@@ -6857,14 +6874,16 @@ class LabRuntime:
         2026-12-23): its files as they are now (scriptrun.script_hashes) and its drives' ranges over the whole night,
         wherever the drive is when it starts (scriptrun.approval, whole_path: the range its own settings give, or its
         drives:, which an edit of the item changes, and asks again). Worked out apart from the queue's own approval
-        (an item added meanwhile is asked about under it), with the card's lines. {name, hashes, grants, lines,
-        problems, unknown, libraries, own}. Raises what _prepare_script raises."""
+        (an item added meanwhile is asked about under it), with the card's lines, as its own card's are put together
+        (_card_facts: what changed since its last run among them). {name, hashes, grants, lines, problems, unknown,
+        libraries, own}. Raises what _prepare_script raises."""
         from .. import scriptrun
         spec = load_script_item(item.text)
         prep = self._prepare_script(spec.path, spec.params, spec.args, spec.drives, version=spec.version,
                                     python=spec.python, action=spec.action)
         with self.gate.standing({}):   # its own ranges, never the queue's scans' standing in for them
             request, grants, problems = scriptrun.approval(self.gate, prep, whole_path=True)
+        self._card_facts(prep, request, queue=True)   # what its own card would say beyond reading it, said here
         return {"name": prep.name, "hashes": scriptrun.script_hashes(prep), "grants": grants, "lines": request.items,
                 "problems": problems, "unknown": sorted(prep.found.unknown), "libraries": sorted(prep.found.libraries),
                 "own": prep.own is not None, "outside": item.outside, "version": prep.version}
@@ -6887,10 +6906,11 @@ class LabRuntime:
 
     def _queue_cover(self, prep: Any, grants: Dict[str, Allowed], approved: Dict[str, Any]) -> Tuple[List[str], str]:
         """Whether a person's approval of this script at the queue's start covers its run now (the owner's decision,
-        2026-12-23): its files the very ones approved (sha256), every range it would ask for inside the approved one,
-        nothing it opens past the gate that wasn't named, and no alarm nobody has said Got it to on an instrument it
-        drives (as for a queue's scan: gate.alarm_open). (the record's words of that approval, ""), or ([], why not:
-        then its own card asks, and unanswered the queue pauses)."""
+        2026-12-23): its files the very ones approved (sha256: all of them, or it never is), every range it would ask
+        for inside the approved one, nothing it opens past the gate that wasn't named, and no alarm nobody has said Got
+        it to on an instrument it drives (as for a queue's scan: gate.alarm_open). (the record's words of that
+        approval, ""), or ([], why not: then its own card asks, and unanswered it doesn't run, a failed item, which
+        pauses the queue or not by its on a failure: QUEUE_UNANSWERED)."""
         from .. import scriptrun
         why: List[str] = []
         now = scriptrun.script_hashes(prep)
@@ -6898,7 +6918,10 @@ class LabRuntime:
         if now.get("") != then.get(""):
             why.append("%s changed since the queue's approval (sha256 %s then, %s now)" % (
                 prep.name, str(then.get(""))[:8], str(now.get(""))[:8]))
-        moved = sorted(k for k in set(now) | set(then) if k and now.get(k) != then.get(k))
+        unpinned = now.get(scriptrun.UNPINNED) or then.get(scriptrun.UNPINNED)
+        if unpinned:   # not all of what it runs is pinned: its approval never stands for the rest
+            why.append(unpinned)
+        moved = sorted(k for k in set(now) | set(then) if k and k != scriptrun.UNPINNED and now.get(k) != then.get(k))
         if moved:
             why.append("what it imports beside it changed since the queue's approval: %s" % ", ".join(moved[:5]))
         given = approved.get("grants") or {}
@@ -9992,21 +10015,17 @@ class LabRuntime:
             return self.experiments.get(text)
         return self.experiments.find(text)
 
+    # who approves a run of one of the lab's experiments, said once (check_script, the docs), never on each card: every
+    # kept experiment's run card ended with it, as every script's card did with its own (F095)
     KEPT_CLOSING = ("One of the lab's experiments: in auto mode an approved version is rehearsed on the simulated lab "
                     "first and runs without asking when the rehearsal is clean and every drive is low-risk; a new "
                     "version asks a person once")
 
     def _kept_card(self, kept: Any, prep: Any, request: Any) -> None:
-        """A kept version's run card: its title, which version (and what changed in a new one), and the closing line
-        an experiment's card has for its own (scriptrun.approval)."""
-        from .. import scriptrun
+        """A kept version's run card: its title, and which version (and what changed in a new one); what is alike on
+        each such card is check_script's to say (KEPT_CLOSING)."""
         request.title = "Run %s, version %d%s?" % (kept.name, kept.number, " (%s)" % prep.action if prep.action else "")
         request.items[1:1] = self._kept_lines(kept)
-        plain = [i for i, item in enumerate(request.items) if item in (scriptrun.EXPERIMENT_ASKS, scriptrun.SCRIPT_ASKS)]
-        if plain:
-            request.items[plain[-1]] = self.KEPT_CLOSING
-        else:
-            request.items.append(self.KEPT_CLOSING)
 
     def _kept_lines(self, kept: Any) -> List[str]:
         if not kept.intact:
@@ -10039,10 +10058,7 @@ class LabRuntime:
         that drives the sample, nor after a person's Stop since the run was asked for (since: the gate's stops then),
         which ends its rehearsal and is never a clean one. (covered, why)."""
         from .. import scriptrun
-        found = prep.found
-        why = (["it loads %s, a maker's library" % ", ".join(found.libraries)] if found.libraries else []) + \
-            (["it opens %s, which isn't in the lab" % ", ".join(found.unknown)] if found.unknown else []) + \
-            (["it does %s, which drives the sample" % ", ".join(found.actions)] if found.actions else [])
+        why = self._past_approval(prep)
         if why:
             return False, why
         try:
@@ -10057,25 +10073,49 @@ class LabRuntime:
             return False, reasons + ["its rehearsal: %s" % p for p in r.problems[:2]]
         return True, reasons + [r.message]
 
-    def _covered_item(self, item: Item) -> Optional[Tuple[Any, Any]]:
+    @staticmethod
+    def _past_approval(prep: Any) -> List[str]:
+        """What keeps a run of an approved version of one of the lab's experiments from going without a person (auto
+        mode's, the queue's approval), in words: a maker's library, what isn't in the lab, a card's action that drives
+        the sample. [] for none."""
+        found = prep.found
+        return (["it loads %s, a maker's library" % ", ".join(found.libraries)] if found.libraries else []) + \
+            (["it opens %s, which isn't in the lab" % ", ".join(found.unknown)] if found.unknown else []) + \
+            (["it does %s, which drives the sample" % ", ".join(found.actions)] if found.actions else [])
+
+    def _covered_item(self, item: Item, why: Optional[List[str]] = None) -> Optional[Tuple[Any, Any]]:
         """A queued script item the queue's approval covers, as it covers a scan: an approved version of one of the
         lab's experiments that runs nothing past the gate (prepared, and that version). None for anything else,
         which asks a person as it starts. Prepared with the item's drives, as _queue_script prepares it to run: the
         queue's card asks for the ranges its run is granted (an item's drives wider than the read of its code once ran
-        8 V on a card that said 0 … 1 V)."""
+        8 V on a card that said 0 … 1 V). why: gets, for one of the lab's experiments it doesn't cover, the reason in
+        words, which the queue's card says (an approved version doing an action once read "is new")."""
         from .. import scriptrun
         if item.kind != "script":
             return None
+        kept = None
         try:
             spec = load_script_item(item.text)
             kept = self._kept_version(spec.path)
-            if kept is None or not kept.approved:
+            if kept is None:
+                return None
+            if not kept.approved:
+                if why is not None:
+                    why.append("version %d of the lab's experiment %s is new, and a person approves a new version "
+                               "once" % (kept.number, kept.name))
                 return None
             prep = self._prepare_script(spec.path, spec.params, spec.args, spec.drives, python=spec.python,
                                         action=spec.action)
-        except (scriptrun.ScriptError, PlanError, KeyError, OSError, ValueError):
+        except (scriptrun.ScriptError, PlanError, KeyError, OSError, ValueError) as e:
+            if kept is not None and why is not None:
+                why.append("the lab's experiment %s, version %d: %s" % (kept.name, kept.number,
+                                                                        e.args[0] if e.args else e))
             return None
-        if prep.found.libraries or prep.found.unknown or prep.found.actions:
+        past = self._past_approval(prep)
+        if past:
+            if why is not None:
+                why.append("the lab's experiment %s, version %d, approved, but %s" % (kept.name, kept.number,
+                                                                                    "; ".join(past)))
             return None
         return prep, kept
 
@@ -10863,7 +10903,7 @@ class LabRuntime:
         def run(gate: Any = None) -> str:
             gate = self.gate if gate is None else gate
             request, grants, problems = scriptrun.approval(gate, prep)
-            request.items.append(self._how_long(prep))   # as its run's card says it
+            self._card_facts(prep, request)   # as its run's card says them
             refused.extend(problems)
             settings = scriptrun.parameters(prep.original)
             lines = ["%s in %s" % (prep.name, prep.path.parent)]
@@ -10890,8 +10930,9 @@ class LabRuntime:
                 self._kept_card(kept, prep, request)
             # each of the card's lines, code (one item of many lines, as the portal shows it) indented as a whole
             lines += ["  " + ln for i in request.items for ln in (str(i).rstrip("\n").split("\n") or [""])]
-            if kept is None:   # what each card would say alike, said here once (scriptrun.closing)
-                lines.append(scriptrun.closing(prep))
+            # what each card would say alike, said here once (scriptrun.closing; a kept experiment's, KEPT_CLOSING)
+            lines.append(scriptrun.closing(prep) if kept is None else "%s. %s" % (scriptrun.GATE_SAYS,
+                                                                                 self.KEPT_CLOSING))
             if kept is None and prep.own is not None:   # what auto mode makes of it now, as _script_run judges it
                 ok, why = self._auto_judged(prep, grants, now=False)
                 if self.gate.auto:
@@ -10983,15 +11024,30 @@ class LabRuntime:
                 kept.pop(next(iter(kept)))
         return kept.get(key)
 
-    def _how_long(self, prep: Any) -> str:
+    def _how_long(self, prep: Any, unknown: bool = True) -> str:
         """A script's card's line on how long its run takes (each card says it: a script's said nothing, Alex
         2026-12-22): what its rehearsal on the simulated lab found, when this very text was rehearsed; else that it
-        isn't known before it runs."""
+        isn't known before it runs ("" without unknown: the queue's card, whose forecast says a script's time is its
+        own)."""
         took = self._rehearsed(prep)
         if took is not None:
             return "How long: its rehearsal on the simulated lab at %s: %s" % took
+        if not unknown:
+            return ""
         return "How long: not known before it runs%s" % (
             "; run_script's dry_run rehearses it and says" if prep.found.experiment else "")
+
+    def _card_facts(self, prep: Any, request: Any, unread: Sequence[str] = (), queue: bool = False) -> None:
+        """A script's card's facts beyond what reading it found (scriptrun.approval), put in this one place for every
+        card that approves a run of it: run_script's, check_script's and the queue's at its start, which approves it
+        for the night (queue), so a yes there is as knowing as one on its own card. Right under what runs: what changed
+        since the last run of it a person approved (_changed_since), and what can't be read now (unread: its preflight's,
+        as it starts); then how long it takes (_how_long). A queue's card once said only "as its file is now" of a file
+        changed since its last run, and the run went ahead on that yes (review of 0.3.62)."""
+        request.items[1:1] = self._changed_since(prep) + ["Can't be read now: %s" % u for u in unread]
+        how = self._how_long(prep, unknown=not queue)
+        if how:
+            request.items.append(how)
 
     def rehearse_script(self, prep: Any) -> str:
         """A prepared experiment rehearsed on a simulated copy of the lab (scriptrun.rehearse), in words: how it
@@ -11153,8 +11209,7 @@ class LabRuntime:
         if bad:
             return "script not run: preflight failed: " + "; ".join(bad), None
         # said right under what runs: the person approves the file, and what it imports beside it, as they are now
-        request.items[1:1] = self._changed_since(prep) + ["Can't be read now: %s" % u for u in unread]
-        request.items.append(self._how_long(prep))
+        self._card_facts(prep, request, unread)
         kept = self._kept_version(prep.path)
         if kept is not None:   # one of the lab's experiments: which version, and what changed in a new one
             if not kept.intact:
@@ -14990,7 +15045,7 @@ class LabRuntime:
             "watches": self.monitor.list, "alarms": self.alarms_view, "incident": self.incident_view,
             "notices": lambda: list(self.notifier.notices)[-20:], "instruments": self.instruments,
             "live": lambda: {k: v for k, v in (self.live_view(10 ** 9) or {}).items()
-                             if k in ("run_id", "plan", "done", "total", "eta_s", "status")} or None,
+                             if k in ("run_id", "plan", "done", "total", "eta_s", "lab_eta_s", "status")} or None,
             "events": lambda: [event_line(e) for e in reversed(self.latest_events())]}
         state: Dict[str, Any] = {"lab": self.lab.config.name, "busy": self.busy, "status": status,
                                  "hands_on": self.hands, "approval_mode": "auto" if self.gate.auto else "ask",

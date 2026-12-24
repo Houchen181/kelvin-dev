@@ -808,12 +808,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
         gate (an address outside the lab, a maker's library, ctypes, COM, a program, the network, a device file, code
         it puts together as it runs, an action that drives the sample, a module beside it you didn't write, a module
         from outside its Python's own packages), and you haven't read text from the web for a while (a script's output
-        doesn't count); the card says why not when it asks. The lab's own scripts ask a person each run. Kelvin reads
-        the script first for the
+        doesn't count); the card says why not when it asks. The lab's own scripts ask a person each run (in the
+        queue, once at its start, by their file's sha256, for that queue run). Kelvin reads the script first for the
         drive ranges it uses. params: values for its settings for this
         run, without editing the file ({"VMAX": 2});
         args: its command-line arguments; drives: the range of a drive the script works out as it runs, when you
-        know it ({"smu.V": [0, 5]}), else such a drive is approved within its limits. A refusal, a person's no or
+        know it ({"smu.V": [0, 5]}), else such a drive is approved within the range the script's own settings give
+        (VMAX = 2.0  # top of the sweep, V), or its limits only when nothing in it tells (the card says which); a
+        value beyond it asks again as the script sets it. A refusal, a person's no or
         Stop ends the script (its own finally: still runs), and Kelvin brings what it drove back to safe. Returns
         what it did, its readings as a run (get_run_data, analyze_run), the files it wrote and its last output.
         An experiment (a script that uses Kelvin's own API: from kelvin import lab, action, live, record) reaches the

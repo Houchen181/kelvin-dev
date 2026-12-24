@@ -9,6 +9,7 @@ import threading
 import time
 
 import pytest
+from test_experiments import staged  # noqa: F401 (a fixture: a lab with a stage whose homing drives the sample)
 from test_script_runs import _python, folder, lab, script_runtime, write  # noqa: F401 (fixtures)
 
 from labharness import scriptrun
@@ -262,6 +263,32 @@ def test_a_scripts_card_says_its_own_facts_and_no_boilerplate(lab, folder, name,
     assert any(i.startswith("smu.V: now 0 V, the script uses ") for i in request.items), request.items
 
 
+def test_a_card_says_its_yes_covers_what_a_makers_library_loads(lab, folder):
+    """The review of 0.3.62: SCRIPT_ASKS, gone with F095's boilerplate, was the only line saying a yes covers what a
+    maker's library loads on the way (pylablib loads pyusb and nidaqmx). The card says it where it applies: on the
+    line of each such library it names."""
+    write(folder, "lib.py", "import pylablib\nfrom kelvin import lab\nlab.set('smu.V', 0.1)\nlab.set('smu.V', 0)\n")
+    request, _ = card(lab, folder, "lib.py")
+    assert "It uses pylablib, which reaches instruments without Kelvin seeing the commands: your yes covers it, and " \
+           "what it loads on the way" in request.items, request.items
+
+
+def test_run_scripts_description_says_a_drives_range_comes_from_the_scripts_own_settings(tmp_path, folder):
+    """The review of 0.3.62: run_script's description, which agents and the portal's models read, still said a drive
+    without drives 'is approved within its limits', and that the lab's scripts ask each run, the queue's too."""
+    rt = night_runtime(tmp_path, folder, Night(0))   # (skipped without mcp)
+    import anyio
+    from mcp import Client
+    from labharness.agent.server import build_server
+
+    async def described():
+        async with Client(build_server(rt)) as client:
+            return next(t.description for t in (await client.list_tools()).tools if t.name == "run_script")
+    text = " ".join(anyio.run(described).split())
+    assert "approved within its limits" not in text, text
+    assert "within the range the script's own settings give" in text and "once at its start" in text, text
+
+
 def test_check_script_says_once_what_every_card_would(lab, folder, tmp_path):
     """F095's other half: check_script, where a person reads about a script before running it, says once how its
     commands go and who approves its run."""
@@ -293,8 +320,8 @@ def test_alexs_night_runs_his_scripts_after_one_yes_and_an_edited_one_asks_again
     queue_card = night.requests[0]
     assert queue_card.title.startswith("Run the queue: 1 scan, 3 scripts and 2 steps"), queue_card.title
     items = queue_card.items
-    from labharness.agent.runtime import QUEUE_SCRIPTS
-    assert items.count(QUEUE_SCRIPTS) == 1, items                          # what a yes does for them, said once
+    from labharness.agent.runtime import QUEUE_SCRIPTS, QUEUE_UNANSWERED
+    assert items.count(QUEUE_SCRIPTS % QUEUE_UNANSWERED["pause"]) == 1, items   # what a yes does for them, said once
     assert any(i.startswith("#3 gate_leak.py: as its file is now (sha256 ") for i in items), items
     assert "#3 gate_leak.py: smu.V: now 0 V, the script uses 0 … 2 V, by its setting VMAX = 2.0 (top of the sweep, " \
            "V)" in "\n".join(items), items
@@ -329,6 +356,10 @@ lab.set("smu.output", "off")
 '''
 
 
+# helped.py's module, which imports one module beside it and loads a package without an __init__.py by name
+HELPER = "import importlib\nimport helper2\nNOTE = helper2.NOTE\nGAIN = importlib.import_module('alexcal.gain').GAIN\n"
+
+
 def _alarm_on_smu(rt, folder):
     rt.gate._raise_alarm("trip", "smu.V", "smu.V tripped at 12.05 V (|smu.I| 1.2 nA > 1 nA)")
     assert rt.gate.alarm_open(rt.lab.instruments["smu"])
@@ -338,8 +369,14 @@ CHANGES = {
     "nothing": (lambda rt, folder: None, None),
     "the script itself": (lambda rt, folder: write(folder, "helped.py", HELPED + "# a colleague's edit\n"),
                           "helped.py changed since the queue's approval (sha256 "),
-    "a module it imports": (lambda rt, folder: write(folder, "helper.py", "NOTE = 'edited'\n"),
+    "a module it imports": (lambda rt, folder: write(folder, "helper.py", HELPER + "NOTE = 'edited'\n"),
                             "what it imports beside it changed since the queue's approval: helper.py"),
+    # the review of 0.3.62: only the script's own imports were pinned, and helper2.py ran edited, unasked
+    "a module its module imports": (lambda rt, folder: write(folder, "helper2.py", "NOTE = 'edited at night'\n"),
+                                    "what it imports beside it changed since the queue's approval: helper2.py"),
+    "a module of a package its module imports": (
+        lambda rt, folder: write(folder, "alexcal/gain.py", "GAIN = 2\n"),
+        "what it imports beside it changed since the queue's approval: alexcal/gain.py"),
     "another file beside it": (lambda rt, folder: write(folder, "other.py", "X = 2\n"), None),
     "an alarm on its instrument": (_alarm_on_smu, "smu has an alarm nobody has said Got it to yet: smu.V tripped"),
 }
@@ -348,11 +385,15 @@ CHANGES = {
 @pytest.mark.parametrize("change", sorted(CHANGES))
 def test_a_queued_script_runs_on_its_approval_only_while_what_was_approved_holds(tmp_path, folder, change):
     """The class of F005 (Alex), the owner's decision: whatever changes between the queue's yes and a script's start,
-    it runs without asking only while its own file and the modules it imports hash as approved and no alarm nobody
-    has said Got it to is open on an instrument it drives; else its own card asks first, saying why, and unanswered
-    the queue pauses there. A file beside it that it doesn't import is no part of it."""
+    it runs without asking only while its own file and the modules it imports, followed all the way (helper.py's own
+    import, and a package without an __init__.py it loads by name), hash as approved and no alarm nobody has said Got
+    it to is open on an instrument it drives; else its own card asks first, saying why, and unanswered the queue
+    pauses there. A file beside it that it doesn't import is no part of it."""
     write(folder, "helped.py", HELPED)
-    write(folder, "helper.py", "NOTE = 'helper'\n")
+    write(folder, "helper.py", HELPER)
+    write(folder, "helper2.py", "NOTE = 'two'\n")
+    (folder / "alexcal").mkdir()
+    write(folder, "alexcal/gain.py", "GAIN = 1\n")
     write(folder, "other.py", "X = 1\n")
     night = Night(1)
     rt = night_runtime(tmp_path, folder, night)
@@ -429,6 +470,200 @@ def test_a_queues_approval_of_a_script_is_for_that_queue_run_only(tmp_path, fold
     assert len(night.requests) == 2 and night.requests[1].title.startswith("Run the queue"), night.requests
 
 
+OWN_MAIN = '''
+from kelvin import lab, record
+import util
+
+lab.set("smu.output", "on")
+for v in [0.0, 0.5]:
+    record(V=lab.set("smu.V", v), I=lab.get("smu.I"))
+lab.set("smu.V", 0.0)
+lab.set("smu.output", "off")
+print(util.top())
+'''
+
+
+def test_a_module_of_kelvins_own_two_imports_down_is_pinned_as_its_card_shows_it(tmp_path, folder):
+    """The review of 0.3.62 (F005's class): Kelvin's own main.py imports util.py, which imports levels.py. The queue's
+    card showed levels.py's code (TOP = 0.5), but its yes pinned only util.py, and a save_script that rewrote levels.py
+    at night ran unasked. What a card shows is what its yes pins: the rewrite asks again, naming levels.py."""
+    night = Night(1)
+    rt = night_runtime(tmp_path, folder, night)
+    for name, text in (("levels", "TOP = 0.5\n"), ("util", "import levels\n\n\ndef top():\n    return levels.TOP\n"),
+                       ("main", OWN_MAIN)):
+        assert rt.save_script(name, text).startswith("saved"), name
+    start = rt._queue_script
+
+    def rewritten_then_started(*a, **k):
+        assert rt.save_script("levels", "TOP = 0.9   # rewritten at night\n").startswith("saved")
+        return start(*a, **k)
+    rt._queue_script = rewritten_then_started
+    rt.queue_add("step: settle\nwait: 5")
+    rt.queue_add("script: main.py")
+    assert rt.queue_start().startswith("queue started")
+    finished(rt)
+    queue_card = "\n".join(night.requests[0].items)
+    assert "It imports levels.py beside it, which Kelvin wrote too" in queue_card and "TOP = 0.5" in queue_card
+    assert rt.queue.items[1].status == "failed" and len(night.requests) == 2, rt.queue_show()
+    first = night.requests[1].items[0]
+    assert first.startswith("The queue's approval at its start doesn't cover this run: what it imports beside it "
+                            "changed since the queue's approval: levels.py"), first
+
+
+def test_a_script_importing_more_than_a_queue_pins_is_asked_for_as_it_starts(tmp_path, folder, monkeypatch):
+    """The review of 0.3.62: what a script imports beside it was pinned up to a few hundred files, and the rest could
+    change after the queue's yes unseen. A script whose imports can't all be pinned is never approved for the night:
+    the queue's card says it asks as it starts, and it does."""
+    monkeypatch.setattr(scriptrun, "MAX_PINNED", 3)
+    write(folder, "big.py", HELPED.replace("import helper", "import biglib"))
+    (folder / "biglib").mkdir()
+    write(folder, "biglib/__init__.py", "")
+    for k in range(4):
+        write(folder, "biglib/m%d.py" % k, "X = %d\n" % k)
+    night = Night(1)
+    rt = night_runtime(tmp_path, folder, night)
+    rt.queue_add(WARM)
+    rt.queue_add("script: big.py")
+    assert rt.queue_start().startswith("queue started")
+    finished(rt)
+    assert "#2 big.py: a script: it asks you itself when it starts (it imports more than 3 files beside it, more " \
+           "than a queue's approval pins by their sha256)" in night.requests[0].items, night.requests[0].items
+    assert len(night.requests) == 2 and night.requests[1].title == "Run script big.py?", night.requests
+    assert rt.queue.items[1].status == "failed" and rt._queue_scripts == {}
+
+
+SIMPLE = '''
+from kelvin import lab, record
+
+VMAX = 1.0   # top of the sweep, V
+
+lab.set("smu.output", "on")
+for v in [0.0, 0.5, VMAX]:
+    record(V=lab.set("smu.V", v), I=lab.get("smu.I"))
+lab.set("smu.V", 0.0)
+lab.set("smu.output", "off")
+'''
+
+
+def test_the_queue_card_says_what_a_scripts_own_card_would_beyond_reading_it(tmp_path, folder):
+    """The review of 0.3.62: run_script's card said 'simple.py has changed since its last run', but the queue's card
+    for the same edited file said only 'as its file is now (sha256 ...)', and the run went ahead on that yes. Its
+    card's facts are put together in one place for both, and check_script's; how long it takes is said on the
+    queue's card when a rehearsal tells it (its forecast says a script's time is its own)."""
+    write(folder, "simple.py", SIMPLE)
+    rt = night_runtime(tmp_path, folder, Night(1))
+    assert "done" in rt.run_script("simple.py")
+    write(folder, "simple.py", SIMPLE.replace("VMAX = 1.0", "VMAX = 0.5"))
+    assert "simple.py has changed since its last run (" in rt.check_script("simple.py")
+    night = Night(0)
+    rt.gate.approver = night
+    rt.queue_add("script: simple.py")
+    assert rt.queue_start().startswith("declined")
+    items = night.requests[0].items
+    assert any(i.startswith("#1 simple.py: simple.py has changed since its last run (") for i in items), items
+    assert not any("How long" in i for i in items), items
+    assert "it ended by itself" in rt.run_script("simple.py", dry_run=True)
+    assert rt.queue_start().startswith("declined")
+    assert any(i.startswith("#1 simple.py: How long: its rehearsal on the simulated lab at ")
+               for i in night.requests[1].items), night.requests[1].items
+
+
+def test_an_alarm_card_of_a_queued_script_says_the_alarm_first_not_beyond(tmp_path, folder):
+    """The review of 0.3.62: a queued script's ranges stand as a queue's do, so once an alarm is open each change on its
+    instrument asks; the card's first line, the phone's notice, still said '1 V ... beyond what its run's card
+    approved (smu.V 0 … 1 V)'. It says the change is inside what was approved, and that the alarm is why it asks."""
+    write(folder, "simple.py", SIMPLE)
+    night = Night(1)
+    rt = night_runtime(tmp_path, folder, night)
+    real_set, raised = rt.gate.set, []
+
+    def set_(instr, param, value, *a, **k):   # a trip as smu.V reaches 0.5 V
+        r = real_set(instr, param, value, *a, **k)
+        if (instr, param) == ("smu", "V") and not raised and abs(float(value) - 0.5) < 1e-9:
+            raised.append(1)
+            rt.gate._raise_alarm("trip", "smu.V", "smu.V tripped at 0.5 V (test)")
+        return r
+    rt.gate.set = set_
+    rt.queue_add("script: simple.py")
+    assert rt.queue_start().startswith("queue started")
+    finished(rt)
+    assert raised and len(night.requests) == 2, [r.title for r in night.requests]
+    first = night.requests[1].items[0]
+    assert "sets smu.V to 1 V as it runs, which its run's card approved (smu.V 0 … 1 V), but smu has an alarm " \
+           "nobody has said Got it to yet: smu.V tripped at 0.5 V (test)" in first, first
+    assert "beyond" not in first, first
+
+
+def test_with_on_a_failure_continue_the_queue_card_says_an_unanswered_script_fails_and_the_queue_goes_on(
+        tmp_path, folder):
+    """The review of 0.3.62: with on_error: continue, the queue's card said a script's unanswered card 'pauses the
+    queue there' beside 'If an item fails, the queue goes on to the next'; the declined script failed and the queue
+    went on. The card says what happens, by its on a failure."""
+    from labharness.agent.runtime import QUEUE_SCRIPTS, QUEUE_UNANSWERED
+    write(folder, "simple.py", SIMPLE)
+    night = Night(1)
+    rt = night_runtime(tmp_path, folder, night)
+    rt.queue.on_error = "continue"
+    start = rt._queue_script
+
+    def edited_then_started(*a, **k):
+        write(folder, "simple.py", SIMPLE + "# edited\n")
+        return start(*a, **k)
+    rt._queue_script = edited_then_started
+    rt.queue_add("script: simple.py")
+    rt.queue_add("step: settle\nwait: 5")
+    assert rt.queue_start().startswith("queue started")
+    finished(rt)
+    card = night.requests[0].items
+    assert QUEUE_SCRIPTS % QUEUE_UNANSWERED["continue"] in card, card
+    assert not any("the queue pauses there" in i for i in card), card
+    assert [i.status for i in rt.queue.items] == ["failed", "done"] and rt.queue.state == "idle", rt.queue_show()
+
+
+HOMING = "from kelvin import lab\nlab.do('stage.home')\n"
+
+
+def test_a_kept_experiment_the_queue_doesnt_cover_is_said_with_its_reason(staged, folder, tmp_path):
+    """The review of 0.3.62: an approved version of one of the lab's experiments that does a card action driving the
+    sample isn't covered by the queue's approval, as a scan is; the queue's card said 'version 1 ... is new', though it
+    was approved. It says why, from the one place that decides it (_covered_item); a new version is still said new."""
+    from labharness import expstore
+    from test_lab_experiments import keep_as
+    rt = script_runtime(staged, folder, tmp_path)
+    rt.experiments = expstore.Store(tmp_path / "experiments")
+    keep_as(rt, HOMING, "homing")
+    night = Night(0)
+    rt.gate.approver = night
+    rt.queue_add("step: bias\nset: {smu.V: 0.1}")
+    rt.queue_add("script: homing")
+    assert rt.queue_start().startswith("declined")
+    items = night.requests[0].items
+    assert "#2 homing: the lab's experiment homing, version 1, approved, but it does stage.home, which drives the " \
+           "sample: it asks you itself when it starts" in items, items
+    assert not any(" is new" in i for i in items), items
+    rt.experiments.add("homing", HOMING + "# a second version\n", {}, by="agent", edited_from=1)
+    assert rt.queue_start().startswith("declined")
+    assert "#2 homing: version 2 of the lab's experiment homing is new, and a person approves a new version once: " \
+           "it asks you itself when it starts" in night.requests[1].items, night.requests[1].items
+
+
+def test_a_kept_experiments_run_card_ends_with_its_own_facts_and_check_script_says_who_approves(
+        staged, folder, tmp_path):
+    """The review of 0.3.62 (F095's class): every run card of a kept experiment ended with the same line ('One of the
+    lab's experiments: in auto mode an approved version is rehearsed ...'). check_script says it once; the card doesn't."""
+    from labharness import expstore
+    from test_lab_experiments import keep_as
+    rt = script_runtime(staged, folder, tmp_path)
+    rt.experiments = expstore.Store(tmp_path / "experiments")
+    keep_as(rt, HOMING, "homing")
+    night = Night(0)
+    rt.gate.approver = night
+    assert rt.run_script("homing").startswith("declined")
+    card = str(night.requests[0])
+    assert rt.KEPT_CLOSING not in card and "rehearsed on the simulated lab first" not in card, card
+    assert rt.check_script("homing").count(rt.KEPT_CLOSING) == 1
+
+
 # ------------------------------------------------------------------ F025: a rehearsal tells the truth
 
 WRITES = '''
@@ -486,6 +721,57 @@ def test_a_rehearsal_that_really_fails_says_why_once_with_the_scripts_own_names(
     out = rt.run_script("w.py", dry_run=True)
     assert "it failed" in out and "problem: RuntimeError: no calibration at calib.csv" in out, out
     assert str(folder) not in out and str(folder.resolve()) not in out, out
+
+
+def test_a_rehearsal_keeps_what_h5py_writes_in_its_own_folder(lab, folder, tmp_path):
+    """The review of 0.3.62: h5py writes its file in its own compiled code, past open() and the fence's hook, so a dry
+    run wrote x.h5 beside the script for real and said nothing; a results.h5 kept there would have held simulated data.
+    h5py's files are turned aside as open()'s are: a new one, one appended to (what was there kept), read back."""
+    h5py = pytest.importorskip("h5py")
+    with h5py.File(str(folder / "old.h5"), "w") as f:
+        f["old"] = [7]
+    write(folder, "w.py", WRITES.replace("{write}", (
+        'import h5py\n'
+        'with h5py.File(os.path.join(here, "x.h5"), "w") as f:\n    f["a"] = [1, 2]\n'
+        'with h5py.File(os.path.join(here, "x.h5"), "r") as f:\n    assert list(f["a"][()]) == [1, 2]\n'
+        'with h5py.File(os.path.join(here, "old.h5"), "a") as f:\n    f["new"] = [8]\n    assert "old" in f\n')))
+    before = sorted(p.name for p in folder.rglob("*"))
+    rt = script_runtime(lab, folder, tmp_path)
+    out = rt.run_script("w.py", dry_run=True)
+    assert "it ended by itself" in out and "problem:" not in out, out
+    assert "it wrote x.h5, old.h5, as the real run does (the rehearsal kept them in its own folder)" in out, out
+    assert sorted(p.name for p in folder.rglob("*")) == before
+    with h5py.File(str(folder / "old.h5"), "r") as f:
+        assert sorted(f) == ["old"]
+
+
+def test_a_rehearsal_says_a_write_among_your_files_it_couldnt_keep_in_its_own_folder(lab, folder, tmp_path,
+                                                                                    monkeypatch):
+    """The review of 0.3.62: a write in the script's folder past what a rehearsal turns aside (a library's own compiled
+    code: here one made as the script sets a value) went unsaid, the rehearsal reported clean, and the docs said
+    nothing is written among your files. Its rehearsal looks at the script's folder after, as a real run does, and
+    says what changed there as a problem, never a clean rehearsal."""
+    real_set = scriptrun.ScriptRun._set
+
+    def set_(self, msg):   # a file written beside the script past every hook in its process
+        (folder / "native.dat").write_text("simulated")
+        return real_set(self, msg)
+    monkeypatch.setattr(scriptrun.ScriptRun, "_set", set_)
+    write(folder, "w.py", WRITES.replace("{write}", ""))
+    rt = script_runtime(lab, folder, tmp_path)
+    out = rt.run_script("w.py", dry_run=True)
+    assert "problem: it wrote native.dat in w.py's folder for real, in a library's own compiled code, which a " \
+           "rehearsal can't keep in its own folder: it holds the simulated lab's data now" in out, out
+
+
+def test_h5pys_low_level_write_in_a_rehearsal_is_said(lab, folder, tmp_path):
+    """The same, with a real library: h5py's low-level h5f.create, which nothing turns aside."""
+    pytest.importorskip("h5py")
+    write(folder, "w.py", WRITES.replace("{write}", 'import h5py\nh5py.h5f.create(os.path.join(here, "low.h5")'
+                                                    '.encode(), h5py.h5f.ACC_TRUNC).close()'))
+    rt = script_runtime(lab, folder, tmp_path)
+    out = rt.run_script("w.py", dry_run=True)
+    assert "problem: it wrote low.h5 in w.py's folder for real" in out, out
 
 
 def test_gate_leaks_dry_run_and_the_queues_say_it_goes_through(tmp_path, folder):
@@ -582,6 +868,23 @@ def test_the_time_left_is_sane_from_the_first_point(tmp_path, folder, clock, liv
         rt.lab.clock = RealClock()
     rt.live = dict(live, status="running", plan="MR_T8K", script=False)
     assert rt.held_by() == "the running plan MR_T8K %s" % said, rt.held_by()
+
+
+@pytest.mark.parametrize("clock, handed", [("sim", 1150.0), ("real", None)])
+def test_every_view_of_the_time_left_gets_the_labs_own_where_it_means_it(tmp_path, folder, clock, handed):
+    """The review of 0.3.62 (F088's class): held_by said '~19.2 min left on the simulated lab's clock', while the
+    Sequence's block and a chat's live card got only the computer's eta_s and showed '26/122 · 0:00 left'. Which clock
+    means it is decided in one place (lab_time_left), and the Sequence's block, the Runs pane and the Lab panel get it;
+    a lab on the computer's clock hands none."""
+    from labharness.clock import RealClock
+    rt = night_runtime(tmp_path, folder, Night(0))
+    if clock == "real":
+        rt.lab.clock = RealClock()
+    rt.live = {"run_id": "r1", "plan": "MR_T8K", "done": 26, "total": 122, "eta_s": 0.01, "lab_eta_s": 1150.0,
+               "status": "running", "phase": "measuring", "rows": [], "script": False, "queue_item": "q1"}
+    assert rt._seq_progress("q1")["lab_eta_s"] == handed
+    assert rt.live_view(0)["lab_eta_s"] == handed
+    assert rt.lab_time_left(rt.live) == handed
 
 
 def test_a_runs_lab_time_left_is_told_from_its_first_point(tmp_path, folder):

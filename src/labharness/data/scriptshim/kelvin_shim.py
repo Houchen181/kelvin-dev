@@ -1096,6 +1096,13 @@ def _rehearsing(link, sandbox, pairing, record):
 
 
 _ELSEWHERE = []   # what a rehearsal wrote that its real run writes elsewhere (beside the script), said as it ends
+# the libraries that open a file in their own compiled code, past open() and the fence's hook, which a rehearsal turns
+# aside too: {module: (its class that opens one, the modes that write, those that keep what is there)}. One a script
+# saved results.h5 beside itself with was written there for real by its dry run (review of 0.3.62); any other such
+# write in the script's folder its rehearsal finds afterwards, and says (rehearse)
+_NATIVE_WRITERS = {"h5py": ("File", (None, "w", "w-", "x", "a", "r+"), (None, "a", "r+")),
+                   "tables": ("File", ("w", "a", "r+"), ("a", "r+"))}
+_NO_MODE = object()   # such a class called without a mode: the library's own default (h5py 2's None appends)
 
 
 def _keep_writes(run_dir, where, beside):
@@ -1103,11 +1110,13 @@ def _keep_writes(run_dir, where, beside):
     folders, os.pathsep between; "": none, as a kept experiment's fenced run) are kept in the rehearsal's own folder
     instead, and read back from there, so a script that saves its CSV beside itself rehearses to its end as its real
     run does. A rehearsal failed for it ("writing gate_leak_last.csv, outside its own folders") while the real run
-    wrote it (Alex, 2026-12-23). Only open() (builtins and io: pathlib, csv, numpy's savetxt) and making a folder
-    (os.mkdir, os.makedirs) are turned aside; the fence after it still refuses every other write, and every device.
-    Each file is said to Kelvin as it ends, by its path from the script's folder (beside)."""
+    wrote it (Alex, 2026-12-23). open() (builtins and io: pathlib, csv, numpy's savetxt), making a folder (os.mkdir,
+    os.makedirs) and the files h5py and PyTables open in their own code (_NATIVE_WRITERS, pandas' to_hdf too) are
+    turned aside; the fence after it still refuses every other write it sees, and every device. Each file is said to
+    Kelvin as it ends, by its path from the script's folder (beside)."""
     if not where:
         return
+    import inspect   # (before the fence: what a library's class opens with no mode, as it loads later)
     import io
     anywhere = where == "*"
     norm = os.path.normcase
@@ -1140,32 +1149,72 @@ def _keep_writes(run_dir, where, beside):
             return real_mkdir(path, mode, *args, **kwargs)
         os.makedirs(target, exist_ok=True)   # its own folders are made for real (this mkdir again: not aside)
 
-    def opened(file, mode="r", *args, **kwargs):
-        if isinstance(file, int) or not isinstance(mode, str):
-            return real_open(file, mode, *args, **kwargs)
+    def turned(file, writes, keeps):
+        """The path to open in place of file (None: file itself): one written here before, read back from where it
+        was kept; one the real run writes, kept here (keeps: with what is there first, as appended to)."""
+        if isinstance(file, int):
+            return None
         try:
             path = os.fspath(file)
             if isinstance(path, bytes):
                 path = path.decode("utf-8", "surrogateescape")
             full = os.path.abspath(path)
         except (TypeError, ValueError):
-            return real_open(file, mode, *args, **kwargs)
+            return None
         key = norm(full)
         if key in moved:   # written here before: read back from where it was kept
-            return real_open(moved[key], mode, *args, **kwargs)
-        target, said = aside(full) if any(c in mode for c in "wax+") else (None, "")
+            return moved[key]
+        target, said = aside(full) if writes else (None, "")
         if target is None:
-            return real_open(file, mode, *args, **kwargs)
+            return None
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        if ("a" in mode or "+" in mode) and os.path.isfile(full):   # appended to as it was
+        if keeps and os.path.isfile(full):   # appended to as it was
             with real_open(full, "rb") as src, real_open(target, "wb") as dst:
                 dst.write(src.read())
         moved[key] = target
         if said not in _ELSEWHERE and len(_ELSEWHERE) < 20:
             _ELSEWHERE.append(said)
-        return real_open(target, mode, *args, **kwargs)
+        return target
+
+    def opened(file, mode="r", *args, **kwargs):
+        if not isinstance(mode, str):
+            return real_open(file, mode, *args, **kwargs)
+        target = turned(file, any(c in mode for c in "wax+"), "a" in mode or "+" in mode)
+        return real_open(file if target is None else target, mode, *args, **kwargs)
     builtins.open = io.open = opened
     os.mkdir = mkdir
+
+    def native(module, cls_name, writing, keeping):   # its class's file turned aside as open() turns one
+        cls = getattr(module, cls_name, None)
+        init = getattr(cls, "__init__", None)
+        if init is None or getattr(init, "_kelvin_turned", False):
+            return
+        try:   # what it opens with no mode given: h5py 3's "r", h5py 2's None (appends)
+            default = inspect.signature(init).parameters["mode"].default
+            default = None if default is inspect.Parameter.empty else default
+        except Exception:
+            default = None
+
+        def __init__(self, name, mode=_NO_MODE, *args, **kwargs):
+            used = default if mode is _NO_MODE else mode
+            target = turned(name, used in writing, used in keeping) if isinstance(
+                name, (str, bytes, os.PathLike)) else None
+            if mode is _NO_MODE:   # left to the library, as the script left it
+                return init(self, name if target is None else target, *args, **kwargs)
+            return init(self, name if target is None else target, mode, *args, **kwargs)
+        __init__._kelvin_turned = True
+        try:
+            cls.__init__ = __init__
+        except (TypeError, AttributeError):   # a class of compiled code: its writes are found afterwards (rehearse)
+            pass
+
+    for name, (cls_name, writing, keeping) in _NATIVE_WRITERS.items():
+        def patch(module, _c=cls_name, _w=writing, _k=keeping):
+            native(module, _c, _w, _k)
+        if name in sys.modules:
+            patch(sys.modules[name])
+        else:   # patched as it loads (_Late)
+            _ONLY_LATE[name] = patch
 
 
 # ------------------------------------------------------------------ what goes around the stand-ins: guard and fence
