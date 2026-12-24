@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List,
 import yaml
 
 from .. import frames, pulses
-from ..cards import ParamSpec, num, plot_points, thin, trace_x
+from ..cards import ParamSpec, limits_text, num, plot_points, thin, trace_x
 from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
 from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
@@ -50,6 +50,7 @@ from ..monitor import Monitor, Watch
 from ..notify import Notifier
 from ..plans import Plan, PlanError, load_plan, variables_of, with_names, with_units
 from ..scanlibrary import Library
+from ..units import outside
 from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, given_name, load_named, load_script_item, load_step,
                          parse_item, save_named, saved_queues)
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
@@ -171,7 +172,7 @@ def default_project_info(project_id: Optional[str]) -> Dict[str, Any]:
 
 
 def _limits_text(limits: Dict[str, Tuple[float, float]]) -> str:
-    return ", ".join("%s [%s, %s]" % (p, num(lo), num(hi)) for p, (lo, hi) in sorted(limits.items())) or "none"
+    return ", ".join("%s %s" % (p, limits_text(lim)) for p, lim in sorted(limits.items())) or "none"
 
 
 class _Either:
@@ -6267,9 +6268,9 @@ class LabRuntime:
                 inst, pspec = self.lab.resolve(key)
                 lim = inst.limits(pspec.name)
                 beyond = [v for v in values if pspec.numeric and lim and not lim[0] <= v <= lim[1]]
-                if beyond:
-                    errors.append("drives: %s %s is outside the limits [%s, %s]" % (
-                        key, pspec.show(beyond[0]), num(lim[0]), num(lim[1])))
+                if beyond:   # as the gate refuses it (units.outside): never "300 mm is outside [0, 300]"
+                    errors.append("drives: %s %s is outside the limits %s" % ((key,) + outside(beyond[0], lim,
+                                                                                               pspec.unit)))
             return errors
         step, errors = load_step(text), []
         for instr, param, value in step.sets:
@@ -6280,9 +6281,9 @@ class LabRuntime:
                     continue
                 target = spec.coerce(value)
                 lim = inst.limits(param)
-                if spec.numeric and lim and not lim[0] <= target <= lim[1]:
-                    errors.append("%s.%s %s is outside the limits [%s, %s]" % (instr, param, spec.show(target),
-                                                                            num(lim[0]), num(lim[1])))
+                if spec.numeric and lim and not lim[0] <= target <= lim[1]:   # as the gate writes it (units.outside)
+                    errors.append("%s.%s %s is outside the limits %s" % ((instr, param) + outside(target, lim,
+                                                                                                   spec.unit)))
             except (KeyError, ValueError) as e:
                 errors.append(e.args[0] if e.args else str(e))
         if step.stabilize:
@@ -8317,8 +8318,8 @@ class LabRuntime:
                     if spec.is_drive and spec.distance(target) == 0:   # off below its least (a sine out at 0 V)
                         out[key] = spec.safe
                         continue
-                    notes.append("%s isn't restored: %s is outside its limits now [%s, %s]"
-                                 % (key, spec.show(target), num(lim[0]), num(lim[1])))
+                    notes.append("%s isn't restored: %s is outside its limits now %s" % (
+                        (key,) + outside(target, lim, spec.unit)))
                     continue
             except (KeyError, ValueError) as e:
                 notes.append("%s isn't restored: %s" % (key, e.args[0] if e.args else e))
@@ -13347,7 +13348,7 @@ class LabRuntime:
             proposed, kept = "", False   # the rack's limits and rates: for the person's review, never set by Kelvin
             if rack.get("limits") or rack.get("rates"):
                 proposed = ", ".join(
-                    ["%s [%s, %s]" % (p, num(lo), num(hi)) for p, (lo, hi) in sorted(rack["limits"].items())] +
+                    ["%s %s" % (p, limits_text(lim)) for p, lim in sorted(rack["limits"].items())] +
                     ["%s ramped at %s %s/s" % (p, num(r), the_card.params[p].unit or "unit")
                      for p, r in sorted(rack["rates"].items())])
                 try:

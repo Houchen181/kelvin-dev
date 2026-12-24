@@ -159,6 +159,65 @@ def test_w035_kenji_limit_refusal_names_the_value_and_how_far_it_goes(rt):
     assert "the furthest 312.3007 mm" in said and "stage.position 300 mm is" not in said, said
 
 
+def test_a_value_outside_its_limits_reads_outside_them():
+    """Property (0.3.63's review of W035): every limit refusal writes the value and the limits so that, read back as
+    written, the value is outside them: limits with every digit (never [0, 300] for 299.995), the value to the figures
+    that tell it from the edge it passed."""
+    rng = random.Random(35)
+    for _ in range(600):
+        lo = round(rng.uniform(-1000, 1000), rng.randint(0, 6)) * 10 ** rng.randint(-6, 9)
+        hi = lo + round(rng.uniform(1e-3, 1000), rng.randint(0, 6)) * 10 ** rng.randint(-6, 9)
+        edge = rng.choice([lo, hi])
+        value = edge + (1 if edge == hi else -1) * (abs(edge) or 1.0) * 10 ** -rng.randint(1, 9)
+        if lo <= value <= hi:
+            continue
+        shown, limits = units.outside(value, (lo, hi))
+        a, b = (float(t) for t in limits.strip("[]").split(", "))
+        assert float(shown) < a or float(shown) > b, (value, lo, hi, shown, limits)
+        assert a == pytest.approx(lo, rel=1e-12, abs=0) and b == pytest.approx(hi, rel=1e-12, abs=0), (lo, hi, limits)
+
+
+@pytest.mark.parametrize("instr, param, lim, target, said", [
+    ("stage", "position", (0.0, 299.995), 300.0, "stage.position 300 mm is outside the lab config's limits [0, "
+                                                 "299.995] mm"),
+    ("stage", "position", (0.0, 300.0), 300.00001, "stage.position 300.00001 mm is outside the lab config's limits "
+                                                   "[0, 300] mm"),
+    ("mw", "frequency", (2.86e9, 2.8805e9), 2.8806e9, "mw.frequency 2.8806 GHz (2.8806e+09 Hz) is outside the lab "
+                                                     "config's limits [2.86e+09, 2.8805e+09] Hz"),
+])
+def test_gate_and_queue_limit_refusals_name_every_digit_of_the_limits(rt, instr, param, lim, target, said):
+    """0.3.63's review: the gate's refusal printed the limits at four figures ('stage.position 300 mm is outside [0,
+    300] mm' against 299.995 mm; '[2.86e+09, 2.88e+09] Hz' for 2.8805 GHz), and the queue's refusals never used the
+    gate's rule at all (no unit after the limits; -750 nm beside [0, 300] read as inside)."""
+    inst = rt.lab.instruments[instr]
+    inst.config.limits[param] = lim
+    assert said in rt.set(instr, param, target)
+    queued = rt.queue_add("step: move\nset: {%s.%s: %r}\n" % (instr, param, target))
+    assert queued.startswith("not added: " + said.replace("the lab config's", "the")), queued
+
+
+def test_queue_refusal_in_another_prefix_names_the_limits_unit(rt):
+    """0.3.63's review: queue_add stage.position -0.00075 said '-750 nm is outside the limits [0, 300]': inside, as
+    it reads."""
+    said = rt.queue_add("step: move\nset: {stage.position: -0.00075}\n")
+    assert said.startswith("not added: stage.position -750 nm (-0.00075 mm) is outside the limits [0, 300] mm"), said
+
+
+def test_a_guard_trip_tells_its_reading_from_the_guard(lab, make_gate):
+    """0.3.63's review (F235's class on the trip and alarm path): 'smu.V tripped at 2.5 V: |smu.I| = 1 µA > 1 µA'
+    for 1.00004 µA; a reading far past its guard stays in its own prefix."""
+    from labharness.gate import shown_against
+    from labharness.labconfig import Guard
+    gate, _ = make_gate([])
+    smu = lab.instruments["smu"]
+    r = gate._tripped(smu, smu.spec("V"), 2.5, (Guard("smu", "I", 1e-6), 1.00004e-6))
+    assert "|smu.I| = 1.00004 µA > 1 µA" in r.message, r.message
+    r = gate._tripped(smu, smu.spec("V"), 2.5, (Guard("smu", "I", 1e-6), 2e-3))
+    assert "|smu.I| = 2 mA > 1 µA" in r.message, r.message
+    t = lab.resolve("tc.T_sample")[1]
+    assert shown_against(t, 9.99996, 10) == "9.99996 K" and shown_against(t, 9.5, 10) == "9.5 K"
+
+
 def test_f235_tomas_watch_alarm_tells_the_reading_from_its_threshold(lab, make_gate):
     """Tomás (F235): 'tc.T_sample = 20 K is above 20 K' when the reading was a hair above."""
     from labharness.monitor import Monitor, Watch

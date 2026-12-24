@@ -30,12 +30,12 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from . import protection, pulses, words
-from .cards import ParamSpec, figures, num, si_parts
+from .cards import ParamSpec, figures, limits_text, num
 from .eventlog import EventLog
 from .instrument import Busy, Instrument, unstoppable
 from .labconfig import Allowed, Envelope, Guard
 from .scpi import Template, is_query, split_compound
-from .units import beside
+from .units import beside, outside
 
 
 @dataclass
@@ -317,12 +317,12 @@ def interlock_problem(lab: Any, lock: Any, read: Optional[Callable[[str, str], A
 
 def shown_against(spec: ParamSpec, value: Any, edge: Any) -> str:
     """A reading as a condition's edge is read against it: with the digits that tell them apart (a sample at 10.002 K
-    read "10 K" in an interlock's refusal of "T_sample < 10", and 9.993 K "10 K" on the card before it)."""
+    read "10 K" in an interlock's refusal of "T_sample < 10", and 9.993 K "10 K" on the card before it), by the one
+    rule every value held against an edge is written by (units.beside)."""
     shown = spec.show(value)
     numbers = all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (value, edge))
-    if numbers and value != edge and math.isfinite(value) and shown == spec.show(edge):
-        v, _, unit = si_parts(value, spec.unit)
-        shown = "%.7g%s" % (v, " " + unit if unit else "")
+    if numbers and value != edge and math.isfinite(value) and math.isfinite(edge) and shown == spec.show(edge):
+        shown = beside(value, edge, spec.unit)[0]
     return shown
 
 
@@ -909,8 +909,7 @@ class SafetyGate:
             lim = inst.limits(spec.name)
             if lim:
                 src = inst.limits_source(spec.name)   # lab, vendor, or the mounted device's
-                bits.append("[%s, %s] %s" % (num(lim[0]), num(lim[1]),
-                                             {"vendor": "card", "lab": "lab config"}.get(src, src)))
+                bits.append("%s %s" % (limits_text(lim), {"vendor": "card", "lab": "lab config"}.get(src, src)))
             if spec.type == "enum":
                 bits.append("{%s}" % ", ".join(spec.values or {}))
             if spec.is_drive:
@@ -1180,8 +1179,7 @@ class SafetyGate:
             worst = max(worst, abs(v - spec.safe) / span if span > 0 else (0.0 if v == spec.safe else math.inf))
         fraction = self.lab.config.auto_fraction
         src = inst.limits_source(spec.name)
-        whose = "its limit" if src in ("lab", "vendor") else "%s's limit, [%s, %s]%s" % (
-            src, num(lim[0]), num(lim[1]), " " + spec.unit if spec.unit else "")
+        whose = "its limit" if src in ("lab", "vendor") else "%s's limit, %s" % (src, limits_text(lim, spec.unit))
         if worst <= fraction + 1e-9:
             return True, "stays within %.0f%% of the way from safe to %s" % (100 * worst, whose)
         return False, "%s goes %.0f%% of the way from safe to %s (auto mode covers %.0f%%)" % (
@@ -1829,16 +1827,11 @@ class SafetyGate:
         why = {"vendor": "the instrument's own range, from its card %s; the lab config sets none tighter" % inst.card.id,
                "lab": "a person changes them with Limits… in Lab → Set up…"}.get(
                    src, "the protection a person set for the mounted device")
-        unit = " " + spec.unit if spec.unit else ""
-        # to the figures that tell it from the limit it passed: "300 mm is outside [0, 300] mm" for 300.0007 mm read
-        # as false (Kenji, W035); a setting's every digit as it is shown (cards.figures)
-        edge = lim[0] if target < lim[0] else lim[1]
-        n = figures(target) if spec.set_cmd is not None else 4
-        shown, bare = beside(target, edge, spec.unit, n)[0], beside(target, edge, "", n)[0]
-        if shown != bare + unit:   # in the limits' unit too: "-750 µm is outside [0, 300] mm" read as inside
-            shown += " (%s%s)" % (bare, unit)
-        return "%s.%s %s is outside %s limits [%s, %s]%s (%s)" % (
-            inst.name, spec.name, shown, inst.limits_where(spec.name), num(lim[0]), num(lim[1]), unit, why)
+        # to the figures that tell it from the limit it passed, the limits with every digit: "300 mm is outside [0,
+        # 300] mm" for 300.0007 mm, or against 299.995 mm, read as false (Kenji, W035); a setting's every digit
+        shown, limits = outside(target, lim, spec.unit, None if spec.set_cmd is not None else 4)
+        return "%s.%s %s is outside %s limits %s (%s)" % (inst.name, spec.name, shown, inst.limits_where(spec.name),
+                                                         limits, why)
 
     def _range_problem(self, inst: Instrument, owner: ParamSpec, spec: ParamSpec, target: Any) -> Optional[str]:
         """A source's range (or its autorange) changes only while the source's level is at safe: a range change
@@ -2953,11 +2946,11 @@ class SafetyGate:
         elif not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val):
             detail = "%s reads %r, not a number" % (g.key, val)
         elif clip is not None:
+            shown, edge = beside(abs(val), g.max_abs, gspec.unit)   # to the figures that tell them apart
             detail = ("|%s| = %s, at %s (%s), which is no higher than the guard's %s: the source holds %s there, so "
-                      "the guard can't see past it" % (g.key, gspec.show(abs(val)), clip[0], clip[1].show(clip[2]),
-                                                       gspec.show(g.max_abs), g.key))
-        else:
-            detail = "|%s| = %s > %s" % (g.key, gspec.show(abs(val)), gspec.show(g.max_abs))
+                      "the guard can't see past it" % (g.key, shown, clip[0], clip[1].show(clip[2]), edge, g.key))
+        else:   # the reading to the figures that tell it from its guard: "|smu.I| = 1 µA > 1 µA" (0.3.63's review)
+            detail = "|%s| = %s > %s" % ((g.key,) + beside(abs(val), g.max_abs, gspec.unit))
         if g.on_trip == "hold":
             if spec.ramp == "instrument" and spec.readback:
                 inst.write(spec.name, inst.read(spec.readback))
@@ -3633,11 +3626,11 @@ class SafetyGate:
         unit = " " + spec.unit if spec.unit else ""
         if lim is not None and numbers:
             beyond = [n for n in numbers if not lim[0] <= n <= lim[1]]
-            if beyond:
-                return True, "%r carries %s%s, beyond %s's limits [%s, %s]%s" % (
-                    cmd, num(beyond[0]), unit, key, num(lim[0]), num(lim[1]), unit)
-            bits.append("it carries %s%s, within %s's limits [%s, %s]%s (now %s)" % (
-                ", ".join(num(n) for n in numbers), unit, key, num(lim[0]), num(lim[1]), unit,
+            if beyond:   # as every limit refusal writes it (units.outside), in the limits' unit as the command is
+                return True, "%r carries %s%s, beyond %s's limits %s" % (cmd, outside(beyond[0], lim)[0], unit, key,
+                                                                         limits_text(lim, spec.unit))
+            bits.append("it carries %s%s, within %s's limits %s (now %s)" % (
+                ", ".join(num(n, None) for n in numbers), unit, key, limits_text(lim, spec.unit),
                 spec.show(self._current(inst, spec))))
         else:
             bits.append("Kelvin finds no value in it to check against %s's limits" % key)

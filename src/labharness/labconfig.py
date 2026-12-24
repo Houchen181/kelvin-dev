@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
-from .cards import CONNECTION_KEYS, Card, CardError, CardRegistry, ParamSpec, num
+from .cards import CONNECTION_KEYS, Card, CardError, CardRegistry, ParamSpec, limits_text, num
 from .conditions import Condition, parse_condition, typed
 from .yamlio import load_yaml
 
@@ -223,9 +223,9 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
             elif not _pair(lim):
                 err(path + ".limits." + str(p), "must be [low, high]")
             elif spec.limits and (lim[0] < spec.limits[0] or lim[1] > spec.limits[1]):
-                err(path + ".limits." + str(p), "[%s, %s] exceeds vendor limits [%s, %s]; for a wider range, make "
-                    "this lab's version of the card %s with the instrument's own limits (Lab, Cards…, Make your "
-                    "version)" % (num(lim[0]), num(lim[1]), num(spec.limits[0]), num(spec.limits[1]), card.id))
+                err(path + ".limits." + str(p), "%s exceeds vendor limits %s; for a wider range, make this lab's "
+                    "version of the card %s with the instrument's own limits (Lab, Cards…, Make your version)" % (
+                        limits_text(lim), limits_text(spec.limits), card.id))
             else:
                 limits[p] = (float(lim[0]), float(lim[1]))
         rates: Dict[str, float] = {}
@@ -255,7 +255,7 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
                     if not _pair(rule):
                         err(apath, "must be never or [low, high]")
                     elif lim and (rule[0] < lim[0] or rule[1] > lim[1]):
-                        err(apath, "[%s, %s] exceeds limits [%s, %s]" % (num(rule[0]), num(rule[1]), num(lim[0]), num(lim[1])))
+                        err(apath, "%s exceeds limits %s" % (limits_text(rule), limits_text(lim)))
                     else:
                         auto[str(p)] = Allowed(lo=float(rule[0]), hi=float(rule[1]))
                 else:
@@ -498,8 +498,7 @@ def load_envelope(source: Any, config: LabConfig, registry: CardRegistry) -> Env
             if not _pair(spec_range):
                 errors.append("%s: must be [low, high]" % key)
             elif spec_range[0] < lim[0] or spec_range[1] > lim[1]:
-                errors.append("%s: [%s, %s] exceeds limits [%s, %s]"
-                              % (key, num(spec_range[0]), num(spec_range[1]), num(lim[0]), num(lim[1])))
+                errors.append("%s: %s exceeds limits %s" % (key, limits_text(spec_range), limits_text(lim)))
             else:
                 ranges[key] = Allowed(lo=float(spec_range[0]), hi=float(spec_range[1]))
         else:

@@ -358,14 +358,38 @@ def _figures(v: float, n: int, every: bool) -> str:
 
 def beside(value: float, edge: float, unit: str = "", n: int = 4) -> Tuple[str, str]:
     """A value and the edge it is held against (a limit, a watch's threshold), each with its unit in one prefix: the
-    value to at least n figures and to those that tell it from the edge, the edge as it holds its digits. "300 mm is
-    outside [0, 300] mm" (300.0007 mm: Kenji, W035) and "20 K is above 20 K" (Tomás, F235) read as false."""
-    from .cards import figures, num, si_parts
+    value to at least n figures and to those that tell it from the edge, the edge with every digit it was given
+    (cards.TYPED: a limit of 876502081.935 rounded to 8.765021e+08 read as above a value past it). "300 mm is outside
+    [0, 300] mm" (300.0007 mm: Kenji, W035) and "20 K is above 20 K" (Tomás, F235) read as false. Values a thousand
+    times apart or more each in their own prefix, where nothing reads alike: a short's 2 mA against a 1 µA guard, never
+    0.001 mA."""
+    from .cards import TYPED, figures, num, si, si_parts
+    every = figures(edge, 17, TYPED)
+    small = min(abs(value), abs(edge))
+    if small and math.isfinite(value) and math.isfinite(edge) and max(abs(value), abs(edge)) >= 1000 * small:
+        return si(value, unit, n), si(edge, unit, every)
     big = max(abs(value), abs(edge))
     f, shown = si_parts(big, unit)[1:] if big and math.isfinite(big) else (1.0, unit)
     a, b = value / f, edge / f
     tail = " " + shown if shown else ""
-    return num(a, _apart(a, b, n)) + tail, num(b, figures(edge)) + tail
+    return num(a, _apart(a, b, n)) + tail, num(b, every) + tail
+
+
+def outside(value: float, lim: Sequence[float], unit: str = "", n: Optional[int] = None) -> Tuple[str, str]:
+    """A value and the limits it is outside, as every limit refusal writes them (the gate's, the queue's, a restore's,
+    a raw command's, a technique's, a card's): the value in its prefix to the figures that tell it from the edge it
+    passed (beside; at least n, None: every digit it holds), with its number in the limits' unit after it where that
+    prefix isn't theirs ("-750 nm (-0.00075 mm)": beside [0, 300] it read as inside); and the limits with every digit
+    (cards.limits_text). "300 mm is outside [0, 300] mm", for 300.0007 mm or against 299.995 mm, is false (Kenji,
+    W035)."""
+    from .cards import figures, limits_text
+    n = max(4, figures(value)) if n is None else n
+    edge = lim[0] if value < lim[0] else lim[1]
+    shown, bare = beside(value, edge, unit, n)[0], beside(value, edge, "", n)[0]
+    tail = " " + unit if unit else ""
+    if shown != bare + tail:
+        shown += " (%s%s)" % (bare, tail)
+    return shown, limits_text(lim, unit)
 
 
 def axis_texts(values: Sequence[Any], unit: str = "", n: int = 4, own: bool = False) -> List[str]:

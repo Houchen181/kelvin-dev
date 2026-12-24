@@ -72,18 +72,26 @@ class CardError(ValueError):
 
 
 FLOAT32 = 2.0 ** -24   # a single-precision number's relative rounding: a register's read-back is no finer
+TYPED = 1e-12          # a number as a person typed it (a limit, a threshold): binary arithmetic's noise is finer
 
 
-def figures(x: float, most: int = 10) -> int:
+def figures(x: float, most: int = 10, rel: float = FLOAT32) -> int:
     """The significant figures a number holds: the fewest that give it back to a single-precision register's
     precision (3.99925e9: 6; 2.86817e9: 6; a float32's 1.600000024: 2; 0.1 + 0.2: 1). Every one a person set, never
-    the noise of a register or of binary arithmetic (Priya's 3.99925 GHz shown as 3.999 GHz, W026)."""
+    the noise of a register or of binary arithmetic (Priya's 3.99925 GHz shown as 3.999 GHz, W026). rel TYPED: a
+    number no register held (a limit, a threshold), every digit typed (876502081.935, never 8.765021e+08)."""
     if not isinstance(x, (int, float)) or isinstance(x, bool) or not math.isfinite(x) or x == 0:
         return 1
     for n in range(1, most):
-        if abs(float("%.*g" % (n, x)) - x) <= FLOAT32 * abs(x):
+        if abs(float("%.*g" % (n, x)) - x) <= rel * abs(x):
             return n
     return most
+
+
+def exact(x: float) -> str:
+    """A number a person or a card gave (a limit, a threshold, a guard) with every digit it was given: num at
+    figures(x, 17, TYPED)."""
+    return num(x, figures(x, 17, TYPED))
 
 
 def num(x: float, n: Optional[int] = 4) -> str:
@@ -95,6 +103,13 @@ def num(x: float, n: Optional[int] = 4) -> str:
     if "e" in text and isinstance(x, (int, float)) and 1e-4 <= abs(x) < 1e6:
         text = "%.*f" % (max(0, n - 1 - int(math.floor(math.log10(abs(float(text)))))), float(text))
     return text
+
+
+def limits_text(lim: Sequence[float], unit: str = "") -> str:
+    """Limits as Kelvin writes them, "[0, 299.995] mm": each with every digit a person or a card gave it (exact),
+    never rounded onto a value they refuse ("300 mm is outside [0, 300] mm" for limits of [0, 299.995]; "[2.86e+09,
+    2.88e+09] Hz" for 2.8805 GHz: 0.3.63's review). Every limit Kelvin writes: refusals, listings, config errors."""
+    return "[%s, %s]%s" % (exact(lim[0]), exact(lim[1]), " " + unit if unit else "")
 
 
 def _got(value: Any, most: int = 80) -> str:
@@ -826,7 +841,8 @@ def _parse_param(name: str, p: Any, err: Callable[[str, str], None]) -> Optional
             err(path + "." + key, str(e))
             continue
         if limits and not limits[0] <= val <= limits[1]:
-            err(path + "." + key, "%s is outside limits [%s, %s]" % (num(val), num(limits[0]), num(limits[1])))
+            from .units import outside   # as every limit refusal writes it: never "300 is outside limits [0, 300]"
+            err(path + "." + key, "%s is outside limits %s" % outside(val, limits))
             continue
         setattr(spec, key, val)
 
