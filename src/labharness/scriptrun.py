@@ -2940,16 +2940,17 @@ class ScriptRun:
         self.first: Dict[str, str] = {}      # each setting's value in the first row it is in
         self.changed: Dict[str, None] = {}   # the settings a later row has another value of: the run's axes
         self.units: Dict[str, str] = {}      # each column's unit: its card's, or the one an experiment names
-        # an experiment's column that took the unit of the reading or setting it records (_take_unit), unless it named
-        # one (columns): that unit, or "" once two rows said two units
-        self.taken: Dict[str, str] = {}
         self.rows: List[Dict[str, Any]] = []
         # an experiment's rows are its own (kelvin's record), never Kelvin's from its settings and readings
         self.explicit = prep.found.experiment
         self.kinds: Dict[str, str] = {}             # its recorded columns, each scalar, trace, image or text
-        # each recorded column's reading or setting (kelvin's record says which, by the object: lab.get, lab.set), or
-        # None once two rows said two: its assessment reads them against the lab's interlocks and watches (_keyed)
-        self.sourced: Dict[str, Optional[str]] = {}
+        # what each reading and setting was last, as the script read or set it (lab.get; lab.set: the value asked
+        # for and the value set), and each recorded column's readings or settings it equalled in every row
+        # (_follow): its unit and its source are decided from them in one place (_column_units)
+        self.latest: Dict[str, List[Any]] = {}
+        self.follows: Dict[str, _Follow] = {}
+        self.trace_units: Dict[str, Dict[str, str]] = {}   # trace(unit=, x_unit=) as the script gave them
+        self.has_x: Set[str] = set()   # the traces it recorded with their x (trace(x=...))
         self.axes: Optional[List[str]] = None       # its axes, as it named them (kelvin's columns)
         # an experiment's live inputs, as they are now: a person or the chat changes them while it runs (set_live)
         self.live: Dict[str, Any] = dict(prep.live)
@@ -3126,9 +3127,15 @@ class ScriptRun:
         if self.explicit:   # an experiment's: the axes it named, else the first column it recorded
             scalars = [k for k, kind in self.kinds.items() if kind == "scalar"]
             axes = [k for k in (self.axes if self.axes is not None else scalars[:1]) if k in self.kinds]
-            return {"axes": [{"key": k, "unit": self.units.get(k, ""), "kind": "instrument"} for k in axes],
-                    "measures": [{"key": k, "unit": self.units.get(k, ""), "kind": kind}
-                                 for k, kind in self.kinds.items() if kind != "text" and k not in axes]}
+            decided = self._column_units()
+
+            def measure(k: str, kind: str) -> Dict[str, Any]:
+                m = {"key": k, "unit": decided.get(k, ("", "", ""))[1], "kind": kind}
+                if kind == "trace" and decided.get(k, ("", "", ""))[2]:
+                    m["x_unit"] = decided[k][2]
+                return m
+            return {"axes": [{"key": k, "unit": decided.get(k, ("", "", ""))[1], "kind": "instrument"} for k in axes],
+                    "measures": [measure(k, kind) for k, kind in self.kinds.items() if kind != "text" and k not in axes]}
 
         def unit(key: str) -> str:
             if key not in self.units:
@@ -3430,6 +3437,7 @@ class ScriptRun:
                 if spec.is_drive:
                     self.touched[key] = None
                 self._note_set(key, r.value)
+                self._latest(key, _plain(r.value))
                 self._last = r.message
             elif r.ok and r.action == "read":
                 replies.append(str(r.value))
@@ -3516,6 +3524,11 @@ class ScriptRun:
                 row[key], kind = list(value.get("values") or []), "trace"
                 if value.get("x") is not None:
                     row[key + ".x"] = value["x"]
+                    self.has_x.add(key)   # an x unit means something only for a trace recorded with its x
+                said = {u: str(value[u]) for u in ("unit", "x_unit") if value.get(u) is not None}
+                if said:   # trace(unit=, x_unit=): the script's own word, as columns(units=) is
+                    self.trace_units.setdefault(key, {}).update(said)
+                self._follow(key, row[key], n, sources.get(key) or value.get("source"))
             elif isinstance(value, list) and value and all(isinstance(r, list) for r in value):
                 try:
                     row[key], kind = self._image(value, key, n), "image"
@@ -3524,13 +3537,11 @@ class ScriptRun:
                     raise _Refuse("not recorded: %s" % self.record_trouble, stop=True)
             elif isinstance(value, list):
                 row[key], kind = value, "trace"
+                self._follow(key, value, n, sources.get(key))
             else:
                 row[key], kind = value, "text" if isinstance(value, str) else "scalar"
                 if _number(value):
-                    self._take_unit(key, sources.get(key))
-                    src = sources.get(key)
-                    if isinstance(src, str) and self.sourced.setdefault(key, src) != src:
-                        self.sourced[key] = None
+                    self._follow(key, value, n, sources.get(key))
             self.kinds.setdefault(key, kind)
         if self.rec is not None:
             if self.record_trouble is not None:
@@ -3561,21 +3572,108 @@ class ScriptRun:
         np.save(made, np.asarray(value, dtype=float))
         return frames.keep(made, folder, key, n)
 
-    def _take_unit(self, column: str, source: Any) -> None:
-        """A recorded column's unit: the card's unit of the reading or setting whose very value it records (the
-        experiment's kelvin.record says which: lab.get's and lab.set's numbers, by the object, never by an equal value,
-        so an index beside a sweep from 0 V is never in volts); kept while later rows agree, none once two rows say
-        two units. A unit the experiment named (columns) stands."""
-        if column in self.units and column not in self.taken:   # named by the experiment
-            return
-        unit = self._unit(source) if isinstance(source, str) else ""
-        if not unit:
-            return
-        had = self.taken.get(column)
-        if had is None:
-            self.taken[column] = self.units[column] = unit
-        elif had != unit:
-            self.taken[column] = self.units[column] = ""
+    def _latest(self, key: str, *values: Any) -> None:
+        """What a reading or setting is now, as the script read or set it: what a recorded column is matched against
+        by value (_follow). A trace as a tuple."""
+        kept = [tuple(_plain(v)) if isinstance(v, (list, tuple)) else v for v in values
+                if _number(v) or (isinstance(v, (list, tuple)) and v)]
+        if kept:
+            self.latest[key] = kept
+
+    def _follow(self, column: str, value: Any, n: int, source: Any) -> None:
+        """One row of a recorded column, against the readings and settings it may record: the one kelvin.record named
+        by the object (lab.get's, lab.set's very value), else every one whose value it equals now (the setting asked
+        for or set, the reading read: float(v) after lab.set("smu.V", float(v)) is that voltage, Alex F242; a trace
+        lab.get gave, copied into a numpy array, is that trace). Kept across rows as those it equalled in every row:
+        an index that equals a sweep's 0 V in one row equals none in the next."""
+        f = self.follows.setdefault(column, _Follow())
+        if isinstance(source, str) and source:
+            keys = {source}
+            f.by_object = True
+        else:
+            v = tuple(_plain(value)) if isinstance(value, (list, tuple)) else value
+            keys = {k for k, vals in self.latest.items() if any(_same_value(v, w) for w in vals)}
+        f.keys = keys if f.keys is None else f.keys & keys
+        if _number(value):
+            f.index = f.index and value in (n, n + 1)
+            f.whole = f.whole and float(value).is_integer()
+            f.same = f.same and (f.first is None or value == f.first)
+            f.first = value if f.first is None else f.first
+
+    def _column_units(self) -> Dict[str, Tuple[Optional[str], str, str]]:
+        """Each recorded column's reading or setting, its unit and (a trace's) x unit: (key or None, unit, x unit),
+        decided here once for the run's columns, its live view, its analysis and its checks against the lab's
+        interlocks (_keyed). The script's own word stands first (columns(units=...), "S21.x" for a trace's x;
+        trace(unit=, x_unit=)); else the reading or setting it followed in every row (_follow), with that card's unit
+        and, for a trace, its axis's unit (vna.S21: dB against Hz, as a plan's). A column that followed one only by
+        an equal value never takes it as a row index would (0, 1, 2 ...), nor as one whole number throughout, unless
+        it is named for it (V for smu.V); one that followed several takes the one it is named for, or their unit when
+        they share one."""
+        out: Dict[str, Tuple[Optional[str], str, str]] = {}
+        for column in self.kinds:
+            f = self.follows.get(column)
+            key, unit = self._followed(column, f) if f is not None else (None, "")
+            given = self.trace_units.get(column, {})
+            unit = self.units.get(column, given.get("unit", unit))
+            x_unit = self.units.get(column + ".x", given.get("x_unit", self._axis_unit(key) if key else ""))
+            out[column] = (key, unit, x_unit if self.kinds.get(column) == "trace" and column in self.has_x else "")
+        return out
+
+    @staticmethod
+    def _named_for(column: str, key: str) -> bool:
+        param = key.split(".", 1)[-1]
+        return column.lower() in (key.lower(), param.lower(), key.replace(".", "_").lower())
+
+    def _followed(self, column: str, f: "_Follow") -> Tuple[Optional[str], str]:
+        """The one reading or setting a column records and its unit (_column_units): (None, "") when it is none."""
+        if not f.keys:
+            return None, ""
+        named = [k for k in sorted(f.keys) if self._named_for(column, k)]
+        if not f.by_object and not named and (f.index or (f.same and f.whole)):
+            return None, ""   # a count or a label that only equals a setting (n = 0, 1, 2 beside 0, 1, 2 V)
+        if len(f.keys) == 1:
+            key = next(iter(f.keys))
+            return key, self._unit(key)
+        if len(named) == 1:
+            return named[0], self._unit(named[0])
+        shared = {self._unit(k) for k in f.keys}   # several, alike in every row: theirs, when they share one
+        return None, shared.pop() if len(shared) == 1 else ""
+
+    def _axis_unit(self, key: str) -> str:
+        """The unit of a trace reading's x: its card's axis (start, step or x values), as a plan's column has it."""
+        spec = self._spec_of(key)
+        if spec is None:
+            return ""
+        name = (spec.axis or spec.axis_step or (spec.x_values,))[0] if (spec.axis or spec.axis_step or
+                                                                       spec.x_values) else None
+        return self._unit("%s.%s" % (key.split(".", 1)[0], name)) if name else ""
+
+    def _no_units(self) -> List[str]:
+        """What the run's result says of its axes and traces whose unit Kelvin couldn't tell (a slope against a
+        unitless V came out in A, not A/V: Alex, W043/W044), and how the script names one."""
+        if not self.explicit:
+            return []
+        cols = self._columns()
+        out = []
+        bare = [a["key"] for a in cols.get("axes") or [] if not a.get("unit") and self.kinds.get(a["key"]) == "scalar"
+                and a["key"] not in self.units]   # one it named without a unit (columns(units={"n": ""})) has none
+        if bare:
+            out.append("%s %s no unit: Kelvin couldn't tie %s to a reading or setting the run made; columns(units={%s}) "
+                       "names %s" % (" and ".join(bare), "has" if len(bare) == 1 else "have",
+                                     "it" if len(bare) == 1 else "them", ", ".join("%r: ..." % b for b in bare),
+                                     "it" if len(bare) == 1 else "them"))
+        for m in cols.get("measures") or []:
+            if m.get("kind") != "trace":
+                continue
+            k = m["key"]
+            given = self.trace_units.get(k, {})   # what the script said, even "" (linear power), stands unsaid
+            missing = (["no unit"] if not m.get("unit") and k not in self.units and "unit" not in given else []) + (
+                ["no x unit"] if not m.get("x_unit") and k + ".x" not in self.units and "x_unit" not in given and
+                k in self.has_x else [])
+            if missing:
+                out.append("the trace %s has %s: trace(values, x=..., unit=..., x_unit=...) names %s" % (
+                    k, " and ".join(missing), "it" if len(missing) == 1 else "them"))
+        return out
 
     def _columns_named(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         axes, units = msg.get("axes"), msg.get("units")
@@ -3584,10 +3682,8 @@ class ScriptRun:
             self.stated_analysis = {k: str(stated[k]) for k in ("type", "x", "signal") if stated.get(k)}
         if axes is not None:
             self.axes = [str(a) for a in axes]
-        if isinstance(units, dict):
+        if isinstance(units, dict):   # its own word stands over a unit taken from a reading (_column_units)
             self.units.update((str(k), str(v)) for k, v in units.items())
-            for k in units:   # its own word stands over a unit taken from a reading
-                self.taken.pop(str(k), None)
         return {}
 
     # ---------------------------------------------------------------- kelvin.lab: instruments by name
@@ -3629,6 +3725,7 @@ class ScriptRun:
         if not r.ok:
             raise _Refuse(r.message, stop=r.action in STOPS)
         self.got[r.target] = None
+        self._latest(r.target, _plain(r.value))
         if _number(r.value) and r.target in self._guarding():
             got = self.guard_reads.setdefault(r.target, [])
             if len(got) < 100000:
@@ -3665,6 +3762,7 @@ class ScriptRun:
                 if spec.is_drive:
                     self.touched[r.target] = None
                 self._note_set(r.target, r.value)
+                self._latest(r.target, msg.get("value"), _plain(r.value))   # as asked for, and as set
                 self._last = r.message
             return {"value": _plain(r.value)}
         self._saw_trip(r)
@@ -4488,7 +4586,8 @@ class ScriptRun:
     def _keyed(self) -> List[Dict[str, Any]]:
         """Its rows with each recorded column also under the reading or setting it records (sourced): an experiment's
         T=lab.get("tc.T_sample") is tc.T_sample to the lab's interlocks and watches. Kelvin's own rows are keyed so."""
-        named = {col: src for col, src in self.sourced.items() if src}
+        named = {col: src for col, (src, _, _) in self._column_units().items()
+                 if src and self.kinds.get(col) == "scalar"} if self.explicit else {}
         if not named:
             return self.rows
         return [dict(row, **{src: row[col] for col, src in named.items() if col in row and src not in row})
@@ -4855,6 +4954,30 @@ def _short_paths(text: str, prep: Prepared) -> str:
 
 def _number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    """A recorded value and a reading's or setting's, the same number (to the last digits a float keeps through a
+    copy: float32, JSON) or the same trace, point for point."""
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        return isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) and a == b
+    if not (_number(a) and _number(b)):
+        return False
+    if a == b:
+        return True
+    a, b = float(a), float(b)
+    return math.isfinite(a) and math.isfinite(b) and abs(a - b) <= 1e-12 * max(abs(a), abs(b))
+
+
+@dataclass
+class _Follow:
+    """A recorded column, row by row, against the readings and settings it may record (ScriptRun._follow)."""
+    keys: Optional[Set[str]] = None   # those it equalled in every row so far (None: no row yet)
+    by_object: bool = False           # kelvin.record named one by the very object (lab.get's, lab.set's value)
+    index: bool = True                # each value its row's index, or that plus one (0, 1, 2 ...)
+    whole: bool = True                # every value a whole number
+    same: bool = True                 # one value throughout
+    first: Any = None
 
 
 TRUE = ("true", "on", "yes", "1")
