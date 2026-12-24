@@ -50,7 +50,8 @@ measure: [smu.I]
 """)
     assert report.status == "aborted" and "tripped" in report.message
     assert lab.clock.now() - t["stopping"] < 60                     # no 30-minute wait for 0 K
-    assert lab.read("tc", "heater_range") == "off"                  # the plan's heater, back to safe first
+    # a guard's trip holds temperature and field (the owner's decision, 0.3.63): the heater stays as the plan set it
+    assert lab.read("tc", "heater_range") == "low"
     assert lab.read("tc", "setpoint") == 5                          # held: the reading was there already
     lab.instruments["tc"].backend.state["T_sample"] = 3.0           # a stop while it is still on its way
     held = gate.abort_to_safe(["tc.setpoint"], "test")[0]                  # at the reading, give or take its noise

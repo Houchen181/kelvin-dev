@@ -2691,8 +2691,32 @@ class LabRuntime:
                     with self._asked(instrument, parameter):
                         xs, x_unit = self._trace_axis(instrument, spec, len(r.value))
                     return "%s.%s: %s" % (instrument, parameter, trace_summary(spec, r.value, xs, x_unit))
-                return r.message
+                return r.message + (self._unexcited_note(r.target) if r.ok else "")
         return self._not_read(instrument, parameter, why)
+
+    def _unexcited_note(self, key: str) -> str:
+        """A reading of the measurement chain (or of a lock-in, its own sine output its excitation) while that
+        excitation is at 0, said with the value: "lockin.X = -4.264 nV" read as a signal (Wei, F357). "" otherwise."""
+        from ..chain import Chains
+        from ..engine import canonical, own_chain
+        try:
+            m = self.mounted or {}
+            found = Chains(self.data_dir).get(m.get("device"), m.get("device_name"))
+            chain = found["chain"] if found and (found["of"] == "setup" or self.may_see(
+                {"project": m.get("project")})) else None
+            chain = own_chain(self.lab, [key], chain)
+            source = ((chain or {}).get("excitation") or {}).get("source")
+            readings = {canonical(self.lab, k) for k in ((chain or {}).get("readings") or {})}
+            if not source or canonical(self.lab, key) not in readings:
+                return ""
+            inst, spec = self.lab.resolve(source)
+            value = self.gate._current(inst, spec)
+        except Exception:
+            return ""
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value != 0:
+            return ""
+        return " (%s, what excites the sample for it, is %s: unless another source does, this is noise alone)" % (
+            canonical(self.lab, source), spec.show(value))
 
     def _trace_axis(self, instrument: str, spec: Any, n: int) -> Tuple[Optional[List[float]], str]:
         """A trace's x values as its instrument gives them now (its start and stop, its origin and step, or its own x
@@ -6897,9 +6921,7 @@ class LabRuntime:
         gate = SafetyGate(twin, SimulationApprover(), EventLog(None, twin.clock), envelope=self.gate.envelope,
                           operator="dry-run")
         engine = RunEngine(gate, RunStore(None))
-        engine.analyze = False
-        from ..engine import rehearse_watches
-        rehearse_watches(engine)   # the lab's watches act on the rehearsal as on the night (its card says where)
+        engine.analyze = False   # the lab's watches and interlocks stop its runs as the night's (engine.RunStops)
         t0, problems = twin.clock.now(), []
         for n, item in enumerate(items, 1):
             if self.gate.stop_generation != since:
@@ -8946,8 +8968,50 @@ class LabRuntime:
         current = excitation_current(found["chain"], lambda k: value if k == source else None)
         if current is None:
             return ""
-        return "through the measurement chain on record, that is %s rms through the sample (%s)" % (
+        said = "through the measurement chain on record, that is %s rms through the sample (%s)" % (
             _si(current[0], "A"), current[1])
+        heat = self._heating_words(found["chain"], source, current[0])
+        return said + ("; " + heat if heat else "")
+
+    def _heating_words(self, chain: Dict[str, Any], source: str, amps: float) -> str:
+        """What a current through the sample does to it, for an excitation's card: the voltage across it against kT/e
+        at the sample's temperature now, and the power I²R, at the resistance its chain's reading gives now (its
+        reading over gain, over the current now); without one, the resistance above which I·R passes kT/e. A card
+        that let 100 nA through a ~10 kΩ sample at 1.6 K said nothing of heating (Haines, F139; Mei, Q031). "" when
+        no temperature is read."""
+        from ..chain import _si, excitation_current
+        from ..engine import canonical as canonical_key
+        kelvin = None
+        for name, inst in self.lab.instruments.items():   # the sample's: what a temperature set point reads back
+            for p in inst.card.drives:
+                if p.readback and p.ramp == "instrument" and p.unit == "K" and kelvin is None:
+                    try:
+                        t = inst.read(p.readback)
+                    except Exception:
+                        t = None
+                    if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) and t > 0:
+                        kelvin = ("%s.%s" % (name, p.readback), float(t))
+        if kelvin is None or not amps:
+            return ""
+        kt_e = 8.617333262e-5 * kelvin[1]   # k_B T / e, in volts
+        ohms = None
+        try:   # the resistance the chain's reading gives now: its voltage over gain, over the current now
+            now = excitation_current(chain, lambda k: self.lab.read(*canonical_key(self.lab, k).split(".", 1))
+                                     if k == source else None)
+            for key, r in (chain.get("readings") or {}).items():
+                v = self.lab.read(*canonical_key(self.lab, key).split(".", 1))
+                if now and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v:
+                    ohms = abs(v) / float(r.get("gain") or 1.0) / now[0]
+                    break
+        except Exception:
+            ohms = None
+        head = "at %s %s now, kT/e is %s" % (kelvin[0], _si(kelvin[1], "K"), _si(kt_e, "V"))
+        if ohms:
+            volts = amps * ohms
+            return "%s: across the %s the chain's reading gives now, I·R is %s (%s kT/e) and I²R %s" % (
+                head, _si(ohms, "Ω"), _si(volts, "V"), "%.2g ×" % (volts / kt_e), _si(amps * amps * ohms, "W"))
+        return "%s: a sample above %s has more than that across it (I·R), which heats its electrons" % (
+            head, _si(kt_e / amps, "Ω"))
 
     def _chain_line(self) -> str:
         """The measurement chain of the mounted device (or the setup's), in one line, for every chat's brief."""
@@ -14345,13 +14409,21 @@ class LabRuntime:
                                                                 self.shown_sample(device, "the sample"), rules)]
 
     def acknowledge_alarm(self, alarm_id: str, by: str = "human", channel: str = "portal",
-                          device: Optional[str] = None) -> bool:
-        """A person's Got it: kept with the alarm and in the lab's record, with who said it and where."""
+                          device: Optional[str] = None, checked: bool = False) -> bool:
+        """A person's Got it: kept with the alarm and in the lab's record, with who said it and where. checked: they
+        also say the device was checked after a guard's trip (its Device checked), which auto mode, the envelope and a
+        queue's approval wait for where the lab config says auto_after_trip: checked (the default)."""
         from .approval import who_text
         who = who_text({"account": self.user, "channel": channel, "device": device})
         a = self.monitor.acknowledge(alarm_id, who)
         if a is None:
             return False
+        if checked and a.kind == "trip":
+            done = self.gate.device_checked(a.key)
+            if done:
+                self.gate.log.write("device_checked", by=by, alarm=a.id, drives=done, account=self.user,
+                                    channel=channel, device=device)
+                self._save_alarms()
         if not getattr(a, "just_acknowledged", True):   # it was already: the record has it once
             return True
         self.gate.log.write("alarm_ack", by=by, alarm=a.id, text=a.text, account=self.user, channel=channel,
@@ -14452,7 +14524,9 @@ class LabRuntime:
         """The alarms for the portal and the phones (/api/state): every one nobody has said Got it to yet, still on or
         not, and the latest 20 with their history, newest first."""
         alarms = list(self.monitor.alarms)
-        return [a.view() for n, a in enumerate(alarms) if n < 20 or not a.acknowledged]
+        # a guard's trip whose device nobody has said was checked: its Device checked button (auto_after_trip: checked)
+        return [dict(a.view(), **({"check": True} if a.kind == "trip" and self.gate.unchecked(a.key) else {}))
+                for n, a in enumerate(alarms) if n < 20 or not a.acknowledged]
 
     def _saved_watches(self) -> Dict[str, Any]:
         from ..scanqueue import _written

@@ -1010,8 +1010,9 @@ class Forecast:
             who = "it" if plan else name
             if away:
                 line = "If %s fails or a guard trips, its on_abort sets %s, away from safe (%s; never after a Stop)%s" \
-                    % (who, _and(away), "a change of its own then: this approval doesn't cover it" if plan else
-                       "this approval covers it", "; " + keep if keep else "")
+                    % (who, _and(away), "asked then on one card for its whole sequence, which a decline cancels: "
+                       "this approval doesn't cover it" if plan else "this approval covers it",
+                       "; " + keep if keep else "")
             else:
                 line = "If %s fails or a guard trips, its on_abort sets nothing away from safe: %s" % (who, keep)
             counts[line] = counts.get(line, 0) + 1

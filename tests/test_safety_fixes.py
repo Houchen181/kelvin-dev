@@ -306,10 +306,12 @@ def test_a_card_shows_a_guards_reading_now_and_a_drive_whose_output_is_off(lab, 
     r = gate.set("laser", "power", 5)                                            # it would trip at its first step
     assert r.action == "refused" and r.message == ("refused: laser.power: its guard needs |tc.T_sample| ≤ 20 K, and "
                                                    "it reads 25 K now, so it would trip at once")
-    engine, _, approver = make_engine([False])
-    engine.run("plan: light\nsetup: { laser.emission: on, laser.power: 2 }\ntime: { every: 1, points: 2 }\n"
-               "measure: [laser.P_detected]\n")
-    assert "stops if |tc.T_sample| > 20 K (the lab's guard, now 25 K, past it)" in str(approver.requests[-1])
+    engine, _, approver = make_engine([])
+    report = engine.run("plan: light\nsetup: { laser.emission: on, laser.power: 2 }\ntime: { every: 1, points: 2 }\n"
+                        "measure: [laser.P_detected]\n")
+    # a plan is refused as the single change is, before anything moves (Sam, F069; the owner's decision, 0.3.63)
+    assert report.status == "refused" and "laser.power: its guard needs |tc.T_sample| ≤ 20 K, and it reads 25 K now, " \
+        "so it would trip at once" in report.message and not approver.requests, report.message
 
 
 def test_the_queue_card_says_its_dry_run_just_failed(tmp_path):

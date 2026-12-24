@@ -393,19 +393,20 @@ def auto_path(path, rt):
     return len(rt.approver.informed) > informed, said
 
 
-@pytest.mark.parametrize("alarm", ["none", "open trip", "acknowledged"])
+@pytest.mark.parametrize("alarm", ["none", "open trip", "got it", "checked"])
 @pytest.mark.parametrize("path", ["set_value", "raw", "raw chain", "plan", "queue", "script"])
 def test_an_open_alarm_keeps_auto_mode_off_its_instrument_on_every_path(tmp_path, folder, path, alarm):
     """The class of F048 (Sam): after a trip at 12.05 V nobody had said Got it to, a plan and a 3 V step on the same
     gate went auto-approved. Whatever the path, an open alarm leaves the change to a person, on a card that names the
-    alarm; once someone says Got it, auto mode covers it again (the owner's decision, 2026-12-23)."""
+    alarm; after a drive's own trip, Got it alone isn't enough: auto mode covers it again once someone says the device
+    was checked (auto_after_trip: checked, the owner's decision; Sam F145, 0.3.63)."""
     rt = runtime(tmp_path, Recorder(True), scripts=folder)
     if alarm != "none":
         trip(rt.gate)
         found = [a for a in rt.monitor.alarms if a.kind == "trip" and a.key == "smu.V"]
         assert found and not found[0].acknowledged
-        if alarm == "acknowledged":
-            assert rt.acknowledge_alarm(found[0].id, "Sam")
+        if alarm in ("got it", "checked"):
+            assert rt.acknowledge_alarm(found[0].id, "Sam", checked=alarm == "checked")
     rt.set_approval_mode("auto", "human", pin="2468")
     asked = len(rt.approver.requests)
     auto, said = auto_path(path, rt)
@@ -414,6 +415,10 @@ def test_an_open_alarm_keeps_auto_mode_off_its_instrument_on_every_path(tmp_path
         assert not auto and cards, (path, said)
         assert any("smu has an alarm nobody has said Got it to yet: smu.V tripped at 12.05 V" in str(c)
                    for c in cards), [str(c) for c in cards]
+    elif alarm == "got it":
+        assert not auto and cards, (path, said)
+        assert any("smu.V tripped its guard at 12.05 V" in str(c) and "nobody has said the device was checked" in
+                   str(c) for c in cards), [str(c) for c in cards]
     else:
         assert auto and not cards, (path, alarm, said, [str(c) for c in cards])
 
@@ -431,7 +436,7 @@ def test_sams_trip_then_auto_journey(tmp_path):
     card = str(rt.approver.requests[-1])
     assert "Auto mode does not cover this: smu has an alarm nobody has said Got it to yet (said above)" in card, card
     alarm = next(a for a in rt.monitor.alarms if a.kind == "trip")
-    rt.acknowledge_alarm(alarm.id, "Sam")
+    rt.acknowledge_alarm(alarm.id, "Sam", checked=True)   # Got it, and the device checked (auto_after_trip: checked)
     assert "(auto-approved)" in rt.set("smu", "output", "on")
 
 
@@ -440,7 +445,7 @@ def test_auto_after_trip_never_keeps_auto_mode_off_until_another_sample(tmp_path
     it too, until another sample is mounted (the trip points go with the sample)."""
     from labharness.labconfig import load_lab_config
     lab = build_virtual_lab(seed=1)
-    assert lab.config.auto_after_trip == "acknowledged"
+    assert lab.config.auto_after_trip == "checked"   # the default since 0.3.63 (Sam, F145)
     lab.config.auto_after_trip = "never"
     gate, approver = bare(lab, [True, True, True, True])
     trip(gate)
@@ -482,6 +487,9 @@ def test_a_queues_approved_action_asks_on_an_instrument_with_an_open_alarm(lab, 
     card = str(approver.requests[-1])
     assert "smu.arm" in card and "smu has an alarm nobody has said Got it to yet: smu.V tripped" in card, card
     gate.got_it()
+    with gate.standing({}):   # Got it alone: the device not said to be checked (auto_after_trip: checked, 0.3.63)
+        assert not gate.action_covered("smu.arm")
+    gate.device_checked()
     with gate.standing({}):
         assert gate.action_covered("smu.arm")
 
