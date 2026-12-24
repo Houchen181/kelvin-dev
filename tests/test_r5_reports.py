@@ -1049,6 +1049,10 @@ def test_f105_the_guard_holds_for_a_model_the_automatic_analysis_fits_too(tmp_pa
         assert out.startswith("not accepted") and "“avg_%s”" % model in out, (model, out)
         assert R.of_run(rt._run_dir(run), rt.lab).headline.source != "accepted", model
     assert rt.analyze(run, column="longname_scan1", model="exponential").startswith(run)
+    # the automatic analysis' fit of a column beside a fit of its model kept on another reading: accepted as asked
+    gate = ran(rt, GOOD)
+    datatools.fit_run(rt, gate, "linear", x="smu.V", y="lockin.X", name="x_line")
+    assert "kept as the run's fit" in rt.analyze(gate, column="smu.I", model="linear", accept=True)
 
 
 def test_f041_q075_f192_the_portal_and_the_chat_say_the_result_and_next_step_the_reports_say(tmp_path):

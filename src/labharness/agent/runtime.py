@@ -3637,7 +3637,8 @@ class LabRuntime:
         if column and column not in [m["key"] for m in cols["measures"]]:                  # chain names so
             return "unknown column %r (have: %s)" % (column, ", ".join(
                 [m["key"] for m in cols["measures"]] + [d[1] for d in derive.values()]))
-        refused = self._kept_elsewhere(run_id, model, [column, given]) if accept and model and column else ""
+        refused = self._kept_elsewhere(run_id, model, [column, given], of_it=True) if accept and model and column \
+            else ""
         if refused:   # fit_run keeps these models too: never this column quietly for a fit kept on an average of it
             return refused
         commands = self._run_dir(run_id) / "commands.jsonl"   # a lab script's: what it set and read
@@ -3718,12 +3719,15 @@ class LabRuntime:
                                       accepted_fit={"name": kept.get("name"), "model": model, "y": series["y"]}))
         return "\n".join(lines)
 
-    def _kept_elsewhere(self, run_id: str, model: str, columns: Sequence[str]) -> str:
+    def _kept_elsewhere(self, run_id: str, model: str, columns: Sequence[str], of_it: bool = False) -> str:
         """An accept of one column (columns: its names, as given and as the run keeps it) with a model a fit kept with
         the run (fit_run) is of, where none of that model is kept on that column but some are on another y: never a
         silent fit of the column for the fit kept on an expression of it (Kenji's scan 1 accepted for his average's
         fit: round 4), whether the model is one of fit_run's or of the automatic analysis' too (exponential,
-        lorentzian: review). The refusal, naming the fits kept and how to accept one; "" where it goes ahead."""
+        lorentzian: review). of_it: the automatic analysis' model, whose fit of the column is its own, accepted beside
+        a fit kept on another reading (a gate's leakage line beside a Hall slope); only one kept on an expression of the
+        column (its average) stops it. The refusal, naming the fits kept and how to accept one; "" where it goes
+        ahead."""
         from .. import fitting
         model = fitting.ALIASES.get(model, model)
         column = next((c for c in columns if c), "")
@@ -3733,7 +3737,12 @@ class LabRuntime:
             kept = [f for f in fitting.stored(self._run_dir(run_id)) if f.get("model") == model and not f.get("failed")]
         except Exception:   # no h5py, or its fits can't be read now
             return ""
-        if not kept or any((f.get("spec") or {}).get("y") in columns for f in kept):
+        if any((f.get("spec") or {}).get("y") in columns for f in kept):
+            return ""
+        if of_it:
+            kept = [f for f in kept if any(c and re.search(r"(?<![\w.])%s(?![\w.])" % re.escape(c), str(
+                (f.get("spec") or {}).get("y") or "")) for c in columns)]
+        if not kept:
             return ""
         return ("not accepted: no %s fit of %s is kept with %s; kept: %s. To make one of those the run's result: "
                 "analyze_run with model: its name and accept: true; to fit %s alone, fit_run it first and accept that "
