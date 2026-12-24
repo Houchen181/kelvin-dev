@@ -366,8 +366,9 @@ def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
         target = v * scale
         tol = abs(step * scale) * (1 + 1e-9)   # its rounding alone: a floor let 0.004 ps match any 0
 
-        def fits(x: float) -> bool:   # a value the record holds in no unit, or in this one
-            return base is None or None in units[x] or base in units[x]
+        def fits(x: float) -> bool:   # a value the record holds in no unit, or in this one; a percentage only one the
+            # record says in % (Wei's "5 %, 20 % and 80 %" passed on a step of 5 and 20 points: 2026-12-23)
+            return base in units[x] if base == "%" else base is None or None in units[x] or base in units[x]
 
         def near(xs: List[float], at: float, within: float) -> bool:   # a sign in words too
             return any(abs(abs(x) - abs(at)) <= within and fits(x) for x in _near(xs, at, within) +

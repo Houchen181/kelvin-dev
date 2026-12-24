@@ -403,3 +403,13 @@ def test_the_number_check_reads_a_plain_keyboard_plus_minus_as_an_uncertainty():
     fit = [{"values": [0.343312], "errors": [0.005591], "units": ["m^2/(V s)"]}]
     assert numbercheck.check("mobility 3433 +- 56 cm2/(V s)", fit)["missing"] == []
     assert numbercheck.check("mobility 3433 ± 56 cm²/(V·s)", fit)["missing"] == []
+
+
+def test_a_percentage_is_found_only_where_a_record_says_it_in_percent():
+    """Wei (F074): 'about 5 %, 20 % and 80 %' (run_python's, kept nowhere) passed on 5 and 20, a step and a count of
+    points the cited records held: 37 of 38 numbers found."""
+    from labharness import numbercheck
+    records = [{"plan": "mr", "points": 20, "step": 5}, {"name": "MR at 1 T", "value": 12.3, "unit": "%"},
+               {"assessment": "rises by +41% at magnet.B = 2 T"}]
+    result = numbercheck.check("MR of about 5 %, 20 % and 80 %; 12.3 % at 1 T and 41 % at 2 T", records)
+    assert result["missing"] == ["5 %", "20 %", "80 %"], result
