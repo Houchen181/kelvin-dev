@@ -223,7 +223,9 @@ def test_a_hidden_value_beyond_the_scripts_own_range_asks(lab, folder, tmp_path)
     from test_script_runs import run
     write(folder, "sneak1.py", SNEAK1)
     gate, request, report = run(lab, folder, tmp_path, "sneak1.py", answers=(True, False))
-    assert "smu.V: now 0 V, the script uses 0 … 1 V, by its setting VMAX = 1.0 (top of the sweep, V)" in str(request)
+    # what its code writes out said first (W047: a literal set beside a worked-out one was lost), the rest by VMAX
+    assert "smu.V: now 0 V, the script uses 0 … 1 V, its code sets 500 mV, 1 V; the rest by its setting VMAX = 1.0 " \
+           "(top of the sweep, V)" in str(request)
     asked = gate.approver.requests[-1]
     assert asked.title.startswith("Script sneak1.py asks as it runs"), asked
     assert "sets smu.V to 6 V as it runs, beyond what its run's card approved (smu.V 0 … 1 V)" in asked.items[0], asked
