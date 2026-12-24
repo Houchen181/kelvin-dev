@@ -16821,14 +16821,39 @@ class LabRuntime:
             self.lock.release()
 
     def watches_text(self) -> str:
+        """Each watch, its state and what it does; a lab watch also with the runs it stops (runstops.scope_words, as
+        its card and describe_instrument say it) and who changes it: "w1 [lab, ok] … -> laser.emission off" said
+        neither, and help couldn't say who may (Ngozi, F222, Q161)."""
+        from ..runstops import scope_words
         lines = []
+        lab_watch = False
         for v in self.monitor.list():
             state = "ALARM" if v["alarm"] else "ok"
             value = "" if v["value"] is None else " (now %s)" % self._spec(v["key"]).show(v["value"])
-            lines.append("%s [%s, %s] %s%s%s" % (v["id"], v["source"], state, v["rule"], value,
-                                                 " -> " + "; ".join(v["then"]) if v["then"] else ""))
+            stops = ""
+            if v["source"] == "lab":
+                lab_watch = True
+                cw = self._config_watch(v)
+                said = scope_words(cw) if cw is not None else ""
+                stops = "; stops %s" % said if said else "; stops no run" if cw is not None else ""
+            lines.append("%s [%s, %s] %s%s%s%s" % (v["id"], v["source"], state, v["rule"], value,
+                                                   " -> " + "; ".join(v["then"]) if v["then"] else "", stops))
+        if lab_watch:   # whose they are, and who changes them (the one table: access_said)
+            lines.append("lab watches are the lab config's (its stop_run says which runs each stops): %s"
+                         % self.access_said("config", "changes them"))
         lines += self.monitor.lines()   # alarms on, and those that cleared before anyone said Got it
         return "\n".join(lines + [self.alarms_reach()]) if lines else "nothing is watched"
+
+    def _config_watch(self, v: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The lab config's watch a monitor's lab watch was made from (by its reading and edges), or None."""
+        for w in self.lab.config.watches:
+            try:
+                key = "%s.%s" % tuple(x.name for x in self.lab.resolve(w["read"]))
+            except (KeyError, TypeError):
+                key = str(w.get("read"))
+            if key == v["key"] and w.get("above") == v["above"] and w.get("below") == v["below"]:
+                return w
+        return None
 
     def mark_reviewed(self, by: str = "human") -> List[str]:
         """A person reviewed the limits of the instruments Kelvin added (their lab config has no marks now, and
