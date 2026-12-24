@@ -3740,9 +3740,14 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                 same = _agree(px, py, unit)
                 if same:
                     s["summary"] += "; " + same
-            # settling is a relaxation; a held read-back the sweep drives (a thermometer a laser's power heats, linear
-            # in it) is a finding like any other, and waiting would not settle it
-            if m["key"] in held and py and s["kind"] == "relaxation" and \
+            # settling is a relaxation, or may be one: an exponential that a parabola tells about as well (ambiguous)
+            # still says so, its noise never turning an unsettled thermometer into "no problems found" (MR_AT_8K's
+            # 7.961 K → 7.999 K, its exponential 3.4 AICc from a parabola: the merge of 0.3.63's runs and reports); a
+            # held read-back the sweep drives (a thermometer a laser's power heats, linear in it) is a finding like any
+            # other, and waiting would not settle it
+            relaxing = s["kind"] == "relaxation" or s["kind"] == "ambiguous" and any(
+                _family(str(shape)) == "decay" for shape in s.get("ambiguous") or [])
+            if m["key"] in held and py and relaxing and \
                     x_axis.get("unit") != "s":   # (in time, its settling is what a time series shows)
                 s["unsettled"] = True
                 first, last = next(y for y in ys if _number(y)), [y for y in ys if _number(y)][-1]
