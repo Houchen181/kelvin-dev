@@ -240,7 +240,8 @@ def _open(adapter: str, seconds: float) -> Any:
         try:
             import serial
         except ImportError as e:
-            raise AdapterError("a GPIB-USB adapter needs pyserial: pip install \"kelvin-lab[hardware]\"") from e
+            from .words import needs_package
+            raise AdapterError(needs_package("a GPIB-USB adapter", "pyserial", "\"kelvin-lab[hardware]\"")) from e
         # its chip passes bytes through over USB: the speed is not the instrument's and changes nothing
         return _Serial(serial.Serial(adapter, 115200, timeout=seconds, write_timeout=seconds))
     host, _, port = adapter.rpartition(":")

@@ -11,7 +11,9 @@ once() keeps a reply from saying the same thing twice; ordinal() and ramp() say 
 the style a person's text keeps (tests/test_r5_words.py runs it over every kind of card and refusal). Round 4: "held
 where it is on a stop (safe_actions)", "its card gives no rate" on an approval card, "project demo" for a device in
 General, "every 21th shown", "[{'to': 2, 'rate': 0.5}]" in a report, a refusal said four times in one reply (Wei,
-Mei, Tomás, Prof. Adeyemi, Alex)."""
+Mei, Tomás, Prof. Adeyemi, Alex). Round 5 (0.3.64): the idioms a second-language reader read twice ("should it fail",
+"an alarm nobody has said Got it to") are said plainly (PLAIN) and linted (IDIOMS), and a missing package is said for
+whoever reads it, a person in a browser too (needs_package)."""
 import math
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -223,6 +225,14 @@ def number(x: Any, unit: str = "") -> str:
     if not math.isfinite(v):
         return str(x)
     return si(v, unit) if unit else "%.4g" % v
+
+
+def needs_package(what: str, package: str, pip: str) -> str:
+    """A package this Kelvin was installed without, said for whoever reads it: a person in the portal, who can't run
+    pip from a browser, is told who adds it; the pip line is for whoever runs Kelvin from source. "talking to real
+    instruments needs PyVISA: pip install ..." after Scan in the portal (Jordan, F014, Q011)."""
+    return ("%s needs %s, which this Kelvin was installed without: whoever installed Kelvin on this computer adds it "
+            "(the Kelvin app has it; from source: pip install %s)" % (what, package, pip))
 
 
 def words_in(text: str) -> int:

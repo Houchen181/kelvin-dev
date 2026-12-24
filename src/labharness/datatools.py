@@ -256,6 +256,22 @@ def assumes(assume: Any, what: str) -> bool:
     return assume if isinstance(assume, bool) else what in assume
 
 
+def _chain_hint(own: Optional[str], asked: str, why: str = "") -> str:
+    """For a voltage asked as a resistance, the fix that makes it one: the device's measurement chain (its excitation
+    and series resistor), with which its next runs give the lock-in's reading in ohms. A refusal of "lockin.X / 1e-8"
+    in kΩ offered only assume_unit (Prof. Adeyemi, F103, Q074). own: the values' unit; for one a power of ten left
+    untold, why names it (units._ten_words: "... no SI prefix says on V: ..."). "" for any other pair of units."""
+    base = own or (re.search(r"no SI prefix says on (\S+):", str(why or "")) or [None, ""])[1]
+    try:
+        units.factor(str(base or ""), "V")
+        units.factor(asked, "Ohm")
+    except (units.UnitError, ValueError, TypeError):
+        return ""
+    return ("; or, for a lock-in's voltage across the sample, record the device's measurement chain "
+            "(measurement_chain: its excitation and series resistor), and its next runs give that reading as the "
+            "sample's resistance, in ohms")
+
+
 def in_unit(values: Any, own: Optional[str], asked: str, what: str, notes: List[str], assume: bool = False,
             why: str = "") -> Tuple[Any, Optional[str]]:
     """Values in the unit a tool was asked for (fit_run's x_unit and y_unit, plot_runs' x_unit and a curve's unit, a
@@ -274,8 +290,9 @@ def in_unit(values: Any, own: Optional[str], asked: str, what: str, notes: List[
                          % (what, why or "its parts' units don't make one", asked))
             return values, asked
         raise ToolError("%s: its unit can't be told (%s), so Kelvin won't call its values %s; if they are in %s as "
-                        "they are, say %s (or ask a column's own unit in %s, which converts)"
-                        % (what, why or "its parts' units don't make one", asked, asked, ASSUME, asked))
+                        "they are, say %s (or ask a column's own unit in %s, which converts)%s"
+                        % (what, why or "its parts' units don't make one", asked, asked, ASSUME, asked,
+                           _chain_hint(None, asked, why)))
     if not own:
         notes.append("%s has no unit of its own: its values are taken to be in %s as they are (scale the expression "
                      "to convert them)" % (what, asked))
@@ -288,7 +305,7 @@ def in_unit(values: Any, own: Optional[str], asked: str, what: str, notes: List[
                          % (what, own, asked))
             return values, asked
         raise ToolError("%s: %s; if a number in it carries a unit of its own (a gain, a current: converted by hand), "
-                        "say %s to take its values in %s as they are" % (what, e, ASSUME, asked))
+                        "say %s to take its values in %s as they are%s" % (what, e, ASSUME, asked, _chain_hint(own, asked)))
     if not units.same(own, asked):   # the reading of a power of ten said where it changes the values (kV to µV)
         notes.append("%s converted from %s to %s%s%s" % (what, units.spelled(own), units.spelled(asked),
                                                            " as μ0H (1 Oe is 0.1 mT)" if units.via_mu0(own, asked)

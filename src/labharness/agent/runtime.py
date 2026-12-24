@@ -8049,6 +8049,10 @@ class LabRuntime:
         if dry_run:
             return rehearse()
 
+        # a person's Run (its last item alone) didn't start: said by the scan's name, never "the queue", which a
+        # trainee pressing Run on one scan never asked for (Jordan, F009)
+        not_started = "%s did not start" % items[-1].name if items[-1].alone else "the queue did not start"
+
         def prepare() -> str:
             with self.queue.lock:   # it may have started meanwhile, from another chat or the Runs panel
                 if self.queue.state in ("running", "pausing"):
@@ -8058,8 +8062,8 @@ class LabRuntime:
             first, later = (None, []) if self._queue_checked(items) else self._queue_preflight(items)
             if first:
                 self._queue_refused(items, by, first)
-                return "the queue did not start: %s" % first
-            got = self._queue_approve(items, by, "the queue did not start", since=since)
+                return "%s: %s" % (not_started, first)
+            got = self._queue_approve(items, by, not_started, since=since)
             if not got["ok"]:
                 if got.get("refused"):
                     self._queue_refused(items, by, got["refused"])
@@ -8068,8 +8072,8 @@ class LabRuntime:
                 if self.queue.state in ("running", "pausing"):
                     return "the queue is already running\n" + self._queue_text()
                 if self.gate.stop_generation != since:   # a Stop since its approval: it never starts
-                    return ("the queue did not start: %s before it started. Ask them before starting it again."
-                            % self.stop_said())
+                    return ("%s: %s before it started. Ask them before starting it again."
+                            % (not_started, self.stop_said()))
                 self.gate.queue_actions = got["actions"]   # its scans do these, not asking again
                 self._queue_scripts = dict(got.get("scripts") or {})   # this queue run's, never an earlier one's
                 self.queue_started_by = getattr(self.viewer, "chat", None) if by != "human" else None
@@ -8136,8 +8140,9 @@ class LabRuntime:
         for r in self._queue_interlocks(items):   # each once: one interlock line came twice (Tomás)
             if r not in refusals:
                 refusals.append(r)
-        if refusals:
-            return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8])),
+        if refusals:   # a Run's one scan (said is its name's): its changes, not "these" of a queue (Jordan, F009)
+            return {"ok": False, "said": "%s; %s would be refused:\n%s" % (
+                said, "these" if said.startswith("the queue") else "its changes", "\n".join(refusals[:8])),
                     "refused": "; ".join(refusals[:8])}
         duration = forecast.seconds or None
         # the dry run of these very items, when one was just made: its time, not the forecast's (a dry run said ~3.8
