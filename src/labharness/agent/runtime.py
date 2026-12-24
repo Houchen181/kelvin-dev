@@ -5068,12 +5068,12 @@ class LabRuntime:
         def own_stop(e: Dict[str, Any]) -> bool:   # the stop Hands on or Bring to safe made as it began: its line
             return e.get("type") == "stop" and not e.get("declined") and any(
                 f.get("type") in provenance.SUMMED and f.get("steps") and f.get("by") == e.get("by")
-                and provenance._near(e, f) for f in first)
+                and str(e.get("wall", "")) <= str(f.get("wall", "")) and provenance._near(e, f) for f in first)
         safety = [e for e in safety if e.get("type") not in DIGEST_FIRST and not own_stop(e)]
         if first or safety or approvals:
             lines.append("- safety and approvals:")
         if first:
-            lines.append("  trips, alarms, hands on and Bring to safe:")
+            lines.append("  first, what tripped, alarmed or took the lab to safe:")
             shown_first = first if len(first) <= DIGEST_VITAL else first[:DIGEST_VITAL // 2] + first[-DIGEST_VITAL // 2:]
             boundary = id(shown_first[DIGEST_VITAL // 2]) if len(first) > DIGEST_VITAL else None
             for group in provenance.together(shown_first, steps=False):

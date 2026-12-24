@@ -237,15 +237,15 @@ def test_runs_that_differ_by_a_condition_are_told_against_it_wherever_runs_are_s
 
 
 def test_a_scripts_queue_params_tell_its_runs_apart():
-    """differing: two runs of iv_quick.py with VMAX 1 and 2 (queue params) and a compliance an earlier script had left
-    at 1 nA and 1 µA: told apart by VMAX."""
-    script = "plan: iv_quick.py\nscript: iv_quick.py\nparams: {VMAX: %g}\n"
-    a = runpart("iv_quick.py", "r1", {"smu.compliance_I": (1e-9, "1 nA", "A", True, 0.0), "VMAX": (1.0, "1", "", True,
-                                                                                                    0.0)},
-                script % 1)
-    b = runpart("iv_quick.py", "r2", {"smu.compliance_I": (1e-6, "1 µA", "A", True, 0.0), "VMAX": (2.0, "2", "", True,
-                                                                                                    0.0)},
-                script % 2)
+    """Alex (F239): two runs of iv_quick.py with VMAX 1 and 2 (and NPTS 21 and 41, written after it, as queue params)
+    and a compliance an earlier script had left at 1 nA and 1 µA: told apart by VMAX, the first param written."""
+    script = "plan: iv_quick.py\nscript: iv_quick.py\nparams: {VMAX: %g, NPTS: %d}\n"
+
+    def state(v, n, c, shown):
+        return {"smu.compliance_I": (c, shown, "A", True, 0.0), "VMAX": (float(v), "%g" % v, "", True, 0.0),
+                "NPTS": (float(n), "%d" % n, "", True, 0.0)}
+    a = runpart("iv_quick.py", "r1", state(1, 21, 1e-9, "1 nA"), script % (1, 21))
+    b = runpart("iv_quick.py", "r2", state(2, 41, 1e-6, "1 µA"), script % (2, 41))
     a.used = b.used = ["smu"]
     assert R.differing([a, b]) == "VMAX"
     assert R.tell_apart([a, b]) == {"r1": "VMAX 1", "r2": "VMAX 2"}

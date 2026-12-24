@@ -974,6 +974,7 @@ def differing(group: Sequence[Any]) -> Optional[str]:
     keys = [k for k in states[0] if all(k in s for s in states[1:])]
     used = {i for p in group for i in getattr(p, "used", None) or []}
     setups: List[set] = []
+    written: Dict[str, int] = {}   # a script's params in the order its queue item gives them (VMAX before NPTS)
     for p in group:
         try:
             plan = yaml.safe_load(getattr(p, "plan_text", "") or "")
@@ -982,6 +983,8 @@ def differing(group: Sequence[Any]) -> Optional[str]:
         setup = plan.get("setup") if isinstance(plan, dict) and isinstance(plan.get("setup"), dict) else {}
         params = plan.get("params") if isinstance(plan, dict) and isinstance(plan.get("params"), dict) else {}
         setups.append({str(k) for k in setup} | {str(k) for k in params})   # a script's params: its queue item's
+        for k in params:
+            written.setdefault(str(k), len(written))
     own = set.intersection(*setups) if setups else set()
 
     def differs(k: str) -> bool:   # a setting by its value as set; a reading only beyond its noise
@@ -1004,7 +1007,8 @@ def differing(group: Sequence[Any]) -> Optional[str]:
     # a temperature, then a field, then the rest; what each run's setup set, then a reading of it before its set point
     # (where it was, not asked), then the other settings
     differ.sort(key=lambda k: (0 if states[0][k][2] == "K" else 1 if states[0][k][2] == "T" else 2,
-                               0 if k in own else 1 if not (len(states[0][k]) > 3 and states[0][k][3]) else 2, k))
+                               0 if k in own else 1 if not (len(states[0][k]) > 3 and states[0][k][3]) else 2,
+                               written.get(k, len(written)), k))
     return differ[0] if differ else None
 
 
