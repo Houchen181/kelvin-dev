@@ -218,14 +218,17 @@ def test_kelvin_help_names_this_labs_owner_and_operators_for_a_who_may_question(
     """Prof. Haines (Q236): "who may loosen a watch or a limit" got the owner's-PIN passage, whose name is the docs'
     example, never this lab's. kelvin_help says who is who here (LabRuntime.who_here) before the passage, for a
     question of who may only; without a PIN, that anyone at this computer may."""
+    from test_ux2_status import ask_help
     rt = runtime(tmp_path)
     try:
         assert rt.who_here().startswith("In this lab no lab owner's PIN is set, so anyone at this computer widens")
         with_roles(rt, tmp_path, "Jordan", {"Haines": "owner", "Ben": "operator", "Jordan": "trainee"})
         here = rt.who_here()
+        asked = ask_help(rt, "Who may loosen the lab watch on tc, or widen a limit?")   # through the MCP tool
     finally:
         rt.close_instruments(5)
     assert here == "In this lab the owner is Haines; the operators are Ben."
+    assert here in reply(asked)["before"], asked[:400]
     said = guide.search("who may loosen the lab watch on tc?", instruments=NAMES, kit=VIRTUAL, here=here)
     assert here in reply(said)["before"], said[:400]
     plain = guide.search("how do I export my run to CSV?", instruments=NAMES, kit=VIRTUAL, here=here)
@@ -432,6 +435,9 @@ def test_help_opens_a_doc_link_as_a_section(tmp_path):
             r = client.get("/api/help", params={"anchor": "quickstart.md#a-scan-from-the-page"}, headers=headers)
             assert r.json()["answer"]["where"] == SCAN
             assert client.get("/api/help", params={"anchor": "ios.md"}, headers=headers).status_code == 404
+            # Jordan's own search in the portal's Help (F023): the scan from the page, whole
+            r = client.get("/api/help", params={"q": "how do i start a scan"}, headers=headers).json()
+            assert r["answer"]["where"] == SCAN and "**New scan**" in r["answer"]["text"]
     finally:
         rt.close_instruments(5)
 
