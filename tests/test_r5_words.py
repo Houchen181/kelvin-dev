@@ -83,6 +83,55 @@ def test_every_word_people_use_for_the_documentations_is_the_documentations_own(
     for p in parts:
         vocab |= set(guide._words(p.text))
     assert not sorted(t for t in set(guide.SAME.values()) if guide._stem(t) not in vocab)
+    assert set(guide.WHEN) <= set(guide.SAME) and set(guide.WHEN.values()) <= set(guide.ABOUT)
+
+
+# everyday questions in words SAME also has, about something other than who may or being told: (question, where the
+# lead is, as 2d333e0 had it before SAME, or None for any lead that isn't who may)
+EVERYDAY = [
+    ("how do I raise the temperature to 300 K slowly?", "data.md › Plans, data and reports › Plans › Measuring while"),
+    ("how do I raise the field to 9 T and measure on the way?", None),
+    ("can I lift the stage to its home position?", "instruments.md › Instruments › Writing a card › A move the "),
+    ("how do I increase the number of points in a sweep?", None),
+    ("I'm a PhD student. How do I fit a Lorentzian to my ODMR dip?", None),
+    ("As a new student, how do I export my run to CSV?", "data.md › Plans, data and reports › Your data › Fits, fig"),
+    ("my supervisor asked for a figure for the paper, how do I make it?", "data.md › Plans, data and reports › The lab "
+                                                                          "notebook › Figures from raw data"),
+    ("how do I email a report to my PI?", "hub.md › The Kelvin hub › Accounts and labs › Email"),
+    ("how do I push my data to the hub?", "hub.md"),
+    ("how do I edit a plan in the scan editor?", None),
+    ("who changed the lab config yesterday?", "safety.md › Safety › The rules › The lab config's history"),
+]
+WHO_MAY = GOVERNED + ("the portal's map › Where things are in Kelvin's portal › The lab's owner and roles",
+                      "portal.md › Using Kelvin › Signing in › Lab roles", "safety.md › Safety › Watches and notif")
+
+
+@pytest.mark.parametrize("question, where", EVERYDAY)
+def test_an_everyday_question_in_peoples_words_is_not_read_as_who_may(question, where):
+    """0.3.63's review: SAME mapped raise to widen, student to trainee, PI to owner, email to notification and edit to
+    change in every question, and "who" counted as who may in "who changed ...": "how do I raise the temperature to 300
+    K slowly?" led with the owner's PIN, a PhD student's fit question with the roles, "email a report to my PI" with
+    notifications. A word of SAME is the documentation's only in a question about that (guide.WHEN, ABOUT); here,
+    none is, so the question's own words are all it asks, and no lead is about who may, for kelvin_help or people."""
+    own = {guide._stem(w) for w in guide._WORD.findall(question.lower())}
+    assert set(guide._weights(question, NAMES)) <= own, sorted(set(guide._weights(question, NAMES)) - own)
+    assert guide._kinds(question) == set()
+    for people in (False, True):
+        got = guide.answer(question, 4, VIRTUAL, people=people)["where"]
+        assert not got.startswith(WHO_MAY), (people, got)
+        if where:
+            assert got.startswith(where), (people, got)
+
+
+def test_peoples_words_are_the_documentations_in_a_question_about_that():
+    """The same words still find the documentation's in the question they are about: a student who may widen is a
+    trainee, a raised limit widened, alarms on a phone a notification, who may edit a watch who may change it."""
+    stem = guide._stem
+    assert stem("trainee") in guide._weights("can a PhD student widen the gate limit?", NAMES)
+    assert stem("widen") in guide._weights("how do I raise the laser power limit?", NAMES)
+    assert stem("notification") in guide._weights("how do I get alarms on my phone overnight?", NAMES)
+    assert stem("change") in guide._weights("who may edit the lab watch on tc?", NAMES)
+    assert stem("owner") in guide._weights("does my supervisor have to approve it, or who has to?", NAMES)
 
 
 def test_every_plain_question_a_passage_answers_names_a_passage_and_leads_to_it():

@@ -10,7 +10,8 @@ pointers to the next best (kelvin_help with a pointer's line gives that passage 
 question with magnet interlocks and cut a quick start at the very sentence a beginner needed (round 3, 2026-12-23).
 
 What a question asks is read in one place too, _weights(), before any passage is scored: people's words for the
-documentation's (SAME: a student is a trainee, raising a limit widens it), the lab's instrument names counting for
+documentation's (SAME: a student is a trainee, raising a limit widens it; WHEN: only in a question about that, so
+raising a temperature stays a ramp), the lab's instrument names counting for
 less (the documentation says how a rule works; describe_instrument has the instrument's own), what kind of question it
 is (KINDS: "who may ..." wants roles and the PIN), and the plain questions key passages answer (ASKS). Round 4 asked
 "How do I raise the laser power limit? Who has to approve it?" and got the NV pulse passage, for the word laser; "who
@@ -204,14 +205,41 @@ NAMED = 0.5   # the weight of one of the lab's instrument names in a question th
 
 # Kinds of question, each with what a passage of that kind is headed by (its where, its head, its ASKS): a question of
 # the kind counts such a passage KIND times. "Who can change or suspend that watch?" is about who, and the watch is
-# what; its words alone led to the light-left-on watch (Prof. Haines, F140, F218; Erik, F251).
+# what; its words alone led to the light-left-on watch (Prof. Haines, F140, F218; Erik, F251). "who" is who may: "who
+# changed the lab config yesterday?" asks the history, and got the roles (0.3.63's review).
 KINDS = {
-    "who": (re.compile(r"\bwho\b|\bwhose\b|\ballowed\b|\bpermission\b|\b(?:may|can|could) (?:a|an|my|our|the) "
-                       r"(?:student|trainee|operator|postdoc|phd|newcomer)s?\b|\bneeds? (?:the )?(?:owner'?s )?pin\b",
-                       re.I),
+    "who": (re.compile(r"\bwho(?:'s|\s+else|\s+is|\s+are)?\s+(?:may|can|could|must|should|has to|have to|needs? to|"
+                       r"is allowed|are allowed|gets? to|approves?|confirms?|signs?|unlocks?|decides?|sets?|owns?|"
+                       r"says? yes)\b|\bwhose\s+(?:pin|approval|yes|permission)\b|\ballowed\b|\bpermission\b|"
+                       r"\b(?:may|can|could) (?:a|an|my|our|the) (?:student|trainee|operator|postdoc|phd|newcomer|"
+                       r"intern|beginner)s?\b|\bneeds? (?:the |my |our )?(?:owner'?s |lab'?s )?pin\b", re.I),
             re.compile(r"\b(?:roles?|pin|owner'?s?|who|trainees?|operators?|only people|widen)\b", re.I)),
 }
 KIND = 1.8
+
+# The words of SAME that are the documentation's only in a question about that, by what the question must be: a
+# student is a trainee, and editing is changing, in a question of who may (KINDS); raising is widening in one about a
+# limit; a phone is a notification in one about being told. Mapped in every question, they led ordinary ones to the
+# owner's PIN and the roles: "how do I raise the temperature to 300 K slowly?", "I'm a PhD student. How do I fit a
+# Lorentzian?", "how do I email a report to my PI?" (0.3.63's review). Any other word of SAME is the documentation's
+# in any question.
+ABOUT = {
+    "who": KINDS["who"][0],
+    "limit": re.compile(r"\b(?:limits?|ranges?|max(?:imum)?|min(?:imum)?|envelope|compliance|protection|"
+                        r"interlocks?|bounds?|ceiling)\b", re.I),
+    "told": re.compile(r"\b(?:alarms?|alerts?|notif\w*|tells?|told|warn\w*|wakes?|know when|me when|me if|"
+                       r"trip\w*|fail\w*)\b", re.I),
+}
+WHEN = dict([(w, "who") for w in ("student", "students", "phd", "newcomer", "beginner", "intern", "postdoc", "pi",
+                                  "supervisor", "professor", "suspend", "edit", "modify", "adjust")] +
+            [(w, "limit") for w in ("raise", "increase", "loosen", "lift", "relax")] +
+            [(w, "told") for w in ("phone", "phones", "push", "sms", "email")])
+
+
+def _same(question: str) -> Dict[str, str]:
+    """SAME, as this question means it: each word WHEN holds only in a question about that (ABOUT)."""
+    about = {k for k, p in ABOUT.items() if p.search(str(question or ""))}
+    return {w: t for w, t in SAME.items() if WHEN.get(w, None) is None or WHEN[w] in about}
 
 
 def _weights(question: str, names: Iterable[str] = ()) -> Dict[str, float]:
@@ -221,11 +249,12 @@ def _weights(question: str, names: Iterable[str] = ()) -> Dict[str, float]:
     whatever the instrument. Its "laser" led every laser question to the NV passage (Lucas, F053; Kenji, F275)."""
     words = [w for w in _WORD.findall(str(question or "").lower()) if len(w) > 1 and w not in _STOP]
     lab = set(_names_in(question, names))
+    same = _same(question)
     out: Dict[str, float] = {}
     for w in words:
         out.setdefault(_stem(w), NAMED if w in lab else 1.0)
-        if w in SAME:
-            out[_stem(SAME[w])] = 1.0
+        if w in same:
+            out[_stem(same[w])] = 1.0
     if out and all(v < 1 for v in out.values()):   # a question of instrument names alone is about them
         out = {w: 1.0 for w in out}
     return out
