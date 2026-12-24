@@ -26,7 +26,7 @@ import types
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
 import yaml
 
@@ -12269,10 +12269,12 @@ class LabRuntime:
         return prep
 
     def _approved_run(self, path: Path) -> Optional[Tuple[str, Any]]:
-        """The latest run of a script that a person approved (not auto mode, nor the queue's yes; a run from before
-        Kelvin kept who approved was a person's: every script's run asked one), and its record (rundata.load, without
-        rows); None: none. What a card measures "changed since" from: the library's own last run moves on with every
-        run, auto mode's too (a review of 2026-11-15)."""
+        """The latest run of a script that a person approved (on its own card, or on the queue's card at its start,
+        which showed its code or what changed: "queue"; never auto mode; a run from before Kelvin kept who approved was
+        a person's: every script's run asked one), and its record (rundata.load, without rows); None: none. What a
+        card measures "changed since" from: the library's own last run moves on with every run, auto mode's too (a
+        review of 2026-11-15); a queue's card a person approved once left the next card showing changes already
+        approved there (Alex, F241)."""
         from ..scanlibrary import script_id
         try:
             runs = list(self.library.get(script_id(path)).get("runs") or [])
@@ -12283,7 +12285,7 @@ class LabRuntime:
                 rec = rundata.load(self._run_dir(run_id), with_rows=False)
             except (KeyError, OSError, ValueError):
                 continue
-            if (rec.meta or {}).get("approved", "person") == "person":
+            if (rec.meta or {}).get("approved", "person") in ("person", "queue"):
                 return run_id, rec
         return None
 
@@ -12543,13 +12545,45 @@ class LabRuntime:
         self.gate.log.write("file_saved", by="agent", path=str(target), chars=len(code),
                             kept=str(before) if before else None, tool="save_script")
         count = code.count("\n") + (0 if code.endswith("\n") else 1)
+        pinned = self._pinned_by_queue(Path(target)) if before else []
         return ("saved %s (%d line%s)%s%s. Run it with run_script (script: %s): every command it sends to a lab "
                 "instrument goes through the gate, and its card shows a person this code, or in auto mode it runs "
                 "without one, fenced (writing only in %s and its run's folder; no programs, network or native code), "
-                "when it stays within auto's ranges (check_script says which)"
+                "when it stays within auto's ranges (check_script says which)%s"
                 % (target, count, "" if count == 1 else "s",
                    "" if folders else " in Kelvin's own folder, as this lab has no scripts folder",
-                   "; the version it replaced is kept as %s" % before if before else "", target, self.SCRIPTS))
+                   "; the version it replaced is kept as %s" % before if before else "", target, self.SCRIPTS,
+                   ". The queue's %s, approved at its start by the sha256 of the file as it was, %s a person again "
+                   "when %s up, showing what changed" % (" and ".join(pinned), "asks" if len(pinned) == 1 else "ask",
+                                                          "it comes" if len(pinned) == 1 else "they come")
+                   if pinned else ""))
+
+    def _pinned_by_queue(self, saved: Path) -> List[str]:
+        """The queue's waiting script items a person approved at its start whose run that approval pins by the sha256
+        of this file (the script itself, or a module of Kelvin's it imports), "#2 iv_quick.py" each: a new version of
+        it makes each ask a person again as it starts (_queue_cover). Alex (F247/Q178): save_script said only
+        "saved", and the queued item asked again later, unannounced."""
+        import os
+        from .. import scriptrun
+        pinned = dict(self._queue_scripts)
+        if not pinned:
+            return []
+        here = os.path.normcase(str(saved.resolve()))
+        out = []
+        for n, item in enumerate(list(self.queue.items), 1):
+            if item.id not in pinned or item.status != "waiting":
+                continue
+            try:
+                path = scriptrun.locate(load_script_item(item.text).path, self._script_folders(),
+                                        self.library.chosen()).resolve()
+            except Exception:   # an item that can't be read now says so itself as it starts
+                continue
+            names = {os.path.normcase(str(path))} | {os.path.normcase(str((path.parent / k).resolve()))
+                                                     for k in (pinned[item.id].get("hashes") or {})
+                                                     if k and k != scriptrun.UNPINNED}
+            if here in names:
+                out.append("#%d %s" % (n, item.name))
+        return out
 
     def _own_scripts(self) -> Path:
         """Where Kelvin keeps its own scripts when the lab has no scripts folder: scripts/ in Kelvin's own folder (the
@@ -12936,12 +12970,37 @@ class LabRuntime:
         now = prep.near
         if isinstance(then, dict):
             changed = sorted((n for n in set(then) | set(now) if then.get(n) != now.get(n)), key=str.lower)
+            hedge = "it may import them"
+            imported = None if getattr(prep, "module", "") else self._imported_beside(prep)
+            if imported is not None:   # only the files it imports, never every changed file beside it (Alex F246/F262)
+                changed, hedge = [n for n in changed if Path(n).stem in imported], "it imports them"
             if changed:
-                lines.append("%s, changed %s (it may import them): %s%s" % (
-                    "In its package" if getattr(prep, "module", "") else "Beside it", since, ", ".join(
+                lines.append("%s, changed %s (%s): %s%s" % (
+                    "In its package" if getattr(prep, "module", "") else "Beside it", since, hedge, ", ".join(
                     n + (" (new)" if n not in then else " (gone)" if n not in now else "") for n in changed[:8]),
                     " and %d more" % (len(changed) - 8) if len(changed) > 8 else ""))
         return lines
+
+    @staticmethod
+    def _imported_beside(prep: Any) -> Optional[Set[str]]:
+        """The names of the modules beside a script that it imports, followed all the way (scriptrun.local_imports,
+        and what it names in an import a file gone since would have been); None when it puts imports together as it
+        runs (__import__, a computed import_module), so any file beside it may be one."""
+        import ast
+        from .. import scriptrun
+        try:
+            tree = ast.parse(prep.source)
+            for node in ast.walk(tree):
+                f = node.func if isinstance(node, ast.Call) else None
+                name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+                if name in scriptrun.BUILT + ("run_path", "run_module") and not (
+                        name == "import_module" and node.args and isinstance(node.args[0], ast.Constant)
+                        and isinstance(node.args[0].value, str)):
+                    return None   # an import it puts together as it runs: any file beside it may be one
+            found = scriptrun.local_imports(prep.path, prep.source)[0]
+        except Exception:   # a card never fails for it: every changed file is said, as before
+            return None
+        return {p.stem for p in found} | set(scriptrun.imports(prep.source))
 
     def _script_run(self, prep: Any, mark: Callable[[str], str], extra: Optional[Dict[str, Any]] = None,
                     told: bool = True, queued: bool = False, since: Optional[int] = None,
