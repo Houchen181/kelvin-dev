@@ -13,9 +13,12 @@ What a question asks is read in one place too, _weights(), before any passage is
 documentation's (SAME: a student is a trainee, raising a limit widens it; WHEN: only in a question about that, so
 raising a temperature stays a ramp), the lab's instrument names counting for
 less (the documentation says how a rule works; describe_instrument has the instrument's own), what kind of question it
-is (KINDS: "who may ..." wants roles and the PIN), and the plain questions key passages answer (ASKS). Round 4 asked
-"How do I raise the laser power limit? Who has to approve it?" and got the NV pulse passage, for the word laser; "who
-can change that watch" got the light left on; "is my sample okay?" an auto mode rule (Lucas, Haines, Mei)."""
+is (KINDS: "who may ..." wants roles and the PIN, its numbers and units counting for less: _amounts), and the plain
+questions key passages answer (ASKS). Round 4 asked "How do I raise the laser power limit? Who has to approve it?" and
+got the NV pulse passage, for the word laser; "who can change that watch" got the light left on; "is my sample okay?"
+an auto mode rule (Lucas, Haines, Mei). Round 5's how-to questions met passages that weren't written (a scan from the
+page, the script API, example NV plans, g2's hardware): written since, each with its ASKS (tests/test_r6_words.py
+asks every question round 5 asked). A link of the documentation opens its section (anchored)."""
 from __future__ import annotations
 
 import math
@@ -310,7 +313,7 @@ ASKS: Dict[Tuple[str, str], Tuple[str, ...]] = {
         "does the field ramp down or hold when the interlock fails",
         "what happens if the temperature goes above the interlock's limit during my sweep",
         "when an interlock trips or breaks, does the monitor bring the drive to safe"),
-    ("safety.md", "What happens when"): (
+    ("safety.md", "What Kelvin does on a stop, a trip or an alarm"): (
         "what happens on Stop, on an interlock trip and on a guard trip", "what Kelvin does when an alarm goes off",
         "what happens if nobody answers a card", "one page of what happens on Stop, Bring to safe and Hands on"),
     ("safety.md", "Each device's own limits"): (

@@ -30,7 +30,7 @@ One page for a PI between meetings and a student on their first day. [The rules]
 - **A card can offer to fix what it found.** An output its run never switches on, say: **Fix it** asks for that as a change of its own, checked like any other.
 - **Who may widen the lab:** until a lab owner's PIN is set (Settings → **Instruments**), anyone at this computer can widen limits and unlock **Hands on the sample**, and nobody can turn on auto mode. Once one is set, each asks for it, naming the owner; whoever locked **Hands on the sample** unlocks it. Narrowing never asks.
 
-## What happens when
+## What Kelvin does on a stop, a trip or an alarm
 
 What each button, each alarm and a card nobody answers does, at a glance:
 
