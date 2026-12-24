@@ -191,9 +191,9 @@ def _asked(question: str) -> List[str]:
 SAME = {
     "student": "trainee", "students": "trainee", "phd": "trainee", "newcomer": "trainee", "beginner": "trainee",
     "intern": "trainee", "postdoc": "operator", "pi": "owner", "supervisor": "owner", "professor": "owner",
-    "raise": "widen", "increase": "widen", "loosen": "widen", "lift": "widen", "relax": "widen", "higher": "widen",
+    "raise": "widen", "increase": "widen", "loosen": "widen", "lift": "widen", "relax": "widen",
     "phone": "notification", "phones": "notification", "alert": "notification", "alerts": "notification",
-    "push": "notification", "text": "notification", "sms": "notification", "email": "notification",
+    "push": "notification", "sms": "notification", "email": "notification",
     "warm": "temperature", "warms": "temperature", "warmer": "temperature", "heats": "temperature",
     "mobility": "graphene", "dirac": "graphene",
     "suspend": "change", "edit": "change", "modify": "change", "adjust": "change",
