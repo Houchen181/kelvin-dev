@@ -389,6 +389,7 @@ def test_a_trainees_getting_started_is_a_trainees(tmp_path):
     """Jordan (F096, Y003, Q003, Q016): Getting started was the PI's setup list ("Your lab is set up", "Limits set for
     your setup", "A phone connected"). A trainee's says what is theirs, who confirms their yes by name, their device
     mounted and protected, and their first week's quick start; Help opens on it."""
+    pytest.importorskip("starlette")   # the portal's checklist needs the web extra; CI's core job has none
     from labharness.web.labops import checklist
     rt = with_roles(runtime(tmp_path), tmp_path, "Jordan", {"Adeyemi": "owner", "Ben": "operator"})
     try:
@@ -417,6 +418,7 @@ def test_a_trainee_reads_that_protecting_their_device_is_theirs(tmp_path):
     test_a_trainee_unlocks_with_the_pin_but_never_takes_a_protected_sample_out). A trainee alone at night with an
     unprotected device waited, or swept it unprotected. The texts say what the portal does; the trainee's first
     sweep starts after the lab's limits, which aren't theirs."""
+    pytest.importorskip("starlette")   # the portal's checklist needs the web extra; CI's core job has none
     from labharness.web.labops import checklist
     rt = with_roles(runtime(tmp_path), tmp_path, "Jordan", {"Adeyemi": "owner", "Ben": "operator"})
     try:
@@ -440,6 +442,7 @@ def test_a_trainee_reads_that_protecting_their_device_is_theirs(tmp_path):
 def test_a_pi_sees_that_with_no_operator_every_trainees_yes_waits_for_them(tmp_path):
     """Prof. Adeyemi (Y026): with no operator configured every student run would wait on her, and nothing said so.
     The owner's Getting started says it, naming her, until there is an operator; the PI quick start says it too."""
+    pytest.importorskip("starlette")   # the portal's checklist needs the web extra; CI's core job has none
     from labharness.web.labops import checklist
     rt = with_roles(runtime(tmp_path), tmp_path, "Adeyemi", {"Adeyemi": "owner"})
     try:
@@ -458,6 +461,7 @@ def test_a_pi_sees_that_with_no_operator_every_trainees_yes_waits_for_them(tmp_p
 def test_a_simulated_lab_is_said_as_simulated_never_no_instruments(tmp_path):
     """Jordan (F101, F178): "No instruments yet: Lab → Set up… finds yours" while the Lab panel listed ten simulated
     instruments; "A phone connected … with your Kelvin account" where accounts are this computer's."""
+    pytest.importorskip("starlette")   # the portal's checklist needs the web extra; CI's core job has none
     from labharness.web.labops import checklist
 
     class Settings:
@@ -1067,6 +1071,7 @@ def test_help_answers_read_as_their_snapshots(name):
 @pytest.mark.parametrize("who", ["trainee", "owner, no operator"])
 def test_getting_started_reads_as_its_snapshot(who, tmp_path):
     """Getting started as a trainee reads it, and as an owner whose lab has roles and no operator."""
+    pytest.importorskip("starlette")   # the portal's checklist needs the web extra; CI's core job has none
     from labharness.web.labops import checklist
 
     class Settings:
