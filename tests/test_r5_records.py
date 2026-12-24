@@ -388,6 +388,26 @@ def test_a_run_inside_the_project_envelope_says_so_in_its_provenance_and_reply(t
         rt.close_instruments(5)
 
 
+def test_a_run_that_asked_nobody_gives_each_reason_its_lines_give(tmp_path):
+    """Review of 0.3.63: a plan that set the lock-in's excitation back to 0 and swept its frequency (a setting, which
+    never asks on a reviewed card) read "every change it made went toward safe, or inside a range already approved",
+    in its reply and its provenance."""
+    from labharness import ScriptedApprover
+    rt = lab_runtime(tmp_path, ScriptedApprover([True]))   # the set's card; the run asks nobody
+    try:
+        rt.set("lockin", "amplitude", 0.1)
+        said = rt.run("plan: down\nsetup: {lockin.amplitude: 0}\nsweep: {lockin.frequency: {values: [10, 20]}}\n"
+                      "measure: [lockin.X]\n")
+        reason = "no card was needed: lockin.amplitude went toward safe; lockin.frequency is a setting, which on a " \
+                 "reviewed card only configures and never asks"
+        assert "approval: " + reason + "\n" in said, said
+        text = rt.run_provenance(run_id(said))
+        assert "  " + reason + "; what it changed:\n    lockin.amplitude: now 100 mV" in text, text
+        assert "inside a range already approved" not in said + text
+    finally:
+        rt.close_instruments(5)
+
+
 # ------------------------------------------------------------------ class 4: result labels from the chain
 
 def test_describe_run_labels_a_chained_reading_by_its_chain_name(tmp_path):

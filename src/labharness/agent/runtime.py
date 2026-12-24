@@ -3449,7 +3449,7 @@ class LabRuntime:
         lines.append(report.message)
         if report.run_id and meta.get("unasked"):   # why nobody was asked, as its provenance says (Priya, 2026-12-23)
             from ..provenance import unasked_said
-            lines.append("approval: " + unasked_said(meta).rstrip(":").replace("; what it changed", ""))
+            lines.append("approval: " + unasked_said(meta, self.lab).rstrip(":").replace("; what it changed", ""))
         if report.status == "aborted":   # what it leaves on, as it stopped (a laser it didn't set once stayed on); only
             left = self.left_on(look=True)   # looked at: never behind a call the Stop left in a driver
             lines.append("still on: %s" % ", ".join(left) if left else "nothing is left on")

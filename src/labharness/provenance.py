@@ -226,7 +226,7 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     out.append("")
     out.append("approvals, stops and alarms:")
     lines = _run_events(meta, plan, events)
-    out += ["  " + line for line in lines] or ["  " + unasked_said(meta)] + \
+    out += ["  " + line for line in lines] or ["  " + unasked_said(meta, lab)] + \
         ["    " + str(u) for u in meta.get("unasked") or []]
 
     out.append("")
@@ -241,21 +241,41 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     return "\n".join(out)
 
 
-def unasked_said(meta: Dict[str, Any]) -> str:
+def unasked_said(meta: Dict[str, Any], lab: Any = None) -> str:
     """Why a run asked nobody, from what its record kept (meta.unasked: the lines its card would have shown, none of
-    which needed a person): inside the project envelope, toward safe; "none recorded" for a run from before Kelvin kept
-    them. Priya's run drove vna.power and rf inside the envelope, and its provenance said "a plan that only measures"
-    (2026-12-23)."""
-    from .gate import ENVELOPE_SAID
+    which needed a person), each reason as its lines give it: inside the project envelope, toward safe, a setting (lab:
+    which of them its cards call settings), which on a reviewed card only configures. A line that gives no reason is
+    given none: "every change it made went toward safe, or inside a range already approved" was said of a swept
+    setting too (review of 0.3.63). "none recorded" for a run from before Kelvin kept them. Priya's run drove
+    vna.power and rf inside the envelope, and its provenance said "a plan that only measures" (2026-12-23)."""
+    from .gate import ENVELOPE_SAID, TOWARD_SAID
     unasked = [str(u) for u in meta.get("unasked") or []]
     if not unasked:
         return "none recorded (a plan that drives nothing away from safe, or one inside an approved range, asks nobody)"
-    envelope = [u.split(":")[0] for u in unasked if ENVELOPE_SAID in u]
-    if envelope:
-        return "no card was needed: %s %s inside the project envelope (the ranges this project lets go ahead without " \
-               "asking); what it changed:" % (", ".join(envelope), "was" if len(envelope) == 1 else "were")
-    return "no card was needed: every change it made went toward safe, or inside a range already approved; what it " \
-           "changed:"
+
+    def setting(key: str) -> bool:
+        try:
+            return lab is not None and not lab.resolve(key)[1].is_drive
+        except (KeyError, ValueError, AttributeError):
+            return False
+    why: Dict[str, List[str]] = {"envelope": [], "toward": [], "setting": []}
+    for u in unasked:
+        key = u.split(":")[0]
+        kind = "envelope" if ENVELOPE_SAID in u else "toward" if TOWARD_SAID in u else "setting" if setting(key) \
+            else None
+        if kind and key not in why[kind]:
+            why[kind].append(key)
+
+    def are(keys: List[str], one: str, more: str) -> str:
+        return "%s %s" % (", ".join(keys), one if len(keys) == 1 else more)
+    said = (["%s inside the project envelope (the ranges this project lets go ahead without asking)" %
+             are(why["envelope"], "was", "were")] if why["envelope"] else []) + \
+        (["%s went toward safe" % ", ".join(why["toward"])] if why["toward"] else []) + \
+        (["%s, which on a reviewed card only configures and never asks" % are(why["setting"], "is a setting",
+                                                                            "are settings")]
+         if why["setting"] else [])
+    return "no card was needed: %s; what it changed:" % "; ".join(said) if said else \
+        "no card was asked for; what it changed:"
 
 
 def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]

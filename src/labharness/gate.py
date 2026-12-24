@@ -72,6 +72,7 @@ class ApprovalRequest:
 SAYS_ITSELF = ("Run plan ", "Run script ", "Run the queue", "Let ")
 # why a change went ahead unasked inside a project's envelope, in words a newcomer reads
 ENVELOPE_SAID = "inside the project envelope: the ranges this project lets go ahead without asking"
+TOWARD_SAID = "toward its safe value"   # why a card's line needed nobody: it goes toward safe (provenance reads it)
 DRIVE_CHANGE = "Approve drive change"
 
 
@@ -1413,7 +1414,7 @@ class SafetyGate:
             on = [v for v in values if spec.distance(v) > 0] if spec.is_drive and spec.type == "bool" else []
             if on and spec.distance(values[-1]) == 0:   # a switch on, then off: not "off, on, toward its safe value"
                 uses, why = "%s for the run, %s at the end" % (spec.show(on[0]), spec.show(values[-1])), \
-                    "" if why == "toward its safe value" else why
+                    "" if why == TOWARD_SAID else why
             bits = ["%s: now %s, %s uses %s%s" % (key, spec.show(current), noun, uses, ", " + why if why else "")]
             if spec.ramp == "gate":
                 bits.append("ramp %s %s/s" % (num(inst.rate(spec.name)), spec.unit))
@@ -1457,7 +1458,7 @@ class SafetyGate:
             away += [v for v in frozen if v not in away]
             if not away:
                 if forecast is not None and key in forecast.changes:   # toward safe: it runs, so it is shown
-                    lines.append((False, "; ".join(shown(inst, spec, current, values, "toward its safe value")
+                    lines.append((False, "; ".join(shown(inst, spec, current, values, TOWARD_SAID)
                                                    + held(key))))
                 continue
             problem = None if toward else self._away_problem(inst, spec, key in later)   # toward safe: no interlock
