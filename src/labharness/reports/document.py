@@ -252,8 +252,8 @@ def _compact_pptx(doc: Document, path: Path) -> int:
                                            [lab] + ([doc.note] if doc.note else []))]
     footer = doc.source or "%s  ·  %s" % (label, doc.title)
     kicker = doc.title
-    held = next((v for sec in doc.sections for k, v in sec.facts if k == "Held"), "")   # on every plot's slide
-    sub = "  ·  ".join(b for b in (X.measured(doc.measured), "held " + held if held else "") if b)
+    held = next((b for b in doc.byline.split("  ·  ") if b.startswith("held ")), "")   # on every plot's slide
+    sub = "  ·  ".join(b for b in (X.measured(doc.measured), held) if b)
     rest = [sec for sec in sections if sec is not first]
     if len(rest) > 1 and not any(sec.charts or sec.tables or sec.code for sec in rest) and \
             sum(len(sec.facts) + len(sec.bullets) + len(sec.paras) for sec in rest) <= 10:   # one slide for the words

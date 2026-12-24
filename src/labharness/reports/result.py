@@ -144,6 +144,12 @@ class RunResult:
         return ", ".join(self.held)
 
     @property
+    def conditions_short(self) -> str:
+        """conditions, a temperature's or a field's reading by its own name (T_sample 1.6 K, B_actual 0 T), as a
+        one-page report's head has room for; a voltage keeps its instrument (smu.V 1.5 V)."""
+        return ", ".join(h.split(".", 1)[-1] if re.match(r"[\w]+\.(T_|B_|setpoint)", h) else h for h in self.held)
+
+    @property
     def heads(self) -> List[Finding]:
         """Its numbers that may head a report, the headline first: a report's key numbers and an index's key
         result, a device report's trends and the devices it compares take these, never a run's results unchosen."""

@@ -513,9 +513,8 @@ def test_f297_q035_the_scan_report_states_the_sample_temperature_and_field_it_he
     res = R.of_run(rt._run_dir(run), rt.lab)
     held = " ".join(res.held)
     assert "K" in held and "magnet.B" in held and "smu.V 1.5 V" in held, res.held
-    text = pdf_text(rt._run_dir(run) / "report.pdf")
-    conditions = flat(text.split("\nConditions\n", 1)[1])
-    assert conditions.startswith("Held ") and "smu.V 1.5 V" in conditions[:200], conditions[:300]
+    head = flat(pdf_text(rt._run_dir(run) / "report.pdf").split("\nResult\n", 1)[0])   # under its title
+    assert re.search(r"held T_sample [\d.]+ m?K, B_actual -?[\d.]+ m?T, smu\.V 1\.5 V", head), head
 
 
 def test_w065_y008_an_under_resolved_lines_caveat_sits_beside_its_q_in_every_table(tmp_path):

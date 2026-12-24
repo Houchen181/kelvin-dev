@@ -366,14 +366,16 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
     run's folder, named at the end: every point, every instrument setting at the start and the end, the plan, the
     fits in full."""
     done, _, planned = part.points.partition(" of ")
+    res = run_result(part)   # what every writer renders: its headline, chosen once
     bits = [d.project_name or "General", part.when + (" (%s)" % part.duration if part.duration else ""),
             "%s points" % (done if done == planned else part.points)]
+    if res.conditions:   # the sample's temperature, field and what it was held at, under its title (Mei: its report
+        bits.append("held " + res.conditions_short)   # said only setpoints 'not at safe', round 4)
     if part.status != "done":
         bits.append(part.status + (": " + part.reason if part.reason else ""))
     bits.append("started by " + part.operator)
     if d.queue:
         bits.append("queue item %s" % d.queue.get("position", "?"))
-    res = run_result(part)   # what every writer renders: its headline, chosen once
     said = (part.assessment or "").lower()   # an issue its result already says word for word, once (no signal)
     # a run that ended early says so first, where its assessment doesn't (one analysed before Kelvin said it there)
     first = [part.preliminary[:1].upper() + part.preliminary[1:].rstrip(".") + "."] \
@@ -383,9 +385,8 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
                               and not (part.preliminary and i.startswith("run stopped after"))],   # said above
                      charts=list(part.charts), tables=list(part.results))
     used = {name for name, _ in part.found} | {k.split(".")[0] for k in part.measured}
-    # the sample's temperature and field and what it was held at, first (Mei: only setpoints 'not at safe', round 4)
-    facts = ([("Held", res.conditions)] if res.conditions else []) + part.swept() + [
-        (k, v) for k, v in (("Set", "; ".join(part.setup)), ("Measured", ", ".join(part.measured))) if v]
+    facts = part.swept() + [(k, v) for k, v in (("Set", "; ".join(part.setup)),
+                                                ("Measured", ", ".join(part.measured))) if v]
     facts += [(name, "as found: " + values) for name, values in part.found]
     elsewhere = [a for a in part.away if a.split(".")[0] not in used]
     if elsewhere:   # what else was on while it ran (a field, a temperature, a laser)
