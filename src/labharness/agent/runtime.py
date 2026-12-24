@@ -1423,7 +1423,7 @@ class LabRuntime:
         if vetoes is not None:   # a cancelled call asks nobody: no one is left to act on a yes
             vetoes.append(lambda: ClientCall.CANCELLED if getattr(getattr(self._client, "call", None), "cancelled",
                                                                   False) else None)
-            vetoes.append(lambda: self._stop_veto())   # nor work a person's Stop came after: whose, said
+            vetoes.append(lambda: self.gate.stopped_since_work())   # nor work a person's Stop came after: whose, said
         with self.lock:
             self._refresh()
 
@@ -3119,21 +3119,24 @@ class LabRuntime:
                                 whose=whose, fix=who.get("fix"), reason=why or None)
         return ok
 
-    def stop(self, by: str = "human", note: str = "", report: bool = True) -> int:
+    def stop(self, by: str = "human", note: str = "", report: bool = True, ended: bool = False,
+             declined_before: int = 0) -> int:
         """A person's stop: decline open requests and stop the current ramp or plan. Drives stay where they are
         (a stopped plan still runs its own on_abort steps). The queue stops after the scan it ends, and a call still
         waiting for the lab is not run (_do). Takes no lock, so it never waits. Returns how many requests were
-        declined. report: once the stopped work has finished its safe-stop steps, say what is left on (_after_stop)."""
+        declined. report: once the stopped work has finished its safe-stop steps, say what is left on (_after_stop).
+        ended, declined_before: what the same Stop ended a moment before (the portal's: the chats answering, and the
+        cards it declined then: ChatAgent.stop_counted), which its record counts as stopped and declined."""
         # the stop count first, then the cards open now: work asking one meanwhile sees the count (the approver's veto,
         # under the lock decline_all takes), so no card shows after a Stop. The other way round, a card added between
         # the two (behind the queue's lock, a moment on a slow share) stayed open after the Stop, holding the lab.
         # Who stopped is said with what it stopped (stop_said): stop_run's Stop read "a person pressed Stop" (Alex)
-        going = (self.live or {}).get("status") == "running" or self.lock.owner()[0] is not None or \
+        going = ended or (self.live or {}).get("status") == "running" or self.lock.owner()[0] is not None or \
             self.queue.state in ("running", "pausing")
         self._press_stop(by)
         decline_all = getattr(self.approver, "decline_all", None)
         # a card it declines says whose Stop, by name: "declined by stop button" named nobody (Sam, 2026-12-23)
-        declined = decline_all(self._stop_by(by)) if decline_all else 0
+        declined = (decline_all(self.stop_by(by)) if decline_all else 0) + max(0, int(declined_before or 0))
         # a stop also stops the queue: nothing else starts after the stopped scan. Its state is set whether or not the
         # queue's lock comes at once (a holder of it may be reading a stalled data folder): the queue's loop takes the
         # stop count before it looks at the state, so an item it picks meanwhile sees this Stop and never starts
@@ -3256,7 +3259,8 @@ class LabRuntime:
         working = self._holder is call
         if working:   # who ended it, for whatever else this stop ends (stop_said): never a Stop pressed earlier
             self.abort("%s stopped a chat's call" % (self.user or "a person") if call.chat else
-                       "the MCP client cancelled the call that had the lab")
+                       "the MCP client cancelled the call that had the lab",
+                       declined_by=self.stop_by("human") if call.chat else ClientCall.CANCELLED)
         if declined or working:
             self.gate.log.write("call_cancelled", by="a person's Stop in a chat" if call.chat else "MCP client",
                                 tool=call.tool, declined=declined, stopped=working)
@@ -5289,7 +5293,7 @@ class LabRuntime:
         decline = getattr(self.approver, "decline_from", None)
         if decline is not None:   # its own card (a script's, asked from the run's thread), as Skip does: one left
             for thread in {self.lock.owner()[0], getattr(self._queue_thread, "ident", None)} - {None}:   # open
-                decline(thread, self._stop_by(by))   # held the stopped run (and the lab) its timeout
+                decline(thread, self.stop_by(by))   # held the stopped run (and the lab) its timeout
         self.gate.log.write("stop", by=by, account=self.user, run=live["run_id"])
         threading.Thread(target=self._after_stop, args=(by, self.gate.stop_generation), daemon=True,
                          name="kelvin-after-stop").start()
@@ -5297,40 +5301,30 @@ class LabRuntime:
 
     _abort_lock = threading.Lock()
 
-    def abort(self, said: str, why: str = "") -> None:
+    def abort(self, said: str, why: str = "", declined_by: str = "") -> None:
         """Stop what runs now (gate.request_abort; why: what stopped it when not a person, which the stopped run says),
         keeping who or what did, in words, with this stop's count on the gate (approval.stop_said): every stop the
         runtime and the portal make comes through here, so nothing names a Stop pressed earlier, by someone else, for
-        a skip or a cancel."""
+        a skip or a cancel. declined_by: whose stop, in words for a card it declines (stop_by; gate.declined_by)."""
         with self._abort_lock:   # kept before the stop goes out: what it wakes (a wait, a queue's mark) says it at once
             self.gate.said_stop = (self.gate.stop_generation + 1, said)
+            self.gate.stopped_by = (self.gate.stop_generation + 1, declined_by)
             self.gate.request_abort(why)
 
     def _press_stop(self, by: str) -> None:
         """A Stop (stop, stop_run): a person's, by their account when signed in; Kelvin's AI's (stop_run's tool) is at
         a person's request, and the stopped run, change or card says so (the gate's stop_words)."""
         if actor_text(by).startswith(AI):
-            self.abort("%s stopped the lab at a person's request" % AI, AI_STOP)
+            self.abort("%s stopped the lab at a person's request" % AI, AI_STOP, self.stop_by(by))
         else:
-            self.abort("%s pressed Stop" % (self.user or "a person"))
-        self._stopped_by = (self.gate.stop_generation, self._stop_by(by))
+            self.abort("%s pressed Stop" % (self.user or "a person"), declined_by=self.stop_by(by))
 
-    _stopped_by: Tuple[int, str] = (-1, "")   # (the stop's count, whose Stop in words): what a card it vetoes says
-
-    def _stop_by(self, by: str) -> str:
+    def stop_by(self, by: str) -> str:
         """Whose Stop declined a card, as its note says after "declined by": "the Stop Ada (portal) pressed", "the Stop
-        Kelvin's AI sent at a person's request"; never "stop button" (Sam, 2026-12-23)."""
+        Kelvin's AI sent at a person's request"; never "stop button" (Sam, 2026-12-23). The one rule for every Stop's
+        decline: this runtime's, the portal's for every chat and a chat's own (web/agent.py)."""
         who = actor_text(by, self.user)
         return "the Stop %s sent at a person's request" % who if who.startswith(AI) else "the Stop %s pressed" % who
-
-    def _stop_veto(self) -> Optional[str]:
-        """The approver's veto for work a Stop came after (gate.stopped_since_work): whose Stop, in words, where this
-        runtime made it; the gate's own words otherwise (a watch's or an interlock's)."""
-        why = self.gate.stopped_since_work()
-        if why is None:
-            return None
-        gen, said = self._stopped_by
-        return said if gen == self.gate.stop_generation and said else why
 
     def stop_said(self) -> str:
         """Who or what made the latest stop, in words for what it stopped (approval.stop_said)."""
@@ -6577,7 +6571,7 @@ class LabRuntime:
             if running:
                 self._queue_skip = (item.id, who)
                 # what runs now ends; the next item, picked after this, is not touched. Said as a skip, never a Stop
-                self.abort("%s skipped the item that was running" % who)
+                self.abort("%s skipped the item that was running" % who, declined_by="a skip by %s" % who)
                 decline = getattr(self.approver, "decline_from", None)
                 thread = getattr(self._queue_thread, "ident", None)
                 if decline is not None and thread is not None:   # its own card (a script's), if one waits

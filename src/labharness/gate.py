@@ -651,6 +651,9 @@ class SafetyGate:
         self._going_safe = 0   # ways to safe under way now (going_to_safe)
         self._stop_gen = 0
         self.stop_reason = ""   # why the latest stop came, when not from a person (an interlock): said with its result
+        # (the stop's count, whose Stop in words for a card it declines: "the Stop Ada (portal) pressed"), kept by the
+        # runtime that made it (LabRuntime.abort): every decline of that Stop says it (declined_by)
+        self.stopped_by: Tuple[int, str] = (-1, "")
         self.trip_count = 0     # guard trips so far: an item that trips one pauses the queue, whatever on_error says
         # where each drive's own move last tripped its guard: (at, why, when: time.time()), for the cards of moves back
         # there (_past_trip); the sample's, so they go with it (forget_trip_points)
@@ -1042,6 +1045,7 @@ class SafetyGate:
         ask mode. Where drives tripped their guards is carried too, as the sample stays."""
         self._stop_gen = max(self._stop_gen, old._stop_gen)
         self.stop_reason = old.stop_reason
+        self.stopped_by = old.stopped_by
         self.trip_count = max(self.trip_count, old.trip_count)
         self.queue_actions = old.queue_actions
         self.excitation_words = old.excitation_words
@@ -1315,17 +1319,24 @@ class SafetyGate:
         finally:
             self._work.since = before
 
+    def declined_by(self) -> str:
+        """Whose latest stop, in words for a card it declined ("declined by ..."): the words the runtime that made it
+        kept with its count ("the Stop Ada (portal) pressed"), else what stopped it ("the interlock on magnet.B"), else
+        "a person's Stop". A card Sam's Stop declined read "declined by stop button" (2026-12-23)."""
+        gen, said = self.stopped_by
+        return said if gen == self._stop_gen and said else self.stop_reason or "a person's Stop"
+
     def stopped_since_work(self) -> Optional[str]:
-        """"stop button" when a person's Stop came since this thread's work began (work_since); None otherwise. The
+        """Whose stop came since this thread's work began (work_since), in words (declined_by); None: none came. The
         approver's veto, under the lock its declines take: a card asked as a Stop landed is declined, never shown."""
         since = getattr(self._work, "since", None)
-        return "stop button" if since is not None and self.stop_generation != since else None
+        return self.declined_by() if since is not None and self.stop_generation != since else None
 
     def ask(self, request: ApprovalRequest) -> bool:
         since = getattr(self._work, "since", None)
-        if since is not None and self.stop_generation != since:   # a Stop came while it was prepared: never shown
-            request.note = request.note or "%s while it was being asked" % (   # a watch's or an interlock's stop
-                "it was " + self.stop_words() if self.stop_reason else "a person pressed Stop")   # is never a person's
+        if since is not None and self.stop_generation != since:   # a Stop came while it was prepared: never shown,
+            # and said as the approver's veto says it: whose (a watch's or an interlock's stop is never a person's)
+            request.note = request.note or "declined by %s while it was being asked" % self.declined_by()
             self.log.write("ask", by=self._who(), request=str(request), answer="declined", note=request.note,
                            **self._logged({"unshown": True}))
             return False

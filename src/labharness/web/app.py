@@ -3935,8 +3935,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
 
     async def hard_stop(chat_id: str, request: Request) -> None:
         """A typed STOP: this chat's answer and the lab's work, whoever started it, as the Stop for everything."""
-        agent.stop(chat_id)
-        await own_thread(runtime.stop, person(request)[:-1] + ", typed STOP)")
+        by = person(request)[:-1] + ", typed STOP)"
+        stopped, declined = agent.stop_counted(chat_id, by)
+        await own_thread(lambda: runtime.stop(by, ended=stopped, declined_before=declined))
 
     async def turn(request: Request) -> Response:
         chat_id = request.path_params["chat_id"]
@@ -4173,10 +4174,14 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         body = body if isinstance(body, dict) else {}
         chat_id, lab = body.get("chat_id"), bool(body.get("lab"))
         everything = "chat_id" not in body and not lab
-        stopped = agent.stop(None) if everything else agent.stop(str(chat_id)) if chat_id else False
+        by = person(request)   # whose Stop: every card it declines says so (runtime.stop_by)
+        stopped, declined = agent.stop_counted(None, by) if everything else \
+            agent.stop_counted(str(chat_id), by) if chat_id else (False, 0)
         if everything or lab:
             before = queue_now()
-            await own_thread(runtime.stop, person(request))
+            # one Stop, one record: what the chats' part of it ended and declined is counted there too (a Stop that
+            # declined a chat's card was recorded "with nothing going to stop")
+            await own_thread(lambda: runtime.stop(by, ended=stopped, declined_before=declined))
             stopped = True
             tell_later(person_notices.stop_said(before, runtime.queue_started_by), before.get("items"))
             still = await own_thread(runtime.still_after_stop)

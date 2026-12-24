@@ -205,6 +205,74 @@ def test_a_stops_decline_names_whose_stop(tmp_path):
         rt.close_instruments(5)
 
 
+def test_a_card_prepared_as_the_stop_landed_names_whose_stop(tmp_path):
+    """Review of 0.3.63: the gate's own check for a Stop that came while a card was prepared still wrote "a person
+    pressed Stop while it was being asked" with Sam signed in."""
+    from labharness.agent.approval import WebApprover
+    from labharness.gate import ApprovalRequest
+    rt = lab_runtime(tmp_path, WebApprover(timeout=5), user="Sam Okoro")
+    try:
+        with rt.gate.work_since(rt.gate.stop_generation):
+            rt.stop("human (portal)")
+            request = ApprovalRequest("Run plan gate_to_8V: 3 points", ["smu.V: now 0 V, plan uses 0 … 8 V"])
+            assert rt.gate.ask(request) is False
+        assert request.note == "declined by the Stop Sam Okoro (portal) pressed while it was being asked", request.note
+    finally:
+        rt.close_instruments(5)
+
+
+def test_the_portals_stop_names_whose_stop_and_records_what_a_chat_had_going(tmp_path):
+    """Review of 0.3.63 (Sam F224, F222): the portal's Stop for everything declined a chat's card "by stop button"
+    (the chats' part of the Stop declined it before the runtime's), and its record read "Stop, with nothing going to
+    stop" beside the card that same Stop declined. A chat's own Stop and its veto said "stop button" too."""
+    pytest.importorskip("starlette")
+    pytest.importorskip("httpx")
+    pytest.importorskip("mcp")
+    from starlette.testclient import TestClient
+    from labharness.agent.approval import WebApprover
+    from labharness.agent.runtime import event_line
+    from labharness.web.agent import _TURN, _Turn, _stopped_turn
+    from labharness.web.app import create_app
+    from labharness.web.settings import Settings
+    from labharness.web.store import ChatStore
+    rt = lab_runtime(tmp_path, WebApprover(timeout=20), user="Sam Okoro")
+    settings = Settings(tmp_path / "settings.json")
+    app = create_app(rt, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"], providers={})
+    agent, whose = app.app.state.agent, "the Stop Sam Okoro (portal) pressed"
+
+    def card():   # rt.set waiting on its card, from a thread of its own
+        out = {}
+        t = threading.Thread(target=lambda: out.update(said=rt.set("smu", "V", 2)), daemon=True)
+        t.start()
+        return t, out, rt.approver.wait_for_pending(timeout=10)
+    try:
+        with TestClient(app) as client:
+            t, out, _ = card()
+            agent.turns["c1"] = _Turn({"chat_id": "c1", "model": "x"})   # a chat answering
+            client.post("/api/stop", json={}, headers={"X-Kelvin-Token": settings.access_key})
+            t.join(10)
+            agent.turns.clear()
+        assert out["said"].endswith("(declined by %s)" % whose), out
+        [ask] = [e for e in rt.gate.log.events() if e["type"] == "ask"]
+        assert ask["note"] == "declined by %s" % whose, ask
+        [stop] = [e for e in rt.gate.log.events() if e["type"] == "stop"]
+        assert not stop.get("idle") and stop.get("declined") == 1, stop
+        assert "Sam Okoro (portal): stopped the current ramp or plan; declined 1 open request(s)" in event_line(stop)
+        t, out, asked = card()   # a chat's own Stop, and its veto
+        turn = agent.turns["c2"] = _Turn({"chat_id": "c2", "model": "x"})
+        turn.cards.add(asked["id"])
+        assert agent.stop("c2", "human (portal)") is True
+        t.join(10)
+        assert out["said"].endswith("(declined by %s)" % whose), out
+        token = _TURN.set(turn)
+        try:
+            assert _stopped_turn() == whose
+        finally:
+            _TURN.reset(token)
+    finally:
+        rt.close_instruments(5)
+
+
 # ------------------------------------------------------------------ class 2: refusals recorded as refusals
 
 def test_a_refused_run_is_recorded_as_refused_never_as_queued_or_preflight_by_the_ai(tmp_path):
