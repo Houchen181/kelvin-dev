@@ -2859,8 +2859,10 @@
       card.choice = false;
       yes.disabled = no.disabled = true;
       for (const b of fixes) b.disabled = true;
+      // a decline too: the reason in the card's box goes with it, as with Decline (it was dropped: review of 0.3.63)
+      const reason = why.value.trim();
       try {
-        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: { fix: i } });
+        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: reason ? { fix: i, reason } : { fix: i } });
         card.close("Declined to fix it first", false);
         answeredHere(ev.id);
         toast(peopleText(label) + ": asked now, as its own change (a card if it needs your yes). Then run it again.");

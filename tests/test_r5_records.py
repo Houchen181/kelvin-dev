@@ -226,6 +226,44 @@ def test_a_reports_lab_log_reads_a_decline_once(tmp_path):
         rt.close_instruments(5)
 
 
+def test_fix_it_keeps_the_reason_typed_on_its_card(tmp_path):
+    """Review of 0.3.63: Fix it sent only {fix: i}, so a decline given through Fix it never carried the reason Hana
+    typed in that card's Reason box: the answer record, the card's note and the model's reply had none."""
+    pytest.importorskip("starlette")
+    pytest.importorskip("httpx")
+    from starlette.testclient import TestClient
+    from labharness.agent.approval import WebApprover
+    from labharness.web.app import STATIC, create_app
+    from labharness.web.settings import Settings
+    from labharness.web.store import ChatStore
+    rt = lab_runtime(tmp_path, WebApprover(timeout=30), user="Hana")
+    settings = Settings(tmp_path / "settings.json")
+    client = TestClient(create_app(rt, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"], providers={}))
+    why = "set the lock-in excitation first"
+    try:
+        got = {}
+        worker = threading.Thread(target=lambda: got.setdefault("run", rt.run(
+            "plan: dark_gate\nsweep: { smu.V: {from: 0, to: 2, step: 1} }\nmeasure: [smu.I]\n")), daemon=True)
+        worker.start()
+        card = rt.approver.wait_for_pending(15)
+        assert card is not None and rt.approver.fixes_of(card["id"]), card
+        r = client.post("/api/approvals/%s" % card["id"], json={"fix": 0, "reason": why},
+                        headers={"X-Kelvin-Token": settings.access_key})
+        assert r.status_code == 200 and r.json()["ok"], r.text
+        worker.join(15)
+        assert "to fix it first: Switch on smu Output first, then ask again; reason: “%s”" % why in got["run"], got
+        [answer] = [e for e in rt.gate.log.events() if e.get("type") == "answer" and e.get("fix")]
+        assert answer["reason"] == why and answer["account"] == "Hana", answer
+        fix = rt.approver.wait_for_pending(15)   # the fix's own card
+        if fix is not None:
+            rt.approver.answer(fix["id"], False)
+    finally:
+        rt.close_instruments(5)
+    fix_it = (STATIC / "app.js").read_text(encoding="utf-8").split("async function fixIt(", 1)[1].split(
+        "async function answer(", 1)[0]
+    assert "why.value" in fix_it and "reason" in fix_it, fix_it   # the page sends the box's reason with Fix it
+
+
 def test_an_approval_reason_is_in_the_runs_provenance_and_its_eln_record(tmp_path):
     """Erik (F259: 'Goggles on' never reached the record) and Hana (Q184): a yes's reason is kept with the run."""
     from labharness.agent.approval import WebApprover

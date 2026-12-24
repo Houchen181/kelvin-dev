@@ -3068,17 +3068,17 @@ class LabRuntime:
         return profiles.card_lines(self.home, named)
 
     def answer_with_fix(self, request_id: str, n: int, by: str = "human", channel: str = "portal",
-                        device: Optional[str] = None) -> Dict[str, Any]:
+                        device: Optional[str] = None, reason: str = "") -> Dict[str, Any]:
         """A card's Fix it: the card declined first, saying what the person is fixing (nobody approves a card whose
         facts are about to change, and whoever asked hears to ask again), then the fix as the person's own set,
         through the gate like any other set (a card where it drives the sample harder), on a thread of its own once
         the declined work has let go of the lab. {ok, fix: its label}; ok False when the card is no longer open.
-        ValueError: no such fix on it."""
+        ValueError: no such fix on it. reason: the person's own why from the card's box, kept as a Decline keeps it."""
         fixes = getattr(self.approver, "fixes_of", lambda _: [])(request_id)
         if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(fixes):
             raise ValueError("this card has no such fix")
         fix = fixes[n]
-        if not self.answer(request_id, False, by, channel, device, fix=str(fix.get("label") or "")):
+        if not self.answer(request_id, False, by, channel, device, fix=str(fix.get("label") or ""), reason=reason):
             return {"ok": False, "fix": fix.get("label")}
         instr, _, param = str(fix.get("key") or "").partition(".")
 

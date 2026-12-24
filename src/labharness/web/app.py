@@ -4226,9 +4226,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         if body.get("fix") is not None:   # Fix it: the card declined, then the fix as the person's own gated set
             if role_of(request) == "watch":
                 return error(403, "This phone can watch and decline, not change settings. Use the Kelvin computer.")
-            try:
+            try:   # with the reason in the card's box, as a Decline keeps it
                 said = await own_thread(runtime.answer_with_fix, request.path_params["request_id"], body.get("fix"),
-                                        person(request), *channel(request))
+                                        person(request), *channel(request), str(body.get("reason") or ""))
             except ValueError as e:
                 return error(400, str(e))
             return JSONResponse(said, status_code=200 if said.get("ok") else 409)
