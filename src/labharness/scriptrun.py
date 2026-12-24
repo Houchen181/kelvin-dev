@@ -2864,6 +2864,7 @@ class ScriptRun:
         self.stopping: Optional[str] = None  # why the run is stopping
         self.failed: Optional[str] = None    # the gate's refusal (or a person's no) that stopped it
         self.touched: Dict[str, None] = {}   # drives it set, in order
+        self.tripped: Optional[str] = None   # the drive whose guard tripped (its clean-up holds temperature and field)
         self.unparsed: Dict[str, None] = {}  # instruments a drive command went to that the gate couldn't read
         self.opened: Dict[str, str] = {}     # lab instrument -> the address the script opened it at
         self.passed: List[str] = []          # what it opened past the gate (a person allowed it)
@@ -3379,6 +3380,7 @@ class ScriptRun:
             elif r.ok and r.action == "sent" and r.message.endswith("(approved)"):
                 self.unparsed[inst.name] = None   # a drive's command the gate could not read: a person let it go
             if not r.ok:
+                self._saw_trip(r)
                 spec, _ = _setter(inst.card, part)
                 if r.action in STOPS or (spec is not None and spec.is_drive):
                     raise _Refuse(r.message, stop=True)   # a drive Kelvin can't vouch for: the run ends
@@ -3608,7 +3610,13 @@ class ScriptRun:
                 self._note_set(r.target, r.value)
                 self._last = r.message
             return {"value": _plain(r.value)}
+        self._saw_trip(r)
         raise _Refuse(r.message, stop=r.action in STOPS or (spec is not None and spec.is_drive))
+
+    def _saw_trip(self, r: Any) -> None:
+        """A guard's trip in a gate's result: the drive whose guard tripped, kept for the clean-up (_back_to_safe)."""
+        if r.action == "tripped" and self.tripped is None:
+            self.tripped = getattr(r, "tripped", None) or r.target
 
     def _act(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         name, act = self._key(msg)
@@ -4313,14 +4321,19 @@ class ScriptRun:
 
     def _back_to_safe(self) -> List[str]:
         """Every drive the script touched goes back to safe (or holds, where the lab says so), as a stopped plan's
-        do; an instrument it sent a drive command the gate couldn't read goes to its safe state."""
+        do; an instrument it sent a drive command the gate couldn't read goes to its safe state. After a guard's trip
+        (no Stop since it began), temperature and field hold where they are, as a plan's clean-up holds them
+        (gate.holds_on_trip, the owner's decision): a script's trip switched the heater off and waited 10 min for
+        tc.setpoint 0 K, while the same sweep as a plan kept the heater on (review of 0.3.63)."""
         out = []
         from .gate import paces
         from .instrument import unstoppable
+        tripped = self.tripped if self.gen is not None and self.gate.stop_generation == self.gen else None
+        held = [k for k in self.touched if tripped and self.gate.holds_on_trip(k, tripped)]
         # a second Stop never cuts it short (instrument.unstoppable); the record files it under the run, as its stop's
         with unstoppable(), self._as_script("abort:"):
             for key in self.touched:
-                if self.lab.config.safe_actions.get(key) == "hold":
+                if self.lab.config.safe_actions.get(key) == "hold" or key in held:
                     continue
                 instr, _, param = key.partition(".")
                 try:
@@ -4333,6 +4346,8 @@ class ScriptRun:
                     continue
                 if r.action != "no-change":
                     out.append(r.message)
+            if held:   # said, as a plan's clean-up says it
+                out += self.gate.hold_after_trip(held, "abort:" + self.prep.name)
             for instr in self.unparsed:
                 try:
                     out += [r.message for r in self.gate.to_safe(instr)]

@@ -27,6 +27,7 @@ from labharness.eventlog import EventLog, RunStore
 from labharness.gate import SafetyGate
 from labharness.runstops import RunStops, watch_stops
 from simlab import build_virtual_lab, demo_envelope
+from test_script_runs import folder  # noqa: F401  (a lab script's folder, with fake pyvisa and pyserial)
 
 
 def engine_on(lab, answers=(), tmp_path=None, envelope=True):
@@ -388,6 +389,29 @@ def test_a_gate_trip_leaves_the_heater_and_the_set_point_where_they_are(lab, mak
     lab.instruments["smu"].backend.state.update(V=0.0, output=False)
     report = engine.run(plan)
     assert lab.read("tc", "heater_range") == "off", report.message
+
+
+def test_a_scripts_clean_up_after_a_trip_holds_temperature_and_field_as_a_plans_does(folder, tmp_path):
+    """Review of 0.3.63: the owner's 'a trip holds temperature and field' was a plan's only: a lab script whose gate
+    tripped switched the heater off and waited 10 min for tc.setpoint 0 K, while the same sweep as a plan kept the
+    heater on. A script's clean-up after a trip holds them as a plan's does (gate.holds_on_trip)."""
+    from test_script_runs import run as run_script, write
+    lab = build_virtual_lab(seed=1)
+    write(folder, "trip.py", """
+        from kelvin import lab
+        lab.set("tc.heater_range", "low")
+        lab.set("tc.setpoint", 2)
+        lab.set("smu.output", True)
+        for v in range(0, 15):
+            lab.set("smu.V", v)
+            print("I", lab.get("smu.I"))
+    """)
+    gate, request, report = run_script(lab, folder, tmp_path, "trip.py", answers=(True,) * 5)
+    assert "tripped at" in report.message, report.message
+    assert lab.read("tc", "heater_range") == "low" and lab.read("tc", "setpoint") > 1, report.message
+    assert "a guard's trip holds temperature and field" in report.message, report.message
+    assert "has not got closer to 0 K" not in report.message, report.message
+    assert lab.read("smu", "output") is False and lab.read("smu", "V") == 0
 
 
 def test_a_stop_and_bring_to_safe_still_switch_the_heater_off(lab, make_engine):
