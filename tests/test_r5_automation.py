@@ -5,6 +5,7 @@ sqlite URIs and native writers.
 
 Each class of finding is tested as a class (a matrix over its cases), then by the journey that met it, then by a
 regression test per finding, its docstring naming the persona."""
+import importlib.util
 import re
 import sys
 import threading
@@ -12,13 +13,36 @@ import time
 
 import pytest
 from test_r4_automation import SIMPLE, Night, night_runtime
-from test_readings_a_run_needs import READS, scripted  # noqa: F401 (a fixture: a lock-in whose Y can't be read)
-from test_scan_library import finish, virtual
 from test_script_runs import _python, folder, write  # noqa: F401 (fixtures)
 
 from labharness import scanqueue, scriptrun
 from labharness.eventlog import EventLog
 from labharness.gate import Approver, SafetyGate, ScriptedApprover
+
+# what needs the MCP server only where it is used: a module that skips without it, imported here, skipped this whole
+# file on CI's core job (Python 3.9, PyYAML only), which runs the fence's and sandbox's code in the lab's own Python
+# (the review of 0.3.63)
+if importlib.util.find_spec("mcp") is not None:
+    from test_readings_a_run_needs import READS, scripted  # noqa: F401 (a fixture: a lock-in whose Y can't be read)
+else:
+    @pytest.fixture
+    def scripted():
+        pytest.skip("test_readings_a_run_needs needs the MCP server")
+
+
+def virtual(tmp_path, answers):
+    """A runtime on the simulated lab whose person answers as given (test_scan_library's, which needs MCP)."""
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover(list(answers)), tmp_path / "data", None)
+    rt.auto_report = "off"
+    return rt
+
+
+def finish(rt, seconds=120):
+    rt._queue_thread.join(seconds)
+    assert not rt._queue_thread.is_alive(), "the queue did not finish"
+
 
 PLAN = ("plan: {name}\nsetup: {{smu.output: on}}\nsweep: {{smu.V: {{from: 0, to: 0.5, points: 3}}}}\n"
         "measure: [smu.I]\nafter: {{smu.V: 0, smu.output: off}}\n")
