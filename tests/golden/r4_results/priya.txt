@@ -21,7 +21,7 @@ loaded, vna.S# vna.S# (vna.power = -# dBm) has a peak at frequency = # ± # GHz 
 half; # ± # dB above the sweep's edges, #σ), but no Lorentzian, pair of Lorentzians or transmission resonator
 on #^(dB/#) follows its shape: a fitted width would be the shape's, not the points'; between its half-power
 points it is # ± # kHz wide, from the points: Q loaded ≈ # ± #. From vna.power = -# dBm to -# dBm, the vna.S#
-peak does not change within the errors. All… Virtual Lab (simulated instruments) In the run's folder: run.h#
+peak does not change within the errors. Al… Virtual Lab (simulated instruments) In the run's folder: run.h#
 (every point, trace and camera frame, every instrument setting at the start and the end, the plan and the fits
 in full (HDF#)).
 === scan.pptx, slide 2
