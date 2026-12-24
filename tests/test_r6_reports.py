@@ -525,10 +525,11 @@ def test_f071_a_maps_table_keeps_each_rows_own_result():
     from labharness.reports.collect import results_tables
     steady = [{"name": "mean", "value": "1 nV", "num": 1e-9}, {"name": "noise (rms, point to point)", "value": "1 nV"},
               {"name": "drift (slope)", "value": "1 pV/T"}]
-    parabola = [{"name": "change at magnet.B = 2 T", "value": "+81 %", "num": 81.0}, {"name": "minimum", "value": "1 nV"},
-                {"name": "curvature", "value": "2 nV/T²"}]
+    parabola = [{"name": "minimum", "value": "1 nV"}, {"name": "curvature", "value": "2 nV/T²"},
+                {"name": "change at magnet.B = 2 T", "value": "+81 %", "num": 81.0}]
+    line = [{"name": "slope", "value": "1 nV/T"}, {"name": "intercept", "value": "1 nV"}]
     series = [{"y": "lockin.Y", "x": "magnet.B", "kind": k, "group": "smu.V = %d V" % v, "results": r}
-              for v, k, r in ((-3, "steady", steady), (-2, "steady", steady), (0, "quadratic", parabola),
+              for v, k, r in ((-3, "steady", steady), (-2, "linear", line), (0, "quadratic", parabola),
                               (3, "quadratic", parabola))]
     t = results_tables({"series": series})[0]
     for row in t.rows:
