@@ -2673,9 +2673,8 @@ class SafetyGate:
             back = last if last is not None else current if isinstance(current, (int, float)) and not isinstance(
                 current, bool) else spec.safe
             return self._gave_up(inst, spec, back, target, watch, "%s: %s can't be read (%s), so Kelvin stopped waiting"
-                                 % (key, spec.readback, why), since=since,
-                                 where="%s's last reading" % spec.readback if last is not None else "where it was before",
-                                 setting=last is None)
+                                 % (key, spec.readback, why), since=since, setting=last is None,
+                                 where="%s's last reading" % spec.readback if last is not None else "where it was before")
         off = self._switched_off(inst, spec) if not arrived else None
         if off:
             try:
