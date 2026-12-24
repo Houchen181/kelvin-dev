@@ -625,6 +625,7 @@ def test_review_an_accepted_kept_fit_heads_with_the_number_and_name_its_kept_tab
     2.49 ± 0.07 MHz' until he accepted the damped cosine, then 'π time for Rabi (the fit's first turn) 246 ± 9 ns';
     Prof. Haines's accepted expression fit would head with its background 'bg', a cw doublet with a bare 'x1'. Accepted,
     a kept fit heads with the number and the words its kept table led with (collect.kept_named)."""
+    rt = lab(tmp_path)   # NumPy and h5py first: CI's core job has neither
     from labharness import datatools, fitting
     from labharness.agent.runtime import LabRuntime
     expr = {"name": "global_T", "model": "expression", "params": ["bg", "A", "x0", "w", "T0"],
@@ -634,7 +635,6 @@ def test_review_an_accepted_kept_fit_heads_with_the_number_and_name_its_kept_tab
     assert LabRuntime._fit_as_series(expr, fitting, "gate_sweep")["results"][0]["name"] == "Dirac point (x0)"
     dbl = LabRuntime._fit_as_series(line_fit(), fitting, "cw_odmr")
     assert dbl["results"][0]["name"] == "lower line centre (x1)", dbl["results"][0]
-    rt = lab(tmp_path)
     run = ran(rt, RAMSEY)
     datatools.fit_run(rt, run, "damped_cosine", x="pg.tau", y="counter.contrast", name="rg")
     kept = R.of_run(rt._run_dir(run), rt.lab).headline
