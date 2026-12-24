@@ -87,7 +87,9 @@ def test_f004_f005_f024_lucas_time_trace_at_2_psat_keeps_its_clock_and_its_tau_i
     run, out = ran(rt, "plan: timetrace_2Psat\nsetup: {counter.integration: 0.1}\ntime: {every: 0.1, for: 60}\n"
                        "measure: [counter.rate, laser.P_detected, tc.T_sample]\n")
     assert "601 points, 60 s" in out, out
-    auto = float(re.search(r"τ = ([\d.]+) ±", out).group(1))
+    # the automatic τ, as the assessment or the run's series line gives it: since 0.3.63's analysis a held read-back
+    # still settling as the run starts never leads, and its relaxation is said in its row ("time constant τ 15.04 ±")
+    auto = float(re.search(r"τ =? ?([\d.]+) ±", out).group(1))
     _, fitted = datatools.fit_run(rt, run, "exponential", x="t", y="tc.T_sample", keep=False)
     real = float(re.search(r"tau = ([\d.]+) ±", fitted).group(1))
     assert auto == pytest.approx(real, rel=0.02) and real == pytest.approx(15.0, rel=0.05)
