@@ -254,6 +254,20 @@ def _context(src: Source) -> Dict[str, Any]:
     return c if isinstance(c, dict) else {}
 
 
+def _run_type(src: Source) -> str:
+    """The run's experiment type as its analysis decided it (context.build_context), else as the run states it or its
+    pulse protocol says (a run analysed before Kelvin kept its context)."""
+    from . import analysis_recipes
+    from .context import stated
+    kept = _context(src).get("type")
+    if isinstance(kept, str) and kept:
+        return kept
+    told = stated(src.rec.meta).get("type")
+    if told in analysis_recipes.RECIPES:
+        return told
+    return analysis_recipes.PROTOCOLS.get(str(src.rec.meta.get("protocol") or ""), "")
+
+
 def _default_x(src: Source, y: str) -> str:
     """A curve's x when none is given: an import's y against the column its analysis told it against (its swept
     field or temperature, never the clock its file kept: a "parabola" of an R(T) file's temperature against its time
@@ -633,8 +647,9 @@ def fit_run(rt: Any, run_id: str = "last", model: str = "", x: str = "", y: str 
                              deadline=time.monotonic() + FIT_S, power=power)
     except fitting.FitError as e:
         raise ToolError(str(e))
-    if src is not None and src.rec.meta.get("protocol") in ("cw", "pulsed_odmr"):
-        # an ODMR line is told by its FWHM and contrast, never a resonator's Q ("Q (center/FWHM) = 262": Erik)
+    if src is not None and _run_type(src) in ("cw_odmr", "pulsed_odmr"):
+        # an ODMR line is told by its FWHM and contrast, never a resonator's Q ("Q (center/FWHM) = 262": Erik), whether
+        # its protocol says so or the run states it (a script's columns(analysis=...), a plan's analysis:, an import)
         result["derived"] = [d for d in result.get("derived") or [] if not str(d.get("name")).startswith("Q ")]
     if key == "resonator" and result.get("failed") and _rises(np, np.abs(yv)):
         notes.append("the notch model is for a dip in S21 (a resonator beside the line); this trace rises at its "

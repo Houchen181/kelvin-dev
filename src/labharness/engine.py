@@ -20,7 +20,7 @@ from .cards import num
 from .chain import derived_readings
 from .conditions import typed
 from .context import previous_run
-from .eventlog import EventLog, RunFolderError, RunStore
+from .eventlog import EventLog, RunFolderError, RunStore, plan_text
 from .forecast import Forecast, action_of, floats, runs
 from .gate import (ApprovalRequest, SafetyGate, SimulationApprover, _dur, applied_by, drive_place, feeds_of, paces,
                    place_of)
@@ -2055,8 +2055,9 @@ class RunEngine:
                                  rec.meta.get("chain"), [m["key"] for m in cols["measures"]])
                     if unlit:
                         known["dark"] = unlit
-                    if rec.path is not None:
-                        before = previous_run(Path(rec.path).parent, rec.run_id, cols["axes"], cols["measures"])
+                    if rec.path is not None:   # of the same measurement, and work this run's readers may see
+                        before = previous_run(Path(rec.path).parent, rec.run_id, cols["axes"], cols["measures"],
+                                              rec.meta, plan_text(self._as_recorded(plan.source)))
                         if before:
                             known["previous"] = before
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])

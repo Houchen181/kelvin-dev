@@ -3,6 +3,8 @@ them, and a regression test per finding, its docstring naming the persona. The a
 once (context.build_context: its x, its readings' roles, its type), looks for what that type's recipe names
 (analysis_recipes), weighs the candidates by AICc, checks readings that share their physics against each other, and
 says "ambiguous" or "no line" rather than something wrong beside "no problems found"."""
+import math
+import random
 import re
 
 import pytest
@@ -120,6 +122,8 @@ def test_erik_a_faint_odmr_line_is_no_line_above_the_noise_never_does_not_depend
     if contrast["kind"] in ("steady", "flat"):
         assert "does not depend" not in contrast["summary"] and "no line above the noise" in contrast["summary"]
         assert "widen" not in a["next"] and "mw.power" in a["next"], a["next"]
+        # no line it can tell is never "no problems found" (0.3.62's review: it still was)
+        assert "no problems found" not in a["assessment"] and "can be told" in a["assessment"], a["assessment"]
     else:   # where the points do show it, it is a line
         assert contrast["kind"] == "dip", contrast["summary"]
 
@@ -273,3 +277,307 @@ def test_adeyemi_a_ramps_badly_spread_points_are_an_issue_not_no_problems_found(
     head = assessment(out)
     assert "no problems found" not in head and "spread badly over tc.T_sample" in out, out
     assert next_step(out).startswith("Take the points again spread over tc.T_sample"), next_step(out)
+
+
+def test_a_ramps_spacing_next_step_names_the_ramp_not_a_traces_own_x():
+    """0.3.62's review: a tc.T_sample ramp with a VNA trace at each point, spread badly: the issue named tc.T_sample,
+    but the next step read 'Take the points again spread over frequency'."""
+    rng = np.random.default_rng(0)
+    f = np.linspace(3.997e9, 4.003e9, 401)
+    rows = []
+    for i, t in enumerate([1.6, 9.6, 16.0, 16.3, 16.6, 16.9, 17.2, 17.5, 17.8, 18.0]):
+        power = 1e-4 + (10 ** -1.5 - 1e-4) / (1 + (2 * (f - 4e9 + 1e4 * t) / 1e6) ** 2)
+        rows.append({"i": i, "tc.T_sample": t, "vna.S21": (10 * np.log10(power) + rng.normal(0, 0.05, f.size)).tolist(),
+                     "vna.S21.axis": [3.997e9, 4.003e9]})
+    a = analyze_run(rows, [{"key": "tc.T_sample", "unit": "K", "kind": "ramp"}],
+                    [{"key": "vna.S21", "unit": "dB", "kind": "trace", "x_unit": "Hz"}],
+                    {"status": "done", "points": 10})
+    assert any("spread badly over tc.T_sample" in i for i in a["issues"]), a["issues"]
+    assert a["next"].startswith("Take the points again spread over tc.T_sample"), a["next"]
+
+# ------------------------------------------------------------------ 0.3.62's review of the experiment-aware analysis
+
+
+def test_a_reading_in_time_is_looked_at_for_every_shape_never_stable_past_a_signal():
+    """A time: run types its reading a time series, whose recipe tried only a line, an exponential and a step: a
+    lock-in's 20σ pick-up oscillation at 1.4 Hz was 'stable over 59.9 s ... no problems found', next 'Stable: go ahead
+    with the measurement', and a 30σ transient stable too."""
+    rng = np.random.default_rng(4)
+    t = np.arange(0, 60, 0.1)
+    for clean, kind in ((1e-6 + 2e-8 * np.cos(2 * math.pi * 1.4 * t), "oscillation"),
+                        (1e-6 + 3e-8 * np.exp(-0.5 * ((t - 30) / 1.5) ** 2), "peak")):
+        y = clean + rng.normal(0, 1e-9, t.size)
+        rows = [{"i": i, "time": float(a), "lockin.X": float(b)} for i, (a, b) in enumerate(zip(t, y))]
+        a = analyze_run(rows, [{"key": "time", "unit": "s", "kind": "time"}],
+                        [{"key": "lockin.X", "unit": "V", "kind": "scalar"}], {"status": "done", "points": len(rows)})
+        s = series(a, "lockin.X")
+        assert a["recipe"] == "time_series" and s["kind"] == kind, s["summary"]
+        assert "stable" not in a["assessment"] and not a["next"].startswith("Stable"), (a["assessment"], a["next"])
+        assert (a["headline"] or {}).get("name") != "mean", a["headline"]   # no mean of what moves
+
+
+def test_an_imported_scope_trace_and_an_exported_rabi_are_told_by_their_shape(rt, tmp_path):
+    """rt.import_data of a scope's 'Time (s),CH1 (V)', a 0.2 V ringdown on 2 mV of noise, was 'shows no signal above
+    the noise (63.52 mV rms)'; an exported Rabi, 'tau (s),contrast', 'does not depend on tau ... no problems found'
+    with the mean as its headline: a time series tried no oscillation, and a swept tau in s was taken for a clock."""
+    pytest.importorskip("h5py")
+    from labharness import rundata
+    rnd = random.Random(0)
+    scope = "Time (s),CH1 (V)\n" + "".join(
+        "%.9e,%.6f\n" % (t, 0.2 * math.exp(-t / 8e-6) * math.cos(2 * math.pi * 0.5e6 * t) + rnd.gauss(0, 0.002))
+        for t in (i * 5e-8 for i in range(400)))
+    rabi = "tau (s),contrast\n" + "".join(
+        "%.9e,%.6f\n" % (t, 1 - 0.15 * (1 - math.cos(2 * math.pi * 2e6 * t)) / 2 + rnd.gauss(0, 0.004))
+        for t in (i * 2e-8 for i in range(101)))
+    for name, text, x, freq in (("scope_ringdown.csv", scope, "time", 0.5e6), ("rabi_export.csv", rabi, "tau", 2e6)):
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        out = rt.import_data(str(path))
+        run_id = re.search(r" as run (\S+): ", out).group(1)
+        a = rundata.load(rt._run_dir(run_id)).analysis
+        lead = next(s for s in a["series"] if s.get("lead"))
+        assert lead["kind"] == "oscillation" and lead["x"] == x, lead["summary"]
+        got = next(r for r in lead["results"] if r["name"] == "frequency")
+        assert got["num"] == pytest.approx(freq, rel=0.01), got
+        assert "does not depend" not in out and "no signal" not in out, out
+    assert a["recipe"] != "time_series" and not a["context"]["clock"], a["context"]   # tau is no clock
+
+
+def cooldown_rows(seed=0):
+    rng = np.random.default_rng(seed)
+    rows = []
+    for i in range(77):
+        t = 40.0 - 0.5 * i + rng.normal(0, 0.005)
+        rows.append({"i": i, "time": float(i), "a.temperature": t, "a.r": 10.0 + 0.004 * t * t + rng.normal(0, 0.002)})
+    return rows
+
+
+@pytest.mark.parametrize("unit", ["min", "h"])
+def test_an_imported_log_whose_clock_is_in_minutes_or_hours_is_told_against_its_temperature(unit):
+    """F039's sibling: an import's clock was one only in s, so a log with 'Time (min)' was 'a.r falls exponentially
+    with time toward 8.451 Ohm, by 1/e over 43.02 min', the same file with its clock in s an R(T)."""
+    a = analyze_run(cooldown_rows(), [{"key": "time", "unit": unit, "kind": "imported"}],
+                    [{"key": "a.temperature", "unit": "K", "kind": "scalar"},
+                     {"key": "a.r", "unit": "Ohm", "kind": "scalar"}], {"status": "done", "imported": ["a.csv"]})
+    r = series(a, "a.r")
+    assert a["recipe"] == "rt" and r["x"] == "a.temperature" and a["context"]["clock"] == "time", r["summary"]
+    assert "exponentially" not in a["assessment"], a["assessment"]
+
+
+def test_a_stated_x_is_honoured_on_every_path_and_its_note_kept():
+    """An import's stated analysis.x counted only beside its clock: one listing a.T (4 K throughout) first and stating
+    {type: mr, x: a.B} was 'a.R varies non-monotonically: max 120 Ohm at a.T = 4 K, min 100 Ohm at a.T = 4 K'. A plan's
+    stated x was ignored, and a stated type overwrote the note that a stated x was no column of the run."""
+    rng = np.random.default_rng(0)
+    rows = [{"i": i, "a.T": 4.0, "a.B": -2 + 0.1 * i, "a.R": 100 + 5 * (-2 + 0.1 * i) ** 2 + rng.normal(0, 0.01)}
+            for i in range(41)]
+    cols = [{"key": "a.B", "unit": "T", "kind": "scalar"}, {"key": "a.R", "unit": "Ohm", "kind": "scalar"}]
+    meta = {"status": "done", "imported": ["b.csv"], "analysis": {"type": "mr", "x": "a.B"}}
+    a = analyze_run(rows, [{"key": "a.T", "unit": "K", "kind": "imported"}], cols, meta)
+    r = series(a, "a.R")
+    assert a["context"]["x"]["key"] == "a.B" and r["x"] == "a.B" and r["kind"] == "quadratic", r["summary"]
+    # a plan's: its curves told against the field it measured, not the current it swept
+    plan_rows = [{"i": i, "psu.I": 0.1 * i, "magnet.B": -2 + 0.1 * i + rng.normal(0, 1e-4),
+                  "lockin.X": 1e-4 * (1 + 0.2 * (-2 + 0.1 * i) ** 2) + rng.normal(0, 1e-8)} for i in range(41)]
+    b = analyze_run(plan_rows, [{"key": "psu.I", "unit": "A", "kind": "instrument"}],
+                    [{"key": "magnet.B", "unit": "T", "kind": "scalar"}, {"key": "lockin.X", "unit": "V",
+                                                                           "kind": "scalar"}],
+                    {"status": "done", "analysis": {"x": "magnet.B"}})
+    assert series(b, "lockin.X")["x"] == "magnet.B" and b["recipe"] == "mr", (b["context"], b["assessment"])
+    # a stated x that is no column: said, beside the stated type
+    c = analyze_run(rows, [{"key": "a.T", "unit": "K", "kind": "imported"}], cols,
+                    dict(meta, analysis={"type": "mr", "x": "a.nothing"}))
+    assert "a.nothing" in c["context"]["why"] and "stated by the run" in c["context"]["why"], c["context"]["why"]
+
+
+def test_an_imported_resonator_in_db_is_never_a_gaussian():
+    """F045's sibling: an imported f (Hz), vna.s21 (dB) took the imported recipe, whose Gaussian gave 'gaussian fit on
+    10^(dB/10), R² 1.000), Q ≈ 3995.3 ± 2.9 ... no problems found'; the same points measured got no Q."""
+    rng = np.random.default_rng(0)
+    f = np.linspace(3.997e9, 4.003e9, 601)
+    power = 1e-4 + (10 ** -1.5 - 1e-4) * np.exp(-4 * math.log(2) * ((f - 4e9) / 1e6) ** 2)
+    db = 10 * np.log10(power) + rng.normal(0, 0.05, f.size)
+    phase = np.degrees(np.arctan2(1e6, 2 * (4e9 - f))) + rng.normal(0, 0.1, f.size)
+    for cols in ([{"key": "vna.s21", "unit": "dB", "kind": "scalar"}],
+                 [{"key": "vna.s21", "unit": "dB", "kind": "scalar"}, {"key": "vna.phase", "unit": "deg",
+                                                                        "kind": "scalar"}]):
+        rows = [{"i": i, "f": float(a), "vna.s21": float(b), "vna.phase": float(p)}
+                for i, (a, b, p) in enumerate(zip(f, db, phase))]
+        a = analyze_run(rows, [{"key": "f", "unit": "Hz", "kind": "imported"}], cols,
+                        {"status": "done", "imported": ["res.csv"]})
+        s = series(a, "vna.s21")
+        assert (s.get("fit") or {}).get("model") != "gaussian" and "gaussian" not in s["summary"], s["summary"]
+        assert not any(r["name"].startswith("Q") for r in s["results"]), s["results"]
+        assert s["kind"] == "peak" and s["params"]["center"][0] == pytest.approx(4e9, abs=2e4), s["summary"]
+    assert analyze_run(rows, [{"key": "f", "unit": "Hz", "kind": "imported"}], cols[:1],
+                       {"status": "done", "imported": ["res.csv"]})["recipe"] == "resonator"
+
+
+XY4_PLAYED = {"pg": {"delays": {}, "sequence": {"sequence": "xy4_test", "let": {"spacing": "tau / 4"}, "steps": [
+    {"mw": "t_pi / 2"}, {"repeat": 4, "steps": [{"wait": "spacing / 2"}, {"mw": "t_pi"}, {"wait": "spacing / 2"}]},
+    {"mw": "t_pi / 2"}, {"wait": "20 ns"}, {"laser": "t_laser", "gate": [{"for": "t_gate", "window": "signal"}]},
+    {"wait": "t_wait"}]}}}
+
+
+def test_a_written_sequences_parts_in_an_outer_loop_are_no_relaxation_in_any_row():
+    """F014/F028's sibling: an XY4 at two microwave powers kept, in each row, 'counter.signal relaxes exponentially
+    toward 2562 counts with τ = 4.52 ± 0.17 µs' and its 'time constant τ', and the assessment said 'the counter.signal
+    relaxation does not change within the errors'."""
+    rng = np.random.default_rng(5)
+    tau = np.linspace(0.4e-6, 8e-6, 39)
+    period = (5.6e-6 + 0.4e-6) / (5.6e-6 + tau)
+    rows = []
+    for p in (-12.0, -10.0):
+        s, r = rng.poisson(8e3 * period).astype(float), rng.poisson(8e3 * period).astype(float)
+        for x, a, b in zip(tau, s, r):
+            rows.append({"i": len(rows), "mw.power": p, "pg.tau": float(x), "counter.signal": a,
+                         "counter.reference": b, "counter.contrast": a / b})
+    a = analyze_run(rows, [{"key": "mw.power", "unit": "dBm", "kind": "instrument"},
+                           {"key": "pg.tau", "unit": "s", "kind": "instrument"}], COUNTER[:3],
+                    {"status": "done", "played": XY4_PLAYED, "points": len(rows)})
+    parts = [s for s in a["series"] if s["y"] in ("counter.signal", "counter.reference")]
+    assert len(parts) == 4 and all(s.get("group") for s in parts), [s.get("group") for s in parts]
+    for s in parts:
+        assert s["kind"] != "relaxation" and s.get("not_a_result") and not s.get("params") and not s.get("fit"), s
+        assert not any("time constant" in r["name"] or "1/e" in r["name"] for r in s["results"]), s["results"]
+    assert "relaxation" not in a["assessment"] and not any("counter.signal" in t or "counter.reference" in t
+                                                           for t in a["trends"]), (a["assessment"], a["trends"])
+
+
+def test_kenji_a_written_sequence_swept_through_a_plan_variable_gets_the_period_rule(rt):
+    """Kenji wrote his XY4 with 'sweep: tau: {from: 0.4, to: 8, points: 39, unit: us}' and 'sets: pg.tau: "tau *
+    1e-6"': the period rule matched only the x key's own pg.tau, in s, so it was 'generic', and 'counter.signal falls
+    exponentially with tau toward 2978 counts, by 1/e over 4.02 us'."""
+    assert "xy4_test" in rt.save_sequence(XY4_SEQUENCE)
+    plan = XY4_PLAN.replace("plan: xy4_decay_lower", "plan: xy4_by_variable").replace(
+        "sweep:\n  pg.tau: {from: 0.4 us, to: 8 us, points: 39}\n",
+        "sweep:\n  tau: {from: 0.4, to: 8, points: 39, unit: us}\nsets:\n  pg.tau: \"tau * 1e-6\"\n")
+    out, a = ran(rt, plan)
+    assert a["recipe"] == "written_sequence" and a["context"]["period"], a["context"]
+    for key in ("counter.signal", "counter.reference"):
+        s = series(a, key)
+        assert s["kind"] != "relaxation" and s.get("not_a_result"), s["summary"]
+    assert "exponentially" not in out and "1/e over" not in out, out
+
+
+def vna_run(name, ifbw, averages, power):
+    return "plan: %s\n" % name + VNA % (ifbw, averages, power)
+
+
+def test_the_run_before_is_one_of_the_same_measurement_and_one_this_runs_readers_may_see(rt):
+    """F123's rule compared unlike runs: run 1 at -40 dBm, run 2 at -80 dBm with ten times the averaging: 'Averaging
+    longer didn't lower the noise: 5.284 dB rms here, with 47 times the time per point of run ...-res_m40, which had
+    1.495 dB rms' (the lower drive raised the noise in dB). And any run in the folder counted, another project's
+    confidential one too, its id (its plan's name) written into this run's next step and analysis."""
+    def run_of(out):
+        return re.match(r"run (\S+) ", out).group(1)
+    ran(rt, vna_run("avg_a_m40", 1000, 1, -40))
+    out2, b = ran(rt, vna_run("avg_b_m80", 100, 10, -80))
+    assert b["context"]["previous"] is None and "didn't lower the noise" not in out2, (b["context"], out2)
+    out3, c = ran(rt, vna_run("avg_c_m80", 100, 50, -80))   # the same, averaged longer: compared
+    assert (c["context"]["previous"] or {}).get("run_id") == run_of(out2), c["context"]
+    rt.attribution = {"project": "P1", "chat": "chat-A", "confidential": True}
+    try:
+        out4, _ = ran(rt, vna_run("avg_d_m80", 100, 50, -80))
+    finally:
+        rt.attribution = {"chat": "chat-B"}
+    out5, e = ran(rt, vna_run("avg_e_m80", 100, 50, -80))
+    secret = run_of(out4)
+    assert (e["context"]["previous"] or {}).get("run_id") != secret and secret not in out5, (e["context"], out5)
+
+
+def test_a_lock_ins_x_out_of_phase_is_no_line_missing_beside_its_r():
+    """The cross-check said 'no line above its noise' of any lead that was no peak or dip: a lock-in's X with its
+    phase 0.6 rad off, a 900 nV dispersive feature (told 'structured', 180σ), was 'lockin.X shows no line above its
+    noise where lockin.R ... shows one line ...: the two don't tell one story'."""
+    rng = np.random.default_rng(6)
+    f = np.linspace(9.9e3, 10.1e3, 201)
+    z = 1e-6 / (1 - 1j * (f - 1e4) / 5.0) * np.exp(0.6j) + rng.normal(0, 5e-9, f.size) + \
+        1j * rng.normal(0, 5e-9, f.size)
+    rows = [{"i": i, "fg.frequency": float(a), "lockin.X": float(b.real), "lockin.R": float(abs(b))}
+            for i, (a, b) in enumerate(zip(f, z))]
+    a = analyze_run(rows, [{"key": "fg.frequency", "unit": "Hz", "kind": "instrument"}],
+                    [{"key": "lockin.X", "unit": "V", "kind": "scalar"}, {"key": "lockin.R", "unit": "V",
+                                                                           "kind": "scalar"}], {"status": "done"})
+    assert series(a, "lockin.X")["kind"] not in ("flat", "steady", "peak", "dip")
+    assert not any("no line above its noise" in i for i in a["issues"]), a["issues"]
+
+
+def test_an_ambiguous_line_has_no_headline_even_where_its_shapes_agree_on_its_centre():
+    """_headline left out ambiguous curves by their kind only: one whose Lorentzian and Gaussian agreed on its centre
+    kept kind 'peak', and had the headline {name: 'center', value: 0.0295 mm} that docs/data.md says it has none of."""
+    found = 0
+    for seed in range(30):
+        rng = np.random.default_rng(seed)
+        x = np.linspace(-5, 5, 101)
+        y = 1e-3 * (1 / (1 + (x / 0.6) ** 2) + rng.normal(0, 1 / 8, x.size))
+        rows = [{"i": i, "stage.x": float(a), "pd.P": float(b)} for i, (a, b) in enumerate(zip(x, y))]
+        a = analyze_run(rows, [{"key": "stage.x", "unit": "mm", "kind": "instrument"}],
+                        [{"key": "pd.P", "unit": "W", "kind": "scalar"}], {"status": "done"})
+        s = a["series"][0]
+        if s.get("ambiguous"):
+            found += s["kind"] in ("peak", "dip")
+            assert a["headline"] is None, (seed, a["headline"], s["summary"])
+    assert found, "no ambiguous line whose shapes agree on its centre among the seeds"
+
+
+def test_a_photodiode_against_a_piezo_is_no_gate_sweep_and_a_longitudinal_slope_no_hall_slope():
+    """A reading in volts against a voltage another instrument set was a gate sweep: a cavity's transmission peak on a
+    photodiode against a piezo's voltage was headlined 'Dirac point'. And the MR recipe named every slope a 'Hall
+    slope', lockin.X's (longitudinal) too."""
+    rng = np.random.default_rng(2)
+    v = np.linspace(0, 10, 201)
+    rows = [{"i": i, "piezo.V": float(a), "pd.V": float(0.02 + 1 / (1 + ((a - 4.3) / 0.15) ** 2) + rng.normal(0, 3e-3))}
+            for i, a in enumerate(v)]
+    a = analyze_run(rows, [{"key": "piezo.V", "unit": "V", "kind": "instrument"}],
+                    [{"key": "pd.V", "unit": "V", "kind": "scalar"}], {"status": "done"})
+    assert a["recipe"] != "gate_sweep" and a["headline"]["name"] != "Dirac point", (a["recipe"], a["headline"])
+    assert a["headline"]["value"] == pytest.approx(4.3, abs=0.01)
+    b = np.linspace(-2, 2, 81)
+    for key, name in (("lockin.X", "slope"), ("hall.V_xy", "Hall slope")):
+        rows = [{"i": i, "magnet.B": float(x), key: float(1e-4 + 3e-6 * x + rng.normal(0, 2e-8))}
+                for i, x in enumerate(b)]
+        a = analyze_run(rows, [{"key": "magnet.B", "unit": "T", "kind": "instrument"}],
+                        [{"key": key, "unit": "V", "kind": "scalar"}], {"status": "done"})
+        assert a["recipe"] == "mr" and a["headline"]["name"] == name, (key, a["headline"])
+
+
+def test_an_accepted_fit_is_the_runs_headline_never_the_automatic_one_beside_it(rt):
+    """_accept_fit merged only the new series: after a person kept a re-analysis, the run's headline (W3 builds the
+    run's result from it) was still the automatic one, contradicting the fit they kept."""
+    pytest.importorskip("h5py")
+    from labharness import rundata
+    from labharness.agent.runtime import LabRuntime
+    out, a = ran(rt, CW_FINE)
+    run_id = re.match(r"run (\S+) ", out).group(1)
+    assert a["headline"]["name"] == "lower line centre", a["headline"]
+    rt.analyze(run_id, column="counter.contrast", model="lorentzian", accept=True)
+    kept = rundata.load(rt._run_dir(run_id)).analysis
+    head = kept["headline"]
+    fit = next(s for s in kept["series"] if s["y"] == "counter.contrast" and s.get("accepted"))
+    centre = next(r for r in fit["results"] if r["name"] == "center")
+    assert head["source"] == "accepted" and head["name"] == "line centre" and head["value"] == centre["num"], head
+    # a fit_run model kept (no analysis of its own): its first number, of the reading the run leads with
+    lead = {"y": "lockin.X", "lead": True, "results": []}
+    fresh = [{"y": "lockin.X", "results": [{"name": "tau", "num": 10.2, "err": 0.4, "unit": "ps", "value": "10.2"}]}]
+    head = LabRuntime._accepted_headline({"series": [lead], "headline": {"name": "decay time", "reading": "lockin.X",
+                                                                         "value": 9.0}}, {"series": fresh}, fresh)
+    assert head["name"] == "tau" and head["value"] == 10.2 and head["source"] == "accepted", head
+
+
+def test_a_stated_odmr_line_has_no_q_in_fit_run_whatever_its_protocol(rt):
+    """fit_run's 'an ODMR line has no Q' read meta.protocol only: a run that says what it is (analysis: {type:
+    pulsed_odmr}, a frequency sweep at a fixed pulse played by the rabi protocol; a script's columns(analysis=...))
+    was an ODMR line to analyze_run and got 'Q (center/FWHM)' from fit_run lorentzian."""
+    pytest.importorskip("h5py")
+    from labharness import datatools
+    plan = ("plan: odmr_at_pi\nanalysis: {type: pulsed_odmr}\nsetup:\n  laser.emission: on\n  laser.power: 10\n"
+            "  laser.shutter: open\n  mw.power: -10\n  mw.output: on\n  pg.protocol: rabi\n  pg.tau: 120 ns\n"
+            "  pg.running: on\n  counter.integration: 0.5\nsweep:\n  mw.frequency: {from: 2.85 GHz, to: 2.89 GHz, "
+            "step: 1 MHz}\nsettle: 0.05\nmeasure: [counter.signal, counter.reference, counter.contrast]\n"
+            "after: {pg.running: off, mw.output: off, laser.shutter: closed, laser.emission: off}\n")
+    out, a = ran(rt, plan)
+    run_id = re.match(r"run (\S+) ", out).group(1)
+    assert a["recipe"] == "pulsed_odmr" and a["context"]["protocol"] == "rabi", a["context"]
+    _, text = datatools.fit_run(rt, run_id, "lorentzian", y="counter.contrast", keep=False)
+    assert "lorentzian" in text and "Q (center/FWHM)" not in text, text

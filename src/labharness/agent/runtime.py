@@ -3383,10 +3383,11 @@ class LabRuntime:
                      meta.get("chain"), [m["key"] for m in cols["measures"]] + list(read), set_values)
         if unlit:
             meta = dict(meta, dark=unlit)
-        if not meta.get("imported"):   # the run of the same readings before it: did averaging longer help? (context)
+        if not meta.get("imported"):   # the run of the same measurement before it: did averaging longer help? (context)
             from ..context import previous_run
-            folder = self._run_dir(run_id)
-            before = previous_run(folder.parent, folder.name, cols["axes"], cols["measures"])
+            folder = self._run_dir(run_id)   # (one this viewer, and every reader of this run, may see)
+            before = previous_run(folder.parent, folder.name, cols["axes"], cols["measures"], rec.meta, rec.plan_text,
+                                  self.may_see)
             if before:
                 meta = dict(meta, previous=before)
         a = analyze_run(rows, cols["axes"], cols["measures"], meta, force=model,
@@ -3501,6 +3502,33 @@ class LabRuntime:
             pass
         return driven, read, values
 
+    @staticmethod
+    def _accepted_headline(kept: Dict[str, Any], new: Dict[str, Any], fresh: List[Dict[str, Any]]
+                           ) -> Optional[Dict[str, Any]]:
+        """The run's headline once a person keeps a fit (the results workstream builds the run's result from it): where
+        the fit kept is of the reading the run leads with (or of the one its headline was), the new analysis' own
+        headline of that reading, else the kept fit's first number (an accepted fit_run's tau), marked accepted; never
+        the automatic one beside it (a Lorentzian kept where the automatic analysis had said "ambiguous", no headline,
+        kept none). A fit of another reading leaves the headline as it was."""
+        old = kept.get("headline") if isinstance(kept.get("headline"), dict) else None
+        names = {s.get("y") for s in fresh} | {s.get("name") for s in fresh if s.get("name")}
+        lead = next((s for s in kept.get("series") or [] if s.get("lead")), None)
+        leads = {lead.get("y"), lead.get("name")} - {None} if lead is not None else set()
+        if not (names & leads or (old is not None and old.get("reading") in names) or not kept.get("series")):
+            return old
+        head = new.get("headline") if isinstance(new.get("headline"), dict) else None
+        if head is not None and head.get("reading") in names:
+            return dict(head, source="accepted")
+        if "headline" in new:   # the re-analysis found none to stand on (no fit, ambiguous): none
+            return None
+        s = next((s for s in fresh if names & leads and ({s.get("y"), s.get("name")} & leads)), fresh[0])
+        r = next((r for r in s.get("results") or [] if isinstance(r.get("num"), (int, float))), None)
+        if r is None:
+            return None
+        return {"name": str(r.get("name")), "value": r["num"], "error": r.get("err"), "unit": r.get("unit") or "",
+                "source": "accepted", "reading": s.get("name") or s.get("y"), "result": r.get("name"),
+                "text": r.get("value")}
+
     def _accept_fit(self, run_id: str, kept: Dict[str, Any], new: Dict[str, Any], model: Optional[str],
                     by: str, accepted_fit: Optional[Dict[str, Any]] = None) -> str:
         """Keep a re-analysis's fits as the run's own: each of its series replaces the kept one for the same column
@@ -3520,6 +3548,8 @@ class LabRuntime:
             merged["accepted_fit"] = dict(accepted_fit, **stamp)
         elif isinstance(kept.get("accepted_fit"), dict) and kept["accepted_fit"].get("y") in {y for y, _ in done}:
             merged.pop("accepted_fit", None)   # another fit of its column is the result now
+        if "headline" in kept or "headline" in new:
+            merged["headline"] = self._accepted_headline(kept, new, fresh)
         if not kept.get("series"):
             merged.update(assessment=new.get("assessment", ""), next=new.get("next", ""))
         d = self._run_dir(run_id)

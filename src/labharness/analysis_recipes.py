@@ -22,6 +22,7 @@ NATIVE = {"lorentzian": "lorentzian", "gaussian": "gaussian", "double_lorentzian
           "step": "step"}
 GENERIC = ("lorentzian", "gaussian", "step", "exponential", "damped_cosine", "double_lorentzian")
 AMBIGUOUS_AICC = 10.0   # a model wins only by more than this in AICc; closer, the curve is ambiguous between them
+PREFIXES = {"f", "p", "n", "u", "µ", "μ", "m", "k", "M", "G"}   # a unit's SI prefixes (context.quantity's too)
 
 
 @dataclass(frozen=True)
@@ -29,15 +30,17 @@ class Recipe:
     name: str
     title: str                                   # in words, for the assessment ("CW ODMR")
     expect: str = ""                             # what its sweep shows first: lines, oscillation, decay ("" any)
-    along: str = ""                              # the x unit it shows that along ("" any)
+    along: str = ""                              # the x unit it shows that along, any prefix ("" any): shows_along
     candidates: Tuple[str, ...] = GENERIC        # fitting's registry names or patterns, in order of preference
     never: Tuple[str, ...] = ()                  # models it never uses, whatever fits
     doublet: bool = False                        # two lines tried whatever one line leaves (an ODMR doublet)
     period: bool = False                         # its swept time changes the sequence's period: parts follow it
     resonance: bool = False                      # a resonance: never a parabola or the noise's extremes
     headline: Tuple[Tuple[str, str], ...] = ()   # (a result's name it starts with, the headline's name), in order
+    transverse: Tuple[Tuple[str, str], ...] = ()  # the same, first, for a transverse reading (R_xy: a Hall slope)
     ratio_only: bool = False                     # its headline is a ratio's alone (a T1 from the contrast)
     no_line: str = ""                            # the next step where no line stands out (expect lines)
+    general: bool = False                        # says nothing of its own: a curve in dB along Hz is a resonator's
 
 
 _ODMR_NO_LINE = "No line stands out of the noise yet: raise the microwave power (mw.power) or average longer, and " \
@@ -49,7 +52,8 @@ RECIPES: Dict[str, Recipe] = {r.name: r for r in (
            headline=(("resistance", "resistance"), ("slope", "slope"))),
     Recipe("mr", "magnetoresistance (and Hall)",
            candidates=("quadratic", "linear", "lorentzian", "gaussian", "step", "double_lorentzian"),
-           headline=(("change at", "magnetoresistance"), ("curvature", "curvature"), ("slope", "Hall slope"))),
+           headline=(("change at", "magnetoresistance"), ("curvature", "curvature"), ("slope", "slope")),
+           transverse=(("slope", "Hall slope"),)),
     Recipe("rt", "R(T)", candidates=("linear", "quadratic", "step", "exponential", "lorentzian", "gaussian"),
            headline=(("midpoint", "transition temperature"), ("slope", "slope with temperature"))),
     Recipe("cw_odmr", "CW ODMR", expect="lines", along="Hz", candidates=("lorentzian", "double_lorentzian"),
@@ -86,10 +90,12 @@ RECIPES: Dict[str, Recipe] = {r.name: r for r in (
     Recipe("pump_probe", "pump-probe transient",
            candidates=("exponential", "exp_irf", "biexp_irf", "lorentzian", "gaussian", "step", "damped_cosine"),
            headline=(("time constant τ", "decay time"), ("1/e over", "1/e delay"), ("tau", "decay time"))),
-    Recipe("imported", "imported table"),
-    Recipe("time_series", "time series (monitoring)", candidates=("linear", "exponential", "step"),
-           headline=(("mean", "mean"), ("drift", "drift"))),
-    Recipe("generic", "a sweep"),
+    Recipe("imported", "imported table", general=True),
+    # a reading in time is looked at for every general shape: a lock-in's pick-up oscillation, a transient, a scope's
+    # ringdown were "stable ... no problems found" while a line, a decay and a step were all it tried
+    Recipe("time_series", "time series (monitoring)",
+           headline=(("mean", "mean"), ("drift", "drift"), ("frequency", "frequency"))),
+    Recipe("generic", "a sweep", general=True),
 )}
 
 # a pulse generator's protocol (pulses.PROTOCOLS) and the experiment it is
@@ -102,11 +108,34 @@ def get(name: Optional[str]) -> Recipe:
     return RECIPES.get(str(name or ""), RECIPES["generic"])
 
 
+def shows_along(recipe: Recipe, x_unit: Any) -> bool:
+    """Whether a sweep in x_unit is one the recipe shows its shape along: its unit, with any prefix (a Rabi along
+    pg.tau in s, or along a plan's own tau in µs; a CW ODMR line along a frequency in GHz)."""
+    if not recipe.along:
+        return True
+    u = str(x_unit or "").strip()
+    return u == recipe.along or (len(u) > 1 and u[0] in PREFIXES and u[1:] == recipe.along)
+
+
 def for_protocol(protocol: Optional[str], x_unit: str = "") -> Optional[Recipe]:
     """The recipe a pulse protocol's run follows, where it sweeps the axis the protocol shows its shape along (a Rabi
     along pg.tau, never along a temperature); None otherwise."""
     r = RECIPES.get(PROTOCOLS.get(str(protocol or ""), ""))
-    return r if r is not None and (not r.along or r.along == x_unit) else None
+    return r if r is not None and shows_along(r, x_unit) else None
+
+
+def db_along_hz(x_unit: Any, y_unit: Any) -> bool:
+    """A reading in dB along a frequency: a resonator's transmission, a Lorentzian on linear power or a notch, never a
+    Gaussian (Priya's third Q). Decided here for a run's type (context) and for a curve no run's type says more of."""
+    return str(y_unit or "").strip() == "dB" and str(x_unit or "").strip() == "Hz"
+
+
+def for_curve(recipe: Optional[Recipe], protocol: Optional[str], x_unit: str, y_unit: str) -> Recipe:
+    """What one curve is looked at for: its run's recipe, else its protocol's, else the generic one; where that says
+    nothing of its own (a sweep, an imported table), a reading in dB along frequency is a resonator's (an imported
+    S21 in dB got a Gaussian's Q where a measured one didn't)."""
+    r = recipe or for_protocol(protocol, x_unit) or RECIPES["generic"]
+    return RECIPES["resonator"] if r.general and db_along_hz(x_unit, y_unit) else r
 
 
 def models(recipe: Recipe, registry: Optional[Dict[str, Any]] = None) -> List[str]:
@@ -131,10 +160,12 @@ def models(recipe: Recipe, registry: Optional[Dict[str, Any]] = None) -> List[st
     return out
 
 
-def headline_of(recipe: Recipe, results: Sequence[Dict[str, Any]]) -> Optional[Tuple[str, Dict[str, Any]]]:
+def headline_of(recipe: Recipe, results: Sequence[Dict[str, Any]], transverse: bool = False
+                ) -> Optional[Tuple[str, Dict[str, Any]]]:
     """(the headline's name, the result it is) for a curve's results: the first of the recipe's headline results it
-    has with a number; None for none."""
-    for prefix, name in recipe.headline:
+    has with a number; None for none. transverse: the reading is a transverse one (R_xy), whose own names come first
+    (its slope is a Hall slope; a longitudinal reading's slope never is)."""
+    for prefix, name in (recipe.transverse if transverse else ()) + recipe.headline:
         for r in results:
             if str(r.get("name", "")).startswith(prefix) and isinstance(r.get("num"), (int, float)):
                 return name, r
