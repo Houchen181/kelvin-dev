@@ -1667,10 +1667,10 @@ def _slug(text: str) -> str:
 
 CURVE_KEYS = ("run", "x", "y", "unit", "where", "label", "group", "errors", "row", "fit", "style", "assume_unit",
               "average", "color", "marker", "marker_size", "open", "line_width", "fit_label", "fit_params", "fit_color",
-              "normalize", "change", "on_top")
+              "normalize", "change", "on_top", "marker_every")
 # a curve's look, taken since 0.3.63: a figure an earlier Kelvin kept with them drew without them, and is drawn again so
 LOOK_KEYS = ("color", "marker", "marker_size", "open", "line_width", "fit_label", "fit_params", "fit_color",
-             "normalize", "change", "on_top")
+             "normalize", "change", "on_top", "marker_every")
 
 
 def _normalized(pieces: List[Piece], spec: Dict[str, Any], yn: str, yu: Optional[str], unit_given: str,
@@ -2070,7 +2070,9 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
                    if spec.get("marker_size") not in (None, "") else 0.0,
                    "width": _length(spec["line_width"], "line_width", 0.1, 20)
                    if spec.get("line_width") not in (None, "") else 0.0,
-                   "top": spec.get("on_top") not in (None, "", False, "false", "no")}
+                   "top": spec.get("on_top") not in (None, "", False, "false", "no"),
+                   "every": int(_length(spec["marker_every"], "marker_every", 1, 1000))
+                   if spec.get("marker_every") not in (None, "") else 1}
         style = str(spec.get("style") or ("points" if look_of["marker"] or look_of["hollow"] else "line"))
         if style not in ("line", "points", "both"):
             raise ToolError("style is line, points or both")

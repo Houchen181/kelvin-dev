@@ -226,8 +226,12 @@ def converter(unit_from: str, unit_to: str) -> Tuple[float, float]:
 
 
 def spelled(unit: Optional[str]) -> str:
-    """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people type them, are Ω, kΩ and µV."""
-    return _name(str(unit or ""))
+    """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people type them, are Ω, kΩ and µV, in a compound
+    unit too (Ohm/K² is Ω/K²: a reply's 'curvature 0.0042 ± 0.0000019 Ohm/K²' beside a table's Ω, Ngozi Q169)."""
+    text = str(unit or "")
+    if not re.search(r"[/·*⋅ ()]", text):
+        return _name(text)
+    return re.sub(r"[A-Za-zµμ]+", lambda m: _name(m.group(0)), text)
 
 
 def via_mu0(unit_from: str, unit_to: str) -> bool:

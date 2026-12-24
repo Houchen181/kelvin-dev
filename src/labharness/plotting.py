@@ -42,6 +42,7 @@ class Curve:
     size: float = 0.0              # a marker's radius in the figure's units (0: the style's)
     width: float = 0.0             # its line's stroke (0: the style's)
     top: bool = False              # drawn over the other curves (a clean reference over noisy ones: Priya, F156)
+    every: int = 1                 # a marker on every n-th point (its line through them all: Ngozi, Q159)
     keyed: bool = False            # a fit named as asked (fit_label): its own legend entry, never merged into "fits"
 
 
@@ -722,6 +723,7 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
                 ops.append(("line", seg, color, stroke, c.style == "fit"))
         pts = [pt for seg in segs for pt in seg]
         if c.style in ("points", "both") or (c.style == "line" and len(pts) <= 40):
+            pts = pts[::max(1, int(c.every))]   # every n-th, as asked (marker_every)
             _marks(ops, pts, color, c, st.dot if c.style != "points" or len(pts) < 400 else st.dot * 1.6 / 2.6, st)
         if c.yerr is not None:
             x = np.asarray(c.xs, dtype=float)

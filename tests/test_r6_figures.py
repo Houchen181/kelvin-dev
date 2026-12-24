@@ -387,6 +387,17 @@ def test_value_and_error_share_one_prefix(value, err, unit, expected):
     assert _fmt_pm(value, err, unit) == expected
 
 
+@pytest.mark.parametrize("written, spelled", [("Ohm/K²", "Ω/K²"), ("mOhm/T²", "mΩ/T²"), ("kOhm", "kΩ"),
+                                              ("uV/(K·s)", "µV/(K·s)"), ("counts/s", "counts/s"), ("a.u.", "a.u.")])
+def test_a_compound_unit_is_spelled_as_kelvin_writes_it(written, spelled):
+    """Ngozi (Q169): reply lines said 'curvature 0.0042008 ± 0.0000019 Ohm/K²' and 'mOhm/T²' beside tables in Ω. A
+    unit is spelled one way, compound ones too (units.spelled, which every formatter reads)."""
+    from labharness.analysis import _fmt_pm
+    assert units.spelled(written) == spelled
+    if "/" in written:   # (a simple unit takes the prefix its value has: 0.0042 kΩ is 4.2 Ω)
+        assert _fmt_pm(0.0042008, 1.9e-6, written).endswith(" " + spelled)
+
+
 def test_a_number_written_in_another_prefix_is_rounded_from_the_kept_one():
     """Lucas (F285): report.pdf's caption said 'P_sat 1.000 ± 0.005 mW' over the table's '1.000 ± 0.004 mW' (kept
     error 4.487 µW): the caption's number, written in mW, was never matched to the result kept in µW and was rounded
@@ -503,6 +514,17 @@ def test_a_curve_on_top_is_drawn_over_the_others(rt, drawn):
     order = [op[2] for op in ops if op[0] in ("line", "dots") and op[2] in ("000000", "e34948")
              and len(op[1]) > 2]
     assert order and order[-1] == "000000", order
+
+
+def test_markers_on_every_nth_point(rt, drawn):
+    """Ngozi (Q159): marker thinning, a marker on every n-th point while the line runs through them all."""
+    unit_run(rt)
+    datatools.plot_runs(rt, [{"run": "last", "x": "sw.x", "y": "t.k", "where": "g.v == 0", "style": "both",
+                              "marker_every": 3, "color": "black"}])
+    ops, _ = plotting.layout(drawn[-1])
+    dots = [op for op in ops if op[0] == "dots" and op[2] == "000000"]
+    lines_ = [op for op in ops if op[0] == "line" and op[2] == "000000" and len(op[1]) > 2]
+    assert len(dots) == 1 and len(dots[0][1]) == 4 and len(lines_[0][1]) == N, (dots, lines_)
 
 
 @pytest.mark.parametrize("label, plain_", [

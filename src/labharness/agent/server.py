@@ -1514,7 +1514,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         standard error as error bars: a repeated sweep's repeats; several runs, run a list; several columns, y 'a,
         b'), color (blue, red, black... or #hex), marker (o s ^ v d x +), marker_size, open (hollow markers),
         line_width, fit_label (the fit's legend), fit_params (its values in the legend), fit_color (dark by default;
-        'curve' for its curve's), on_top (drawn over the other curves)}]. Several curves
+        'curve' for its curve's), on_top (drawn over the other curves), marker_every (a marker on every n-th
+        point)}]. Several curves
         overlay; x_unit converts x (V to mV, Oe to T as μ0H, °C to K); a label ending in a unit, 'Delay (ps)', is kept
         as given and its axis drawn in that unit (values in another unit need assume_unit for that axis, else it is
         refused); labels take T_{c}, m^{2}, μ0 lowered or raised, and $...$ math ($Q_\\mathrm{i}$); x_log, y_log: log
