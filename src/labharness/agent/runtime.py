@@ -50,8 +50,8 @@ from ..monitor import Monitor, Watch
 from ..notify import Notifier
 from ..plans import Plan, PlanError, load_plan, variables_of, with_names, with_units
 from ..scanlibrary import Library
-from ..scanqueue import (KINDS, RAN_ALONE, Item, ScanQueue, ScriptItem, given_name, load_named, load_script_item,
-                         load_step, parse_item, save_named, saved_queues)
+from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, alone_tag, by_person, given_name, load_named,
+                         load_script_item, load_step, parse_item, ran_alone, save_named, saved_queues)
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
 from ..reports.pdf import unshown
 from ..reports.pptx import every_run
@@ -313,7 +313,8 @@ def _queue_words(e: Dict[str, Any]) -> str:
     if kind == "queue_add":
         return "added%s to the queue%s%s" % (named, " as #%s" % e["position"] if e.get("position") else "",
                                              ", pausing after it" if e.get("then_pause") else
-                                             ", to run on its own (Run)" if e.get("alone") else "")
+                                             ", to run on its own (%s)" % ("Run" if by_person(e.get("by")) else
+                                                                           "run_script") if e.get("alone") else "")
     if kind == "queue_start":
         n = e.get("items") or 0
         return "started the queue: %d item%s%s" % (n, "" if n == 1 else "s", ", ~%s" % _dur(float(e["expected_s"]))
@@ -7030,7 +7031,7 @@ class LabRuntime:
     def _queue_window(waiting: List[Item]) -> List[Item]:
         """The waiting items one start of the queue runs: up to the first marked then_pause, where it pauses, or
         a person's Run (alone), which runs on its own."""
-        stop = next((k for k, i in enumerate(waiting) if i.then_pause or i.alone), None)
+        stop = next((k for k, i in enumerate(waiting) if i.stops_after()), None)
         return waiting if stop is None else waiting[:stop + 1]
 
     def _queue_checked(self, items: List[Item]) -> List[str]:
@@ -7164,7 +7165,7 @@ class LabRuntime:
                 self.queue.state, self.queue.reason = "running", ""
                 self.queue.save()
                 # a start with a pause point (Run and Run again make one) is for these items alone, by id
-                self._queue_only = [i.id for i in items] if items[-1].then_pause or items[-1].alone else None
+                self._queue_only = [i.id for i in items] if items[-1].stops_after() else None
                 self._queue_thread = threading.Thread(
                     target=self._queue_guarded, args=(got["grants"], by, {i.id: i.text for i in items},
                                                       self._queue_only),
@@ -7266,13 +7267,15 @@ class LabRuntime:
         if lines or starting or running or every or pre:   # an on_abort's alone, too: never granted unshown
             going_on = ["If an item fails, the queue goes on to the next (on a failure: continue); a stop, a "
                         "guard trip or an interlock still pauses it"] if self.queue.on_error == "continue" else []
-            # a person's Run (alone) runs only what it was pressed for: said as that, never as a pause they asked for
+            # a person's Run (alone) runs only what it was pressed for: said as that, never as a pause they asked for;
+            # the AI's run_script in the background runs on its own too, said as its own (alone_tag)
             run_alone = items[-1].alone and not items[-1].then_pause
             later = len(self.queue.waiting()) > len(items)
+            tag = alone_tag(items[-1])
             pause = ["The queue pauses after %s" % self._item_line(len(items), items[-1])] \
-                if items[-1].then_pause else ["A Run: only %s; the items after %s wait for Start" % (
-                    "this runs" if len(items) == 1 else "these run", "it" if len(items) == 1 else "them")] \
-                if run_alone and later else []
+                if items[-1].then_pause else ["%s%s: only %s; the items after %s wait for Start" % (
+                    tag[0].upper(), tag[1:], "this runs" if len(items) == 1 else "these run",
+                    "it" if len(items) == 1 else "them")] if run_alone and later else []
             first = ["These were added to the queue, or changed, after it was approved: it waits for your answer "
                      "before them"] if again else []
             # what an open alarm takes from it (gate.alarm_open), said: a stall's took the night's set points from an
@@ -7282,8 +7285,10 @@ class LabRuntime:
                                       + forecast.closing() + going_on + scripts + pause
                                       + self._dry_run_note("\n".join(item.text for item in items)) + alarms + [
                 "This approval covers %s; anything outside these ranges asks again." % (
-                    ("what this Run runs" if run_alone else "every item now waiting up to there") if pause else
-                    "every item now waiting")], fixes=forecast.fixes())
+                    (("what this Run runs" if by_person(items[-1].by) else "only what %s started on its own "
+                      "(run_script)" % actor_text(items[-1].by)) if run_alone else
+                     "every item now waiting up to there") if pause else "every item now waiting")],
+                fixes=forecast.fixes())
             covered = False
             # asked by whoever started it, or the queue they started: a person's Run in the portal once read "asked
             # by agent" in the run's report (Jordan, 2026-12-22). Only the record's by: every check is as before
@@ -7539,10 +7544,11 @@ class LabRuntime:
                 if item is None:
                     if q.state == "running" and only is not None and q.next_waiting() is not None:
                         # the items it was started for are done; nobody started the rest, so they wait: said as a
-                        # Run's (alone), never "as asked" of a pause nobody asked for (Jordan, W005)
+                        # Run's (alone), never "as asked" of a pause nobody asked for (Jordan, W005); the AI's
+                        # run_script as its own, never as a Run (ran_alone)
                         mark = next((i for i in q.items if i.id == only[-1]), None)
                         q.state, q.reason = "paused", (
-                            RAN_ALONE % self._started_for(only, ran=True) if mark is not None and mark.alone
+                            ran_alone(self._started_for(only, ran=True), mark) if mark is not None and mark.alone
                             and not mark.then_pause else "paused after %s, as asked" % self._started_for(only, ran=True))
                     elif q.state == "running":
                         q.state, q.reason = "idle", "finished"

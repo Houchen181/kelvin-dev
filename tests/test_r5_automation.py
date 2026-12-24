@@ -174,6 +174,52 @@ def test_a_runs_card_says_it_runs_alone_not_that_it_pauses(tmp_path):
     assert items[-1].startswith("This approval covers what this Run runs;"), items
 
 
+def test_the_ais_run_script_in_the_background_is_never_said_as_a_persons_run(tmp_path, folder):
+    """The review of 0.3.63 (W005's sibling): with a person's plan waiting, the agent's run_script(background=True) ran
+    on its own as a Run does, and the queue said 'stopped after simple.py, which you ran with Run', its card 'A Run:
+    only this runs' and 'what this Run runs', queue_show 'a Run'. Nobody pressed Run: each says it as the AI's."""
+    write(folder, "simple.py", SIMPLE)
+    night = Night(5)
+    rt = night_runtime(tmp_path, folder, night)
+    rt.queue_add(PLAN.format(name="my_first_IV"), by="human")
+    said = rt.run_script("simple.py", background=True)
+    assert said.startswith("queue started"), said
+    finish(rt)
+    item = next(i for i in rt.queue.items if i.name == "simple.py")
+    assert item.status == "done" and item.alone, (item.status, item.message)
+    card = night.requests[0].items
+    assert "A run on its own by Kelvin's AI (run_script): only this runs; the items after it wait for Start" in card, \
+        card
+    assert not any("A Run" in i or "this Run" in i for i in card), card
+    assert card[-1].startswith("This approval covers only what Kelvin's AI started on its own (run_script);"), card
+    assert rt.queue.reason == scanqueue.ran_alone("simple.py", item), rt.queue.reason
+    assert "which you ran with Run" not in rt.queue.reason and "Kelvin's AI ran on its own" in rt.queue.reason
+    assert "which you ran with Run" not in rt.queue.last["lines"][0], rt.queue.last["lines"]
+    assert "a Run" not in rt.queue_show(), rt.queue_show()
+
+
+def test_a_runs_stop_is_shown_where_a_pause_after_is_and_its_switch_takes_it_away(tmp_path):
+    """The review of 0.3.63: the portal read then_pause alone, so a Run's item left waiting next in line (Run pressed
+    while the queue was pausing, or running another Run) showed no stop mark and its Pause after switch read off; Start
+    then stopped after it. The queue's view says why a start stops after each item (stop_mark), which the Sequence's
+    mark and switch and the Runs panel read; the switch turned off takes the Run's stop away."""
+    from pathlib import Path
+    rt = virtual(tmp_path, [True])
+    run = rt.queue.add("step: first\nwait: 1", None, "", "human (portal)", alone=True)
+    rt.queue_add("step: second\nwait: 1", by="human")
+    marks = {i["name"]: i["stops_after"] for i in rt.queue.view()["items"]}
+    assert marks == {"first": "A Run: the queue stops after it, the items after it waiting for Start", "second": ""}
+    rt.queue.set_then_pause(run.id, False)
+    assert [i["stops_after"] for i in rt.queue.view()["items"]] == ["", ""]
+    assert rt.queue_start().startswith("queue started")
+    finish(rt)
+    assert [i.status for i in rt.queue.items] == ["done", "done"] and rt.queue.reason == "finished"
+    static = Path(scanqueue.__file__).parent / "web" / "static"
+    seq, app = (static / "seq.js").read_text(encoding="utf-8"), (static / "app.js").read_text(encoding="utf-8")
+    assert '"aria-checked": String(!!it.stops_after)' in seq and "it.stops_after && !FINISHED.has(it.status)" in seq
+    assert "if (i.stops_after && i.status === \"waiting\")" in app
+
+
 def test_a_person_s_pause_after_is_still_said_as_asked(tmp_path):
     """A person's own Pause after (then_pause) is what 'as asked' means: unchanged."""
     rt = virtual(tmp_path, [True])

@@ -257,6 +257,11 @@ class Item:
     def view(self) -> Dict[str, Any]:
         return asdict(self)
 
+    def stops_after(self) -> bool:
+        """Whether a start of the queue ends after this item: a person's Pause after, or a run on its own (stop_mark
+        says why, in words)."""
+        return self.then_pause or self.alone
+
     def whose(self) -> Dict[str, Any]:
         """Whose work it is, as its runs are filed (LabRuntime.attribution)."""
         return {"project": self.project, "chat": self.chat, "incognito": self.incognito, "unshared": self.unshared,
@@ -698,7 +703,9 @@ class ScanQueue:
             starting = next((i for i in self.items if i.id == self.starting and i.status == "waiting"), None)
             return {"state": self.state, "reason": self.reason, "reason_said": reason_said(self.reason),
                     "on_error": self.on_error, "name": self.name,
-                    "items": [dict(i.view(), status="starting") if i is starting else i.view() for i in self.items],
+                    # each with why a start ends after it (stop_mark), which the portal's marks and switch read
+                    "items": [dict(i.view(), stops_after=stop_mark(i), **({"status": "starting"} if i is starting
+                                                                            else {})) for i in self.items],
                     "running": running.id if running else None, "starting": starting.id if starting else None,
                     "waiting": sum(1 for i in self.items if i.status == "waiting" and i is not starting),
                     "changed": self.changed, "last": self.last}
@@ -801,8 +808,8 @@ class ScanQueue:
                 continue
             extra = (" → run %s" % i.run_id if i.run_id else "") + (": %s" % i.message if i.message else "") + (
                 "; the queue pauses after it" if i.then_pause and i.status in ("waiting", "running") else
-                "; a Run: it runs on its own, the items after it wait for Start" if i.alone and i.status in (
-                    "waiting", "running") else "")
+                "; %s: it runs on its own, the items after it wait for Start" % alone_tag(i) if i.alone and i.status
+                in ("waiting", "running") else "")
             lines.append("%d. [%s] %s %s%s%s" % (n, status, i.kind, i.name, " (%s)" % i.note if i.note else "", extra))
         if not self.items:
             lines.append("(empty: add plans, steps or scripts with queue_add)")
@@ -833,6 +840,45 @@ def _span(seconds: float) -> str:
 RAN_ALONE_HEAD = "stopped after "
 RAN_ALONE = RAN_ALONE_HEAD + "%s, which you ran with Run: a Run runs only what it was pressed for, so the items after " \
                              "it wait for Start"
+
+
+def by_person(by: Any) -> bool:
+    """Whether a record's by is a person's ("human", "human (portal)", "human (python)"), not Kelvin's AI's."""
+    return str(by or "").startswith("human")
+
+
+def alone_tag(item: Item) -> str:
+    """Who ran an item on its own (Item.alone), for its marks and cards: "a Run", a person's, or Kelvin's AI's
+    run_script in the background, which runs on its own as a Run does (queue_run_now): the queue once said "which you
+    ran with Run" and "A Run: only this runs" of the AI's, nobody having pressed Run (review of 0.3.63)."""
+    if by_person(item.by):
+        return "a Run"
+    from .agent.approval import actor_text
+    return "a run on its own by %s (run_script)" % actor_text(item.by)
+
+
+def ran_alone(name: str, item: Item) -> str:
+    """The queue's reason once it stopped after an item run on its own (alone_tag): RAN_ALONE for a person's Run."""
+    if by_person(item.by):
+        return RAN_ALONE % name
+    from .agent.approval import actor_text
+    return RAN_ALONE_HEAD + "%s, which %s ran on its own (run_script): it runs only what it was started for, so the " \
+                            "items after it wait for Start" % (name, actor_text(item.by))
+
+
+def stop_mark(item: Item) -> str:
+    """Why a start of the queue ends after this item, in words; "" when it goes on. A person's Pause after
+    (then_pause), else a run on its own (alone): the one fact a start's window (LabRuntime._queue_window) keeps to and
+    the portal's mark and Pause after switch show. They read then_pause alone: a Run's item waiting next in line was
+    shown unmarked, its switch off, and Start then stopped after it (review of 0.3.63)."""
+    if not item.stops_after():
+        return ""
+    if item.then_pause:
+        return "The queue pauses after this item"
+    if item.alone:
+        tag = alone_tag(item)
+        return "%s%s: the queue stops after it, the items after it waiting for Start" % (tag[0].upper(), tag[1:])
+    return ""
 
 
 def reason_said(reason: str) -> str:

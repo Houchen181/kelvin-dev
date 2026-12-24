@@ -734,7 +734,7 @@
     }
   }
   function cardSig(it, i, look) {
-    return JSON.stringify([i, it.status, it.name, it.summary, it.note, it.message, it.then_pause, it.text, it.params,
+    return JSON.stringify([i, it.status, it.name, it.summary, it.note, it.message, it.stops_after, it.text, it.params,
       it.settable, it.notes, it.started, it.wait, it.set, it.problem, look.name, look.kind, look.color, look.entry && look.entry.settable,
       look.entry && look.entry.id, SEQ.edit.has(it.id), SEQ.confirm.has(it.id)]);
   }
@@ -845,8 +845,10 @@
       h("span", { class: "seq-grip", "aria-hidden": "true" }, ico("grip", true)),
       h("span", { class: "seq-num" }, String(i + 1)),
       h("span", { class: "seq-title", title: look.name }, look.name),
-      it.then_pause && !FINISHED.has(it.status)
-        ? h("span", { class: "seq-flag", title: "Pause after", "aria-label": "Pause after" }, ico("hold")) : null,
+      // where a start stops: a person's Pause after, or a Run's (the server's words, scanqueue.stop_mark): a Run's
+      // block once showed no mark, and Start then stopped after it
+      it.stops_after && !FINISHED.has(it.status)
+        ? h("span", { class: "seq-flag", title: it.stops_after, "aria-label": it.then_pause ? "Pause after" : it.stops_after }, ico("hold")) : null,
       chip ? h("span", { class: "chip " + chip[1] }, chip[0]) : null);
     // the second line: what it runs; a failed block's reason, or a script whose file is gone, in its place
     const sub = summaryOf(it, look), what = [sub, it.note].filter(Boolean).join(" · ");
@@ -1052,8 +1054,9 @@
     // Pause after: the one switch (app.css .switch). It turns at once, busy while the server answers. Refused, its why
     // is kept for the block (SEQ.refused) and op draws every block again from the server's state, this switch with it
     // and the why under it; the turn back here is for a block not drawn again yet (the Sequence out of sight, a drag,
-    // a field in it being typed in), which shows the why when it is drawn. A press takes the last why away
-    const sw = h("button", { class: "switch", type: "button", role: "switch", "aria-checked": String(!!it.then_pause),
+    // a field in it being typed in), which shows the why when it is drawn. A press takes the last why away. On while
+    // a start stops after it, a Run's stop too (stops_after): off, the next Start goes on past it
+    const sw = h("button", { class: "switch", type: "button", role: "switch", "aria-checked": String(!!it.stops_after),
                              "aria-label": "Pause after", "data-k": "then-pause" }, h("span", { "aria-hidden": "true" }));
     sw.addEventListener("click", (e) => {
       e.stopPropagation();

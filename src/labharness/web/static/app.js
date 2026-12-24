@@ -6290,7 +6290,8 @@
     const st = Q_ACTIVE.has(i.status) ? h("span", { class: "spinner" }) : i.status === "done" ? icon("check")
       : ["failed", "stopped"].includes(i.status) ? icon("warn") : h("span", { class: "muted" }, "·");
     const sub = [h("span", { class: "q-status" }, Q_STATUS[i.status] || i.status)];
-    if (i.then_pause && i.status === "waiting") sub.push(h("span", { title: "The queue pauses after this item" }, "then pauses "));
+    if (i.stops_after && i.status === "waiting")   // a Run's stop too (scanqueue.stop_mark), not only a Pause after
+      sub.push(h("span", { title: i.stops_after }, i.then_pause ? "then pauses " : "runs on its own "));
     if (i.note) sub.push(h("span", {}, i.note + " "));
     if (i.message) sub.push(h("span", {}, "— " + i.message));
     const on = QUEUE.sel === i.id;
