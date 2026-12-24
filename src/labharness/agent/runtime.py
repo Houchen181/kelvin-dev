@@ -3548,17 +3548,20 @@ class LabRuntime:
         def label(s: Dict[str, Any]) -> str:   # a reading its chain names by its name: "lockin.X [peak]: height 8.72
             # kΩ" mixed the raw column with the converted unit (Mei)
             return (s.get("name") or s["y"]) + (" (" + s["group"] + ")" if s.get("group") else "")
+
+        def why(s: Dict[str, Any]) -> List[str]:   # a row the model asked for doesn't describe says why (Priya)
+            return [str(s["why"])] if s.get("kind") == "no fit" and s.get("why") else []
         for s in shown:
-            lines.append("%s [%s]: %s" % (label(s), s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
-                                                                        for r in s["results"][:5])))
+            lines.append("%s [%s]: %s" % (label(s), s["kind"], "; ".join(why(s) + ["%s %s" % (r["name"], r["value"])
+                                                                                  for r in s["results"][:5]])))
         more = [s for s in told if not any(s is t for t in shown)]
         if more and kept:
             lines.append("… and %d more rows (query_runs lists each row's results)" % len(more))
         elif more:
             lines.append("… and %d more rows of this analysis (query_runs lists the run's own, not these):" % len(more))
             for s in more[:24]:
-                lines.append("  %s [%s]: %s" % (label(s), s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
-                                                                             for r in s["results"][:2])))
+                lines.append("  %s [%s]: %s" % (label(s), s["kind"], "; ".join(why(s) + ["%s %s" % (
+                    r["name"], r["value"]) for r in s["results"][:2]])))
             if len(more) > 24:
                 lines.append("  … and %d more (column: one column at a time)" % (len(more) - 24))
         return lines
@@ -3619,6 +3622,12 @@ class LabRuntime:
                      meta.get("chain"), [m["key"] for m in cols["measures"]] + list(read), set_values)
         if unlit:
             meta = dict(meta, dark=unlit)
+        if not meta.get("imported"):   # how far the lab lets its sweep go: a next step never past a watch or interlock
+            from ..analysis import lab_edges
+            edges = lab_edges(self.gate, cols["axes"] + cols.get("set", []), meta.get("setup"),
+                              rec.snapshots.get("start"))
+            if edges:
+                meta = dict(meta, edges=edges)
         if not meta.get("imported"):   # the run of the same measurement before it: did averaging longer help? (context)
             from ..context import previous_run
             folder = self._run_dir(run_id)   # (one this viewer, and every reader of this run, may see)
@@ -3648,10 +3657,15 @@ class LabRuntime:
         except (KeyError, OSError, ValueError) as e:
             return "cannot analyse %s: %s" % (run_id, e)
 
+        # a kept fit of the column, or of an expression of it (an average of its scans): the newest of either, never a
+        # new fit beside one the person just kept (Kenji's avg_exp_irf, fitted again from the bare column)
+        word = re.compile(r"(?<![\w.])%s(?![\w])" % re.escape(column)) if column else None
+
         def newest() -> Optional[Dict[str, Any]]:
             try:
                 return next((f for f in reversed(fitting.stored(folder, with_data=True)) if f.get("model") == model
-                             and not f.get("failed") and (not column or (f.get("spec") or {}).get("y") == column)),
+                             and not f.get("failed") and (not column or (f.get("spec") or {}).get("y") == column or
+                                                          word.search(str((f.get("spec") or {}).get("y") or "")))),
                             None)
             except Exception:   # no h5py, or its fits can't be read now
                 return None

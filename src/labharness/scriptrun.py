@@ -4270,7 +4270,7 @@ class ScriptRun:
             meta["analysis"] = dict(self.stated_analysis)
         if self.rows and report.columns["axes"] and report.columns["measures"]:
             try:
-                from .analysis import analyze_run, dark, guard_columns, guarding
+                from .analysis import analyze_run, dark, guard_columns, guarding, lab_edges
                 # its columns that guard what it drove (its own name for the gate's leakage), kept with the run, with
                 # what each guards (a thermometer is no leakage)
                 which: Dict[str, str] = {}
@@ -4283,8 +4283,18 @@ class ScriptRun:
                 # a lock-in it read whose own output stayed at 0 (Alex's gate_leak.py: "check the wiring")
                 unlit = dark(self.gate, [], {}, getattr(self.rec, "snapshots", {}).get("start"), None,
                              list(self.read_keys) + list(self.got), self.set_values)
+                known: Dict[str, Any] = {"dark": unlit} if unlit else {}
+                # how far the lab lets what it drove go (its next step never past a watch or an interlock), and hands
+                # on the sample (every drive held at safe)
+                edges = lab_edges(self.gate, [{"key": k} for k in sorted(self.touched)], {},
+                                  getattr(self.rec, "snapshots", {}).get("start"))
+                if edges:
+                    known["edges"] = edges
+                if getattr(self.gate.lab, "hands_on", None):
+                    from .words import hands_held
+                    known["hands_on"] = hands_held(self.gate.lab.hands_on)
                 report.analysis = analyze_run(self.rows, report.columns["axes"], report.columns["measures"],
-                                              dict(meta, dark=unlit) if unlit else meta)
+                                              dict(meta, **known))
                 self.rec.set_analysis(report.analysis)
             except Exception as e:
                 report.warnings.append("automatic analysis failed: %s" % e)

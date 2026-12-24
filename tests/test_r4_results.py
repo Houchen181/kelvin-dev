@@ -430,8 +430,9 @@ def test_f041_a_shortened_report_keeps_the_results_and_cuts_read_backs_first(tmp
         assert part.charts[0].reading == "lockin.X" and part.charts[-1].reading == "tc.T_sample", \
             [c.title for c in part.charts]
     text = "\n".join(pdf_pages(report_of(rt, rt.make_report(runs=[a, b], title="R(T)", pages=1))))
-    # each run's result kept; the page's room left over for a read-back at most once (it is cut first)
-    assert text.count("lockin.X vs tc.setpoint") == 2 and text.count("tc.T_sample vs tc.setpoint") <= 1, text[:2000]
+    # each run's result kept (told against the temperature measured since 0.3.63: Wei, F157); the page's room left
+    # over for a read-back at most once (it is cut first)
+    assert text.count("lockin.X vs tc.T_sample") == 2 and text.count("tc.T_sample vs tc.setpoint") <= 1, text[:2000]
 
 
 DECAY = "delay_ps,longname_scan1,longname_scan2,longname_scan3\n" + "\n".join(

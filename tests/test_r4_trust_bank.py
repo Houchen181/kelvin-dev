@@ -244,7 +244,10 @@ def test_a_resonance_no_resonator_shape_follows_gets_no_gaussian_and_no_q(seed):
     a = analyze_run(trace("gaussian", seed), [], [S21], DONE)
     s = a["series"][0]
     assert (s.get("fit") or {}).get("model") != "gaussian" and "gaussian" not in a["assessment"], s["summary"]
-    assert not any(r["name"].startswith("Q") for r in s["results"]), s["results"]
+    # no shape's Q; since 0.3.63 the loaded Q of its half-power points (no shape's: 4 GHz over its 1 MHz there)
+    assert not any(r["name"].startswith("Q") and "half-power" not in r["name"] for r in s["results"]), s["results"]
+    q = next((r for r in s["results"] if r["name"].startswith("Q")), None)
+    assert q is None or q["num"] == pytest.approx(4000, abs=4 * q["err"] + 80), q
     assert s["kind"] == "peak" and s["params"]["center"][0] == pytest.approx(4e9, abs=2e4), s["summary"]
 
 # ------------------------------------------------------------------ Rabi, with pulses that act late; T1

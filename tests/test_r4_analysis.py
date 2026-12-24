@@ -408,7 +408,9 @@ def test_an_imported_resonator_in_db_is_never_a_gaussian():
                         {"status": "done", "imported": ["res.csv"]})
         s = series(a, "vna.s21")
         assert (s.get("fit") or {}).get("model") != "gaussian" and "gaussian" not in s["summary"], s["summary"]
-        assert not any(r["name"].startswith("Q") for r in s["results"]), s["results"]
+        # no shape's Q; since 0.3.63 one from the half-power points, which need no shape, at most
+        assert not any(r["name"].startswith("Q") and "half-power" not in r["name"] for r in s["results"]), \
+            s["results"]
         assert s["kind"] == "peak" and s["params"]["center"][0] == pytest.approx(4e9, abs=2e4), s["summary"]
     assert analyze_run(rows, [{"key": "f", "unit": "Hz", "kind": "imported"}], cols[:1],
                        {"status": "done", "imported": ["res.csv"]})["recipe"] == "resonator"
