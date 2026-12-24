@@ -17,7 +17,7 @@ import difflib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 from .cards import CONNECTION_KEYS, Card, CardError, CardRegistry, ParamSpec, num
 from .conditions import Condition, parse_condition, typed
@@ -38,10 +38,35 @@ TOP_KEYS = ("lab", "instruments", "interlocks", "safe_actions", "watch", "auto_f
 # instrument's drives again: once a person says Got it to its alarm (the default, decided by the lab's owner
 # 2026-12-23), or never while the same sample is in (a trip of its own drive on it)
 AUTO_AFTER_TRIP = ("acknowledged", "never")
+# who may unlock Hands on the sample without the lab owner's PIN (decided by the lab's owner, 2026-12-23): the person
+# who locked it (locker, the default), or nobody (owner: the PIN always); and who may open the portal's Terminal, whose
+# shell runs past the gate and the roles: operators and the owner (the default), or everyone, trainees too
+HANDS_UNLOCK = ("locker", "owner")
+TERMINAL = ("operators", "everyone")
+TOP_KEYS = TOP_KEYS + ("hands_unlock", "terminal")
 ENTRY_KEYS = ("card", "address", "trust", "limits", "rates", "guards", "auto", "connection", "vars", "added_by")
 INTERLOCK_KEYS = ("drive", "require")
 WATCH_KEYS = ("read", "above", "below", "for", "every", "then", "stop_run", "note")
 GUARD_KEYS = ("read", "max_abs", "on_trip")
+
+
+def watch_stops(w: Dict[str, Any], driven: Optional[Iterable[str]]) -> bool:
+    """Whether a lab watch stops work that drives these instruments: `stop_run: true` stops every run; a scope (the
+    instruments its then: acts on, `stop_run: drives`, or named) only a run that drives one of them; driven None
+    (not known) as if it did. A laser's watch on the sample's temperature stopped a visitor's 20-50 K R(T) that never
+    touched the laser (Hana, 2026-12-23)."""
+    s = w.get("stop_run")
+    if isinstance(s, (list, tuple)):
+        return driven is None or bool(set(s) & set(driven))
+    return bool(s)
+
+
+def watch_scope_said(w: Dict[str, Any]) -> str:
+    """What a lab watch stops, in words: "the run", "a run that drives laser", or ""."""
+    s = w.get("stop_run")
+    if isinstance(s, (list, tuple)):
+        return "a run that drives %s" % " or ".join(s)
+    return "the run" if s else ""
 
 
 def unknown_key(key: Any, known: Tuple[str, ...], where: str) -> str:
@@ -144,6 +169,8 @@ class LabConfig:
     observe_only: bool = False   # older auto-setup labs: every instrument counts as added by Kelvin (see added_by)
     names: Dict[str, str] = field(default_factory=dict)   # the lab's own names for settings and readings (names:)
     auto_after_trip: str = AUTO_AFTER_TRIP[0]   # AUTO_AFTER_TRIP
+    hands_unlock: str = HANDS_UNLOCK[0]   # HANDS_UNLOCK: who unlocks Hands on the sample without the PIN
+    terminal: str = TERMINAL[0]           # TERMINAL: who may open the portal's Terminal
 
     def unreviewed(self) -> List[str]:
         """Real instruments whose limits no person has reviewed: Kelvin added them (or set up the whole lab)."""
@@ -403,9 +430,26 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
                 continue
             instr, _, param = str(key).partition(".")
             then.append((instr, param, v))
+        # stop_run: true (every run), false, or a scope: drives (the instruments its then: acts on) or instruments by
+        # name, whose runs alone it stops (watch_stops)
+        stop: Any = w.get("stop_run", bool(then))
+        if isinstance(stop, str) and stop.strip().lower() == "drives":
+            stop = sorted({i for i, _, _ in then})
+            if not stop:
+                err(path + ".stop_run", "drives stops the runs that drive what its then: switches off; it has no then:")
+        elif isinstance(stop, (str, list)):
+            names = [stop] if isinstance(stop, str) else stop
+            stray = [str(n) for n in names if str(n) not in cards]
+            if stray or not names:
+                err(path + ".stop_run", "true, false, drives, or instruments of this lab (%s isn't one)"
+                    % ", ".join(stray) if stray else "a scope names one instrument at least")
+            stop = sorted({str(n) for n in names})
+        elif not isinstance(stop, bool):
+            err(path + ".stop_run", "true, false, drives, or instruments of this lab")
+            stop = True
         watches.append({"read": str(w["read"]), "above": nums.get("above"), "below": nums.get("below"),
                         "for": nums.get("for", 0.0), "every": nums.get("every", 10.0), "then": then,
-                        "stop_run": bool(w.get("stop_run", bool(then))), "note": str(w.get("note") or "")})
+                        "stop_run": stop, "note": str(w.get("note") or "")})
 
     fraction = data.get("auto_fraction", AUTO_FRACTION)
     if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not 0 <= fraction <= 1:
@@ -444,10 +488,20 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
         else:
             names[alias] = key
 
+    people = {}   # who may lift Hands on the sample, and open the Terminal (HANDS_UNLOCK, TERMINAL)
+    for key, allowed in (("hands_unlock", HANDS_UNLOCK), ("terminal", TERMINAL)):
+        value = str(data.get(key) or allowed[0]).strip().lower()
+        if value not in allowed:
+            err(key, "must be %s" % " or ".join(allowed))
+            value = allowed[-1] if key == "hands_unlock" else allowed[0]   # the narrower, while it is wrong
+        people[key] = value
+
     if errors:
         raise ConfigError(src, errors)
-    return LabConfig(str(data.get("lab", "Lab")), instruments, interlocks, safe_actions, src, float(fraction), watches,
-                     observe, names, after_trip)
+    cfg = LabConfig(str(data.get("lab", "Lab")), instruments, interlocks, safe_actions, src, float(fraction), watches,
+                    observe, names, after_trip)
+    cfg.hands_unlock, cfg.terminal = people["hands_unlock"], people["terminal"]
+    return cfg
 
 
 def same_setup(a: LabConfig, b: LabConfig) -> bool:

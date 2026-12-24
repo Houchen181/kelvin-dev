@@ -142,13 +142,15 @@ def own_chain(lab: Any, measured: Iterable[str], chain: Any = None) -> Any:
     return chain
 
 
-def rehearse_watches(engine: "RunEngine") -> None:
+def rehearse_watches(engine: "RunEngine", drives: Optional[Iterable[str]] = None) -> None:
     """The lab config's watches that stop runs, on a rehearsal (a plan's dry run, a queue's): no monitor runs on
     the simulated lab, so a dry run went on to 25 K past the 20 K where its own card said the lab watch stops the run
     (Ngozi, 2026-12-23). At each of the rehearsal's points, a watch whose reading is out of its range, for its hold
-    since the point before, stops it as the monitor stops the run, saying so, and sends its drives to safe."""
+    since the point before, stops it as the monitor stops the run, saying so, and sends its drives to safe. drives:
+    the instruments the rehearsed work drives, for a watch scoped to some (labconfig.watch_stops); None: not known."""
+    from .labconfig import watch_stops
     lab, gate = engine.lab, engine.gate
-    watches = [w for w in lab.config.watches if w.get("stop_run")]
+    watches = [w for w in lab.config.watches if watch_stops(w, drives)]
     if not watches:
         return
     since: Dict[int, float] = {}
@@ -1151,8 +1153,9 @@ class RunEngine:
                 need(lab, out, w["read"], "the lab watch on it brings %s to safe, on %s, which it drives (%s)" % (
                     there, there.split(".")[0], driven[there.split(".")[0]]))
         if driving:
+            from .labconfig import watch_stops
             for w in watches:
-                if w["stop_run"]:
+                if watch_stops(w, driven):   # one scoped to other instruments' runs doesn't stop this one
                     need(lab, out, w["read"], "the lab watch on it stops the run (%s)" % watch_edge(lab, w))
         return out
 
@@ -1303,7 +1306,11 @@ class RunEngine:
         gate = SafetyGate(twin, approver, EventLog(None, twin.clock), envelope=self.gate.envelope, operator="dry-run")
         engine = RunEngine(gate, RunStore(None))
         engine.analyze = False  # the twin's numbers are not the sample's
-        rehearse_watches(engine)   # the lab's watches act on the rehearsal as on the run (its card says where)
+        try:   # the instruments it drives, for a lab watch scoped to the runs that drive its own
+            drives: Optional[set] = {k.split(".")[0] for k in self.drive_values(plan)}
+        except Exception:
+            drives = None
+        rehearse_watches(engine, drives)   # the lab's watches act on the rehearsal as on the run (its card says where)
         report = engine.run(plan, dry_run=False)
         report.would_ask = [str(r) for r in approver.requests]
         report.message = "dry run: " + report.message

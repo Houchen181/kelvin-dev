@@ -422,6 +422,11 @@ def _watch_rule(w: Dict[str, Any]) -> str:
         parts.append("then " + ", ".join("%s → %s" % (k, v) for k, v in sorted(then.items())))
     if w.get("stop_run") is False and then:
         parts.append("without stopping the run")
+    elif isinstance(w.get("stop_run"), (str, list)):   # scoped (labconfig.watch_stops)
+        scope = w["stop_run"]
+        parts.append("stopping only a run that drives %s" % (
+            "what it switches off" if scope == "drives" else " or ".join(map(str, scope if isinstance(scope, list)
+                                                                              else [scope]))))
     return " ".join(parts)
 
 
@@ -553,6 +558,16 @@ def lab_changes(old_text: Optional[str], new_text: Optional[str], unit_of: UnitO
         out.append(_change("observe_only taken out: the instruments Kelvin set up count as reviewed", True))
     elif observe and old.get("observe_only") is not True:
         out.append(_change("observe_only: every instrument counts as added by Kelvin (each output change asks)"))
+    # who may lift Hands on the sample and who may open the Terminal (labconfig.HANDS_UNLOCK, TERMINAL)
+    ha, hb = str(old.get("hands_unlock") or "locker"), str(new.get("hands_unlock") or "locker")
+    if ha != hb:
+        out.append(_change("Hands on the sample unlocks %s" % ("by whoever locked it, or with the owner's PIN"
+                                                               if hb == "locker" else "only with the owner's PIN"),
+                           hb == "locker"))
+    xa, xb = str(old.get("terminal") or "operators"), str(new.get("terminal") or "operators")
+    if xa != xb:
+        out.append(_change("the portal's Terminal is %s" % ("everyone's, trainees too" if xb == "everyone" else
+                                                            "for operators and the owner"), xb == "everyone"))
     if not out and old_text is not None and old_text != new_text:
         out.append(_change("only comments or layout changed"))
     return out
