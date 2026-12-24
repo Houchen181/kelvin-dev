@@ -970,7 +970,8 @@ def test_the_experiment_guide_says_who_switches_the_collection_on(tmp_path):
     finally:
         rt.close_instruments(5)
     assert "A person switches it on in the portal: Settings → Instruments → Use the collection" in said
-    assert "kelvin_help has how spin experiments run" in said
+    # since 0.3.64 what kelvin_help has for the very query (test_r6_words): here, the spin experiments' passage
+    assert "Meanwhile kelvin_help has [instruments.md › Instruments › Spin experiments (NV centers)]" in said, said
 
 
 def test_the_card_search_says_who_switches_the_collection_on_too(tmp_path):

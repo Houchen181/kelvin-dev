@@ -242,13 +242,28 @@ def _same(question: str) -> Dict[str, str]:
     return {w: t for w, t in SAME.items() if WHEN.get(w, None) is None or WHEN[w] in about}
 
 
+def _amounts(question: str) -> Set[str]:
+    """In a question of who may (KINDS), the words that say how much, never who: its numbers and the unit right after
+    one ("-90 dBm", "from 50 mW to 60 mW"). A rare number or unit in a long passage outweighed what was asked: "Can I as
+    an operator lower the VNA power limit below -90 dBm, or who has to do it?" led with a card's anecdote that quotes
+    -90 dBm, not who may (Priya, F133). In any other question a number may be what it is about ("raise the
+    temperature to 300 K slowly" is a ramp's example), and counts as asked."""
+    if "who" not in _kinds(question):
+        return set()
+    q = str(question or "").lower()
+    out = {w for w in _WORD.findall(q) if w.isdigit()}
+    out.update(m.group(1) for m in re.finditer(r"\d\s*([a-zµ]{1,4})\b", q))
+    return out
+
+
 def _weights(question: str, names: Iterable[str] = ()) -> Dict[str, float]:
     """What the question is about, each stemmed word with its weight: 1, the documentation's word for one of people's
     (SAME) too, and NAMED for one of the lab's instrument names (names) when the question has other words: kelvin_help
     sends it to describe_instrument for that instrument's own rules first, and the documentation says how a rule works
-    whatever the instrument. Its "laser" led every laser question to the NV passage (Lucas, F053; Kenji, F275)."""
+    whatever the instrument. Its "laser" led every laser question to the NV passage (Lucas, F053; Kenji, F275). A
+    number and its unit (_amounts) count NAMED too: they say how much of what is asked."""
     words = [w for w in _WORD.findall(str(question or "").lower()) if len(w) > 1 and w not in _STOP]
-    lab = set(_names_in(question, names))
+    lab = set(_names_in(question, names)) | _amounts(question)
     same = _same(question)
     out: Dict[str, float] = {}
     for w in words:
@@ -289,11 +304,17 @@ ASKS: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("safety.md", "Who may widen the lab"): ("who may widen the lab", "can a student widen a limit"),
     ("safety.md", "Lab roles"): (
         "what can a trainee do", "what may a student do and what needs an operator or the owner",
-        "who confirms a trainee's yes", "make a student a trainee"),
+        "who confirms a trainee's yes", "make a student a trainee", "who may change a device's protection"),
     ("safety.md", "Interlocks are enforced, not only checked"): (
         "what happens if the sample warms while the magnet is at field", "what happens when an interlock fails",
         "does the field ramp down or hold when the interlock fails",
-        "what happens if the temperature goes above the interlock's limit during my sweep"),
+        "what happens if the temperature goes above the interlock's limit during my sweep",
+        "when an interlock trips or breaks, does the monitor bring the drive to safe"),
+    ("safety.md", "What happens when"): (
+        "what happens on Stop, on an interlock trip and on a guard trip", "what Kelvin does when an alarm goes off",
+        "what happens if nobody answers a card", "one page of what happens on Stop, Bring to safe and Hands on"),
+    ("safety.md", "Each device's own limits"): (
+        "how do I protect a mounted device so its gate can't be blown", "protect my device's gate"),
     ("safety.md", "How Kelvin tells you"): (
         "how do I get alarms on my phone overnight", "notifications by email or push"),
     ("safety.md", "After an alarm, a person looks first"): (
@@ -313,9 +334,27 @@ ASKS: Dict[Tuple[str, str], Tuple[str, ...]] = {
         "fit a graphene gate sweep for the mobility and what the graphene model needs",
         "fit a saturation curve of counts against laser power", "fit a resonator for Qi and Qc"),
     ("data.md", "What it is"): ("write my own script with from kelvin import lab, record",),
+    ("data.md", "The script API"): (
+        "what functions does the kelvin module have for my own script", "record a whole trace from my own script",
+        "how are a script's columns and units recorded", "kelvin script API: lab.get, lab.set, record, trace, columns, "
+        "live, action"),
+    ("data.md", "Excitation heating"): (
+        "does the excitation current heat my sample", "electron heating from the lock-in's excitation"),
     ("agents.md", "Running the server"): ("connect over MCP while the Kelvin app is running",),
+    ("agents.md", "Approve or decline"): (
+        "who approves an MCP agent's cards and drive changes", "does the MCP approval page need the owner's PIN",
+        "who answers the approval cards of an agent over MCP"),
     ("quickstart.md", "Your first week as a trainee"): (
         "first week in the lab as a new student", "I am a trainee: what may I do on my own"),
+    ("quickstart.md", "A scan from the page"): (
+        "how do I start a scan", "start a sweep from the page", "run a scan without the chat",
+        "where is the scan editor: new scan"),
+    ("quickstart.md", "A first gate sweep with a lock-in"): (
+        "find the Dirac point of my graphene device", "what does my gate sweep's peak mean"),
+    ("instruments.md", "Example plans"): (
+        "an example plan to start from for a spin experiment", "a plan template for each pulse protocol"),
+    ("instruments.md", "Photon correlations (g2)"): (
+        "measure g2 with a Hanbury Brown and Twiss setup", "photon antibunching of a single emitter"),
 }
 
 
@@ -976,6 +1015,38 @@ def whole(ref: str, people: bool = False) -> Optional[Dict[str, Any]]:
     return dict(got, line="", also=[], see_also=[])
 
 
+def slug(heading: str) -> str:
+    """A heading's anchor as GitHub writes it, and the documentation's links name it: "The lab owner's PIN" is
+    the-lab-owners-pin."""
+    words = re.sub(r"[^\w\- ]", "", str(heading or "").strip().lower().replace("`", ""))
+    return words.replace(" ", "-")
+
+
+_LINK = re.compile(r"^(?:\./)?([\w.-]+\.md)?(?:#([\w-]+))?$")
+
+
+def anchored(link: str, doc: str = "", people: bool = False) -> Optional[Dict[str, Any]]:
+    """A link of the documentation to one of its sections ("#the-rules", "safety.md#lab-roles", "quickstart.md"), as
+    Help opens it: that section's unit whole, as a pointer line asked back gives it (whole); doc: the document a
+    link without one is in ("" for any). None for a link that names no heading. Help showed "[The rules](#the-rules)"
+    as raw text, and its links went nowhere (Jordan, F019, F033)."""
+    m = _LINK.match(str(link or "").strip())
+    if not m or not (m.group(1) or m.group(2)):
+        return None
+    name, anchor = m.group(1) or doc, m.group(2) or ""
+    paths: List[str] = []
+    for p in _corpus(people)[0]:
+        if name and not p.path.startswith(name + " › ") or p.path in paths:
+            continue
+        paths.append(p.path)
+    for path in paths:
+        segs = path.split(" › ")
+        for n in range(2, len(segs) + 1):
+            if not anchor or slug(segs[n - 1]) == anchor:
+                return whole("[%s]" % " › ".join(segs[:n]), people)
+    return None
+
+
 # what kelvin_help says when a lead's list is each item's first sentence, or it was cut, and before its pointers
 SHORT = ("(Items of a list or rows of a table marked … are by their first sentence: kelvin_help with an item's "
          "words gives it whole.)")
@@ -1051,10 +1122,12 @@ def _rules_of(question: str, instruments: Iterable[str]) -> List[str]:
 
 
 def search(question: str, limit: int = 4, instruments: Iterable[str] = (),
-           kit: Optional[Iterable[str]] = None) -> str:
+           kit: Optional[Iterable[str]] = None, here: str = "") -> str:
     """kelvin_help: the passage of Kelvin's documentation that answers the question, whole, then a few pointers to
     more (answer); a pointer's line asked back gives that passage whole. instruments: the lab's names, so a question
-    that names one is pointed to its own rules (describe_instrument) first; kit: what they are (kit())."""
+    that names one is pointed to its own rules (describe_instrument) first; kit: what they are (kit()). here: who is
+    who in this lab, by name (LabRuntime.who_here), said first to a question of who may (KINDS): the documentation's
+    names are examples, never this lab's people (Prof. Haines, Q236)."""
     if not any(w not in _STOP and len(w) > 1 for w in _WORD.findall(str(question or "").lower())):
         return "say what to look up, e.g. 'review a draft card' or 'change an instrument's limits'"
     if not _parsed():
@@ -1063,7 +1136,7 @@ def search(question: str, limit: int = 4, instruments: Iterable[str] = (),
     if back is not None:
         return _said(back)
     now = ([SAMPLE] if _SAMPLE_NOW.search(str(question)) else [NOW] if _about_now(str(question)) else []) + \
-        _rules_of(str(question), instruments)
+        _rules_of(str(question), instruments) + ([here] if here and "who" in _kinds(str(question)) else [])
     got = answer(question, limit, kit)
     if got is None:
         return "\n\n".join(now + ["nothing in Kelvin's documentation about %r" % question])

@@ -487,7 +487,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         where to click. It answers with the one passage that fits best, whole, then a few See also lines: one of those
         lines asked back gives that passage whole. A question naming one of the lab's instruments is pointed to
         describe_instrument first, which has this lab's own rules for it."""
-        return guide.search(question, instruments=list(rt.lab.instruments), kit=guide.kit(rt.lab))
+        return guide.search(question, instruments=list(rt.lab.instruments), kit=guide.kit(rt.lab),
+                            here=rt.who_here())
 
     @server.tool(annotations=READ, structured_output=False)
     def lab_status(detail: bool = False) -> str:

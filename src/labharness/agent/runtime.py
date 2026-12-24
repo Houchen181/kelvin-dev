@@ -6482,6 +6482,26 @@ class LabRuntime:
         from ..accounts import owner_named
         return owner_named(self.roles)
 
+    def who_here(self) -> str:
+        """Who may do what in this lab, by name, for kelvin_help's answer to a question of who may (guide.search's
+        here): the documentation's own example names are no one's, and "ask the owner" named nobody (Prof. Haines,
+        Q236). "" where nothing is set that names anyone."""
+        if not self.pin_set():
+            return ("In this lab no lab owner's PIN is set, so anyone at this computer widens limits and unlocks Hands "
+                    "on the sample, and nobody can turn on auto mode.")
+        if self.roles is None or not getattr(self.roles, "on", False):
+            return "In this lab the lab owner's PIN is set, and there are no roles: whoever has the PIN is the owner."
+        try:
+            given = self.roles.all()
+        except Exception:   # roles that can't be read: the owner as every refusal names them
+            given = {}
+        owners = sorted(n for n, r in given.items() if r == "owner")
+        operators = sorted(n for n, r in given.items() if r == "operator")
+        return "In this lab %s; %s." % (
+            "the owner is %s" % " and ".join(owners) if owners else "the roles name no owner (whoever has the PIN)",
+            "the operators are %s" % ", ".join(operators) if operators
+            else "there is no operator yet, so every trainee's yes waits for the owner")
+
     session = ""   # this Kelvin run's own (set as it starts): without accounts, who locked Hands on is this session
 
     def may_unlock(self, by: str, page: Any = None) -> bool:
@@ -15032,15 +15052,26 @@ class LabRuntime:
                     "can reach GitHub" % what)
         return ""
 
+    def _guide_meanwhile(self, asked: str) -> str:
+        """What Kelvin's own documentation has for an experiment asked of the collection while it is off: kelvin_help's
+        lead for it (guide.answer, the one answer kelvin_help and Help give), as the line kelvin_help takes back whole;
+        with nothing asked, or nothing that answers, how spin experiments run."""
+        from .. import guide
+        got = guide.answer(asked, 2, guide.kit(self.lab)) if str(asked or "").strip() else None
+        if got is None:
+            return "kelvin_help has how spin experiments run (instruments.md, Spin experiments)"
+        return "kelvin_help has %s (asked with that line, it gives it whole)" % got["ref"]
+
     def experiment_guide(self, experiment: str = "", query: str = "") -> str:
         """The instrument collection's experiments, or one of them with its plans' instrument names changed to this
         lab's (collection.adapt). Only reads the copy of the collection on this computer."""
         from .. import collection as coll
         c = self.collection
         missing = self._collection_missing("its experiments")
-        if missing:   # and what there is meanwhile (Erik, F254, F261)
-            return missing + (". Meanwhile kelvin_help has how spin experiments run (instruments.md, Spin "
-                              "experiments), and a plan can be written directly" if c is None else "")
+        if missing:   # and what there is meanwhile (Erik, F254, F261), for what was asked (guide.answer): a graphene
+            # query was pointed to spin experiments, and an NV one to a protocol table with no plan (Mei Q042, Erik F114)
+            return missing + (". Meanwhile %s, and a plan can be written directly" % self._guide_meanwhile(
+                query or experiment) if c is None else "")
         if not experiment:
             found = c.experiments(query)
             if not found:
