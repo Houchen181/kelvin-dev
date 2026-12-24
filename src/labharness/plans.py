@@ -70,7 +70,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import expr
-from .conditions import Condition, Rule, parse_condition, parse_rule
+from .conditions import Condition, Rule, parse_precondition, parse_rule
 from .labconfig import read_yaml
 
 MAX_POINTS = 1_000_000
@@ -1043,7 +1043,7 @@ def load_plan(source: Any, names: Optional[Dict[str, str]] = None,
     preconditions = []
     for text in data.get("preconditions") or []:
         try:
-            preconditions.append(parse_condition(text))
+            preconditions.append(parse_precondition(text))
         except ValueError as e:
             errors.append("preconditions: %s" % e)
 

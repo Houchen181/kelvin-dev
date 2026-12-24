@@ -116,7 +116,7 @@ after: { isrc.output: off }
 
 ### Ending early
 
-`until:` ends a loop once its condition holds, and `while:` once it no longer does. Both are checked after each point, on that point's readings (anything else is read). A condition compares readings with numbers, also their size (`abs(...)`), joined by `and` or `or`: `"abs(smu.I) > 1e-6"`, `"nvm.V < 1e-6 or ppms.T < 1.9"`. A mode or a switch is compared with its word, `==` or `!=`: `"tc.heater_range == off"`.
+`until:` ends a loop once its condition holds, and `while:` once it no longer does. Both are checked after each point, on that point's readings (anything else is read). A condition compares readings with numbers, also their size (`abs(...)`), joined by `and` or `or`: `"abs(smu.I) > 1e-6"`, `"nvm.V < 1e-6 or ppms.T < 1.9"`. A mode or a switch is compared with its word, `==` or `!=`: `"tc.heater_range == off"`. A plan's `preconditions:` (each must hold before it starts) read a reading the same way, one comparison each, with its size or its distance from a value and a range besides: `"tc.T_sample < 2.5"`, `"abs(smu.I) < 1e-9"`, `"abs(tc.T_sample - 4) < 0.1"`, `"3.9 < tc.T_sample < 4.1"`.
 - **On a sweep axis,** its remaining values are skipped, and the loops outside it go on.
 - **On a ramp,** the ramp ends. Its set point stays where it was sent; `after:` decides where it goes next.
 - **On `time:`,** the series ends: `time: {every: 10, for: 7200, until: "tc.T_sample < 2.1"}`.
