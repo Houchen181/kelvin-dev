@@ -15,7 +15,7 @@ from ..gate import answer_said, card_said, follows_reading, place_in
 from ..rundata import planned_of, readings   # a run's planned points as its card and list_runs read them too
 from ..units import range_ends, range_text
 from . import numbers
-from .chart import CAVEAT, FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, warned
+from .chart import CAVEAT, FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, result_name, warned
 from .model import Drawing, Report, RunPart
 
 MAX_CHARTS = 5
@@ -1111,20 +1111,28 @@ def readings_not_results(lab: Any, meta: Dict[str, Any], plan: Any, measures: Se
 SUPERSEDED = "an accepted fit a later accepted one replaced"
 
 
-def _gives(s: Dict[str, Any]) -> Optional[Tuple[str, str]]:
-    """What an accepted series gives as the run's result: its first result's name (a kept fit's lead: tau) against
-    what it was told against; None where it gives no number."""
+def _gives(s: Dict[str, Any]) -> Optional[Tuple[str, str, str]]:
+    """What an accepted series gives as the run's result: its first result by what it is (chart.result_name: a kept
+    fit's lead, tau), the model fitted and what it was told against; None where it gives no number."""
     results = s.get("results") if isinstance(s.get("results"), list) else []
     first = results[0] if results and isinstance(results[0], dict) else None
     if first is None or not first.get("name"):
         return None
-    return re.sub(r"\s*\(.*\)$", "", str(first["name"])), str(s.get("x") or "")
+    fit = s.get("fit") if isinstance(s.get("fit"), dict) else {}
+    return result_name(str(first["name"])), str(fit.get("model") or ""), str(s.get("x") or "")
+
+
+def _same(a: Optional[Tuple[str, str, str]], b: Optional[Tuple[str, str, str]]) -> bool:
+    """Two accepts give one result: told against the same setting, by one name or of one model (the automatic
+    analysis' exponential of scan 1 and fit_run's exponential of the average: their leads are one tau)."""
+    return a is not None and b is not None and a[2] == b[2] and (a[0] == b[0] or bool(a[1]) and a[1] == b[1])
 
 
 def standing(analysis: Dict[str, Any]) -> Dict[str, Any]:
     """A run's analysis with only the latest accept of each result standing as the run's accepted result: a series
-    accepted earlier is superseded by a later accept that gives the same result (_gives: its tau against the same delay,
-    another column's or an expression's), its stamp kept, and never reads as the run's result again; an accept of
+    accepted earlier is superseded by a later accept that gives the same result (_same: its tau against the same delay,
+    another column's or an expression's, by the automatic analysis or fit_run), its stamp kept, and never reads as the
+    run's result again; an accept of
     another quantity (a gate's leakage slope after the Dirac point) leaves it standing. Kenji's report gave two
     'accepted' taus for one run, the scan-1 fit he had replaced by the average's (round 4); an accept of smu.I's slope
     once marked the accepted Dirac point superseded (review). The fit kept with the run that a superseded series is
@@ -1140,7 +1148,7 @@ def standing(analysis: Dict[str, Any]) -> Dict[str, Any]:
     out = []
     for s in series:
         gives = _gives(s) if any(s is a for a in accepted) else None
-        if gives is not None and any(at(t) > at(s) and _gives(t) == gives for t in accepted):
+        if gives is not None and any(at(t) > at(s) and _same(_gives(t), gives) for t in accepted):
             acc = s["accepted"]
             s = {k: v for k, v in s.items() if k != "accepted"}
             s["superseded"] = acc

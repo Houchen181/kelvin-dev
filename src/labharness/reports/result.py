@@ -26,7 +26,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import numbers
 from .chart import (CAVEAT, GUARDED, Chart, Series, Table, _weighed, key_result, own_results, questioned, quantities,
-                    table_key, table_kind, table_weight, warned)
+                    result_name, table_key, table_kind, table_weight, warned)
 
 AUTO, KEPT_FIT, ACCEPTED_FIT = "auto", "kept", "accepted"
 QUESTIONED = 2.0    # what a result its run's issues question loses of its weight where plots are chosen (telling)
@@ -274,10 +274,10 @@ def build(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequenc
     for f, t in zip(found, of):
         f.why = _why(f, t, status, flag, issues, used, parts, lit, f is hinted)
     # the run's accepted result is its value of what it gives: another fit kept beside it gives no second one (Kenji's
-    # two taus for one run, round 4)
-    accepted = {_bare_name(f.name) for f in found if f.source == ACCEPTED_FIT and not f.why}
+    # two taus for one run, round 4), whichever names it (result_name: an accepted 1/e scale, a kept fit's tau)
+    accepted = {result_name(f.name) for f in found if f.source == ACCEPTED_FIT and not f.why}
     for f in found:
-        if f.source == KEPT_FIT and not f.why and _bare_name(f.name) in accepted:
+        if f.source == KEPT_FIT and not f.why and result_name(f.name) in accepted:
             f.why = "another fit of what the run's accepted result gives"
     found = _rabi_first(found)
     found = _hinted(found, hint, hinted, roles, guards, settling, status, flag, issues, used)
@@ -436,7 +436,7 @@ def _hinted(found: List[Finding], hint: Any, named: Optional[Finding], roles: Di
     # an accept's headline is that fit's own number, among its results already, or one a later accept superseded:
     # never a copy of it (Kenji's accepted tau and an automatic copy of his superseded one, round 4)
     if hint.get("source") == ACCEPTED_FIT or any(
-            f.source != AUTO and reading in (f.reading, f.label) and _bare_name(f.name) == _bare_name(name)
+            f.source != AUTO and reading in (f.reading, f.label) and result_name(f.name) == result_name(name)
             for f in found):
         return found
     err = hint.get("error") if isinstance(hint.get("error"), (int, float)) else None

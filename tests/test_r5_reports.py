@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from labharness.reports import result as R
-from labharness.reports.chart import Table
+from labharness.reports.chart import Table, result_name
 
 Q = ["Quantity", "Value"]
 
@@ -986,11 +986,11 @@ def test_f207_a_cited_runs_rows_match_a_number_only_in_their_own_unit(tmp_path):
 
 # ------------------------------------------------------------------ the workstream's review
 
-def accepted_series(y, name, at, x="smu.V", fit=None):
+def accepted_series(y, name, at, x="smu.V", fit=None, model=None):
     s = {"y": y, "x": x, "kind": "fit", "results": [{"name": name, "value": "1.50 ± 0.01", "num": 1.5, "err": 0.01,
                                                      "unit": ""}], "accepted": {"by": "agent", "at": at}}
-    if fit:
-        s["fit"] = {"name": fit}
+    if fit or model:
+        s["fit"] = dict({"name": fit} if fit else {}, **({"model": model} if model else {}))
     return s
 
 
@@ -1015,6 +1015,60 @@ def test_a_later_accept_supersedes_only_an_accept_of_the_same_result():
             if kept:   # one decision: the kept fit is the accepted result exactly when its series stands
                 assert ("accepted_fit" in got) != gone and (superseded_fits(got) == ["dirac"]) == gone, got
     assert standing({"series": [first]}) == {"series": [first]}
+
+
+def test_an_accept_of_one_result_by_the_automatic_analysis_and_by_fit_run_is_one_result():
+    """Verifying the review's fix: the automatic analysis and fit_run name one result apart (a decay's '1/e over' or
+    'time constant τ (T1)' is fit_run's tau, a peak's centre its x0), so scan 1's automatic accept and a later accept
+    of the average's kept fit stood as two accepted results, the earlier heading. The matrix of the first accept's
+    name x the later's (the same model, another model of the same quantity, another quantity, another setting)."""
+    from labharness.reports.collect import standing
+    for first_name, model in (("1/e over", "exponential"), ("time constant τ (T1)", "exponential"),
+                              ("center", "lorentzian")):
+        for later, gone in ((dict(name="tau" if model == "exponential" else "x0", model=model), True),
+                            (dict(name="tau" if model == "exponential" else "x0", model="exp_irf"), True),
+                            (dict(name="beta", model="stretched_exponential"), False),
+                            (dict(name="tau" if model == "exponential" else "x0", model=model, x="magnet.B"), False)):
+            first = accepted_series("scan1", first_name, "2026-12-23T10:00:00", x="delay", model=model)
+            second = accepted_series("(scan1 + scan2) / 2", later["name"], "2026-12-23T10:05:00",
+                                     x=later.get("x", "delay"), fit="avg", model=later["model"])
+            got = standing({"series": [first, second]})["series"]
+            assert ("superseded" in got[0]) == gone and "accepted" in got[1], (first_name, later, got)
+    # and the report's heads: a fit kept beside the accepted '1/e over' gives no second tau
+    old = table("scan1 vs delay (relaxation), the accepted fit", [["1/e over", "20.1 ± 0.1 ps"]], accepted=True)
+    old.numbers = [(20.1e-12, 1e-13, "s")]
+    other = kept_table_of("tau", 19.9)
+    res = R.build([old, other])
+    assert [f.name for f in res.heads if result_name(f.name) == "tau"] == ["1/e over"], res.heads
+
+
+def kept_table_of(lead, value):
+    from labharness.reports.collect import kept_table
+    return kept_table(dict(kept_fit(name="other", lead=lead, lead_value=value), units=["", "ps"]))
+
+
+def test_an_automatic_accept_of_scan_1_then_the_averages_kept_fit_leaves_one_accepted_tau(tmp_path):
+    """Verifying the review's fix in the runtime: analyze_run column=longname_scan1 model=exponential accept=true (the
+    automatic analysis' '1/e over'), then fit_run exponential on the average and its accept by name: the report and
+    the catalog gave scan 1's 20.12 as the run's accepted result beside the average's tau."""
+    import time
+    from labharness import datatools
+    rt = lab(tmp_path)
+    run = kenji_run(rt, tmp_path)
+    assert "kept as the run's fit" in rt.analyze(run, column="longname_scan1", model="exponential", accept=True)
+    time.sleep(1.1)   # accepts a second apart, as a person makes them
+    datatools.fit_run(rt, run, "exponential", x="delay_ps", y=AVG, name="avg_exp", assume_unit=True)
+    assert "kept as the run's fit" in rt.analyze(run, model="avg_exp", accept=True)
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    assert res.headline.source == "accepted" and res.headline.reading.startswith("(longname_scan1"), res.headline
+    # one tau the run's own (scans 2 and 3 keep their automatic 1/e scales); scan 1's heads nothing
+    assert [f.reading for f in res.heads if result_name(f.name) == "tau" and f.source != "auto"] == \
+        [res.headline.reading] and not any(f.reading == "longname_scan1" for f in res.heads), res.heads
+    titles = [t.title for t in rt._collector().run(run, []).results]
+    assert any(t.startswith("longname_scan1") and t.endswith("superseded by a later accept") for t in titles), titles
+    rows = rt.query_runs("SELECT fitted, source FROM results WHERE name IN ('1/e over', 'tau') AND source != 'auto' "
+                         "ORDER BY source").splitlines()[1:]
+    assert rows == [AVG + ",accepted", "longname_scan1,superseded"], rows
 
 
 def test_an_accept_of_another_reading_leaves_the_kept_fit_accepted_in_every_table(tmp_path):

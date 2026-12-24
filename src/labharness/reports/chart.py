@@ -362,6 +362,18 @@ _TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the ac
 KEPT_ROWS = ("failed", "points", "warning", "residual rms", "reduced chi-squared")   # a kept fit's rows of no value
 CAVEAT = "caveat"   # a results table's row of what the analysis says of its curve (under-resolved), beside its numbers
 SPREAD_WHY = "an uncertainty or noise column"
+# the automatic analysis' names of a result fit_run names otherwise: a decay's 1/e scale is its tau, a peak's centre
+# its x0 (an automatic accept of scan 1's "1/e over" and a later accept of the average's tau were two results)
+SAME_RESULT = {"1/e over": "tau", "time constant τ": "tau", "time constant": "tau", "τ": "tau", "x0": "center",
+               "centre": "center"}
+
+
+def result_name(name: str) -> str:
+    """What a result is, decided here for every reader that asks whether two results are one (an accept that replaces
+    another, a kept fit beside the accepted one): its name without what follows in brackets ('time constant τ (T1)'),
+    by the name fit_run gives it (SAME_RESULT)."""
+    bare = re.sub(r"\s*\(.*\)$", "", str(name)).strip()
+    return SAME_RESULT.get(bare, bare)
 
 
 def warned(text: str) -> str:
