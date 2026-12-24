@@ -1106,7 +1106,8 @@ _NATIVE_WRITERS = {"h5py": ("File", (None, "w", "w-", "x", "a", "r+"), (None, "a
                    "tables": ("File", ("w", "a", "r+"), ("a", "r+")),
                    "netCDF4": ("Dataset", ("w", "x", "a", "r+", "ws", "as", "r+s"), ("a", "r+", "as", "r+s"))}
 _NO_MODE = object()   # such a class called without a mode: the library's own default (h5py 2's None appends)
-_TURN = [None]   # a rehearsal's turned(file, writes, keeps) (_keep_writes), for what _native_watch turns aside too
+# a rehearsal's turned(file, writes, keeps) and wants(file) (_keep_writes), for what _native_watch turns aside too
+_TURN = [None, None]
 
 
 def _keep_writes(run_dir, where, beside):
@@ -1180,6 +1181,16 @@ def _keep_writes(run_dir, where, beside):
             _ELSEWHERE.append(said)
         return target
 
+    def wants(file):
+        """Whether the real run writes this file where the rehearsal would keep it aside (turned), changing nothing:
+        for a write that can't be turned aside (a SQLite ATTACH), said as that rather than as a refusal."""
+        try:
+            path = os.fspath(file)
+            full = os.path.abspath(path.decode("utf-8", "surrogateescape") if isinstance(path, bytes) else path)
+        except (TypeError, ValueError):
+            return False
+        return norm(full) in moved or aside(full)[0] is not None
+
     def opened(file, mode="r", *args, **kwargs):
         if not isinstance(mode, str):
             return real_open(file, mode, *args, **kwargs)
@@ -1187,7 +1198,8 @@ def _keep_writes(run_dir, where, beside):
         return real_open(file if target is None else target, mode, *args, **kwargs)
     builtins.open = io.open = opened
     os.mkdir = mkdir
-    _TURN[0] = turned   # the native writers' and sqlite3's files too, as the fence goes up (_native_watch)
+    _TURN[0], _TURN[1] = turned, wants   # the native writers' and sqlite3's files too, as the fence goes up
+    #                                      (_native_watch)
 
 
 def _native_watch(sandbox):
@@ -1197,15 +1209,32 @@ def _native_watch(sandbox):
     that writes, so one outside the run's folders is refused, never written unseen (0.3.62's follow-up, L18/L19); in a
     rehearsal each is turned aside first (_TURN: _keep_writes), so a script that writes beside itself rehearses as its
     real run writes. A class of compiled code whose __init__ can't be replaced (netCDF4's Dataset) gets a subclass in
-    its place on its module. What another maker's compiled code writes is still found only afterwards (rehearse)."""
+    its place on its module. What another maker's compiled code writes is still found only afterwards (rehearse).
+    What the statements of a connection sqlite3.connect makes have SQLite write (an ATTACH, VACUUM INTO) is put to the
+    same check by its authorizer (sandbox.sqlite_authorizer); an ATTACH a rehearsal can't turn aside, as SQLite opens
+    its file by its own name, is refused there, said as that. (sqlite3.connect/handle comes before the connection can
+    take an authorizer, so one made past connect, sqlite3.Connection(...) itself, isn't watched.)"""
     import inspect   # (before the fence: what a library's class opens with no mode, as it loads later)
-    turn, audit, fspath = _TURN[0], sys.audit, os.fspath
+    turn, wants, audit, fspath = _TURN[0], _TURN[1], sys.audit, os.fspath
     paths = (str, bytes, os.PathLike)
 
     def seen(path, writes):
         """The fence's write check of a file a library writes (its hook refuses it outside the run's folders)."""
         if writes and isinstance(path, paths):
             audit("open", fspath(path), "w", 0)
+
+    def refused(what):   # the fence's own refusal (its hook's "kelvin.fence"): recorded; in auto mode it ends the run
+        audit("kelvin.fence", what)
+
+    def attached(path):   # a file a statement makes SQLite write: never turned aside, as SQLite opens it by its name
+        if wants is not None and wants(path):
+            refused("attaching %s with SQLite (ATTACH, VACUUM INTO): the real run writes it, and a rehearsal can't "
+                    "keep it in its own folder as it keeps the real run's other files" % path)
+        seen(path, True)
+    authorizer = sandbox.sqlite_authorizer(attached, refused)
+
+    def watch(conn):
+        conn.set_authorizer(authorizer)
 
     def native(module, cls_name, writing, keeping):
         cls = getattr(module, cls_name, None)
@@ -1255,7 +1284,9 @@ def _native_watch(sandbox):
                         database = (pathlib.Path(target).as_uri() + ("?" + query if query else "")) \
                             if uri and file != raw else target
                     seen(target or file, True)
-            return real(database, *args, **kwargs)
+            conn = real(database, *args, **kwargs)
+            watch(conn)   # what its statements have SQLite write, checked too (an ATTACH)
+            return conn
         connect._kelvin_turned = True
         module.connect = connect
         dbapi = sys.modules.get("sqlite3.dbapi2")
@@ -1617,6 +1648,8 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
             if _isinstance(p, _bytes):
                 p = p.decode("utf-8", "surrogateescape")
             return _fold(p)
+        if event == "kelvin.fence":   # what the fence's own watch refuses (_native_watch: an ATTACH), as its refusals
+            refuse(str(args[0]) if args else "?")
         if event == "import":
             name = args[0] if args else ""
             if _isinstance(name, _str):

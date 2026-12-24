@@ -624,6 +624,83 @@ def test_a_fenced_run_cannot_write_a_sqlite_uri_outside_its_folders(folder, tmp_
     assert not (outside / "sneak.db").exists()
 
 
+SQL_WRITES = {
+    # how a statement makes SQLite write a file of its own; what the fence says of it outside the run's folders
+    "ATTACH, its file a parameter": ('c.execute("ATTACH DATABASE ? AS a", (%r,))\n'
+                                     'c.execute("CREATE TABLE a.t (v real)"); c.commit()',
+                                     "attaching a database whose file is named only as the statement runs"),
+    "ATTACH, its file in the text": ('c.execute("ATTACH DATABASE \'%s\' AS a")\n'
+                                     'c.execute("CREATE TABLE a.t (v real)"); c.commit()', "writing "),
+    "VACUUM INTO": ('c.execute("create table t (v real)"); c.commit()\nc.execute("VACUUM INTO ?", (%r,))',
+                    "writing "),
+}
+
+
+@pytest.mark.parametrize("how", sorted(SQL_WRITES))
+def test_a_fenced_run_cannot_make_sqlite_write_outside_its_folders_by_sql(folder, tmp_path, how):
+    """The review of 0.3.63: the fence checked the database sqlite3.connect opens, but SQLite also writes files a
+    statement names (ATTACH DATABASE, VACUUM INTO): a kept experiment's rehearsal attached <tmp>/elsewhere/attached.db,
+    created a table there, and reported ok, the file written unseen. Each connection's authorizer puts that file to
+    the fence's write check; an ATTACH whose file is a bound parameter, which SQLite doesn't name to it, is refused."""
+    from simlab import build_virtual_lab
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    target = (outside / "attached.db").as_posix()
+    code, said = SQL_WRITES[how]
+    write(folder, "w.py", SQLITE_OUT.replace("{write}", 'c = sqlite3.connect(":memory:")\n' + code % target))
+    lab = build_virtual_lab(seed=1)
+    prep = scriptrun.as_kept(scriptrun.prepare(lab, "w.py", [folder], choose_python=_python))
+    r = scriptrun.rehearse(lab, prep)
+    assert not r.ok and any("its process refused: " + said in p for p in r.problems), r.problems
+    assert not (outside / "attached.db").exists()
+
+
+def test_a_fenced_run_attaches_a_database_in_its_own_folder(folder, tmp_path):
+    """The other side: an ATTACH named in its text, in the run's own folder (or in memory), is checked and runs."""
+    from simlab import build_virtual_lab
+    write(folder, "w.py", SQLITE_OUT.replace("{write}", (
+        'c = sqlite3.connect(":memory:")\n'
+        'mine = os.path.join(os.environ["KELVIN_RUN_DIR"], "mine.db").replace("\'", "\'\'")\n'
+        'c.execute("ATTACH DATABASE \'%s\' AS a" % mine)\nc.execute("ATTACH DATABASE \':memory:\' AS m")\n'
+        'c.execute("CREATE TABLE a.t (v real)"); c.execute("CREATE TABLE m.t (v real)"); c.commit()')))
+    lab = build_virtual_lab(seed=1)
+    prep = scriptrun.as_kept(scriptrun.prepare(lab, "w.py", [folder], choose_python=_python))
+    r = scriptrun.rehearse(lab, prep)
+    assert r.ok, (r.problems, r.message)
+
+
+def test_a_rehearsal_says_an_attach_beside_the_script_is_one_it_cant_turn_aside(folder, tmp_path):
+    """A person's script that attaches a database beside itself: its real run writes it, but SQLite opens an ATTACH's
+    file by its own name, so a rehearsal can't keep it in its own folder as it keeps open()'s; it is refused there,
+    said as that, and nothing is written among the lab's files."""
+    from test_script_runs import script_runtime
+    from simlab import build_virtual_lab
+    write(folder, "w.py", SQLITE_OUT.replace("{write}", (
+        'c = sqlite3.connect(":memory:")\nnear = os.path.join(here, "near.db").replace("\'", "\'\'")\n'
+        'c.execute("ATTACH DATABASE \'%s\' AS a" % near)\nc.execute("CREATE TABLE a.t (v real)"); c.commit()')))
+    before = sorted(p.name for p in folder.rglob("*"))
+    rt = script_runtime(build_virtual_lab(seed=1), folder, tmp_path)
+    out = rt.run_script("w.py", dry_run=True)
+    assert "a rehearsal can't keep it in its own folder" in out and "near.db" in out, out
+    assert sorted(p.name for p in folder.rglob("*")) == before
+
+
+def test_run_python_cannot_make_sqlite_write_outside_its_folder_by_sql(tmp_path):
+    """The same in run_python's sandbox, which shares the authorizer: an ATTACH outside its folder is refused by its
+    own check (on Windows low integrity would stop it too, but never say why)."""
+    from labharness import sandbox
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    code = ("import sqlite3\nc = sqlite3.connect(':memory:')\ntry:\n"
+            "    c.execute(\"ATTACH DATABASE '%s' AS a\")\n    c.execute('CREATE TABLE a.t (v real)')\n"
+            "    print('WROTE')\nexcept Exception as e:\n    print('REFUSED', type(e).__name__, e)\n"
+            % (outside / "attached.db").as_posix())
+    out = sandbox.run(code, {}, tmp_path / "sb", timeout_s=120)
+    assert "REFUSED DatabaseError" in out.output and "run_python writes only in its own folder" in out.output, \
+        out.text()
+    assert not (outside / "attached.db").exists()
+
+
 @pytest.mark.parametrize("given", ["'file:%s?mode=rwc'", "b'file:%s?mode=rwc'"])
 def test_run_python_cannot_write_a_sqlite_uri_outside_its_folder(tmp_path, given):
     """L18, in run_python's sandbox, which shares the fence's lists: the same URI is refused by its own check, given as

@@ -93,6 +93,67 @@ def sqlite_file(database, _isinstance=isinstance, _str=str, _bytes=bytes, _fspat
     return path
 
 
+# sqlite's codes for what a statement does (sqlite3.SQLITE_ATTACH, SQLITE_PRAGMA) and an authorizer's answers, as
+# numbers: nothing here loads sqlite3
+_SQLITE_ATTACH, _SQLITE_PRAGMA, _SQLITE_OK, _SQLITE_DENY = 24, 19, 0, 1
+# the pragmas naming a folder sqlite writes files in: its temporary files', and on Windows its databases'
+_SQLITE_DIRS = ("temp_store_directory", "data_store_directory")
+SQLITE_UNNAMED = ("attaching a database whose file is named only as the statement runs (ATTACH ?), which can't be "
+                  "checked: name the file in the statement's own text")
+
+
+def sqlite_authorizer(write, refuse, said=None, _sqlite=sqlite_file, _isinstance=isinstance, _str=str,
+                      _Exception=Exception, _attach=_SQLITE_ATTACH, _pragma=_SQLITE_PRAGMA, _ok=_SQLITE_OK,
+                      _deny=_SQLITE_DENY, _dirs=_SQLITE_DIRS, _unnamed=SQLITE_UNNAMED):
+    """An authorizer for a sqlite3 connection (Connection.set_authorizer) that puts each file a statement itself makes
+    SQLite write to the write check, as sqlite3.connect's own file is: an ATTACH's (VACUUM INTO attaches its file so
+    too), both readings of its name (sqlite_file), and the folder a pragma sends its files to. write(path) raises when
+    the check refuses it; an ATTACH whose file is named only as it runs (a bound parameter, an expression) can't be
+    checked, as sqlite then gives no name, and is refused (refuse(what)). Either way the statement is denied ("not
+    authorized"), and said(error) hears why. An ATTACH of a file outside a fenced run's folders was written unseen
+    (review of 0.3.63)."""
+    def authorizer(action, arg1, arg2, dbname, source):
+        try:
+            if action == _attach:
+                if arg1 is None:
+                    refuse(_unnamed)
+                    return _deny
+                if arg1 not in ("", ":memory:"):   # sqlite's own temporary database, or one in memory: no file
+                    write(arg1)
+                    file = _sqlite(arg1)
+                    if file is not None and file != arg1:   # a URI's own file too: whether it is one, only the
+                        write(file)                          # connection knows
+            elif action == _pragma and _isinstance(arg1, _str) and arg1.lower() in _dirs and arg2:
+                write(arg2)
+        except _Exception as e:   # refused: the statement isn't run
+            if said is not None:
+                try:
+                    said(e)
+                except _Exception:
+                    pass
+            return _deny
+        return _ok
+    return authorizer
+
+
+def _watch_connect(watch):
+    """Each connection sqlite3.connect makes, given to watch as it is made (its authorizer set: sqlite_authorizer). The
+    sqlite3.connect/handle audit event comes before a connection can take one ("Base Connection.__init__ not called"),
+    so a connection made past connect, sqlite3.Connection(...) itself, isn't watched."""
+    try:
+        import sqlite3
+        import sqlite3.dbapi2 as dbapi
+    except Exception:   # no sqlite3 in this Python: nothing to watch
+        return
+    real = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        conn = real(*args, **kwargs)
+        watch(conn)
+        return conn
+    sqlite3.connect = dbapi.connect = connect
+
+
 def _low_integrity():
     """This process at Windows' low integrity level, once what it uses is loaded: from then on the operating system
     itself refuses it any write or delete outside its own folder (Kelvin labels that one low), whatever the code does
@@ -217,6 +278,16 @@ def _install_hook(scratch, reads):
     readable = _roots(list(reads) + [scratch], full, fold)
     write_flags = WRITE_FLAGS   # O_TEMPORARY too: a file opened to be deleted when it is closed is a write
 
+    def write(path, _audit=sys.audit):   # a file sqlite writes, put to this hook's write check as an open's
+        _audit("open", path, "w", 0)
+
+    def refuse(what, _PE=PermissionError):
+        raise _PE("run_python can't do this here: %s" % what)
+
+    def said(e, _sys=sys):   # sqlite says only "not authorized": the reason, where the code's output goes
+        _sys.stderr.write("sqlite refused: %s\n" % e)
+    auth = sqlite_authorizer(write, refuse, said)   # each connection's statements: what they make sqlite write
+
     def hook(event, args, _sw=str.startswith, _fspath=os.fspath, _isinstance=isinstance, _str=str, _bytes=bytes,
              _int=int, _decode=bytes.decode, _full=full, _fold=fold, _sep=sep, _w=writable, _r=readable,
              _denied=DENIED_EVENTS, _imports=DENIED_IMPORTS, _writes=WRITES, _lists=LISTS, _flags=write_flags,
@@ -279,6 +350,7 @@ def _install_hook(scratch, reads):
             if _sw(event, d):
                 raise _PE("run_python can't do this here (%s): no network, programs, native libraries or system "
                           "settings, only computing on the runs' data" % event)
+    _watch_connect(lambda conn, _auth=auth: conn.set_authorizer(_auth))
     sys.addaudithook(hook)
 
 
