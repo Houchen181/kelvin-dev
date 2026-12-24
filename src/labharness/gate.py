@@ -1931,6 +1931,21 @@ class SafetyGate:
                         res.message = "%s already set to %s, but not there yet (%s now)%s" % (
                             key, spec.show(target), shown.split(", ", 1)[-1],
                             ": " + stuck if stuck else "; it is on its way there")
+            elif current is not None and (
+                    _toward_safe(spec, current, target) or spec.numeric and _number(target) and _number(current) and
+                    target > current and self._speeds_to_safe(inst, spec)) and self._hands_ramp(inst, spec):
+                # under Hands on the sample a field or a temperature moves only on a person's yes, toward safe too: a
+                # field ramped down beside hands in the insert induces voltages in the leads, and Hands on's own reply
+                # says they stay as they are (Sam, F191, Y056, Q138). No approval of the work, auto mode or the
+                # envelope stands in for it
+                request = ApprovalRequest("Move %s while hands are on the sample?" % key, self._why_first() + [
+                    self._describe_move(inst, spec, current, target), self._hands_ramp(inst, spec)])
+                if not self.ask(request):
+                    note = " (%s)" % request.note if request.note else ""
+                    return self._done(Result(False, "declined", key, value=current, message="declined: %s stays %s%s"
+                                             % (key, spec.show(current), note)), "set", by)
+                res = self._move(inst, spec, current, target, away=False, wait=wait, gen=gen,
+                                 how="toward safe, approved under Hands on the sample")
             elif current is not None and spec.numeric and _number(target) and _number(current) and \
                     target > current and self._speeds_to_safe(inst, spec):
                 # a faster rate for a field already set to safe, on its way there, only brings it there sooner: as a
@@ -2273,7 +2288,23 @@ class SafetyGate:
         try:
             return self.unlock_said()
         except Exception:   # a refusal is never lost to its wording
-            return "a person unlocks it in the Lab panel"
+            return "a person unlocks it with Unlock… under the portal's top bar"
+
+    def _hands_ramp(self, inst: Instrument, spec: ParamSpec) -> Optional[str]:
+        """While a person has their hands on the sample, why a move of a field or a temperature (a set point the
+        instrument ramps to by itself, or the rate that paces one) asks a person even toward safe; None otherwise.
+        Hands on the sample leaves temperature and field as they are; a stop's, a trip's and Bring to safe's own moves
+        toward safe go as ever (they are not a set)."""
+        hands = getattr(self.lab, "hands_on", None)
+        if not hands:
+            return None
+        paced = paces(inst.card, spec.name)
+        drive = paced if paced is not None and paced.is_drive else spec
+        if not (drive.ramp == "instrument" and drive.readback and drive.numeric):
+            return None
+        return ("%s: Hands on the sample leaves temperature and field as they are, so a person approves any move of "
+                "%s.%s, toward safe too (a changing field induces voltages in the leads)" % (
+                    words.hands_held(hands), inst.name, drive.name))
 
     def _held_still(self, inst: Instrument, what: str) -> Optional[str]:
         """While a person has their hands on the sample, nothing on an instrument that moves the sample or the optics
