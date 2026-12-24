@@ -5065,6 +5065,8 @@ class LabRuntime:
             return "the catalog can't be read now: %s" % e
         lines = ["since %s:" % start[:16].replace("T", " ")]
         seen = self.seen_events(self.gate.log.events())
+        from .. import provenance
+        cards = provenance.card_events(seen)   # what each cited run's people are read by, taken once
         by_sample: Dict[str, Dict[str, int]] = {}
         for sample, status, n in counts:
             ended = by_sample.setdefault(sample or "no sample", {})
@@ -5076,7 +5078,7 @@ class LabRuntime:
             mine = [r for r in newest if (r.get("device_name") or "no sample") == sample][:DIGEST_RUNS]
             for r in reversed(mine):   # oldest first, each with who ran it and what it found
                 found = self._cited_result(r)
-                who = self._run_people(r["run_id"], seen)
+                who = self._run_people(r["run_id"], cards)
                 lines.append("  [run:%s] %s, %s%s%s" % (r["run_id"], r.get("plan"), r.get("status"),
                                                         ", " + who if who else "",
                                                         ": " + at_word(found, 120) if found else ""))
@@ -5111,7 +5113,7 @@ class LabRuntime:
             shown = {id(e) for e in kept + routine[-room:] + approvals[-DIGEST_APPROVALS:]}
             between = id(vital[half]) if len(vital) > DIGEST_VITAL else None   # where the vital ones are cut
             lines.append("- safety and approvals:")
-            from .. import provenance   # in the record's order, one line per decision (Hands on's own Stop is its)
+            # in the record's order, one line per decision (Hands on's own Stop is its: provenance.together)
             order = {id(e): k for k, e in enumerate(events)}
             cut = order[between] if between is not None else None
             for group in provenance.together([e for e in events if id(e) in shown], steps=False):

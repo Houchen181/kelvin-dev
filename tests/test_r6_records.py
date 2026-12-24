@@ -589,6 +589,41 @@ def test_a_card_covers_only_the_run_it_let_start(tmp_path, how, earlier):
         rt.close_instruments(5)
 
 
+def test_a_digests_and_a_crates_runs_read_the_record_once(tmp_path, monkeypatch):
+    """Review of 0.3.64: each run line of a digest scanned the whole lab record 2 to 4 times (people_said, run_cards),
+    every command of every sweep included: 500,000 events and 25 cited runs added 5 s to a digest. run_cards reads the
+    record in one pass, and the digest and the crate hand it only what it reads (card_events), taken once."""
+    from labharness import crate, provenance
+
+    class Counted(list):
+        passes = 0
+
+        def __iter__(self):
+            Counted.passes += 1
+            return super().__iter__()
+    record = Counted([{"type": "run_start", "wall": "2026-12-24T10:00:00.000", "run": "r0"},
+                      {"type": "command", "wall": "2026-12-24T10:00:01.000", "by": "plan:x"},
+                      {"type": "queue_end", "wall": "2026-12-24T10:00:30.000"},
+                      {"type": "ask", "wall": "2026-12-24T10:00:40.000", "request": "Run the queue: 1 scan",
+                       "answer": "approved", "note": "approved by Ada (portal) at 10:00:40"}])
+    meta = {"run_id": "r1", "plan": "x", "started": "2026-12-24T10:01:00.000", "queue": {"position": 1}}
+    own, queue = provenance.run_cards(meta, "x", record)
+    assert own is None and queue is record[3] and Counted.passes == 1, Counted.passes
+    seen = []
+    real = provenance.run_cards
+    monkeypatch.setattr(provenance, "run_cards", lambda m, name, events: (
+        seen.extend(e.get("type") for e in events), real(m, name, events))[1])
+    rt = lab_runtime(tmp_path, user="Mei Chen")
+    try:
+        run = run_id(rt.run(GATE))
+        assert "[run:%s]" % run in rt.digest("1d") and seen and "command" not in seen, sorted(set(seen))
+        del seen[:]
+        crate.build(rt, runs=[run])
+        assert seen and "command" not in seen, sorted(set(seen))
+    finally:
+        rt.close_instruments(5)
+
+
 def test_jordans_declined_queue_card_stays_with_the_queue_it_stopped(tmp_path):
     """Jordan (F017, Y005), as he ran it: the IV sweep's queue card declined with 'Switch on smu Output first', then
     the fridge check and the delay scan queued. Their reports, the queue's and the ELN carry no approval; the decline is

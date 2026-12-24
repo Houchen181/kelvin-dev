@@ -316,7 +316,9 @@ def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
     queue's yes; its queue's: the last before it started, since the last queue that ended before it (a queue that
     ended took its card with it). A queued run's report once credited the card of a direct run of the same plan (Sam,
     review 2026-12-22); Jordan's fridge check and delay scan, queued with no card, each carried the queue card he had
-    declined minutes before (round 5, F017)."""
+    declined minutes before (round 5, F017). One pass over the record: a digest asks it of every run it cites (each
+    scan of the whole record once cost a digest seconds on a long one: review of 0.3.64); card_events gives it only the
+    events it reads."""
     t0 = str(meta.get("started") or "")
     if not t0:
         return None, None
@@ -324,18 +326,31 @@ def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
         before = (datetime.fromisoformat(t0) - timedelta(minutes=15)).isoformat()
     except ValueError:
         before = t0
-    before = max([before] + [str(e.get("wall", "")) for e in events if e.get("type") == "run_start"
-                             and str(e.get("wall", "")) < t0 and e.get("run") != meta.get("run_id")])
     queued = isinstance(meta.get("queue"), dict)
-    ended = max([str(e.get("wall", "")) for e in events if e.get("type") == "queue_end"
-                 and str(e.get("wall", "")) <= t0] or [""]) if queued else ""
-    queue = [e for e in events if e.get("type") == "ask" and ended <= str(e.get("wall", "")) <= t0 and let_start(e)
+    ended, asked = "", []   # the last queue that ended before it started; the cards before it that let work start
+    for e in events:
+        wall, kind = str(e.get("wall", "")), e.get("type")
+        if wall > t0:
+            continue
+        if kind == "ask" and let_start(e):
+            asked.append(e)
+        elif kind == "run_start" and before < wall < t0 and e.get("run") != meta.get("run_id"):
+            before = wall   # an earlier run's card was that run's
+        elif kind == "queue_end" and queued and wall > ended:
+            ended = wall
+    queue = [e for e in asked if ended <= str(e.get("wall", ""))
              and str(e.get("request", "")).startswith("Run the queue")] if queued else []
     titles = ("Run plan %s:" % name,) + (("Run script %s?" % name,) if meta.get("script") else ())
-    own = [e for e in events if e.get("type") == "ask" and before <= str(e.get("wall", "")) <= t0 and let_start(e)
+    own = [e for e in asked if before <= str(e.get("wall", ""))
            and str(e.get("request", "")).startswith(titles)   # a queue item's, asked by the queue after its yes
            and (not queued or "queue" in str(e.get("by") or "") and (not queue or e["wall"] >= queue[-1]["wall"]))]
     return (own[-1] if own else None), (queue[-1] if queue else None)
+
+
+def card_events(events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The events of a record a run's cards and people are read by (READS), taken once for the many runs a digest,
+    a crate or a report reads them for: never every command of every sweep, for each run (review of 0.3.64)."""
+    return [e for e in events if e.get("type") in READS]
 
 
 def operator_of(meta: Dict[str, Any], own: Optional[Dict[str, Any]] = None,
