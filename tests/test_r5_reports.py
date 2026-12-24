@@ -864,3 +864,19 @@ def test_an_accept_of_another_reading_leaves_the_kept_fit_accepted_in_every_tabl
         assert not any("superseded" in t for t in titles), titles
         assert any(t.startswith("lockin.X") and t.endswith("the accepted fit") for t in titles), titles
         assert any(t.startswith("Kept fit “dirac”") and t.endswith("the run's accepted result") for t in titles)
+
+
+def test_f105_the_guard_holds_for_a_model_the_automatic_analysis_fits_too(tmp_path):
+    """Review: F105's guard held for fit_run's own models alone. With an exponential kept on the average of three scans,
+    analyze_run column=longname_scan1 model=exponential accept=true went to the automatic analysis, refitted scan 1
+    and made it the run's result. The matrix of models (fit_run's only, the automatic analysis' too): each is refused,
+    naming the fit kept; a look without accept still answers."""
+    from labharness import datatools
+    rt = lab(tmp_path)
+    run = kenji_run(rt, tmp_path)
+    for model in ("stretched_exponential", "exponential"):
+        datatools.fit_run(rt, run, model, x="delay_ps", y=AVG, name="avg_" + model, assume_unit=True)
+        out = rt.analyze(run, column="longname_scan1", model=model, accept=True)
+        assert out.startswith("not accepted") and "“avg_%s”" % model in out, (model, out)
+        assert R.of_run(rt._run_dir(run), rt.lab).headline.source != "accepted", model
+    assert rt.analyze(run, column="longname_scan1", model="exponential").startswith(run)
