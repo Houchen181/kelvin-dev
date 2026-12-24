@@ -50,10 +50,10 @@ In a lab with roles, an account the owner made a trainee, or gave no role yet, i
 
 1. **On your own.** Read any instrument, look at runs and fit them, and run what needs no yes. **Stop**, **Decline** and **Hands on the sample** are always yours.
 2. **With someone.** When a card asks for a yes (a drive away from safe, a run, a queue), you may approve it. An operator or the owner then confirms it at the same card, with their own password, or the owner with the lab owner's PIN.
-3. **Not yours at all.** Limits, the lab config, a card's limits or review, auto mode and a device's protection belong to an operator or the owner. Ask them; a trainee who learnt the PIN still can't change these.
+3. **Not yours at all.** Limits, the lab config, a card's limits or review, auto mode, and lifting or changing a device's protection belong to an operator or the owner. Ask them; a trainee who learnt the PIN still can't change these.
 4. **A first look that drives nothing.** Ask Kelvin "what is the lab doing?", or open the **Lab** panel. Reading never asks anyone.
-5. **Your device.** Choose it under **Sample** in the Lab panel. Ask an operator to protect it (**Protect this device…**) before you sweep its gate.
-6. **Your first sweep.** Follow [A first gate sweep with a lock-in](#a-first-gate-sweep-with-a-lock-in). Its card lists every drive, with its range and how long the run takes; read it before you approve.
+5. **Your device.** Choose it under **Sample** in the Lab panel, then press **Protect this device…** before you sweep its gate: protecting only narrows, so it is yours. Once it is set, only an operator or the owner changes or lifts it, so ask one if you don't know its gates' dielectric and thickness.
+6. **Your first sweep.** Follow [A first gate sweep with a lock-in](#a-first-gate-sweep-with-a-lock-in) from its step 3: its first two, the lab's limits and your device, are done. Its card lists every drive, with its range and how long the run takes; read it before you approve.
 7. **Before you touch the sample,** press **Hands on the sample**. **Unlock** in the Lab panel ends it, and may ask for the lab owner's PIN ([who may unlock](safety.md#the-lab-owners-pin)).
 
 More: [Lab roles](safety.md#lab-roles), [In short](safety.md#in-short).

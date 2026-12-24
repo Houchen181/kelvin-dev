@@ -365,8 +365,36 @@ def test_a_trainees_getting_started_is_a_trainees(tmp_path):
     quick = (DOCS / "quickstart.md").read_text(encoding="utf-8")
     week = quick.split("## Your first week as a trainee\n", 1)[1]
     for said in ("**Stop**, **Decline** and **Hands on the sample** are always yours", "An operator or the owner then "
-                 "confirms it", "Limits, the lab config, a card's limits or review, auto mode and a device's protection"):
+                 "confirms it", "Limits, the lab config, a card's limits or review, auto mode, and lifting or changing "
+                 "a device's protection"):
         assert said in week, said
+
+
+def test_a_trainee_reads_that_protecting_their_device_is_theirs(tmp_path):
+    """0.3.63's review: Getting started told a trainee "ask an operator to press Protect this device…", and the quick
+    start that a device's protection is an operator's, where the portal lets anyone protect a device (it narrows) and
+    keeps only lifting or changing one from a trainee (app.py device_view; test_governance's
+    test_a_trainee_unlocks_with_the_pin_but_never_takes_a_protected_sample_out). A trainee alone at night with an
+    unprotected device waited, or swept it unprotected. The texts say what the portal does; the trainee's first
+    sweep starts after the lab's limits, which aren't theirs."""
+    from labharness.web.labops import checklist
+    rt = with_roles(runtime(tmp_path), tmp_path, "Jordan", {"Adeyemi": "owner", "Ben": "operator"})
+    try:
+        rt.mount(None, {"id": "d1", "name": "D1"}, by="human")
+        items = {i["key"]: i for i in checklist(rt, None, tmp_path)}
+    finally:
+        rt.close_instruments(5)
+    yours, theirs = items["role"]["detail"].split("An operator's or the owner's:")
+    assert "protecting your device" in yours and "lifting or changing a device's protection" in theirs
+    assert items["sample"]["detail"].startswith("D1 is mounted without protection: press Protect this device…")
+    assert "ask an operator" not in json.dumps(items)
+    week = (DOCS / "quickstart.md").read_text(encoding="utf-8").split("## Your first week as a trainee\n", 1)[1]
+    assert "then press **Protect this device…** before you sweep its gate: protecting only narrows, so it is yours" \
+        in week and "Ask an operator to protect it" not in week
+    assert "[A first gate sweep with a lock-in](#a-first-gate-sweep-with-a-lock-in) from its step 3" in week
+    roles = (DOCS / "safety.md").read_text(encoding="utf-8").split("### Lab roles\n", 1)[1].split("\n- ", 1)[0]
+    assert "| Read, measure, run what needs no yes; protect a device; Stop, decline, **Hands on the sample** | yes |" \
+        in roles and "lift or change a device's protection | no |" in roles
 
 
 def test_a_pi_sees_that_with_no_operator_every_trainees_yes_waits_for_them(tmp_path):

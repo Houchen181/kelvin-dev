@@ -201,10 +201,10 @@ A lab with an owner's PIN can give people roles: **owner**, **operator** and **t
 
 | | Trainee | Operator | Owner |
 |---|---|---|---|
-| Read, measure, run what needs no yes; Stop, decline, **Hands on the sample** | yes | yes | yes |
+| Read, measure, run what needs no yes; protect a device; Stop, decline, **Hands on the sample** | yes | yes | yes |
 | Say yes to a request: a drive away from safe, a run, a queue, anything Kelvin asks a person | with an operator or the owner, at the card | yes | yes |
 | Turn on auto mode | no | with the PIN | with the PIN |
-| Change limits, the lab config, a card's limits or review; roll them back; lift a device's protection | no | with the PIN | with the PIN |
+| Change limits, the lab config, a card's limits or review; roll them back; lift or change a device's protection | no | with the PIN | with the PIN |
 | Unlock **Hands on the sample** | with the PIN | with the PIN | with the PIN |
 | Change the roles, and where the owner hears of safety changes | no | no | with the PIN |
 

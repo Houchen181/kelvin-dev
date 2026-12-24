@@ -126,9 +126,13 @@ def trainee_checklist(runtime: Any) -> List[Dict[str, Any]]:
     def item(key: str, title: str, done: bool, detail: str, action: str) -> None:
         out.append({"key": key, "title": title, "done": bool(done), "detail": detail, "action": action})
 
+    # as the portal decides it (app.py device_view): protecting a device narrows, so it is anyone's; lifting or
+    # changing a protection is not a trainee's. It said protection was an operator's, so a trainee alone at night
+    # waited or swept unprotected (0.3.63's review)
     item("role", "You are a trainee here", True,
-         "Yours: reading, measuring, runs that need no yes, Stop, Decline and Hands on the sample. An operator's or "
-         "the owner's: limits, the lab config, auto mode and a device's protection.", "help")
+         "Yours: reading, measuring, runs that need no yes, protecting your device, Stop, Decline and Hands on the "
+         "sample. An operator's or the owner's: limits, the lab config, auto mode, and lifting or changing a device's "
+         "protection.", "help")
     given = runtime.roles.all() if getattr(runtime, "roles", None) is not None else {}
     who = ["%s (%s)" % (n, r) for r in ("operator", "owner") for n, r2 in sorted(given.items()) if r2 == r]
     item("confirm", "Who confirms your yes", bool(who),
@@ -144,8 +148,8 @@ def trainee_checklist(runtime: Any) -> List[Dict[str, Any]]:
     item("sample", "Your device, mounted and protected", bool(m) and protected,
          "Nothing mounted: choose your device under Sample in the Lab panel." if not m else
          "%s is mounted and protected." % (name or "The sample") if protected else
-         "%s is mounted without protection: ask an operator to press Protect this device… before you sweep its "
-         "gate." % (name or "The sample"), "sample")
+         "%s is mounted without protection: press Protect this device… in the Lab panel before you sweep its gate. "
+         "Once it is set, an operator or the owner changes it." % (name or "The sample"), "sample")
     item("week", "Your first week as a trainee", False,
          "A short walk-through in Help: what is yours, what needs whom, a first look that drives nothing.", "help")
     return out
