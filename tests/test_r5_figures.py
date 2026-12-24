@@ -330,7 +330,11 @@ def test_a_set_point_held_at_its_reading_holds_what_its_message_says(rt):
     which shows every digit it holds. Held at the reading's four figures, on its side toward safe (held_at)."""
     said = rt.set("tc", "setpoint", 4.2)
     shown = re.search(r"tc\.setpoint set back to ([\d.]+ K), where T_sample is", said).group(1)
-    assert rt.get("tc", "setpoint") == "tc.setpoint = " + shown and "setpoint %s*" % shown in rt.lab_status(), shown
+    # lab_status shows the same digits, unmarked: a set point at or below the sample with its heater off is at safe
+    # (0.3.63's one meaning of at safe, gate.standing)
+    status = rt.lab_status()
+    assert rt.get("tc", "setpoint") == "tc.setpoint = " + shown and "setpoint %s," % shown in status, shown
+    assert "setpoint %s*" % shown not in status, status
     assert figures(float(shown.split()[0])) <= 4, shown
     from labharness.gate import held_at
     spec, b = rt.lab.resolve("tc.setpoint")[1], rt.lab.resolve("magnet.B")[1]   # both safe at 0

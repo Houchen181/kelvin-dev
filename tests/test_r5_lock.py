@@ -545,8 +545,9 @@ def test_the_watch_form_takes_a_unit_and_says_when_a_threshold_can_never_be_cros
     rt = runtime(tmp_path)
     rt.lab_status()
     view = rt.add_watch("lockin.R", "10 mV", None, 0, source="person", lab_wide=True)
-    assert view["above"] == pytest.approx(0.01) and view["rule"] == "lockin.R above 0.01 V"
-    assert view["said"].startswith("Watching lockin.R above 0.01 V (it reads ") and not view["warnings"]
+    # its rule in the threshold's own prefix, as every watch's rule is written since 0.3.63's figures (units.si)
+    assert view["above"] == pytest.approx(0.01) and view["rule"] == "lockin.R above 10 mV", view["rule"]
+    assert view["said"].startswith("Watching lockin.R above 10 mV (it reads ") and not view["warnings"], view["said"]
     view = rt.add_watch("lockin.R", "1", None, 0, source="person", lab_wide=True)
     assert view["warnings"] == ["lockin.sensitivity is 1 V, its full scale: a reading there overloads, so this may "
                                 "never fire."]

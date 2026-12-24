@@ -885,7 +885,9 @@ def test_the_assessment_names_the_furthest_point_past_a_watch(lab, make_engine):
     engine, gate, _ = make_engine([])
     said = engine.breaches([{"tc.T_sample": 19.9}, {"tc.T_sample": 20.0007}, {"tc.T_sample": 24.997},
                             {"tc.T_sample": 29.9998}], {}, {})
-    assert said == ["the run recorded tc.T_sample 20.0007 K at point 2, above the lab watch's 20 K, 3 points past "
+    # 20.001 K: the figures that tell it from 20 K, by the one rule every value held against an edge is written by
+    # (units.beside, 0.3.63's figures)
+    assert said == ["the run recorded tc.T_sample 20.001 K at point 2, above the lab watch's 20 K, 3 points past "
                     "it, up to 30 K at point 4"], said
 
 
