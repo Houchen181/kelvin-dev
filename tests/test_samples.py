@@ -85,4 +85,4 @@ def test_cool_downs_need_a_warm_run_before_a_cold_one():
 
 def test_without_a_name_it_is_the_mounted_sample(rt):
     assert rt.update_sample(kind="chip") == "not kept: name the sample (none is mounted)"
-    assert rt.sample_history() == "no sample named, and none is mounted"
+    assert rt.sample_history().startswith("no sample named, and none is mounted: a person chooses the device")   # F296

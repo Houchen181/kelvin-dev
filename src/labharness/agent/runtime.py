@@ -2808,9 +2808,25 @@ class LabRuntime:
                     spec = self._spec(r.target)
                     with self._asked(instrument, parameter):
                         xs, x_unit = self._trace_axis(instrument, spec, len(r.value))
-                    return "%s.%s: %s" % (instrument, parameter, trace_summary(spec, r.value, xs, x_unit))
+                        off = self._sources_off(inst)
+                    return "%s.%s: %s%s" % (instrument, parameter, trace_summary(spec, r.value, xs, x_unit), (
+                        "\n%s %s off, so nothing of this instrument drives what it measured: the trace is its noise "
+                        "floor" % (" and ".join(off), "is" if len(off) == 1 else "are")) if off else "")
                 return r.message + (self._unexcited_note(r.target) if r.ok else "")
         return self._not_read(instrument, parameter, why)
+
+    def _sources_off(self, inst: Any) -> List[str]:
+        """An instrument's own switches that are off (its RF, its output, its emission), read through the gate, each
+        by key: a trace it reads then is no response to anything. get_value of vna.S21 with the RF off gave a noise
+        floor of -112 dB and said nothing, where set_value had warned (Aisha, F242)."""
+        out = []
+        for sw in inst.card.drives:
+            if sw.type != "bool":
+                continue
+            got = self.gate.get(inst.name, sw.name)
+            if got.ok and got.value in (False, 0, "off"):
+                out.append("%s.%s" % (inst.name, sw.name))
+        return out
 
     def _unexcited_note(self, key: str) -> str:
         """A reading of the measurement chain (or of a lock-in, its own sine output its excitation) while that
@@ -3455,7 +3471,9 @@ class LabRuntime:
                                                            driven=engine.driven(plan))
             problems += engine.interlock_problems(plan)
             asked = forecast.asked + forecast.action_lines()
-            lines = ["ok: %s, %s%s, instruments %s" % (plan.name, self.engine.shape(plan), forecast.duration(),
+            # its first word is its verdict: "ok:" led a plan it then said would be refused (Wei, F237)
+            lines = ["%s: %s, %s%s, instruments %s" % ("would be refused (why below)" if problems else "ok", plan.name,
+                                                      self.engine.shape(plan), forecast.duration(),
                                                       ", ".join(plan.requires))]
             lines += ["will be refused: " + p for p in problems]
             lines += list(forecast.stops)   # first, as on its card ("Foreseen to stop early: ...")
@@ -3617,7 +3635,7 @@ class LabRuntime:
                 % " and ".join(made)) if made else ""))
         if report.run_id and report.rows:
             lines.append("rows: get_run_data(run_id=%r)" % report.run_id)
-        return "\n".join(lines), report
+        return "\n".join(words.once(lines)), report   # each thing said once (Alex, F082)
 
     # ------------------------------------------------------------------ recipes (recipes.py)
 
@@ -4661,7 +4679,8 @@ class LabRuntime:
         from ..samples import SampleBook, describe, thermal_cycles
         dev_id, name = self._chain_device(sample)
         if not name:
-            return "no sample named, and none is mounted"
+            return ("no sample named, and none is mounted: a person chooses the device under Sample in the Lab panel, "
+                    "then Protect this device… gives its gates their limits")   # what to do first (Mei, F296)
         book = SampleBook(self.data_dir)
         _, s = book.find(dev_id, name)
         if s and s.get("project") and not self.may_see({"project": s["project"]}):
@@ -9500,7 +9519,7 @@ class LabRuntime:
         if shown[-1] != picked[-1]:
             shown.append(picked[-1])
         head = "%s: %d rows%s%s" % (run_id, table.n, "; %d where %s" % (len(picked), where) if where else "",
-                                    "" if step == 1 else ", every %dth shown" % step)
+                                    "" if step == 1 else ", every %s shown" % words.ordinal(step))
         return "\n".join([head, ",".join(cols)] + [",".join(table.cell(c, i) for c in cols) for i in shown])
 
     @staticmethod
@@ -9603,7 +9622,7 @@ class LabRuntime:
         if shown and shown[-1] != n - 1:
             shown.append(n - 1)
         if step > 1:
-            lines.append("every %dth value shown" % step)
+            lines.append("every %s value shown" % words.ordinal(step))
         head = "value" + (" [%s]" % q.unit if q.unit else "")
         if per_point:
             lines.append(",".join(["i"] + axes + [head]))
@@ -10897,10 +10916,9 @@ class LabRuntime:
                          "SDK that calls the maker's library makes a library card (install_for_instrument, "
                          "library_api).")
         if not lines:
-            lines.append("Kelvin has no card for %r%s; draft_card finds the maker's manual and writes one." % (
-                query, "" if self.collection is not None and self.collection.index() else
-                " (and the instrument collection is %s)" % ("switched off" if self.collection is None else
-                                                             "not fetched yet")))
+            missing = self._collection_missing("its cards")
+            lines.append("Kelvin has no card for %r. %sdraft_card finds the maker's manual and writes one." % (
+                query, missing[:1].upper() + missing[1:] + ". Meanwhile " if missing else ""))
         return "\n".join(lines)
 
     def _card_origin(self, card: Any) -> str:
@@ -13068,7 +13086,7 @@ class LabRuntime:
             lines.append("rows: get_run_data(run_id=%r)" % report.run_id)
         if report.output:
             lines.append("its output (last lines):\n" + mark("\n".join(report.output)))
-        return "\n".join(lines), report
+        return "\n".join(words.once(lines)), report   # each thing said once, its output as it was (Alex, F082)
 
     def _saved_card(self, ref: str) -> Any:
         """A card Kelvin has, by its id (Kelvin's own, or one in ~/Kelvin/cards); None if there is none."""
@@ -14997,16 +15015,30 @@ class LabRuntime:
 
     # ------------------------------------------------------------------ experiments (the instrument collection)
 
+    def _collection_missing(self, what: str) -> str:
+        """Why the instrument collection's what isn't here, and who changes that where, in a sentence; "" when the
+        collection is on and fetched. Every tool that reads it says it so: the card search said "(and the instrument
+        collection is switched off)" and no more, after experiment_guide said who and where (Erik, F254, F261;
+        0.3.63's review)."""
+        if self.collection is None:
+            return ("the instrument collection is off in this Kelvin, so %s aren't here. A person switches it on in "
+                    "the portal: Settings → Instruments → Use the collection (anyone at this computer, no PIN needed; "
+                    "it fetches Kelvin's public cards and experiments, and a card someone reviewed is never replaced)"
+                    % what)
+        if not self.collection.index():
+            return ("Kelvin has no copy of the instrument collection yet, so %s aren't here; it fetches one when it "
+                    "can reach GitHub" % what)
+        return ""
+
     def experiment_guide(self, experiment: str = "", query: str = "") -> str:
         """The instrument collection's experiments, or one of them with its plans' instrument names changed to this
         lab's (collection.adapt). Only reads the copy of the collection on this computer."""
         from .. import collection as coll
         c = self.collection
-        if c is None:
-            return ("the instrument collection is not switched on in this Kelvin, so its experiments are not available "
-                    "here; anyone at this computer switches it on in Settings, Instruments (no PIN needed)")
-        if not c.index():
-            return "Kelvin has no copy of the instrument collection yet; it fetches one when it can reach GitHub"
+        missing = self._collection_missing("its experiments")
+        if missing:   # and what there is meanwhile (Erik, F254, F261)
+            return missing + (". Meanwhile kelvin_help has how spin experiments run (instruments.md, Spin "
+                              "experiments), and a plan can be written directly" if c is None else "")
         if not experiment:
             found = c.experiments(query)
             if not found:
@@ -16919,9 +16951,18 @@ class LabRuntime:
                 row.append({"name": pname, "value": "ERROR" if bad else spec.show(v), "away": away, "armed": armed,
                             "unit": spec.unit or ""})   # the watch form says its thresholds' unit (F266)
             status[name] = row
+        names: Dict[str, str] = {}
+
+        def said(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            """Each card with its title and lines as people read them (said: words.card): the approval page of
+            kelvin-mcp shows those, the portal its own (app.js peopleText), and title and items stay as Kelvin wrote
+            them (a fix in the class skipped the cards people approve over MCP: 0.3.63's review)."""
+            if not names:
+                names.update(words.labels(self.lab))
+            return [dict(e, said=words.card(e.get("title") or "", e.get("items") or [], names)) for e in entries]
         parts: Dict[str, Callable[[], Any]] = {
-            "pending": lambda: getattr(self.approver, "pending_list", lambda: [])(),
-            "history": lambda: getattr(self.approver, "history_list", lambda: [])(),
+            "pending": lambda: said(getattr(self.approver, "pending_list", lambda: [])()),
+            "history": lambda: said(getattr(self.approver, "history_list", lambda: [])()),
             "simulated": lambda: all(i.simulated for i in self.lab.instruments.values()),
             "queue": self.queue_view, "mounted": self.mounted_view,
             "approval_rule": lambda: self.approval_mode()["rule"],
@@ -16933,7 +16974,8 @@ class LabRuntime:
             "live": lambda: {k: v for k, v in (self.live_view(10 ** 9) or {}).items()
                              if k in ("run_id", "plan", "done", "total", "eta_s", "lab_eta_s", "status")} or None,
             "events": lambda: self.panel_events(self.latest_events()),
-            "labels": lambda: words.labels(self.lab), "restore_offer": self.restore_offer_view,
+            "labels": lambda: words.labels(self.lab), "plain": lambda: words.PLAIN,   # people's words: app.js peopleText
+            "restore_offer": self.restore_offer_view,
             # who may unlock Hands on the sample, said before locking (asked first while a PIN makes it matter)
             "hands_rule": self.unlock_said, "hands_confirm": self.pin_set}
         state: Dict[str, Any] = {"lab": self.lab.config.name, "busy": self.busy, "status": status,

@@ -41,6 +41,8 @@ Every command goes through one gate, from Kelvin, another AI agent or you.
 
 Only people change the limits, the lab config and the approval mode. **Hands on the sample** holds everything at safe while you rewire.
 
+One page each: for a PI, [setting up a lab as its PI](docs/quickstart.md#setting-up-a-lab-as-its-pi) (the owner's PIN, limits, roles, auto mode) and [safety in short](docs/safety.md#in-short); for a new student, [your first week as a trainee](docs/quickstart.md#your-first-week-as-a-trainee).
+
 ## Get started
 
 - **Windows 10/11:** run [`Kelvin-Setup-private.exe`](https://github.com/Houchen181/kelvin-dev/releases/download/private-latest/Kelvin-Setup-private.exe); no admin rights needed. If Windows warns you, choose **More info → Run anyway**.

@@ -418,7 +418,13 @@ class ParamSpec:
     def show_set(self, value: Any) -> str:
         """A value as a plan set it: its number to ten figures (mw.frequency 2.86994 GHz said as 2.87 GHz: Erik,
         2026-12-22), the plan's own number even where it is a register's noise. What an instrument reads back is
-        show's: a setting's digits as it holds them (figures), a reading's four."""
+        show's: a setting's digits as it holds them (figures), a reading's four. A value the plan wrote with its unit
+        ("2 T", "500 mT") is its number, its unit said once: a report said "ramp to 2 T T", "0 V V to 1 V V"."""
+        if self.numeric and isinstance(value, str):
+            try:
+                value = self.coerce(value)
+            except ValueError:
+                pass
         if self.numeric and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
             v, _, unit = si_parts(value, self.unit)
             return "%.10g" % v + (" " + unit if unit else "")

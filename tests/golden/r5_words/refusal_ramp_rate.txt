@@ -1,0 +1,1 @@
+refused: plan invalid: sweep.tc.setpoint: rate: tc has no rate setting Kelvin can set (its settings: heater_range, setpoint), so it ramps at its own pace: leave rate: out, and the run measures at every interval on the way; or step tc Setpoint (tc.setpoint) with {from, to, step} and a settle

@@ -191,7 +191,8 @@ def test_a_ramp_is_checked_before_anything_moves(make_engine):
         return report.message
     assert "Kelvin ramps smu.V itself, a step at a time" in refused("sweep: {smu.V: {ramp: 2, every: 1}}")
     assert "only a number can be ramped" in refused("sweep: {tc.heater_range: {ramp: low, every: 1}}")
-    assert "rate: needs tc.setpoint's card to name the parameter its rate is set with" in refused(
+    # the fix that applies: tc has no rate setting at all (Wei, W061; test_r5_words)
+    assert "rate: tc has no rate setting Kelvin can set (its settings: heater_range, setpoint)" in refused(
         "sweep: {tc.setpoint: {ramp: [{to: 5, rate: 1}], every: 5}}")
     assert "magnet.rate 2 T/min is outside the lab config's limits" in refused(
         "sweep: {magnet.B: {ramp: [{to: 1, rate: 2}], every: 5}}")

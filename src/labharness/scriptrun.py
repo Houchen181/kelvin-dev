@@ -1877,7 +1877,8 @@ def _read_experiment(lab: Any, found: Found, source: str, action: str) -> None:
             continue
         spec = got[1]
         if values is None:
-            found.open.setdefault(key, "set from values the experiment works out as it runs")
+            # "the script", never "the experiment": that is a kept VI translation (Alex, F245)
+            found.open.setdefault(key, "set from values the script works out as it runs")
             continue
         found.drives.setdefault(key, [])
         for v in values:
@@ -1913,7 +1914,7 @@ def _read_experiment(lab: Any, found: Found, source: str, action: str) -> None:
             for spec in inst.card.drives:
                 if spec.set_cmd is not None:
                     found.open.setdefault("%s.%s" % (name, spec.name),
-                                          "sent as commands the experiment works out as it runs")
+                                          "sent as commands the script works out as it runs")
     found.notes += used.unread
 
 
@@ -2114,9 +2115,9 @@ GATE_SAYS = "Every command it sends goes through the safety gate as it is sent"
 SCRIPT_ASKS = ("A script can't be rehearsed on the simulated lab, so a person approves each run (in the queue, once at "
                "its start, for that queue run); a maker's library it loads on the way comes with it, and anything else "
                "beyond this asks again, or is refused")
-EXPERIMENT_ASKS = ("A person approves each run of a script, this experiment too, in auto mode as well (in the queue, "
-                   "once at its start, for that queue run); run_script with dry_run rehearses it on the simulated lab "
-                   "first")
+EXPERIMENT_ASKS = ("A person approves each run of a script, one written with Kelvin's API too, in auto mode as well (in "
+                   "the queue, once at its start, for that queue run); run_script with dry_run rehearses it on the "
+                   "simulated lab first")
 # (not "a script can't be rehearsed": Kelvin's own are mostly kelvin.lab experiments, which run_script's dry_run
 # rehearses, and their card's How long line says so just above)
 OWN_ASKS = ("A person approves each run of a script, unless auto mode is on and covers it: one of Kelvin's own as it "

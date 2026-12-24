@@ -1,0 +1,8 @@
+run <run>-gate_sweep done: # points, # s
+assessment: smu Current (smu.I) is linear in smu Voltage (smu.V): slope (# ± #)e-# A/V (R² #); R = # ± # GΩ. Settle # s is under # × lockin Time constant (lockin.tc) (# × # ms = # s): each reading still lags the step before it; settle ≥ # s.
+next: smu Current, the reading that guards smu Voltage, is linear over this range (an ohmic leakage): work within it, and go further only as far as the measurement needs.
+key result: smu Current is linear in smu Voltage: slope # ± # pA/V (R² #); R = # ± # GΩ
+smu Current [linear]: slope (# ± #)e-# A/V; intercept # ± # fA; resistance (#/slope) # ± # GΩ
+lockin X (lockin.X) [steady]: mean # ± # µV; noise (rms, point to point) # µV; drift (slope) (# ± #)e-# V/V
+saved in <folder>: run.h5 (every point, trace, setting and fit) and report.pdf and report.pptx (made automatically; use make_report only for another selection or wording)
+rows: get_run_data(run_id='<run>-gate_sweep')

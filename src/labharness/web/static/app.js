@@ -1343,7 +1343,11 @@
           tab.axes = v.axes; tab.measures = v.measures;
           if (v.trace) tab.trace = v.trace;
           tab.done = v.done; tab.total = v.total;
-          if (v.eta_s !== tab.etaRaw || v.phase !== tab.phase) { tab.etaRaw = v.eta_s; tab.etaAt = Date.now(); }  // count down between updates
+          // the time left on the lab's own clock where that is the one that means it (runtime.lab_time_left: a
+          // simulated lab's, said as the server said it), else the computer's, counted down between updates (L14)
+          const left = v.lab_eta_s != null ? v.lab_eta_s : v.eta_s;
+          tab.labClock = v.lab_eta_s != null;
+          if (left !== tab.etaRaw || v.phase !== tab.phase) { tab.etaRaw = left; tab.etaAt = Date.now(); }
           tab.phase = v.phase;
           tab.inputs = v.inputs || null;
           if (v.status !== "running") { setTabStatus(tab, "finishing"); await loadFinal(tab); continue; }
@@ -1573,7 +1577,7 @@
     v.barBox.classList.toggle("done", !running);
     v.barBox.classList.toggle("warn", !!tab.final && m.status !== "done");
     if (running) {
-      const eta = tab.etaRaw == null ? null : Math.max(0, tab.etaRaw - (Date.now() - tab.etaAt) / 1000);
+      const eta = tab.etaRaw == null ? null : tab.labClock ? tab.etaRaw : Math.max(0, tab.etaRaw - (Date.now() - tab.etaAt) / 1000);
       v.count.textContent = tab.phase === "setup" ? "Setting up" + etaText(eta)
         : tab.phase === "after" ? "All " + done + " points measured · setting the final values" + etaText(eta)
         : tab.phase === "stopping" ? "Stopping · sending the drives it touched back to safe"
@@ -2429,14 +2433,21 @@
     }
     return names;
   }
+  // Kelvin's own terms in people's words, before the labels (words.PLAIN, sent with them: "held where it is on a stop
+  // (safe_actions)" read as config, Wei F156); a key inside parentheses goes in brackets, never one ( inside another
+  const peoplePlain = () => (S.last && Array.isArray(S.last.plain) ? S.last.plain : []);
   function peopleText(text, seen) {
     const names = peopleNames(), said = seen || new Set();
-    return String(text == null ? "" : text).replace(PEOPLE_KEY, (m, before, k) => {
+    let t = String(text == null ? "" : text);
+    for (const [p, r] of peoplePlain()) { try { t = t.replace(new RegExp(p, "g"), r); } catch (e) { /* as written */ } }
+    return t.replace(PEOPLE_KEY, (m, before, k, at, whole) => {
       const name = Object.prototype.hasOwnProperty.call(names, k) ? names[k] : "";
       if (!name) return m;
       if (said.has(k)) return before + name;
       said.add(k);
-      return before + name + " (" + k + ")";
+      const ahead = whole.slice(0, at + before.length);   // a translated card's （ ） count too (words.depth)
+      const inside = (ahead.match(/[(（]/g) || []).length > (ahead.match(/[)）]/g) || []).length;
+      return before + name + (inside ? " [" + k + "]" : " (" + k + ")");
     }).replace(PEOPLE_ISO, "$1");
   }
   // this browser tab's portal session: where nobody signs in, the tab that locked Hands on the sample unlocks it
@@ -2782,13 +2793,16 @@
 
   // ------------------------------------------------------------------ approvals
   // a request's points as people read them (peopleText: each setting by its label, its key beside it once per card;
-  // the record and what is approved stay as Kelvin wrote them); one of several lines (code to run or save) as it is
-  // written, scrolling when long. plain: as given (a card in another language keeps its own words)
-  const approvalItems = (items, plain) => {
-    const seen = new Set();
+  // the record and what is approved stay as Kelvin wrote them), in English or in the reader's language (cardlang
+  // keeps keys, and English where it has no translation: Wei read "（safe_actions）" there); one of several lines
+  // (code to run or save) as it is written, scrolling when long. seen: the keys its title said in full. As words.card
+  // has it, title and all (approvalTitle)
+  const approvalItems = (items, seen) => {
+    seen = seen || new Set();
     return (items || []).map((i) => h("li", {}, String(i).includes("\n") ? h("pre", { class: "approval-code" }, i)
-      : plain ? i : peopleText(i, seen)));
+      : peopleText(i, seen)));
   };
+  const approvalTitle = (title, seen) => peopleText(title, seen);   // "while magnet.B ramps": a key in full, first
   // a request's pictures (a pulse generator's timing): an SVG shown as an image, which can't run anything; its lines
   // above say the same numbers
   const approvalFigures = (figs) => (figs || []).map((f) => h("figure", { class: "approval-figure" },
@@ -2796,7 +2810,7 @@
     f.caption ? h("figcaption", { class: "muted small" }, f.caption) : null));
   // auto mode approved this without asking: show what ran and why, like an answered request
   function autoApproval(ev) {
-    const text = h("span", {}, ev.title), list = h("ul", {}, ...approvalItems(ev.items));
+    const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("check"), text);
     const el = h("div", { class: "approval done auto", role: "group", "aria-label": ev.title }, title, list,
       ...approvalFigures(ev.figures),
@@ -2823,8 +2837,9 @@
     }
     const english = { title: ev.title, items: ev.items, where: ev.where };
     const put = (c) => {
-      parts.title.textContent = c.title;
-      parts.list.replaceChildren(...approvalItems(c.items, c !== english));
+      const seen = new Set();
+      parts.title.textContent = approvalTitle(c.title, seen);
+      parts.list.replaceChildren(...approvalItems(c.items, seen));
       if (parts.where && c.where) parts.where.textContent = c.where;
     };
     const words = cardWords() || {};
@@ -2899,7 +2914,8 @@
       return b;
     });
     const fixRow = fixes.length ? h("div", { class: "approval-fixes" }, h("span", { class: "muted small" }, "Fix it:"), ...fixes) : null;
-    const text = h("span", {}, ev.title), where = whereTag(ev.where), list = h("ul", {}, ...approvalItems(ev.items));
+    const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), where = whereTag(ev.where);
+    const list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("hand"), text, where);
     const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, list,
       ...approvalFigures(ev.figures), lessonsOf(ev), fixRow, actions);
@@ -5325,7 +5341,9 @@
     const [hv, hu] = head ? splitValue(head.value) : ["", ""];
     const state = inst.state === "unavailable" ? "not connected" : inst.enabled === false ? "disconnected from Kelvin"
       : inst.state === "error" ? "not responding" : inst.state === "active" ? inst.active + " away from safe" : "safe";
-    return { hv, hu, tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
+    // the headline says what it is: a laser's row led with "1.455 uW" while its emission was off, its label only in
+    // the tooltip, so it read as the laser's own power (Jordan, F271, Q018)
+    return { hv, hu, hl: head ? head.label : "", tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
   }
   // everything else a row draws: it is drawn again only when this changes, so a press on it is not lost to a redraw
   function rowSig(inst) {
@@ -5337,7 +5355,7 @@
   }
   function instrumentRow(inst) {
     const open = OPEN.has(inst.name);
-    const { hv, hu, tip } = instHead(inst);
+    const { hv, hu, hl, tip } = instHead(inst);
     const off = inst.enabled === false;
     const missing = inst.state === "unavailable";   // could not be connected (its package, the instrument itself)
     const chev = icon("chev"); chev.classList.add("chev");
@@ -5349,7 +5367,7 @@
       h("span", { class: "inst-icon" }, icon(ICONS[inst.kind] ? inst.kind : "instrument")),
       h("span", { class: "inst-id" }, inst.name),
       h("span", { class: "inst-model" }, inst.model),
-      h("span", { class: "inst-headline" }, hv, hu ? h("span", { class: "hu" }, hu) : null),
+      h("span", { class: "inst-headline" }, hl && hv ? h("span", { class: "hl" }, hl + " ") : null, hv, hu ? h("span", { class: "hu" }, hu) : null),
       count, chev);
     row.addEventListener("click", () => {
       if (open) OPEN.delete(inst.name); else { OPEN.add(inst.name); FRESH.add(inst.name); pollState(); }
@@ -5881,8 +5899,8 @@
     for (const n of notices) {
       if (n.id <= S.noticeSeen) continue;
       const wanted = n.kind === "alarm" || document.hidden;
-      if (wanted && "Notification" in window && Notification.permission === "granted") {
-        try { new Notification(n.title, { body: n.text, tag: "kelvin-" + n.id }); } catch (e) { /* not supported here */ }
+      if (wanted && "Notification" in window && Notification.permission === "granted") {   // in people's words
+        try { new Notification(peopleText(n.title), { body: peopleText(n.text), tag: "kelvin-" + n.id }); } catch (e) { /* not supported here */ }
       }
     }
     S.noticeSeen = newest;
@@ -7333,11 +7351,13 @@
   // person's), its menus as the lab is now
   async function edRenamed(from, to) {
     if (!ED.parts) return;
-    const token = new RegExp("(?<![\\w.:/\\\\-])" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\.(?=[A-Za-z_])", "g");
+    // what goes before the name is matched and put back, not looked behind at: a lookbehind is a syntax error in
+    // Safari before 16.4, here as soon as a rename comes (0.3.62's follow-up, L20)
+    const token = new RegExp("(^|[^\\w.:/\\\\-])" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\.(?=[A-Za-z_])", "g");
     const dirty = edDirty(), was = Array.isArray(ED.parts.loops) ? ED.parts.loops : [];
-    ED.parts = JSON.parse(JSON.stringify(ED.parts).replace(token, to + "."));
+    ED.parts = JSON.parse(JSON.stringify(ED.parts).replace(token, "$1" + to + "."));
     (ED.parts.loops || []).forEach((loop, i) => { if (ED.vars.has(was[i])) ED.vars.add(loop); });   // still a variable
-    ED.base = dirty ? ED.base.replace(token, to + ".") : JSON.stringify(ED.parts);
+    ED.base = dirty ? ED.base.replace(token, "$1" + to + ".") : JSON.stringify(ED.parts);
     edRedraw();   // at once: what is typed from now on goes into the scan as it is now
     try {
       edInstruments((await api("/api/library", { body: { op: "parts", id: null } })).lab || {});
@@ -7370,16 +7390,36 @@
   const edShow = (v) => (v == null ? "" : v === true ? "on" : v === false ? "off" : String(v));
   const edList = (s) => String(s).split(",").map((t) => t.trim()).filter((t) => t !== "").map(edParse);
   const edNum = (v) => typeof v === "number" && isFinite(v);
+  // values typed with their unit or without, in one unit: their numbers and that unit ("1 V" and 0 → [1, 0], "V");
+  // null where one isn't a number or two units differ (plans.py converts those). Step stayed empty once "to" read
+  // "1 V", where a plain 2 gave it (Jordan, F273, Q019)
+  function edQty(...vs) {
+    let unit = "";
+    const nums = vs.map((v) => {
+      if (edNum(v)) return v;
+      const m = typeof v === "string" ? v.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*([^\d\s.+-][^\s]*)$/i) : null;
+      if (!m || (unit && unit !== m[2])) return null;
+      unit = m[2];
+      return Number(m[1]);
+    });
+    return nums.every((x) => x !== null && isFinite(x)) ? { nums, unit } : null;
+  }
   // a range's points as plans.py counts them: from, from ± step, … and `to` itself
   function rangeCount(a, b, step) {
-    if (!edNum(a) || !edNum(b) || !edNum(step) || step === 0) return null;
+    const q = edQty(a, b, step);
+    if (!q || q.nums[2] === 0) return null;
+    [a, b, step] = q.nums;
     const n = Math.floor(Math.abs(b - a) / Math.abs(step) + 1e-9);
     if (n >= 1e6) return null;
     const last = a + (b >= a ? 1 : -1) * Math.abs(step) * n;
     return n + 1 + (Math.abs(last - b) <= Math.max(1e-9 * Math.max(Math.abs(last), Math.abs(b)), 1e-12) ? 0 : 1);
   }
-  const rangeStep = (loop) => (edNum(loop.from) && edNum(loop.to) && Number.isInteger(loop.points) && loop.points > 1
-    ? Number((Math.abs(loop.to - loop.from) / (loop.points - 1)).toPrecision(6)) : null);
+  const rangeStep = (loop) => {   // in the unit "to" or "from" was typed in, where one was
+    const q = edQty(loop.from, loop.to);
+    if (!q || !Number.isInteger(loop.points) || loop.points < 2) return null;
+    const step = Number((Math.abs(q.nums[1] - q.nums[0]) / (loop.points - 1)).toPrecision(6));
+    return q.unit ? step + " " + q.unit : step;
+  };
   function loopCount(loop) {   // points along a loop, there and back counted; a ramp's: the check's estimate
     let n = null;
     if (loop.mode === "range") n = loop.by === "points" ? (Number.isInteger(loop.points) ? loop.points : null) : rangeCount(loop.from, loop.to, loop.step);
@@ -7545,9 +7585,11 @@
       const list = edParams(v, what), i = ED.insts.get(v) || {};
       // what a scan records from it, at first: a camera's frame or a spectrometer's spectrum (its headline is its
       // detector's temperature), else its headline (a lock-in's R), else its first reading; what a loop changes: its
-      // first output
+      // first output that is a level or a set point, not a switch (a cryostat's loop opened on Heater range, not its
+      // Setpoint: Jordan, F273, Q019), else its first output
       const p = list.find((q) => q.param === pname)
         || (what === "read" && /camera|spectrometer/.test(i.kind || "") ? list.find((q) => q.type) : null)
+        || (what === "read" ? null : list.find((q) => q.drive && !q.choices))
         || list.find((q) => (what === "read" ? q.param === i.headline : q.drive))
         || (what === "read" ? list.find((q) => edGroup(q) === "reading") : null) || list[0];
       pick(p ? v + "." + p.param : "", "inst");
@@ -9378,6 +9420,8 @@
     pin: () => { openSettings(); settingsPage("instruments"); },
     phone: () => { openSettings(); settingsPage("phone"); },
     data: () => { openSettings(); settingsPage("data"); },
+    sample: () => paneShow("labpanel"),   // a trainee's device: the Lab panel's Sample
+    help: () => openHelp("Your first week as a trainee"),
   };
   function renderChecklist(box, r, onStart) {
     const head = h("div", { class: "check-head" }, h("b", {}, "Getting started: " + r.done + " of " + r.total + " done"));
@@ -9401,6 +9445,7 @@
     const box = $("checklist-box");
     let r;
     try { r = await api("/api/checklist"); } catch (e) { box.hidden = true; return; }
+    if (r.role === "trainee") renderSuggestions(r.role);
     box.hidden = r.hidden || r.done === r.total;
     if (!box.hidden) renderChecklist(box, r, true);
   }
@@ -9433,10 +9478,15 @@
       const r = await api("/api/help?" + query);
       const a = r.answer || (r.text ? { where, text: r.text } : null);
       if (!a) { box.replaceChildren(h("p", { class: "muted small" }, "Nothing in the help about that. Ask Kelvin in a chat.")); return; }
-      const shown = [h("div", { class: "help-passage" }, h("div", { class: "muted small" }, a.where), h("div", { class: "md", html: md(a.text) }))];
-      if (a.short) shown.push(h("p", { class: "muted small" }, "Items of a list or rows of a table marked … are by their first sentence: search an item's words for the whole of it."));
-      const rest = a.rest || [];
-      if (rest.length) shown.push(h("p", { class: "muted small" }, "Cut here. Also in this passage: " + rest.slice(0, 8).join("; ") + (rest.length > 8 ? "; …" : "") + ". Search their words for them."));
+      // a long passage's line that answers first (guide._line), then the passage; a two-part question's other half
+      const shown = a.line ? [h("div", { class: "help-line md", html: md(a.line) })] : [];
+      for (const [k, one] of [a, ...(a.also || [])].entries()) {
+        if (k) shown.push(h("p", { class: "muted small" }, "And the other side of the question:"));
+        shown.push(h("div", { class: "help-passage" }, h("div", { class: "muted small" }, one.where), h("div", { class: "md", html: md(one.text) })));
+        if (one.short) shown.push(h("p", { class: "muted small" }, "Items of a list or rows of a table marked … are by their first sentence: search an item's words for the whole of it."));
+        const rest = one.rest || [];
+        if (rest.length) shown.push(h("p", { class: "muted small" }, "Cut here. Also in this passage: " + rest.slice(0, 8).join("; ") + (rest.length > 8 ? "; …" : "") + ". Search their words for them."));
+      }
       const more = r.see_also || [];
       if (more.length) shown.push(h("div", { class: "help-more" }, h("span", { class: "muted small" }, "See also"), ...more.map((p) => {
         const b = h("button", { class: "link soft", type: "button", title: p.where }, p.title);
@@ -10884,12 +10934,25 @@
     $("an-again").addEventListener("click", () => { if (ANA.run) analyzeRun(ANA.run, true); });
   }
 
+  // the start screen's starters: each a message for Kelvin, and where the portal answers it itself while no model is
+  // set ("Check the lab" with no model opened Settings → Models, not the Lab panel: Jordan, F269). A trainee's are a
+  // trainee's: setting up the instruments is the owner's (the role comes with the checklist: labops.checklist)
   const SUGGESTIONS = [
-    ["Check the lab", "What is on, and is anything away from safe?"],
-    ["Set up my instruments", "Find the instruments connected to this computer and set them up."],
+    ["Check the lab", "What is on, and is anything away from safe?", () => paneShow("labpanel")],
+    ["Set up my instruments", "Find the instruments connected to this computer and set them up.", () => openLabSetup()],
     ["Plan an experiment", "Help me plan an experiment: ask me what I want to find out, then propose a plan."],
-    ["Look at my data", "Plot my latest run and tell me what you see."],
+    ["Look at my data", "Plot my latest run and tell me what you see.", () => paneShow("runpane")],
   ];
+  const TRAINEE_SUGGESTIONS = [SUGGESTIONS[0],
+    ["What may I do here?", "I am a trainee in this lab: what may I do on my own, and who confirms my yes?",
+      () => openHelp("Your first week as a trainee")], SUGGESTIONS[2], SUGGESTIONS[3]];
+  function renderSuggestions(role) {
+    $("suggestions").replaceChildren(...(role === "trainee" ? TRAINEE_SUGGESTIONS : SUGGESTIONS).map(([title, text, here]) => {
+      const b = h("button", { class: "suggestion", type: "button", title: text }, h("b", {}, title));
+      b.addEventListener("click", () => (here && !$("model").value ? here() : sendMessage(text)));
+      return b;
+    }));
+  }
 
   // ------------------------------------------------------------------ start
   // ------------------------------------------------------------------ Chat | Home, and the parts kept apart
@@ -11132,7 +11195,7 @@
   }
   // what the parts kept apart may use: the page's helpers, its state, and the panels and dialogs they open
   window.Kelvin = {
-    $, h, api, icon, md, toast, fmt, store, S, MARK,
+    $, h, api, icon, md, toast, fmt, store, S, MARK, peopleText,
     setMode, ask, sendMessage, newChat, openChat, pollState,
     toggleSeq, toggleRuns, toggleLab, toggleAnalysis, openRun, openRunList, showView, showScan, fitLayout, exitFull, thumb,
     openEditor, openVersions, openLabSetup, openSettings, settingsPage, openCards, refreshModels,
@@ -11195,11 +11258,7 @@
     window.addEventListener("pagehide", () => {   // closing the page also forgets an incognito chat
       if (S.incognito && S.chatId) fetch("/api/chats/" + S.chatId, { method: "DELETE", keepalive: true, headers: { "X-Kelvin-Token": token } });
     });
-    $("suggestions").replaceChildren(...SUGGESTIONS.map(([title, text]) => {
-      const b = h("button", { class: "suggestion", type: "button", title: text }, h("b", {}, title));
-      b.addEventListener("click", () => sendMessage(text));
-      return b;
-    }));
+    renderSuggestions();
     applyModels(boot.models.groups, boot.default_model, boot.auto_model, boot.models.hub);
     initPanes();
     initMode();

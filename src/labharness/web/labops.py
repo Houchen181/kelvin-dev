@@ -22,29 +22,46 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
 
 
+def role_of(runtime: Any) -> Optional[str]:
+    """The person's role in this lab (owner, operator, trainee), None without roles: what their first screen is for."""
+    try:
+        return runtime.role()
+    except Exception:
+        return None
+
+
 def checklist(runtime: Any, settings: Any, home: Any) -> List[Dict[str, Any]]:
     """What a lab needs before Kelvin is trusted with it, each with done or not, why, and where to do it (action:
-    lab, cards, pin, phone, data). Read from what Kelvin keeps; nothing is asked of an instrument."""
+    lab, cards, pin, phone, data, roles, sample, help). Read from what Kelvin keeps; nothing is asked of an instrument.
+    A trainee's is a trainee's (trainee_checklist): Jordan's was the PI's setup list, which told him "No instruments
+    yet" beside a Lab panel of ten (F096, F101, F178)."""
+    if role_of(runtime) == "trainee":
+        return trainee_checklist(runtime)
     lab = runtime.lab
     real = {n: i for n, i in lab.instruments.items() if not i.simulated}
+    simulated = len(lab.instruments) - len(real)
     out: List[Dict[str, Any]] = []
 
     def item(key: str, title: str, done: bool, detail: str, action: str) -> None:
         out.append({"key": key, "title": title, "done": bool(done), "detail": detail, "action": action})
 
     mine = (runtime.lab_info or {}).get("kind") == "file" and bool(real)
+    sims = "%d simulated instrument%s" % (simulated, "" if simulated == 1 else "s")
     item("lab", "Your lab is set up", mine,
          "Kelvin controls %s: %d instrument%s of your own." % (lab.config.name, len(real), "" if len(real) == 1
                                                                  else "s") if mine else
-         "No instruments yet: Lab → Set up… finds yours and writes the lab config.", "lab")
+         "The Lab panel's %s move nothing real. Lab → Set up… finds your own and writes the lab config." % sims
+         if simulated else "No instruments yet: Lab → Set up… finds yours and writes the lab config.", "lab")
 
     missing = sorted(n for n in lab.unavailable if n in real)
     drafts = sorted(n for n, i in real.items() if i.enabled and i.card.status == "draft")
     why = ["%s isn't connected" % n for n in missing] + ["%s's card is a draft nobody has reviewed (Lab → Cards…)" % n
                                                           for n in drafts]
+    none = ("Only %s so far: nothing to check until your own are set up." % sims if simulated else
+            "No instruments of your own yet.")
     item("instruments", "Instruments checked", bool(real) and not why,
          "; ".join(why) + "." if why else ("Every instrument answers, on a card a person reviewed." if real else
-                                           "No instruments of your own yet."), "cards" if drafts else "lab")
+                                           none), "cards" if drafts else "lab")
 
     unreviewed = list(lab.config.unreviewed()) if real else []
     card_only = ["%s.%s" % (n, s.name) for n, i in real.items() for s in i.card.drives
@@ -58,14 +75,28 @@ def checklist(runtime: Any, settings: Any, home: Any) -> List[Dict[str, Any]]:
         why.append("On the card's limits, the maker's full range: %s. Set the lab's own with Limits… on each row "
                    "(Lab → Set up…)." % named)
     item("limits", "Limits set for your setup", bool(real) and not why, " ".join(why) if why else
-         ("Every output has the lab's own limits." if real else "No instruments of your own yet."), "lab")
+         ("Every output has the lab's own limits." if real else none), "lab")
 
     owner = getattr(runtime, "owner", None)
     pin = bool(owner is not None and owner.is_set)
+    roles = getattr(runtime, "roles", None)
+    on = bool(roles is not None and roles.on)
     item("pin", "Lab owner's PIN", pin,
-         "Set: limits, auto mode and unlocking another person's Hands on the sample need it." if pin else
+         "Set: limits, auto mode and unlocking another person's Hands on the sample need it." + (
+             "" if on else " For students: Lab roles, beside the PIN, makes them trainees whose yes an operator or "
+                           "you confirm.") if pin else
          "Not set: anyone at this computer can widen limits or switch on auto mode. Settings → Instruments → Lab "
          "owner's PIN.", "pin")
+    if on:   # with no operator, every trainee's yes waits for an owner (Prof. Adeyemi, Y026)
+        given = roles.all()
+        operators = sorted(n for n, r in given.items() if r == "operator")
+        owners = sorted(n for n, r in given.items() if r == "owner")
+        item("roles", "Someone to confirm a trainee's yes", bool(operators),
+             "Operators: %s; the owner%s too." % (", ".join(operators), " (%s)" % ", ".join(owners) if owners else "")
+             if operators else
+             "No operator yet: every trainee's yes waits for %s. Settings → Instruments → Lab roles: make a postdoc "
+             "or a staff scientist an operator." % (" or ".join(owners) + ", the owner" if owners else "the owner"),
+             "pin")
 
     try:   # with its own token (Settings → Phone), or through the Kelvin hub
         phones = int(runtime.notifier.phones() or 0)
@@ -73,8 +104,8 @@ def checklist(runtime: Any, settings: Any, home: Any) -> List[Dict[str, Any]]:
         phones = len(settings.devices)
     item("phone", "A phone connected", bool(phones),
          "%d connected: approvals and alarms reach you away from the computer." % phones if phones else
-         "None yet: sign in to the Kelvin iPhone app with your Kelvin account, so a request or an alarm in the night "
-         "reaches you.", "phone")
+         "None yet: Settings → Phone connects one to this computer, or sign in to the Kelvin iPhone app with a Kelvin "
+         "hub account (not this computer's sign-in), so a request or an alarm in the night reaches you.", "phone")
 
     data = Path(runtime.data_dir)
     old = Path(home) / "virtual-lab"   # an older Kelvin's virtual lab's folder, which the first account took over
@@ -83,6 +114,44 @@ def checklist(runtime: Any, settings: Any, home: Any) -> List[Dict[str, Any]]:
          "Runs, the lab record and reports are saved in %s." % data if chosen else
          "Runs are saved in %s, the old virtual lab's folder. Choose your own in Settings → Data & reports." % data,
          "data")
+    return out
+
+
+def trainee_checklist(runtime: Any) -> List[Dict[str, Any]]:
+    """A trainee's first screen: what they may do, who confirms their yes (by name), their device mounted and
+    protected, and the quick start for their first week. The setup list is the owner's: Jordan, a new student, got
+    "Your lab is set up", "Limits set for your setup" and "A phone connected" (F096, Y003, Q003, Q016)."""
+    out: List[Dict[str, Any]] = []
+
+    def item(key: str, title: str, done: bool, detail: str, action: str) -> None:
+        out.append({"key": key, "title": title, "done": bool(done), "detail": detail, "action": action})
+
+    # as the portal decides it (app.py device_view): protecting a device narrows, so it is anyone's; lifting or
+    # changing a protection is not a trainee's. It said protection was an operator's, so a trainee alone at night
+    # waited or swept unprotected (0.3.63's review)
+    item("role", "You are a trainee here", True,
+         "Yours: reading, measuring, runs that need no yes, protecting your device, Stop, Decline and Hands on the "
+         "sample. An operator's or the owner's: limits, the lab config, auto mode, and lifting or changing a device's "
+         "protection.", "help")
+    given = runtime.roles.all() if getattr(runtime, "roles", None) is not None else {}
+    who = ["%s (%s)" % (n, r) for r in ("operator", "owner") for n, r2 in sorted(given.items()) if r2 == r]
+    item("confirm", "Who confirms your yes", bool(who),
+         "When you approve a card, %s confirms it there, with their password (the owner also with the lab owner's "
+         "PIN)." % " or ".join(who) if who else
+         "Nobody can yet: ask the lab's owner to make someone an operator.", "help")
+    try:
+        m = runtime.mounted_view()
+    except Exception:
+        m = None
+    name = (m or {}).get("device_name") or (m or {}).get("device") or ""
+    protected = bool((m or {}).get("protection"))
+    item("sample", "Your device, mounted and protected", bool(m) and protected,
+         "Nothing mounted: choose your device under Sample in the Lab panel." if not m else
+         "%s is mounted and protected." % (name or "The sample") if protected else
+         "%s is mounted without protection: press Protect this device… in the Lab panel before you sweep its gate. "
+         "Once it is set, an operator or the owner changes it." % (name or "The sample"), "sample")
+    item("week", "Your first week as a trainee", False,
+         "A short walk-through in Help: what is yours, what needs whom, a first look that drives nothing.", "help")
     return out
 
 
@@ -118,7 +187,8 @@ def routes(runtime: Any, settings: Any, home: Any, who: Callable[[Request], str]
             settings.update({"checklist": "hidden" if body.get("hidden") else ""})
         items = await asyncio.to_thread(checklist, runtime, settings, home)
         return JSONResponse({"items": items, "done": sum(1 for i in items if i["done"]), "total": len(items),
-                             "hidden": settings.public().get("checklist") is False})
+                             "hidden": settings.public().get("checklist") is False,
+                             "role": await asyncio.to_thread(role_of, runtime)})
 
     async def cardtext(request: Request) -> Response:
         """POST {title, items, where, language}: a card as this person reads it (cardlang.py), shown as it comes

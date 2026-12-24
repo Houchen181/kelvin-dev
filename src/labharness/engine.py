@@ -834,8 +834,7 @@ class RunEngine:
                 where, spec.unit or "its unit"))
         rates = [leg.rate for leg in axis.segments if leg.rate is not None]
         if rates and not spec.rate_param:
-            errors.append("%s: rate: needs %s's card to name the parameter its rate is set with (rate_param); set the "
-                          "rate in setup: instead" % (where, axis.key))
+            errors.append("%s: rate: %s" % (where, self._no_rate(inst, spec, axis.key)))
         elif rates:
             rinst, rspec = settable(axis.instr, spec.rate_param, where + ".rate")
             if rspec:
@@ -844,6 +843,31 @@ class RunEngine:
                     if leg.rate is not None:
                         leg.rate = check_value(rinst, rspec, leg.rate, where + ".rate")
                 del errors[before + 1:]
+
+    @staticmethod
+    def _no_rate(inst: Any, spec: Any, key: str) -> str:
+        """Why a ramp's rate can't be set, with the fix that applies to this instrument: a setting of its own that
+        reads as a rate (named or in a unit per time) set in setup:, else ramping at the instrument's own pace or
+        stepping instead. "set the rate in setup: instead" was said of a controller with no rate setting at all, so
+        it couldn't be followed (Wei, W061, F238). Its own pace only where its card says it ramps by itself (ramp:
+        instrument); a set point that goes straight to each value (a microwave source's frequency) has none, so
+        leaving rate: out measures nothing on the way (0.3.63's review)."""
+        params = getattr(getattr(inst, "card", None), "params", {}) or {}
+        rate = [p for name, p in params.items() if name != spec.name and p.set_cmd is not None and p.numeric and (
+            re.search(r"rate|ramp|velocity|speed", name, re.I) or re.search(r"/\s*(?:s|min|h)\b", p.unit or ""))]
+        name = key.split(".", 1)[0]
+        if rate:
+            return ("%s's card doesn't say which setting paces %s, so a ramp's rate can't go on its legs: leave rate: "
+                    "out and set %s in setup: instead" % (name, key, " or ".join(
+                        "%s.%s (%s)" % (name, p.name, p.unit) if p.unit else "%s.%s" % (name, p.name) for p in rate)))
+        settings = ", ".join(sorted(n for n, p in params.items() if p.set_cmd is not None)) or "none"
+        if spec.ramp != "instrument":
+            return ("%s has no rate setting Kelvin can set (its settings: %s), and %s goes straight to each value it "
+                    "is set to, so there is nothing to measure on the way: step it with {from, to, step} and a settle "
+                    "instead" % (name, settings, key))
+        return ("%s has no rate setting Kelvin can set (its settings: %s), so it ramps at its own pace: leave rate: "
+                "out, and the run measures at every interval on the way; or step %s with {from, to, step} and a "
+                "settle" % (name, settings, key))
 
     def _estimate(self, axis: Axis) -> Optional[int]:
         """How many points a ramp records: its legs' ramp times (from the reading now, at each leg's rate or the

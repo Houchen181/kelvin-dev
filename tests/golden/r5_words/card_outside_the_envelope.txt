@@ -1,0 +1,3 @@
+Approve drive change on lockin?
+lockin Excitation (lockin.amplitude) # mV → # mV; ramp # V/s (~# s)
+outside the ranges the project envelope “demo” lets go ahead without asking (lockin Excitation # … # mV), so a person approves it

@@ -124,6 +124,14 @@ Such text pauses what Kelvin would approve itself, by where it comes from (decid
 
 Either lasts until you write again in that chat; for an agent through MCP, the same tools pause the same things for 30 minutes. Kelvin's own reading of a script (`check_script`) doesn't pause anything: its last line says whether the next run would go without the card, as things stand in the chat. The request says why, naming what was read and when ("this chat read a web page at 14:02, text from outside the lab that could try to steer a model, so a person approves until they write in the chat again"). An instrument's manual, a maker's files, an instrument's reply and a file a person attached are marked for the model but pause nothing: reading the manual is part of using an instrument well.
 
+### The project envelope
+
+An envelope is a short file of ranges for a project, such as `lockin.amplitude: [0, 0.1]`. A drive change inside them goes ahead without asking, on instruments the lab config marks `trust: envelope`. Kelvin as an MCP server takes one with `--envelope` ([agents.md](agents.md#running-the-server)).
+- **Who decides what it covers:** Kelvin checks no signature on the file: whoever starts the server chooses it. What the lab decides is which instruments trust an envelope at all (`trust: envelope` in the lab config, which takes the owner's PIN to save once one is set) and their limits, which an envelope's ranges can't go past. So `trust: envelope` lets whoever starts the server let changes within that instrument's limits go ahead unasked: mark only instruments where that is acceptable.
+- **Its project is the file's own:** the name in its `project:` line, not a chat's project in the portal.
+- **On a card:** a change inside it says "inside the project envelope". One that leaves it asks a person, and the card says so.
+- **What it never covers:** limits, a mounted device's protection, interlocks and **Hands on the sample** hold inside it too. An alarm nobody has said **Got it** to, a Stop, and an instrument Kelvin isn't sure about take it away ([above](#the-rules)).
+
 ### Checked like an experiment, not tested like code
 
 Language models are trained largely on programming, where every step is tested and checked again. At the bench that only costs time, so Kelvin keeps the checks that protect the sample and drops the rest:
@@ -215,10 +223,10 @@ A lab with an owner's PIN can give people roles: **owner**, **operator** and **t
 
 | | Trainee | Operator | Owner |
 |---|---|---|---|
-| Read, measure, run what needs no yes; Stop, decline, **Hands on the sample** | yes | yes | yes |
+| Read, measure, run what needs no yes; protect a device; Stop, decline, **Hands on the sample** | yes | yes | yes |
 | Say yes to a request: a drive away from safe, a run, a queue, anything Kelvin asks a person | with an operator or the owner, at the card | yes | yes |
 | Turn on auto mode | no | with the PIN | with the PIN |
-| Change limits, the lab config, a card's limits or review; roll them back; lift a device's protection | no | with the PIN | with the PIN |
+| Change limits, the lab config, a card's limits or review; roll them back; lift or change a device's protection | no | with the PIN | with the PIN |
 | Unlock **Hands on the sample** | their own lock; another's with the PIN | their own lock; another's with the PIN | their own lock; another's with the PIN |
 | Open the Terminal | no (unless `terminal: everyone`) | yes | yes |
 | Change the roles, and where the owner hears of safety changes | no | no | with the PIN |

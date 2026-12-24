@@ -255,7 +255,8 @@ def test_every_helper_the_check_calls_gets_what_kelvin_has_seen_never_an_instrum
     rt._keep("pg", {"running": True, "protocol": "rabi", "t_laser": 3e-6, "t_wait": 1e-6}, "read")
     playing = rt.scan_check(parts)                                   # seen playing: every tau checked, as seen
     assert playing["problems"] == ["pg at tau = 1 ms: the microwave is on 100% of the time, above the lab's 50% limit "
-                                   "(heating): lengthen t_wait or shorten the MW pulses"], playing
+                                   "(heating): lengthen t_wait or shorten the MW pulses; the longest that passes is "
+                                   "tau = 100 ns; with t_wait 996 µs longer, every value passes"], playing   # Q088
     rt._keep("magnet", {"B_actual": 0.0, "rate": 0.5}, "read")
     parts.update(loops=[dict(scanedit._blank("magnet.B", "ramp"), legs=[{"to": 1}], every=10)], measure=["smu.I"])
     assert rt.scan_check(parts)["points"] == 13                      # 1 T at the 0.5 T/min it reads

@@ -1,0 +1,1 @@
+refused: smu Voltage (smu.V) # V is outside the lab config's limits [#, #] V (a person changes them with Limits… in Lab → Set up…)

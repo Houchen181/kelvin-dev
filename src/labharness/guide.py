@@ -7,7 +7,15 @@ guessing at a menu, and explains Kelvin's rules as they are written. The portal'
 An answer is decided in one place, answer(): the one passage that fits the question best, whole, and a few one-line
 pointers to the next best (kelvin_help with a pointer's line gives that passage whole: whole()). Both kelvin_help
 (search) and the portal's Help (lookup) give it. A stack of excerpts, each cut at a fixed length, answered a laser
-question with magnet interlocks and cut a quick start at the very sentence a beginner needed (round 3, 2026-12-23)."""
+question with magnet interlocks and cut a quick start at the very sentence a beginner needed (round 3, 2026-12-23).
+
+What a question asks is read in one place too, _weights(), before any passage is scored: people's words for the
+documentation's (SAME: a student is a trainee, raising a limit widens it; WHEN: only in a question about that, so
+raising a temperature stays a ramp), the lab's instrument names counting for
+less (the documentation says how a rule works; describe_instrument has the instrument's own), what kind of question it
+is (KINDS: "who may ..." wants roles and the PIN), and the plain questions key passages answer (ASKS). Round 4 asked
+"How do I raise the laser power limit? Who has to approve it?" and got the NV pulse passage, for the word laser; "who
+can change that watch" got the light left on; "is my sample okay?" an auto mode rule (Lucas, Haines, Mei)."""
 from __future__ import annotations
 
 import math
@@ -24,10 +32,11 @@ MAX_PASSAGE = 6000   # the passage an answer leads with is given whole up to thi
 SECTION_MAX = 4000   # a list with its introduction, or a section, answers as one up to this
 SEE_ALSO = 3         # pointers after it, at most
 SEE_ALSO_SHARE = 0.5   # a pointer scores at least this share of the lead
+ALSO_MAX = 2000      # the other half of a two-part question, given after the lead, up to this
 _WORD = re.compile(r"[a-z0-9µ]+")
 # words that say nothing of what is asked ("can anything switch the laser on ... what happens if it heats up")
 _STOP = set("""a an and are as at be by can could do does for from has have how i if in into is it its me my no not of
-on or so that the then there this to was what when where which who why will with would you your kelvin anything
+on or so that the then there this to was what when where which who why will with would you your kelvin anything am
 something everything happen happens happened up get gets got any some just also about their they them these those
 than very please tell explain""".split())
 
@@ -169,8 +178,156 @@ def _words(text: str) -> Counter:
 
 
 def _asked(question: str) -> List[str]:
-    """What the question is about: its own words, stemmed, without the ones that say nothing."""
-    return sorted({_stem(w) for w in _WORD.findall(str(question or "").lower()) if len(w) > 1 and w not in _STOP})
+    """What the question is about: its own words, stemmed, without the ones that say nothing, and the
+    documentation's words for people's (SAME)."""
+    return sorted(_weights(question))
+
+
+# ------------------------------------------------------------------ what a question asks, in people's words
+
+# People's words for what the documentation calls otherwise: a question in its reader's words finds the passage
+# written in Kelvin's (each word the documentation's own, test_r5_words checks). "Can a student widen the gate voltage
+# limit?" found where the Protect button is, not the roles (Prof. Adeyemi); "raise the laser power limit" never met
+# "widen" (Lucas, Kenji); "alarms on my phone overnight" found the queue, not how Kelvin tells you (Tomás).
+SAME = {
+    "student": "trainee", "students": "trainee", "phd": "trainee", "newcomer": "trainee", "beginner": "trainee",
+    "intern": "trainee", "postdoc": "operator", "pi": "owner", "supervisor": "owner", "professor": "owner",
+    "raise": "widen", "increase": "widen", "loosen": "widen", "lift": "widen", "relax": "widen",
+    "phone": "notification", "phones": "notification", "alert": "notification", "alerts": "notification",
+    "push": "notification", "sms": "notification", "email": "notification",
+    "warm": "temperature", "warms": "temperature", "warmer": "temperature", "heats": "temperature",
+    "mobility": "graphene", "dirac": "graphene",
+    "suspend": "change", "edit": "change", "modify": "change", "adjust": "change",
+    "unattended": "overnight", "3am": "overnight", "night": "overnight",
+    "trips": "trip", "tripped": "trip",
+}
+NAMED = 0.5   # the weight of one of the lab's instrument names in a question that has other words
+
+# Kinds of question, each with what a passage of that kind is headed by (its where, its head, its ASKS): a question of
+# the kind counts such a passage KIND times. "Who can change or suspend that watch?" is about who, and the watch is
+# what; its words alone led to the light-left-on watch (Prof. Haines, F140, F218; Erik, F251). "who" is who may: "who
+# changed the lab config yesterday?" asks the history, and got the roles (0.3.63's review).
+KINDS = {
+    "who": (re.compile(r"\bwho(?:'s|\s+else|\s+is|\s+are)?\s+(?:may|can|could|must|should|has to|have to|needs? to|"
+                       r"is allowed|are allowed|gets? to|approves?|confirms?|signs?|unlocks?|decides?|sets?|owns?|"
+                       r"says? yes)\b|\bwhose\s+(?:pin|approval|yes|permission)\b|\ballowed\b|\bpermission\b|"
+                       r"\b(?:may|can|could) (?:a|an|my|our|the) (?:student|trainee|operator|postdoc|phd|newcomer|"
+                       r"intern|beginner)s?\b|\bneeds? (?:the |my |our )?(?:owner'?s |lab'?s )?pin\b", re.I),
+            re.compile(r"\b(?:roles?|pin|owner'?s?|who|trainees?|operators?|only people|widen)\b", re.I)),
+}
+KIND = 1.8
+
+# The words of SAME that are the documentation's only in a question about that, by what the question must be: a
+# student is a trainee, and editing is changing, in a question of who may (KINDS); raising is widening in one about a
+# limit; a phone is a notification in one about being told. Mapped in every question, they led ordinary ones to the
+# owner's PIN and the roles: "how do I raise the temperature to 300 K slowly?", "I'm a PhD student. How do I fit a
+# Lorentzian?", "how do I email a report to my PI?" (0.3.63's review). Any other word of SAME is the documentation's
+# in any question.
+ABOUT = {
+    "who": KINDS["who"][0],
+    "limit": re.compile(r"\b(?:limits?|ranges?|max(?:imum)?|min(?:imum)?|envelope|compliance|protection|"
+                        r"interlocks?|bounds?|ceiling)\b", re.I),
+    "told": re.compile(r"\b(?:alarms?|alerts?|notif\w*|tells?|told|warn\w*|wakes?|know when|me when|me if|"
+                       r"trip\w*|fail\w*)\b", re.I),
+}
+WHEN = dict([(w, "who") for w in ("student", "students", "phd", "newcomer", "beginner", "intern", "postdoc", "pi",
+                                  "supervisor", "professor", "suspend", "edit", "modify", "adjust")] +
+            [(w, "limit") for w in ("raise", "increase", "loosen", "lift", "relax")] +
+            [(w, "told") for w in ("phone", "phones", "push", "sms", "email")])
+
+
+def _same(question: str) -> Dict[str, str]:
+    """SAME, as this question means it: each word WHEN holds only in a question about that (ABOUT)."""
+    about = {k for k, p in ABOUT.items() if p.search(str(question or ""))}
+    return {w: t for w, t in SAME.items() if WHEN.get(w, None) is None or WHEN[w] in about}
+
+
+def _weights(question: str, names: Iterable[str] = ()) -> Dict[str, float]:
+    """What the question is about, each stemmed word with its weight: 1, the documentation's word for one of people's
+    (SAME) too, and NAMED for one of the lab's instrument names (names) when the question has other words: kelvin_help
+    sends it to describe_instrument for that instrument's own rules first, and the documentation says how a rule works
+    whatever the instrument. Its "laser" led every laser question to the NV passage (Lucas, F053; Kenji, F275)."""
+    words = [w for w in _WORD.findall(str(question or "").lower()) if len(w) > 1 and w not in _STOP]
+    lab = set(_names_in(question, names))
+    same = _same(question)
+    out: Dict[str, float] = {}
+    for w in words:
+        out.setdefault(_stem(w), NAMED if w in lab else 1.0)
+        if w in same:
+            out[_stem(same[w])] = 1.0
+    if out and all(v < 1 for v in out.values()):   # a question of instrument names alone is about them
+        out = {w: 1.0 for w in out}
+    return out
+
+
+def _names_in(question: str, names: Iterable[str]) -> List[str]:
+    """The lab's instrument names a question names, lowercased: a word after a number is its unit, never an
+    instrument ("from 50 mW to 60 mW" named the lab's mw, Lucas)."""
+    lab = {str(n).lower() for n in names}
+    out = []
+    for m in re.finditer(r"[\w-]+", str(question or "")):
+        word = m.group(0).lower()
+        if word in lab and word not in out and not re.search(r"\d\s*$", str(question)[:m.start()]):
+            out.append(word)
+    return out
+
+
+def _kinds(question: str) -> Set[str]:
+    """The kinds of question this is (KINDS)."""
+    return {k for k, (asked, _) in KINDS.items() if asked.search(str(question or ""))}
+
+
+# The plain questions key passages answer, in their readers' words, by the document and what the passage is headed
+# by (its topic, bold lead or heading: _headed). They count as the passage's heading does and as its title: a question
+# in these words finds the passage, however long it is. Kept here, not in the documents, so a change to a passage's
+# text never loses them; test_r5_words checks each still names a passage, and that each, asked, leads with it.
+ASKS: Dict[Tuple[str, str], Tuple[str, ...]] = {
+    ("safety.md", "The lab owner's PIN"): (
+        "who may raise or widen a limit", "who has to approve raising an instrument's limit",
+        "who may change a lab watch, an interlock or the lab config", "does an operator need the owner's PIN",
+        "how do I unlock hands on the sample, who can unlock it"),
+    ("safety.md", "Who may widen the lab"): ("who may widen the lab", "can a student widen a limit"),
+    ("safety.md", "Lab roles"): (
+        "what can a trainee do", "what may a student do and what needs an operator or the owner",
+        "who confirms a trainee's yes", "make a student a trainee"),
+    ("safety.md", "Interlocks are enforced, not only checked"): (
+        "what happens if the sample warms while the magnet is at field", "what happens when an interlock fails",
+        "does the field ramp down or hold when the interlock fails",
+        "what happens if the temperature goes above the interlock's limit during my sweep"),
+    ("safety.md", "How Kelvin tells you"): (
+        "how do I get alarms on my phone overnight", "notifications by email or push"),
+    ("safety.md", "After an alarm, a person looks first"): (
+        "is my sample okay after the gate tripped", "what now after a trip"),
+    ("safety.md", "Reading and configuring go at once"): (
+        "why did this ask for approval when the earlier one did not", "fewer approval cards for small changes",
+        "which changes go without asking"),
+    ("safety.md", "The project envelope"): (
+        "what is the project envelope", "who sets the envelope", "inside the project envelope"),
+    ("data.md", "A script item is approved at the queue's start, for that queue run"): (
+        "does my script in the overnight queue wait for someone to approve it", "run a script overnight unattended"),
+    ("safety.md", "Its instrument has no alarm nobody has said Got it to"): (
+        "can auto mode drive a gate again after it tripped and someone said Got it",
+        "keep auto mode off a drive that tripped"),
+    ("data.md", "Signal / noise"): ("how is signal to noise defined", "what is the noise of a peak fit"),
+    ("data.md", "Fits (`fit_run`)"): (
+        "fit a graphene gate sweep for the mobility and what the graphene model needs",
+        "fit a saturation curve of counts against laser power", "fit a resonator for Qi and Qc"),
+    ("data.md", "What it is"): ("write my own script with from kelvin import lab, record",),
+    ("agents.md", "Running the server"): ("connect over MCP while the Kelvin app is running",),
+    ("quickstart.md", "Your first week as a trainee"): (
+        "first week in the lab as a new student", "I am a trainee: what may I do on my own"),
+}
+
+
+def _asks_of(part_or_unit: Any) -> Tuple[str, ...]:
+    """The plain questions a passage or a unit answers (ASKS): by its document and what it is headed by."""
+    doc = str(part_or_unit.where).split(" › ", 1)[0]
+    head = getattr(part_or_unit, "head", None)
+    head = head if head is not None else _headed(part_or_unit)
+    if (doc, head) in ASKS:
+        return ASKS[(doc, head)]
+    # a point whose topic runs on past its bold lead ("Fits (`fit_run`). Kelvin's models, or ..."): by its start
+    return next((v for (d, h), v in ASKS.items() if d == doc and len(h) >= 12 and head.startswith(h)), ())
 
 
 def _title_words(head: str) -> Set[str]:
@@ -200,20 +357,25 @@ def _views(where: str, text: str) -> List[str]:
 
 
 def _scored(question: str, found: List[Tuple[str, str]], counted: Optional[int] = None,
-            headed: Optional[List[str]] = None) -> Tuple[List[Tuple[float, int, int]], Dict[str, float]]:
+            headed: Optional[List[str]] = None, asks: Optional[List[Tuple[str, ...]]] = None,
+            names: Iterable[str] = ()) -> Tuple[List[Tuple[float, int, int]], Dict[str, float]]:
     """Every passage that bears on the question, best first, as (score, index, view: 0 whole, n its n-th
     sub-bullet), and each word asked with its idf. BM25, a word in a passage's headings counting twice, a point of the
     map by its best sub-bullet if that scores more than the point, a passage whose own heading the question names
     counting more (TITLE). Summing each word's weight wherever it appears put the longest passages first, whatever
     they were about (a field report's lock-in and gate question got the card template). counted: how many of found,
     from the first, are the documentation's own passages; the rest (whole sections made of them) are scored by the
-    same counts and add none. headed: what each is headed by (_headed; by default its where's last part)."""
-    asked = _asked(question)
+    same counts and add none. headed: what each is headed by (_headed; by default its where's last part). asks: the
+    plain questions each answers (ASKS), counted as its headings and as titles of its own. names: the lab's instrument
+    names (_weights). A question of a kind (KINDS) counts the passages of that kind KIND times."""
+    weights = _weights(question, names)
+    asked = sorted(weights)
     if not asked or not found:
         return [], {}
     k = len(found) if counted is None else max(1, counted)
+    asks = asks if asks is not None else [() for _ in found]
     bodies = [[_words(v) for v in _views(where, text)] for where, text in found]   # [0]: the passage whole
-    heads = [_words(where) for where, _ in found]
+    heads = [_words(" ".join((where,) + tuple(a))) for (where, _), a in zip(found, asks)]
     sizes = [[sum(b.values()) + sum(h.values()) for b in bs] for bs, h in zip(bodies, heads)]
     mean = sum(s[0] for s in sizes[:k]) / k
     vocab = set().union(*(bs[0] for bs in bodies), *heads)
@@ -224,21 +386,28 @@ def _scored(question: str, found: List[Tuple[str, str]], counted: Optional[int] 
     for bs, h in zip(bodies[:k], heads[:k]):
         df.update(set(bs[0]) | set(h))
     rarity = lambda t: math.log(1 + (k - df[t] + 0.5) / (df[t] + 0.5))   # noqa: E731
-    idf = {w: math.log(1 + (k - n + 0.5) / (n + 0.5)) for w, n in
+    idf = {w: weights[w] * math.log(1 + (k - n + 0.5) / (n + 0.5)) for w, n in
            ((w, sum(1 for tf in tfs[:k] if tf[0][w])) for w in asked)}
     named = set().union(*(like[w] for w in asked))
     place = MAP_WHERE if re.search(r"\bwhere\b", str(question or ""), re.I) else MAP_WEIGHT
+    kinds = [KINDS[kind][1] for kind in sorted(_kinds(question))]
+    total = sum(idf.values()) or 1.0
     scored = []
     for i, (tf_views, size_views, (where, _)) in enumerate(zip(tfs, sizes, found)):
         # a one-line bullet under a heading that matches isn't the answer: no passage counts as under half the mean
         score, view = max((sum(idf[w] * tf[w] * 2.2 / (tf[w] + 1.2 * (0.25 + 0.75 * max(size, mean / 2) / mean))
                                for w in asked if tf[w]), -v) for v, (tf, size) in enumerate(zip(tf_views, size_views)))
         score *= place if where.startswith("the portal's map") else 1.0
-        title = _title_words(headed[i] if headed else where.rsplit(" › ", 1)[-1])
-        if score > 0 and title & named:   # by how much of the heading the question names, and of the question it is
-            both = [w for w in asked if title & set(like[w])]
-            score *= 1 + TITLE * (sum(rarity(t) for t in title & named) / sum(rarity(t) for t in title)
-                                  * sum(idf[w] for w in both) / sum(idf.values()))
+        head = headed[i] if headed else where.rsplit(" › ", 1)[-1]
+        boost = 0.0
+        for title in [_title_words(head)] + [_title_words(a) for a in asks[i]]:
+            if score > 0 and title & named:   # by how much of the heading the question names, and of the question
+                both = [w for w in asked if title & set(like[w])]
+                boost = max(boost, TITLE * (sum(rarity(t) for t in title & named) / sum(rarity(t) for t in title)
+                                            * sum(idf[w] for w in both) / total))
+        score *= 1 + boost
+        if score > 0 and any(p.search(" ".join((where, head) + tuple(asks[i]))) for p in kinds):
+            score *= KIND
         if score > 0:
             scored.append((score, i, -view))
     return sorted(scored, key=lambda s: (-s[0], s[1])), idf
@@ -608,7 +777,7 @@ def _focus(blocks: List[_Block], idf: Dict[str, float]) -> int:
     return at
 
 
-def _lead(parts: List[_Part], unit: _Unit, idf: Dict[str, float]) -> Dict[str, Any]:
+def _lead(parts: List[_Part], unit: _Unit, idf: Dict[str, float], budget: Optional[int] = None) -> Dict[str, Any]:
     """A unit as an answer leads with it ({where, title, ref, text, rest, short}), as _fit gives it: whole up to
     MAX_PASSAGE, or short of it never cut mid-sentence or mid-list, rest saying what was left out. A passage that
     introduces a list ("when all of these hold:") comes with that list (the auto mode rules once ended at their
@@ -616,7 +785,7 @@ def _lead(parts: List[_Part], unit: _Unit, idf: Dict[str, float]) -> Dict[str, A
     blocks = _blocks(unit.text)
     items = _list_of(parts, unit.first) if unit.first == unit.last else []
     blocks += [_Block("\n", parts[k].text, len(blocks) + 1) for k in items]
-    text, rest, short = _fit(blocks, _focus(blocks, idf), MAX_PASSAGE)
+    text, rest, short = _fit(blocks, _focus(blocks, idf), budget or MAX_PASSAGE)
     return {"where": unit.where, "title": unit.title, "ref": _ref(unit), "text": text, "rest": rest,
             "short": short, "span": (unit.first, unit.last + len(items))}
 
@@ -641,25 +810,138 @@ def answer(question: str, limit: int = 4, kit: Optional[Iterable[str]] = None,
     SEE_ALSO) pointers to the next best ({where, title, ref}), each scoring at least SEE_ALSO_SHARE of it, none inside
     or around it. kit: what the lab's instruments are (kit()): a passage about makers or a program it lacks is left out
     unless the question names one (_left_out; None: nothing known, nothing left out). people: without the models' map.
-    None: nothing bears on the question."""
+    None: nothing bears on the question.
+
+    Also: line, the lead's sentence that answers best, when the lead is long ("" otherwise: _line); also, for a
+    question that compares two things ("the difference between Bring to safe and Hands on the sample"), the other's
+    passage as a lead of its own (_sides), which Sam's got half of (F344). A pointer whose line is its where alone
+    has gist, its opening words: one read as an empty entry (Sam, F223)."""
     parts, units = _corpus(people)
-    scored, idf = _scored(question, [(u.where, u.text) for u in units], len(parts), [u.head for u in units])
-    named = _named(kit, question)
-    kept = [(s, units[i]) for s, i, _ in scored if not _left_out(units[i], named)]
-    if not kept:
+    kit = list(kit) if kit is not None else None   # read more than once below
+    found = _found(question, kit, people)
+    if not found:
         return None
-    top, lead = kept[0]
+    top, lead, idf = found[0]
     got = _lead(parts, lead, idf)
+    got["line"] = _line(got["text"], idf)
     given = [got.pop("span")]   # the passages the lead gives: its list's too
+    also: List[Dict[str, Any]] = []
+    sides = _sides(question)
+    asked = sides or _parts(question)
+    leads = [f[0][1] for f in (_found(side, kit, people) for side in asked) if f] if len(asked) > 1 else []
+    if sides and len(leads) == 2 and leads[0] is not leads[1] and lead is not leads[0] and lead is not leads[1]:
+        lead = leads[0]   # a comparison: each side's own passage, the first leading
+        got = _lead(parts, lead, idf)
+        got["line"] = ""
+        given = [got.pop("span")]
+    for other in leads:   # the other side, or another part of the question that the lead doesn't answer
+        if other is not lead and not any(other.first <= b and a <= other.last for a, b in given):
+            second = _lead(parts, other, idf, ALSO_MAX)
+            given.append(second.pop("span"))
+            also.append(dict(second, line=""))
+            break
     more: List[_Unit] = []
-    for s, u in kept[1:]:
+    for s, u, _ in found[1:]:
         if len(more) >= min(SEE_ALSO, max(0, int(limit) - 1)) or s < SEE_ALSO_SHARE * top:
             break
-        if any(u.first <= b and a <= u.last for a, b in given) or u.title in [lead.title] + [o.title for o in more]:
+        if any(u.first <= b and a <= u.last for a, b in given) or u.title in [lead.title] + [
+                o.title for o in more] + [a["title"] for a in also]:
             continue   # inside or around what is given already, or the same again
         more.append(u)
         given.append((u.first, u.last))
-    return dict(got, see_also=[{"where": u.where, "title": u.title, "ref": _ref(u)} for u in more])
+    return dict(got, also=also, see_also=[{"where": u.where, "title": u.title, "ref": _ref(u), "gist": _gist_of(u)}
+                                          for u in more])
+
+
+def _found(question: str, kit: Optional[Iterable[str]], people: bool) -> List[Tuple[float, _Unit, Dict[str, float]]]:
+    """The units that bear on the question, best first, each with its score and the question's words' idf, leaving
+    out what the lab lacks (_left_out)."""
+    parts, units = _corpus(people)
+    names = [str(line).split()[0] for line in kit or () if str(line).split()]   # kit(): each line opens with its name
+    scored, idf = _scored(question, [(u.where, u.text) for u in units], len(parts), [u.head for u in units],
+                          [_asks_of(u) for u in units], names)
+    named = _named(kit, question)
+    return [(s, units[i], idf) for s, i, _ in scored if not _left_out(units[i], named)]
+
+
+# a question that sets two things side by side: the difference between them, one against the other
+_COMPARE = re.compile(r"\b(?:difference|differences|differ|differs|compare|compared|comparison|versus|vs)\b", re.I)
+
+
+def _sides(question: str) -> List[str]:
+    """The two things a question compares ("What is the difference between Bring to safe and Hands on the sample?",
+    "Bring to safe vs Hands on"), each in its own words; [] for any other question."""
+    q = str(question or "")
+    if not _COMPARE.search(q):
+        return []
+    m = re.search(r"\bbetween\s+(.+?)\s+and\s+(.+?)\s*(?:[?.!;]|$)", q, re.I)
+    if not m:
+        m = re.search(r"([^,:;?.!]+?)\s+(?:vs\.?|versus|compared (?:to|with))\s+([^,:;?.!]+)", q, re.I)
+    if not m:
+        return []
+    sides = [re.sub(r"^(?:the|a|an|what is|what's|how is)\s+", "", s.strip(), flags=re.I) for s in m.groups()]
+    return sides if all(_weights(s) for s in sides) else []
+
+
+# where one question ends and another begins in the same message: at a question mark, or at ", and why ..."
+_NEXT = re.compile(r"\?\s*|[,;]\s+(?:and\s+)?(?=(?:why|how|what|who|whose|where|when|which|does|do|did|can|could|is|are|"
+                   r"will|would|should)\b)", re.I)
+
+
+def _parts(question: str) -> List[str]:
+    """The questions one message asks, each with two or more words of its own ("What is the project envelope, and
+    why did this plan need approval when the earlier ones didn't?"): [] for a single one. Answered by one passage, the
+    other half went unanswered (Priya, F310; Sam, F344)."""
+    out = [p.strip() for p in _NEXT.split(str(question or "")) if len(_weights(p)) >= 2]
+    return out[:3] if len(out) > 1 else []
+
+
+LINE_FROM = 900   # a lead at least this long comes with its sentence that answers best (_line): the portal's Help
+#                   shows it first, kelvin_help after the passage, so its reply still opens on its pointer line (_said)
+LINE_SHARE = 0.4  # ... when that sentence has at least this share of the question's words (by idf)
+
+
+def _line(text: str, idf: Dict[str, float]) -> str:
+    """The sentence of a long passage that answers the question best (the most of its words, by idf), "" for a short
+    one or where that is its opening sentence anyway: what a beginner reads before the detail. A graphene fit's one
+    line (C_g and aspect, with fix) was buried in a 700-word paragraph (Mei, F117); "what happens if the sample warms
+    at field" wanted the line that says the plan stops and the field goes to safe (Tomás, Q055)."""
+    if len(text) < LINE_FROM or not idf:
+        return ""
+    prose = re.sub(r"```.*?```", " ", text, flags=re.S)
+    best, said, first = 0.0, "", True
+    for block in re.split(r"\n\s*\n|\n(?=\s*(?:- |\d+\. |\|))", prose):
+        body = re.sub(r"^\s*(?:- |\d+\. )", "", block.strip()).replace("\n", " ")
+        if not body or body.startswith("|"):
+            continue
+        start = 0
+        for m in list(_END.finditer(body)) + [None]:
+            end = m.end() if m else len(body)
+            sentence = body[start:end].strip()
+            start = end
+            if len(sentence) < 20:
+                continue
+            words = _words(sentence)
+            got = sum(weight for w, weight in idf.items()
+                      if any(t == w or len(w) >= 5 and t.startswith(w) for t in words))
+            if got > best + 1e-9:
+                best, said = got, ("" if first else sentence)
+            first = False
+            if m is None:
+                break
+    # one that says little of what was asked is no answer: "In a chat: compare the two PL spectra" for a date's order
+    return said if len(said) <= 600 and best >= LINE_SHARE * sum(idf.values()) else ""
+
+
+def _gist_of(unit: _Unit) -> str:
+    """A pointer's opening words, for one whose line is its where alone (_ref): "" for any other."""
+    if not _ref(unit) == "[%s]" % unit.where:
+        return ""
+    first = re.sub(r"^(?:- |\d+\. )", "", re.sub(r"```.*?```", "", unit.text, flags=re.S).strip()).split("\n", 1)[0]
+    said = _first_sentence(first).replace("**", "").strip()
+    if said.lower().startswith(unit.title.lower()):   # "Who may widen the lab: until ...": what follows its title
+        said = said[len(unit.title):].lstrip(" .:,;—-")
+    return said if len(said) <= 90 else said[:90].rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
 def _asked_back(ref: str, units: List[_Unit]) -> Optional[_Unit]:
@@ -669,6 +951,8 @@ def _asked_back(ref: str, units: List[_Unit]) -> Optional[_Unit]:
         return None
     m = re.match(r"^\[(.+?)\](?:\s+(.*))?$", said)
     where, title = (m.group(1).strip(), (m.group(2) or "").strip()) if m else (said, "")
+    if title.startswith("— "):   # a pointer's gist (_gist_of): the line names its where alone
+        title, said = "", "[%s]" % where
     exact = [u for u in units if _ref(u) == said]
     if exact:   # a heading names its section whole where that is small, else its list, else its opening passage
         return max(exact, key=lambda u: u.last - u.first)
@@ -689,7 +973,7 @@ def whole(ref: str, people: bool = False) -> Optional[Dict[str, Any]]:
         return None
     got = _lead(parts, unit, {})
     got.pop("span")
-    return dict(got, see_also=[])
+    return dict(got, line="", also=[], see_also=[])
 
 
 # what kelvin_help says when a lead's list is each item's first sentence, or it was cut, and before its pointers
@@ -697,6 +981,8 @@ SHORT = ("(Items of a list or rows of a table marked … are by their first sent
          "words gives it whole.)")
 CUT = "(Cut here. Also in this passage: %s. kelvin_help with words from one of them gives that part.)"
 MORE = "See also (kelvin_help with one of these lines gives it whole):"
+LINE = "The line that answers it: %s"
+ALSO = "And the other side of the question:"
 
 
 def _left(rest: List[str]) -> str:
@@ -704,12 +990,24 @@ def _left(rest: List[str]) -> str:
     return "; ".join(rest[:8]) + ("; …" if len(rest) > 8 else "")
 
 
+def _pointer(p: Dict[str, Any]) -> str:
+    """A See also line: its ref, and for one that is its where alone, its opening words after a dash."""
+    return p["ref"] + (" — " + p["gist"] if p.get("gist") else "")
+
+
 def _said(got: Dict[str, Any]) -> str:
-    out = ["%s\n%s" % (got["ref"], got["text"])]   # headed by its pointer line: asked back, it comes whole
-    out += [SHORT] if got["short"] else []
-    out += [CUT % _left(got["rest"])] if got["rest"] else []
+    """kelvin_help's reply: the passage under its pointer line (asked back, it comes whole), its notes, the line of it
+    that answers (the portal's Help shows that line first: a person reads it before the detail; the model reads the
+    reply whole, and a reply still opens with its pointer line), the other half of a two-part question, the pointers."""
+    out: List[str] = []
+    for k, one in enumerate([got] + list(got.get("also") or [])):
+        out += [ALSO] if k else []
+        out.append("%s\n%s" % (one["ref"], one["text"]))
+        out += [SHORT] if one["short"] else []
+        out += [CUT % _left(one["rest"])] if one["rest"] else []
+        out += [LINE % one["line"]] if one.get("line") else []
     if got["see_also"]:
-        out.append(MORE + "\n" + "\n".join("- " + p["ref"] for p in got["see_also"]))
+        out.append(MORE + "\n" + "\n".join("- " + _pointer(p) for p in got["see_also"]))
     return "\n\n".join(out)
 
 
@@ -721,6 +1019,13 @@ _HOW_TO = re.compile(r"\b(a way|any way|possible|how (do|does|can|could|would|sh
                      r"could (i|we|you|kelvin)|(ok|okay|safe|allowed) to)\b", re.I)
 NOW = ("lab_status says how the lab is now (auto mode, Hands on the sample, alarms, what is on); Kelvin's "
        "documentation, below, says how it works.")
+# "is my sample okay? the gate tripped earlier": the sample as it is now, which no passage knows (Mei, F289, F296)
+_SAMPLE_NOW = re.compile(r"\b(?:is|are)\s+(?:my|the|our|this)\s+(?:sample|device|chip|flake|gate)s?\s+(?:still\s+)?"
+                         r"(?:ok|okay|fine|alright|all right|safe|damaged|broken|dead|alive)\b", re.I)
+SAMPLE = ("lab_status says what is on and away from safe now, and each alarm nobody has said Got it to; sample_history "
+          "says what the mounted device went through (its protection, trips and runs; none mounted: mount it and "
+          "protect it in the Lab panel's Sample first). Kelvin's documentation, below, says what a trip or an alarm "
+          "does.")
 
 
 def _about_now(question: str) -> bool:
@@ -732,8 +1037,8 @@ def _rules_of(question: str, instruments: Iterable[str]) -> List[str]:
     """For a question that names some of the lab's instruments by their names: where this lab's own rules for them
     are. The documentation says how rules work, never how this lab set them: "How is the laser protected? Who approves
     laser changes and what does the lab watch on T_sample do?" got the page on protecting a device."""
-    words = set(re.findall(r"[\w-]+", str(question or "").lower()))
-    named = [n for n in instruments if str(n).lower() in words]
+    said = _names_in(question, instruments)   # never a unit after a number ("60 mW" isn't the lab's mw)
+    named = [n for n in instruments if str(n).lower() in said]
     if not named:
         return []
     one = len(named) == 1
@@ -757,7 +1062,8 @@ def search(question: str, limit: int = 4, instruments: Iterable[str] = (),
     back = whole(question)
     if back is not None:
         return _said(back)
-    now = ([NOW] if _about_now(str(question)) else []) + _rules_of(str(question), instruments)
+    now = ([SAMPLE] if _SAMPLE_NOW.search(str(question)) else [NOW] if _about_now(str(question)) else []) + \
+        _rules_of(str(question), instruments)
     got = answer(question, limit, kit)
     if got is None:
         return "\n\n".join(now + ["nothing in Kelvin's documentation about %r" % question])

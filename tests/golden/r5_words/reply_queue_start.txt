@@ -1,0 +1,6 @@
+queue started: # scan and # step, at least ~# s
+queue: running
+name: ### #:#
+#. [its state] plan q1
+#. [its state] step warm
+alarms show only in the portal on this computer: nothing is set up to reach anyone away from it (Settings → Notifications for email or a webhook such as ntfy; Settings → Phone for the Kelvin iPhone app)

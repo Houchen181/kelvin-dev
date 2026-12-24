@@ -850,10 +850,12 @@
       it.stops_after && !FINISHED.has(it.status)
         ? h("span", { class: "seq-flag", title: it.stops_after, "aria-label": it.then_pause ? "Pause after" : it.stops_after }, ico("hold")) : null,
       chip ? h("span", { class: "chip " + chip[1] }, chip[0]) : null);
-    // the second line: what it runs; a failed block's reason, or a script whose file is gone, in its place
+    // the second line: what it runs; a failed block's reason, or a script whose file is gone, in its place, in
+    // people's words as the page says Kelvin's (peopleText: "(safe_actions: hold)" showed here as written)
     const sub = summaryOf(it, look), what = [sub, it.note].filter(Boolean).join(" · ");
-    const why = it.status === "failed" && it.message ? it.message
-      : it.kind === "script" && it.problem && !FINISHED.has(it.status) ? it.problem : "";
+    const said = (t) => (K && typeof K.peopleText === "function" ? K.peopleText(t) : t);
+    const why = it.status === "failed" && it.message ? said(it.message)
+      : it.kind === "script" && it.problem && !FINISHED.has(it.status) ? said(it.problem) : "";
     const line = why
       ? h("span", { class: "seq-sub seq-err", title: why + (what ? "\n" + what : "") }, firstLine(why))
       : h("span", { class: "seq-sub", title: what || null }, sub, it.note ? h("span", { class: "seq-note" }, (sub ? " · " : "") + it.note) : null);
@@ -936,20 +938,24 @@
   }
 
   // ---------- the running block's progress, in place on every tick: its tint (--seq-p) and how far, in words
-  function etaNow(id, eta) {   // the time left the server last said, counted down since
+  // the time left the server last said, counted down since on the computer's clock; on the lab's own (lab: a simulated
+  // lab's, runtime.lab_time_left), as said: that clock passes as the lab works, and the computer's read "26/122 · 0:00
+  // left" (0.3.62's follow-up, L14)
+  function etaNow(id, eta, lab) {
     if (eta == null || !isFinite(eta)) return null;
+    if (lab) return eta;
     const s = SEQ.seen.get(id);
     if (!s || s.eta !== eta) { SEQ.seen.set(id, { eta, at: Date.now() }); return eta; }
     return Math.max(0, eta - (Date.now() - s.at) / 1000);
   }
   function progressOf(it) {
     const now = Date.now() / 1000, p = it.progress || null, d = parsed(it);
-    let done = p ? p.done : null, total = p ? p.total : null, eta = p ? p.eta_s : null;
+    let done = p ? p.done : null, total = p ? p.total : null, eta = p ? p.eta_s : null, lab = p ? p.lab_eta_s : null;
     if (!p && it.kind === "plan" && SEQ.live && SEQ.live.status === "running") {
-      done = SEQ.live.done; total = SEQ.live.total; eta = SEQ.live.eta_s;
+      done = SEQ.live.done; total = SEQ.live.total; eta = SEQ.live.eta_s; lab = SEQ.live.lab_eta_s;
     }
     if (total) {
-      const left = etaNow(it.id, eta);
+      const left = lab != null ? etaNow(it.id, lab, true) : etaNow(it.id, eta);
       return { frac: (done || 0) / total, text: (done || 0) + "/" + total + (left != null ? " · " + clock(left) + " left" : "") };
     }
     if (it.kind === "step") {

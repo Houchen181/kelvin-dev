@@ -1,0 +1,1 @@
+pg at tau = # µs to # µs (# of the # values, every one from # µs on): the microwave is on # to #% of the time, above the lab's #% limit (heating): lengthen t_wait or shorten the MW pulses; the longest that passes is tau = # µs; with t_wait # µs longer, every value passes
