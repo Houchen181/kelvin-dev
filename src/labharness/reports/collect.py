@@ -437,12 +437,14 @@ class Collector:
         """A stopped run's sweeps as far as they got (reached), beside its plan's lines: "smu.V: -12.05 V"."""
         from .. import rundata
         try:
-            got, short = reached(rundata.card(folder), meta, plan)
+            card = rundata.card(folder)
+            got, short = reached(card, meta, plan)
         except Exception:   # a card that can't be read: its plan's lines stand, said as planned
             return []
+        units = reached_units(card, meta)   # in the unit reached gave it: a stopped time run's t in s
         out = []
         for key in dict.fromkeys(list(short) + list(got)):
-            unit = str(getattr(self._spec(key), "unit", "") or "")
+            unit = units[key] if key in units else str(getattr(self._spec(key), "unit", "") or "")
             span = got.get(key)
             out.append("%s: %s" % (key, "none of it" if span is None else si(span[0], unit) if span[0] == span[1]
                                    else range_text(span[0], span[1], unit, " to ")))
@@ -1178,19 +1180,20 @@ def reached(card: Dict[str, Any], meta: Dict[str, Any], plan: Any) -> Tuple[Dict
     except Exception:   # a plan that can't be read again: its points alone
         pass
     got: Dict[str, List[float]] = {}
-    units: Dict[str, str] = {}
+    units = reached_units(card, meta)
     for a in card.get("swept") or [] if isinstance(card, dict) else []:
         if isinstance(a, dict) and _numbers(a.get("min")) and _numbers(a.get("max")):
             got.setdefault(str(a.get("key")), []).extend([float(a["min"]), float(a["max"])])
-            units[str(a.get("key"))] = str(a.get("unit") or "")
     done = meta.get("status") == "done"
     if done:   # every value it stepped was set, a with: or sets: setting's too
         for key, (lo, hi) in planned.items():
             got.setdefault(key, [lo, hi])
     trip = trip_of(meta) if not done else None
-    if trip and trip.get("drive") and _numbers(trip.get("at")):
+    if trip and trip.get("drive") and _numbers(trip.get("at")) and str(trip["drive"]) in units:
+        # the trip's place is in its base unit (W), a setting's in its own (a setup's laser.power in mW, no column):
+        # a drive whose unit the run never kept is left out, never said 1000 times off
         drive = str(trip["drive"])
-        factor, _ = _base(units.get(drive, ""))   # the trip's place is in its base unit (V), a column's in its own
+        factor, _ = _base(units[drive])
         got.setdefault(drive, []).append(float(trip["at"]) / factor)
     out = {k: (min(v), max(v)) for k, v in got.items() if v}
     short: Dict[str, Span] = {}
@@ -1201,6 +1204,37 @@ def reached(card: Dict[str, Any], meta: Dict[str, Any], plan: Any) -> Tuple[Dict
             if seen is None or lo < seen[0] - tol or hi > seen[1] + tol:
                 short[key] = (lo, hi)
     return out, short
+
+
+def setup_reached(setup: Dict[str, Any], meta: Dict[str, Any], ranges: Dict[str, Span]) -> Dict[str, Any]:
+    """The plan's setup values a run reached, for the device report's ranges: every one once its setup was all set
+    (the run notes its setup then: RunEngine), so any run with a point; a run stopped while setting up, those set
+    before the drive a guard stopped it on, none where a person stopped it (how far it got isn't known: a person's
+    Stop once counted a gate the run never set). A setting whose place reached gives (where a guard stopped it) is
+    said there alone."""
+    setup = dict(setup)
+    if meta.get("status") == "done" or meta.get("points"):
+        return setup
+    if not meta.get("setup"):
+        from ..analysis import trip_of
+        trip = trip_of(meta)
+        drive = str(trip.get("drive") or "") if trip else ""
+        keys = list(setup)
+        setup = {k: setup[k] for k in keys[:keys.index(drive)]} if drive in setup else {}
+    for key in ranges.keys() & setup.keys():
+        setup.pop(key)
+    return setup
+
+
+def reached_units(card: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, str]:
+    """The unit each setting reached gives is in, for every writer that says it: a swept column's own (t in s, which
+    no instrument has), else the drive's as the run recorded it (meta units: a setup's laser.power in mW)."""
+    kept = meta.get("units") if isinstance(meta, dict) and isinstance(meta.get("units"), dict) else {}
+    units = {str(k): u for k, u in kept.items() if isinstance(u, str)}
+    for a in card.get("swept") or [] if isinstance(card, dict) else []:
+        if isinstance(a, dict) and a.get("key"):
+            units[str(a["key"])] = str(a.get("unit") or "")
+    return units
 
 
 def runnotes_flag(folder: Path) -> str:

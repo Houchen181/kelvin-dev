@@ -113,6 +113,41 @@ def test_ranges_are_what_the_sample_reached_whatever_the_plan_said():
             assert meta["status"] == "done" or (lo, hi) != (-15.0, 15.0), name
 
 
+def test_a_trip_on_a_setting_no_column_holds_is_reached_in_its_own_unit_and_a_stop_while_setting_up_reaches_none(
+        tmp_path, monkeypatch):
+    """Review: a guard that stopped a setup's laser.power at 12 mW (no column of the run) was put in its base unit and
+    shown as '12 µW' in the device report's ranges and the scan report's reached line; a stopped time run's t read
+    't: 0 to 23.4' with no unit; and a run a person stopped before its first point counted its setup as reached.
+    The matrix of how a run ended before its first point (a guard on a setup drive, a person's Stop while setting up,
+    a Stop once its setup was all set) and whether its units were kept."""
+    from labharness import rundata
+    from labharness.reports.collect import Collector, reached, reached_units, setup_reached
+    setup = {"laser.emission": True, "laser.power": 12, "mw.power": -10}
+    plan = {"plan": "odmr", "setup": setup, "sweep": {"mw.frequency": {"from": 2.86e9, "to": 2.88e9, "step": 1e6}},
+            "measure": ["counter.rate"]}
+    tripped = {"status": "aborted", "reason": "laser.power tripped at 12 mW: |tc.T_sample| = 21 K > 20 K",
+               "units": {"laser.power": "mW", "mw.frequency": "Hz", "mw.power": "dBm"}}
+    card = {"swept": [{"key": "mw.frequency", "unit": "Hz"}]}
+    got, short = reached(card, tripped, plan)
+    assert got.keys() == {"laser.power"} and got["laser.power"] == pytest.approx((12.0, 12.0)), got
+    assert short == {"mw.frequency": (2.86e9, 2.88e9)}, short
+    assert reached(card, dict(tripped, units={}), plan)[0] == {}   # no unit kept: left out, never 1000 times off
+    assert setup_reached(setup, tripped, got) == {"laser.emission": True}   # those set before the drive that tripped
+    stopped = {"status": "aborted", "reason": "stopped by Mei"}
+    assert setup_reached(setup, stopped, {}) == {}   # how far a person's Stop let it get isn't known
+    assert setup_reached(setup, dict(stopped, setup=setup), {}) == setup   # its setup all set before the Stop
+    assert setup_reached(setup, {"status": "done", "points": 21}, {}) == setup
+    assert reached_units({"swept": [{"key": "t", "unit": "s"}]}, tripped)["t"] == "s"
+    monkeypatch.setattr(rundata, "card", lambda folder: {"swept": [{"key": "t", "unit": "s", "min": 0.0,
+                                                                    "max": 23.4}]})
+    lines = Collector(tmp_path, None, lambda r: None, lambda: [], lambda e: "")._reached_lines(
+        tmp_path, stopped, {"time": {"every": 1, "for": 60}, "measure": ["tc.T_sample"]})
+    assert lines and lines[0].startswith("t: 0") and lines[0].endswith("23.4 s"), lines
+    monkeypatch.setattr(rundata, "card", lambda folder: card)
+    lines = Collector(tmp_path, None, lambda r: None, lambda: [], lambda e: "")._reached_lines(tmp_path, tripped, plan)
+    assert "laser.power: 12 mW" in lines, lines
+
+
 def test_f054_w009_y007_q026_the_device_report_ranges_are_what_the_gate_reached(tmp_path):
     """Mei (W009, Y007, F054, Q026): her device report's 'Ranges explored' said smu.V -15 V to 15 V; the gate never
     went past -12.05 V (the first run tripped there on its way to the start, with no point)."""

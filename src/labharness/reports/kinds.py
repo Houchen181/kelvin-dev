@@ -19,7 +19,7 @@ from ..agent.approval import actor_text
 from ..cards import num
 from . import numbers
 from .chart import Chart, Series, Table
-from .collect import planned_of, points_text, reached
+from .collect import planned_of, points_text, reached, reached_units, setup_reached
 from .document import Document, Section
 from .model import RunPart
 from .result import Finding, RunResult, build, measurement, of_run, run_result
@@ -173,10 +173,9 @@ def digest(run_dir: Path, lab: Any = None) -> Optional[Digest]:
     except Exception:   # a card that can't be read: its plan's, for a finished run alone
         card = {}
     ranges, short = reached(card, meta, plan)
-    setup = {str(k): v for k, v in (plan.get("setup") or {}).items()} if isinstance(plan.get("setup"), dict) else {}
-    stopped = ranges.keys() & setup.keys() if meta.get("status") != "done" and not meta.get("points") else set()
-    for key in stopped:   # a setting its guard stopped on the way to: where it got, not its plan's value
-        setup.pop(key)
+    setup = setup_reached({str(k): v for k, v in (plan.get("setup") or {}).items()}
+                          if isinstance(plan.get("setup"), dict) else {}, meta, ranges)
+    units = {k: u for k, u in reached_units(card, meta).items() if k in ranges or k in short or k in setup}
     results = []
     for s in analysis.get("series") or []:
         for r in s.get("results") or []:
@@ -194,8 +193,9 @@ def digest(run_dir: Path, lab: Any = None) -> Optional[Digest]:
                   device=meta.get("device"), device_name=str(meta.get("device_name") or ""),
                   assessment=res.told, next=res.next, issues=list(res.issues), results=results, ranges=ranges,
                   setup=setup, planned=short,
-                  units={str(c.get("key")): str(c.get("unit") or "") for c in (rec.columns or {}).get("axes", []) +
-                         (rec.columns or {}).get("measures", []) if isinstance(c, dict) and c.get("unit")},
+                  units=dict({k: u for k, u in units.items() if u}, **{
+                      str(c.get("key")): str(c.get("unit") or "") for c in (rec.columns or {}).get("axes", []) +
+                      (rec.columns or {}).get("measures", []) if isinstance(c, dict) and c.get("unit")}),
                   queue=meta.get("queue"),
                   attributed="project" in meta, lab=str(meta.get("lab") or ""),
                   simulated=bool(meta.get("simulated", True)),
