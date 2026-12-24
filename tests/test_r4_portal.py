@@ -99,7 +99,7 @@ def test_the_portal_puts_in_the_labels_words_decides_and_nothing_more(tmp_path):
     assert out == [words.people(t, LABELS) for t in texts]
     for use in ('toast("Locked: drives stay at safe until you unlock; " + peopleText(r.lines.join("; ")))',
                 "h(\"span\", {}, who + peopleText(m[2]))", '$("ed-msg").textContent = peopleText(edPlain(text));',
-                ": plain ? i : peopleText(i, seen)));"):
+                "\n      : peopleText(i, seen)));"):   # every card, in English or the reader's language
         assert use in JS, use
     assert "asInPanel" not in JS
 

@@ -848,10 +848,12 @@
       it.then_pause && !FINISHED.has(it.status)
         ? h("span", { class: "seq-flag", title: "Pause after", "aria-label": "Pause after" }, ico("hold")) : null,
       chip ? h("span", { class: "chip " + chip[1] }, chip[0]) : null);
-    // the second line: what it runs; a failed block's reason, or a script whose file is gone, in its place
+    // the second line: what it runs; a failed block's reason, or a script whose file is gone, in its place, in
+    // people's words as the page says Kelvin's (peopleText: "(safe_actions: hold)" showed here as written)
     const sub = summaryOf(it, look), what = [sub, it.note].filter(Boolean).join(" · ");
-    const why = it.status === "failed" && it.message ? it.message
-      : it.kind === "script" && it.problem && !FINISHED.has(it.status) ? it.problem : "";
+    const said = (t) => (K && typeof K.peopleText === "function" ? K.peopleText(t) : t);
+    const why = it.status === "failed" && it.message ? said(it.message)
+      : it.kind === "script" && it.problem && !FINISHED.has(it.status) ? said(it.problem) : "";
     const line = why
       ? h("span", { class: "seq-sub seq-err", title: why + (what ? "\n" + what : "") }, firstLine(why))
       : h("span", { class: "seq-sub", title: what || null }, sub, it.note ? h("span", { class: "seq-note" }, (sub ? " · " : "") + it.note) : null);

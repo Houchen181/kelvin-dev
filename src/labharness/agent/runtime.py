@@ -15470,9 +15470,18 @@ class LabRuntime:
                     away = reading_away(ramps[pname], v)
                 row.append({"name": pname, "value": "ERROR" if bad else spec.show(v), "away": away})
             status[name] = row
+        names: Dict[str, str] = {}
+
+        def said(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            """Each card with its title and lines as people read them (said: words.card): the approval page of
+            kelvin-mcp shows those, the portal its own (app.js peopleText), and title and items stay as Kelvin wrote
+            them (a fix in the class skipped the cards people approve over MCP: 0.3.63's review)."""
+            if not names:
+                names.update(words.labels(self.lab))
+            return [dict(e, said=words.card(e.get("title") or "", e.get("items") or [], names)) for e in entries]
         parts: Dict[str, Callable[[], Any]] = {
-            "pending": lambda: getattr(self.approver, "pending_list", lambda: [])(),
-            "history": lambda: getattr(self.approver, "history_list", lambda: [])(),
+            "pending": lambda: said(getattr(self.approver, "pending_list", lambda: [])()),
+            "history": lambda: said(getattr(self.approver, "history_list", lambda: [])()),
             "simulated": lambda: all(i.simulated for i in self.lab.instruments.values()),
             "queue": self.queue_view, "mounted": self.mounted_view,
             "approval_rule": lambda: self.approval_mode()["rule"],

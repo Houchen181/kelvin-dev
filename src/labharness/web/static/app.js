@@ -2379,8 +2379,8 @@
       if (!name) return m;
       if (said.has(k)) return before + name;
       said.add(k);
-      const ahead = whole.slice(0, at + before.length);
-      const inside = (ahead.match(/\(/g) || []).length > (ahead.match(/\)/g) || []).length;
+      const ahead = whole.slice(0, at + before.length);   // a translated card's （ ） count too (words.depth)
+      const inside = (ahead.match(/[(（]/g) || []).length > (ahead.match(/[)）]/g) || []).length;
       return before + name + (inside ? " [" + k + "]" : " (" + k + ")");
     }).replace(PEOPLE_ISO, "$1");
   }
@@ -2713,13 +2713,16 @@
 
   // ------------------------------------------------------------------ approvals
   // a request's points as people read them (peopleText: each setting by its label, its key beside it once per card;
-  // the record and what is approved stay as Kelvin wrote them); one of several lines (code to run or save) as it is
-  // written, scrolling when long. plain: as given (a card in another language keeps its own words)
-  const approvalItems = (items, plain) => {
-    const seen = new Set();
+  // the record and what is approved stay as Kelvin wrote them), in English or in the reader's language (cardlang
+  // keeps keys, and English where it has no translation: Wei read "（safe_actions）" there); one of several lines
+  // (code to run or save) as it is written, scrolling when long. seen: the keys its title said in full. As words.card
+  // has it, title and all (approvalTitle)
+  const approvalItems = (items, seen) => {
+    seen = seen || new Set();
     return (items || []).map((i) => h("li", {}, String(i).includes("\n") ? h("pre", { class: "approval-code" }, i)
-      : plain ? i : peopleText(i, seen)));
+      : peopleText(i, seen)));
   };
+  const approvalTitle = (title, seen) => peopleText(title, seen);   // "while magnet.B ramps": a key in full, first
   // a request's pictures (a pulse generator's timing): an SVG shown as an image, which can't run anything; its lines
   // above say the same numbers
   const approvalFigures = (figs) => (figs || []).map((f) => h("figure", { class: "approval-figure" },
@@ -2727,7 +2730,7 @@
     f.caption ? h("figcaption", { class: "muted small" }, f.caption) : null));
   // auto mode approved this without asking: show what ran and why, like an answered request
   function autoApproval(ev) {
-    const text = h("span", {}, ev.title), list = h("ul", {}, ...approvalItems(ev.items));
+    const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("check"), text);
     const el = h("div", { class: "approval done auto", role: "group", "aria-label": ev.title }, title, list,
       ...approvalFigures(ev.figures),
@@ -2754,8 +2757,9 @@
     }
     const english = { title: ev.title, items: ev.items, where: ev.where };
     const put = (c) => {
-      parts.title.textContent = c.title;
-      parts.list.replaceChildren(...approvalItems(c.items, c !== english));
+      const seen = new Set();
+      parts.title.textContent = approvalTitle(c.title, seen);
+      parts.list.replaceChildren(...approvalItems(c.items, seen));
       if (parts.where && c.where) parts.where.textContent = c.where;
     };
     const words = cardWords() || {};
@@ -2826,7 +2830,8 @@
       return b;
     });
     const fixRow = fixes.length ? h("div", { class: "approval-fixes" }, h("span", { class: "muted small" }, "Fix it:"), ...fixes) : null;
-    const text = h("span", {}, ev.title), where = whereTag(ev.where), list = h("ul", {}, ...approvalItems(ev.items));
+    const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), where = whereTag(ev.where);
+    const list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("hand"), text, where);
     const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, list,
       ...approvalFigures(ev.figures), lessonsOf(ev), fixRow, actions);
@@ -5789,8 +5794,8 @@
     for (const n of notices) {
       if (n.id <= S.noticeSeen) continue;
       const wanted = n.kind === "alarm" || document.hidden;
-      if (wanted && "Notification" in window && Notification.permission === "granted") {
-        try { new Notification(n.title, { body: n.text, tag: "kelvin-" + n.id }); } catch (e) { /* not supported here */ }
+      if (wanted && "Notification" in window && Notification.permission === "granted") {   // in people's words
+        try { new Notification(peopleText(n.title), { body: peopleText(n.text), tag: "kelvin-" + n.id }); } catch (e) { /* not supported here */ }
       }
     }
     S.noticeSeen = newest;
@@ -11069,7 +11074,7 @@
   }
   // what the parts kept apart may use: the page's helpers, its state, and the panels and dialogs they open
   window.Kelvin = {
-    $, h, api, icon, md, toast, fmt, store, S, MARK,
+    $, h, api, icon, md, toast, fmt, store, S, MARK, peopleText,
     setMode, ask, sendMessage, newChat, openChat, pollState,
     toggleSeq, toggleRuns, toggleLab, toggleAnalysis, openRun, openRunList, showView, showScan, fitLayout, exitFull, thumb,
     openEditor, openVersions, openLabSetup, openSettings, settingsPage, openCards, refreshModels,

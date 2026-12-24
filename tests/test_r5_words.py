@@ -641,13 +641,104 @@ def test_the_portal_reads_kelvins_terms_as_words_py_does(tmp_path):
     samples = ["held where it is on a stop (safe_actions); smu.V 0 V → 1 V", "at 0.5 T/min (the plan sets magnet.rate)",
                "outside the project envelope (lockin.amplitude 0 … 100 mV, project demo), so a person approves it",
                "approved by human (phone Ada's iPhone) at 2026-12-23T10:02:11", "rises as magnet.B_actual² (smu.V)",
-               "the project envelope (demo) doesn't cover smu.V", "at its own rate (its card gives no rate Kelvin can read)"]
+               "the project envelope (demo) doesn't cover smu.V", "at its own rate (its card gives no rate Kelvin can read)",
+               "smu.V held at 1 V, as the lab says (safe_actions: hold)", "速率 0.5 T/min（由计划设定 magnet.rate），smu.V"]
     out = _node(tmp_path, "const S = { last: { labels: %s, plain: %s } }, PANEL = { instruments: [] };\n" % (
         json.dumps(names), json.dumps(words.PLAIN)) + _scope(code, {"S": "S", "PANEL": "PANEL"}, ["peopleText"])
         + "console.log(JSON.stringify(%s.map((t) => k.peopleText(t))));" % json.dumps(samples))
     assert out == [words.people(t, names) for t in samples]
     assert '"plain": lambda: words.PLAIN' in (Path(labharness.__file__).parent / "agent" / "runtime.py").read_text(
         encoding="utf-8")
+
+
+def test_the_mcp_approval_page_shows_a_card_in_peoples_words(tmp_path):
+    """0.3.63's review: kelvin-mcp's approval page, the only place a person approves when Kelvin runs as an MCP server,
+    put a card's items in raw: "outside the project envelope (lockin.amplitude 0 … 100 mV, project demo)", Mei's
+    F294 word for word, and its desktop notification the same. runtime.ui_state sends each card's title and lines as
+    people read them (said: words.card), and the page shows those."""
+    import threading
+    pytest.importorskip("mcp")
+    from labharness.agent.approval import WebApprover
+    from labharness.agent.runtime import LabRuntime
+    from simlab import demo_envelope
+    lab = build_virtual_lab(seed=1)
+    rt = LabRuntime(lab, WebApprover(timeout=20), tmp_path / "data", demo_envelope(lab))
+    try:
+        asking = threading.Thread(target=lambda: rt.set("lockin", "amplitude", 0.5), daemon=True)
+        asking.start()
+        assert rt.approver.wait_for_pending(timeout=20)
+        names = words.labels(rt.lab)
+        [card] = rt.ui_state()["pending"]
+        assert card["said"] == words.card(card["title"], card["items"], names) and card["said"]["items"] != card["items"]
+        shown = "\n".join([card["said"]["title"]] + card["said"]["items"])
+        assert "project demo" not in shown and words.lint(shown, names, card=True) == [], shown
+        rt.approver.answer(card["id"], False)
+        asking.join(10)
+        [answered] = rt.ui_state()["history"]
+        assert answered["said"] == card["said"]
+    finally:
+        rt.close_instruments(5)
+    page = (Path(labharness.__file__).parent / "agent" / "ui.html").read_text(encoding="utf-8")
+    for use in ('el("ul", {}, ...saidOf(r).items.map((i) => el("li", {}, i))),', '"] " : "") + saidOf(r).title),',
+                '{ body: saidOf(r).title + "\\n" + (saidOf(r).items[0] || "") }',
+                '": " + (saidOf(h).items[0] || saidOf(h).title)'):
+        assert use in page, use
+    assert not re.search(r"\b[rh]\.(?:items\b|title\))", page.replace("title: r.title, items: r.items", ""))
+
+
+def test_a_card_in_the_readers_language_keeps_the_style_a_person_reads(matrix):
+    """0.3.63's review: a card shown in the reader's language (Settings → Display, for Wei) was shown as cardlang gave
+    it, without the labels or people's words: "停止时保持原位（safe_actions）", and the envelope's line left in English with
+    "project demo". The portal renders a translated card as an English one (peopleText, as words.card: its title
+    too), full-width parentheses counted; cardlang's own words say no Kelvin term; the lint runs on every card of the
+    matrix, translated."""
+    from labharness import cardlang
+    for name, (text, names) in matrix.items():
+        if not name.startswith("card"):
+            continue
+        title, *items = text.split("\n")
+        got = cardlang.card(title, items, None, "zh-Hans")
+        said = words.card(got["title"], got["items"], names)
+        shown = "\n".join([said["title"]] + said["items"])
+        assert words.lint(shown, names, card=True) == [], (name, shown)
+        assert "project demo" not in shown and "（safe_actions）" not in "\n".join(got["items"]), (name, shown)
+    [line] = [i for i in matrix["card: outside the envelope"][0].split("\n") if "project envelope" in i]
+    envelope = cardlang.line(line, "zh-Hans")
+    assert envelope.startswith("超出项目“demo”") and "so a person approves it" not in envelope, envelope
+    for use in ("      parts.title.textContent = approvalTitle(c.title, seen);\n"
+                "      parts.list.replaceChildren(...approvalItems(c.items, seen));",
+                'text = h("span", {}, approvalTitle(ev.title, seen))'):
+        assert use in JS, use
+    assert "plain ? i :" not in JS
+
+
+def test_a_stopped_scripts_summary_reads_in_peoples_words(tmp_path, monkeypatch):
+    """0.3.63's review: a script that set smu.V (the lab's safe_actions: hold) and then raised stopped with "smu.V held
+    at 1 V, as the lab says (safe_actions: hold)": PLAIN didn't match it, so Activity kept it, and the desktop
+    notification (notifySystem) and the Sequence's failed block showed it raw. PLAIN says it in words; the
+    notification and the Sequence put their text through peopleText."""
+    from test_script_runs import FAKE_PYVISA, FAKE_SERIAL, run, write
+    from test_ux_queue import HELD
+    fakes = tmp_path / "fakes"
+    (fakes / "pyvisa").mkdir(parents=True)
+    (fakes / "pyvisa" / "__init__.py").write_text(FAKE_PYVISA)
+    (fakes / "serial").mkdir()
+    (fakes / "serial" / "__init__.py").write_text(FAKE_SERIAL)
+    monkeypatch.setenv("PYTHONPATH", str(fakes))
+    folder = tmp_path / "scripts"
+    folder.mkdir()
+    lab = build_virtual_lab(seed=1)
+    lab.config.safe_actions["smu.V"] = "hold"
+    write(folder, "held.py", "WAIT = 0.0\n" + HELD)
+    _, _, report = run(lab, folder, tmp_path, "held.py")
+    assert "(safe_actions: hold)" in report.message, report.message          # the record and the model keep the term
+    names = words.labels(lab)
+    told = words.people("Run stopped: held.py\n" + report.message[:300], names)   # as runtime.tell has it
+    assert words.lint(told, names) == [] and "held at 1 V, as the lab config says" in told, told
+    assert "new Notification(peopleText(n.title), { body: peopleText(n.text)," in JS and "peopleText," in _between(
+        JS, "  window.Kelvin = {", "  };")
+    assert "const why = it.status === \"failed\" && it.message ? said(it.message)" in SEQ_JS
+    assert "K.peopleText(t)" in SEQ_JS
 
 
 def test_a_reply_says_each_thing_once():

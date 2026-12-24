@@ -26,9 +26,10 @@ ISO = re.compile(r"\b\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?\b")
 # and JavaScript's RegExp read alike ($1 for a group: _py turns it into Python's). The portal's peopleText applies the
 # same list, sent with labels() (runtime.ui_state "plain"). A card read "held where it is on a stop (safe_actions)"
 # and "at its own rate (its card gives no rate Kelvin can read)", the card being the approval card's own word (Wei,
-# F156, F354, Q203); "outside the project envelope (..., project demo)" for a device in General (Mei, F294, Y011)
+# F156, F354, Q203); "outside the project envelope (..., project demo)" for a device in General (Mei, F294, Y011); a
+# stopped script "smu.V held at 1 V, as the lab says (safe_actions: hold)" (0.3.63's review)
 PLAIN = [
-    [r" \(safe_actions\)", ", as the lab config says"],
+    [r"(?:, as the lab (?:config )?says)? \(safe_actions(?:: [a-z_]+)?\)", ", as the lab config says"],
     [r"\bits card gives no rate Kelvin can read", "its instrument definition gives no rate Kelvin can read"],
     [r"\bthe project envelope \(([^()]*), project ([^()]+)\)",
      "the ranges the project envelope \u201c$2\u201d lets go ahead without asking ($1)"],
@@ -80,9 +81,19 @@ def people(text: Any, names: Dict[str, str], seen: Optional[set] = None) -> str:
             return name
         said.add(key)
         before = m.string[:m.start()]
-        inside = before.count("(") > before.count(")")
+        inside = depth(before, end=True) > 0
         return ("%s [%s]" if inside else "%s (%s)") % (name, key)
     return ISO.sub(lambda m: m.group(1), KEY.sub(one, text))
+
+
+def card(title: Any, items: Sequence[Any], names: Dict[str, str]) -> Dict[str, Any]:
+    """A card as a person reads it, {title, items}: each through people, a key in full once per card (its title
+    first: "while magnet.B ramps"), in whatever language it came (a card in the reader's language, cardlang, keeps
+    keys and English where it has no translation). A line of several lines (code to run or save) stays as it is
+    written. app.js's makeApproval and approvalItems show the portal's cards so."""
+    seen: set = set()
+    return {"title": people(title, names, seen),
+            "items": [str(i) if "\n" in str(i) else people(i, names, seen) for i in items]}
 
 
 def raw_keys(text: str, names: Dict[str, str]) -> List[str]:
@@ -275,13 +286,14 @@ _CALL = re.compile(r"\b[a-z]+_[a-z_]+\([a-z_]+=")
 _DANGLING = re.compile(r"(?:\b(?:and|or)|,)\s*[.;:]?\s*$")
 
 
-def depth(text: str) -> int:
-    """How deep a text's parentheses go: 2 is one inside another."""
+def depth(text: str, end: bool = False) -> int:
+    """How deep a text's parentheses go: 2 is one inside another; a translated card's full-width （ ） count too.
+    end: how deep its end is (still open)."""
     most = now = 0
     for ch in str(text):
-        now += 1 if ch == "(" else -1 if ch == ")" else 0
+        now += 1 if ch in "(（" else -1 if ch in ")）" else 0
         most = max(most, now)
-    return most
+    return now if end else most
 
 
 def lint(text: str, names: Optional[Dict[str, str]] = None, card: bool = False) -> List[str]:
