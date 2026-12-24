@@ -233,14 +233,15 @@ def test_a_map_is_a_curve_per_outer_value_for_the_api_kelvins_tool_and_keep(rt, 
     rt.run(MAP)
     run = last(rt)
     out = compute(rt, {"runs": [run], "y": "lockin.X", "fit": {"model": "lorentzian"}})
-    assert [c["label"].split(" · ")[1] for c in out["curves"]] == ["magnet.B = 0 T", "magnet.B = 500 mT",
+    # a swept axis's values in one prefix, the largest's (units.axis_texts), never 500 mT beside 1 T
+    assert [c["label"].split(" · ")[1] for c in out["curves"]] == ["magnet.B = 0 T", "magnet.B = 0.5 T",
                                                                     "magnet.B = 1 T"]
     assert out["group"] == "magnet.B" and all(c["n"] == 31 for c in out["curves"])
     assert len(compute(rt, {"runs": [run], "group": ""})["curves"]) == 1   # "" asks for one curve
     across = compute(rt, {"runs": [run], "x": "magnet.B"})   # x the outer axis: a curve per gate voltage
     assert across["group"] == "smu.V" and across["curves"][0]["n"] == 3
     both = compute(rt, {"runs": [run], "group": "magnet.B, smu.V"})
-    assert both["curves"][1]["label"].endswith("magnet.B = 0 T, smu.V = 100 mV") and both["curves"][1]["n"] == 1
+    assert both["curves"][1]["label"].endswith("magnet.B = 0 T, smu.V = 0.1 V") and both["curves"][1]["n"] == 1
     client, h = portal(rt, tmp_path)
     r = client.post("/api/analysis", json={"spec": {"runs": [run], "y": "lockin.X"}}, headers=h)
     assert r.status_code == 200 and len(r.json()["curves"]) == 3 and r.json()["group"] == "magnet.B"
@@ -253,7 +254,7 @@ def test_a_map_is_a_curve_per_outer_value_for_the_api_kelvins_tool_and_keep(rt, 
     (end,) = [e for e in events if e["type"] == "tool_end"]
     assert "a curve per magnet.B" in end["content"] and end["content"].count("lorentzian fit") == 3
     said = keep(rt, {"runs": [run], "y": "lockin.X", "fit": {"model": "lorentzian"}}, curve=1)
-    assert "/fits/lockin.X lorentzian @ magnet.B = 500 mT" in said
+    assert "/fits/lockin.X lorentzian @ magnet.B = 0.5 T" in said   # the name its curve has (axis_texts)
     (kept,) = fitting.stored(rt._run_dir(run))
     assert kept["spec"]["group"] == "magnet.B"
     # the pane shows Kelvin's analysis with the steps it took, the server's group among them
