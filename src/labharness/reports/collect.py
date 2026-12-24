@@ -636,23 +636,23 @@ class Collector:
             last = have[-1] if have else None
             if not last:
                 continue
-            # a sweep's traces overlaid, up to MAX_GROUPS spread over it, each named by every axis that sets it apart
-            # (vna.power = -50 dBm, vna.ifbw = 100 Hz): its last alone hid how the line moved ("vna.S21 (last of 13)":
-            # Priya, Aisha, F312, Q216); plot_runs' heat_map with z the trace draws all of them as a map
+            # a sweep's traces overlaid, up to MAX_GROUPS spread over it, each named as the analysis names its row
+            # (analysis.trace_row_label, the one place: every loop that changes, vna.ifbw = 100 Hz, vna.power = -50
+            # dBm), as the fit's caption is: its last alone hid how the line moved ("vna.S21 (last of 13)": Priya,
+            # Aisha, F312, Q216); plot_runs' heat_map with z the trace draws all of them as a map
+            from ..analysis import trace_row_label
             k = min(len(have), MAX_GROUPS)
             picks = sorted({round(i * (len(have) - 1) / max(1, k - 1)) for i in range(k)}) if axes else [len(have) - 1]
             series = []
             for n, at in enumerate(picks):
                 r = have[at]
-                named = ", ".join("%s = %s" % (a["key"], si(r.get(a["key"]), a.get("unit", ""), None))
-                                  for a in reversed(axes) if _numbers(r.get(a["key"])))
+                named = trace_row_label(rows, r, axes)[0] if axes else ""
                 series.append(Series(named if len(picks) > 1 and named else m["key"], trace_x(r, m["key"],
                                      len(r[m["key"]])), r[m["key"]], color=PALETTE[n % len(PALETTE)]
                                      if len(picks) > 1 else ""))
             # the drawn row's own fit, never the first row's (its line may have moved since): the analysis's last
             # series of this trace, where it is that row's, by the same label the analysis gives it (a nested sweep's
             # by both its loops)
-            from ..analysis import trace_row_label
             label = trace_row_label(rows, last, axes)[0] if axes and len(rows) > 1 else None
             own = [s for s in analysis.get("series") or [] if s.get("y") == m["key"]]
             fit = own[-1] if own and own[-1].get("group") == label and own[-1] in fits else None

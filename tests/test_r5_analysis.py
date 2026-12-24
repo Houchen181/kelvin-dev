@@ -869,7 +869,11 @@ def test_a_nested_trace_sweeps_report_chart_draws_its_rows_fit():
     assert lead(a) and a["series"][-1].get("fit"), [(s["group"], s["kind"]) for s in a["series"]]
     (chart,) = Collector(Path("."), None, lambda r: None, lambda: [], str)._charts(rows, {"axes": axes,
                                                                                          "measures": [S21]}, {}, a)
-    assert [s.name for s in chart.series] == ["vna.S21", "fit"] and chart.caption, (chart.series, chart.caption)
+    # its rows overlaid (0.3.63's figures), each named as the analysis names it, the last drawn with its fit
+    names = [s.name for s in chart.series]
+    assert names[-1] == "fit" and names[-2] == "vna.ifbw = 100 Hz, vna.power = -20 dBm", names
+    assert chart.caption.startswith("Dashed: lorentzian fit to vna.S21 (vna.ifbw = 100 Hz, vna.power = -20 dBm)"), \
+        chart.caption
 
 
 def test_accepting_a_reanalysis_of_a_run_analysed_before_replaces_its_rows_named_the_old_way(rt):
