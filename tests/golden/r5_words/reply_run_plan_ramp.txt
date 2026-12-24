@@ -1,5 +1,6 @@
 run <run>-mr_ramp done: # points, # min
-assessment: lockin X (lockin.X) rises as magnet Field (magnet.B_actual)² from # µV at magnet Field = #: #% at magnet Field = # mT (quadratic fit, R² #). All # points recorded; no problems found.
+assessment: lockin X (lockin.X) rises as magnet Field (magnet.B_actual)² from # µV at magnet Field = #: #% at magnet Field = # mT (quadratic fit, R² #).
+  Only # points over magnet Field # T to # mT (it went # mT/min): too few to read a shape from, and a fast ramp may run ahead of the sample; ramp slower or measure more often.
 next: The response is quadratic in magnet Field; next, see how its curvature changes with a second parameter.
 key result: change at magnet Field = # mT # %
 lockin X [quadratic]: minimum # ± # µV; at magnet Field # ± # mT; curvature (# ± #)e-# V/T²; change at magnet Field = # mT # %

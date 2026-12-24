@@ -1,4 +1,4 @@
 Run plan mr_ramp: measures every # s while magnet Field target (magnet.B) ramps to # mT at # T/min (~# points), ~# min
-magnet Field target: now # T, plan uses # … # mT; at # T/min (the plan sets magnet Ramp rate [magnet.rate]), ~# min; interlock: needs tc Sample temperature (tc.T_sample) < # (now # K); held where it is on a stop, as the lab config says
+magnet Field target: now # T, plan uses # mT, # T at the end; at # T/min (the plan sets magnet Ramp rate [magnet.rate]), ~# min; interlock: needs tc Sample temperature (tc.T_sample) < # (now # K); held where it is on a stop, as the lab config says
 magnet Ramp rate: now # T/min, plan uses # T/min
 At the end it leaves magnet Ramp rate # T/min; back at safe: magnet Field target # T

@@ -1,2 +1,3 @@
 Approve drive change on smu?
 smu Output (smu.output) off → on; it applies smu Voltage (smu.V) at # V (its safe value, set first) and smu Compliance (smu.compliance_I) at # µA (as it is now)
+smu Voltage: stops if |smu Current (smu.I)| > # nA (the lab's guard, smu Compliance # µA is above it, so the guard stops the run first)
