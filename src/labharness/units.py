@@ -397,8 +397,9 @@ def axis_texts(values: Sequence[Any], unit: str = "", n: int = 4, own: bool = Fa
     to at least n figures and to those that tell each from its neighbours (2.8695 and 2.87 GHz, never 2.87 twice);
     own: a swept setting's, each with every digit it was set to besides (cards.figures: 2.86817 GHz alone). A value
     that isn't a number stays as it is."""
-    from .cards import figures, num, si_parts
-    nums = [float(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
+    from .cards import figures, num, real, si_parts
+    reals = [real(v) for v in values]   # NumPy's scalars too (np.int64 -60 dBm lost its unit: 0.3.63's review)
+    nums = [v for v in reals if v is not None and math.isfinite(v)]
     big = max((abs(v) for v in nums), default=0.0)
     f, shown = si_parts(big, unit)[1:] if big else (1.0, unit)
     ordered = sorted(set(nums))
@@ -406,9 +407,8 @@ def axis_texts(values: Sequence[Any], unit: str = "", n: int = 4, own: bool = Fa
     for a, b in zip(ordered, ordered[1:]):
         k = max(k, _apart(a / f, b / f, n))
     tail = " " + shown if shown else ""
-    return [num(float(v) / f, max(k, figures(float(v)) if own else 0)) + tail
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else str(v)
-            for v in values]
+    return [num(r / f, max(k, figures(r) if own else 0)) + tail if r is not None and math.isfinite(r) else str(v)
+            for v, r in zip(values, reals)]
 
 
 def _one_prefix(lo: float, hi: float, unit: str) -> Optional[Tuple[float, str]]:

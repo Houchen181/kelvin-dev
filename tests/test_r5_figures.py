@@ -114,6 +114,18 @@ def test_axis_texts_tell_every_neighbour_apart():
         assert len({t.split()[-1] for t in texts if " " in t}) <= 1, texts
 
 
+def test_numpy_scalars_are_numbers_to_the_formatter():
+    """0.3.63's review: a NumPy scalar that isn't a float subclass (np.float32, np.int64, as a loaded run's values may
+    be) held one figure to cards.figures: np.int64(401) read 4e+02, np.float32(2.86817e9) 3 GHz, and an axis of
+    np.int64 dBm lost its unit."""
+    np = pytest.importorskip("numpy")
+    assert si(np.int64(401), "", None) == "401" and num(np.int32(-50), None) == "-50"
+    assert si(np.float32(2.86817e9), "Hz", None) == "2.86817 GHz" and si(np.float32(1.6), "K", None) == "1.6 K"
+    assert units.axis_texts([np.int64(-60), np.int64(-50)], "dBm", own=True) == ["-60 dBm", "-50 dBm"]
+    assert units.axis_texts([np.float32(2.8695e9), np.float32(2.87e9)], "Hz", own=True) == ["2.8695 GHz", "2.87 GHz"]
+    assert figures(np.bool_(True)) == figures(True) == 1 and num(np.int64(13020)) == "13020"
+
+
 def test_durations_under_a_second_keep_their_digits():
     """Tomás: 'measures every 0 s while magnet.B ramps' for every: 0.2 and 0.5 (F226, F233)."""
     from labharness.gate import _dur

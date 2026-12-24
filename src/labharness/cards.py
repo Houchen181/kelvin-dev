@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import difflib
 import math
+import numbers
 import re
 import dataclasses
 from dataclasses import dataclass, field
@@ -75,15 +76,28 @@ FLOAT32 = 2.0 ** -24   # a single-precision number's relative rounding: a regist
 TYPED = 1e-12          # a number as a person typed it (a limit, a threshold): binary arithmetic's noise is finer
 
 
+def real(x: Any) -> Optional[float]:
+    """x as a float where it is a real number: an int, a float or one of NumPy's scalars (np.float32, np.int64, as a
+    loaded run's values may be), never a bool; else None. The formatter's one test of a number: np.int64(401) was
+    written 4e+02 and np.float32(2.86817e9) 3 GHz, at one figure (0.3.63's review)."""
+    if isinstance(x, bool) or not isinstance(x, numbers.Real):
+        return None
+    try:
+        return float(x)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def figures(x: float, most: int = 10, rel: float = FLOAT32) -> int:
     """The significant figures a number holds: the fewest that give it back to a single-precision register's
     precision (3.99925e9: 6; 2.86817e9: 6; a float32's 1.600000024: 2; 0.1 + 0.2: 1). Every one a person set, never
     the noise of a register or of binary arithmetic (Priya's 3.99925 GHz shown as 3.999 GHz, W026). rel TYPED: a
     number no register held (a limit, a threshold), every digit typed (876502081.935, never 8.765021e+08)."""
-    if not isinstance(x, (int, float)) or isinstance(x, bool) or not math.isfinite(x) or x == 0:
+    v = real(x)
+    if v is None or not math.isfinite(v) or v == 0:
         return 1
     for n in range(1, most):
-        if abs(float("%.*g" % (n, x)) - x) <= rel * abs(x):
+        if abs(float("%.*g" % (n, v)) - v) <= rel * abs(v):
             return n
     return most
 
@@ -97,10 +111,12 @@ def exact(x: float) -> str:
 def num(x: float, n: Optional[int] = 4) -> str:
     """A number to n significant figures (None: as many as it holds, figures), never with an exponent where digits
     read better (13020, not 1.302e+04: Ngozi)."""
+    v = real(x)
+    x = x if v is None else v
     if n is None:
         n = figures(x)
     text = "%.*g" % (n, x)
-    if "e" in text and isinstance(x, (int, float)) and 1e-4 <= abs(x) < 1e6:
+    if "e" in text and v is not None and 1e-4 <= abs(x) < 1e6:
         text = "%.*f" % (max(0, n - 1 - int(math.floor(math.log10(abs(float(text)))))), float(text))
     return text
 
@@ -201,6 +217,8 @@ def si_parts(x: float, unit: str) -> Tuple[float, float, str]:
 def si(x: float, unit: str, n: Optional[int] = 4) -> str:
     """3.99e9 Hz -> '3.99 GHz', -8.83e-9 V -> '-8.83 nV', -0.0013 mW -> '-1.3 µW'; other units stay plain. n: the
     significant figures (None: as many as the number holds, as a setting is shown: 3.99925 GHz)."""
+    r = real(x)   # a NumPy scalar scaled as a float, never in float32's own arithmetic
+    x = x if r is None else r
     v, _, u = si_parts(x, unit)
     return num(v, figures(x) if n is None else n) + (" " + u if u else "")
 
