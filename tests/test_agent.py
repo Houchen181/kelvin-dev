@@ -192,7 +192,9 @@ def test_human_approves_through_the_page(runtime, page):
     assert "(approved)" in result["r"]
     state = json.loads(http(page, "/api/state")[1])
     v = [p for p in state["status"]["smu"] if p["name"] == "V"][0]
-    assert v == {"name": "V", "value": "2 V", "away": True}
+    # 2 V with smu.output off reaches nothing: not applied, armed, by the one standing every view of the lab goes by
+    # (0.3.63's lock: gate.standing_in), with its unit for the watch form
+    assert v == {"name": "V", "value": "2 V", "away": False, "armed": True, "unit": "V"}, v
 
 
 def test_stop_declines_waiting_requests_and_leaves_drives_alone(runtime, page):
