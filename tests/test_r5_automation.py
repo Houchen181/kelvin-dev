@@ -206,6 +206,32 @@ def test_the_queue_cards_time_is_its_dry_runs(tmp_path):
     assert "by its dry run" not in asked[-1].title, asked[-1].title
 
 
+def test_a_queue_card_timed_by_its_dry_run_says_one_time(tmp_path, folder):
+    """The review of 0.3.63 (F166 half-fixed): a card titled '~2.2 min by its dry run', which rehearsed simple.py,
+    said in its body 'Not in the ~2.0 min: #3 simple.py, a script, whose time is its own': two times, and the script
+    said left out of one that counts it. Timed by its dry run, the card says that time alone, and leaves nothing out
+    of it; the forecast's own time still says what it doesn't count."""
+    write(folder, "simple.py", SIMPLE)
+    asked = []
+
+    class Read(Approver):
+        def approve(self, request):
+            asked.append(request)
+            return False
+    rt = night_runtime(tmp_path, folder, Read())
+    rt.queue_add(PLAN.format(name="iv"))
+    rt.queue_add("step: settle\nwait: 120")
+    rt.queue_add("script: simple.py")
+    assert rt.queue_start().startswith("declined")
+    assert any(i.startswith("Not in the ~") and "simple.py" in i for i in asked[-1].items), asked[-1].items
+    dry = rt.queue_start(dry_run=True)
+    took = dry.split("would take ")[1].split(" of lab time")[0]
+    assert rt.queue_start().startswith("declined")
+    card = asked[-1]
+    assert ", %s by its dry run at " % took in card.title, (card.title, took)
+    assert not any(i.startswith("Not in ") for i in card.items), card.items
+
+
 def test_a_queue_card_says_what_a_script_cant_read_now(scripted):
     """L15 (0.3.62's follow-up): 'Can't be read now' came from the preflight as the script starts, hours after the
     queue's card; the card said nothing of it. Its card now says it, checked as its own card would (reads only)."""

@@ -230,6 +230,8 @@ class Forecast:
         # how long readings and steps take in this lab (timing.py): a twin's lab is paced at the real lab's
         self.timing = getattr(self.lab, "timing", None) or getattr(self.lab, "pace", None)
         self._step_times: Dict[Tuple[str, bool], float] = {}   # timing's, read once a walk: a sweep has many steps
+        # (when, lab seconds, whether it ended by itself) of a dry run of this very work, which times it instead (by_dry)
+        self.dry: Optional[Tuple[str, float, bool]] = None
 
     # ------------------------------------------------------------------ the walk
 
@@ -1031,7 +1033,17 @@ class Forecast:
             missing.append("the time reading %s takes" % _and(self.slow_reads))
         return missing + self.retries + self.unknown
 
+    def by_dry(self, when: str, seconds: float, whole: bool) -> None:
+        """Timed by a dry run of this very work, made just now (the queue's dry_run: its scripts rehearsed, its waits
+        and settles passed on the simulated lab): the card says that time (duration), and nothing it leaves out of a
+        walk's time is said left out of it (_uncounted). A card titled "~2.2 min by its dry run" said "Not in the ~2.0
+        min: #3 simple.py", a script that dry run timed (review of 0.3.63). whole: every part ended by itself in it,
+        else its time is "at least"."""
+        self.dry = (str(when), float(seconds), bool(whole))
+
     def _uncounted(self) -> List[str]:
+        if self.dry is not None:   # the dry run ran each part, these too: its time leaves none of them out
+            return []
         counts: Dict[str, int] = {}   # each once, counted: a queue's card once listed one stabilize six times
         for m in self.not_counted():
             counts[m] = counts.get(m, 0) + 1
@@ -1046,7 +1058,11 @@ class Forecast:
     def duration(self) -> str:
         """For a card's title: ", ~13 min"; ", at least ~13 min" when something isn't counted (not_counted); ", at
         most ~13 min" when an until: or while: may end it sooner; both: ", ~13 min (it may end sooner or wait
-        longer)"; ", time not known" when nothing is counted; "" for a run that takes no time Kelvin knows of."""
+        longer)"; ", time not known" when nothing is counted; "" for a run that takes no time Kelvin knows of; timed by
+        a dry run (by_dry): ", ~13 min by its dry run at 21:40"."""
+        if self.dry is not None:
+            when, seconds, whole = self.dry
+            return ", %s~%s by its dry run at %s" % ("" if whole else "at least ", _dur(seconds), when)
         try:
             missing = bool(self.not_counted())
         except Exception:

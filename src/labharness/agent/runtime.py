@@ -7221,11 +7221,10 @@ class LabRuntime:
         # the dry run of these very items, when one was just made: its time, not the forecast's (a dry run said ~3.8
         # min and the card "at least ~1.6 min", Alex F166)
         rehearsed = self._queue_rehearsal(items)
-        if rehearsed is not None:
+        if rehearsed is not None:   # its title and its lines say that one time (forecast.by_dry)
             duration = rehearsed[1]
-        title = "Run the queue: %s%s" % (self._queue_counts(items), forecast.duration() if rehearsed is None else
-                                         ", %s~%s by its dry run at %s" % ("" if rehearsed[2] else "at least ",
-                                                                           _dur(rehearsed[1]), rehearsed[0]))
+            forecast.by_dry(*rehearsed)
+        title = "Run the queue: %s%s" % (self._queue_counts(items), forecast.duration())
         # the lab's scripts a person approves here for this queue run, each by its files' sha256 and its ranges over
         # the night (the owner's decision, 2026-12-23): an overnight queue stopped at its first script, which asked
         # a person as it started, nobody there to answer (Alex, round 3)
