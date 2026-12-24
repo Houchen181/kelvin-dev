@@ -43,6 +43,16 @@ def _read_json(path: Path) -> Any:
         return None
 
 
+def drawn_groups(groups: List[Tuple[Any, Any]], most: int = MAX_GROUPS) -> List[Tuple[Any, Any]]:
+    """The rows of a map a plot draws, one colour each: every one up to most; past it, most spread across them, the
+    first and the last always (the last gate value of Tomás's 9 was the one dropped, unsaid: round 4)."""
+    if len(groups) <= most:
+        return groups
+    n = len(groups)
+    keep = sorted({int(round(i * (n - 1) / (most - 1))) for i in range(most)})
+    return [groups[i] for i in keep]
+
+
 def _when(started: Optional[str], finished: Optional[str]) -> str:
     try:
         a = datetime.fromisoformat(started) if started else None
@@ -297,6 +307,8 @@ class Collector:
         part.issues = [str(i) for i in analysis.get("issues") or []]
         part.setup = ["%s %s" % (k, self._show(k, v, True)) for k, v in (plan.get("setup") or {}).items()]
         part.sweep = self._sweep_lines(plan)
+        if status != "done":   # what a stopped run took the sample to, beside what its plan asked (reached)
+            part.reached = self._reached_lines(d, meta, plan)
         part.measured = [str(m) for m in plan.get("measure") or []]
         cols = self.columns(run_id)
         start = rec.snapshots.get("start") or {}
@@ -364,6 +376,8 @@ class Collector:
                                                 self._show(key, spec["to"], True),
                                                 (", step %s" % self._show(key, spec["step"], True)) if spec.get("step")
                                                 else (", %s points" % step if step else "")))
+            elif "ramp" in spec:   # its legs in words, never a dict's repr (Adeyemi's ELN, round 4)
+                out.append("%s: %s" % (key, self._ramp_words(str(key), spec)))
             else:
                 out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items() if kv[0] != "with")))
             for moved, own in (spec["with"].items() if isinstance(spec.get("with"), dict) else ()):
@@ -379,6 +393,45 @@ class Collector:
             out.append("%s worked out at each point: %s" % (key, text))
         if plan.get("repeat"):
             out.append("repeated %s times" % plan["repeat"])
+        return out
+
+    def _ramp_words(self, key: str, spec: Dict[str, Any]) -> str:
+        """A ramp sweep as records say it: "ramp to 1 T at 0.5 T/min, then to 0 T, held 60 s; a point every 2 s"."""
+        drive = self._spec(key)
+        rate_key = "%s.%s" % (key.split(".")[0], drive.rate_param) if drive is not None and drive.rate_param else ""
+        legs = spec["ramp"] if isinstance(spec["ramp"], list) else [spec["ramp"]]
+        said = []
+        for leg in legs:
+            leg = leg if isinstance(leg, dict) else {"to": leg}
+            bits = ["to %s" % self._show(key, leg.get("to"), True)]
+            if _numbers(leg.get("rate")):
+                bits.append("at %s" % (self._show(rate_key, leg["rate"], True) if rate_key else num(leg["rate"])))
+            if _numbers(leg.get("hold")) and leg["hold"]:
+                bits.append("held %s" % si(float(leg["hold"]), "s"))
+            said.append(" ".join(bits[:2]) + (", " + bits[2] if len(bits) > 2 else ""))
+        text = "ramp " + ", then ".join(said)
+        if _numbers(spec.get("every")):
+            text += "; a point every %s" % si(float(spec["every"]), "s")
+        others = [(k, v) for k, v in spec.items() if k not in ("ramp", "every", "with") and not isinstance(v, (dict,
+                                                                                                             list))]
+        return text + "".join("; %s %s" % (k, v) for k, v in others)
+
+    def _reached_lines(self, folder: Path, meta: Dict[str, Any], plan: Dict[str, Any]) -> List[str]:
+        """A stopped run's sweeps as far as they got (reached): "smu.V: -12.05 V (planned -15 V to 15 V)"."""
+        from .. import rundata
+        try:
+            got, short = reached(rundata.card(folder), meta, plan)
+        except Exception:   # a card that can't be read: its plan's lines stand, said as planned
+            return []
+        out = []
+        for key in dict.fromkeys(list(short) + list(got)):
+            unit = str(getattr(self._spec(key), "unit", "") or "")
+            span = got.get(key)
+            text = "none of it" if span is None else si(span[0], unit) if span[0] == span[1] else \
+                range_text(span[0], span[1], unit, " to ")
+            plan_span = short.get(key)
+            out.append("%s: %s%s" % (key, text, " (planned %s)" % range_text(plan_span[0], plan_span[1], unit, " to ")
+                                     if plan_span else ""))
         return out
 
     def _values(self, key: str, vals: List[Any]) -> str:
@@ -484,7 +537,7 @@ class Collector:
                         return ys
                     return [y * factor * (at_start / o if source and _numbers(at_start) and _numbers(o) and o else 1)
                             if _numbers(y) else y for y, o in zip(ys, own)]
-                shown = list(groups.items())[:MAX_GROUPS]
+                shown = drawn_groups(list(groups.items()))
                 for k, (gval, grows) in enumerate(shown):
                     if outer:   # the same label the analysis gives this group
                         name = "%s = %s" % (outer["key"], si(gval, outer.get("unit", "")) if _numbers(gval) else gval)
@@ -513,6 +566,13 @@ class Collector:
                            if model else "")
                 if how:   # a derived quantity says how it was worked out
                     caption = ("%s From the measurement chain: %s." % (caption, how)).strip()
+                if len(shown) < len(groups) and outer:   # said, never cut silently (Tomás's 8 V row, round 4)
+                    drawn = {s for s, _ in shown}
+                    left = [g for g in groups if g not in drawn]
+                    caption = ("%s Drawn: %d of its %d %s values; not drawn: %s (run.h5 has every one)." % (
+                        caption, len(shown), len(groups), outer["key"], ", ".join(
+                            si(g, outer.get("unit", "")) if _numbers(g) else str(g) for g in left[:6]) +
+                        (" …" if len(left) > 6 else ""))).strip()
                 marks = self._trip_marks(analysis.get("trip"), m, xm, series, rows) if not how and not outer \
                     else []
                 if marks:   # a breakdown drawn as a clean line once (Sam): the guard's limit, where it tripped
@@ -868,6 +928,9 @@ class Collector:
                 # earlier, separate queue start declined came into a queue's report (Alex, 2026-12-22)
                 keep = any((t0 <= wall <= end and e.get("plan") == plan) or (started <= wall <= end)
                            for t0, started, end, plan in windows)
+            elif refused:   # a command refused while a run ran, never another's just before it (a leak-check script's
+                # refusal came into the queue that started a minute later: Alex, round 4)
+                keep = any(started <= wall <= end for _, started, end, _ in windows)
             else:
                 keep = any(t0 <= wall <= end for t0, _, end, _ in windows)
             if keep:
@@ -1008,6 +1071,52 @@ def readings_not_results(lab: Any, meta: Dict[str, Any], plan: Any, measures: Se
     return list(dict.fromkeys(out))
 
 
+Span = Tuple[float, float]
+
+
+def reached(card: Dict[str, Any], meta: Dict[str, Any], plan: Any) -> Tuple[Dict[str, Span], Dict[str, Span]]:
+    """What a run's sweeps took the sample to, decided here for the device report's ranges, a run's report and its
+    slides: ({setting: (lowest, highest) reached}, {setting: (lowest, highest) planned but not reached}). Reached:
+    its own points (the card's swept columns), the place a guard stopped it (analysis.trip_of: a gate that tripped
+    at -12.05 V on its way to -15 V reached -12.05 V), and for a finished run every value its plan stepped; never a
+    stopped run's plan. Mei's device report said smu.V -15 V to 15 V for a run that stopped at -12.05 V with no
+    point (round 4)."""
+    from ..analysis import _base, trip_of
+    planned: Dict[str, Span] = {}
+    try:
+        from ..plans import load_plan
+        for key, values in load_plan(plan if isinstance(plan, dict) else {}).swept_settings():
+            vals = [float(v) for v in values if _numbers(v)]
+            if vals:
+                planned[str(key)] = (min(vals), max(vals))
+    except Exception:   # a plan that can't be read again: its points alone
+        pass
+    got: Dict[str, List[float]] = {}
+    units: Dict[str, str] = {}
+    for a in card.get("swept") or [] if isinstance(card, dict) else []:
+        if isinstance(a, dict) and _numbers(a.get("min")) and _numbers(a.get("max")):
+            got.setdefault(str(a.get("key")), []).extend([float(a["min"]), float(a["max"])])
+            units[str(a.get("key"))] = str(a.get("unit") or "")
+    done = meta.get("status") == "done"
+    if done:   # every value it stepped was set, a with: or sets: setting's too
+        for key, (lo, hi) in planned.items():
+            got.setdefault(key, [lo, hi])
+    trip = trip_of(meta) if not done else None
+    if trip and trip.get("drive") and _numbers(trip.get("at")):
+        drive = str(trip["drive"])
+        factor, _ = _base(units.get(drive, ""))   # the trip's place is in its base unit (V), a column's in its own
+        got.setdefault(drive, []).append(float(trip["at"]) / factor)
+    out = {k: (min(v), max(v)) for k, v in got.items() if v}
+    short: Dict[str, Span] = {}
+    if not done:
+        for key, (lo, hi) in planned.items():
+            seen = out.get(key)
+            tol = 1e-9 * max(abs(lo), abs(hi), 1e-30)
+            if seen is None or lo < seen[0] - tol or hi > seen[1] + tol:
+                short[key] = (lo, hi)
+    return out, short
+
+
 def runnotes_flag(folder: Path) -> str:
     """The flag a person set on a run (bad, check, key; "" for none): a run flagged bad or to check heads nothing."""
     try:
@@ -1064,13 +1173,16 @@ def results_tables(analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] =
                     names.append(r["name"])
         names = names[:4]
         rows = []
-        for s in series[:MAX_GROUPS]:
+        kept = [s for _, s in drawn_groups(list(enumerate(series)))]   # spread, the first and last row always
+        for s in kept:
             values = {column(r["name"]): (numbers.result(r) + ("" if r["name"] in names else " (%s)" % (
                 r["name"].split(" ", 2)[-1] if r["name"].startswith("change at ") else r["name"])))
                 for r in s["results"]}
             rows.append([s.get("group") or ""] + [values.get(column(n), "—") for n in names])
-        if len(series) > MAX_GROUPS:   # said, never cut silently (Priya)
-            rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
+        if len(series) > len(kept):   # said, never cut silently (Priya), with the rows it leaves out (Tomás)
+            left = [str(s.get("group") or "") for s in series if all(s is not k for k in kept)]
+            rows.append(["… %d more: %s (run.h5 has them)" % (len(left), ", ".join(left[:4]) + (
+                " …" if len(left) > 4 else ""))] + [""] * len(names))
         first = series[0]
         tables.append(Table([""] + names, rows, "%s vs %s (%s)" % (y, first.get("x") or "", first.get("kind", "")),
                             key=first["y"], excluded=SPREAD_WHY if spread_column(first["y"], keys) else ""))

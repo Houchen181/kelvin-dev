@@ -89,7 +89,8 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
         ("Run folder", meta.get("folder") or "")) if r[1]])
     if part.notes:   # how people judged it afterwards: flags, tags, comments (annotate)
         out += ["", "%s# Notes on the run" % h, ""] + ["- %s" % n for n in part.notes]
-    did = [("Set first", part.setup), ("Swept", part.sweep), ("Measured", part.measured)]
+    did = [("Set first", part.setup), ("Swept (planned)" if part.reached else "Swept", part.sweep),
+           ("Reached", part.reached), ("Measured", part.measured)]
     if any(v for _, v in did):
         out += ["", "%s# What it did" % h, ""]
         out += ["- %s: %s" % (k, "; ".join(v)) for k, v in did if v]

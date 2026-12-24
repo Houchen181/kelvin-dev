@@ -505,7 +505,8 @@ def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[
                                                          "started by %s" % run.operator) if b),
                start + len(slides), src, kicker)
     left: List[Para] = []
-    for label, items in (("Swept", run.sweep), ("Measured", [", ".join(run.measured)] if run.measured else []),
+    for label, items in (("Swept (planned)" if run.reached else "Swept", run.sweep), ("Reached", run.reached),
+                         ("Measured", [", ".join(run.measured)] if run.measured else []),
                          ("Set up", run.setup), ("Also not at safe", _by_instrument(run.elsewhere())),
                          ("Left changed", run.changes), ("Not read at the end", run.unread)):
         if items:

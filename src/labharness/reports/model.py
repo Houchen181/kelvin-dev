@@ -28,6 +28,7 @@ class RunPart:
     used: List[str] = field(default_factory=list)         # the instruments its plan names or it left changed
     plan_text: str = ""
     sweep: List[str] = field(default_factory=list)       # "smu.V: 0 ... 4 V, step 0.2 V"
+    reached: List[str] = field(default_factory=list)     # a stopped run's: "smu.V: -12.05 V (planned -15 V to 15 V)"
     setup: List[str] = field(default_factory=list)       # "lockin.amplitude 50 mV"
     measured: List[str] = field(default_factory=list)
     charts: List[Chart] = field(default_factory=list)
@@ -51,6 +52,15 @@ class RunPart:
     # its settings and readings at the start that have a unit: {key: (value, as shown, unit, a setting[, a reading's
     # noise])}, to tell repeated runs of one plan apart (result.tell_apart)
     state: Dict[str, Tuple[Any, ...]] = field(default_factory=dict)
+
+    def swept(self) -> List[Tuple[str, str]]:
+        """What it swept, as every writer says it: a stopped run's plan said as planned, then what it reached (Mei's
+        device record gave a stopped sweep's ±15 V as explored, round 4)."""
+        if not self.sweep:
+            return []
+        if not self.reached:
+            return [("Swept", "; ".join(self.sweep))]
+        return [("Swept (planned)", "; ".join(self.sweep)), ("Reached", "; ".join(self.reached))]
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also

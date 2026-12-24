@@ -1197,9 +1197,7 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
     """A run's record: what it set, swept and measured, the instruments at its start, approvals and alarms, the
     plan."""
     flow.h3("%d. %s" % (number, run.plan), "  ·  ".join(b for b in (run.device, run.when, "run " + run.run_id) if b))
-    rows = []
-    if run.sweep:
-        rows.append(("Swept", "; ".join(run.sweep)))
+    rows = list(run.swept())   # a stopped run's plan as planned, and what it reached
     if run.measured:
         rows.append(("Measured", ", ".join(run.measured)))
     if run.setup:
