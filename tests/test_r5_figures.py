@@ -585,10 +585,21 @@ def test_fit_run_labels_name_their_unit_once_and_convert(rt, monkeypatch):
     assert "vs Delay (ps); x from 0.5 ps to 10 ps" in top, top
 
 
-def test_f232_tomas_look_at_r_xx_map_in_ohms():
-    """Tomás (F232): look_at column R_xx on a gate map drew the raw lockin.X in µV."""
-    text = (ROOT / "src" / "labharness" / "agent" / "runtime.py").read_text(encoding="utf-8")
-    assert "chained = column in {d[1] for d in derive.values()}" in text and "z * d[0], d[1], d[2]" in text
+def test_f232_tomas_look_at_r_xx_map_in_ohms(rt):
+    """Tomás (F232): look_at column R_xx on a gate map drew the raw lockin.X in µV (0.3.63's first fix never ran: it
+    waited for a chain without an excitation)."""
+    np = pytest.importorskip("numpy")
+    rt.measurement_chain("setup", {"excitation": {"source": "lockin.amplitude", "form": "rms", "series_resistor": 1e7},
+                                   "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}})
+    said = rt.run("plan: map\nsetup: {lockin.amplitude: 0.01, smu.output: on}\n"
+                  "sweep: {magnet.B: {from: 0, to: 0.18, points: 10}, smu.V: {from: 0, to: 1, points: 10}}\n"
+                  "measure: [lockin.X]\nafter: {smu.V: 0}")
+    _, caption = rt.look(run_id(said), column="R_xx")
+    assert re.search(r"Map: R_xx as color .*dark purple [\d.]+ kΩ to yellow [\d.]+ kΩ", caption), caption
+    from labharness.chain import Derived, resistance   # a map that swept its excitation: each point over its own
+    d = Derived((2.0, "R", "Ω", ""), "lockin.amplitude", 1e-6)
+    assert resistance(np.array([1.0, 1.0]), d, np.array([1e-6, 2e-6])).tolist() == [2.0, 1.0]
+    assert resistance(np.array([1.0, 3.0]), d, np.array([np.nan, np.nan])).tolist() == [2.0, 6.0]
 
 
 def test_q063_adeyemi_normalised_overlay_in_percent(rt, tmp_path):

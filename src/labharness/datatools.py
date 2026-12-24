@@ -50,8 +50,7 @@ def chain_columns(rec: Any, measures: Any, table: Any) -> Dict[str, str]:
     """The readings a run's measurement chain names (R_xx = lockin.X / gain / I), put among its columns (table, a
     rundata.Columns) as its plots and assessment show them, in ohms: {name: unit}. A run that swept the excitation
     itself has each point's own current, as its analysis has (analysis.py). Nothing when it carries no chain."""
-    from .chain import derived_readings
-    np = _np()
+    from .chain import derived_readings, resistance
     try:
         derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), (rec.snapshots or {}).get("start"),
                                   measures)
@@ -59,15 +58,10 @@ def chain_columns(rec: Any, measures: Any, table: Any) -> Dict[str, str]:
         return {}
     out: Dict[str, str] = {}
     for key, d in derive.items():
-        factor, name, unit = d[0], d[1], d[2]
+        name, unit = d[1], d[2]
         if key not in table.numbers or name in table.numbers or name in table.texts or name in table.sizes:
             continue
-        v = table.numbers[key] * factor
-        own = table.numbers.get(getattr(d, "source", ""))
-        if own is not None and d.value and np.unique(own[np.isfinite(own)]).size > 1:   # the excitation swept
-            with np.errstate(divide="ignore", invalid="ignore"):
-                v = np.where(own != 0, table.numbers[key] * factor * d.value / own, np.nan)
-        table.numbers[name] = v
+        table.numbers[name] = resistance(table.numbers[key], d, table.numbers.get(d.source))
         table.order.append(name)
         out[name] = unit
     return out

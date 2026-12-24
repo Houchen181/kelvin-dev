@@ -8657,8 +8657,10 @@ class LabRuntime:
                     outs, ins, z = grid
                     name, unit = m["key"], m.get("unit", "")
                     d = derive.get(m["key"]) if chained else None
-                    if d is not None and not getattr(d, "source", ""):   # the reading its chain names, as asked: R_xx
-                        z, name, unit = z * d[0], d[1], d[2]   # in Ω, not lockin.X in µV (Tomás, F232)
+                    if d is not None:   # the reading its chain names, as asked: R_xx in Ω, not lockin.X in µV (F232)
+                        from ..chain import resistance   # over each point's own excitation where the map swept it
+                        own = pictures.grid_of(rec.rows, axes[0]["key"], axes[-1]["key"], d.source)
+                        z, name, unit = resistance(z, d, own[2] if own else None), d[1], d[2]
                     args = (name, outs, ins, z, axes[-1]["key"], axes[-1].get("unit", ""), axes[0]["key"],
                             axes[0].get("unit", ""), unit)
                     others = [s["key"] for s in scalars if s is not m]
