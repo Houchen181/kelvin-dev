@@ -2975,8 +2975,11 @@ class LabRuntime:
 
     def data_summary(self) -> Dict[str, Any]:
         runs = self.data_dir / "runs"
+        # every report, as report_path finds them: in custom/, queues/ and each project's folders too ("0 reports"
+        # beside a dozen in their folders made Jordan doubt the other counts, Y004)
         return {"path": str(self.data_dir), "runs": sum(1 for d in runs.iterdir() if d.is_dir()) if runs.exists() else 0,
-                "reports": sum(1 for f in (self.data_dir / "reports").glob("*") if f.is_file())
+                "reports": sum(1 for f in (self.data_dir / "reports").rglob("*")
+                               if f.suffix in (".pdf", ".pptx") and f.is_file())
                 if (self.data_dir / "reports").exists() else 0,
                 "elsewhere": sum(1 for d in self.runs.iterdir() if d.parent != runs)}   # in chats' own folders
 
