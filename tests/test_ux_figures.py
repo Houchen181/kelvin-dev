@@ -339,7 +339,10 @@ def test_the_caption_names_an_axis_without_its_power_of_ten_beside_the_values_as
     assert (ax.title, ax.said) == ("N (×10⁵ counts)", "N (counts)")
     assert plotting.axis([0, 2e-6], "V", "X", False).said == ""   # an SI prefix: as before
     _, text = datatools.plot_runs(rt, [{"run": ran(rt, GATE), "y": "lockin.X * 1e-7"}])
-    assert "Plot: lockin.X * 1e-7 vs smu.V (V); x from 0 V to 3 V, y from 1.45" in text and "×10" not in text
+    # y in its own numbers, never beside the axis's power of ten; its ends are the data's, whose last digits are the
+    # simulated noise (0.3.63's runs reads a lab watch at each point, which moves its draws)
+    assert re.search(r"Plot: lockin\.X \* 1e-7 vs smu\.V \(V\); x from 0 V to 3 V, y from 1\.4\d+e-12 to 4\.8\d+e-12",
+                     text) and "×10" not in text, text
 
 # ------------------------------------------------------------------ F10: the color scale; report overlays
 

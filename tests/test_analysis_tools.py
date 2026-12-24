@@ -41,7 +41,11 @@ def test_fit_run_fits_a_runs_peak_and_keeps_it_in_run_h5(rt):
     run_id = last(rt)
     png, text = datatools.fit_run(rt, "last", "lorentzian", y="lockin.X")
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
-    assert "lorentzian fit" in text and "x0 = 1.5" in text and "reduced" in text
+    # x0 by its number, within its error of the simulated 1.5 V: its last digits are the simulated noise, whose draws
+    # move with every reading the lab takes (0.3.63's runs reads a lab watch's reading at each point)
+    x0 = re.search(r"x0 = ([\d.]+) ± ([\d.]+) V", text)
+    assert "lorentzian fit" in text and x0 and "reduced" in text, text
+    assert float(x0.group(1)) == pytest.approx(1.5, abs=max(4 * float(x0.group(2)), 1e-4)), x0.group(0)
     assert "kept in" in text and "/fits/lockin.X lorentzian" in text
     (kept,) = fitting.stored(rt._run_dir(run_id), with_data=True)
     assert kept["name"] == "lockin.X lorentzian" and kept["model"] == "lorentzian"
