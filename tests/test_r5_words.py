@@ -278,7 +278,8 @@ JOURNEYS = {
         "that?", ("data.md › Plans, data and reports › The queue",), ["A script item is approved at the queue's start"]),
     "Alex, MCP while the app runs (F083)": (
         "connect Claude Code over MCP while the Kelvin app is already running the lab",
-        ("agents.md › Other AI agents (MCP) › Running the server",), ["won't start while the Kelvin app is running"]),
+        # it attaches to the app now (0.3.64, Aisha F325, Alex Q188)
+        ("agents.md › Other AI agents (MCP) › Running the server",), ["it attaches to the app instead"]),
     "Jordan, unlock (F098, Q010)": ("how do I unlock hands on the sample", (PIN,), ["unlocking **Hands on the sample**"]),
     "Jordan, what a trainee may do (F098, Y003)": (
         "what can a trainee do", (ROLES, "quickstart.md › Quick starts › Your first week as a trainee"), ["trainee"]),

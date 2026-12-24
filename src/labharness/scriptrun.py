@@ -3549,7 +3549,7 @@ class ScriptRun:
                 said = {u: str(value[u]) for u in ("unit", "x_unit") if value.get(u) is not None}
                 if said:   # trace(unit=, x_unit=): the script's own word, as columns(units=) is
                     self.trace_units.setdefault(key, {}).update(said)
-                self._follow(key, row[key], n, sources.get(key) or value.get("source"))
+                self._follow(key, row[key], sources.get(key) or value.get("source"))
             elif isinstance(value, list) and value and all(isinstance(r, list) for r in value):
                 try:
                     row[key], kind = self._image(value, key, n), "image"
@@ -3558,11 +3558,11 @@ class ScriptRun:
                     raise _Refuse("not recorded: %s" % self.record_trouble, stop=True)
             elif isinstance(value, list):
                 row[key], kind = value, "trace"
-                self._follow(key, value, n, sources.get(key))
+                self._follow(key, value, sources.get(key))
             else:
                 row[key], kind = value, "text" if isinstance(value, str) else "scalar"
                 if _number(value):
-                    self._follow(key, value, n, sources.get(key))
+                    self._follow(key, value, sources.get(key))
             self.kinds.setdefault(key, kind)
         if self.rec is not None:
             if self.record_trouble is not None:
@@ -3601,7 +3601,7 @@ class ScriptRun:
         if kept:
             self.latest[key] = kept
 
-    def _follow(self, column: str, value: Any, n: int, source: Any) -> None:
+    def _follow(self, column: str, value: Any, source: Any) -> None:
         """One row of a recorded column, against the readings and settings it may record: the one kelvin.record named
         by the object (lab.get's, lab.set's very value), else every one whose value it equals now (the setting asked
         for or set, the reading read: float(v) after lab.set("smu.V", float(v)) is that voltage, Alex F242; a trace
@@ -3615,11 +3615,8 @@ class ScriptRun:
             v = tuple(_plain(value)) if isinstance(value, (list, tuple)) else value
             keys = {k for k, vals in self.latest.items() if any(_same_value(v, w) for w in vals)}
         f.keys = keys if f.keys is None else f.keys & keys
-        if _number(value):
-            f.index = f.index and value in (n, n + 1)
-            f.whole = f.whole and float(value).is_integer()
-            f.same = f.same and (f.first is None or value == f.first)
-            f.first = value if f.first is None else f.first
+        # a count is whole numbers (an index, a repeat's number): only equal to a sweep of whole volts, never them
+        f.whole = f.whole and _number(value) and float(value).is_integer()
 
     def _column_units(self) -> Dict[str, Tuple[Optional[str], str, str]]:
         """Each recorded column's reading or setting, its unit and (a trace's) x unit: (key or None, unit, x unit),
@@ -3627,9 +3624,9 @@ class ScriptRun:
         interlocks (_keyed). The script's own word stands first (columns(units=...), "S21.x" for a trace's x;
         trace(unit=, x_unit=)); else the reading or setting it followed in every row (_follow), with that card's unit
         and, for a trace, its axis's unit (vna.S21: dB against Hz, as a plan's). A column that followed one only by
-        an equal value never takes it as a row index would (0, 1, 2 ...), nor as one whole number throughout, unless
-        it is named for it (V for smu.V); one that followed several takes the one it is named for, or their unit when
-        they share one."""
+        an equal value, every value a whole number, takes it only when it is named for it (V for smu.V): a count
+        (n = 0, 1, 2, 3 beside a sweep of 0, 1, 2, 3 V, repeated) is no voltage; one that followed several takes the
+        one it is named for, or their unit when they share one."""
         out: Dict[str, Tuple[Optional[str], str, str]] = {}
         for column in self.kinds:
             f = self.follows.get(column)
@@ -3650,7 +3647,7 @@ class ScriptRun:
         if not f.keys:
             return None, ""
         named = [k for k in sorted(f.keys) if self._named_for(column, k)]
-        if not f.by_object and not named and (f.index or (f.same and f.whole)):
+        if not f.by_object and not named and f.whole:
             return None, ""   # a count or a label that only equals a setting (n = 0, 1, 2 beside 0, 1, 2 V)
         if len(f.keys) == 1:
             key = next(iter(f.keys))
@@ -5071,10 +5068,7 @@ class _Follow:
     """A recorded column, row by row, against the readings and settings it may record (ScriptRun._follow)."""
     keys: Optional[Set[str]] = None   # those it equalled in every row so far (None: no row yet)
     by_object: bool = False           # kelvin.record named one by the very object (lab.get's, lab.set's value)
-    index: bool = True                # each value its row's index, or that plus one (0, 1, 2 ...)
-    whole: bool = True                # every value a whole number
-    same: bool = True                 # one value throughout
-    first: Any = None
+    whole: bool = True                # every value a whole number (a trace's never is)
 
 
 TRUE = ("true", "on", "yes", "1")
