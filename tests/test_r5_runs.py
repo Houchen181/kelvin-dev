@@ -65,7 +65,7 @@ def abort_of(report):
     m = report.message
     if "not done: after a stop" in m:
         return "not after a stop"
-    if "on_abort's card" in m or "its on_abort card" in m or "none of its on_abort ran" in m:
+    if "on_abort's card" in m or "its on_abort card" in m:
         return "one card"
     return "none"
 
@@ -227,8 +227,25 @@ def test_declining_the_on_abort_card_runs_none_of_it(lab, make_engine):
     engine, gate, approver = make_engine([True, False])
     report = engine.run(ON_ABORT_GATE)
     assert len(approver.requests) == 2
-    assert "declined: none of its on_abort ran (it asked for smu.V 5 V, smu.output on on one card)" in report.message
+    assert "declined: nothing its on_abort card asked for ran (smu.V 5 V, smu.output on); those drives stay at " \
+           "safe" in report.message, report.message
     assert lab.read("smu", "V") == 0 and lab.read("smu", "output") is False
+
+
+def test_declining_the_on_abort_card_still_runs_its_steps_toward_safe(lab, make_engine):
+    """Review of the one card: a decline returned before any of on_abort ran, so a laser a person had on stayed on,
+    though on_abort switched it off (a step toward safe, never asked); 0.3.62 ran it. The card says such steps run
+    either way, and they do: only what it asked is cancelled."""
+    engine, gate, approver = make_engine([True, True, False])
+    assert gate.set("laser", "emission", True).ok   # a person's laser, on before the plan
+    report = engine.run(dict(GATE, on_abort={"laser.emission": "off", "smu.V": 3}))
+    card = approver.requests[-1]
+    assert card.title.endswith("its on_abort asks: run its whole sequence?")
+    assert "(its steps toward safe, laser.emission off, run either way)" in card.items[0], card.items
+    assert [i for i in card.items if i.startswith("1. ")] and not [i for i in card.items if i.startswith("2. ")]
+    assert "declined: nothing its on_abort card asked for ran (smu.V 3 V)" in report.message, report.message
+    assert "laser.emission on → off" in report.message, report.message
+    assert lab.read("laser", "emission") is False and lab.read("smu", "V") == 0
 
 
 def test_the_rehearsal_says_its_on_abort_asks_a_person_never_approved(lab, make_engine):

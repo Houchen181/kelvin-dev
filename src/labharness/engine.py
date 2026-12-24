@@ -2323,15 +2323,21 @@ class RunEngine:
                 ", ".join("%s %s" % (s.key, self.lab.resolve(s.key)[1].show(s.value)) for s in away), "; ".join(past)))
             stopped = True   # its steps away from safe are skipped below, the rest run
         elif away:
-            asked = self._ask_on_abort(plan, why, away)
+            # its steps toward safe need no yes: they run whatever the card's answer (a decline once cancelled a
+            # laser's switch-off along with the 3 V the card asked for)
+            either = [s for s in plan.on_abort or [] if s not in away and action_of(self.lab, s.instr, s.param) is None
+                      and self.lab.config.safe_actions.get(s.key) != "hold"]
+            asked = self._ask_on_abort(plan, why, away, either)
             if asked is None:
-                out.append("declined: none of its on_abort ran (it asked for %s on one card); its drives stay at safe"
-                           % ", ".join("%s %s" % (s.key, self.lab.resolve(s.key)[1].show(s.value)) for s in away))
-                return out
-            said = asked
-            for s in away:
-                spec = self.lab.resolve(s.key)[1]
-                grants[s.key] = Allowed.of(spec, [v for t in away if t.key == s.key for v in [spec.coerce(t.value)]])
+                out.append("declined: nothing its on_abort card asked for ran (%s); those drives stay at safe" % (
+                    ", ".join("%s %s" % (s.key, self.lab.resolve(s.key)[1].show(s.value)) for s in away)))
+                stopped = True   # its steps away from safe are skipped below, those toward safe run
+            else:
+                said = asked
+                for s in away:
+                    spec = self.lab.resolve(s.key)[1]
+                    grants[s.key] = Allowed.of(spec, [v for t in away if t.key == s.key
+                                                      for v in [spec.coerce(t.value)]])
         # a card a step still asks for says why first: after a trip they once read as ordinary requests
         with gate.preapproved(grants, said=said) if grants else _nothing(), gate.asking_for(
                 "After plan %s stopped, its on_abort asks" % plan.name,
@@ -2378,15 +2384,18 @@ class RunEngine:
             return False
         return spec.distance(target) > 0 or current is None
 
-    def _ask_on_abort(self, plan: Plan, why: str, away: List[Step]) -> Optional[str]:
+    def _ask_on_abort(self, plan: Plan, why: str, away: List[Step], either: Iterable[Step] = ()) -> Optional[str]:
         """One card for a stopped plan's whole on_abort: each step away from safe in order, what it moves and sets
         off, and the state it leaves. Auto mode answers it where it covers every step (as a plan's on_abort is judged
-        on its card); a rehearsal's says what the real card asks. What approves it, in words for each step's result
-        ("on_abort's card"), or None when declined."""
+        on its card); a rehearsal's says what the real card asks. either: its steps toward safe, which run whatever
+        the answer, said so. What approves it, in words for each step's result ("on_abort's card"), or None when
+        declined."""
         gate = self.gate
+        toward = ", ".join("%s %s" % (s.key, self.lab.resolve(s.key)[1].show(s.value)) for s in either)
         lines = ["After plan %s stopped%s, its on_abort (going to safe is done) asks for this whole sequence on one "
-                 "yes; declined, none of it runs and its drives stay at safe:" % (plan.name, " (%s)" % why if why
-                                                                                    else "")]
+                 "yes; declined, none of it runs and its drives stay at safe%s:" % (
+                     plan.name, " (%s)" % why if why else "",
+                     " (its steps toward safe, %s, run either way)" % toward if toward else "")]
         alarmed = set()
         end: Dict[str, Any] = {}
         with gate.preapproved({}):   # each step as the sequence leaves the one before (an output puts its level back)
