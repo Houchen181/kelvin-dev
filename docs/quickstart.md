@@ -1,6 +1,6 @@
 # Quick starts
 
-Three short walk-throughs: a first measurement, your own scripts, and a lab set up by its PI. The other pages have the details.
+Four short walk-throughs: a first measurement, your own scripts, a lab set up by its PI, and a trainee's first week. The other pages have the details.
 
 ## A first gate sweep with a lock-in
 
@@ -38,8 +38,22 @@ More: [Your own scripts](data.md#your-own-scripts), [The queue](data.md#the-queu
 
 1. **The owner's PIN.** **Settings** → **Instruments** → **Lab owner's PIN** (4 to 12 digits). Until one is set, auto mode can't be turned on, anyone at this computer can widen limits and unlock **Hands on the sample**, and `lab_status` says so. Once it is set, those take the PIN; narrowing never does.
 2. **Limits.** The lab's own in **Lab** → **Set up…** → **Limits…**; each device's with **Protect this device…**. Kelvin refuses anything beyond them, whoever asks.
-3. **Roles, if you want them** (people sign in with their accounts). **Lab roles**, under the PIN: owner, operator or trainee for each account. A trainee's yes needs an operator or the owner to confirm it at the card; limits, the lab config and auto mode are not for trainees.
+3. **Roles, if you want them** (people sign in with their accounts). **Lab roles**, under the PIN: owner, operator or trainee for each account. A trainee's yes needs an operator or the owner to confirm it at the card; limits, the lab config and auto mode are not for trainees. With no operator, every trainee's yes waits for you: make a postdoc or a staff scientist an operator before students work on their own. Help's **Getting started** says so until there is one.
 4. **Auto mode.** **Ask first** is the default and comes back at every start. **Auto for low risk** (under the message box) lets small changes and runs go ahead without asking: each drive within a quarter of the way from safe to its limit (`auto_fraction`), on instruments whose card a person reviewed, setting off no guard or watch. `auto: never` in the lab config keeps an instrument, such as a laser, out of it.
 5. **Who changed what.** **Lab config history…** (Settings → **Instruments**) keeps every change to the lab config and the cards: who, when, why, and whether it widened Kelvin's reach; **Roll back** puts an earlier version back. **Where my notifications go** sends you each widening change, auto mode turned on and each unlock, whoever made it.
 
 More: [The lab owner's PIN](safety.md#the-lab-owners-pin), [Lab roles](safety.md#lab-roles), [Auto mode](safety.md#auto-mode), [The lab config's history](safety.md#the-lab-configs-history).
+
+## Your first week as a trainee
+
+In a lab with roles, an account the owner made a trainee, or gave no role yet, is a trainee. Help's **Getting started** shows you your own list: what you may do, and who confirms your yes, by name. Without roles everyone at the computer is equal: ask your PI what they expect of you.
+
+1. **On your own.** Read any instrument, look at runs and fit them, and run what needs no yes. **Stop**, **Decline** and **Hands on the sample** are always yours.
+2. **With someone.** When a card asks for a yes (a drive away from safe, a run, a queue), you may approve it. An operator or the owner then confirms it at the same card, with their own password, or the owner with the lab owner's PIN.
+3. **Not yours at all.** Limits, the lab config, a card's limits or review, auto mode and a device's protection belong to an operator or the owner. Ask them; a trainee who learnt the PIN still can't change these.
+4. **A first look that drives nothing.** Ask Kelvin "what is the lab doing?", or open the **Lab** panel. Reading never asks anyone.
+5. **Your device.** Choose it under **Sample** in the Lab panel. Ask an operator to protect it (**Protect this device…**) before you sweep its gate.
+6. **Your first sweep.** Follow [A first gate sweep with a lock-in](#a-first-gate-sweep-with-a-lock-in). Its card lists every drive, with its range and how long the run takes; read it before you approve.
+7. **Before you touch the sample,** press **Hands on the sample**. **Unlock** in the Lab panel ends it, and may ask for the lab owner's PIN ([who may unlock](safety.md#the-lab-owners-pin)).
+
+More: [Lab roles](safety.md#lab-roles), [In short](safety.md#in-short).

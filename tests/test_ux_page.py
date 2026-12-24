@@ -208,15 +208,19 @@ def test_the_quick_starts_are_where_people_and_kelvin_help_look(runtime):
     spec = (DOCS.parent / "packaging" / "kelvin.spec").read_text(encoding="utf-8")
     assert all('"%s"' % name in spec for name in guide.DOCS)                   # the app carries what Help reads
     assert [t["title"] for t in guide.topics() if t["where"].startswith("quickstart.md")] == [
-        "A first gate sweep with a lock-in", "Your own Python scripts", "Setting up a lab as its PI"]
+        "A first gate sweep with a lock-in", "Your own Python scripts", "Setting up a lab as its PI",
+        "Your first week as a trainee"]   # 0.3.63: a trainee's (Jordan, Q003)
     assert len(quick.splitlines()) < 60                                          # short: the other pages have the rest
     plan = re.search(r"```yaml\n(.*?)```", quick, re.S).group(1)
     assert runtime.validate(plan).startswith("ok: gate_sweep, 201 points")      # the example is a plan that loads
     first = lambda q: re.split(r"\n\n(?=\[)", guide.search(q))[0]               # noqa: E731
     assert first("how do I measure a graphene device with a lock-in and a gate").startswith(
         "[quickstart.md › Quick starts › A first gate sweep with a lock-in]")
+    # 0.3.63: the passage on a script queued overnight leads, the quick start among its pointers (Alex, F083)
+    overnight = guide.search("how do I make my script queue-safe overnight")
+    assert overnight.startswith("[data.md › Plans, data and reports › The queue] A script item is approved")
     assert "[quickstart.md › Quick starts › Your own Python scripts]" in guide.search(
-        "how do I make my script queue-safe overnight", 2)
+        "how do I run my own Python scripts, and queue one overnight")
     assert "[quickstart.md › Quick starts › Setting up a lab as its PI]" in guide.search("what should a PI set up first")
 
 

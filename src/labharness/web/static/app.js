@@ -9257,6 +9257,8 @@
     pin: () => { openSettings(); settingsPage("instruments"); },
     phone: () => { openSettings(); settingsPage("phone"); },
     data: () => { openSettings(); settingsPage("data"); },
+    sample: () => paneShow("labpanel"),   // a trainee's device: the Lab panel's Sample
+    help: () => openHelp("Your first week as a trainee"),
   };
   function renderChecklist(box, r, onStart) {
     const head = h("div", { class: "check-head" }, h("b", {}, "Getting started: " + r.done + " of " + r.total + " done"));
@@ -9280,6 +9282,7 @@
     const box = $("checklist-box");
     let r;
     try { r = await api("/api/checklist"); } catch (e) { box.hidden = true; return; }
+    if (r.role === "trainee") renderSuggestions(r.role);
     box.hidden = r.hidden || r.done === r.total;
     if (!box.hidden) renderChecklist(box, r, true);
   }
@@ -9312,10 +9315,15 @@
       const r = await api("/api/help?" + query);
       const a = r.answer || (r.text ? { where, text: r.text } : null);
       if (!a) { box.replaceChildren(h("p", { class: "muted small" }, "Nothing in the help about that. Ask Kelvin in a chat.")); return; }
-      const shown = [h("div", { class: "help-passage" }, h("div", { class: "muted small" }, a.where), h("div", { class: "md", html: md(a.text) }))];
-      if (a.short) shown.push(h("p", { class: "muted small" }, "Items of a list or rows of a table marked … are by their first sentence: search an item's words for the whole of it."));
-      const rest = a.rest || [];
-      if (rest.length) shown.push(h("p", { class: "muted small" }, "Cut here. Also in this passage: " + rest.slice(0, 8).join("; ") + (rest.length > 8 ? "; …" : "") + ". Search their words for them."));
+      // a long passage's line that answers first (guide._line), then the passage; a two-part question's other half
+      const shown = a.line ? [h("div", { class: "help-line md", html: md(a.line) })] : [];
+      for (const [k, one] of [a, ...(a.also || [])].entries()) {
+        if (k) shown.push(h("p", { class: "muted small" }, "And the other side of the question:"));
+        shown.push(h("div", { class: "help-passage" }, h("div", { class: "muted small" }, one.where), h("div", { class: "md", html: md(one.text) })));
+        if (one.short) shown.push(h("p", { class: "muted small" }, "Items of a list or rows of a table marked … are by their first sentence: search an item's words for the whole of it."));
+        const rest = one.rest || [];
+        if (rest.length) shown.push(h("p", { class: "muted small" }, "Cut here. Also in this passage: " + rest.slice(0, 8).join("; ") + (rest.length > 8 ? "; …" : "") + ". Search their words for them."));
+      }
       const more = r.see_also || [];
       if (more.length) shown.push(h("div", { class: "help-more" }, h("span", { class: "muted small" }, "See also"), ...more.map((p) => {
         const b = h("button", { class: "link soft", type: "button", title: p.where }, p.title);
@@ -10763,12 +10771,25 @@
     $("an-again").addEventListener("click", () => { if (ANA.run) analyzeRun(ANA.run, true); });
   }
 
+  // the start screen's starters: each a message for Kelvin, and where the portal answers it itself while no model is
+  // set ("Check the lab" with no model opened Settings → Models, not the Lab panel: Jordan, F269). A trainee's are a
+  // trainee's: setting up the instruments is the owner's (the role comes with the checklist: labops.checklist)
   const SUGGESTIONS = [
-    ["Check the lab", "What is on, and is anything away from safe?"],
-    ["Set up my instruments", "Find the instruments connected to this computer and set them up."],
+    ["Check the lab", "What is on, and is anything away from safe?", () => paneShow("labpanel")],
+    ["Set up my instruments", "Find the instruments connected to this computer and set them up.", () => openLabSetup()],
     ["Plan an experiment", "Help me plan an experiment: ask me what I want to find out, then propose a plan."],
-    ["Look at my data", "Plot my latest run and tell me what you see."],
+    ["Look at my data", "Plot my latest run and tell me what you see.", () => paneShow("runpane")],
   ];
+  const TRAINEE_SUGGESTIONS = [SUGGESTIONS[0],
+    ["What may I do here?", "I am a trainee in this lab: what may I do on my own, and who confirms my yes?",
+      () => openHelp("Your first week as a trainee")], SUGGESTIONS[2], SUGGESTIONS[3]];
+  function renderSuggestions(role) {
+    $("suggestions").replaceChildren(...(role === "trainee" ? TRAINEE_SUGGESTIONS : SUGGESTIONS).map(([title, text, here]) => {
+      const b = h("button", { class: "suggestion", type: "button", title: text }, h("b", {}, title));
+      b.addEventListener("click", () => (here && !$("model").value ? here() : sendMessage(text)));
+      return b;
+    }));
+  }
 
   // ------------------------------------------------------------------ start
   // ------------------------------------------------------------------ Chat | Home, and the parts kept apart
@@ -11074,11 +11095,7 @@
     window.addEventListener("pagehide", () => {   // closing the page also forgets an incognito chat
       if (S.incognito && S.chatId) fetch("/api/chats/" + S.chatId, { method: "DELETE", keepalive: true, headers: { "X-Kelvin-Token": token } });
     });
-    $("suggestions").replaceChildren(...SUGGESTIONS.map(([title, text]) => {
-      const b = h("button", { class: "suggestion", type: "button", title: text }, h("b", {}, title));
-      b.addEventListener("click", () => sendMessage(text));
-      return b;
-    }));
+    renderSuggestions();
     applyModels(boot.models.groups, boot.default_model, boot.auto_model, boot.models.hub);
     initPanes();
     initMode();
