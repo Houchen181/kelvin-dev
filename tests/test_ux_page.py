@@ -325,7 +325,7 @@ def test_w5_what_run_or_add_to_sequence_was_refused_for_never_says_none(tmp_path
 const ED = { parts: { setup: [{ key: "smu.output", value: null }], loops: [] }, id: null };
 const api = async () => { throw new Error("not added: setup: output needs on/off, got None"); };
 """ + _scope(code, {"$": "$", "ED": "ED", "api": "api", "busyWhile": "(keys, work) => work()", "edDirty": "() => true",
-                    "peopleText": "(t) => t",
+                    "peopleText": "(t) => t", "refusedAsk": "() => {}",   # Ask <owner> beside a lock's refusal
                     "edSaved": "() => {}", "queueFromState": "() => {}", "renderQueue": "() => {}",
                     "showScan": "() => {}", "pollState": "() => {}"}, ["edRun", "edSay"]) + """
 const out = {};
