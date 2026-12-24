@@ -840,6 +840,27 @@ def test_a_ramp_reads_in_words_in_a_report():
     assert "words.ramp(spec," in src                               # the report's sweep line says it so
 
 
+def test_a_reports_sweep_line_says_a_ramps_own_rate_and_each_unit_once(tmp_path):
+    """0.3.63's review: a rate: beside ramp: paces every leg that gives none (plans), and the report's line left it
+    out ("magnet.B: ramp to 2 T, then to 0 T"); a value written with its unit read "ramp to 2 T T", "0 V V to 1 V V"
+    and a setup's "1 V V". words.ramp takes each leg as the run does (plans._ramp_axis); a plan's value is said with
+    its unit once (ParamSpec.show_set)."""
+    from labharness import load_plan
+    from labharness.reports.collect import Collector
+    lab = build_virtual_lab(seed=1)
+    c = Collector(tmp_path, lab, lambda r: None, lambda: [], lambda e: "")
+    spec = {"ramp": [2, {"to": 0, "rate": 0.2}], "rate": 0.5, "every": 3}
+    assert c._sweep_lines({"sweep": {"magnet.B": spec}}) == [
+        "magnet.B: ramp to 2 T at 0.5 T/min, then to 0 T at 0.2 T/min, measured every 3 s"]
+    run = load_plan({"plan": "p", "sweep": {"magnet.B": spec}, "measure": ["lockin.X"]})
+    assert [s.rate for s in run.axes[0].segments] == [0.5, 0.2]             # as the run paces them
+    assert c._sweep_lines({"sweep": {"magnet.B": {"ramp": [{"to": "2 T", "rate": 0.5}], "every": 3}}}) == [
+        "magnet.B: ramp to 2 T at 0.5 T/min, measured every 3 s"]
+    assert c._sweep_lines({"sweep": {"smu.V": {"from": "0 V", "to": "1 V", "step": "0.5 V"}}}) == [
+        "smu.V: 0 V to 1 V, step 500 mV"]
+    assert c._show("smu.V", "1 V", True) == "1 V" and c._show("smu.V", "abc", True) == "abc V"
+
+
 @pytest.mark.parametrize("n, said", [(1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"), (12, "12th"),
                                      (13, "13th"), (21, "21st"), (22, "22nd"), (23, "23rd"), (101, "101st"),
                                      (111, "111th")])

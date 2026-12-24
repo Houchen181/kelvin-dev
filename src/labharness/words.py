@@ -259,9 +259,15 @@ def once(lines: Sequence[Any]) -> List[str]:
 def ramp(spec: Dict[str, Any], show: Callable[[Any], str] = str, rate: Callable[[Any], str] = str) -> str:
     """A ramp sweep in words, as a plan writes it ({ramp: [{to, rate, hold}...], every}): "ramp to 2 T at 0.5 T/min,
     holding 60 s, then to 0 T, measured every 3 s". A report said "ramp [{'to': 2, 'rate': 0.5}], every 3" (Prof.
-    Adeyemi, F330). show: a set point's value with its unit; rate: a rate's."""
-    legs = spec.get("ramp")
-    legs = legs if isinstance(legs, list) else [legs]
+    Adeyemi, F330). show: a set point's value with its unit; rate: a rate's. Each leg as the run takes it
+    (plans._ramp_axis: a leg without its own rate has the ramp's, rate: beside ramp:, which this once left out); a
+    ramp plans can't read is said as written."""
+    from .plans import _ramp_axis
+    axis = _ramp_axis("", "", spec, "", []) if isinstance(spec, dict) and spec.get("ramp") is not None else None
+    if axis is not None:
+        legs: List[Any] = [{"to": s.to, "rate": s.rate, "hold": s.hold} for s in axis.segments or []]
+    else:
+        legs = spec.get("ramp") if isinstance(spec.get("ramp"), list) else [spec.get("ramp")]
     said = []
     for leg in legs:
         leg = leg if isinstance(leg, dict) else {"to": leg}
