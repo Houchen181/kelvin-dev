@@ -57,8 +57,9 @@ def test_a_queued_plans_on_abort_moves_nothing_away_from_safe_after_a_persons_st
     assert rt.lab.read("smu", "V") == 0 and rt.lab.read("smu", "output") is False
     assert "(queue approval)" not in item.message
     # not done, and never asked, so no card for the Stop to decline (0.3.63: engine._on_abort, on the run as on its
-    # rehearsal)
-    assert "its on_abort's smu.output on, smu.V 8 V not done: after a stop (" in item.message, item.message
+    # rehearsal); whose Stop, as every decline of one says (gate.declined_by); nobody is signed in here
+    assert "its on_abort's smu.output on, smu.V 8 V not done: after a stop (the Stop a person (portal) pressed)" \
+        in item.message, item.message
     assert len(rt.gate.approver.requests) == 1
 
 

@@ -2451,10 +2451,12 @@ class RunEngine:
                 why_not = None
             if why_not and why_not not in past:
                 past.append(why_not)
-        if away and stopped:   # never after a stop: not asked, not done, and said so
+        if away and stopped:   # never after a stop: not asked, not done, and said so, naming whose Stop as a card it
+            # declines does (gate.declined_by: "the Stop Ada (portal) pressed", where the runtime that made it kept it)
+            whose = gate.declined_by() if getattr(gate, "stopped_by", (-1, ""))[0] == gate.stop_generation and \
+                not gate.stop_reason else gate.stop_words()
             out.append("its on_abort's %s not done: after a stop (%s) on_abort never moves anything away from safe" % (
-                ", ".join("%s %s" % (s.key, self.lab.resolve(s.key)[1].show(s.value)) for s in away),
-                gate.stop_words()))
+                ", ".join("%s %s" % (s.key, self.lab.resolve(s.key)[1].show(s.value)) for s in away), whose))
             stopped = True
         elif past:   # refused, as the same change alone is: nothing of it goes up
             out.append("its on_abort's %s not done: %s" % (
