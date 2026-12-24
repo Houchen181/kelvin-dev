@@ -119,9 +119,9 @@ def test_save_script_refuses_what_kelvin_never_saves(lab, folder, tmp_path):
     assert said.startswith("not saved") and "a file it didn't save there" in said, said
     assert (folder / "kelvin_scripts" / "theirs.py").read_text() == "print('mine')\n"
     assert sorted(folderfiles.made(folder / "kelvin_scripts")) == ["odmr_check.py"]
-    rt.scripts_folders = lambda: []
+    rt.scripts_folders = lambda: []   # with none, Kelvin's own folder keeps it (F091, 0.3.62): saved, never refused
     said = rt.save_script("odmr_check", SWEEP)
-    assert said.startswith("not saved: this lab has no scripts folder") and "Settings" in said and "Set up" in said
+    assert said.startswith("saved ") and "in Kelvin's own folder, as this lab has no scripts folder" in said, said
 
 
 def test_write_file_saves_code_and_settings_in_kelvins_own_folders(tmp_path):
@@ -211,7 +211,7 @@ def test_run_script_runs_kelvins_script_through_the_gate_and_its_card_names_kelv
     assert items[at].endswith("):"), items[at]
     # the code, one item of many lines, which the portal shows as written (a <pre>: app.js approvalItem), indented
     assert items[at + 1] == SWEEP and "\n    smu.write(\"SOUR:VOLT %g\" % v)\n" in items[at + 1]
-    assert items[-1] == scriptrun.OWN_ASKS
+    assert scriptrun.OWN_ASKS not in items and scriptrun.OWN_ASKS in rt.check_script("kelvin_scripts/odmr_check.py")
     path = own(folder, "odmr_check.py")
     run_id, run_dir = last_run(rt, path)
     sent = [(c["instrument"], c["command"]) for c in commands(run_dir) if c.get("instrument") == "smu"]
@@ -317,8 +317,9 @@ def test_a_persons_file_in_a_kelvin_folder_is_theirs(lab, folder, tmp_path):
     (folder / "kelvin_scripts" / "theirs.py").write_text(SWEEP)   # the person put it there
     assert "done" in rt.run_script("kelvin_scripts/theirs.py")
     assert not any(x.startswith("Kelvin wrote") for x in cards(rt)[0].items)
-    assert cards(rt)[0].items[-1] == scriptrun.SCRIPT_ASKS             # a person's, as any of the lab's
-    assert "Kelvin wrote" not in rt.check_script("kelvin_scripts/theirs.py")
+    said = rt.check_script("kelvin_scripts/theirs.py")
+    assert scriptrun.SCRIPT_ASKS in said and scriptrun.OWN_ASKS not in said     # a person's, as any of the lab's
+    assert "Kelvin wrote" not in said
     # nor is a script of the lab's own, anywhere
     write(folder, "sweep.py", SWEEP)
     assert "Kelvin wrote" not in rt.check_script("sweep.py")
@@ -382,7 +383,7 @@ def test_in_auto_mode_kelvins_script_runs_fenced_without_a_card_and_the_labs_ask
     write(folder, "sweep.py", SWEEP)
     assert rt.run_script("sweep.py").startswith("declined")
     [card] = cards(rt)
-    assert card.items[-2:] == [scriptrun.SCRIPT_ASKS, "Auto mode does not cover this run: " + scriptrun.LAB_SCRIPT]
+    assert card.items[-1] == "Auto mode does not cover this run: " + scriptrun.LAB_SCRIPT, card.items
 
 
 def test_a_lab_script_asks_each_run_however_deep_its_imports(lab, folder, tmp_path):

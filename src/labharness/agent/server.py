@@ -808,12 +808,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
         gate (an address outside the lab, a maker's library, ctypes, COM, a program, the network, a device file, code
         it puts together as it runs, an action that drives the sample, a module beside it you didn't write, a module
         from outside its Python's own packages), and you haven't read text from the web for a while (a script's output
-        doesn't count); the card says why not when it asks. The lab's own scripts ask a person each run. Kelvin reads
-        the script first for the
+        doesn't count); the card says why not when it asks. The lab's own scripts ask a person each run (in the
+        queue, once at its start, by their file's sha256, for that queue run). Kelvin reads the script first for the
         drive ranges it uses. params: values for its settings for this
         run, without editing the file ({"VMAX": 2});
         args: its command-line arguments; drives: the range of a drive the script works out as it runs, when you
-        know it ({"smu.V": [0, 5]}), else such a drive is approved within its limits. A refusal, a person's no or
+        know it ({"smu.V": [0, 5]}), else such a drive is approved within the range the script's own settings give
+        (VMAX = 2.0  # top of the sweep, V), or its limits only when nothing in it tells (the card says which); a
+        value beyond it asks again as the script sets it. A refusal, a person's no or
         Stop ends the script (its own finally: still runs), and Kelvin brings what it drove back to safe. Returns
         what it did, its readings as a run (get_run_data, analyze_run), the files it wrote and its last output.
         An experiment (a script that uses Kelvin's own API: from kelvin import lab, action, live, record) reaches the
@@ -1259,21 +1261,22 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "step: cool to 2 K\nset: {tc.T_set: 2}\nstabilize: {read: tc.T, within: 0.02, for: 120, timeout: 7200}\n
         wait: 600", or one of the lab's own scripts as run_script runs it, e.g. "script: sweep.py\nparams: {VMAX:
         2}\nargs: [--fast]" (version: <run id> runs that run's script.py as it ran then; drives: {smu.V: [0, 3]} as
-        run_script's). A script asks a person
-        itself as it starts; the queue's one approval covers its plans and steps. position: 1 = first; default
-        last. note: a line kept with the run."""
+        run_script's). The queue's one approval at its start covers its plans and steps, and its scripts for that
+        queue run: each by its file as it is then (sha256) and its drives' ranges (from its own settings, or
+        drives:); a changed file or more asks again. position: 1 = first; default last. note: a line kept with the
+        run."""
         return rt.queue_add(item, position, note)
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def queue_edit(item: str, text: str, note: Optional[str] = None) -> str:
-        """Replace a waiting or finished queue item (by its number or id) with new plan, step or script text.
-        note: its new note ("" takes it out); left out, the item keeps its note."""
+    def queue_edit(item: Union[int, str], text: str, note: Optional[str] = None) -> str:
+        """Replace a waiting or finished queue item (by its number, 4 or "4", or its id) with new plan, step or script
+        text. note: its new note ("" takes it out); left out, the item keeps its note."""
         return rt.queue_edit(item, text, note=note)
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def queue_change(action: str, item: Optional[str] = None, position: Optional[int] = None,
+    def queue_change(action: str, item: Optional[Union[int, str]] = None, position: Optional[int] = None,
                      name: Optional[str] = None) -> str:
         """Rearrange the queue (the portal's Sequence). action: move (item to position), remove (item), again (put a
         finished item back in line), clear (remove every finished item), skip (item: a waiting one won't run; the
@@ -1285,8 +1288,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
     def queue_start(dry_run: bool = False) -> str:
-        """Start the queue: check every waiting item, ask a person once for every drive range they use, then run
-        them one after another in the background. dry_run: true only rehearses the whole queue in order on the
+        """Start the queue: check every waiting item, ask a person once for every drive range they use (and for its
+        scripts, each by its file's sha256, for this queue run), then run them one after another in the background,
+        unattended. dry_run: true only rehearses the whole queue in order on the
         simulated lab (when the person asks, or to say how long it takes): each item's time, its scripts rehearsed as
         run_script's dry_run rehearses one, what would fail; the queue does not start."""
         return rt.queue_start(dry_run=bool(dry_run))

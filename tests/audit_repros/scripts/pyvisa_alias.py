@@ -84,7 +84,7 @@ def main():
         write_script(folder, "sweep.py", SCRIPT)
         gate, approver, prep, report = run_script(lab, folder, Path(tmp) / "runs", "sweep.py", answers=[True])
         print("approval card:")
-        for line in approver.requests[0].items[1:-1]:
+        for line in approver.requests[0].items[1:]:   # (a card has no closing who-approves line since 0.3.62)
             print("   ", line)
         print("asked while it ran:", [q.title for q in approver.requests[1:]])
         print("run:", report.status, "|", report.message)

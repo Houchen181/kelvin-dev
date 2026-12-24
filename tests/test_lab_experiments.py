@@ -323,7 +323,9 @@ def test_a_plain_script_still_asks_in_auto_mode(rt_kept, folder):
     write(folder, "sweep.py", SWEEP)
     rt_kept.gate.auto = True
     rt_kept.run_script("sweep.py")
-    assert "a person approves each run" in rt_kept.asked[-1]
+    # a person's card, which says why auto mode doesn't cover it (who approves each run: check_script's, F095)
+    assert rt_kept.asked[-1].startswith("Run script sweep.py?"), rt_kept.asked[-1]
+    assert "Auto mode does not cover this run: " in rt_kept.asked[-1], rt_kept.asked[-1]
 
 
 def test_the_queue_rehearses_and_covers_an_approved_experiment(rt_kept):

@@ -182,8 +182,8 @@ def test_the_queues_dry_run_rehearses_its_scripts_and_says_each_items_time(lab, 
     rt.gate.approver = ScriptedApprover([False])
     assert rt.queue_start().startswith("declined")                                  # its card says why each asks
     card = "\n".join(rt.gate.approver.requests[0].items)
-    assert "#1 iv_gate.py: a script: it asks you itself when it starts, as a person approves each run of the lab's " \
-           "own scripts; its card asks for smu.V 0 … 2 V (drives given), and more asks again" in card, card
+    # each script approved here for this queue run (0.3.62), with the range its drives give
+    assert "#1 iv_gate.py: smu.V: now 0 V, the script uses 0 … 2 V, as asked (drives)" in card, card
     assert "can't be rehearsed" not in card, card
 
 
@@ -363,10 +363,10 @@ def test_with_no_scripts_folder_an_agent_over_mcp_is_told_how_one_is_added(lab, 
     Settings: a person names its scripts folders with --scripts."""
     rt = script_runtime(lab, folder, tmp_path)
     rt.scripts_folders = lambda: []
-    assert "a person adds one in Settings" in rt.save_script("mine", "print(1)\n")      # the app's way
+    assert "in Settings" in rt.run_script("sweep.py")      # the app's way
     rt.scripts_added = "a person starts kelvin-mcp with --scripts <folder> (again for each other one)"
-    said = rt.save_script("mine", "print(1)\n")
-    assert said.endswith("a person starts kelvin-mcp with --scripts <folder> (again for each other one)"), said
+    # save_script saves Kelvin's own in its own folder then (F091, 0.3.62); run_script still says how to add one
+    assert "in Kelvin's own folder, as this lab has no scripts folder" in rt.save_script("mine", "print(1)\n")
     assert "Settings" not in rt.run_script("sweep.py"), rt.run_script("sweep.py")
     assert "--scripts" in rt.run_script("sweep.py")
 
@@ -383,8 +383,7 @@ def test_a_scripts_card_says_how_long_its_run_takes(lab, folder, tmp_path):
     rt.gate.approver = ScriptedApprover([False] * 3)
     assert rt.run_script("iv_gate.py").startswith("declined")
     first = rt.gate.approver.requests[0]
-    assert "How long: not known before it runs (a script's time is its own; run_script with dry_run rehearses it " \
-           "and says)" in first.items, first.items
+    assert "How long: not known before it runs; run_script's dry_run rehearses it and says" in first.items, first.items
     assert rt.where(first) == "SIMULATOR"
     assert "it ended by itself after" in rt.run_script("iv_gate.py", dry_run=True)
     assert rt.run_script("iv_gate.py").startswith("declined")
@@ -392,7 +391,8 @@ def test_a_scripts_card_says_how_long_its_run_takes(lab, folder, tmp_path):
     line = next(i for i in second.items if i.startswith("How long: "))
     assert re.match(r"How long: its rehearsal on the simulated lab at \d\d:\d\d: it ended by itself after .+ of lab "
                     r"time", line), line
-    assert second.items[-1] == scriptrun.EXPERIMENT_ASKS, second.items      # who approves it, last as ever
+    assert second.items[-1] == line and scriptrun.EXPERIMENT_ASKS not in second.items, second.items   # said once:
+    assert scriptrun.EXPERIMENT_ASKS in rt.check_script("iv_gate.py")       # by check_script, not each card (F095)
     assert rt.run_script("iv_gate.py", params={"VMAX": 1.0}).startswith("declined")   # another text: not rehearsed
     assert any(i.startswith("How long: not known") for i in rt.gate.approver.requests[2].items)
     assert "How long: its rehearsal on the simulated lab at " in rt.check_script("iv_gate.py")
@@ -424,5 +424,5 @@ def test_the_card_of_kelvins_own_script_says_nothing_against_its_rehearsal(lab, 
     assert rt.run_script("mine.py").startswith("declined")
     card = rt.gate.approver.requests[0]
     assert any(i.startswith("How long: its rehearsal on the simulated lab at ") for i in card.items), card.items
-    assert card.items[-1] == scriptrun.OWN_ASKS, card.items                  # who approves it, last as ever
+    assert scriptrun.OWN_ASKS not in card.items, card.items                   # who approves it: check_script's (F095)
     assert "can't be rehearsed" not in str(card), card.items

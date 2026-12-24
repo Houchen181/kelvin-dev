@@ -100,10 +100,11 @@ def test_a_queued_script_item_takes_drives_as_run_script_does(lab, folder, tmp_p
         wait_until(lambda: rt.queue.state != "running", 60)
     finally:
         done.set()
-    queue_card, own, again = asked[0], asked[1], asked[2:]
-    assert "#2 open.py: a script: it asks you itself when it starts, as a person approves each run of the lab's own " \
-           "scripts; its card asks for smu.V 0 … 3 V (drives given), and more asks again" in queue_card, queue_card
-    assert "smu.V: now 0 V, the script uses 0 … 3 V" in own and "anywhere within its limits" not in own, own
+    # the queue's card approves the script for this queue run with the drives given (0.3.62: it no longer asks its
+    # own card as it starts); a value beyond them asks again as the script sets it
+    queue_card, again = asked[0], asked[1:]
+    assert "#2 open.py: smu.V: now 0 V, the script uses 0 … 3 V, as asked (drives)" in queue_card, queue_card
+    assert "anywhere within its limits" not in queue_card, queue_card
     assert again and "4 V" in again[0], asked                                 # beyond them: asked again, as it came
     assert [i.status for i in rt.queue.items] == ["done", "done"], [(i.name, i.message) for i in rt.queue.items]
 
@@ -383,11 +384,14 @@ def test_a_setting_in_a_drives_unit_beyond_its_limits_is_flagged_when_the_read_c
     write(folder, "iv_sweep.py", SWEEP_UP)
     text, _ = card(lab, folder, "iv_sweep.py", params={"VMAX": 20})
     assert "with VMAX = 20.0 (the script has 2.0)" in text
-    assert "anywhere within its limits" in text, text                    # the read still can't tell its values
-    assert "VMAX = 20.0 (top of the sweep, V), asked for this run, may take it beyond its limits (-10 … 10 V): the " \
-           "gate refuses such a value as the script sets it, and the script stops there" in text, text
+    # the read still can't tell its values: its range is its own settings' (0.3.62, F026), which says the 20 V
+    assert "as Kelvin's read of its code can't tell its values" in text, text
+    assert "the script uses -0.5 … 20 V, by its settings VMAX = 20.0 (top of the sweep, V) and VMIN_MV = -500 " \
+           "(bottom of the sweep, mV)" in text, text
+    assert "20 V is beyond its limits (-10 … 10 V): the gate refuses it as the script sets it, and the script stops " \
+           "there" in text, text
     text, _ = card(lab, folder, "iv_sweep.py", params={"VMIN_MV": -20000})   # in mV: -20 V
-    assert "VMIN_MV = -20000 (bottom of the sweep, mV), asked for this run, may take it beyond" in text, text
+    assert "-20 V is beyond its limits (-10 … 10 V)" in text, text
     for quiet in ({"VMAX": 5}, {"VMIN_MV": -5000}, {"NPTS": 51}, {"RATE": 50.0}, {"DWELL": 30.0}):
         text, _ = card(lab, folder, "iv_sweep.py", params=quiet)          # within its limits, or not in volts
         assert "beyond its limits" not in text, (quiet, text)

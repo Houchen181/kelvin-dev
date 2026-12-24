@@ -17,12 +17,13 @@ or one of the lab's own scripts, run as run_script runs it (scriptrun.py), with 
     drives: { smu.V: [0, 3] }   # optional: a drive's range it works out as it runs, as run_script's drives
 
 Items can be added at any position, moved, edited or removed while the queue runs; only the item that is running
-is fixed. A person approves the whole queue once, before it starts: every drive range its scans and steps use. A
-person approves each run of the lab's own scripts, so a script asks its own approval when it starts, unless it is one
-of Kelvin's own and auto mode covers it then, fenced, as it covers run_script's run (scriptrun.auto_cover; never for an
-item a chat queued after it read text from outside the lab), or an approved version of one of the lab's experiments,
-which the queue's approval covers as a scan. A scan or step that needs more than was
-approved asks again. The queue pauses when an item fails, is declined or stopped, after an item marked then_pause,
+is fixed. A person approves the whole queue once, before it starts: every drive range its scans and steps use, and
+its scripts for that queue run, each by the sha256 of its file and its drives' ranges (the lab owner's decision,
+2026-12-23: LabRuntime._script_preapproval); a script whose file changed since, or that needs more, asks as it starts.
+In auto mode one of Kelvin's own is left to auto mode as it starts, fenced, as it covers run_script's run
+(scriptrun.auto_cover; never for an item a chat queued after it read text from outside the lab), and an approved
+version of one of the lab's experiments is covered as a scan. A scan or step that needs more than was approved asks
+again. The queue pauses when an item fails, is declined or stopped, after an item marked then_pause,
 or when Kelvin closes; it never starts by itself.
 The queue is kept per lab in queue.json, next to its runs, with an account of its last run for the morning: what was
 done, what stopped part-way and what data it kept, what didn't run, and every alarm raised meanwhile.

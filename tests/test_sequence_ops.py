@@ -166,7 +166,19 @@ def test_skipping_a_script_declines_its_own_card(tmp_path, scripts):
     rt.queue_add("script: sweep.py\nparams: {VMAX: 0.6}")
     rt.queue_add("step: then\nwait: 0.1")
     script, step = rt.queue.items
-    assert rt.queue_start("human").startswith("queue started")   # a script asks for itself as it starts
+    import threading
+    start = rt._queue_script
+
+    def edited_then_started(*a, **k):   # changed after the queue's yes, so it asks for itself as it starts (0.3.62)
+        write(scripts, "sweep.py", SCRIPT + "\n# edited after the queue's yes\n")
+        return start(*a, **k)
+    rt._queue_script = edited_then_started
+
+    def queue_card():   # a person's yes to the queue's card at its start, which approves the script as it was
+        entry = rt.approver.wait_for_pending(timeout=20)
+        rt.approver.answer(entry["id"], True)
+    threading.Thread(target=queue_card, daemon=True).start()
+    assert rt.queue_start("human").startswith("queue started")
     card = rt.approver.wait_for_pending(timeout=20)
     assert card and card["title"] == "Run script sweep.py?"
     assert rt.queue.status_of(script) == "starting"   # running only once it starts, after its card (review of ddb955c)
@@ -176,7 +188,7 @@ def test_skipping_a_script_declines_its_own_card(tmp_path, scripts):
     assert time.time() - t0 < 10                              # declined at the skip, not when the card ran out
     assert script.status == "skipped" and step.status == "done" and rt.queue.state == "idle"
     assert rt.approver.pending_list() == []
-    (card,) = rt.approver.history_list()
+    card = rt.approver.history_list()[0]                      # the latest: the script's own
     assert card["answer"] == "declined" and card["by"] == "a skip by a person"
 
 

@@ -277,7 +277,8 @@ def test_run_again_while_the_queue_pauses_keeps_the_pause(tmp_path):
 
 def test_a_restore_that_doesnt_finish_skips_the_script(tmp_path, scripts):
     write(scripts, "sweep.py", SCRIPT)
-    rt = script_runtime(tmp_path, scripts, ScriptedApprover([True]))  # the first run only: the second never asks
+    # the first run, and the start's card, which approves the script for that queue run (0.3.62): it never runs
+    rt = script_runtime(tmp_path, scripts, ScriptedApprover([True, True]))
     run_id = run_id_of(rt.run_script("sweep.py"))
     rt.set("lockin", "tc", 0.3)
     rt.run_again(run_id, restore=True, at_end=True)

@@ -1559,6 +1559,15 @@ class RunEngine:
                 return left if left > 0 or done >= plan.points else by_points
             return by_points
 
+        def lab_left(done: int) -> float:
+            """The time left on the lab's own clock (time_left's is the computer's): what a simulated lab whose clock
+            passes at once says, where the computer's reads ~0 s at point 26 of 122 (Tomás, 2026-12-23)."""
+            lab_t = clock.now() - t0
+            by_points = lab_t / done * max(0, plan.points - done) if done else 0.0
+            if expected_s and expected_s > lab_t:
+                return expected_s - lab_t
+            return by_points
+
         # what the sweep changes again: its axes, and the levels a swept switch parks and puts back; a ramp's rate where
         # its legs set their own (a setup's 0.05 T/min, then a leg's 0.5 T/min, was once taken for a level lost)
         swept = {a.key for a in plan.axes if a.kind in ("instrument", "ramp")} | {k for k, _ in plan.swept_settings()}
@@ -1666,7 +1675,7 @@ class RunEngine:
             n += 1
             state["last"] = row
             self._emit(event="point", run_id=rec.run_id, done=n, total=max(plan.points, n), row=row,
-                       eta_s=time_left(n))
+                       eta_s=time_left(n), lab_eta_s=lab_left(n))
             guard(row)   # read with the point (its own readings as taken), so the estimates after it count it
             took.point(clock.now() - began)   # recording it, beyond its readings
             if pace is not None:

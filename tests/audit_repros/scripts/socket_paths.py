@@ -114,7 +114,7 @@ def run(port, name, text):
         gate, approver, prep, report = run_script(lab, folder, Path(tmp) / "runs", name, answers=[True])
         print("--- %s ---" % name)
         print("approval card:")
-        for line in approver.requests[0].items[1:-1]:
+        for line in approver.requests[0].items[1:]:   # (a card has no closing who-approves line since 0.3.62)
             print("   ", line.replace(str(port.port), "<port>"))
         print("asked while it ran:", [q.title for q in approver.requests[1:]])
         print("run:", report.status, "|", report.message, "| warnings:", report.warnings)
