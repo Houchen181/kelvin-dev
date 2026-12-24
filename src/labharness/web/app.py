@@ -3011,7 +3011,10 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             days = sorted({str(nb.latest(e).get("day")) for e in entries.values()} |
                           {str(e.get("wall", ""))[:10] for e in events if e.get("type") in DAY_TYPES
                            or refused_command(e)}, reverse=True)
+            # who wrote it, by the one rule the notebook tool and every record name it by (notebook.written_by): the
+            # page once said "Kelvin", "Drafted by Kelvin with an agent over MCP", of "Kelvin's AI for Mei Chen"'s
             today = [{"id": k, "status": nb.status(e), "signs": e["signs"], "versions": len(e["versions"]),
+                      "written_by": nb.written_by(nb.latest(e)),
                       **{x: nb.latest(e).get(x) for x in ("title", "aim", "body", "day", "by", "account", "ai", "check",
                                                           "runs", "samples", "amends", "at", "version")}}
                      for k, e in entries.items() if nb.latest(e).get("day") == day]

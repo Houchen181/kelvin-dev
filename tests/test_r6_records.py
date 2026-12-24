@@ -308,6 +308,36 @@ def test_the_notebook_and_the_crate_name_the_ai_as_every_record_does(tmp_path, m
         rt.close_instruments(5)
 
 
+def test_the_notebook_pane_names_the_ai_as_the_notebook_tool_does(tmp_path):
+    """Review of 0.3.64 (F035, F270): the Analysis pane's Notebook, where people read entries, still showed 'Kelvin'
+    with the tooltip 'Drafted by Kelvin with an agent over MCP' beside the notebook tool's "Kelvin's AI for Mei Chen".
+    The page shows who wrote it as the server says it (notebook.written_by), the one rule."""
+    pytest.importorskip("starlette")
+    pytest.importorskip("httpx")
+    from starlette.testclient import TestClient
+    from labharness.agent.runtime import LabRuntime, Viewer
+    from labharness.web.app import create_app
+    from labharness.web.settings import Settings
+    from labharness.web.store import ChatStore
+    rt = lab_runtime(tmp_path, user="Mei Chen")
+    settings = Settings(tmp_path / "settings.json")
+    client = TestClient(create_app(rt, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"], providers={}))
+    try:
+        with rt.viewing(Viewer(model=LabRuntime.MCP_AGENT)):
+            kept = rt.write_entry("Fridge", "Base held overnight.")
+        entry = re.search(r"entry (e\w+) v1", kept).group(1)
+        assert rt.notebook(entry=entry).splitlines()[0].endswith("by Kelvin's AI for Mei Chen")
+        day = client.get("/api/notebook", headers={"X-Kelvin-Token": settings.access_key}).json()
+        [shown] = [e for e in day["entries"] if e["id"] == entry]
+        assert shown["written_by"] == "Kelvin's AI for Mei Chen", shown
+    finally:
+        rt.close_instruments(5)
+    js = (Path(__file__).resolve().parents[1] / "src" / "labharness" / "web" / "static" / "app.js").read_text(
+        encoding="utf-8")
+    entry_el = js.split("function nbEntryEl(e)", 1)[1].split("\n  }\n", 1)[0]
+    assert "e.written_by" in entry_el and "Drafted by Kelvin" not in entry_el and '"Kelvin"' not in entry_el, entry_el
+
+
 # ------------------------------------------------------------------ class 5: the notebook's number check
 
 @pytest.mark.parametrize("value,err,unit,si,si_unit", [
