@@ -551,6 +551,14 @@ def recounted(card: Dict[str, Any], meta: Dict[str, Any], plan_text: str) -> Dic
     return card
 
 
+def series_label(series: Dict[str, Any]) -> str:
+    """What an analysed series' results are of, as every view names them: the name its measurement chain gives the
+    reading (R_xx, in the unit its results are in), else the reading itself, and its group. describe_run's card said
+    "lockin.X: height 8.72070 ± 0.00024 kΩ", a voltage's name beside a resistance (Mei, 2026-12-23)."""
+    label = str(series.get("name") or series.get("y") or "")
+    return label + (" (%s)" % series["group"] if series.get("group") else "")
+
+
 def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The run in a few lines, for an AI to read before it asks for any data: what was swept and measured (with
     units and ranges), the conditions held, the fitted results with uncertainties, the assessment and the issues."""
@@ -576,10 +584,7 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
     a = rec.analysis or {}
     for series in a.get("series") or []:
         for r in series.get("results") or []:
-            label = series.get("y") or ""
-            if series.get("group"):
-                label += " (%s)" % series["group"]
-            results.append("%s: %s %s" % (label, r.get("name"), r.get("value")))
+            results.append("%s: %s %s" % (series_label(series), r.get("name"), r.get("value")))
     done, planned = meta.get("points", len(rec.rows)), planned_of(meta, rec.plan_text)
     card = {"run": meta.get("run_id"), "plan": meta.get("plan"), "status": meta.get("status"),
             "points": "%s of %s" % (done, planned) if planned else done,
@@ -1264,6 +1269,41 @@ def seal(folder: Path) -> Optional[Dict[str, Any]]:
     _read_only(path)
     _read_only(folder / SEAL)
     return {"sha256": digest, "bytes": path.stat().st_size, "new": True}
+
+
+SIDE_RECORDS = ("script.py", "output.txt", "commands.jsonl")   # a script run's own account of what ran, beside run.h5
+
+
+def seal_files(folder: Path) -> Dict[str, str]:
+    """A run's own records beside run.h5 (SIDE_RECORDS: the script as it ran, what it printed, every command it sent),
+    by name with each one's SHA-256, once the run is over and they are written for good: kept in run.h5's meta and the
+    record's run_end, which Verify checks them against (integrity.check_runs). A person-approved script rewrote an
+    earlier run's commands.jsonl, and Verify said nothing (Alex, 2026-12-23)."""
+    out: Dict[str, str] = {}
+    for name in SIDE_RECORDS:
+        path = Path(folder) / name
+        try:
+            if path.is_file():
+                out[name] = sha256_file(path)
+        except OSError:   # one that can't be read now is not sealed; Verify says it is not there as kept
+            continue
+    return out
+
+
+def check_files(folder: Path, kept: Dict[str, str]) -> List[Tuple[str, str]]:
+    """Each of a run's sealed side records (seal_files) that isn't as it was kept: (name, "changed" or "gone")."""
+    out: List[Tuple[str, str]] = []
+    for name, digest in sorted((kept or {}).items()):
+        path = Path(folder) / str(name)
+        if "/" in str(name) or "\\" in str(name) or not path.is_file():
+            out.append((str(name), "gone"))
+            continue
+        try:
+            if sha256_file(path) != digest:
+                out.append((str(name), "changed"))
+        except OSError:
+            out.append((str(name), "gone"))
+    return out
 
 
 def check_seal(folder: Path) -> Tuple[str, str]:

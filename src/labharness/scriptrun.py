@@ -4288,6 +4288,9 @@ class ScriptRun:
                 self.rec.set_analysis(report.analysis)
             except Exception as e:
                 report.warnings.append("automatic analysis failed: %s" % e)
+        if self.rec.path is not None:   # its own records beside run.h5, written for good: sealed with it (Verify)
+            from . import rundata
+            meta["sealed_files"] = rundata.seal_files(self.rec.path) or None
         try:
             self.rec.finish(**meta)
         except OSError as e:   # what was written stays, and Kelvin keeps it as the run's data at its next start
@@ -4297,7 +4300,8 @@ class ScriptRun:
         gate.log.write("run_end", by=self.rec.meta.get("operator") or gate.operator, run=self.rec.run_id,
                        status=status, reason=reason,
                        points=len(self.rows), duration_s=round(duration, 3), script=str(prep.path),
-                       uuid=self.rec.meta.get("uuid"), sha256=getattr(self.rec, "sha256", None))
+                       uuid=self.rec.meta.get("uuid"), sha256=getattr(self.rec, "sha256", None),
+                       files=meta.get("sealed_files"))
         self._emit(event="end", run_id=self.rec.run_id, status=status, done=len(self.rows), total=None)
         if status == "done":
             report.message = "script %s done: %s, %d instrument commands through the gate" % (
