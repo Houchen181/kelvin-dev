@@ -72,7 +72,15 @@ def modeled_read_s(inst: Any, param: str, state: Dict[str, Any]) -> Optional[flo
     """Seconds one reading of param takes on the instrument's twin with these settings, when its card names a twin
     that models it (a counter's integration, a VNA's sweep); None otherwise. The twin is made for this alone, on a
     simulated clock: nothing is sent to the instrument."""
-    if not getattr(inst.card, "twin", None):
+    return modeled_reads_s(inst, [param], state)
+
+
+def modeled_reads_s(inst: Any, params: List[str], state: Dict[str, Any]) -> Optional[float]:
+    """Seconds one point's readings of these params take together, in this order, on one twin of the instrument with
+    these settings: one acquisition serves a counter's signal, reference and contrast, one sweep a VNA's S21 and its
+    phase, as on the instrument. Each timed on a twin of its own counted a T1 run's 20 s integration three times:
+    "~40.2 min" for 13.6 min (Erik, W017). None when the card names no twin that models them, or they take no time."""
+    if not getattr(inst.card, "twin", None) or not params:
         return None
     from .clock import SimClock
     from .sim.twin import World, make_twin_backend
@@ -81,7 +89,8 @@ def modeled_read_s(inst: Any, param: str, state: Dict[str, Any]) -> Optional[flo
         twin = make_twin_backend(inst.card, world, inst.name)
         twin.load_state(state)
         t0 = world.clock.now()
-        twin.read(param)
+        for param in params:
+            twin.read(param)
         took = world.clock.now() - t0
     except Exception:
         return None

@@ -28,7 +28,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .gate import _dur, _same, _unreachable
-from .timing import away as away_from_safe, modeled_read_s, steps as timing_steps
+from .timing import away as away_from_safe, modeled_reads_s, steps as timing_steps
+
+STATES_MAX = 4096   # the most distinct setting states a sweep's readings are timed at, each once (point_reads)
 
 # what a plan step that names one of the card's actions says: run it, once (a waveform started, a stage homed)
 RUN_WORDS = {"run", "start", "do", "go", "yes", "on", "true", "1"}
@@ -233,12 +235,18 @@ class Forecast:
         # the drives whose interlock fails now but a plan's own setup makes hold before they move, each with what does
         # it (engine.setup_fixes): every card judges a plan on its own sequence, not run_plan's alone (Tomás, F151)
         self.fixed: Dict[str, str] = {}
+        # each drive's values while the plans measure (their setup and sweeps, not their after:): what a guard's or an
+        # interlock's line says of a drive during the run, never where it stands before it (Sam, W034: "fails while
+        # laser.power is 30 mW" of a plan whose setup sets 20 mW)
+        self.during: Dict[str, List[Any]] = {}
+        self.derived: Dict[str, str] = {}       # a setting sets: works out, with its variables' ranges in words
         self.stops: List[str] = []              # what its foresight says ends it early (gate.plan_approval sets them)
         self._rates: Dict[str, List[Tuple[str, str]]] = {}   # each instrument-ramped key's rates: (shown, from where)
         self._name = "the plan"                 # the plan being walked
         # how long readings and steps take in this lab (timing.py): a twin's lab is paced at the real lab's
         self.timing = getattr(self.lab, "timing", None) or getattr(self.lab, "pace", None)
         self._step_times: Dict[Tuple[str, bool], float] = {}   # timing's, read once a walk: a sweep has many steps
+        self._point_cache: Dict[Any, Tuple[float, Dict[str, float]]] = {}   # point_reads', by instrument and state
         # (when, lab seconds, whether it ended by itself) of a dry run of this very work, which times it instead (by_dry)
         self.dry: Optional[Tuple[str, float, bool]] = None
 
@@ -337,23 +345,72 @@ class Forecast:
         """Seconds one reading of key (instr.param, or a card's action at each point) takes: as this lab's runs took it
         at the settings the run has by then, else as its instrument's twin takes it with them; None when neither
         tells."""
-        instr, _, name = key.partition(".")
-        inst = self.lab.instruments.get(instr)
-        if inst is None:
-            return None
+        return self.point_reads([key])[1].get(key)
 
-        def setting(param: str) -> Any:
-            k = "%s.%s" % (instr, param)
-            return self.now[k] if k in self.set_by else inst._last.get(param)
+    def timed(self, keys: List[str], at: Optional[Dict[str, Dict[str, Any]]] = None) -> Set[str]:
+        """Which of a point's readings point_reads counts (measured, or on a twin with the others of its instrument)."""
+        out: Set[str] = set()
+        self.point_reads(keys, at, out)
+        return out
+
+    def _setting(self, inst: Any, param: str, at: Optional[Dict[str, Any]] = None) -> Any:
+        """A setting of the instrument as a point of the run has it: the point's own (at: what its loops set there),
+        else as the run has set it by then, else as Kelvin last knew it."""
+        k = "%s.%s" % (inst.name, param)
+        if at is not None and param in at:
+            return at[param]
+        return self.now[k] if k in self.set_by else inst._last.get(param)
+
+    def point_reads(self, keys: List[str], at: Optional[Dict[str, Dict[str, Any]]] = None,
+                    timed: Optional[Set[str]] = None) -> Tuple[float, Dict[str, float]]:
+        """What one point's readings cost, the one rule every estimate uses (a card, validate_plan, a queue's card, the
+        time left): its readings grouped by instrument, each instrument's timed together at the settings the point has
+        (at: {instr: {param: value}} its loops set there, beyond the run's own by then), as this lab's runs took
+        every one of them at those settings, else as one twin of the instrument takes them in turn (one acquisition
+        serves a counter's signal, reference and contrast: a T1 card said ~40.2 min for 13.6 min, Erik, W017; a VNA's
+        swept ifbw was timed at its last value, ~26 s for 1.7 min, Aisha, F315). (the point's seconds, each key's own
+        where it is known alone); timed: gets the keys counted."""
+        total, each = 0.0, {}
+        groups: Dict[str, List[str]] = {}
+        for key in keys:
+            groups.setdefault(key.partition(".")[0], []).append(key)
+        for instr, its in groups.items():
+            inst = self.lab.instruments.get(instr)
+            if inst is None:
+                continue
+            own = (at or {}).get(instr)
+            state_key = (instr, tuple(its), tuple(sorted((own or {}).items(), key=lambda kv: kv[0])),
+                         tuple(sorted(((k, str(self.now[k])) for k in self.set_by if k.split(".", 1)[0] == instr))))
+            if state_key not in self._point_cache:   # a sweep's points share few states: each timed once
+                self._point_cache[state_key] = self._instrument_reads(inst, its, own)
+            seconds, known, counted = self._point_cache[state_key]
+            total += seconds
+            each.update(known)
+            if timed is not None:
+                timed.update(counted)
+        return total, each
+
+    def _instrument_reads(self, inst: Any, keys: List[str], at: Optional[Dict[str, Any]]
+                          ) -> Tuple[float, Dict[str, float], Set[str]]:
+        """point_reads for one instrument's keys: (seconds, each key's own where known alone, the keys counted)."""
+        measured: Dict[str, Optional[float]] = {}
         if self.timing is not None:
-            seconds = self.timing.read_s(key, setting)
-            if seconds is not None:
-                return seconds
-        if name not in inst.card.params:
-            return None
-        state = dict(getattr(inst.backend, "state", None) or inst._last)
-        state.update({k.split(".", 1)[1]: self.now[k] for k in self.set_by if k.split(".", 1)[0] == instr})
-        return modeled_read_s(inst, name, state)
+            for key in keys:
+                measured[key] = self.timing.read_s(key, lambda p: self._setting(inst, p, at))
+        params = [k for k in keys if k.partition(".")[2] in inst.card.params]
+        if params and any(measured.get(k) is None for k in params):
+            state = dict(getattr(inst.backend, "state", None) or inst._last)
+            state.update({k.split(".", 1)[1]: self.now[k] for k in self.set_by if k.split(".", 1)[0] == inst.name})
+            state.update(at or {})
+            together = modeled_reads_s(inst, [k.partition(".")[2] for k in params], state)
+            if together is not None:   # the twin times them all, together: none counted twice
+                rest = [k for k in keys if k not in params]
+                known = {k: float(measured[k] or 0.0) for k in rest if measured.get(k) is not None}
+                if len(params) == 1:
+                    known[params[0]] = together
+                return together + sum(known.get(k, 0.0) for k in rest), known, set(params) | set(known)
+        known = {k: float(s) for k, s in measured.items() if s is not None}
+        return sum(known.values()), known, set(known)
 
     def _note(self, key: str) -> None:
         if key not in self.order:
@@ -397,6 +454,22 @@ class Forecast:
         change.untimed = change.untimed or not timed
         self.now[key] = values[-1]
 
+    def _moves_from(self, inst: Any, spec: Any, current: Any) -> Any:
+        """Where a set point the instrument moves to by itself starts its first move in the run: its reading, when
+        that isn't on it yet (a field set to 0 T still at 380 mT after Bring to safe was timed from 0 T: ~2.1 min for
+        a 20 mT move, Sam, F200); later moves start where the run left it."""
+        key = "%s.%s" % (inst.name, spec.name)
+        if key in self.set_by or spec.ramp != "instrument" or not spec.readback or not spec.numeric:
+            return current
+        rspec = inst.card.params.get(spec.readback)
+        if rspec is None or (rspec.unit and spec.unit and rspec.unit != spec.unit):
+            return current
+        try:
+            there = self.gate.lagging_reading(inst, spec, current)
+        except Exception:
+            there = None
+        return there if _number(there) else current
+
     def _set(self, inst: Any, spec: Any, target: Any) -> float:
         """One change as the gate makes it (SafetyGate._set, _move, _reapply): a switch going on parks its levels at
         safe and puts back the ones the plan set; going off, it brings them down first. The seconds it takes."""
@@ -420,7 +493,7 @@ class Forecast:
                     t, timed = self.travel(inst, dep, now, dep.safe)
                     self._record(inst, dep, dep.safe, t, timed)
                     seconds += t
-        t, timed = self.travel(inst, spec, current, target)
+        t, timed = self.travel(inst, spec, self._moves_from(inst, spec, current), target)
         self._record(inst, spec, target, t, timed)
         if spec.is_drive:
             self._asked[key] = target
@@ -454,8 +527,14 @@ class Forecast:
                                                         else self._name).items():
                 if drive not in moved:
                     self.fixed.setdefault(drive, words)
-            for key in self.engine.drive_values(plan):
+            values = self.engine.drive_values(plan)   # (once: a million-point sweep's values are many)
+            ends: Dict[str, int] = {}   # how many of each drive's values its after: adds, last
+            for s in getattr(plan, "after", None) or []:
+                if action_of(self.lab, s.instr, s.param) is None:
+                    ends[s.key] = ends.get(s.key, 0) + 1
+            for key, vs in values.items():
                 self.used.setdefault(key, set()).update(getattr(plan, "requires", None) or [])
+                self.during.setdefault(key, []).extend(vs[:len(vs) - ends[key]] if ends.get(key) else vs)
         except Exception:   # a plan validate refuses: said there
             pass
         try:
@@ -498,7 +577,7 @@ class Forecast:
                 self._axis(plan, axis, outer)
                 for w in getattr(axis, "with_", None) or []:   # they travel as it does, in turn a step at a time
                     self._travel_all(w.key, list(w.values), outer)
-                self._loop_reads(axis, outer)
+                self._loop_reads(plan, axis, outer)
             elif axis.kind == "ramp":   # always the innermost loop
                 self._ramp(axis, outer)
             elif axis.kind == "time":
@@ -511,6 +590,7 @@ class Forecast:
             outer *= max(n, 1)
         for c in getattr(plan, "sets", None) or []:   # every value it takes, in the run's order: its whole path
             self._travel_all(c.key, list(c.values), 1)
+            self._derived_from(plan, c)
         self._ends(plan, "the sweep%s ends" % self._in())
         retry = getattr(plan, "retry", None)
         if retry is not None:   # only when a reading fails: how often, nobody can tell
@@ -530,11 +610,45 @@ class Forecast:
         followed = self.engine.followed(plan.ramp) if plan.ramp is not None else None
         if followed and followed not in keys:
             keys.insert(0, followed)
-        each = 0.0
+        states = self._states(list(plan.axes), {k.partition(".")[0] for k in keys}) if plan.ramp is None else None
+        if states is None:   # a ramp's (in the ramp's time, its settings its own), or past STATES_MAX: as it ends
+            states = [({}, max(plan.points, 1))]
+        counted: Set[str] = set()
+        spent = 0.0
+        for at, n in states:   # each point at its own settings (a swept ifbw, an integration a loop steps)
+            spent += n * self.point_reads(keys, at, counted)[0]
+        self._slow(keys, counted)
+        if plan.ramp is None:
+            points = max(plan.points, 1)
+            record = self.timing.point_s() if self.timing is not None else 0.0
+            self.seconds += spent + plan.points * record
+            gaps, every = getattr(self, "_periods", None) or (0, 0.0)
+            if gaps:   # a time series keeps to its clock: a point's readings take part of its period, never added to it
+                self.seconds -= gaps * min(every, spent / points + record)
+                self._periods = None
+
+    def _derived_from(self, plan: Any, c: Any) -> None:
+        """A setting the plan works out from its own variables (sets:), with their ranges in their own units, for its
+        card's line: "from delay -1 … 3 ps" beside the stage's mm (Kenji, F168, Q119)."""
+        bits = []
+        for a in getattr(plan, "axes", None) or []:
+            if a.kind != "variable" or a.key not in (c.names or []):
+                continue
+            nums = [v for v in a.values if _number(v)]
+            if not nums:
+                continue
+            from .cards import num
+            lo, hi = min(nums), max(nums)
+            span = num(lo) if lo == hi else "%s … %s" % (num(lo), num(hi))
+            bits.append("%s %s%s" % (a.key, span, " " + a.unit if a.unit else ""))
+        if bits:
+            self.derived.setdefault(c.key, "from " + _and(bits))
+
+    def _slow(self, keys: List[str], counted: Set[str]) -> None:
+        """A reading that takes its own time (a trace, a frame, an acquisition) that nothing timed: said, not
+        counted."""
         for key in keys:
-            seconds = self.read_s(key)
-            if seconds is not None:
-                each += seconds
+            if key in counted or key in self.slow_reads:
                 continue
             try:
                 spec = self.lab.resolve(key)[1]
@@ -542,13 +656,53 @@ class Forecast:
                 continue   # a card's action: no time of its own known
             if spec.type in ("trace", "image") or spec.acquires or spec.get_before:
                 self.slow_reads.append(key)
-        if plan.ramp is None:
-            point = each + (self.timing.point_s() if self.timing is not None else 0.0)
-            self.seconds += plan.points * point
-            gaps, every = getattr(self, "_periods", None) or (0, 0.0)
-            if gaps:   # a time series keeps to its clock: a point's readings take part of its period, never added to it
-                self.seconds -= gaps * min(every, point)
-                self._periods = None
+
+    def _states(self, axes: List[Any], instrs: Set[str], once: bool = False
+                ) -> Optional[List[Tuple[Dict[str, Dict[str, Any]], int]]]:
+        """The settings of these instruments that the loops move (a loop's own setting, what moves with it), at each
+        point of the loops, and how many points have each: [({instr: {param: value}}, points)]. A loop that moves none
+        of them multiplies the count; one that does splits it by its values. once: the last loop counts each value it
+        sets (a value the same as the one before is not set again), for the readings it takes once per value. None
+        past STATES_MAX states (the walk's own settings then stand for every point, as they did)."""
+        combos: List[Tuple[Dict[str, Dict[str, Any]], int]] = [({}, 1)]
+        for j, a in enumerate(axes):
+            last = once and j == len(axes) - 1
+            moved = []
+            for instr, param, values in ([(a.instr, a.param, list(a.values))] if a.kind == "instrument" else []) + [
+                    (w.instr, w.param, list(w.values)) for w in getattr(a, "with_", None) or []]:
+                if instr not in instrs:
+                    continue
+                try:
+                    spec = self.lab.resolve("%s.%s" % (instr, param))[1]
+                    values = coerced(spec, values)
+                except (KeyError, ValueError):
+                    continue
+                if not spec.is_drive and spec.set_cmd is not None and len(values) == len(a.values):
+                    moved.append((instr, param, values))
+            n = len(a.values) if a.kind != "ramp" else max(a.count, 1)
+            if not moved:   # counted at once: a million-point sweep is never walked point by point here
+                count = len(a.values) - sum(map(operator.eq, a.values[1:], a.values[:-1])) if last else max(n, 1)
+                combos = [(at, w * count) for at, w in combos]
+                continue
+            if last:
+                ks = [k for k in range(len(a.values)) if not (k and a.values[k] == a.values[k - 1])]
+            else:
+                ks = list(range(max(n, 1)))
+            by: Dict[Tuple[Any, ...], Tuple[Dict[str, Dict[str, Any]], int]] = {}
+            for k in ks:
+                sig = tuple((i, p, str(vs[k])) for i, p, vs in moved)
+                if sig in by:
+                    by[sig] = (by[sig][0], by[sig][1] + 1)
+                    continue
+                own: Dict[str, Dict[str, Any]] = {}
+                for i, p, vs in moved:
+                    own.setdefault(i, {})[p] = vs[k]
+                by[sig] = (own, 1)
+            combos = [({i: dict(at.get(i, {}), **own.get(i, {})) for i in set(at) | set(own)}, w * c)
+                      for at, w in combos for own, c in by.values()]
+            if len(combos) > STATES_MAX:
+                return None
+        return combos
 
     def _after_a_stop(self, plan: Any) -> None:
         """The settings a plan's on_abort makes after a stop (its drives are a queue's whole path already): kept apart
@@ -681,14 +835,21 @@ class Forecast:
         if spec.is_drive:
             self._asked[key] = values[-1]
 
-    def _loop_reads(self, axis: Any, outer: int) -> None:
-        """The readings a loop takes once per value (its measure:): each as long as read_s says, at every value."""
+    def _loop_reads(self, plan: Any, axis: Any, outer: int) -> None:
+        """The readings a loop takes once per value (its measure:): as point_reads times them, at the settings each
+        value has (its own loop's and those outside it)."""
         keys = ["%s.%s" % m for m in getattr(axis, "measure", None) or []]
         if not keys:
             return
-        values = list(axis.values)
-        moves = len(values) - sum(map(operator.eq, values[1:], values[:-1]))
-        self.seconds += outer * moves * sum(self.read_s(k) or 0.0 for k in keys)
+        axes = list(plan.axes)
+        upto = axes[:axes.index(axis) + 1] if axis in axes else [axis]
+        states = self._states(upto, {k.partition(".")[0] for k in keys}, once=True)
+        if states is None:
+            values = list(axis.values)
+            states = [({}, outer * (len(values) - sum(map(operator.eq, values[1:], values[:-1]))))]
+        counted: Set[str] = set()
+        for at, n in states:
+            self.seconds += n * self.point_reads(keys, at, counted)[0]
 
     def _ramp(self, axis: Any, outer: int) -> None:
         """A ramp: sweep, the innermost loop, once per pass of the loops outside it. Each leg sets its rate on the
@@ -760,7 +921,12 @@ class Forecast:
 
     def step(self, sets: List[Tuple[str, str, Any]], stabilize: Any = None, wait: float = 0.0) -> "Forecast":
         """A queue step between scans: its settings in order, its stabilize (counted at its least) and its wait."""
-        for instr, param, _ in sets:
+        for instr, param, value in sets:
+            try:
+                if self.lab.resolve("%s.%s" % (instr, param))[1].is_drive:
+                    self.during.setdefault("%s.%s" % (instr, param), []).append(value)
+            except KeyError:
+                pass
             self._note("%s.%s" % (instr, param))
             self.points.setdefault("%s.%s" % (instr, param), None)   # set before a later scan's points
             self.used.setdefault("%s.%s" % (instr, param), set()).update(i for i, _, _ in sets)
@@ -1011,7 +1177,11 @@ class Forecast:
         limit), nor a level whose switch is off."""
         out = []
         drives = self.drives()
-        for name in dict.fromkeys(key.split(".")[0] for key in drives):
+        # its instruments: those it changes, and those whose drives it sets to what they are already (a setup's
+        # output on and excitation, on before it: Mei's card said "everything it changed is back at safe" and nothing
+        # of smu.output on and lockin.amplitude 100 mV, which stayed on, F040)
+        names = [key.split(".")[0] for key in drives] + [key.split(".")[0] for key in self.set_by]
+        for name in dict.fromkeys(names):
             inst = self.lab.instruments.get(name)
             if inst is None:
                 continue
@@ -1019,12 +1189,12 @@ class Forecast:
                                                           p.current_limit) if n}
             for spec in inst.card.drives:
                 key = "%s.%s" % (name, spec.name)
-                if key in drives or key in self.set_by or spec.name in hows or spec.type in ("str", "trace", "image") \
+                if key in drives or spec.name in hows or spec.type in ("str", "trace", "image") \
                         or _unreachable(spec):   # a temperature set point is never at its 0 K: not "on"
                     continue
-                if spec.get_cmd is None and spec.name not in inst._last:
+                if spec.get_cmd is None and spec.name not in inst._last and key not in self.set_by:
                     continue   # unknown: Kelvin can't say it is on
-                now = self.start(key)
+                now = self.now.get(key, self.start(key)) if key in self.set_by else self.start(key)
                 if now is None or spec.distance(now) == 0:
                     continue
                 switch = self.gate._switch_of(inst, spec)
