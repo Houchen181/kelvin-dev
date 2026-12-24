@@ -635,8 +635,10 @@
       H.stamp = s.home;
       if (visible) loadBlocks(!first);
     }
-    const run = s.live && s.live.status === "running" ? String(s.live.run_id || "") : "";
-    if (run !== H.runsKey) {   // a run started or ended: the runs again
+    // a run started, ended, or started and ended between two looks (a 21-point IV in a second): the runs again. Keyed
+    // on the running run alone, the Runs tile stayed at "0 today" after a short run (Jordan, F061)
+    const run = s.live && s.live.run_id ? String(s.live.run_id) + " " + String(s.live.status || "") : "";
+    if (run !== H.runsKey) {
       const first = H.runsKey === undefined;
       H.runsKey = run;
       if (visible && (!first || run)) loadRuns();

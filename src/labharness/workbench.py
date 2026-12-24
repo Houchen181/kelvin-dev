@@ -335,7 +335,7 @@ def _model(f: Dict[str, Any]) -> Tuple[Any, str]:
     """The fit's model: (it, its name among fitting.MODELS, "" for an expression in x)."""
     model = str(f.get("model") or "").strip()
     key = fitting.ALIASES.get(model.lower(), model.lower())
-    if key == "resonator":
+    if key in fitting.S21_MODELS:
         raise AnalysisError("a resonator's fit takes its phase too: ask Kelvin (fit_run)")
     if key in fitting.MODELS:
         return fitting.MODELS[key](), key
@@ -502,7 +502,7 @@ def columns(rt: Any, run_id: str) -> Dict[str, Any]:
     except (KeyError, OSError, ValueError):
         pass
     listed = set(src.axes) | set(src.scalars) | set(src.traces)
-    made = {name: make() for name, make in fitting.MODELS.items() if name != "resonator"}
+    made = {name: make() for name, make in fitting.MODELS.items() if name not in fitting.S21_MODELS}
     return _safe({"run": src.run_id, "plan": meta.get("plan") or src.run_id.split("-", 2)[-1],
                   "status": meta.get("status"), "points": src.table.n,
                   "axes": [{"key": k, "unit": src.units.get(k, "")} for k in src.axes],

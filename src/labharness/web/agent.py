@@ -745,7 +745,7 @@ ANALYZE = {
                     "model": {"type": "string", "description": "One of Kelvin's (%s) or an expression in x, e.g. "
                                                                "'a*exp(-x/tau) + c'" % ", ".join(
                                                                    m for m in workbench.fitting.MODELS
-                                                                   if m != "resonator")},
+                                                                   if m not in workbench.fitting.S21_MODELS)},
                     "lo": _NUMBER, "hi": _NUMBER,
                     "start": {"type": "object", "additionalProperties": _NUMBER, "description": "Starting values"},
                     "fix": {"type": "object", "additionalProperties": _NUMBER, "description": "Values held"}}}}},
@@ -3020,7 +3020,9 @@ class ChatAgent:
             if not view or view["run_id"] == old_run:
                 return
             event = {"type": "run_progress", "call_id": call["id"], "run_id": view["run_id"], "plan": view["plan"],
-                     "done": view["done"], "total": view["total"], "eta_s": view["eta_s"], "status": view["status"]}
+                     "done": view["done"], "total": view["total"], "eta_s": view["eta_s"],
+                     "lab_eta_s": view.get("lab_eta_s"),   # a simulated lab's own clock (runtime.lab_time_left)
+                     "status": view["status"]}
             key = (view["run_id"], view["done"], view["status"])
             if sent.get("key") != key:
                 sent["key"] = key

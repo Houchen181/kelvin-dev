@@ -106,7 +106,9 @@ BUILT = ("exec", "eval", "compile", "__import__", "import_module")
 _PLACE = re.compile(r"\{([^{}]*)\}")
 # a script named as python -m names a module: "-m nvpulse", "python -m nvpulse.cli" (its arguments go in args)
 _DASH_M = re.compile(r"^\s*(?:(?:python[\w.]*|py)(?:\.exe)?\s+(?:-[\d.]+\s+)?)?-m\s+(\S+)\s*$", re.I)
-MAX_PACKAGE = 300   # a package's .py files read ahead and hashed, at most
+MAX_PACKAGE = 300   # a package's .py files read ahead, at most
+MAX_PINNED = 2000   # the files of what a script imports beside it that a queue's approval pins by sha256, at most
+UNPINNED = "\0unpinned"   # script_hashes' key when there were more (no file is called so): then nothing covers its run
 
 
 @contextlib.contextmanager
@@ -622,6 +624,40 @@ def fingerprint(text: str) -> str:
     """The sha256 of a script's text however its lines end (script.py is written with this computer's line ends): a
     run keeps it of the text it ran, and that text runs again only while it still matches."""
     return hashlib.sha256(text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")).hexdigest()
+
+
+def script_hashes(prep: "Prepared") -> Dict[str, str]:
+    """The SHA-256 of what a run of this script runs, each file by name: "" its own text as it was read for this run
+    (fingerprint: the file's, a notebook's code, a version's run's text; what a card showed is what is hashed), and
+    each of the lab's modules it imports beside it, followed all the way (local_imports; a package's module: every
+    file of its package; one of Kelvin's own: each module its card shows), by its path from the script's folder, its
+    bytes. A queue's approval names them, and a run under it goes ahead only while each is the same (the owner's
+    decision, 2026-12-23: a script approved for the night by its exact file). A file that can't be read is
+    "unreadable"; more files than MAX_PINNED: UNPINNED says so, and no approval covers its run."""
+    out: Dict[str, str] = {"": fingerprint(prep.original)}
+    modules, more = local_imports(prep.path, prep.source, prep.home, _package_of(prep.module, prep.home),
+                                  most=MAX_PINNED)
+    files: List[Path] = []
+    for m in modules:
+        found, over = package_files(m, MAX_PINNED) if m.is_dir() else ([m], False)
+        more = more or over
+        files += [f for f in found if not _same_path(f, prep.path)]
+    # what its card shows of Kelvin's own (own_script's walk, all the way) is pinned whatever this walk found
+    files += [f for f, _, _ in (prep.own.modules if prep.own is not None else [])]
+    files = list({os.path.normcase(str(f)): f for f in files}.values())
+    if more or len(files) > MAX_PINNED:   # not all of it pinned: never taken for all of it (_queue_cover)
+        out[UNPINNED] = ("it imports more than %d files beside it, more than a queue's approval pins by their sha256"
+                         % MAX_PINNED)
+    for f in files[:MAX_PINNED]:
+        try:
+            name = f.relative_to(prep.folder).as_posix()
+        except ValueError:
+            name = f.name
+        try:
+            out[name] = hashlib.sha256(f.read_bytes()).hexdigest()
+        except OSError:
+            out[name] = "unreadable"
+    return out
 
 
 def source_of(path: Path) -> str:
@@ -1589,16 +1625,75 @@ def _all_values(spec: Any, inst: Any) -> Optional[List[Any]]:
     return None
 
 
-def _local_modules(path: Path, source: str, folder: Optional[Path] = None) -> List[Path]:
-    """The lab's own modules a script imports by name, from its folder (folder: the one it runs from, when that is
-    another: a package's module's)."""
-    out = []
+_IMPORTED = (".py", ".pyc", ".pyo", ".pyd", ".so")   # a module file an import loads (_COMPILED's, but .pyw)
+
+
+def local_imports(path: Path, source: str, folder: Optional[Path] = None, package: Optional[Path] = None,
+                  most: int = MAX_PINNED) -> Tuple[List[Path], bool]:
+    """The lab's own modules a script imports from the folder it runs from (its own; folder: the one above the package
+    of a module run as python -m runs it), followed all the way: what one of them imports from there runs with the
+    script too (helper.py's import helper2: a review of 2026-12-23 edited helper2.py after a queue's yes, and the
+    script ran on it unasked), as do import_module("x") and a package without an __init__.py. Each once, in the order
+    found: a module's file (a compiled one too, which nothing reads ahead), or a package's folder, all of it (package:
+    the one a module run as python -m is in, first). The one place this is decided: what a queue's approval pins
+    (script_hashes), what is read ahead (read_ahead) and what a rehearsal's check reads (_texts). (them, whether there
+    were more than `most` files to follow: then not all were.)"""
     base = folder or path.parent
-    for name in imports(source):
-        for p in (base / (name + ".py"), base / name / "__init__.py"):
-            if p.is_file():
-                out.append(p.parent if p.name == "__init__.py" else p)
-    return out
+    out: List[Path] = []
+    seen: Set[str] = set()
+    todo: List[Tuple[Path, str]] = [(path, source)]
+    count = [0]
+    try:   # the names there, so an import of anything else (numpy, os) is never looked for on disk
+        here = {e.split(".")[0] for e in os.listdir(base)}
+    except OSError:
+        here = set()
+    looked: Set[str] = set()   # the dotted names looked for already
+
+    def add(m: Path) -> bool:   # False once there are more than `most` files
+        key = os.path.normcase(str(m))
+        if key in seen or _same_path(m, path):
+            return True
+        seen.add(key)
+        out.append(m)
+        files, over = package_files(m, most) if m.is_dir() else ([m], False)
+        for f in files:
+            count[0] += 1
+            if f.suffix.lower() == ".py" and not _same_path(f, path):
+                try:
+                    todo.append((f, f.read_text(encoding="utf-8", errors="replace")))
+                except OSError:
+                    pass
+        return not over and count[0] <= most
+    if package is not None and not add(package):
+        return out, True
+    while todo:
+        importer, text = todo.pop(0)
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):   # (ValueError: a null byte, before Python 3.12)
+            continue
+        for dotted, level in _imported(tree):
+            # a relative import is a package's own (all of it, added already): a script or a module beside it has none
+            first = dotted.split(".")[0]
+            if level or first not in here or dotted in looked:
+                continue
+            looked.add(dotted)
+            for f in _local_files(base, importer, dotted, 0) or []:
+                try:
+                    top = f.relative_to(base).parts
+                except ValueError:
+                    continue
+                if len(top) == 1 and f.suffix.lower() not in _IMPORTED:
+                    continue
+                if not add(base / top[0]):
+                    return out, True
+    return out, False
+
+
+def _local_modules(path: Path, source: str, folder: Optional[Path] = None,
+                   package: Optional[Path] = None) -> List[Path]:
+    """The lab's own modules a script imports beside it, followed all the way (local_imports)."""
+    return local_imports(path, source, folder, package)[0]
 
 
 def _package_of(module: str, home: Optional[Path]) -> Optional[Path]:
@@ -1622,7 +1717,7 @@ def read_ahead(lab: Any, path: Path, source: str, action: str = "", module: str 
     found = Found()
     found.libraries = [m for m in imports(source) if m in OPAQUE]
     package = _package_of(module, home)
-    local = _local_modules(path, source, home if package is not None else None)
+    local = _local_modules(path, source, home if package is not None else None, package)
     with tempfile.TemporaryDirectory(prefix="kelvin-read-") as tmp:
         here = rest = Path(tmp)
         read = [here]
@@ -1644,7 +1739,6 @@ def read_ahead(lab: Any, path: Path, source: str, action: str = "", module: str 
                 except (OSError, ValueError):
                     continue
                 found.libraries += [x for x in imports(text) if x in OPAQUE]
-                local += [m for m in _local_modules(f, text, home) if m not in local]
             try:
                 own = here.joinpath(*_readable(path.relative_to(home).parts))
             except ValueError:   # reached through a link
@@ -1656,17 +1750,21 @@ def read_ahead(lab: Any, path: Path, source: str, action: str = "", module: str 
                                "rest's commands as they are sent" % len(files) if more else ""))
         else:
             (here / "script.py").write_text(source, encoding="utf-8")
-        for m in local:
-            if package is not None and _same_path(m, package):
-                continue
+        for m in local:   # all the way down (local_imports), each module's maker's libraries too
+            if package is not None and _same_path(m, package) or not m.is_dir() and m.suffix.lower() != ".py":
+                continue   # (a compiled module: nothing in it to read)
             try:
-                if m.is_dir():
-                    shutil.copytree(m, rest / m.name, ignore=shutil.ignore_patterns("__pycache__"))
+                texts = package_files(m)[0] if m.is_dir() else [m]
+                if m.is_dir():   # its Python only: a package without an __init__.py may be a folder of data too
+                    shutil.copytree(m, rest / m.name, ignore=lambda d, names: [
+                        n for n in names if n == "__pycache__" or not n.lower().endswith(".py") and
+                        os.path.isfile(os.path.join(d, n))])
                 else:
                     shutil.copy2(m, rest / m.name)
-                    found.libraries += [x for x in imports(m.read_text(encoding="utf-8", errors="replace"))
+                for f in texts:
+                    found.libraries += [x for x in imports(f.read_text(encoding="utf-8", errors="replace"))
                                         if x in OPAQUE]
-            except OSError:
+            except (OSError, ValueError, shutil.Error):
                 pass
         try:
             survey = lab_scripts.survey(read if len(read) > 1 else read[0])
@@ -1872,14 +1970,32 @@ class Prepared:
             if key in self.declared:
                 continue
             inst, spec = lab.resolve(key)
+            # the range its own settings give (VMAX = 2.0  # top of the sweep, V): the whole limits only when none
+            # does. A read that can't tell once asked for -15 … 15 V of a 0 … 2 V sweep, and a hidden 12 V went
+            # unasked under it (Alex, 2026-12-23)
+            told = suggested_range(lab, self, key) if spec.numeric else None
+            if told is not None:
+                values[key] = told[0]
+                whole[key] = "by its %s, as Kelvin's read of its code can't tell its values; more asks again" \
+                             % told[1]
+                continue
             every = _all_values(spec, inst)
             if every is None:
                 lines.append("%s is %s and has no limits to approve, so each change away from safe asks a person"
                              % (key, why))
                 continue
             values[key] = every
-            whole[key] = ("anywhere within its limits, since it is %s" if spec.numeric else "since it is %s") % why
+            whole[key] = ("anywhere within its limits, since it is %s and no setting of the script gives its range "
+                          "(drives narrows it)" if spec.numeric else "since it is %s") % why
         return values, whole, lines
+
+
+def as_kept(prep: Prepared) -> Prepared:
+    """A script prepared as one of the lab's kept experiments runs (a VI's translation, checked before it is kept):
+    fenced, its real run and its rehearsal writing only in their own folders (ScriptRun._real_writes), so what the
+    fence would refuse in its real run fails its rehearsal too."""
+    prep.fenced = True
+    return prep
 
 
 def declared_drives(lab: Any, drives: Optional[Dict[str, Any]]) -> Dict[str, List[Any]]:
@@ -1964,12 +2080,15 @@ def prepare(lab: Any, path: str, folders: Sequence[Any], params: Optional[Dict[s
 
 
 CARD_CODE_CHARS = 200_000   # of code a card shows whole (Kelvin saves no file over a million characters)
-# the card's last line: who approves a run. The lab's own scripts: a person, each run, in auto mode too; Kelvin's own:
-# auto mode may cover one, fenced (auto_cover)
-SCRIPT_ASKS = ("A script can't be rehearsed on the simulated lab, so a person approves each run; a maker's library it "
-               "loads on the way comes with it, and anything else beyond this asks again, or is refused")
-EXPERIMENT_ASKS = ("A person approves each run of a script, this experiment too, in auto mode as well; run_script with "
-                   "dry_run rehearses it on the simulated lab first")
+# who approves a run, said once (closing: check_script), never on each card. The lab's own scripts: a person, each
+# run, in auto mode too (a queue's: at its start, for that queue run); Kelvin's own: auto mode may cover one, fenced
+GATE_SAYS = "Every command it sends goes through the safety gate as it is sent"
+SCRIPT_ASKS = ("A script can't be rehearsed on the simulated lab, so a person approves each run (in the queue, once at "
+               "its start, for that queue run); a maker's library it loads on the way comes with it, and anything else "
+               "beyond this asks again, or is refused")
+EXPERIMENT_ASKS = ("A person approves each run of a script, this experiment too, in auto mode as well (in the queue, "
+                   "once at its start, for that queue run); run_script with dry_run rehearses it on the simulated lab "
+                   "first")
 # (not "a script can't be rehearsed": Kelvin's own are mostly kelvin.lab experiments, which run_script's dry_run
 # rehearses, and their card's How long line says so just above)
 OWN_ASKS = ("A person approves each run of a script, unless auto mode is on and covers it: one of Kelvin's own as it "
@@ -2353,6 +2472,60 @@ def _scale_in(note: str, unit: str) -> Optional[float]:
     return None
 
 
+# words that make a setting's name a drive's level, beside the drive's own name: VMAX, V_STOP, MAX_V, B_TARGET
+_BOUND = ("MAX", "MIN", "START", "STOP", "END", "TOP", "BOTTOM", "HIGH", "LOW", "HI", "LO", "LIMIT", "LIM", "PEAK",
+          "TARGET", "SET", "FROM", "TO")
+
+
+def _named_for(name: str, param: str) -> Optional[bool]:
+    """Whether a setting's name says it is a level of the drive param (VMAX, V_MAX, MAX_V, VMIN_MV for smu.V; VERBOSE
+    isn't): True when its name is only that, None when it says more (VMIN_MV: a unit its comment must give), False."""
+    p = param.upper()
+    parts = [x for x in name.upper().split("_") if x]
+    level = [x for x in parts if x in (p,) + _BOUND or any(x in (p + b, b + p) for b in _BOUND)]
+    if not (p in parts and len(level) > 1 or any(x in (p + b, b + p) for x in parts for b in _BOUND)):
+        return False
+    return True if len(level) == len(parts) else None
+
+
+def suggested_range(lab: Any, prep: Prepared, key: str) -> Optional[Tuple[List[Any], str]]:
+    """For a drive whose values the read of a script can't tell: the values its own settings give, as this run has
+    them (its params set), with what the read did find and the drive's safe value, and those settings in words
+    ("setting VMAX = 2.0 (top of the sweep, V)"); None when none does. A setting counts when its name is the drive's
+    level (VMAX for smu.V) or, failing any such, when its comment gives the drive's unit (VMIN_MV = -500  # mV). The
+    range is only what the card asks for: anything beyond asks again as the script sets it, so a narrow guess costs a
+    question, never a value nobody saw."""
+    _, spec = lab.resolve(key)
+    try:
+        found = parameters(prep.source)
+    except ScriptError:
+        return None
+
+    def numbers(value: Any) -> List[float]:
+        vals = value if isinstance(value, (list, tuple)) else [value]
+        return [float(v) for v in vals if _number(v)]
+    param = key.split(".", 1)[1]
+    named = []   # its own levels: in the unit its comment gives, else the drive's when its name says no more
+    for p in found:
+        if numbers(p.value):
+            is_named, scale = _named_for(p.name, param), _scale_in(p.note, spec.unit)
+            if is_named is not False and (scale is not None or is_named):
+                named.append((p, scale if scale is not None else 1.0))
+    if not named:
+        named = [(p, s) for p, s in ((p, _scale_in(p.note, spec.unit)) for p in found if numbers(p.value))
+                 if s is not None]
+    if not named:
+        return None
+    values: List[Any] = []
+    for p, scale in named:
+        values += [v * scale for v in numbers(p.value)]
+    values += [v for v in prep.found.drives.get(key, []) if _number(v)]
+    if spec.safe is not None and _number(spec.safe):
+        values.append(spec.safe)
+    said = " and ".join("%s = %r%s" % (p.name, p.value, " (%s)" % p.note if p.note else "") for p, _ in named[:3])
+    return values, "setting%s %s" % ("s" if len(named) > 1 else "", said)
+
+
 def _params_beyond(lab: Any, prep: Prepared, key: str) -> str:
     """For a drive whose values the script works out as it runs: a setting changed for this run whose comment says it
     is in the drive's unit and whose value is beyond the drive's limits (iv_sweep.py's VMAX = 20, "# top of the sweep,
@@ -2378,14 +2551,19 @@ def _params_beyond(lab: Any, prep: Prepared, key: str) -> str:
             "script sets it, and the script stops there" % (" and ".join(out), range_text(lim[0], lim[1], spec.unit)))
 
 
-def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[str, Allowed], List[str]]:
+def approval(gate: SafetyGate, prep: Prepared, whole_path: bool = False
+             ) -> Tuple[ApprovalRequest, Dict[str, Allowed], List[str]]:
     """The one request a person answers before the script runs, the drive ranges it grants, and refusals (a drive
     nothing may move now: hands on the sample, an interlock). A script Kelvin wrote says so, with its code and its
     own modules' code, or what changed since a run a person approved (kelvin_wrote); in auto mode its run may go
-    without the card, fenced (auto_cover). The lab's own scripts: a person approves each run, in auto mode too."""
+    without the card, fenced (auto_cover). The lab's own scripts: a person approves each run, in auto mode too. What
+    every card would say alike (each command through the gate, who approves a run) is said once, by check_script
+    (CLOSING) and the docs, never on each card: four such lines closed every run's card (Alex, 2026-12-23).
+    whole_path: for a queue's approval of it, given hours before it runs: every value away from safe counts, wherever
+    the drive is now (gate.plan_approval)."""
     lab = gate.lab
     values, whole, open_lines = prep.drive_values(lab)
-    items, grants, problems = gate.plan_approval(values, noun="the script")
+    items, grants, problems = gate.plan_approval(values, noun="the script", whole_path=whole_path)
     found = prep.found
     for k, item in enumerate(items):   # "smu.V: now 0 V, the script uses -5 … 5 V, anywhere within its limits, …"
         key = item.partition(":")[0]
@@ -2412,24 +2590,30 @@ def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[st
     lines = [head] + kelvin_wrote(prep)
     opened = {n: a for n, a in found.instruments.items() if n not in found.named}
     if opened:
-        lines.append("It opens %s; every command goes through the safety gate as it is sent" % ", ".join(
-            "%s (%s)" % (n, a) for n, a in opened.items()))
+        lines.append("It opens %s" % ", ".join("%s (%s)" % (n, a) for n, a in opened.items()))
     if found.named:
-        lines.append("It uses %s through kelvin.lab; every command goes through the safety gate as it is sent"
-                     % ", ".join(n for n in found.instruments if n in found.named))
+        lines.append("It uses %s through kelvin.lab" % ", ".join(n for n in found.instruments if n in found.named))
     for key in found.actions:
         name, _, act = key.partition(".")
         lines.append("It does %s (%s), which drives the sample: this approval covers it"
                      % (key, lab.instruments[name].card.actions[act].label))
     lines += items + open_lines
     lines += ["It also opens " + outside(lab, a) for a in found.unknown]
-    lines += ["It uses %s, which reaches instruments without Kelvin seeing the commands" % m for m in found.libraries]
+    # what a yes covers of it, said where it applies: SCRIPT_ASKS said it on every card, and went with F095's boilerplate
+    lines += ["It uses %s, which reaches instruments without Kelvin seeing the commands: your yes covers it, and what "
+              "it loads on the way" % m for m in found.libraries]
     lines += found.notes
     if prep.live:
         lines.append("While it runs, these may change (set_live): %s; a change that moves a drive still passes the "
                      "safety gate" % ", ".join(k if v is None else "%s (now %s)" % (k, v) for k, v in prep.live.items()))
-    lines.append(OWN_ASKS if prep.own is not None else EXPERIMENT_ASKS if found.experiment else SCRIPT_ASKS)
     return ApprovalRequest("Run script %s?" % prep.name, lines), grants, problems
+
+
+def closing(prep: Prepared) -> str:
+    """Who approves a run of this script and how its commands go, in words: said once, by check_script and the docs,
+    not on each card (approval)."""
+    return "%s. %s" % (GATE_SAYS, OWN_ASKS if prep.own is not None else EXPERIMENT_ASKS if prep.found.experiment
+                       else SCRIPT_ASKS)
 
 
 # ------------------------------------------------------------------ the run
@@ -2644,10 +2828,14 @@ class ScriptRun:
                  allowed: Set[str], meta: Optional[Dict[str, Any]] = None, folder: Any = None,
                  busy: Optional[Callable[[str], None]] = None,
                  progress: Optional[Callable[[Dict[str, Any]], None]] = None, rehearsal: bool = False,
-                 since: Optional[int] = None):
+                 since: Optional[int] = None, queued: bool = False):
         self.gate, self.lab, self.prep = gate, gate.lab, prep
         # a rehearsal on the simulated lab (rehearse): nothing outside it, in a folder of its own, its waits skipped
         self.rehearsal = rehearsal
+        # its grants are a queue's approval, given at the queue's start for the night, with nobody watching: they stand
+        # as the queue's do (gate.standing), so a drive whose instrument has an alarm nobody has said Got it to asks a
+        # person meanwhile, as a queue's scan does (gate.alarm_open), and so does an action read ahead
+        self.queued = queued
         # the gate's stops as they were when the run was asked for (the tool's call, the queue picking it): a Stop
         # since then, while it was approved or while it was starting, stops it, or it never starts. None: as execute()
         # begins
@@ -3098,10 +3286,13 @@ class ScriptRun:
         its plan's (they were filed under "agent", with no run); by "abort:", its way back to safe after a stop."""
         return self.gate.acting_as(by + self.prep.name, run=self.rec_id)
 
-    def _asking(self, instr: str, sends: str, key: str = "") -> Any:
-        """A card its command raises as it runs (beyond what its run's card approved) says first which script and run
-        asks, what it sends and what its card approved for that setting (key; "": on that instrument): "Approve drive
-        change on smu?" read as a stray change, with nothing of the script (Alex, 2026-12-22)."""
+    def _asking(self, instr: str, sends: str, key: str = "", value: Any = _NO, approved_action: bool = False) -> Any:
+        """A card its command raises as it runs says first which script and run asks, what it sends, what its card
+        approved for that setting (key; "": on that instrument), and why it asks: beyond that, or, for a value inside
+        it (value, as the script sends it) or an action read ahead (approved_action) in a queued run, an alarm on the
+        instrument nobody has said Got it to, as a queue's ranges don't stand then (gate.standing, gate.alarm_open).
+        "Approve drive change on smu?" read as a stray change, with nothing of the script (Alex, 2026-12-22); and an
+        alarm's card said "beyond" of 1 V inside 0 … 1 V (review of 0.3.62): its first line is the phone's notice."""
         approved = []
         for k, allowed in self.grants.items():
             if k == key or not key and k.split(".", 1)[0] == instr:
@@ -3109,10 +3300,20 @@ class ScriptRun:
                     approved.append("%s %s" % (k, allowed.show(self.lab.resolve(k)[1])))
                 except (KeyError, ValueError, TypeError):
                     approved.append(k)
+        inside = approved_action
+        if key in self.grants and value is not _NO:
+            try:
+                inside = self.grants[key].covers(self.lab.resolve(key)[1].coerce(value))
+            except Exception:   # a value the gate refuses: never inside
+                inside = False
+        inst = self.lab.instruments.get(instr)
+        alarm = self.gate.alarm_open(inst) if inside and self.queued and inst is not None else None
         run = "" if self.rehearsal or not self.rec_id else " (run %s)" % self.rec_id
-        return self.gate.asking_for("Script %s asks as it runs" % self.prep.name, "%s%s %s as it runs, beyond what its "
-                                    "run's card approved (%s)" % (self.prep.name, run, sends, ", ".join(approved)
-                                                                  or "nothing for %s" % (key or instr)))
+        said = ", ".join(approved) or "nothing for %s" % (key or instr)
+        why = "which its run's card approved (%s), but %s" % (said, alarm) if alarm else \
+            "beyond what its run's card approved (%s)" % said
+        return self.gate.asking_for("Script %s asks as it runs" % self.prep.name, "%s%s %s as it runs, %s" % (
+            self.prep.name, run, sends, why))
 
     def _value_words(self, name: str, param: str, value: Any) -> str:
         """A value the script sets, in its setting's unit where the lab knows it (9 V), else as it came."""
@@ -3151,10 +3352,16 @@ class ScriptRun:
                 continue
             caught: List[str] = []
             asks = is_query(part, enq)
-            setting, _ = _setter(inst.card, part)   # the setting it sets, when its card says (its card's approval)
+            setting, wire = _setter(inst.card, part)   # the setting it sets, when its card says (its card's approval)
+            value: Any = _NO
+            if setting is not None:
+                try:
+                    value = setting.from_wire(wire)
+                except Exception:   # one the gate can't read either: it asks as beyond
+                    value = _NO
             with self._quiet(), self._patience(inst, msg.get("timeout") if asks else None, part if asks else None), \
                     self._keeping_errors(inst, caught), self._asking(inst.name, "sends %r" % part, "%s.%s" % (
-                        inst.name, setting.name) if setting is not None else ""):
+                        inst.name, setting.name) if setting is not None else "", value):
                 r = self.gate.raw(inst.name, part)
             self._log(instrument=inst.name, command=part, action=r.action, ok=r.ok, message=r.message,
                       reply=r.value if r.action == "read" and isinstance(r.value, str) and len(r.value) < 200
@@ -3313,6 +3520,9 @@ class ScriptRun:
 
     def _columns_named(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         axes, units = msg.get("axes"), msg.get("units")
+        stated = msg.get("analysis")
+        if isinstance(stated, dict):   # what the run is, for its analysis (context.stated): {type, x, signal}
+            self.stated_analysis = {k: str(stated[k]) for k in ("type", "x", "signal") if stated.get(k)}
         if axes is not None:
             self.axes = [str(a) for a in axes]
         if isinstance(units, dict):
@@ -3386,7 +3596,7 @@ class ScriptRun:
         name, param = self._key(msg)
         self._named(name)
         with self._quiet(), self._asking(name, "sets %s.%s to %s" % (name, param, self._value_words(
-                name, param, msg.get("value"))), "%s.%s" % (name, param)):
+                name, param, msg.get("value"))), "%s.%s" % (name, param), msg.get("value")):
             r = self.gate.set(name, param, msg.get("value"), bool(msg.get("wait", True)))
         self._log(instrument=name, key=r.target, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message,
                   **({} if r.ok else {"requested": _plain(msg.get("value"))}))   # value: where it stays
@@ -3404,9 +3614,12 @@ class ScriptRun:
         name, act = self._key(msg)
         inst = self._named(name)
         key = "%s.%s" % (name, act)
-        # an action read ahead is approved with the run, but never while it stops
-        with self._quiet(), self._asking(name, "does %s" % key):
-            r = self.gate.act(name, act, in_plan=key in self.prep.found.actions and not self.stopping)
+        # an action read ahead is approved with the run, but never while it stops, nor under a queue's approval while
+        # its instrument has an alarm nobody has said Got it to (gate.alarm_open)
+        read = key in self.prep.found.actions and not self.stopping
+        covered = read and not (self.queued and self.gate.alarm_open(inst))
+        with self._quiet(), self._asking(name, "does %s" % key, approved_action=read):
+            r = self.gate.act(name, act, in_plan=covered)
         self._log(instrument=name, key=key, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message)
         if not r.ok:
             raise _Refuse(r.message, stop=r.action in STOPS)
@@ -3759,7 +3972,8 @@ class ScriptRun:
         from .sandbox import RUNNER   # run_python's sandbox, whose refusals a fenced run shares (KELVIN_SANDBOX)
         if self.rehearsal:   # its own folder for what Matplotlib keeps, and no bytecode written beside the lab's code
             env.update(KELVIN_REHEARSAL="1", PYTHONDONTWRITEBYTECODE="1", MPLCONFIGDIR=str(run_dir / ".matplotlib"),
-                       KELVIN_SANDBOX=str(RUNNER))
+                       KELVIN_SANDBOX=str(RUNNER), KELVIN_REHEARSE_WRITES=self._real_writes(),
+                       KELVIN_BESIDE=str(self.prep.folder))
         elif self.prep.fenced == "auto":   # a run auto mode approved of one of Kelvin's own scripts: fenced, writing in
             own = self.prep.own              # its kelvin_ folder and the run's; its Python's packages loaded first
             env.update(KELVIN_FENCE="auto", PYTHONDONTWRITEBYTECODE="1", MPLCONFIGDIR=str(run_dir / ".matplotlib"),
@@ -3776,12 +3990,22 @@ class ScriptRun:
         env["PYTHONPATH"] = os.pathsep.join([str(SHIM_DIR)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
         return env
 
+    def _real_writes(self) -> str:
+        """Where the real run of this script may write that a rehearsal's own folder isn't, for the rehearsal to keep
+        such writes in its own folder (kelvin_shim._keep_writes): "*" for one of the lab's scripts, which a person
+        approves unfenced; a kept experiment's fenced run writes only in its run's folder (""); one of Kelvin's own
+        only in its kelvin_ folder, as auto mode's fence lets it."""
+        if self.prep.fenced:
+            return ""
+        if self.prep.own is not None:
+            return str(self.prep.own.folder) if self.prep.own.folder is not None else ""
+        return "*"
+
     def _files_now(self) -> Dict[str, float]:
         """The files in the folder the script runs in (to see what it wrote: its own, or the one above its package),
-        up to a few thousand, run folders left out."""
+        up to a few thousand, run folders left out. A rehearsal's too, which works in a folder of its own: what it
+        wrote there for real, past what it turns aside (a library's own compiled code), it says (rehearse)."""
         out: Dict[str, float] = {}
-        if self.rehearsal:   # it works in a folder of its own, thrown away after
-            return out
         root = self.prep.folder
         own = os.path.normcase(str(self.rec.path)) if self.rec is not None and self.rec.path else None
         end, folders = time.monotonic() + FILES_LOOK_S, 0   # a look of seconds at most, never minutes on a share
@@ -3848,7 +4072,8 @@ class ScriptRun:
         conns: Dict[socket.socket, _Conn] = {}
         out = _Output(output_path)
         job: Optional[_Job] = None
-        approved = gate.preapproved(self.grants)   # what the person approved holds for the whole run
+        # what the person approved holds for the whole run; a queue's approval as the queue's does
+        approved = gate.standing(self.grants) if self.queued else gate.preapproved(self.grants)
         approved.__enter__()
         try:
             proc = None
@@ -4041,6 +4266,8 @@ class ScriptRun:
                     files=files, figures=report.figures, sets=sorted(self.state))   # sets: what the script set
         if self.live_changes:
             meta["live"] = self.live_changes   # each change of a live input while it ran, and whose
+        if getattr(self, "stated_analysis", None):   # its own word on what it is (columns(analysis=...))
+            meta["analysis"] = dict(self.stated_analysis)
         if self.rows and report.columns["axes"] and report.columns["measures"]:
             try:
                 from .analysis import analyze_run, dark, guard_columns, guarding
@@ -4307,17 +4534,20 @@ def rehearsal_problem(prep: Prepared) -> Optional[str]:
 
 def _texts(prep: Prepared) -> Tuple[List[str], List[str]]:
     """The Python a run of this script runs, read as Python reads it (each file's coding line, PEP 263): its own text
-    as it runs, and the lab's own modules it imports beside it (a package's module: every module of its package), as
-    package_files reads them (Python environments left out, a few hundred files at most); one of Kelvin's own: its
+    as it runs, and the lab's own modules it imports beside it, followed all the way (local_imports; a package's
+    module: every module of its package), as package_files reads them (Python environments left out, a few hundred
+    files at most; a compiled module is one Kelvin couldn't read); one of Kelvin's own: its
     own modules, followed all the way (own_script). And what Kelvin couldn't read so, in words."""
     if prep.own is not None:
         return [prep.source] + [t for _, t, _ in prep.own.modules], []
     texts, unread = [prep.source], []
-    package = _package_of(prep.module, prep.home)
-    modules = ([package] if package is not None else []) + _local_modules(prep.path, prep.source, prep.home)
+    modules = _local_modules(prep.path, prep.source, prep.home, _package_of(prep.module, prep.home))
     for m in modules:
         for f in (package_files(m)[0] if m.is_dir() else [m]):
             if _same_path(f, prep.path):
+                continue
+            if f.suffix.lower() != ".py":   # a compiled module beside it: never taken for one that reaches nothing
+                unread.append("it imports %s beside it, compiled, which Kelvin can't read ahead" % f.name)
                 continue
             try:
                 text, why = python_text(f.read_bytes(), f.name, own=False)
@@ -4393,7 +4623,9 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
              since: Optional[int] = None) -> Rehearsal:
     """An experiment run on a simulated copy of the lab (lab.make_twin), as it would run on the lab: every command
     through the twin's gate, which says yes to whatever a person would be asked (and lists it), its waits skipped on the
-    simulated clock, nothing outside the simulated lab, and nothing written beside the script. Kelvin presses Stop on
+    simulated clock, nothing outside the simulated lab, and what its real run writes beside the script kept in its own
+    folder (kelvin_shim._keep_writes); a file in the script's folder written for real all the same (a library's own
+    compiled code, past what that turns aside) is a problem it says, never a clean rehearsal. Kelvin presses Stop on
     it after `seconds`: an experiment that then ends counts as one that ends. ScriptError: it can't be rehearsed (a
     script that doesn't use kelvin.lab may reach what the simulated lab can't stand in for; rehearsal_problem). twin:
     the simulated copy, made by the caller while it holds the lab (making one reads every instrument); else made here.
@@ -4480,14 +4712,39 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
     if person_stopped():   # whatever else it did: what it would have done next is not known, and the person wanted it
         ended = "stopped by a person"   # stopped, so it never counts as a clean rehearsal (auto mode, the queue)
         said = stop_said(real)   # who or what it was, never "a person" for stop_run's or an interlock's
-    for refused in job.bye.get("refused") or []:   # what its process refused, also when the experiment carried on
-        line = "its process refused: %s" % refused
+    refused = [str(r) for r in job.bye.get("refused") or []]
+    if refused:   # the error a refusal raised in it says the same: the refusal, said once (Alex, 2026-12-23)
+        problems = [p for p in problems if not any(r in p for r in refused)]
+    for r in refused:   # what its process refused, also when the experiment carried on, and why: once
+        line = "its process refused: %s (a rehearsal reaches only the simulated lab)" % r
         if line not in problems:
             problems.append(line)
+    if report.files:   # written among the lab's files for real, past what it turns aside: never a clean rehearsal
+        problems.append("it wrote %s in %s's folder for real, in a library's own compiled code, which a rehearsal "
+                        "can't keep in its own folder: %s the simulated lab's data now" % (
+                            ", ".join(report.files[:5]) + (" and %d more" % (len(report.files) - 5)
+                                                           if len(report.files) > 5 else ""),
+                            prep.name, "it holds" if len(report.files) == 1 else "they hold"))
+    problems = [_short_paths(p, prep) for p in problems]   # the script's name, not its folder's whole path, twice
     message = "rehearsal on the simulated lab: %s after %s of lab time, %d commands, %d rows" % (
         said or ENDED[ended], _dur(lab_seconds), len(commands), len(report.rows))
+    kept = [str(f) for f in job.bye.get("elsewhere") or []]
+    if kept:   # the real run writes them; the rehearsal kept them in its own folder (kelvin_shim._keep_writes)
+        message += "; it wrote %s%s, as the real run does (the rehearsal kept %s in its own folder)" % (
+            ", ".join(_short_paths(f, prep) for f in kept[:5]), " and %d more" % (len(kept) - 5) if len(kept) > 5
+            else "", "it" if len(kept) == 1 else "them")
     return Rehearsal(ended in ("by itself", "on Stop") and not problems, ended, message, lab_seconds, problems,
                      [str(r) for r in gate.approver.requests], commands, report.rows, report.columns, said)
+
+
+def _short_paths(text: str, prep: Prepared) -> str:
+    """A rehearsal's words with the script's own folder left out of each path in it (gate_leak_last.csv, beside the
+    script): a queue's card pasted a whole Windows path, twice (Alex, 2026-12-23)."""
+    out = str(text)
+    for folder in {str(prep.folder), str(Path(prep.folder).resolve())}:
+        for sep in ("\\", "/"):
+            out = out.replace(folder.rstrip("\\/") + sep, "")
+    return out
 
 
 def _number(v: Any) -> bool:

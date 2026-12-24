@@ -225,6 +225,9 @@ def draw_chart(s: Slide, geo: Geometry, x0: float, y0: float) -> None:
         s.line(x0 + x, y0 + top + ph, x0 + x, y0 + top + ph + f * 0.4, AXIS, 0.75)
         s.text(x0 + x - f * 3, y0 + top + ph + f * 0.55, f * 6, f * 1.4, [label], f, MUTED, align="ctr", name="Tick")
     s.text(x0 + left, y0 + top + ph + f * 2.0, pw, f * 1.4, [geo.x_label], f, MUTED, align="ctr", name="Axis")
+    if geo.note:   # an axis's quantity too long to draw on it, in full
+        s.text(x0, y0 + top + ph + f * 3.4, left + pw, f * 1.4, [geo.note], f * 0.85, MUTED, shrink=True,
+               name="Axis note")
     for color, dashed, segments in geo.lines:
         s.path([[(x0 + x, y0 + y) for x, y in seg] for seg in segments], color, 1.25 if dashed else 1.6, dashed)
     for color, pts in geo.markers:
@@ -348,10 +351,11 @@ M = 40.0   # slide margin
 def _frame(s: Slide, title: str, sub: str = "", number: int = 0, footer: str = "", kicker: str = "") -> float:
     """A slide's head, in the academic slide skill's look with a short title (user, 2026-11-15): a small kicker (what
     the slide belongs to), the title in navy with a rule under it, a muted line (when the data was taken); the
-    footer says where it comes from. Returns where the content starts."""
+    footer says where it comes from. Returns where the content starts. The kicker keeps names and units as written,
+    never in capitals: 'FA-HBN-07 (GRAPHENE/HBN, 20 NM HBN GATE)' was Adeyemi's FA-hBN-07, 20 nm of hBN."""
     y = 22.0
     if kicker:
-        s.text(M, y, SLIDE_W - 2 * M, 14, [[(kicker.upper(), {"bold": True, "color": ACCENT})]], 10, name="Kicker")
+        s.text(M, y, SLIDE_W - 2 * M, 14, [[(kicker, {"bold": True, "color": ACCENT})]], 10, name="Kicker")
         y += 16
     s.text(M, y, SLIDE_W - 2 * M, 32, [[(title, {"bold": True, "color": NAVY})]], 24, anchor="b", shrink=True,
            name="Title")
@@ -457,11 +461,11 @@ def _by_instrument(drives: List[str]) -> List[str]:
                         lines[5:])
 
 
-def _run_slides(run: RunPart, footer: str, start: int) -> List[Slide]:
+def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[Slide]:
     """A run's slides: each plot with its result beside it (the run's first plot also says what to do next), more
-    plots together, then its conditions."""
+    plots together, then its conditions. apart: what tells it from the deck's other runs of its plan."""
     slides: List[Slide] = []
-    kicker = "  ·  ".join(b for b in (run.plan, run.device, run.badge) if b)
+    kicker = "  ·  ".join(b for b in (run.plan, apart, run.device, run.badge) if b)
     sub = "  ·  ".join(b for b in (measured(run.when, run.duration), "%s points" % run.points,
                                    run.status if run.status != "done" else "") if b)
     src = "Run %s%s" % (run.run_id, "  ·  " + footer if footer else "")
@@ -573,8 +577,10 @@ def _deck(report: Report, brief: int = 0, title: bool = True) -> List[Slide]:
                14, bullet=True, space=5, shrink=True, name="Notes")
         slides.append(s)
 
+    from .result import tell_apart
+    apart = tell_apart(report.runs)
     for run in report.runs:
-        mine = _run_slides(run, footer, len(slides) + 1)
+        mine = _run_slides(run, footer, len(slides) + 1, apart.get(run.run_id, ""))
         slides += mine[:1] if brief else mine
     if brief:
         return slides

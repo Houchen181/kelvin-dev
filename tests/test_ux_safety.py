@@ -565,7 +565,7 @@ def test_only_the_tighter_of_two_guards_on_one_reading_is_shown(lab, make_gate):
     gate, approver = make_gate([False])
     lab.instruments["smu"].device_guards = {"V": [Guard("smu", "I", 2e-9)]}
     text = gate._guard_text(lab.instruments["smu"], lab.instruments["smu"].spec("V"))
-    assert text == "stops if |smu.I| > 1e-09 A", text
+    assert text == "stops if |smu.I| > 1 nA (the lab's guard)", text   # in its unit, and whose (Jordan, F017)
 
 
 def test_a_line_the_duration_leaves_out_is_said_once_with_how_often(lab, make_engine):

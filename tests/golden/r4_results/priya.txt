@@ -1,0 +1,45 @@
+=== scan.pdf
+SCAN REPORT res#G_power_sweep General · # points · started by Kelvin's AI Virtual Lab <day>, <time> (# s)
+SIMULATED DATA Result vna.S# (vna.power = -# dBm) has a peak at frequency = # ± # GHz (the centroid of its
+upper half; # dB above the sweep's edges, # s ), but no Lorentzian, pair of Lorentzians or transmission
+resonator on #^(dB/#) follows its shape: its FWHM and Q would be the shape's, not the points'. From vna.power
+= -# dBm to -# dBm, the vna.S# peak does not change within the errors; noise-limited at -# dBm, -# dBm:
+average more. vna.S# (vna.power = -# dBm): a possible peak at frequency = # ± # GHz (# s , but it holds only
+#% of the curve's variation): average longer, or sweep finer around it, to tell. Issue: vna.S# (vna.power = -#
+dBm): a possible peak at frequency = # ± # GHz (# s , but it holds only #% of the curve's variation): average
+longer, or sweep finer around it, to tell Issue: vna.S# (vna.power = -# dBm): no line stands out of the noise
+(# dB rms): average longer to find one vna.S# (last of #) vs frequency -# -# -# -# -# -# -# vna.S# (last of #)
+(dB) #… frequency (GHz) vna.S# vs frequency (steady) mean noise (rms, point to point) drift (slope) center
+vna.power = -# dBm -# ± # dB # dB (-# ± #)e-# dB/Hz — vna.power = -# dBm -# ± # dB # dB (# ± #)e-# dB/Hz —
+vna.power = -# dBm — — — # ± # GHz vna.power = -# dBm — — — # ± # GHz Conditions Swept vna.power: -# dBm to -#
+dBm, step # dBm Set vna.f_start # GHz; vna.f_stop # GHz; vna.points #; vna.ifbw # kHz; vna.averages #; vna.rf
+on Measured vna.S# vna as found: f_center # GHz, f_span # MHz Also not at safe smu.compliance_I # µA;
+tc.setpoint # K; magnet.rate # T/min Left changed vna.power -# dBm -> -# dBm Approvals and alarms <time> Run
+plan res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI) In the run's folder: run.h# (every
+point, trace and camera frame, every instrument setting at the start and the end, the plan and the fits in
+full (HDF#)).
+=== scan.pptx, slide 1
+SCAN REPORT res#G_power_sweep General · <day>, <time> (# s) · # points · started by Kelvin's AI vna.S#
+(vna.power = -# dBm) has a peak at frequency = # ± # GHz (the centroid of its upper half; # dB above the
+sweep's edges, #σ), but no Lorentzian, pair of Lorentzians or transmission resonator on #^(dB/#) follows its
+shape: its FWHM and Q would be the shape's, not the points'. From vna.power = -# dBm to -# dBm, the vna.S#
+peak does not change within the errors; noise-limited at -# dBm, -# dBm: average more. vna.S# (vna.power = -#
+dBm): a possible peak at frequ… Issue: vna.S# (vna.power = -# dBm): a possible peak at frequency = # ± # GHz
+(#σ, but it holds only #% of the curve's variation): average longer, or sweep finer around it, to tell Issue:
+vna.S# (vna.power = -# dBm): no line stands out of the noise (# dB rms): average longer to find one Virtual
+Lab (simulated instruments) In the run's folder: run.h# (every point, trace and camera frame, every instrument
+setting at the start and the end, the plan and the fits in full (HDF#)).
+=== scan.pptx, slide 2
+res#G_power_sweep vna.S# (last of #) vs frequency Measured <day>, <time> (# s) Run <run>-res#G_power_sweep ·
+Virtual Lab (simulated instruments) # vna.S# (last of #) (dB) -# -# -# -# -# -# -#… frequency (GHz) Result
+vna.S# (vna.power = -# dBm) has a peak at frequency = # ± # GHz (the centroid of its upper half; # dB above
+the sweep's edges, #σ), but no Lorentzian, pair of Lorentzians or transmission resonator on #^(dB/#) follows
+its shape: its FWHM and Q would be the shape's, not the points'. From vna.powe… mean noise (rms, point to
+point) vna.power = -# dBm -# ± # dB # dB vna.power = -# dBm -# ± # dB # dB vna.power = -# dBm — — vna.power =
+-# dBm — —
+=== scan.pptx, slide 3
+res#G_power_sweep Conditions; approvals and alarms Run <run>-res#G_power_sweep · Virtual Lab (simulated
+instruments) # Swept vna.power: -# dBm to -# dBm, step # dBm Set vna.f_start # GHz; vna.f_stop # GHz;
+vna.points #; vna.ifbw # kHz; vna.averages #; vna.rf on Measured vna.S# vna as found: f_center # GHz, f_span #
+MHz Also not at safe smu.compliance_I # µA; tc.setpoint # K; magnet.rate # T/min Left changed vna.power -# dBm
+→ -# dBm <time> Run plan res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI)

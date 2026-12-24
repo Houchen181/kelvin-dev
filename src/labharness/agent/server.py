@@ -489,12 +489,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return guide.search(question, instruments=list(rt.lab.instruments), kit=guide.kit(rt.lab))
 
     @server.tool(annotations=READ, structured_output=False)
-    def lab_status() -> str:
-        """Every instrument's current values, after a line that says what is away from safe now (what reaches the
-        sample, then a field, a temperature or a position by its reading) or that nothing is. * marks each setting away
-        from its safe value, also one that acts on nothing now (a rate, a level whose output is off). An instrument a
-        run (or another change in progress) uses isn't asked meanwhile: its latest values, with how old each is."""
-        return at_most("the lab's instruments", rt.lab_status)
+    def lab_status(detail: bool = False) -> str:
+        """Every instrument's current values, under a first line that says what is away from safe now (what reaches the
+        sample, then a field, a temperature or a position by its reading) or that nothing is; then only the notices that
+        apply now. * marks each setting away from its safe value, also one that acts on nothing now (a rate, a level
+        whose output is off). An instrument a run (or another change in progress) uses isn't asked meanwhile: its
+        latest values, with how old each is. detail=true adds what concerns this computer (programs installed here
+        that Kelvin can drive as instruments) and what the * marks, also when nothing is starred."""
+        return at_most("the lab's instruments", lambda: rt.lab_status(detail=bool(detail)))
 
     @server.tool(annotations=READ, structured_output=False)
     def describe_instrument(instrument: str) -> str:
@@ -808,12 +810,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
         gate (an address outside the lab, a maker's library, ctypes, COM, a program, the network, a device file, code
         it puts together as it runs, an action that drives the sample, a module beside it you didn't write, a module
         from outside its Python's own packages), and you haven't read text from the web for a while (a script's output
-        doesn't count); the card says why not when it asks. The lab's own scripts ask a person each run. Kelvin reads
-        the script first for the
+        doesn't count); the card says why not when it asks. The lab's own scripts ask a person each run (in the
+        queue, once at its start, by their file's sha256, for that queue run). Kelvin reads the script first for the
         drive ranges it uses. params: values for its settings for this
         run, without editing the file ({"VMAX": 2});
         args: its command-line arguments; drives: the range of a drive the script works out as it runs, when you
-        know it ({"smu.V": [0, 5]}), else such a drive is approved within its limits. A refusal, a person's no or
+        know it ({"smu.V": [0, 5]}), else such a drive is approved within the range the script's own settings give
+        (VMAX = 2.0  # top of the sweep, V), or its limits only when nothing in it tells (the card says which); a
+        value beyond it asks again as the script sets it. A refusal, a person's no or
         Stop ends the script (its own finally: still runs), and Kelvin brings what it drove back to safe. Returns
         what it did, its readings as a run (get_run_data, analyze_run), the files it wrote and its last output.
         An experiment (a script that uses Kelvin's own API: from kelvin import lab, action, live, record) reaches the
@@ -1259,21 +1263,22 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "step: cool to 2 K\nset: {tc.T_set: 2}\nstabilize: {read: tc.T, within: 0.02, for: 120, timeout: 7200}\n
         wait: 600", or one of the lab's own scripts as run_script runs it, e.g. "script: sweep.py\nparams: {VMAX:
         2}\nargs: [--fast]" (version: <run id> runs that run's script.py as it ran then; drives: {smu.V: [0, 3]} as
-        run_script's). A script asks a person
-        itself as it starts; the queue's one approval covers its plans and steps. position: 1 = first; default
-        last. note: a line kept with the run."""
+        run_script's). The queue's one approval at its start covers its plans and steps, and its scripts for that
+        queue run: each by its file as it is then (sha256) and its drives' ranges (from its own settings, or
+        drives:); a changed file or more asks again. position: 1 = first; default last. note: a line kept with the
+        run."""
         return rt.queue_add(item, position, note)
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def queue_edit(item: str, text: str, note: Optional[str] = None) -> str:
-        """Replace a waiting or finished queue item (by its number or id) with new plan, step or script text.
-        note: its new note ("" takes it out); left out, the item keeps its note."""
+    def queue_edit(item: Union[int, str], text: str, note: Optional[str] = None) -> str:
+        """Replace a waiting or finished queue item (by its number, 4 or "4", or its id) with new plan, step or script
+        text. note: its new note ("" takes it out); left out, the item keeps its note."""
         return rt.queue_edit(item, text, note=note)
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def queue_change(action: str, item: Optional[str] = None, position: Optional[int] = None,
+    def queue_change(action: str, item: Optional[Union[int, str]] = None, position: Optional[int] = None,
                      name: Optional[str] = None) -> str:
         """Rearrange the queue (the portal's Sequence). action: move (item to position), remove (item), again (put a
         finished item back in line), clear (remove every finished item), skip (item: a waiting one won't run; the
@@ -1285,8 +1290,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
     def queue_start(dry_run: bool = False) -> str:
-        """Start the queue: check every waiting item, ask a person once for every drive range they use, then run
-        them one after another in the background. dry_run: true only rehearses the whole queue in order on the
+        """Start the queue: check every waiting item, ask a person once for every drive range they use (and for its
+        scripts, each by its file's sha256, for this queue run), then run them one after another in the background,
+        unattended. dry_run: true only rehearses the whole queue in order on the
         simulated lab (when the person asks, or to say how long it takes): each item's time, its scripts rehearsed as
         run_script's dry_run rehearses one, what would fail; the queue does not start."""
         return rt.queue_start(dry_run=bool(dry_run))
@@ -1427,11 +1433,19 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "shown in its reports with who kept it and when, with any warning beside its numbers (analyze_run with this "
         "model and accept: true makes the newest such fit the run's result). "
         "model: one of Kelvin's (%s) or your own expression in x, e.g. 'a*exp(-x/tau) + c' (its other names are "
-        "parameters; the run's columns may appear too). x, y: columns or expressions of them (default: the "
+        "parameters; the run's columns may appear too, as instrument.parameter or col(\"name\")). x, y: columns or "
+        "expressions of them (default: the "
         "innermost swept axis and the first reading); a trace column fits one point's trace (row, default the "
         "last). where: a condition on the points; x_range: [low, high]; sigma: each point's error (a column, an "
         "expression or one number, in y's own unit), which weights the fit; start: starting values; fix: values "
-        "held; bounds: {name: [low, high]}. phase: the phase column or trace for resonator (y: its magnitude, dB or linear). "
+        "held; bounds: {name: [low, high]}. phase: the phase column or trace for resonator (the notch, a dip) or "
+        "transmission_resonator (inline, a peak; y: its magnitude, dB or linear): fix line_dB (the line's own "
+        "|S21| without the resonator) for a transmission resonator's Qi and Qc; the photon number comes from the "
+        "run's power and its measurement chain's attenuation_dB (or fix power_dBm, attenuation_dB). each_row: the "
+        "model fitted to every row (a power sweep's traces), a line each, with Qi against the photon number and its "
+        "tls fit (fix T: the sample's temperature, for it). average: the points averaged at each x, per value of the "
+        "other swept axes (a repeated sweep's repeats; several runs, run_id 'a, b'; several columns, y 'a, b'), "
+        "fitted with their standard error as sigma; an average of several runs is not kept (a kept fit is one run's). "
         "x_values and y_values: numbers you give instead of a run's (Hc2 against T from several runs). x_unit, "
         "y_unit: their units; for a run's columns, the units to fit them in (converted: mT asked as T is divided by "
         "1000; an expression has the unit its columns give it, (a + b) / 2 of V columns in V); a unit Kelvin can't "
@@ -1447,10 +1461,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
                 x_range: Optional[List[Optional[float]]] = None, row: Optional[int] = None, phase: str = "",
                 name: str = "", keep: Optional[bool] = None, x_values: Optional[List[float]] = None,
                 y_values: Optional[List[float]] = None, x_unit: str = "", y_unit: str = "",
-                assume_unit: bool = False) -> List[Any]:
+                assume_unit: bool = False, average: bool = False, each_row: bool = False) -> List[Any]:
         try:
             png, text = datatools.fit_run(rt, run_id, model, x, y, where, sigma, start, fix, bounds, x_range, row,
-                                          phase, name, keep, x_values, y_values, x_unit, y_unit, assume_unit)
+                                          phase, name, keep, x_values, y_values, x_unit, y_unit, assume_unit,
+                                          average, each_row)
         except datatools.ToolError as e:
             return ["not fitted: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1460,21 +1475,27 @@ def build_server(rt: LabRuntime) -> MCPServer:
                   y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
                   x_range: Optional[List[Optional[float]]] = None, y_range: Optional[List[Optional[float]]] = None,
                   heat_map: Optional[Dict[str, Any]] = None, formats: Optional[List[str]] = None,
-                  name: str = "", assume_unit: bool = False) -> List[Any]:
+                  name: str = "", assume_unit: bool = False, style: str = "",
+                  width: Optional[Union[str, float]] = None) -> List[Any]:
         """Draw a figure from runs, as asked, and save it (PNG; SVG and PDF too with formats): the picture comes
         back with a caption of its numbers. curves: [{run ('last' or an id), x, y (columns or expressions of them,
         e.g. 'lockin.X / 1e-6'), unit (the unit to show y in: converted from its own, an expression's as its
         columns give it, (a + b) / 2 of V columns in V), where (on a trace: a curve per row it picks), label, group
         ('outer' or a column: one curve per value), errors (a column or expression for error bars), row (a trace's
-        point), fit (a kept fit's name, drawn dashed), style (line, points, both), assume_unit}]. Several curves
+        point), fit (a kept fit's name, drawn dashed), style (line, points, both), assume_unit, average (the mean at
+        each x with its standard error as error bars: a repeated sweep's repeats; several runs, run a list; several
+        columns, y 'a, b')}]. Several curves
         overlay; x_unit converts x (V to mV, Oe to T as μ0H); a label ending in a unit, 'Delay (ps)', is kept as
         given and its axis drawn in that unit; x_log, y_log: log axes; x_range, y_range: [low, high]. A unit Kelvin
         can't tell, or one a values' own can't be shown in (converted by hand), is refused unless assume_unit: true
         draws the values in it as they are. heat_map: {run, x, y, z, where, unit, log}: a value over two swept axes
-        as color."""
+        as color. style (the whole figure's, not a curve's): journal (for a paper: 3.4 in wide, 8 pt black text, no
+        grid, thin lines; PNG at 300 dpi, SVG and PDF), slides (8 x 4.5 in, 16 pt) or default (the screen's);
+        width: single (3.4 in), double (7 in) or inches."""
         try:
             png, text = datatools.plot_runs(rt, curves, title, x_label, y_label, x_unit, y_unit, x_log, y_log,
-                                            x_range, y_range, heat_map, formats, name, assume_unit)
+                                            x_range, y_range, heat_map, formats, name, assume_unit, style,
+                                            width if width is not None else "")
         except datatools.ToolError as e:
             return ["not drawn: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1512,11 +1533,12 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return rt.digest(since)
 
     @server.tool(annotations=ACT, structured_output=False)
-    def rebuild_figure(figure: str) -> List[Any]:
+    def rebuild_figure(figure: str, style: str = "", width: Optional[Union[str, float]] = None) -> List[Any]:
         """Draw a figure Kelvin saved again from the raw data it was drawn from (its record names each run and its
-        seal), after checking every run is still as it was kept. figure: its file name or its record's id."""
+        seal), after checking every run is still as it was kept. figure: its file name or its record's id. style:
+        journal, slides or default, to draw it again for a paper or a talk (width: single, double or inches)."""
         try:
-            png, text = datatools.rebuild_figure(rt, figure)
+            png, text = datatools.rebuild_figure(rt, figure, style, width if width is not None else "")
         except datatools.ToolError as e:
             return [str(e)]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1536,7 +1558,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @cancellable
     def run_python(code: str, runs: Optional[List[str]] = None, timeout_s: float = 60) -> List[Any]:
         """Run Python on runs' data when compute, fit_run and plot_runs can't do it. It runs in a process of its own
-        with Kelvin's packages (numpy, h5py; scipy, lmfit and matplotlib only if installed: the answer says), in a
+        with Kelvin's packages (numpy, h5py and scipy: from scipy.optimize import curve_fit; lmfit and matplotlib
+        only if installed: the answer says), in a
         fresh folder that is the only place it may write. runs: the run ids it may read ('last' by default); in the
         code, runs[id] (or run, the first) gives data[key] (a column, or a trace as points x samples), units, meta,
         x(key) for a trace's x values and fits; plot((x, y, 'label', yerr), ..., title=..., x_label=..., y_label=...,
@@ -1577,7 +1600,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def import_data(paths: str, name: str = "") -> str:
+    def import_data(paths: str, name: str = "", x: str = "", rename: Optional[Dict[str, str]] = None,
+                    analysis: Optional[Dict[str, str]] = None, pair_on: str = "", keep_copy: bool = True) -> str:
         """Make data Kelvin didn't measure into a run, so the run tools work on it (describe_run, get_run_data,
         compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits): another program's tables
         (CSV, TSV, text, Excel .xlsx; dates become seconds, text columns are left out; a long x, y, value table of a
@@ -1587,9 +1611,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         loop's set channel, its outer loop a 2-D scan's slow axis; another file's numeric variables), NumPy's .npy and
         .npz, and TIFF images (a camera frame, or a stack: a point per frame). paths: the files' full paths, ';'
         between several, or a folder of data files (up to 20); files with the same x values go side by side into
-        one run, to compare, normalise or subtract them with compute. name: the run's name. Only numbers are read.
-        Data files a person attaches in the chat are imported as they attach them."""
-        return rt.import_data(paths, name)
+        one run, to compare, normalise or subtract them with compute; files whose clocks start at different times
+        are refused unless pair_on names a column they share (temperature: the others interpolated onto the first's
+        values) or 'time'. name: the run's name. Columns are named by their headers (temperature, r), with the
+        file's name only where two files share one. x: the column to analyse and plot against (a log's clock is
+        replaced by the one column that moves one way through it, and the reply asks when several do); rename:
+        {old: new}, e.g. {"r": "R_A"}; analysis: {type, x}, what the data are ('R(T)', 'time series'...). Each
+        file's SHA-256 and the times its dates say it was measured are kept, with a copy of it beside the run
+        (keep_copy: false for none). Only numbers are read. Data files a person attaches in the chat are imported
+        as they attach them."""
+        return rt.import_data(paths, name, x, rename, analysis, pair_on, keep_copy)
 
     @server.tool(annotations=READ, structured_output=False)
     def describe_run(run_id: str) -> str:

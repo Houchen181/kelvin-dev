@@ -12,11 +12,14 @@ dependencies = ["PyYAML>=5.4"]
 
 [project.optional-dependencies]
 agent = ["mcp>=2.3",           # the MCP server needs Python >= 3.10
-         "numpy>=1.21", "h5py>=3.8"]   # each run's data file, run.h5 (rundata.py), and compute (expr.py)
+         "numpy>=1.21", "h5py>=3.8",   # each run's data file, run.h5 (rundata.py), and compute (expr.py)
+         "scipy>=1.7"]                 # run_python's code (sandbox.py): curve_fit... (Kelvin's own fits need none)
 web = ["mcp>=2.3", "starlette", "uvicorn", "anthropic>=1.15", "openai>=3", "google-genai>=2",
        "cryptography>=3.4",   # a person's API keys, encrypted with their password
        "websockets>=13",      # phones through the Kelvin hub (web/relay.py)
-       "numpy>=1.21", "h5py>=3.8"]   # each run's data file, run.h5 (rundata.py), and compute (expr.py)
+       "numpy>=1.21", "h5py>=3.8",   # each run's data file, run.h5 (rundata.py), and compute (expr.py)
+       "scipy>=1.7"]                 # run_python's code (sandbox.py), as the app brings it
+lmfit = ["lmfit>=1.0"]          # run_python's code uses it when installed (the app doesn't bring it)
 # real instruments (VISA, serial; USB and the local network without vendor drivers) and their manuals
 hardware = ["pyvisa>=1.13", "pyvisa-py>=0.7", "pyserial>=3.5", "pyusb>=1.2", "libusb-package>=1.0", "psutil>=5.9",
             "zeroconf>=0.130", "pypdf[crypto]>=4"]

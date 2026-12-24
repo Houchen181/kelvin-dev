@@ -37,7 +37,7 @@ def test_lightfield_is_named_as_an_instrument_and_takes_lightfield_6s_frames_set
     assert "LightField is installed" not in rt.lab_status()
     monkeypatch.setattr("labharness.lightfield.root", lambda: str(tmp_path / "LightField"))
     monkeypatch.setattr("labharness.agent.runtime.sys.platform", "win32")
-    status = rt.lab_status()
+    status = rt.lab_status(detail=True)   # a program on this computer: only with detail (F110)
     assert "LightField is installed here" in status and "add_instrument with address lightfield://" in status
     assert "card princeton/lightfield" in status
     both = SimpleNamespace(ExperimentSettings=SimpleNamespace(AcquisitionFramesToStore="LF6",

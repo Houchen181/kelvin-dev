@@ -7,7 +7,8 @@ line naming the columns (X_Value for an X column, each channel, Comment), and it
 A file's segments with the same channels become one run, one after another (with a segment column saying which).
 Its x is the X column when the file has one (several, with Multi: they must agree), else X0 + i × Delta_X from the
 segment's header. An absolute time (seconds since 1904, LabVIEW's clock) becomes seconds from the first, and the note
-says when that was. A file LabVIEW wrote without headers is an ordinary table (imports.read_table)."""
+says when that was. The header's Date and Time (else that first time) are when it was measured
+(imports.dated_by_header). A file LabVIEW wrote without headers is an ordinary table (imports.read_table)."""
 from __future__ import annotations
 
 import re
@@ -15,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from ..imports import DataError, Table, key_of, number_of, parse_time, table_from_rows, unit_of
+from ..imports import DataError, Table, dated_by_header, key_of, number_of, parse_time, table_from_rows, unit_of
 
 MARK = "LabVIEW Measurement"
 END = "***End_of_Header***"
@@ -158,15 +159,17 @@ def _table(p: Path, head: Dict[str, List[str]], segments: List[Tuple[Dict[str, L
     notes = []
     absolute = (head.get("Time_Pref") or [""])[0].lower() == "absolute"
     start = next((row[0] for row in data if row[0] is not None), None)
+    first: Optional[datetime] = None   # the first point's time, on LabVIEW's own clock (UTC)
     if absolute and x_unit == "s" and start is not None and start > 1e8:   # seconds since 1904: from the first
-        notes.append("time as seconds from %s UTC" % (LABVIEW_EPOCH + timedelta(seconds=start)).isoformat(
-            sep=" ", timespec="seconds"))
+        first = LABVIEW_EPOCH + timedelta(seconds=start)
+        notes.append("time as seconds from %s UTC" % first.isoformat(sep=" ", timespec="seconds"))
         data = [[None if row[0] is None else row[0] - start] + row[1:] for row in data]
     header = [x_key] + list(channels or []) + (["segment"] if len(segments) > 1 else [])
     table = table_from_rows(key_of(p.stem, "data"), p.name, data, comma=False, header=header,
                             units=[x_unit] + units + [""], prefer=[x_key], grid=False)
     about = []
     when = parse_time(" ".join(x for x in ((head.get("Date") or [""])[0], (head.get("Time") or [""])[0]) if x))
+    dated_by_header(table, when or first)   # when it was measured: its header's date, as other files' own dates
     if when is not None:
         about.append("started %s" % when.isoformat(sep=" ", timespec="seconds"))
     if len(segments) > 1:

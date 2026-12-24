@@ -102,6 +102,10 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
         out += ["", "%s# Calibration" % h, ""] + list(calibration)
     if figures or part.results or part.assessment:
         out += ["", "%s# Results" % h]
+        from .reports.result import run_result   # its key result as every report and the digest give it
+        key = run_result(part).key_result()
+        if key:
+            out += ["", "**Key result.** %s" % key]
         for file, title, caption in figures:
             out += ["", "![%s](%s)" % (title.replace("]", ")"), file), "", "*%s*" % caption.replace("*", "\\*")]
         for t in part.results:

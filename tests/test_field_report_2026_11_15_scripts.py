@@ -90,7 +90,9 @@ def test_a_scripts_outside_port_names_the_laser_behind_it(lab, folder, ports):
     assert "a light source" in line and "Kelvin won't see whether it emits" in line, line
     assert "add_instrument COM11" in line and "find_card" in line and "draft_card" in line, line
     assert "every change to its output asks a person until they have reviewed its limits" in line, line
-    assert "A script can't be rehearsed on the simulated lab, so a person approves each run" in str(request)
+    # who approves it, said once by check_script rather than on each card (F095, 0.3.62): a person, as it did
+    assert "A script can't be rehearsed on the simulated lab, so a person approves each run" in scriptrun.closing(prep)
+    assert scriptrun.SCRIPT_ASKS not in str(request)
 
     # found only as it runs: the person asked then is told the same
     said = scriptrun.outside(lab, "COM11")

@@ -278,7 +278,8 @@ class Library:
         """A plan that starts a run: its entry, made or brought up to date. marks: whose work the run is (its project,
         chat and folder, and the marks of unshared work), which a run from the library keeps. under: the entry it
         runs again (a scan run again with its settings restored first, whose text is the scan's own and more): its
-        runs are that entry's while it is there."""
+        runs are that entry's while it is there. A version a Save replaced that runs again is in the list again, with
+        its run: hidden, its runs were reachable from nowhere."""
         entry_id = under if under and under.startswith("plan-") else plan_id(text)
         with _LOCK:
             found = self._read()
@@ -290,6 +291,7 @@ class Library:
                 "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "text": text, "summary": about}
             if about and not entry.get("summary"):
                 entry["summary"] = about
+            entry.pop("replaced_by", None)
             entry["marks"] = dict(marks or {})
             self._ran(entry, run_id, when)
             found[entry_id] = entry
@@ -400,6 +402,20 @@ class Library:
             self._keep(found)
             self._write(found)
             return entry, new
+
+    def replace(self, old_id: str, new_id: str) -> None:
+        """The scan editor's Save: the scan old_id was edited into new_id under the same name. The old entry stays, with
+        its runs, as the version before (replaced_by), out of the list (library_view); new_id is the one shown. Two
+        entries of one name once stood side by side after a Save (Jordan, F062)."""
+        if old_id == new_id:
+            return
+        with _LOCK:
+            found = self._read()
+            if old_id not in found or new_id not in found:
+                return
+            found[old_id]["replaced_by"] = new_id
+            found[new_id].pop("replaced_by", None)
+            self._write(found)
 
     def rename(self, entry_id: str, name: Any) -> Dict[str, Any]:
         text = plain_name(name)

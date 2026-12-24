@@ -10,15 +10,17 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from . import expr, frames, pulses, techniques
+from . import expr, frames, pulses, techniques, words
 from ._version import __version__
 from .analysis import analyze_run, card_readbacks, dark, guarding as guard_readings
 from .cards import num
 from .chain import derived_readings
 from .conditions import typed
-from .eventlog import EventLog, RunFolderError, RunStore
+from .context import previous_run
+from .eventlog import EventLog, RunFolderError, RunStore, plan_text
 from .forecast import Forecast, action_of, floats, runs
 from .gate import (ApprovalRequest, SafetyGate, SimulationApprover, _dur, applied_by, drive_place, feeds_of, paces,
                    place_of)
@@ -399,6 +401,8 @@ class RunEngine:
             out["guards"] = sorted(guards)
             # what each guards and where it trips (a thermometer under a laser's guard is no gate's leakage)
             out["guarding"] = guard_readings(self.lab, self.drive_values(plan))
+        if getattr(plan, "analysis", None):   # the plan's own word on what the run is (its type, x, signal)
+            out["analysis"] = dict(plan.analysis)
         return out
 
     def coverage(self, plan: Plan, cols: Dict[str, List[Dict[str, str]]], rows: List[Dict[str, Any]],
@@ -597,7 +601,9 @@ class RunEngine:
             for w in axis.with_:
                 check_all(w, "sweep.%s.with" % axis.key)
         for c in plan.sets:
-            check_all(c, "sets")
+            before = len(errors)
+            if check_all(c, "sets") is not None and len(errors) > before:
+                errors[before] += self._sets_note(plan, c)
         for axis in plan.instrument_axes:
             spec = check_all(axis, "sweep")
             st = axis.stabilize
@@ -648,6 +654,40 @@ class RunEngine:
         if not errors:   # a generator it plays, at every value its sweep gives it, before anything plays
             errors += pulses.plan_problems(lab, plan)
         return errors
+
+    def _sets_note(self, plan: Plan, c: Any) -> str:
+        """For a sets: value outside its limits: the loop values that give it, and those that keep it inside, in the
+        loop's own terms. "stage.position -499.3 µm is outside its card's limits [0, 300] mm" named the position, not
+        the delay that made it nor the delays the stage can reach (Kenji, F108). "" where one loop can't tell."""
+        from .cards import si
+        try:
+            inst, spec = self.lab.resolve(c.key)
+            axes = [a for a in plan.axes if a.key in c.names or any(w.key in c.names for w in a.with_)]
+            if len(axes) != 1 or len(c.values) != len(axes[0].values) or not c.values:
+                return ""
+            axis = axes[0]
+            bad = []
+            for i, v in enumerate(c.values):
+                try:
+                    if self.gate._limit_problem(inst, spec, spec.coerce(v)):
+                        bad.append(i)
+                except (TypeError, ValueError):
+                    bad.append(i)
+            if not bad:
+                return ""
+            if axis.kind in ("instrument", "ramp", "technique"):
+                own = self.lab.resolve(axis.key)[1]
+                show = own.show
+            else:
+                show = (lambda v: si(float(v), axis.unit) if isinstance(v, (int, float)) and not isinstance(v, bool)
+                        else str(v))
+            good = [i for i in range(len(c.values)) if i not in set(bad)]
+            from .words import span
+            said = " — %s = %s at %s" % (c.key, c.text, span(axis.values, bad, show, axis.key))
+            return said + ("; %s keeps it within its limits" % span(axis.values, good, show, axis.key) if good
+                           else "; no value of %s keeps it within them" % axis.key)
+        except Exception:   # a refusal is never lost to its note
+            return ""
 
     def _check_ramp(self, axis: Axis, settable: Any, check_value: Any, errors: List[str]) -> None:
         """A ramp sweep's set point, the reading it follows, how close counts as there, and its legs' rates."""
@@ -1346,11 +1386,15 @@ class RunEngine:
                 return self._refuse(plan.name, "refused by %s" % sim.message, sim)
         if items:
             title = "Run plan %s: %s" % (plan.name, self.shape(plan))
-            if sim is not None:
-                title += ", ~%s" % _dur(sim.duration_s) if sim.ok else "; %s" % sim.message
+            if sim is not None and not sim.ok:   # what its dry run met, on a line of its own: a title once carried the
+                # whole abort narrative, 600 characters (Sam, F132)
+                title += "; its dry run stopped early (see below)"
+                items = list(items) + ["Its dry run: %s" % sim.message]
+            elif sim is not None:
+                title += ", ~%s" % _dur(sim.duration_s)
             else:   # no dry run: the forecast's ramps, settling and waits
                 title += forecast.duration()
-            request = ApprovalRequest(title, items)
+            request = ApprovalRequest(title, items, fixes=forecast.fixes())
             pulses.illustrate_plan(request, self.lab, plan)   # a generator it plays: its timing, drawn and exact
             auto, why = self.gate.auto_plan(grants, sim)
             if self.gate.auto and forecast.aborts:   # what its on_abort sets after a failure, judged as a queue's is
@@ -1368,7 +1412,7 @@ class RunEngine:
             if auto:
                 self.gate.auto_approve(request, why)
             elif why:
-                request.items.append("Auto mode does not cover this run: " + "; ".join(why))
+                request.items.append("Auto mode does not cover this run: " + words.reasons(why))
             with self.gate.work_since(since[0]):
                 asked = auto or self.gate.ask(request)
             if not asked:
@@ -1555,6 +1599,15 @@ class RunEngine:
                 return left if left > 0 or done >= plan.points else by_points
             return by_points
 
+        def lab_left(done: int) -> float:
+            """The time left on the lab's own clock (time_left's is the computer's): what a simulated lab whose clock
+            passes at once says, where the computer's reads ~0 s at point 26 of 122 (Tomás, 2026-12-23)."""
+            lab_t = clock.now() - t0
+            by_points = lab_t / done * max(0, plan.points - done) if done else 0.0
+            if expected_s and expected_s > lab_t:
+                return expected_s - lab_t
+            return by_points
+
         # what the sweep changes again: its axes, and the levels a swept switch parks and puts back; a ramp's rate where
         # its legs set their own (a setup's 0.05 T/min, then a leg's 0.5 T/min, was once taken for a level lost)
         swept = {a.key for a in plan.axes if a.kind in ("instrument", "ramp")} | {k for k, _ in plan.swept_settings()}
@@ -1662,7 +1715,7 @@ class RunEngine:
             n += 1
             state["last"] = row
             self._emit(event="point", run_id=rec.run_id, done=n, total=max(plan.points, n), row=row,
-                       eta_s=time_left(n))
+                       eta_s=time_left(n), lab_eta_s=lab_left(n))
             guard(row)   # read with the point (its own readings as taken), so the estimates after it count it
             took.point(clock.now() - began)   # recording it, beyond its readings
             if pace is not None:
@@ -2044,11 +2097,18 @@ class RunEngine:
                 try:   # with how it measured (protocol, guards), what it knew kept the sample dark as it started (an
                     # output off, the chain's excitation at 0, a lock-in's own output at 0) and the device's
                     # measurement chain (readings in ohms)
-                    known = {k: rec.meta[k] for k in ("protocol", "guards", "guarding") if k in rec.meta}
+                    # (and what it played and said it is, and the run of the same readings before it: context.py)
+                    known = {k: rec.meta[k] for k in ("protocol", "guards", "guarding", "played", "analysis")
+                             if k in rec.meta}
                     unlit = dark(gate, cols["axes"] + cols.get("set", []), rec.meta.get("setup"), start,
                                  rec.meta.get("chain"), [m["key"] for m in cols["measures"]])
                     if unlit:
                         known["dark"] = unlit
+                    if rec.path is not None:   # of the same measurement, and work this run's readers may see
+                        before = previous_run(Path(rec.path).parent, rec.run_id, cols["axes"], cols["measures"],
+                                              rec.meta, plan_text(self._as_recorded(plan.source)))
+                        if before:
+                            known["previous"] = before
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])
                     analysis = analyze_run(points, cols["axes"], cols["measures"], dict(meta, **known), derive=derive,
                                            readbacks=card_readbacks(lab, cols["measures"]), moved=cols.get("set"))

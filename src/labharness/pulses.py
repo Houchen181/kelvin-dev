@@ -815,19 +815,33 @@ def _layout(seq: Sequence, title: str = "") -> Tuple[int, int, List[Tuple[Any, .
     ops.append(("line", LEFT, axis_y, LEFT + plot, axis_y, MUTED, 1.0))
     for t, xt in zip(times, xs):
         ops.append(("line", xt, axis_y - 3, xt, axis_y + 3, MUTED, 1.0))
+    # every interval's length under it: one too narrow for its label on the first row goes on a row below, where it
+    # clears the labels beside it, with a tick from its interval down to it. The 157 ns π/2 pulses and a 20 ns gap of an
+    # XY4 had none, though the note says each length is under it (Erik, F060)
+    ends: List[float] = []   # each row's right edge so far
     for (a, b), g, w in zip(zip(xs, xs[1:]), gaps, widths):
-        text = exact(g)
-        if g > 0 and _text_width(text, 10) <= w - 3:
-            ops.append(("text", (a + b) / 2, axis_y + 15, text, 10, MUTED, "middle", False))
-        if not to_scale and g > 0 and g / seq.period * plot > w * 3:   # drawn far shorter than it is: a break
-            mid = (a + b) / 2
+        if g <= 0:
+            continue
+        text, mid = exact(g), (a + b) / 2
+        half = _text_width(text, 10) / 2
+        fits = _text_width(text, 10) <= w - 3
+        row = 0 if fits and (not ends or ends[0] <= mid - half) else next(
+            (k for k in range(1, len(ends)) if ends[k] + 4 <= mid - half), max(1, len(ends)))
+        while len(ends) <= row:
+            ends.append(-1e9)
+        ends[row] = mid + half
+        if row:
+            ops.append(("line", mid, axis_y + 4, mid, axis_y + 6 + 12 * row, MUTED, 0.6))
+        ops.append(("text", mid, axis_y + 15 + 12 * row, text, 10, MUTED, "middle", False))
+        if not to_scale and g / seq.period * plot > w * 3:   # drawn far shorter than it is: a break
             ops.append(("line", mid - 4, axis_y + 4, mid - 1, axis_y - 4, INK, 1.0))
             ops.append(("line", mid + 1, axis_y + 4, mid + 4, axis_y - 4, INK, 1.0))
-    ops.append(("text", LEFT, axis_y + 32, "0", 10, MUTED, "start", False))
-    ops.append(("text", LEFT + plot, axis_y + 32, "period %s" % exact(seq.period), 10, MUTED, "end", False))
+    below = axis_y + 32 + 12 * max(0, len(ends) - 1)
+    ops.append(("text", LEFT, below, "0", 10, MUTED, "start", False))
+    ops.append(("text", LEFT + plot, below, "period %s" % exact(seq.period), 10, MUTED, "end", False))
     note = "to scale" if to_scale else "not to scale: each interval's length is under it"
-    ops.append(("text", LEFT + plot / 2, axis_y + 32, note, 10, MUTED, "middle", False))
-    return WIDTH, axis_y + 42, ops, to_scale
+    ops.append(("text", LEFT + plot / 2, below, note, 10, MUTED, "middle", False))
+    return WIDTH, below + 10, ops, to_scale
 
 
 def _text_width(text: str, size: float) -> float:
@@ -1056,25 +1070,57 @@ def _shown(values: Dict[str, Any]) -> str:
                                   else v) for k, v in values.items())
 
 
+_NUMBER = re.compile(r"(-?\d+(?:\.\d+)?)")
+
+
+def _over(said: List[str]) -> str:
+    """One problem said at many values, once: its numbers that differ between them as the range they take ("the
+    microwave is on 50.5 to 70% of the time, above the lab's 50% limit"); its advice once."""
+    parts = [_NUMBER.split(s) for s in said]
+    if len({len(p) for p in parts}) != 1:
+        return said[0]
+    out = list(parts[0])
+    for k in range(1, len(out), 2):   # the numbers between the words
+        nums = [float(p[k]) for p in parts]
+        if min(nums) != max(nums):
+            lo = min(range(len(nums)), key=nums.__getitem__)
+            hi = max(range(len(nums)), key=nums.__getitem__)
+            out[k] = "%s to %s" % (parts[lo][k], parts[hi][k])
+    return "".join(out)
+
+
 def plan_problems(lab: Any, plan: Any) -> List[str]:
     """What a plan's generators would refuse, at every value its sweep gives them, found before anything plays (a
-    Rabi sweep whose last tau heats the sample once stopped the run there, after half of it had run)."""
+    Rabi sweep whose last tau heats the sample once stopped the run there, after half of it had run). Each problem
+    once, with every value it fails at as the stretch they make (words.span): a duty-cycle refusal named tau = 4.1,
+    4.2, 4.3 and 4.5 µs, none of 4.4 µs or the 55 values from 4.6 µs to 10 µs, and its advice four times (Erik,
+    F058, F098)."""
+    from .words import span
     out: List[str] = []
     for inst, settings, swept in _played(lab, plan):
         lim = limits_of(inst)
-        seen = set()
-        for values in _points(plan, inst.name) if swept else [{}]:
+        points = list(_points(plan, inst.name)) if swept else [{}]
+        groups: Dict[str, Tuple[List[int], List[str]]] = {}
+        for i, values in enumerate(points):
             try:
                 problems = check(_seq_at(inst, settings, values), lim)
             except (KeyError, ValueError) as e:
                 problems = [str(e.args[0] if e.args else e)]
             for p in problems:
-                if p in seen:
-                    continue
-                seen.add(p)
-                out.append("%s%s: %s" % (inst.name, " at " + _shown(values) if values else "", p))
-            if len(out) >= 4:
-                return out
+                idx, said = groups.setdefault(_NUMBER.sub("#", p), ([], []))
+                idx.append(i)
+                said.append(p)
+        keys = sorted({k for pt in points for k in pt})
+        for idx, said in groups.values():
+            if not points[idx[0]]:
+                out.append("%s: %s" % (inst.name, said[0]))
+                continue
+            if len(keys) == 1:   # one time swept: its values, as the stretches that fail
+                where = span([pt.get(keys[0]) for pt in points], idx,
+                             lambda v: exact(float(v)) if isinstance(v, (int, float)) else str(v), keys[0])
+            else:
+                where = span(points, idx, _shown)
+            out.append("%s at %s: %s" % (inst.name, where, _over(said)))
     return out
 
 

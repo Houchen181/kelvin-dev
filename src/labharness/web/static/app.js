@@ -11,7 +11,7 @@
     // elsewhere (another window, a phone, before a reload), until Kelvin reads it: [{text, el, seen}] by chat;
     // cardChat: the chat of each open card that put up its amber dot, by request id (cardClosed)
     live: new Map(), answering: new Set(), unread: new Set(), asking: new Set(), stopping: new Map(), steered: new Map(),
-    cardChat: new Map() };
+    cardChat: new Map(), answeredAt: new Map() };   // answeredAt: cards answered in this window, when (answeredHere)
   Object.defineProperty(S, "streaming", { get: () => !!S.chatId && S.live.has(S.chatId) });   // this chat is answering
   const liveHere = () => S.live.get(S.chatId);
   // the open chat answers now: in this window, or anywhere (another window, a phone, before a reload, Kelvin
@@ -2288,7 +2288,7 @@
     try {
       const r = await api("/api/mount", { body: device ? { project, device } : {} });
       MOUNT.key = "x"; showMounted(r.mounted);
-      if ((r.watches || []).length) toast(r.watches.join(" "));   // the watches made for the sample taken out ended
+      if ((r.watches || []).length) toast(peopleText(r.watches.join(" ")));   // the watches made for the sample taken out ended
     } catch (e) {   // refused (the owner's PIN, a trainee): the select shows what is mounted, as Unlock reads it
       toast(e.message);
       MOUNT.key = "x"; showMounted(PROT.mounted);
@@ -2344,21 +2344,41 @@
     $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + (who && who !== "portal" ? " from " + who : "")
       + ". Drives stay at safe until you unlock.";
   }
-  // Kelvin's lines with each instrument.parameter as the Lab panel names it ("smu.compliance_I 100 µA → 1 nA" is
-  // "smu Compliance 100 µA → 1 nA"): a toast read "Locked. Smu.compliance_I …", a key capitalised
-  function asInPanel(text) {
-    const names = new Map();
+  // Kelvin's lines with each instrument.parameter as people read them (words.py decides the rule and the labels;
+  // this only puts them in): each
+  // instrument.parameter by its label, its key beside it the first time ("smu Compliance (smu.compliance_I) 100 µA → 1
+  // nA", then "smu Compliance"), an ISO time as the clock. seen: keys said in full already (a card's earlier lines).
+  // A toast read "Locked. Smu.compliance_I …", cards and Activity "smu.V: human (portal) has hands on the sample (since
+  // 2026-12-23T10:17:07)" (Jordan, F030)
+  // what goes before a key is matched, not looked behind at: a lookbehind in a regex literal is a parse error in Safari
+  // before 16.4, which then loads none of this file
+  const PEOPLE_KEY = /(^|[^\w.])([A-Za-z_][\w-]*\.[A-Za-z_]\w*)(?![\w(]|\.\w)/g;
+  const PEOPLE_ISO = /\b\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?\b/g;
+  function peopleNames() {
+    const given = S.last && S.last.labels;
+    if (given && typeof given === "object") return given;
+    const names = {};   // before the first look at the lab: as the Lab panel's rows name them
     for (const i of PANEL.instruments || []) {
-      for (const p of [...(i.drives || []), ...(i.settings || []), ...(i.readings || [])]) names.set(i.name + "." + p.name, i.name + " " + p.label);
+      for (const p of [...(i.drives || []), ...(i.settings || []), ...(i.readings || [])]) names[i.name + "." + p.name] = i.name + " " + p.label;
     }
-    return String(text).replace(/\b[A-Za-z_][\w-]*\.[A-Za-z_]\w*\b/g, (k) => names.get(k) || k);
+    return names;
+  }
+  function peopleText(text, seen) {
+    const names = peopleNames(), said = seen || new Set();
+    return String(text == null ? "" : text).replace(PEOPLE_KEY, (m, before, k) => {
+      const name = Object.prototype.hasOwnProperty.call(names, k) ? names[k] : "";
+      if (!name) return m;
+      if (said.has(k)) return before + name;
+      said.add(k);
+      return before + name + " (" + k + ")";
+    }).replace(PEOPLE_ISO, "$1");
   }
   async function handsOn() {   // at once, also while Kelvin works: it stops that work (no dialog on the stop path)
     $("hands-on").disabled = true;
     try {
       const r = await api("/api/hands", { body: { on: true } });
       showHands(r.hands_on);
-      toast("Locked: drives stay at safe until you unlock; " + asInPanel(r.lines.join("; ")));
+      toast("Locked: drives stay at safe until you unlock; " + peopleText(r.lines.join("; ")));
     } catch (e) { toast(e.message); }
     finally { $("hands-on").disabled = false; }
     pollState();
@@ -2374,7 +2394,7 @@
   }
   async function bringToSafe() {   // a person's press is the approval: every instrument to its declared safe values
     $("lab-safe").disabled = true;   // no dialog: a browser can suppress one, and this only ever moves toward safe
-    try { const r = await api("/api/safe", { body: {} }); toast(asInPanel(r.lines.join("; "))); }
+    try { const r = await api("/api/safe", { body: {} }); toast(peopleText(r.lines.join("; "))); }
     catch (e) { toast(e.message); }
     finally { $("lab-safe").disabled = false; }
     pollState();
@@ -2392,11 +2412,35 @@
       showHands(r.hands_on);
       MOUNT.key = "x";
       showMounted(r.mounted);
-      toast("Unlocked." + (r.lines.length ? " " + asInPanel(r.lines.join("; ")) : ""));
+      toast("Unlocked." + (r.lines.length ? " " + peopleText(r.lines.join("; ")) : ""));
     } catch (e) {
       $("hands-msg").textContent = e.message;
       $("hands-unlock").disabled = false;
     }
+    pollState();
+  }
+  // what the last Hands on the sample set to safe, offered back where it stays until a person answers (runtime
+  // restore_offer_view): a toast that faded said the compliance stayed at 1 nA, and the next card's 1 nA stop read as a
+  // leftover (Jordan, F017, F031). Set them back is a person's own set of each, through the gate (a card where it drives
+  // harder); Keep at safe takes the offer away. Nothing is restored by itself
+  function showRestore(offer) {
+    const list = Array.isArray(offer) ? offer : [];
+    $("restore-offer").hidden = !list.length;
+    const said = JSON.stringify(list);
+    if (said === $("restore-offer").dataset.said) return;
+    $("restore-offer").dataset.said = said;
+    // one a Set them back didn't set says why beside it (refused, the lab busy): it stays offered, never dropped unsaid
+    $("restore-lines").replaceChildren(...list.map((o) => h("li", {}, h("b", {}, o.label), " " + o.now + " (was " + o.was + ")",
+      o.said ? h("span", { class: "restore-said" }, ": not set back: " + peopleText(o.said)) : null)));
+    $("restore-go").disabled = $("restore-keep").disabled = false;
+  }
+  async function restoreAnswer(restore) {
+    $("restore-go").disabled = $("restore-keep").disabled = true;
+    try {
+      const r = await api("/api/hands", { body: restore ? { restore: true } : { keep: true } });
+      if (restore) toast(r.restoring && r.restoring.length ? "Asking to set back " + r.restoring.length + (r.restoring.length === 1 ? " setting" : " settings") + ": answer each card in the Lab panel." : (r.lines || []).length ? peopleText(r.lines.join("; ")) : "Nothing left to set back.");
+      else showRestore(r.restore_offer);
+    } catch (e) { toast(e.message); $("restore-go").disabled = $("restore-keep").disabled = false; }
     pollState();
   }
   function pf(label, control) {
@@ -2657,8 +2701,14 @@
   }
 
   // ------------------------------------------------------------------ approvals
-  // a request's points; one of several lines (code to run or save) as it is written, scrolling when long
-  const approvalItem = (i) => h("li", {}, String(i).includes("\n") ? h("pre", { class: "approval-code" }, i) : i);
+  // a request's points as people read them (peopleText: each setting by its label, its key beside it once per card;
+  // the record and what is approved stay as Kelvin wrote them); one of several lines (code to run or save) as it is
+  // written, scrolling when long. plain: as given (a card in another language keeps its own words)
+  const approvalItems = (items, plain) => {
+    const seen = new Set();
+    return (items || []).map((i) => h("li", {}, String(i).includes("\n") ? h("pre", { class: "approval-code" }, i)
+      : plain ? i : peopleText(i, seen)));
+  };
   // a request's pictures (a pulse generator's timing): an SVG shown as an image, which can't run anything; its lines
   // above say the same numbers
   const approvalFigures = (figs) => (figs || []).map((f) => h("figure", { class: "approval-figure" },
@@ -2666,7 +2716,7 @@
     f.caption ? h("figcaption", { class: "muted small" }, f.caption) : null));
   // auto mode approved this without asking: show what ran and why, like an answered request
   function autoApproval(ev) {
-    const text = h("span", {}, ev.title), list = h("ul", {}, ...ev.items.map(approvalItem));
+    const text = h("span", {}, ev.title), list = h("ul", {}, ...approvalItems(ev.items));
     const title = h("div", { class: "approval-title" }, icon("check"), text);
     const el = h("div", { class: "approval done auto", role: "group", "aria-label": ev.title }, title, list,
       ...approvalFigures(ev.figures),
@@ -2694,7 +2744,7 @@
     const english = { title: ev.title, items: ev.items, where: ev.where };
     const put = (c) => {
       parts.title.textContent = c.title;
-      parts.list.replaceChildren(...c.items.map(approvalItem));
+      parts.list.replaceChildren(...approvalItems(c.items, c !== english));
       if (parts.where && c.where) parts.where.textContent = c.where;
     };
     const words = cardWords() || {};
@@ -2755,10 +2805,20 @@
     const yes = h("button", { class: "btn primary", type: "button" }, cardSay("Approve"));
     const no = h("button", { class: "btn", type: "button" }, cardSay("Decline"));
     const actions = h("div", { class: "approval-actions" }, yes, no, count);
-    const text = h("span", {}, ev.title), where = whereTag(ev.where), list = h("ul", {}, ...ev.items.map(approvalItem));
+    // Fix it: what the card found that a person can fix from it ("Switch on smu Output first"). The card is declined,
+    // saying so, and the fix is the person's own set through the gate (a card of its own where it drives harder);
+    // then the run is asked for again, with the lab as it is then (runtime.answer_with_fix). Jordan declined, found
+    // the scan and added Output on themselves (F032)
+    const fixes = (ev.fixes || []).map((label, i) => {
+      const b = h("button", { class: "btn small", type: "button", title: "Declines this card, then asks for this change on its own" }, label);
+      b.addEventListener("click", () => fixIt(i, label));
+      return b;
+    });
+    const fixRow = fixes.length ? h("div", { class: "approval-fixes" }, h("span", { class: "muted small" }, "Fix it:"), ...fixes) : null;
+    const text = h("span", {}, ev.title), where = whereTag(ev.where), list = h("ul", {}, ...approvalItems(ev.items));
     const title = h("div", { class: "approval-title" }, icon("hand"), text, where);
     const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, list,
-      ...approvalFigures(ev.figures), lessonsOf(ev), actions);
+      ...approvalFigures(ev.figures), lessonsOf(ev), fixRow, actions);
     localizeCard(ev, { title: text, list, where });
     // when it declines itself, by the clock: its seconds left as the server said them, from when the card was drawn.
     // Counting ticks drifted after the computer slept (a timer doesn't tick in sleep): a card said minutes were left of a
@@ -2780,6 +2840,7 @@
         clearInterval(timer);
         if (!card.decided) { verdict.textContent = cardSay(text); verdict.className = "verdict " + (good ? "yes" : "no"); }
         actions.replaceChildren(verdict);
+        if (fixRow) fixRow.remove();
         if (!el.classList.contains("done")) foldable(el, title);
         el.classList.add("done");
         card.decided = true;
@@ -2788,12 +2849,30 @@
         refreshTitle();
       },
     };
+    async function fixIt(i, label) {
+      card.choice = false;
+      yes.disabled = no.disabled = true;
+      for (const b of fixes) b.disabled = true;
+      try {
+        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: { fix: i } });
+        card.close("Declined to fix it first", false);
+        answeredHere(ev.id);
+        toast(peopleText(label) + ": asked now, as its own change (a card if it needs your yes). Then run it again.");
+      } catch (e) {
+        if (e.status === 409) { card.close("Already closed", false); answeredHere(ev.id); return; }
+        yes.disabled = no.disabled = false;
+        for (const b of fixes) b.disabled = false;
+        card.choice = undefined;
+        toast(e.message);
+      }
+    }
     async function answer(approve) {
       card.choice = approve;  // the server's "closed" notice can arrive before this request returns
       yes.disabled = no.disabled = true;
       try {
         await api("/api/approvals/" + encodeURIComponent(ev.id), { body: { approve } });
         card.close(approve ? "Approved" : "Declined", approve);
+        answeredHere(ev.id);
       } catch (e) {
         if (e.status === 409) { card.close("Already closed", false); return; }   // answered or closed meanwhile
         // the request is still open (not confirmed by an operator, locked while Claude operates, no connection):
@@ -2808,6 +2887,20 @@
     S.approvals.set(ev.id, card);
     refreshTitle();
     return card;
+  }
+  // a card answered in this window: gone from the lab's state at once (Home's "Approval waiting", the Lab badge, the
+  // Sequence), and a look at the lab now; a poll sent before the answer can't bring it back (readState). After a Decline
+  // the header said "Approval waiting" for five seconds more (Jordan, F064)
+  function answeredHere(id) {
+    S.answeredAt.set(id, Date.now());
+    if (S.last && Array.isArray(S.last.pending) && S.last.pending.some((p) => p.id === id)) {
+      S.last = Object.assign({}, S.last, { pending: S.last.pending.filter((p) => p.id !== id) });
+      const badge = $("lab-badge");
+      badge.textContent = String(S.last.pending.length);
+      badge.hidden = !S.last.pending.length;
+      emit("state", S.last);
+    }
+    pollState();
   }
   // a card closed (answered here or anywhere, declined, timed out): its chat's amber dot goes with that chat's last open
   // card. The poll closes a card answered on a phone or in another window, and the dot stayed until the answer ended
@@ -4341,7 +4434,7 @@
   const TYPED_STOP = /^\s*\/?(?:stop|abort|halt)(?:\s+(?:it|now|everything|all|stop|abort))*\s*[.!]*\s*$/i;
   async function hardStop() {   // with no chat open: the Stop for everything ({}), never a chat_id that names none
     $("input").value = ""; autosize(); updateSend();
-    try { const r = await api("/api/stop", { body: S.chatId ? { chat_id: S.chatId, lab: true } : {}, timeout: 10000 }); toast(r.message || "Stopped."); }
+    try { const r = await api("/api/stop", { body: S.chatId ? { chat_id: S.chatId, lab: true } : {}, timeout: 10000 }); toast(peopleText(r.message || "Stopped.")); }
     catch (e) { toast("Stop didn't reach Kelvin (" + e.message + "): type STOP again."); }
     pollState();
   }
@@ -5452,6 +5545,8 @@
     try { s = await api("/api/state" + (opened.length ? "?fresh=" + encodeURIComponent(opened.join(",")) : ""), { timeout: POLL_MS }); }
     catch (e) { opened.forEach((n) => FRESH.add(n)); reach(false); return; }
     finally { clearTimeout(slow); }
+    // a card answered here after this poll was sent is answered: never back as waiting (answeredHere)
+    if (s && Array.isArray(s.pending)) s.pending = s.pending.filter((p) => !(S.answeredAt.get(p.id) >= sent));
     reach(true);
     part("the state line", () => {
       $("agent-state").textContent = s.busy ? String(s.busy).charAt(0).toUpperCase() + String(s.busy).slice(1) : "Idle";
@@ -5469,8 +5564,8 @@
         PANEL.eventsShown = said;
         $("lab-events").replaceChildren(...lines.map((e) => {
           const m = e.text.match(/^(\d\d:\d\d:\d\d)\s+(.*)$/);
-          const who = e.user ? e.user + ": " : "";
-          return m ? h("li", {}, h("time", {}, m[1]), h("span", {}, who + m[2])) : h("li", {}, who + e.text);
+          const who = e.user ? e.user + ": " : "";   // each line one decision, its settings by their labels
+          return m ? h("li", {}, h("time", {}, m[1]), h("span", {}, who + peopleText(m[2]))) : h("li", {}, who + peopleText(e.text));
         }));
         const newest = lines.length && String(lines[0].text).match(/^(\d\d:\d\d)/);   // newest first: its time on the head
         $("activity-summary").textContent = newest ? newest[1] : "";
@@ -5564,7 +5659,7 @@
     });
     part("the queue", () => { queueFromState(s.queue); });
     part("the mounted device", () => { showMounted(s.mounted); });
-    part("hands on the sample", () => { showHands(s.hands_on); });
+    part("hands on the sample", () => { showHands(s.hands_on); showRestore(s.restore_offer); });
     PROT.busy = s.busy;
     S.last = s;
     part("the panes", () => { emit("state", s); });
@@ -5575,7 +5670,7 @@
       const b = h("button", { class: "btn small" + (primary ? " primary" : ""), type: "button", "data-k": action }, label);
       b.addEventListener("click", async () => {   // waits until the lab's state is back (the card may then be gone)
         b.disabled = true;
-        try { const r = await api("/api/incident", { body: { action } }); if (r.lines) toast(r.lines.join("; ")); }
+        try { const r = await api("/api/incident", { body: { action } }); if (r.lines) toast(peopleText(r.lines.join("; "))); }
         catch (e) { toast(e.message); }
         await pollState();
         b.disabled = false;
@@ -5584,10 +5679,10 @@
     };
     const stop = i.kind === "stop";   // after a person's Stop: what it left on, and Bring to safe
     const on = (stop || i.outputs.length) && !i.safe.length;
-    const at = i.at ? " at " + String(i.at).slice(11, 16) : "";
+    const at = i.at ? " at " + String(i.at).slice(11, 16) : "", seen = new Set();   // each key in full once
     return h("div", { class: "alert incident" }, icon("warn"), h("div", { class: "alert-body" },
       h("b", {}, stop ? "Stopped" + at + ". Check what it left on:" : "Kelvin restarted" + at + ". Check the lab before you go on:"),
-      ...i.lines.map((l) => h("span", {}, l))),
+      ...i.lines.map((l) => h("span", {}, peopleText(l, seen)))),
       on ? act(stop ? "Bring to safe" : "Bring the outputs to safe", "safe", true) : null, act("Dismiss", "dismiss", false));
   }
   const hhmm = (t) => (t ? new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
@@ -5615,7 +5710,7 @@
     const b = h("button", { class: "btn small primary", type: "button", "data-k": "clear-bus" }, "Clear the bus");
     b.addEventListener("click", async () => {
       b.disabled = true;
-      try { const r = await api("/api/bus/clear", { body: { bus: a.bus } }); if (r.said) toast(r.said); }
+      try { const r = await api("/api/bus/clear", { body: { bus: a.bus } }); if (r.said) toast(peopleText(r.said)); }
       catch (e) { toast(e.message); }
       await pollState();
       b.disabled = false;
@@ -7052,7 +7147,7 @@
   // its gate and its approval. What the editor doesn't show as fields is kept as written, read-only. A scan waiting in
   // the queue (its Edit) is "Queue item #n" (item: its id): Save puts it back into that item, which the queue checks
   // again; Save as scan keeps it in the library instead (lib: the entry its runs are noted under, edited from).
-  const ED = { open: false, id: null, item: null, lib: null, from: "", parts: null, base: "", units: new Map(),
+  const ED = { open: false, id: null, item: null, lib: null, from: "", parts: null, base: "", baseText: "", units: new Map(),
                setKeys: new Set(), readKeys: new Set(), check: null, timer: 0, gen: 0, busy: false, asking: null,
                insts: new Map(), unitOf: new Map(),   // the lab's instruments for the menus; each key's unit
                vars: new WeakSet(),   // the loops stepping a variable (a name of their own), named or not yet
@@ -7089,7 +7184,8 @@
     ED.from = d.edited_from || "";
     ED.parts = d.parts;
     ED.base = JSON.stringify(d.parts);
-    ED.check = d.check;
+    ED.check = d.check ? Object.assign(d.check, { sent: ED.base }) : d.check;   // the check of these very parts
+    ED.baseText = d.check && d.check.loads ? d.check.text || "" : "";
     edInstruments(d.lab || { set: [], read: [], instruments: [] });
     ED.vars = new WeakSet();
     ED.focus = null;
@@ -7097,6 +7193,7 @@
     if (fresh) {   // a new scan starts with its first loop, to choose what it changes
       ED.parts.loops.push(blankLoop());
       ED.base = JSON.stringify(ED.parts);
+      ED.baseText = "";
     }
     edPlan(false);
     edSay("");
@@ -7105,7 +7202,15 @@
     $("ed-name").focus();
     if (fresh) edCheck();
   }
-  const edDirty = () => !!ED.parts && JSON.stringify(ED.parts) !== ED.base;
+  // changed since it was opened or saved: its parts differ, and the plan they make (the last check's, of these very
+  // parts) differs from the one saved. "Save your changes to first IV?" came with no edit made (Jordan, F062)
+  const edDirty = () => {
+    if (!ED.parts) return false;
+    const now = JSON.stringify(ED.parts);
+    if (now === ED.base) return false;
+    const c = ED.check;
+    return !(ED.baseText && c && c.sent === now && c.loads && c.text === ED.baseText);
+  };
   // an instrument renamed in the Lab panel: the scan open here says it by its new name (and that is no change of the
   // person's), its menus as the lab is now
   async function edRenamed(from, to) {
@@ -7223,9 +7328,16 @@
     const n = queueItems().findIndex((i) => i.id === ED.item) + 1;
     $("ed-title").textContent = ED.item ? "Queue item " + (n ? "#" + n : "(removed)") : ED.id ? "Edit scan" : "New scan";
     $("ed-queue").hidden = $("ed-run").hidden = !!ED.item;
-    $("ed-save-as").hidden = !ED.item;
+    // Save keeps the changes under the scan's own name (the version before stays, with its runs, out of the list);
+    // Save as… asks for a name and keeps both. Save once made a second "first IV" beside the first (Jordan, F062)
+    $("ed-save-as").hidden = !ED.item && !ED.id;
+    $("ed-save-as").textContent = ED.item ? "Save as scan…" : "Save as…";
+    $("ed-save-as").title = ED.item ? "A new scan in your library, named as you say; the queue item stays as it was"
+      : "A new scan in your library, named as you say; this one stays as it is";
     $("ed-save").classList.toggle("primary", !!ED.item);
-    $("ed-save").title = ED.item ? "Back into the queue" + (n ? " as #" + n : "") : "A new scan in your library; the one it came from stays";
+    $("ed-save").title = ED.item ? "Back into the queue" + (n ? " as #" + n : "")
+      : ED.id ? "Keeps your changes under this scan's name; the version before stays with its runs"
+      : "Keeps it in your library";
   }
   function renderEditor() {
     const p = ED.parts, fixed = new Set(p.fixed || []);
@@ -7659,13 +7771,32 @@
     if (ED.asking) ED.asking.abort();
     const asking = ED.asking = new AbortController();
     const seen = (Array.isArray(ED.parts.loops) ? ED.parts.loops : []).map(edBoxes);   // the boxes it checks
+    const rows = edRowsSeen(), sent = JSON.stringify(ED.parts);   // and the Setup, At the end and Computed rows
     let c;
     try { c = await api("/api/library", { body: { op: "check", parts: ED.parts, editor: ED.key }, signal: asking.signal }); }
     catch (e) { c = asking.signal.aborted ? null : { loads: false, problems: [e.message] }; }
     if (gen !== ED.gen || !ED.parts || !c || c.superseded) return;
     ED.asking = null;
-    ED.check = Object.assign(c, { seen });
+    ED.check = Object.assign(c, { seen, rows, sent });
     renderEdCheck();
+  }
+  // each Setup, At the end and Computed row's key and value as a check was asked: a line about a row typed into since
+  // is not shown until the next check answers. "1 uA" typed in a Setup row stood beside "setup: compliance_I needs a
+  // number in A" (the empty row's check) and a plan text with null, as loop boxes once did (Jordan, F065)
+  function edRowsSeen() {
+    const out = {};
+    for (const which of ["setup", "after", "sets"]) {
+      out[which] = (Array.isArray(ED.parts[which]) ? ED.parts[which] : []).map((r) => JSON.stringify([r.key, r.value]));
+    }
+    return out;
+  }
+  function edRowStill(problem, rows) {
+    if (!rows) return true;
+    const m = String(problem).match(/^(setup|after|sets)(?::\s|\.)(\S+?)[:\s]/);
+    if (!m) return true;
+    const now = Array.isArray(ED.parts[m[1]]) ? ED.parts[m[1]] : [];
+    const named = (key) => key === m[2] || String(key || "").split(".").pop() === m[2];
+    return now.every((r, i) => !named(r.key) || JSON.stringify([r.key, r.value]) === (rows[m[1]] || [])[i]);
   }
   // a value not given yet is Python's None to Kelvin ("setup: output needs on/off, got None"): never shown, in the
   // check's lines or in what Run, Add to sequence or Save were refused for ("not added: setup: …, got None")
@@ -7729,7 +7860,7 @@
       const problem = edPlain(said);
       const at = loopOf(problem, loops);
       const card = at >= 0 ? String(at) : /^time[:.]/.test(problem) && $("ed-loops").querySelector('[data-i="time"]') ? "time" : null;
-      if (card === null) { rest.push(problem); continue; }
+      if (card === null) { if (edRowStill(problem, c.rows)) rest.push(problem); continue; }
       if (!mine.has(card)) mine.set(card, []);
       mine.get(card).push(problem.replace(/^loop \d+: choose what it steps \(instrument\.parameter\)$/, "Choose what it changes.")
         .replace(/^loop \d+: /, ""));
@@ -7750,6 +7881,8 @@
       if (count && loop && li.dataset.i !== "time") count.textContent = loopCount(loop);
     }
     $("ed-plan-text").textContent = c.text || "";
+    // the plan text is the last check's: until the next answers, it says it is being checked again
+    $("ed-plan-text").classList.toggle("stale", !!c.sent && c.sent !== JSON.stringify(ED.parts));
     $("ed-copy").disabled = !c.text;   // nothing to copy until the scan makes a plan
     edButtons();
   }
@@ -7762,7 +7895,7 @@
     $("ed-revert").disabled = busy || !dirty;
   }
   function edSay(text, bad) {
-    $("ed-msg").textContent = edPlain(text);
+    $("ed-msg").textContent = peopleText(edPlain(text));
     $("ed-msg").classList.toggle("bad", !!bad);
   }
   // the scan the editor now edits: the entry it was saved as (the one it came from stays in the library; a queue item
@@ -7772,18 +7905,28 @@
     ED.item = ED.lib = null;
     ED.from = entry.edited_from && !entry.named ? entry.edited_from : "";
     ED.base = sent;   // what was typed meanwhile is still a change
+    // the plan it makes, as saved: parts that make the same plan are no change (edDirty)
+    ED.baseText = ED.check && ED.check.sent === sent ? ED.check.text || "" : "";
     edTitle();
     $("ed-from").textContent = ED.from ? "edited from " + ED.from : "";
     if (library) { SCANS.data = library; SCANS.fresh = entry.id; renderScans(); }
     edButtons();
   }
   // Save: a queued scan back into its item (its plan's text from Kelvin, op text, then the queue's edit, which checks it
-  // as it checks any change); else, and Save as scan, a new scan in the library, edited from the one it came from
+  // as it checks any change); else the changes under the scan's own name, the version before kept with its runs out of
+  // the list. Save as… (asScan): a new scan named as the person says, the one it came from staying as it is
   async function edSave(asScan) {
     clearTimeout(ED.timer);
+    let name = null;
+    if (asScan) {
+      const was = String(ED.parts.name || "scan");
+      name = ((await Kelvin.askText("Save as a new scan", { value: was + " (2)", ok: "Save", placeholder: "Its name" })) || "").trim();
+      if (!name) return;
+    }
     ED.busy = true;
     edButtons();
     try {
+      if (name) { ED.parts.name = name; $("ed-name").value = name; }
       const sent = JSON.stringify(ED.parts);
       if (ED.item && !asScan) {
         const { text } = await api("/api/library", { body: { op: "text", parts: ED.parts } });
@@ -7793,9 +7936,9 @@
         edSay("Saved to the queue.");
       } else {
         const from = ED.item ? ED.lib : ED.id;
-        const r = await api("/api/library", { body: { op: "save", parts: ED.parts, from } });
+        const r = await api("/api/library", { body: Object.assign({ op: "save", parts: ED.parts, from }, asScan ? { as_new: true } : {}) });
         edSaved(r.entry, r.library, sent);
-        edSay(r.new ? "Saved." : "Already in your scans.");
+        edSay(r.new ? (asScan ? "Saved as " + r.entry.name + "." : "Saved.") : "Already in your scans.");
       }
     } catch (e) { edSay(e.message, true); }
     ED.busy = false;
@@ -10876,8 +11019,15 @@
     zoom: pageZoom, askYes, askText, fitTiers,   // the fit's contract (the page size, the in-page question)
   };
 
+  // the key read once as the page loads: one added to the address after (pasted onto the no-key page) loads it with
+  // that key; the page kept saying "Open your Kelvin link" until a full reload (Jordan, F063)
+  function keyLater() {
+    window.addEventListener("hashchange", () => {
+      if (location.hash.length > 1 && decodeURIComponent(location.hash.slice(1)) !== token) location.reload();
+    });
+  }
   async function init() {
-    if (!token) { $("nokey").hidden = false; return; }
+    if (!token) { $("nokey").hidden = false; keyLater(); return; }
     let session = null;
     try { session = await api("/api/session"); } catch (e) { /* the bootstrap below says what is wrong */ }
     if (session && session.accounts_on && !session.user) { showSignIn(session); return; }
@@ -10885,6 +11035,7 @@
     try { boot = await api("/api/bootstrap"); } catch (e) {
       $("nokey").hidden = false;
       $("nokey").querySelector("p").textContent = "Kelvin did not accept this link (" + e.message + "). Open the link Kelvin printed when it started.";
+      keyLater();
       return;
     }
     $("app").hidden = false;
@@ -11052,6 +11203,8 @@
     $("protect-clear").addEventListener("click", () => saveProtection(true));
     $("hands-on").addEventListener("click", handsOn);
     $("lab-safe").addEventListener("click", bringToSafe);
+    $("restore-go").addEventListener("click", () => restoreAnswer(true));
+    $("restore-keep").addEventListener("click", () => restoreAnswer(false));
     $("hands-done").addEventListener("click", openUnlock);
     $("wake-cancel").addEventListener("click", async () => {
       if (!S.chatId) return;

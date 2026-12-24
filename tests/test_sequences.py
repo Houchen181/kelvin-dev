@@ -177,12 +177,14 @@ def test_a_4_ns_pulse_shows_in_the_drawing():
     assert svg.startswith("<svg") and svg.rstrip().endswith("</svg>") and "<title>Timing of rabi" in svg
     mw = rects(svg, pulses.MW_COLORS[0])
     assert len(mw) == 1 and mw[0][1] >= 5                                  # at least a few pixels wide
-    assert "not to scale" in svg and ">4 ns<" not in svg and ">1 ms<" in svg   # each interval's length under it
+    # each interval's length under it, the narrowest's too (Erik, F060, 0.3.62: its 4 ns had none)
+    assert "not to scale" in svg and ">4 ns<" in svg and ">1 ms<" in svg
     assert pulses.lines(seq)[1] == "mw: 0 → 4 ns"                          # and exactly, in words
     cw = pulses.svg(pulses.build("cw", {"t_laser": 2e-6}))
     assert "to scale" in cw and "not to scale" not in cw
     data = pulses.png(seq)
-    assert data[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", data[16:24]) == (pulses.WIDTH, 192)
+    height = int(re.search(r'<svg [^>]*height="(\d+)"', svg).group(1))     # the page grows with its rows of lengths
+    assert data[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", data[16:24]) == (pulses.WIDTH, height)
     assert "→" in pulses.caption(seq) and "<script" not in svg
 
 
@@ -275,7 +277,9 @@ def test_a_sweep_that_would_heat_is_refused_before_anything_plays():
     approver = ScriptedApprover([])                                        # nobody is even asked
     r = RunEngine(SafetyGate(lab, approver)).run(RABI % "2.0e-5")
     assert r.status == "refused", r.message
-    assert "pg at tau = 4.5 µs: the microwave is on 53%" in r.message      # the first value that would
+    # the first value that would, and every one from there on, said as the stretch it is (Erik, F058, 0.3.62)
+    assert "pg at tau = 4.5 µs to 20 µs (32 of the 41 values, every one from 4.5 µs on): the microwave is on 53 to " \
+           "83% of the time" in r.message, r.message
     assert approver.requests == [] and lab.read("pg", "running") is False and lab.read("laser", "emission") is False
 
 

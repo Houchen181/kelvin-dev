@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
-from . import protection, pulses
+from . import protection, pulses, words
 from .cards import ParamSpec, num, si_parts
 from .eventlog import EventLog
 from .instrument import Busy, Instrument, unstoppable
@@ -58,6 +58,10 @@ class ApprovalRequest:
     # pictures the card shows beside its lines, each {"svg": an SVG document, "caption": its numbers in words}: a
     # pulse generator's timing (pulses.illustrate). The lines say everything the pictures do
     figures: List[Dict[str, str]] = field(default_factory=list)
+    # what the card found that a person can fix from it, each {label, key, value}: "Switch smu Output on" for an output
+    # its run doesn't switch on (forecast.Forecast.fixes). A fix declines the card first and is then the person's own
+    # set, through the gate like any other (LabRuntime.answer_with_fix); never part of what the card approves
+    fixes: List[Dict[str, Any]] = field(default_factory=list)
 
     def __str__(self) -> str:
         return "\n".join([self.title] + ["  - " + i for i in self.items])
@@ -66,6 +70,8 @@ class ApprovalRequest:
 # cards whose title says what they ask ("Run plan x: 41 points, ~20.8 min", "Let leak_check.py start python.exe -I
 # ...?"): their items are its conditions, or say it again
 SAYS_ITSELF = ("Run plan ", "Run script ", "Run the queue", "Let ")
+# why a change went ahead unasked inside a project's envelope, in words a newcomer reads
+ENVELOPE_SAID = "inside the project envelope: the ranges this project lets go ahead without asking"
 DRIVE_CHANGE = "Approve drive change"
 
 
@@ -1455,7 +1461,7 @@ class SafetyGate:
             if not unsure and not frozen and not opened and inst.trust == "envelope" and self.envelope and all(
                     self.envelope.covers(key, v) and not self._applied_outside(inst, spec, v) for v in away):
                 if forecast is not None:
-                    lines.append((False, "; ".join(shown(inst, spec, current, values, "inside the project envelope")
+                    lines.append((False, "; ".join(shown(inst, spec, current, values, ENVELOPE_SAID)   # as a set's
                                                    + held(key))))
                 continue
             grants[key] = Allowed.of(spec, values)
@@ -1879,8 +1885,8 @@ class SafetyGate:
         hands = getattr(self.lab, "hands_on", None)
         if not hands:
             return None
-        return ("%s: %s has hands on the sample (since %s), so every drive stays at safe until a person unlocks it "
-                "in the Lab panel" % (what, hands.get("by") or "someone", hands.get("since") or "now"))
+        return ("%s: %s, so every drive stays at safe until a person unlocks it in the Lab panel"
+                % (what, words.hands_held(hands)))
 
     def _held_still(self, inst: Instrument, what: str) -> Optional[str]:
         """While a person has their hands on the sample, nothing on an instrument that moves the sample or the optics
@@ -1889,8 +1895,8 @@ class SafetyGate:
         hands = getattr(self.lab, "hands_on", None)
         if not hands or not protection.holds_position(inst.card):
             return None
-        return ("%s: %s has hands on the sample (since %s), so nothing on %s moves until a person unlocks it in the "
-                "Lab panel" % (what, hands.get("by") or "someone", hands.get("since") or "now", inst.name))
+        return ("%s: %s, so nothing on %s moves until a person unlocks it in the Lab panel"
+                % (what, words.hands_held(hands), inst.name))
 
     def _no_rate(self, inst: Instrument, spec: ParamSpec, rate: Any = None) -> Optional[str]:
         """A set point the instrument moves to at its own rate can't move while that rate is zero: said now, not after
@@ -2086,7 +2092,8 @@ class SafetyGate:
         if standing is not None and standing.covers(target):
             return "queue approval"
         if envelope and not self._applied_outside(inst, spec, target):
-            return "inside the project envelope"   # a bare "(envelope)" meant nothing to a beginner
+            # a bare "(envelope)" meant nothing to a beginner, nor did "project envelope" alone (Mei, F113)
+            return ENVELOPE_SAID
         return None
 
     def _applied_outside(self, inst: Instrument, spec: ParamSpec, target: Any) -> List[Tuple[str, ParamSpec, Any]]:
@@ -2305,23 +2312,33 @@ class SafetyGate:
         tightest: Dict[str, float] = {}   # a lab's and a mounted device's guard on one reading: only the tighter trips
         for g in inst.guards(spec.name):
             tightest[g.key] = min(tightest.get(g.key, math.inf), g.max_abs)
+        lab_own = [id(g) for g in inst.config.guards.get(spec.name, [])]
         for g in inst.guards(spec.name):
             if g.max_abs > tightest[g.key]:
                 continue
             gspec = self.lab.instruments[g.instr].spec(g.param)
-            text = "|%s| > %s%s" % (g.key, num(g.max_abs), " " + gspec.unit if gspec.unit else "")
+            # its limit in its unit (1 nA, never 1e-09 A), and whose it is: a stop at 1 nA beside a compliance raised to
+            # 1 µA read as a leftover of Hands on the sample's 1 nA (Jordan, F017)
+            text = "|%s| > %s" % (g.key, gspec.show(g.max_abs))
             if text in parts or any(p.startswith(text + " (") for p in parts):
                 continue
+            notes = ["the lab's guard" if id(g) in lab_own else "the mounted device's guard"]
+            lkey = "%s.%s" % (inst.name, spec.current_limit) if spec.current_limit else ""
+            lspec = inst.card.params.get(spec.current_limit or "")
+            holds = lspec is not None and g.instr == inst.name and bool(lspec.unit) and lspec.unit == gspec.unit
+            above = [v for v in (sets or {}).get(lkey, []) if isinstance(v, (int, float)) and not isinstance(v, bool)
+                     and v > g.max_abs] if holds else []
+            if above:   # the run's compliance above the guard: the guard, not the compliance, ends it
+                notes.append("%s %s is above it, so the guard stops the run first" % (lkey, lspec.show(max(above))))
             if now:
                 try:
                     val = self.lab.read(g.instr, g.param)
                 except Exception:
                     val = None
                 if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
-                    text += " (now %s%s)" % (gspec.show(val), ", past it" if abs(val) > g.max_abs else "")
-            parts.append(text)
+                    notes.append("now %s%s" % (gspec.show(val), ", past it" if abs(val) > g.max_abs else ""))
+            parts.append("%s (%s)" % (text, ", ".join(notes)))   # never "; ", which parts a card's line
             if now or sets:
-                lkey = "%s.%s" % (inst.name, spec.current_limit) if spec.current_limit else ""
                 levels = [v for v in (sets or {}).get(lkey, []) if isinstance(v, (int, float))
                           and not isinstance(v, bool)]
                 clip = self._clip_limit(inst, spec, g, min(levels) if levels else None)
@@ -3437,7 +3454,7 @@ class SafetyGate:
         hands = getattr(self.lab, "hands_on", None)
         if not hands or not inst.card.drives:
             return None
-        who = "%s has hands on the sample (since %s)" % (hands.get("by") or "someone", hands.get("since") or "now")
+        who = words.hands_held(hands)
         if protection.applies_to_sample(inst.card):
             why = "so every drive of %s stays at safe, and a reset could set one away from it (to its power-on value)" \
                 % inst.name

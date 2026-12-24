@@ -626,15 +626,25 @@ def test_a_rehearsal_loads_no_native_library(lab, folder):
     r = scriptrun.rehearse(lab, prepared(lab, folder, "native.py"))
     # refused as ctypes loads it, or as the experiment does (ctypes' own import loads kernel32 on Windows: refused
     # there, it fails as AttributeError); either way the process says what it refused
-    assert not r.ok and "its process refused: ctypes.dlopen" in r.problems, r.problems
+    assert not r.ok and any(p.startswith("its process refused: ctypes.dlopen") for p in r.problems), r.problems
 
 
 def test_a_rehearsal_writes_only_in_its_own_folder(lab, folder, tmp_path):
+    """What the real run writes, a person's approval letting it write anywhere, the rehearsal writes in its own folder
+    instead and says so (F025, 0.3.62): never outside it. A kept experiment's fenced run writes nowhere else, so its
+    rehearsal refuses such a write, as its real run would."""
     outside = tmp_path / "outside.txt"
     write(folder, "wr.py", "from kelvin import lab\nopen(%r, 'w').write('x')\n" % str(outside))
-    r = scriptrun.rehearse(lab, prepared(lab, folder, "wr.py"))
+    prep = prepared(lab, folder, "wr.py")
+    r = scriptrun.rehearse(lab, prep)
+    assert r.ok and not outside.exists(), r.problems
+    assert "it wrote %s, as the real run does (the rehearsal kept it in its own folder)" % outside in r.message, \
+        r.message
+    prep.fenced = True   # a kept experiment's: its real run is fenced too
+    r = scriptrun.rehearse(lab, prep)
     assert not r.ok and not outside.exists()
-    assert any("a rehearsal reaches only the simulated lab" in p for p in r.problems), r.problems
+    assert any("a rehearsal reaches only the simulated lab" in p or "outside its own folders" in p
+               for p in r.problems), r.problems
 
 
 @pytest.mark.parametrize("line, said", [

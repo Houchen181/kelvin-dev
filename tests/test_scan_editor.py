@@ -318,9 +318,13 @@ def test_an_edited_scan_is_a_new_entry_and_the_old_one_stays(ran):
     assert saved["new"] and new["id"] != entry["id"] and new["name"] == "gate_sweep"
     assert new["edited_from"] == "gate_sweep" and new["source"] == "you" and new["marks"] == marks
     assert new["count"] == 0 and "smu.V 0 → 2 V, 9 points" in new["summary"]
-    assert {e["id"] for e in rt.library_view()["scans"]} == {entry["id"], new["id"]}   # the old one stays
+    # Save: one scan of the name in the list, Kelvin's noted one too; the old one stays, with its runs, as the version
+    # before (two "gate_sweep" side by side read as a duplicate: Jordan, F062). Save as… keeps both
+    assert {e["id"] for e in rt.library_view()["scans"]} == {new["id"]}
+    old = rt.library.get(entry["id"])
+    assert old["replaced_by"] == new["id"] and old["runs"] == ["r2"] + entry["runs"]
     again = rt.scan_save(parts, entry["id"], "human")
-    assert not again["new"] and again["entry"]["id"] == new["id"] and len(rt.library_view()["scans"]) == 2
+    assert not again["new"] and again["entry"]["id"] == new["id"] and len(rt.library_view()["scans"]) == 1
     parts["name"] = "gate_fine"                                      # renamed: its own name, nothing else
     renamed = rt.scan_save(parts, entry["id"], "human")["entry"]
     assert renamed["name"] == "gate_fine" and "edited_from" not in renamed

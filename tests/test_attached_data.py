@@ -61,7 +61,7 @@ def test_a_long_table_of_a_2d_scan_is_a_2d_run(tmp_path):
                                              for b in range(12)]
     (tmp_path / "map.csv").write_text("\n".join(rows), encoding="utf-8")
     out = rt.import_data(str(tmp_path / "map.csv"))
-    assert "36 points, a 2-D scan of field (T) over gate (V), columns map.r" in out
+    assert "36 points, a 2-D scan of field (T) over gate (V), columns r" in out
     run_id = rt.runs_index(1)[0]["run_id"]
     axes = rundata.load(rt._run_dir(run_id), with_rows=False).columns["axes"]
     assert [a["key"] for a in axes] == ["gate", "field"]
@@ -75,9 +75,9 @@ def test_a_column_named_like_a_runs_own_keeps_its_numbers(tmp_path):
     rt = lab(tmp_path)
     (tmp_path / "iv.csv").write_text("I (A),V (V)\n0.0015,1\n0.0025,2\n0.0035,3\n", encoding="utf-8")
     out = rt.import_data(str(tmp_path / "iv.csv"))
-    assert "3 points of x_i (A), columns iv.v" in out
+    assert "3 points of x_i (A), columns v" in out   # named by its header alone (0.3.62), and no clock of zeros
     data = rt.run_data(rt.runs_index(1)[0]["run_id"])
-    assert data.splitlines()[1] == "i,t,x_i,iv.v" and "1,0,0.0025,2" in data
+    assert data.splitlines()[1] == "i,x_i,v" and "1,0.0025,2" in data
 
 
 def test_an_attached_file_becomes_a_run_beside_a_run_that_holds_the_lab(tmp_path):

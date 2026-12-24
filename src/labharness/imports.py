@@ -13,7 +13,10 @@ compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits):
 - NumPy's .npy and .npz, and TIFF images: an array of numbers, a table, or camera frames (a frame or a stack of them,
   one point per frame, which look_at shows).
 
-Several files with the same x values go into one run side by side, to compare, normalise or subtract.
+Several files with the same x values go into one run side by side, to compare, normalise or subtract; files on their
+elapsed seconds whose dates don't say they started together (different, or not given) only on a column they share
+(assemble). Every import's columns are named and its x chosen in one place (assemble), and each file it read is kept
+by the SHA-256 of the bytes it was read from, its own dates and a copy (read_kept, keep_copies).
 
 Only numbers are read: a file's words never reach the model except as column names (letters, digits and _), and the
 units of its columns (a few characters of a unit's own). What a maker's file says about how it was measured reaches
@@ -22,7 +25,9 @@ from __future__ import annotations
 
 import csv
 import functools
+import os
 import re
+import stat
 import struct
 import zlib
 from collections import Counter
@@ -60,6 +65,17 @@ class Table:
     # impedance spectrum, a cycler's record or a stack of frames (fit_run fits those with a model a person chooses)
     fits: bool = True
     started: Optional[datetime] = None   # when it was measured: the first date and time of its x (or a column of them)
+    ended: Optional[datetime] = None     # and its last
+    clock: str = ""                      # the key of the file's own clock (its dates or times as seconds), if it has one
+    # what assemble decided, for the reply and the run's record: the line that says how x was chosen (or asks which),
+    # how x was chosen (asked, one column moved one way, the file's), the names asked for, and how files were paired
+    lead: List[str] = field(default_factory=list)
+    how_x: str = ""
+    renamed: Dict[str, str] = field(default_factory=dict)
+    paired_on: str = ""
+    # the columns that tell the files' time (a clock, an elapsed time x was moved off), by their names in the run: kept
+    # as columns, never a reading (the run's measures mark them: rundata.readings)
+    clocks: List[str] = field(default_factory=list)
 
 
 def key_of(text: Any, fallback: str) -> str:
@@ -357,12 +373,18 @@ def _scan(cell: Any, comma: bool) -> str:
 
 # ------------------------------------------------------------------ reading a file
 
-def read(path: Any) -> Table:
-    """A file as a Table. DataError: not imported, saying why in plain words, also for a file damaged in a way no
-    reader foresaw (never a bare error)."""
+def _found(path: Any) -> Path:
+    """A file to import, or DataError: there is none."""
     p = Path(str(path)).expanduser()
     if not p.is_file():
         raise DataError("there is no file %s" % path)
+    return p
+
+
+def read(path: Any) -> Table:
+    """A file as a Table. DataError: not imported, saying why in plain words, also for a file damaged in a way no
+    reader foresaw (never a bare error)."""
+    p = _found(path)
     if p.stat().st_size > MAX_BYTES:
         raise DataError("%s is bigger than Kelvin imports (%d MB)" % (p.name, MAX_BYTES // 2 ** 20))
     try:
@@ -728,8 +750,16 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
                                                                ", ".join(words)))
         table.notes += ["%s: %s" % (filename, odd) for odd in (_odd_rows(keys[k], cells[k]) for k in range(width)
                                                                if kinds[k] == "w") if odd]
-    dated = [first for k, (first, _) in sorted(starts.items(), key=lambda kv: kv[0] != choice) if k in kept and first]
-    table.started = dated[0] if dated else None
+    dated = [(k, first) for k, (first, _) in sorted(starts.items(), key=lambda kv: kv[0] != choice)
+             if k in kept and first]
+    table.started = dated[0][1] if dated else None
+    if dated:   # its last date and time too: the measurement's span, as its provenance gives it
+        span = [v for v in values[dated[0][0]] if v is not None]
+        table.ended = table.started + timedelta(seconds=max(span)) if span else None
+    clocked = [k for k in sorted(starts, key=lambda k: k != choice) if k in kept]
+    if clocked and table.outer is None:   # the file's own clock, as x or among its columns
+        k = clocked[0]
+        table.clock = keys[k] if k == choice else "%s.%s" % (stem, keys[k])
     for k, (first, how) in starts.items():
         if k in kept:
             table.notes.append("%s: %s, as seconds from %s%s" % (
@@ -1023,25 +1053,496 @@ def _spe3_layout(footer: bytes, frames: int, width: int, height: int, kind: Any,
     return frames, width, height, kind, stride, wavelengths
 
 
-# ------------------------------------------------------------------ several files, one run
+# ------------------------------------------------------------------ an import's columns: names, x, files side by side
 
-def merge(tables: List[Table]) -> Table:
-    """The files' columns side by side on their shared x values (to compare or subtract them)."""
-    first = tables[0]
-    framed = next((t for t in tables if t.frames), None)
-    if len(tables) > 1 and framed is not None:
-        raise DataError("%s holds camera frames: import it on its own" % framed.name)
-    out = Table(first.name, first.x_key, first.x_unit, list(first.x), dict(first.columns), list(first.notes),
-                first.outer, first.frames, all(t.fits for t in tables), first.started)
-    for t in tables[1:]:
-        if len(t.x) != len(out.x) or any(abs(a - b) > 1e-6 * max(1.0, abs(a)) for a, b in zip(t.x, out.x)):
-            raise DataError("%s's x values differ from %s's: import them one at a time (or export them on the "
-                               "same axis)" % (t.name, first.name))
-        if (t.outer is None) != (out.outer is None) or (t.outer is not None and out.outer is not None and any(
-                abs(a - b) > 1e-6 * max(1.0, abs(a)) for a, b in zip(t.outer[2], out.outer[2]))):
-            raise DataError("%s's scan differs from %s's: import them one at a time" % (t.name, first.name))
-        for k, v in t.columns.items():
-            name = k if k not in out.columns else "%s_%d" % (k, len(out.columns))
-            out.columns[name] = v
-        out.notes += t.notes
+# the quantities a sweep moves: a column of one of them that moves one way through a log is what was swept, not read
+SWEPT = ("temperature", "magnetic_field", "voltage", "current", "frequency", "wavelength", "position", "angle",
+         "power")
+_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}(\.[A-Za-z][A-Za-z0-9_]{0,39})?$")   # a name compute reads bare
+_CLOCK_NAME = re.compile(r"time|zeit|elapsed|stamp|^sec|^datum$|^date$", re.I)
+_SERIES = re.compile(r"^\s*(time[\s_-]*series|timeseries|monitor(ing)?)\s*$", re.I)
+PAIR_AS_IS = ("time", "x", "elapsed", "row", "rows")   # pair_on: the files' x values as they are, as asked
+
+
+@dataclass
+class _Col:
+    """A column of one of the files, by its own name (its key without the file's), until assemble names it."""
+    owner: int
+    short: str
+    unit: str
+    values: List[float]
+    name: str = ""
+    clock: bool = False   # its file's time (its clock, or its x in elapsed seconds), not a reading
+
+
+def _taken() -> set:
+    """Names a column never has bare: Kelvin's own i and t, and what an expression reads as something else (its
+    functions, its constants, Python's own words)."""
+    import keyword
+    from . import expr
+    return {"i", "t", "col"} | {k.lower() for k in expr.CONSTANTS} | set(expr._POINT_FUNCS) | set(keyword.kwlist)
+
+
+def series(kind: Any) -> bool:
+    """Whether an import's analysis type says it is a time series (the clock is its x, by the person's word)."""
+    return bool(_SERIES.match(str(kind or "")))
+
+
+def _cols(n: int, t: Table) -> List[_Col]:
+    prefix = t.name + "."
+    return [_Col(n, k[len(prefix):] if k.startswith(prefix) else k, u, list(v), clock=k == t.clock)
+            for k, (u, v) in t.columns.items()]
+
+
+def _close(a: Sequence[float], b: Sequence[float]) -> bool:
+    return len(a) == len(b) and all(abs(u - v) <= 1e-6 * max(1.0, abs(u)) or (u != u and v != v) for u, v in zip(a, b))
+
+
+def _timed(t: Table) -> bool:
+    """Whether a file's x is its time: its clock (dates and times as seconds), or seconds named as a time (time (s),
+    Elapsed (s), t (s)), its own or a column of dates beside it."""
+    return t.x_unit == "s" and (t.clock == t.x_key or t.x_key in ("t", "x_t") or bool(_CLOCK_NAME.search(t.x_key)))
+
+
+def _apart(tables: List[Table]) -> str:
+    """Whether files' clocks may start apart: "" when their dates say they start together (within a second, or a
+    row's step of the first's clock); "different" when they say otherwise; "unknown" when a file gives no date. A
+    start not known was taken for one shared: two undated logs, one cooling and one warming, went side by side."""
+    starts = [t.started for t in tables if t.started is not None]
+    steps = [abs(b - a) for a, b in zip(tables[0].x, tables[0].x[1:]) if a == a and b == b and b != a]
+    step = sorted(steps)[len(steps) // 2] if steps else 0.0
+    if starts and (max(starts) - min(starts)).total_seconds() > max(1.0, step):
+        return "different"
+    return "unknown" if len(starts) < len(tables) else ""
+
+
+def dated_by_header(table: Table, when: Optional[datetime]) -> Table:
+    """A maker's file's start as its header gives it (LabVIEW's Date and Time, EC-Lab's "Acquisition started on",
+    Gamry's DATE and TIME) as when it was measured: its clock (its x, or its time column, in s) and its end by that
+    clock. Kept only in a note, it was 'measured: unknown (its file gives no date or time)' a few lines above the
+    note's date, and two LabVIEW logs of two dates went side by side on their elapsed seconds (review of 0.3.62)."""
+    if when is None or table.started is not None:
+        return table
+    timed = [k for k, (u, _) in table.columns.items() if u == "s" and _CLOCK_NAME.search(k.rsplit(".", 1)[-1])]
+    key = table.x_key if table.x_unit == "s" and _CLOCK_NAME.search(table.x_key) else min(
+        timed, key=lambda k: k.rsplit(".", 1)[-1] != "time", default="")   # time before EC-Lab's step time
+    table.started = when
+    if key:
+        table.clock = key
+        finite = [v for v in (table.x if key == table.x_key else table.columns[key][1]) if v == v]
+        table.ended = when + timedelta(seconds=max(finite) - min(finite)) if finite else None
+    return table
+
+
+def _when(t: Table) -> str:
+    return t.started.isoformat(sep=" ", timespec="seconds") if t.started else "no date"
+
+
+def _turns(values: Sequence[float], noise: float = 0.05) -> bool:
+    """Whether a column goes one way and then back by more than its noise (a field swept up and down, a cooldown then
+    a warm-up): the most it ever goes back, whichever its way, over 5 % of its span."""
+    vals = [v for v in values if v == v]
+    span = (max(vals) - min(vals)) if vals else 0.0
+    if span <= 0:
+        return False
+    up = down = 0.0   # the most it falls back from a high on the way up, and rises back from a low on the way down
+    hi = lo = vals[0]
+    for v in vals:
+        hi, lo = max(hi, v), min(lo, v)
+        up, down = max(up, hi - v), max(down, v - lo)
+    return min(up, down) > noise * span
+
+
+def _interp(at: Sequence[float], xs: Sequence[float], ys: Sequence[float]) -> List[float]:
+    """ys (at xs) at the values `at`, linearly between neighbours; NaN outside xs' range (never extrapolated). Equal
+    xs: their ys' mean."""
+    import bisect
+    nan = float("nan")
+    pts: Dict[float, List[float]] = {}
+    for a, b in zip(xs, ys):
+        if a == a and b == b:
+            pts.setdefault(a, []).append(b)
+    keys = sorted(pts)
+    vals = [sum(pts[k]) / len(pts[k]) for k in keys]
+    out: List[float] = []
+    for v in at:
+        if v != v or not keys or v < keys[0] or v > keys[-1]:
+            out.append(nan)
+            continue
+        j = bisect.bisect_left(keys, v)
+        if keys[j] == v:
+            out.append(vals[j])
+            continue
+        x0, x1, y0, y1 = keys[j - 1], keys[j], vals[j - 1], vals[j]
+        out.append(y0 + (y1 - y0) * (v - x0) / (x1 - x0))
     return out
+
+
+def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float]], Any, List[_Col], List[str], str]:
+    """The files side by side: (x as (key, unit, values), the outer axis, every column, the notes, how they were
+    paired: "" for one file, "x" on their x values, else the column they were paired on). On their x values as they
+    are when those agree and their clocks start together, or when pair_on says "time" (said, with both dates); on a
+    column every file has (pair_on: temperature), the first's values as x and the others' columns interpolated onto
+    them. Files on their elapsed seconds are paired on them unasked only when their dates say they started together
+    (_apart): row k of one sat beside row k of the other, measured weeks apart at another temperature (Ngozi, F020),
+    and so did undated logs. DataError: refused, saying why and what would do."""
+    first = tables[0]
+    notes = [n for t in tables for n in t.notes]
+    x = (first.x_key, first.x_unit, list(first.x))
+    if len(tables) == 1:
+        return x, first.outer, _cols(0, first), notes, ""
+    framed = next((t for t in tables if t.frames), None)
+    if framed is not None:
+        raise DataError("%s holds camera frames: import it on its own" % framed.name)
+    how = str(pair_on or "").strip()
+    # on their elapsed seconds only when their dates say they started together: a file's x in seconds of its own
+    # (time (s), Elapsed beside its dates, a maker's) from another day, or from a day it doesn't give, is another
+    # measurement's row k (F020, F040; the review of 0.3.62)
+    apart = _apart(tables) if any(_timed(t) for t in tables) else ""
+    names = ", ".join("%s (%s)" % (t.name, _when(t)) for t in tables)
+    known = apart == "different"
+    if not how or how.lower() in PAIR_AS_IS:
+        if apart and not how:
+            from .rundata import quantity_of
+            shared = sorted(set.intersection(*[{c.short for c in _cols(n, t)} | {t.x_key} for n, t in
+                                               enumerate(tables)]) - {first.x_key})
+            units = {c.short: c.unit for c in _cols(0, first)}
+            shared = [s for s in shared if quantity_of(s, units.get(s, "")) in SWEPT] or shared   # an axis, not R
+            raise DataError(
+                "%s: %s. Side by side on their elapsed seconds, row k of one would sit beside row k of the other, "
+                "%smeasured at another time. Import them one at a time, as runs of their own, or pair them on a "
+                "column they share (pair_on: %s, the others' values interpolated onto the first's)%s, or say pair_on: "
+                "'time' to pair them on elapsed seconds all the same" % (
+                    "these files' clocks start at different times" if known else
+                    "nothing says these files' clocks start together", names, "" if known else "perhaps ",
+                    " or ".join("'%s'" % s for s in shared[:3]) if shared else "the name of a column every file has",
+                    "" if shared else " (they share none)"))
+        for t in tables[1:]:
+            if not _close(t.x, first.x):
+                raise DataError("%s's x values differ from %s's: import them one at a time, or pair them on a column "
+                                "they share (pair_on)" % (t.name, first.name))
+            if (t.outer is None) != (first.outer is None) or (t.outer is not None and first.outer is not None
+                                                              and not _close(t.outer[2], first.outer[2])):
+                raise DataError("%s's scan differs from %s's: import them one at a time" % (t.name, first.name))
+        if apart:
+            notes.insert(0, "paired on their elapsed seconds, as asked, though %s: %s" % (
+                "their clocks start at different times" if known else "nothing says their clocks start together",
+                names))
+        return x, first.outer, [c for n, t in enumerate(tables) for c in _cols(n, t)], notes, "x"
+    if any(t.outer for t in tables):
+        raise DataError("2-D scans are paired only on their own axes: import them one at a time")
+    want = how.lower()
+    picked: List[Tuple[str, List[float], List[_Col]]] = []   # each file's pair column: (unit, values, its others)
+    for n, t in enumerate(tables):
+        cols = [_Col(n, t.x_key, t.x_unit, list(t.x), clock=_timed(t))] + _cols(n, t)
+        hit = [c for c in cols if c.short.lower() == want]
+        if not hit:
+            raise DataError("pair_on: %s has no column %s (its columns: %s)" % (
+                t.name, how, ", ".join(c.short for c in cols)))
+        picked.append((hit[0].unit, hit[0].values, [c for c in cols if c is not hit[0]]))
+    unit, base, out = picked[0][0], picked[0][1], list(picked[0][2])
+    said = []
+    for n, (u, values, cols) in enumerate(picked[1:], 1):
+        if u != unit and u and unit:
+            from .units import factor
+            try:
+                k = factor(u, unit)
+            except (ValueError, KeyError, TypeError):
+                raise DataError("pair_on: %s's %s is in %s, %s's in %s, which don't convert" % (
+                    tables[n].name, how, u, first.name, unit))
+            values = [v * k for v in values]
+        finite = [v for v in values if v == v]
+        if not finite:
+            raise DataError("pair_on: %s's %s holds no numbers" % (tables[n].name, how))
+        lo, hi = min(finite), max(finite)
+        if _turns(finite):   # two values at one field: interpolated, its way up and way down were averaged, unsaid
+            raise DataError("pair_on: %s's %s goes one way and back (from %g to %g%s and back), so at one %s it has a "
+                            "value on each way, and they can't be put at %s's %s as one: import its ways one at a "
+                            "time (each a file of its own), or pair on a column that runs one way through it" % (
+                                tables[n].name, how, finite[0], hi if abs(hi - finite[0]) > abs(lo - finite[0]) else
+                                lo, " " + unit if unit else "", how, first.name, how))
+        outside = sum(1 for v in base if v == v and not lo <= v <= hi)
+        for c in cols:
+            c.values = _interp(base, values, c.values)
+        out += cols
+        said.append("%s's columns interpolated onto %s's %s (linearly, within its %s from %g to %g%s%s)" % (
+            tables[n].name, first.name, how, how, lo, hi, " " + unit if unit else "",
+            "; %d row%s outside it left empty" % (outside, "" if outside == 1 else "s") if outside else ""))
+    hit = next(c for c in [_Col(0, first.x_key, first.x_unit, [])] + _cols(0, first) if c.short.lower() == want)
+    notes[:0] = ["paired on %s: %s" % (hit.short, "; ".join(said))]
+    return (hit.short, unit, list(base)), None, out, notes, hit.short
+
+
+def _sweeps(c: _Col) -> bool:
+    """Whether a column moves strictly one way through a log and is of a quantity a sweep moves (a temperature as a
+    cryostat cools, a field ramped): what was swept, not read, beside the file's clock."""
+    from .rundata import quantity_of
+    vals = [v for v in c.values if v == v]
+    if len(vals) < 5 or c.unit == "s" or counts_rows(vals, c.short) or quantity_of(c.short, c.unit) not in SWEPT:
+        return False
+    d = [b - a for a, b in zip(vals, vals[1:])]
+    return all(v > 0 for v in d) or all(v < 0 for v in d)
+
+
+def _renames(rename: Any) -> Dict[str, str]:
+    if not rename:
+        return {}
+    if not isinstance(rename, dict):
+        raise DataError("rename is {old name: new name}, e.g. {\"samplea.r\": \"R_A\"}")
+    import keyword
+    from . import expr
+    out = {str(k).strip(): str(v).strip() for k, v in rename.items()}
+    for old, new in out.items():
+        if not _NAME.match(new) or new in ("i", "t") or any(keyword.iskeyword(p) for p in new.split(".")) \
+                or ("." not in new and (new in expr.CONSTANTS or new in expr._POINT_FUNCS or new == "col")):
+            raise DataError("rename: %r isn't a name a column can have: letters, digits and _, starting with a letter "
+                            "(one . allowed), never i or t (each point's number and time), nor a function's or a "
+                            "constant's name in an expression (exp, max, pi, h...)" % new)
+    return out
+
+
+def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str = "",
+             time_series: bool = False, analysis_x: str = "") -> Table:
+    """An import's table, the one place its columns get their names and its x: import_data, a file attached in a chat
+    and Special Measure's runs alike.
+    - several files side by side: _pair;
+    - names: each column's own (its header's key), prefixed by its file's only where another file's column, the run's
+      x, Kelvin's own i and t, or a word an expression reads as something else has it: 'samplea_rt_cooldown_ppms.r'
+      was repeated in every expression (Kenji, Ngozi, F106, F117); rename ({old: new}) then names any as asked;
+    - x: the column asked (by its name before or after rename; analysis_x, said too, the same column by any of its
+      names: x temperature and analysis x T are one); else, where the file's x is its time and one column
+      of a quantity a sweep moves (temperature, field...) moves one way through it beside another reading, that
+      column, said; two or more such: the clock stays, and lead asks which; one alone (a discharge's V(t)): the clock
+      stays. time_series: the person said so, and the clock stays;
+    - clocks: the columns that tell the files' time, kept as columns but never a reading (rundata.readings).
+    DataError: not imported, saying why."""
+    if not tables:
+        raise DataError("no file to import")
+    first = tables[0]
+    renames = _renames(rename)
+    (xk, xu, xv), outer, cols, notes, paired = _pair(tables, pair_on)
+    if xk in ("i", "t"):   # an x named I (a current) or T (a temperature) keeps its numbers under another name
+        xk = "x_" + xk
+    if outer and outer[0] in ("i", "t"):
+        outer = ("x_" + outer[0],) + tuple(outer[1:])
+    taken = _taken() | {xk.lower()} | ({outer[0].lower()} if outer else set())
+    count = Counter(c.short.lower() for c in cols)
+    used: set = set()
+    for c in cols:
+        name = c.short if count[c.short.lower()] == 1 and c.short.lower() not in taken else \
+            "%s.%s" % (tables[c.owner].name, c.short)
+        base, n = name, 2
+        while name.lower() in used:   # two files of one name
+            name, n = "%s_%d" % (base, n), n + 1
+        used.add(name.lower())
+        c.name = name
+    frames = first.frames
+    on_column = paired not in ("", "x")   # paired on a column: the first file's own x is a column now
+    timed = not on_column and _timed(first)   # x is the files' time: a column of one moving one way may be x
+    clock = ""   # the file's clock, by its name in the run
+    if first.clock and first.clock == first.x_key and not on_column:
+        clock = xk
+    elif first.clock:
+        own = first.clock[len(first.name) + 1:] if first.clock.startswith(first.name + ".") else first.clock
+        clock = next((c.name for c in cols if c.owner == 0 and c.short == own), "")
+    own_x = first.x_key.lower() if not on_column else xk.lower()
+
+    def find(name: str, what: str) -> Optional[_Col]:
+        """The column a person named, by its name now, its file's and its own (when only one file has it); None
+        for the run's x. DataError: no such column, or two."""
+        want = name.strip().lower()
+        said, unit = split_unit(name)   # as the file's header wrote it: T (K), or T for a temperature in K
+        if want in (xk.lower(), own_x) or header_key(said, unit or xu, "_").lower() == own_x:
+            return None
+        hits = [c for c in cols if want in (c.name.lower(), "%s.%s" % (tables[c.owner].name, c.short.lower()))]
+        hits = hits or [c for c in cols if c.short.lower() == want]
+        hits = hits or [c for c in cols if header_key(said, unit or c.unit, "_").lower() == c.short.lower()]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            raise DataError("%s: %s is in %d files: name it as %s" % (what, name, len(hits), " or ".join(
+                c.name for c in hits)))
+        raise DataError("%s: no column %s (x is %s; the columns: %s)" % (what, name, xk, ", ".join(
+            c.name for c in cols) or "none"))
+    renamed: Dict[str, str] = {}
+    for old, new in renames.items():
+        c = find(old, "rename")
+        if c is None:
+            renamed[xk] = new
+            clock = new if clock == xk else clock
+            xk = own_x = new
+        else:
+            renamed[c.name] = new
+            clock = new if clock == c.name else clock
+            c.name = new
+    finals = [xk] + [c.name for c in cols] + ([outer[0]] if outer else [])
+    twice = [k for k, v in Counter(n.lower() for n in finals).items() if v > 1]
+    if twice:
+        raise DataError("rename: two columns would be named %s" % ", ".join(twice))
+    lead: List[str] = []
+    how = "paired" if on_column else "file"
+    chosen: Optional[_Col] = None
+    other = analysis_x if analysis_x and analysis_x.strip().lower() != x.strip().lower() else ""
+    if x and (outer is not None or frames is not None):
+        if any(n.strip().lower() not in (xk.lower(), first.x_key.lower()) for n in [x] + ([other] if other else [])):
+            raise DataError("x: a 2-D scan's or a stack of frames' axes are set by its layout: import it without x")
+    elif x:
+        chosen = find(x, "x")
+        how = "asked"
+        if other and find(other, "analysis x") is not chosen:   # one column, said two ways, is one x
+            raise DataError("x is %s but analysis x is %s: say one" % (x, other))
+        if chosen is None:
+            lead.append("x: %s%s, as asked" % (xk, " (%s)" % xu if xu else ""))
+    elif not time_series and outer is None and frames is None and timed and all(t.fits for t in tables):
+        # (a maker's record, a cycler's or a potentiostat's, runs on its time: its voltage rising is no sweep)
+        readings = [c for c in cols if not c.clock and not counts_rows(c.values, c.short)]
+        moving = [c for c in readings if _sweeps(c)]
+        # one reading alone that moves one way is what the log followed through time (a discharge V(t), a heat
+        # pulse's T(t)): x stays the clock, or the clock was all the analysis had ('time falls exponentially with v')
+        if len(moving) == 1 and len(readings) > 1:
+            chosen, how = moving[0], "inferred"
+        elif len(moving) > 1:
+            lead.append("which column is x? It is the file's clock, %s (s), for now, and %s each move one way through "
+                        "it: import it again with x (one of them), or with analysis type 'time series' to keep the "
+                        "clock" % (xk, " and ".join("%s%s" % (c.name, " (%s)" % c.unit if c.unit else "")
+                                                    for c in moving)))
+    if chosen is not None:   # the file's own x becomes a column, by its name, in the chosen one's place
+        cols = [_Col(0, xk, xu, xv, xk, clock=timed) if c is chosen else c for c in cols]
+        ok = [i for i, v in enumerate(chosen.values) if v == v]
+        lo, hi = chosen.values[ok[0]] if ok else 0.0, chosen.values[ok[-1]] if ok else 0.0
+        kept = " (its clock is kept as column %s, in s)" % xk if xk == clock else " (%s is kept as a column)" % xk
+        if how == "asked":
+            lead.append("x: %s%s, as asked%s" % (chosen.name, " (%s)" % chosen.unit if chosen.unit else "", kept))
+        else:
+            lead.append("x: %s%s, which moves one way through the file, from %g to %g%s%s. Say x, or analysis "
+                        "type 'time series', to import it on another" % (
+                            chosen.name, " (%s)" % chosen.unit if chosen.unit else "", lo, hi,
+                            " " + chosen.unit if chosen.unit else "", kept))
+        if len(ok) < len(chosen.values):   # a point without an x is no point of the run
+            gone = len(chosen.values) - len(ok)
+            notes.append("%d row%s without a %s left out" % (gone, "" if gone == 1 else "s", chosen.name))
+            for c in cols:
+                c.values = [c.values[i] for i in ok]
+        xk, xu, xv = chosen.name, chosen.unit, [chosen.values[i] for i in ok]
+    started = [t.started for t in tables if t.started is not None]
+    ended = [t.ended for t in tables if t.ended is not None]
+    out = Table(first.name, xk, xu, xv, {c.name: (c.unit, c.values) for c in cols}, notes, outer, frames,
+                all(t.fits for t in tables), min(started) if started else None, max(ended) if ended else None,
+                clock, lead, how, renamed, paired, clocks=[c.name for c in cols if c.clock])
+    return out
+
+
+def merge(tables: List[Table], pair_on: str = "") -> Table:
+    """The files' columns side by side (assemble, with nothing else asked)."""
+    return assemble(tables, pair_on=pair_on)
+
+
+# ------------------------------------------------------------------ where an import came from
+
+COPY_MAX = 20 * 2 ** 20   # the files a run keeps copies of, in all: a bigger one is named by its SHA-256 alone
+
+
+def stated(x: Any, analysis: Any) -> Tuple[str, Optional[Dict[str, str]], bool]:
+    """What a person said of an import: (its x, the analysis asked, {type, x}, None when nothing was said; whether it
+    is a time series). analysis: {type, x}, or its type alone. x and analysis x name one column, each in its own words
+    (temperature, T): assemble checks they do, as it alone knows the columns. DataError: not as {type, x}."""
+    a: Any = analysis or {}
+    if isinstance(a, str):
+        a = {"type": a}
+    if not isinstance(a, dict) or set(a) - {"type", "x"}:
+        raise DataError("analysis is {type, x}: what the data are (e.g. 'R(T)', 'magnetoresistance', 'time series') "
+                        "and the column they are analysed against")
+    kind, ax, x = str(a.get("type") or "").strip()[:60], str(a.get("x") or "").strip(), str(x or "").strip()
+    return x or ax, ({"type": kind, "x": ax or x} if kind or x or ax else None), series(kind)
+
+
+def measured(table: Optional[Table]) -> Dict[str, Optional[str]]:
+    """When a file's own dates say it was measured, from and to (None: it gives none)."""
+    stamp = lambda d: d.isoformat(timespec="milliseconds") if d else None  # noqa: E731
+    return {"measured_at": stamp(table.started if table else None),
+            "measured_until": stamp(table.ended if table else None)}
+
+
+def _sha256(p: Path) -> Tuple[str, int]:
+    """A file's SHA-256 and size, read as it is now."""
+    import hashlib
+    h, size = hashlib.sha256(), 0
+    with open(p, "rb") as f:
+        for block in iter(lambda: f.read(4 << 20), b""):
+            h.update(block)
+            size += len(block)
+    return h.hexdigest(), size
+
+
+def source_of(path: Any, shown: str, table: Optional[Table] = None, attached: bool = False) -> Dict[str, Any]:
+    """One file an import read, as its run records it: its name (as the person gave or attached it), where it was
+    (none for a file attached in a chat: the folder it was put in for the import is gone with it, and named a place
+    that never held the person's file), its SHA-256 and size, and when its own dates say it was measured (measured;
+    None: it gives none). read_kept takes it of the very bytes read."""
+    p = Path(str(path)).expanduser()
+    sha, size = _sha256(p)
+    return dict({"file": str(shown or p.name), "path": None if attached else str(path), "sha256": sha, "bytes": size},
+                **dict(measured(table), **({"attached": True} if attached else {})))
+
+
+def read_kept(path: Any, shown: str = "", reader: Any = None, attached: bool = False) -> Tuple[Table, Dict[str, Any]]:
+    """A file read for an import (read, or the reader given), with its record (source_of) of the bytes it was read
+    from: hashed before it is read and again after, so the SHA-256, and the copy checked against it (keep_copies), are
+    of what the run holds. A file that changes as it is read (a log still being written) is read again, three times at
+    most, then refused: live.csv's run held 12 points beside a 13-row copy and the 13-row file's SHA-256, unsaid
+    (review of 0.3.62)."""
+    p = _found(path)
+    for _ in range(3):
+        source = source_of(path, shown, attached=attached)
+        table = (reader or read)(p)
+        if _sha256(p)[0] == source["sha256"]:
+            source.update(measured(table))
+            return table, source
+    raise DataError("%s changed each time Kelvin read it (a log still being written?): import it once it is "
+                    "still" % (shown or p.name))
+
+
+def keep_copies(sources: List[Dict[str, Any]], folder: Any, limit: Optional[int] = None,
+                paths: Optional[Sequence[Any]] = None) -> str:
+    """A copy of each source file in the run's folder (source/<name>, read-only), checked against the SHA-256 taken as
+    it was read; each source's copy says where (None: none kept). Returns what to say of it ("" when all were kept).
+    limit: the bytes kept in all (COPY_MAX); paths: where each file is read from now, when its record keeps none (a
+    file attached in a chat), else its record's path."""
+    import hashlib
+    import shutil
+    limit = COPY_MAX if limit is None else limit
+    total = sum(int(s.get("bytes") or 0) for s in sources)
+    for s in sources:
+        s["copy"] = None
+    if folder is None:
+        return "no copy kept: the run has no folder"
+    if total > limit:
+        return "no copy kept: %g MB is over the %g MB Kelvin keeps beside a run; the SHA-256 names the file" % (
+            round(total / 2 ** 20, 1), round(limit / 2 ** 20, 3))
+    where = Path(folder) / "source"
+    used: set = set()
+    changed = []
+    for k, s in enumerate(sources):
+        stem, suffix = Path(s["file"]).stem, Path(s["file"]).suffix[:8]
+        name = re.sub(r"[^\w.-]+", "_", stem)[:32].strip("._") or "data"
+        base, n = name, 2
+        while (name + suffix).lower() in used:
+            name, n = "%s_%d" % (base, n), n + 1
+        used.add((name + suffix).lower())
+        target = where / (name + suffix)
+        try:
+            where.mkdir(exist_ok=True)
+            src = paths[k] if paths is not None and k < len(paths) else s.get("path")
+            if not src:
+                raise OSError("Kelvin no longer has %s to copy" % s["file"])
+            shutil.copyfile(str(Path(str(src)).expanduser()), str(target))
+            if hashlib.sha256(target.read_bytes()).hexdigest() != s["sha256"]:
+                target.unlink()
+                changed.append(s["file"])
+                continue
+            os.chmod(str(target), stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
+            s["copy"] = "source/" + target.name
+        except OSError as e:
+            return "no copy kept: %s" % (e.strerror or e)
+    return "no copy kept of %s: it changed while it was imported (import it again)" % ", ".join(changed) \
+        if changed else ""

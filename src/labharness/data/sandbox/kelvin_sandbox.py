@@ -4,8 +4,9 @@ Python on runs' data, in a scratch folder.
 argv: this file, then the job (JSON): code (the code's file), scratch (its folder), runs ({run id: {folder, h5 or npz}}),
 path (Kelvin's import path), result (where to say how it went).
 
-Before the code runs, this loads what it may use (NumPy, h5py; SciPy, lmfit, Matplotlib if installed; Kelvin's own
-plotting), makes h5py open files outside the scratch folder read-only, and adds an audit hook (PEP 578) that refuses
+Before the code runs, this loads what it may use (NumPy, h5py, SciPy and its fitting, signal and statistics parts:
+loaded here, so code imports them under the hook; lmfit and Matplotlib if installed; Kelvin's own plotting), makes
+h5py open files outside the scratch folder read-only, and adds an audit hook (PEP 578) that refuses
 writing outside the scratch folder, reading outside it, the runs and Python's own files, the network, programs,
 native libraries, the registry and instrument packages. sandbox.py says what that does and doesn't stop.
 
@@ -88,6 +89,35 @@ def _low_integrity():
         return None
     except Exception as e:   # the code still runs, under the audit hook alone
         return "%s: %s" % (type(e).__name__, e)
+
+
+def quiet_platform():
+    """For a fenced script run (kelvin_shim.py), which shares this module: platform's helper programs, run where the
+    fence refuses programs. h5py's import asks platform.uname() and its processor: on Linux platform runs uname -p
+    for that (CI, 0.3.62), and on Windows, when WMI doesn't answer in time (a busy machine), cmd /c ver for the
+    version. The script went on, but its run said "its process refused: subprocess.Popen" (or msvcrt.get_osfhandle).
+    Here platform starts none of them (uname, file, ver) and answers as it does when they say nothing: Windows'
+    version from Python itself (sys.getwindowsversion), the processor blank, the architecture from Python's own build.
+    (run_python's code runs on: its hook refuses quietly, and platform carries on the same way.)"""
+    try:
+        import platform
+    except Exception:
+        return
+    if hasattr(platform, "_syscmd_ver"):
+        def _syscmd_ver(system="", release="", version="", supported_platforms=None):
+            return system, release, version
+        platform._syscmd_ver = _syscmd_ver
+    if hasattr(platform, "_syscmd_uname"):   # Python 3.8's uname -p
+        def _syscmd_uname(option, default=""):
+            return default
+        platform._syscmd_uname = _syscmd_uname
+    if hasattr(platform, "_syscmd_file"):
+        def _syscmd_file(target, default=""):
+            return default
+        platform._syscmd_file = _syscmd_file
+    processor = getattr(platform, "_Processor", None)
+    if processor is not None and hasattr(processor, "from_subprocess"):
+        processor.from_subprocess = staticmethod(lambda: None)
 
 
 def _preload():

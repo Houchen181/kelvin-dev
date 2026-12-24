@@ -245,11 +245,11 @@ def test_runs_become_kelvin_runs(tmp_path):
     path = M.write(tmp_path / "012_map.mat", M.sm_run(loops, data, comments=[INJECTION]))
     out = rt.import_data(str(path))
     assert out.startswith("imported 012_map.mat as run "), out
-    assert "12 points, a 2-D scan of vtg (no unit) over b (no unit), columns f_012_map.x, f_012_map.y, " \
-           "f_012_map.t_sample, f_012_map.vbg" in out
+    # its channels by their own names, the file's only where two files share one (0.3.62)
+    assert "12 points, a 2-D scan of vtg (no unit) over b (no unit), columns x, y, t_sample, vbg" in out
     assert "note: 012_map.mat: Special Measure run 12" in out and INJECTION not in out
     run_id = rt.runs_index(1)[0]["run_id"]
-    assert "f_012_map.t_sample" in rt.describe_run(run_id) and INJECTION not in rt.describe_run(run_id)
+    assert "key: t_sample" in rt.describe_run(run_id) and INJECTION not in rt.describe_run(run_id)
     folder = tmp_path / "Scans"                                          # a folder of runs: each a data file
     folder.mkdir()
     for k in (1, 2):

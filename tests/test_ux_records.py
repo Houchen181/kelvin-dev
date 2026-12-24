@@ -168,7 +168,8 @@ def test_approvals_say_the_cards_title_or_its_change_and_a_mount_its_device_and_
              "project": "General", "protection": ["Gate smu.V within ±6 V (20 nm hBN), stops above 1 nA on smu.I"]}
     assert rt.sample_event_line(mount) == ("09:04:59 Folake (portal): mounted BLG-D7 (General): Gate smu.V within "
                                            "±6 V (20 nm hBN), stops above 1 nA on smu.I")
-    assert event_line(mount) == "09:04:59 Folake (portal): mount"   # where the reader may not see its project
+    # where the reader may not see its project: in words, never the sample's name (nor the raw "mount": 0.3.62)
+    assert event_line(mount) == "09:04:59 Folake (portal): mounted a sample"
     assert rt.queue_add(IV).startswith("added")
     assert rt.queue_start().startswith("queue started")
     rt._queue_thread.join(120)

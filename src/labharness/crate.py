@@ -5,7 +5,9 @@ An RO-Crate (https://w3id.org/ro/crate/1.1), zipped: runs and what goes with the
 described in ro-crate-metadata.json (JSON-LD, schema.org terms):
 - runs/<id>/: run.h5 with its seal (run.h5.sha256), derived.h5 and notes.jsonl; each run a CreateAction (who, when,
   on which sample, with Kelvin, following which procedure version) whose result is its run.h5 (sha256, uuid, the
-  quantities it measured with their units as UCUM codes);
+  quantities it measured with their units as UCUM codes); a run computed by run_python's code with that code
+  (made_by.py, SoftwareSourceCode, its SHA-256; the action's instrument, the runs it read its object), and an
+  imported run with the copies of the files it was read from (source/, each with its SHA-256);
 - figures/: the figures drawn from them, each with its record (isBasedOn its runs);
 - notebook/: entries with every version and signature (author: the person; contributor: the AI that drafted it);
 - samples/: the samples' records (what each came from); procedures/: the procedure versions the runs followed.
@@ -48,8 +50,66 @@ def _file(crate: Path, rel: str, kind: str, extra: Optional[Dict[str, Any]] = No
         out["encodingFormat"] = "image/png"
     elif p.suffix == ".yaml":
         out["encodingFormat"] = "application/yaml"
+    elif p.suffix == ".py":
+        out["encodingFormat"] = "text/x-python"
+    elif p.suffix.lower() in (".csv", ".tsv", ".txt", ".dat"):
+        out["encodingFormat"] = "text/csv" if p.suffix.lower() == ".csv" else "text/plain"
     out.update(extra or {})
     return out
+
+
+def _headline(folder: Path, rt: Any, rec: Any, action: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The run's headline (its RunResult's, as its reports give it) as a PropertyValue its CreateAction resulted in,
+    beside its run.h5; none where it has none (stopped, flagged, nothing found)."""
+    try:
+        from .reports.result import of_run
+        head = of_run(folder, getattr(rt, "lab", None), rec).headline
+    except Exception:   # the crate goes on with the run as kept
+        return []
+    if head is None:
+        return []
+    node: Dict[str, Any] = {"@id": "#result-%s" % folder.name, "@type": "PropertyValue", "name": head.name,
+                            "propertyID": head.reading, "description": "%s (%s)" % (head.line, head.source),
+                            "unitText": head.unit, "unitCode": ucum(head.unit)}
+    if head.value is not None:
+        node["value"] = head.value
+    if head.error is not None:   # one standard error, as Kelvin's fits give it
+        node["valueReference"] = {"@type": "PropertyValue", "name": "standard error", "value": head.error,
+                                  "unitCode": ucum(head.unit)}
+    action["result"] = [action["result"], {"@id": node["@id"]}]
+    return [node]
+
+
+def _computed_code(crate: Path, folder: Path, meta: Dict[str, Any], rel: str, graph: List[Dict[str, Any]],
+                   parts: List[Dict[str, str]]) -> List[str]:
+    """A computed run's code (made_by.py, kept beside it when run_python's output was imported) into the crate as
+    its SoftwareSourceCode, with the SHA-256 Kelvin recorded before it ran: the crate held only run.h5, and the code
+    that made the numbers was left behind (Priya, F022). Returns the code's ids in the crate."""
+    ids = []
+    for _, name, c in [k for k in rundata.kept_beside(folder, meta) if k[0] == "code"]:
+        shutil.copyfile(str(folder / name), str(crate / "runs" / folder.name / name))
+        r = "runs/%s/%s" % (folder.name, name)
+        graph.append(_file(crate, r, ["File", "SoftwareSourceCode"], {
+            "programmingLanguage": "Python", "sha256": c.get("sha256"), "about": {"@id": rel},
+            "description": "the code run_python ran to compute %s, from runs %s" % (
+                folder.name, ", ".join(c.get("runs") or []) or "none")}))
+        parts.append({"@id": r})
+        ids.append(r)
+    return ids
+
+
+def _source_copies(crate: Path, folder: Path, meta: Dict[str, Any], rel: str, graph: List[Dict[str, Any]],
+                   parts: List[Dict[str, str]]) -> None:
+    """An imported run's copies of the files it was read from (source/), each with its SHA-256 as it was read."""
+    for _, copy, s in [k for k in rundata.kept_beside(folder, meta) if k[0] == "source"]:
+        (crate / "runs" / folder.name / "source").mkdir(exist_ok=True)
+        shutil.copyfile(str(folder / copy), str(crate / "runs" / folder.name / copy))
+        r = "runs/%s/%s" % (folder.name, copy)
+        graph.append(_file(crate, r, "File", {"sha256": s.get("sha256"), "about": {"@id": rel},
+                                              "description": "the file %s was imported from (%s)%s" % (
+                                                  folder.name, s.get("file"), ", measured %s" % s["measured_at"]
+                                                  if s.get("measured_at") else "")}))
+        parts.append({"@id": r})
 
 
 def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figures: Iterable[str] = (),
@@ -106,6 +166,7 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
     folders = [rt._run_dir(rid) for rid in wanted]   # KeyError for one the chat may not see, before anything is made
     crate.mkdir(parents=True, exist_ok=False)
     run_files: Dict[str, str] = {}
+    sourced: List[str] = []   # the runs computed runs were made from
     for d in folders:
         rec = rundata.load(d, with_rows=False)
         meta = rec.meta
@@ -133,6 +194,8 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
                 r2 = "runs/%s/%s" % (d.name, f.name)
                 graph.append(_file(crate, r2, "File", {"about": {"@id": rel}}))
                 parts.append({"@id": r2})
+        code_ids = _computed_code(crate, d, meta, rel, graph, parts)
+        _source_copies(crate, d, meta, rel, graph, parts)
         if meta.get("device_name") and meta["device_name"] not in sample_names:
             sample_names.append(meta["device_name"])
         proc = meta.get("procedure") if isinstance(meta.get("procedure"), dict) else None
@@ -142,12 +205,23 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
                                   "startTime": meta.get("started"), "endTime": meta.get("finished"),
                                   "actionStatus": "CompletedActionStatus" if meta.get("status") == "done"
                                   else "FailedActionStatus", "result": {"@id": rel},
-                                  "instrument": [{"@id": "#kelvin"}]}
+                                  "instrument": [{"@id": "#kelvin"}] + [{"@id": c} for c in code_ids]}
+        computed = meta.get("computed") if isinstance(meta.get("computed"), dict) else None
+        objects = [{"@id": "#sample-%s" % meta["device_name"]}] if meta.get("device_name") else []
+        if computed is not None:   # the runs its code read (each its own action, packaged or not: below)
+            sourced += [str(r) for r in computed.get("from_runs") or []]
+            objects += [{"@id": "#run-%s" % r} for r in computed.get("from_runs") or []]
+            action["description"] = "computed by run_python's code from runs %s, not measured%s" % (
+                ", ".join(computed.get("from_runs") or []) or "none", " (SIMULATED DATA)" if meta.get("simulated")
+                else "")
+        elif meta.get("imported"):
+            action["description"] = "imported from another program's files%s" % (
+                "; measured %s" % meta["measured_at"] if meta.get("measured_at") else "")
         who = person(meta.get("user") or meta.get("operator"))
         if who:
             action["agent"] = who
-        if meta.get("device_name"):
-            action["object"] = {"@id": "#sample-%s" % meta["device_name"]}
+        if objects:
+            action["object"] = objects[0] if len(objects) == 1 else objects
         if proc:
             action["description"] = "procedure %s v%s, step %s%s" % (
                 proc.get("name"), proc.get("version"), proc.get("step"),
@@ -155,6 +229,10 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
         if ai_of(meta.get("ai")):
             action["participant"] = ai_of(meta.get("ai"))
         graph.append(action)
+        graph += _headline(d, rt, rec, action)
+    for rid in dict.fromkeys(r for r in sourced if r not in run_files):   # a source run not packaged: named
+        graph.append({"@id": "#run-%s" % rid, "@type": "CreateAction", "name": rid,
+                      "description": "a run a computed run here was made from, not in this package"})
     for path, record in figure_records:
         (crate / "figures").mkdir(exist_ok=True)
         for name in [path.name] + list(record.get("files") or []):

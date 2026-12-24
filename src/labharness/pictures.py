@@ -23,8 +23,9 @@ COLOR_NAMES = ["blue", "orange", "green", "yellow", "pink", "dark green", "purpl
 # ------------------------------------------------------------------ PNG
 
 
-def png(pixels: Any) -> bytes:
-    """A PNG of 8-bit pixels: rows x columns (gray) or rows x columns x 3 (RGB), a NumPy array."""
+def png(pixels: Any, dpi: Optional[float] = None) -> bytes:
+    """A PNG of 8-bit pixels: rows x columns (gray) or rows x columns x 3 (RGB), a NumPy array. dpi: the pixels per
+    inch it says (its pHYs), so a figure drawn for print opens at its size."""
     import numpy as np
     a = np.ascontiguousarray(pixels, dtype=np.uint8)
     h, w = a.shape[:2]
@@ -33,7 +34,9 @@ def png(pixels: Any) -> bytes:
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    per_metre = int(round(dpi / 0.0254)) if dpi else 0
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2 if rgb else 0, 0, 0, 0))
+            + (chunk(b"pHYs", struct.pack(">IIB", per_metre, per_metre, 1)) if per_metre else b"")
             + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
@@ -221,9 +224,9 @@ class Canvas:
                     self.px[cy0:cy1, cx0:cx1] = np.rint(under + (rgb - under) * cov).astype(np.uint8)
             pen += face[c][0] * px / _EM
 
-    def png(self) -> bytes:
+    def png(self, dpi: Optional[float] = None) -> bytes:
         a = self.px.reshape(self.h, SS, self.w, SS, 3).mean(axis=(1, 3))
-        return png(self.np.rint(a))
+        return png(self.np.rint(a), dpi)
 
 # ------------------------------------------------------------------ plots (the reports' layout, in pixels)
 
@@ -248,6 +251,8 @@ def draw_chart(c: Canvas, chart: Chart, x0: float, y0: float, w: float, h: float
         c.line([(x0 + x, y0 + top + ph), (x0 + x, y0 + top + ph + f * 0.4)], AXIS, 1.0)
         c.text(x0 + x, y0 + top + ph + f * 1.6, label, f, MUTED, align="center")
     c.text(x0 + left + pw / 2, y0 + top + ph + f * 3.1, geo.x_label, f, MUTED, align="center")
+    if geo.note:   # an axis's quantity too long to draw on it, in full (reports.chart.axis_names)
+        c.text(x0, y0 + top + ph + f * 4.4, geo.note, f * 0.85, MUTED)
     for color, dashed, segments in geo.lines:
         for seg in segments:
             c.line([(x0 + x, y0 + y) for x, y in seg], color, 1.6 if dashed else 2.0, dashed)

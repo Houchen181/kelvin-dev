@@ -316,7 +316,7 @@ def test_the_envelope_covers_a_shutter_only_with_what_passes_through_it(lab, tmp
            "1 mW, project p), so a person approves it" in card, card
     assert gate.set("laser", "shutter", False).ok and gate.set("laser", "power", 0.5).ok   # toward safe
     r = gate.set("laser", "shutter", True)                             # 0.5 mW: inside the envelope
-    assert r.ok and r.message.endswith("(inside the project envelope)") and len(approver.requests) == 2, r.message
+    assert r.ok and r.message.endswith("(inside the project envelope: the ranges this project lets go ahead without asking)") and len(approver.requests) == 2, r.message
 
 
 def test_the_envelope_still_covers_an_output_whose_level_it_covers(lab, make_gate):
@@ -325,7 +325,7 @@ def test_the_envelope_still_covers_an_output_whose_level_it_covers(lab, make_gat
     gate, approver = make_gate([])
     assert lab.read("vna", "power") == -30                             # inside the envelope's -90 … -10 dBm
     r = gate.set("vna", "rf", True)
-    assert r.ok and r.message.endswith("(inside the project envelope)") and not approver.requests, r.message
+    assert r.ok and r.message.endswith("(inside the project envelope: the ranges this project lets go ahead without asking)") and not approver.requests, r.message
 
 
 # ------------------------------------------------------------------- F133: the auto rule as a mounted device has it
@@ -411,8 +411,8 @@ def test_an_outputs_line_says_its_level_starts_at_safe_whatever_it_was(lab, make
                 measure=["smu.I"])
     assert engine.run(plan).status == "declined"
     line = next(i for i in approver.requests[1].items if i.startswith("smu.output:"))
-    assert "it applies smu.V at 0 V first (its safe value, then as its own line says) and smu.compliance_I at " \
-           "100 µA (as it is now)" in line, line
+    assert "it applies smu.V (0 V, its safe value, as smu.output goes on, then as its own line says) and " \
+           "smu.compliance_I at 100 µA (as it is now)" in line, line   # whole, never a riddle (Mei, F111)
 
 
 # ------------------------------------------------------------------- F029, F055, F115, F116: said before the run
@@ -502,8 +502,10 @@ def test_a_set_point_that_got_there_is_not_said(tmp_path):
 # ------------------------------------------------------------------- the new lines, in a reader's language
 
 @pytest.mark.parametrize("english", [
-    "smu.output: now off, plan uses on; it applies smu.V at 0 V first (its safe value, then as its own line says) and "
-    "smu.compliance_I at 100 µA (as it is now)",
+    "smu.output: now off, plan uses on; it applies smu.V (0 V, its safe value, as smu.output goes on, then as its own line "
+    "says) and smu.compliance_I (as its own line says)",
+    "smu.V: now 0 V, plan uses -1 … 1 V; ramp 0.5 V/s; stops if |smu.I| > 1 nA (the lab's guard, smu.compliance_I "
+    "1 µA is above it, so the guard stops the run first, now 10.71 fA)",
     "smu.V: now 0 V, plan uses 0 … 14 V; ramp 0.5 V/s; stops if |smu.I| > 1e-09 A (now 10.71 fA); smu.compliance_I "
     "at 1 nA, no higher than the guard's 1 nA, holds smu.I there: a reading at 1 nA trips the guard too",
     "tc.setpoint: at 22.5 K (point 8 of 11, so 7 come before it), laser.power's guard (|tc.T_sample| ≤ 20 K) fails "
