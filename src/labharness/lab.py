@@ -10,12 +10,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from .cards import Card, CardRegistry, ParamSpec, num
+from .cards import Card, CardRegistry, ParamSpec
 from .adapters import AdapterError, ErrorAnswer, Hung, timed_out
 from .clock import SimClock, Stops
 from .instrument import (NOT_CONNECTED, OFF_TEXT, Busy, Garbled, Instrument, InstrumentFault, InstrumentLost,
                          InstrumentOff, NotHere, NotNow, OffBackend, SensorFlagged, Stopped, Unavailable)
 from .labconfig import InstrumentConfig, LabConfig
+from .units import range_text
 
 log = logging.getLogger("kelvin")
 BackendFactory = Callable[[str, Card, str], Any]
@@ -257,7 +258,7 @@ def open_within(factory: Callable[[str, Card, str], Any], name: str, card: Card,
             out["late"] = True
     if out.get("late"):
         if stopped:
-            raise OpenTimedOut("%s: a person pressed Stop while it connected; connect it again when ready" % name)
+            raise OpenTimedOut("%s: stopped while it connected; connect it again when ready" % name)   # whose: any
         log.warning("%s: its driver didn't finish opening %s within %g s; set aside", name, address, limit)
         raise OpenTimedOut(open_hung_text(name, limit, address))
     if "error" in out:
@@ -715,7 +716,7 @@ class Lab:
                 continue
             values: Dict[str, Any] = {}
             looked = needed is not None and name not in needed
-            silent = (not_now(inst) or (self.stops.since(stops) and "a person pressed Stop")
+            silent = (not_now(inst) or (self.stops.since(stops) and "a stop came meanwhile")
                       or self._bus_held(inst, quiet)) if looked else None
             replies: Dict[str, str] = {}   # this look's own replies: two readings of one :READ? take it once
             with patience(LOOK_S) if looked else contextlib.nullcontext():
@@ -726,7 +727,7 @@ class Lab:
                     if not settings and spec.set_cmd is not None and not spec.is_drive:
                         continue   # a setting: read at its own, slower pace
                     if looked and not silent and self.stops.since(stops):   # a Stop (Bring to safe's own) meanwhile:
-                        silent = "a person pressed Stop"   # the rest left, never one more exchange beside its safe steps
+                        silent = "a stop came meanwhile"   # the rest left, never one more exchange beside its safe steps
                     if silent:   # it did not answer, or isn't now: each other reading would only wait as long again
                         values[spec.name] = "ERROR: not read: %s" % (silent if isinstance(silent, str) else
                                                                      "%s did not answer" % name)
@@ -883,11 +884,16 @@ class Lab:
                             v = inst.read(chk.read)
                         except Exception as e:
                             why = failed(e)
+                    # the range in the reading's unit, beside a value shown in it ("12 nA, expected 0 to 1e-08")
+                    try:
+                        read_unit = str(getattr(inst.spec(chk.read), "unit", "") or "")
+                    except Exception:
+                        read_unit = ""
+                    expected = range_text(lo, hi, read_unit, " to ")
                     if why is not None:
-                        problems.append("its card's check that %s is %s to %s can't be made: %s" % (
-                            chk.read, num(lo), num(hi), why))
+                        problems.append("its card's check that %s is %s can't be made: %s" % (chk.read, expected, why))
                     elif v is not None and not lo <= v <= hi:
-                        problems.append("%s = %s, expected %s to %s" % (chk.read, inst.spec(chk.read).show(v), num(lo), num(hi)))
+                        problems.append("%s = %s, expected %s" % (chk.read, inst.spec(chk.read).show(v), expected))
                 for spec in card.drives:
                     lim = inst.limits(spec.name)
                     if spec.numeric and lim and spec.get_cmd is not None:

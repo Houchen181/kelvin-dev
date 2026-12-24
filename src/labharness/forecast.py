@@ -883,6 +883,7 @@ class Forecast:
         """Drives the run sets away from safe whose switch is off and stays off: they never reach the sample (a queue
         swept a gate whose output was off, and its card didn't say)."""
         dark: Dict[str, List[str]] = {}
+        shut: Dict[str, List[str]] = {}   # a shutter closed in front of a level the run sets, which it doesn't open
         started = {key.split(".")[0] for key in self.driving_actions()}   # an action it runs may switch it on
         for key, change in self.drives().items():
             inst, spec = self.lab.resolve(key)
@@ -894,11 +895,25 @@ class Forecast:
             on_later = skey in self.changes and any(switch.distance(v) > 0 for v in self.changes[skey].values)
             if state is not None and switch.distance(state) == 0 and not on_later:
                 dark.setdefault(skey, []).append(key)
+                continue
+            for p in inst.card.drives:   # what its switch applies passes a shutter (gate._closed_shutter, _passed)
+                if p.name == spec.name or p.applies_when != switch.name or p.type != "bool" or \
+                        self.gate._applied_by(inst, p):
+                    continue
+                pkey = "%s.%s" % (inst.name, p.name)
+                opened = pkey in self.changes and any(p.distance(v) > 0 for v in self.changes[pkey].values)
+                pstate = self.start(pkey)
+                if pstate is not None and p.distance(pstate) == 0 and not opened:
+                    shut.setdefault(pkey, []).append(key)
         out = []
         for skey, keys in dark.items():
             switch = self.lab.resolve(skey)[1]
             out.append("%s is %s, and %s doesn't switch it on: %s won't reach the sample" % (
                 skey, switch.show(switch.safe), self.who, _and(keys)))
+        for pkey, keys in shut.items():
+            shutter = self.lab.resolve(pkey)[1]
+            out.append("%s is %s, and %s doesn't open it: %s won't reach the sample" % (
+                pkey, shutter.show(shutter.safe), self.who, _and(keys)))
         return out
 
     def _end(self) -> List[str]:

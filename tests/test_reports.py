@@ -184,8 +184,9 @@ def test_pdfs_have_the_look_chosen_on_2026_11_15(runtime):
                    "lockin.X vs stage.position (steady)")
     gate = RunPart("a", "gate_sweep", "done", "", "", "41 of 41", "agent", results=[peak])
     stage = RunPart("b", "stage_scan", "done", "", "", "41 of 41", "agent", results=[flat, steady])
-    assert P.key_numbers([gate, gate, stage]) == [("1.500 V", "center, gate_sweep ×2"), ("14.50 µV", "mean, stage_scan"),
-                                                  ("1.600 V", "FWHM, gate_sweep ×2")]   # no signal: no key number
+    # no signal, and no dependence on the stage swept (a steady level of a sweep): no key number (0.3.61)
+    assert P.key_numbers([gate, gate, stage]) == [("1.500 V", "center, gate_sweep ×2"),
+                                                  ("1.600 V", "FWHM, gate_sweep ×2")]
     runtime.run(LINE)
     runtime.run(MAP)
     out = runtime.make_report(last=2, title="Stage scans", summary="We scanned the stage.", fmt="pdf",

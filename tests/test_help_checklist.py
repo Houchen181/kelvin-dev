@@ -18,9 +18,9 @@ from labharness.web.store import ChatStore  # noqa: E402
 
 
 def test_help_finds_the_passages_people_read_and_whole_sections():
-    found = guide.lookup("owner PIN")
-    assert found and any("PIN" in p["text"] for p in found)
-    assert not any(p["where"].startswith("the portal's map") for p in found)   # that one is written for models
+    found = guide.lookup("owner PIN")   # the passage that answers, whole, and pointers to more (guide.answer)
+    assert found and "PIN" in found["text"] and found["see_also"]
+    assert not any(p["where"].startswith("the portal's map") for p in [found] + found["see_also"])   # for models
     topics = guide.topics()
     assert {"doc": "Using Kelvin", "title": "Terminal", "where": "portal.md › Terminal"} in topics
     assert "Windows PowerShell" in guide.section("portal.md › Terminal")
@@ -41,8 +41,11 @@ def test_help_in_the_portal(portal):
     rt, settings, client, headers = portal
     with client:
         r = client.get("/api/help", params={"q": "change an instrument's limits"}, headers=headers).json()
-        assert r["passages"] and all({"where", "text"} <= set(p) for p in r["passages"])
-        assert any("Limits" in p["text"] for p in r["passages"])
+        assert {"where", "title", "text", "rest", "short"} <= set(r["answer"]) and "Limits" in r["answer"]["text"]
+        assert r["see_also"] and all({"where", "title", "ref"} <= set(p) for p in r["see_also"])
+        more = client.get("/api/help", params={"ref": r["see_also"][0]["ref"]}, headers=headers).json()["answer"]
+        assert more["where"] == r["see_also"][0]["where"] and more["text"]                       # a pointer, whole
+        assert client.get("/api/help", params={"ref": "[nowhere.md › x]"}, headers=headers).status_code == 404
         topics = client.get("/api/help", headers=headers).json()["topics"]
         assert any(t["where"] == "safety.md › The rules" for t in topics)
         assert "Windows PowerShell" in client.get("/api/help", params={"section": "portal.md › Terminal"},

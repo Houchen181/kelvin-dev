@@ -173,13 +173,14 @@ def _figures(part: Any, folder: Path) -> List[Tuple[str, str, str]]:
 def _day_log(events: Sequence[Dict[str, Any]], day: str, line: Any) -> List[str]:
     """That day's lab record in words, oldest first: a command the gate refused too (an interlock, a limit), with who
     sent it, as a refused plan is (Adeyemi, 2026-12-22: her interlock refusal was left out)."""
+    from .agent.approval import actor_text   # who, in words: never the internal "agent"
     from .reports.collect import refused_command
     out = []
     for e in events:
         if not str(e.get("wall", "")).startswith(day):
             continue
         if refused_command(e):
-            out.append("%s %s: %s" % (str(e.get("wall", ""))[11:19], e.get("by") or "?", e.get("message") or ""))
+            out.append("%s %s: %s" % (str(e.get("wall", ""))[11:19], actor_text(e.get("by")), e.get("message") or ""))
             continue
         if e.get("type") not in DAY_TYPES:
             continue
@@ -187,7 +188,7 @@ def _day_log(events: Sequence[Dict[str, Any]], day: str, line: Any) -> List[str]
             continue
         if e.get("type") == "calibration":
             out.append("%s %s: %s calibration recorded, due %s%s" % (
-                str(e.get("wall", ""))[11:19], e.get("by") or "a person", e.get("instrument"), e.get("due"),
+                str(e.get("wall", ""))[11:19], actor_text(e.get("by") or "human"), e.get("instrument"), e.get("due"),
                 " (certificate %s)" % e["certificate"] if e.get("certificate") else ""))
             continue
         out.append(line(e))

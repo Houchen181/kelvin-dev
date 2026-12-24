@@ -51,7 +51,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 from . import experiment, prologix
 from . import scripts as lab_scripts
 from .adapters import long_calls, resource_name, stoppable, timed_out
-from .cards import num
+from .units import range_text
 from .eventlog import RunStore
 from .gate import ApprovalRequest, Approver, SafetyGate, _dur
 from .labconfig import Allowed
@@ -2333,21 +2333,23 @@ def _beyond_limits(lab: Any, key: str, values: Sequence[Any]) -> str:
     if not out:
         return ""
     worst = max(out, key=lambda v: max(lim[0] - v, v - lim[1]))
-    return ("%s is beyond its limits (%s … %s): the gate refuses it as the script sets it, and the script stops "
-            "there" % (spec.show(worst), num(lim[0]), spec.show(lim[1])))
-
-
-_PREFIXES = {"": 1.0, "k": 1e3, "m": 1e-3, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "n": 1e-9, "p": 1e-12}
+    return ("%s is beyond its limits (%s): the gate refuses it as the script sets it, and the script stops "
+            "there" % (spec.show(worst), range_text(lim[0], lim[1], spec.unit)))   # a unit on each end (Alex)
 
 
 def _scale_in(note: str, unit: str) -> Optional[float]:
-    """What a setting's value is in a drive's unit, by the comment after it: "top of the sweep, V" 1, "mV" 1e-3; None
-    when the comment names no such unit ("V/s", "points per leg": none)."""
-    if not unit or not note:
+    """What a setting's value is in a drive's unit, by the comment after it: "top of the sweep, V" 1, "mV" 1e-3,
+    "stop frequency, GHz" 1e9 (every SI prefix, read as units.split reads it: a table of its own had no G, M or f, and
+    a setting in GHz went unchecked against a 6 GHz limit: 0.3.61's review); None when the comment names the unit
+    with no prefix of it ("V/s", "points per leg": none)."""
+    from .units import _name, split
+    own = split(_name(unit)) if unit else None
+    if own is None or not note:
         return None
-    for prefix, scale in _PREFIXES.items():
-        if re.search(r"(?<![\w/^*·])%s(?![\w/^*·])" % re.escape(prefix + unit), note):
-            return scale
+    for m in re.finditer(r"(?<![\w/^*·])[^\s,;:()\[\]{}=/^*·]+(?![\w/^*·])", note):
+        parts = split(_name(m.group(0).rstrip(".")))
+        if parts is not None and parts[1] == own[1]:
+            return 10.0 ** (parts[0] - own[0])
     return None
 
 
@@ -2372,8 +2374,8 @@ def _params_beyond(lab: Any, prep: Prepared, key: str) -> str:
             out.append("%s = %r (%s)" % (name, p.value, p.note))
     if not out:
         return ""
-    return ("%s, asked for this run, may take it beyond its limits (%s … %s): the gate refuses such a value as the "
-            "script sets it, and the script stops there" % (" and ".join(out), num(lim[0]), spec.show(lim[1])))
+    return ("%s, asked for this run, may take it beyond its limits (%s): the gate refuses such a value as the "
+            "script sets it, and the script stops there" % (" and ".join(out), range_text(lim[0], lim[1], spec.unit)))
 
 
 def approval(gate: SafetyGate, prep: Prepared) -> Tuple[ApprovalRequest, Dict[str, Allowed], List[str]]:
@@ -2681,6 +2683,8 @@ class ScriptRun:
         self.bye: Dict[str, Any] = {}
         self.n_commands = 0
         self.state: Dict[str, Any] = {}      # what the script set, as it is now
+        self.set_values: Dict[str, List[Any]] = {}   # every value it set each setting to
+        self.got: Dict[str, None] = {}               # what it read through kelvin's lab.get
         self.reading: Dict[str, Any] = {}    # readings since its last change
         self.read_keys: Dict[str, None] = {}
         # each guard reading's values as the script read them (a gate's leakage), to tell its column among the script's
@@ -2697,6 +2701,9 @@ class ScriptRun:
         # an experiment's rows are its own (kelvin's record), never Kelvin's from its settings and readings
         self.explicit = prep.found.experiment
         self.kinds: Dict[str, str] = {}             # its recorded columns, each scalar, trace, image or text
+        # each recorded column's reading or setting (kelvin's record says which, by the object: lab.get, lab.set), or
+        # None once two rows said two: its assessment reads them against the lab's interlocks and watches (_keyed)
+        self.sourced: Dict[str, Optional[str]] = {}
         self.axes: Optional[List[str]] = None       # its axes, as it named them (kelvin's columns)
         # an experiment's live inputs, as they are now: a person or the chat changes them while it runs (set_live)
         self.live: Dict[str, Any] = dict(prep.live)
@@ -2835,6 +2842,7 @@ class ScriptRun:
 
     def _note_set(self, key: str, value: Any) -> None:
         self._seen(key, value, "set by the run")
+        self.set_values.setdefault(key, []).append(value)   # an output it turned up is never "at 0" (analysis.dark)
         if key in self.state and self.state[key] == value:
             return
         self._flush()
@@ -2949,8 +2957,9 @@ class ScriptRun:
             return
         approver = self.gate.approver
         self.gate.approver = _Declines("the script's run is stopping (%s)" % self.stopping)
-        try:
-            with self.gate.preapproved({}):
+        try:   # and what the gate sends unasked that could move a drive away from safe (a reset) is refused
+            with self.gate.preapproved({}), self.gate.toward_safe_only("the script's run is stopping (%s)"
+                                                                       % self.stopping):
                 yield
         finally:
             self.gate.approver = approver
@@ -3253,6 +3262,9 @@ class ScriptRun:
                 row[key], kind = value, "text" if isinstance(value, str) else "scalar"
                 if _number(value):
                     self._take_unit(key, sources.get(key))
+                    src = sources.get(key)
+                    if isinstance(src, str) and self.sourced.setdefault(key, src) != src:
+                        self.sourced[key] = None
             self.kinds.setdefault(key, kind)
         if self.rec is not None:
             if self.record_trouble is not None:
@@ -3347,6 +3359,7 @@ class ScriptRun:
                   message=r.message)
         if not r.ok:
             raise _Refuse(r.message, stop=r.action in STOPS)
+        self.got[r.target] = None
         if _number(r.value) and r.target in self._guarding():
             got = self.guard_reads.setdefault(r.target, [])
             if len(got) < 100000:
@@ -4006,6 +4019,14 @@ class ScriptRun:
             report.warnings.append(self.record_trouble)
         if out.lost():
             report.warnings.append(out.lost())
+        try:   # its own readings against the lab's interlocks and watches, as a plan's (engine.breaches): a held field
+            # past "T_sample < 10" once said nothing here, while the same sweep as a plan warned (review of 0.3.61)
+            from .engine import breaches
+            snaps = getattr(self.rec, "snapshots", None) or {}
+            report.warnings.extend(breaches(lab, self._keyed(), snaps.get("start") or {}, snaps.get("end") or {},
+                                            reason or ""))
+        except Exception:
+            pass
         if self.outlived:
             report.warnings.append(
                 "its process (pid %s) was still there %s after Kelvin ended it: a call stuck in a maker's driver can "
@@ -4022,13 +4043,21 @@ class ScriptRun:
             meta["live"] = self.live_changes   # each change of a live input while it ran, and whose
         if self.rows and report.columns["axes"] and report.columns["measures"]:
             try:
-                from .analysis import analyze_run, guard_columns
-                # its columns that guard what it drove (its own name for the gate's leakage), kept with the run
+                from .analysis import analyze_run, dark, guard_columns, guarding
+                # its columns that guard what it drove (its own name for the gate's leakage), kept with the run, with
+                # what each guards (a thermometer is no leakage)
+                which: Dict[str, str] = {}
                 guarded = guard_columns(self.gate, self.touched, self.guard_reads, self.rows,
-                                        report.columns["measures"])
+                                        report.columns["measures"], which)
                 if guarded:
                     meta["guards"] = guarded
-                report.analysis = analyze_run(self.rows, report.columns["axes"], report.columns["measures"], meta)
+                    found = guarding(self.gate.lab, self.touched)
+                    meta["guarding"] = {c: found[k] for c, k in which.items() if k in found}
+                # a lock-in it read whose own output stayed at 0 (Alex's gate_leak.py: "check the wiring")
+                unlit = dark(self.gate, [], {}, getattr(self.rec, "snapshots", {}).get("start"), None,
+                             list(self.read_keys) + list(self.got), self.set_values)
+                report.analysis = analyze_run(self.rows, report.columns["axes"], report.columns["measures"],
+                                              dict(meta, dark=unlit) if unlit else meta)
                 self.rec.set_analysis(report.analysis)
             except Exception as e:
                 report.warnings.append("automatic analysis failed: %s" % e)
@@ -4089,7 +4118,8 @@ class ScriptRun:
         "its drives ended at safe: smu.output off, smu.V 0 V" only when each was read and is at safe; else those away
         from safe, those the lab holds where they are (safe_actions: hold), and those that couldn't be read, each
         named. A drive Kelvin couldn't read is never called safe ("ended at safe: " once said so of a held smu.V at
-        1 V whose instrument had stopped answering)."""
+        1 V whose instrument had stopped answering). Where each is goes by its place (gate.Place): a field the
+        script's own finally set to 0 T, still at 1.95 T, ended away, never "at safe" (review of 0.3.61)."""
         safe: List[str] = []
         away: List[str] = []
         held: List[str] = []
@@ -4097,19 +4127,22 @@ class ScriptRun:
         for key in self.touched:
             try:
                 inst, spec = self.lab.resolve(key)
-                now = self.gate._current(inst, spec)
+                where = self.gate.place(inst, spec)
             except Exception:
-                now, spec = None, None
-            if now is None or spec is None:
+                where = None
+            if where is None or where.set is None:
                 unread.append(key + (" (held, as the lab says)" if self.lab.config.safe_actions.get(key) == "hold"
                                      else ""))
                 continue
-            if spec.distance(now) <= 0:
-                safe.append("%s %s" % (key, spec.show(now)))
-            elif self.lab.config.safe_actions.get(key) == "hold":
-                held.append("%s held at %s" % (key, spec.show(now)))
+            if not where.away():
+                safe.append(where.said())
+            elif where.lagging() and not where.known:   # set to safe, its reading can't be had: not known
+                unread.append("%s.%s" % (key.split(".")[0], where.spec.readback))
+            elif self.lab.config.safe_actions.get(key) == "hold" and not where.lagging():   # (one on its way to safe
+                # isn't held: the script's own clean-up sent it there)
+                held.append("%s held at %s" % (key, where.said()[len(key) + 1:]))
             else:
-                away.append("%s %s" % (key, spec.show(now)))
+                away.append(where.said())
         if not (away or held or unread):
             return "its drives ended at safe: " + ", ".join(safe) if safe else ""
         parts = ["its drives ended away from safe: " + ", ".join(away)] if away else []
@@ -4122,14 +4155,24 @@ class ScriptRun:
             parts.append("at safe: " + ", ".join(safe))
         return "; ".join(parts)
 
+    def _keyed(self) -> List[Dict[str, Any]]:
+        """Its rows with each recorded column also under the reading or setting it records (sourced): an experiment's
+        T=lab.get("tc.T_sample") is tc.T_sample to the lab's interlocks and watches. Kelvin's own rows are keyed so."""
+        named = {col: src for col, src in self.sourced.items() if src}
+        if not named:
+            return self.rows
+        return [dict(row, **{src: row[col] for col, src in named.items() if col in row and src not in row})
+                for row in self.rows]
+
     def _left_on(self) -> List[str]:
+        """The drives it touched that are away from safe as it ends, by their place (gate.Place): a field its last
+        line set to 0 T, still ramping down, is left on too."""
         out = []
         for key in self.touched:
             try:
-                inst, spec = self.lab.resolve(key)
-                now = self.gate._current(inst, spec)
-                if now is not None and spec.distance(now) > 0:
-                    out.append("%s %s" % (key, spec.show(now)))
+                where = self.gate.place(*self.lab.resolve(key))
+                if where.set is not None and where.away():
+                    out.append(where.said())
             except Exception:
                 continue
         return out
@@ -4159,10 +4202,11 @@ class Rehearsal:
     commands: List[Dict[str, Any]] = field(default_factory=list)   # its commands.jsonl entries, in order
     rows: List[Dict[str, Any]] = field(default_factory=list)
     columns: Dict[str, Any] = field(default_factory=dict)
+    stop_said: str = ""      # who or what stopped the lab, when its stop ended it (approval.stop_said)
 
 
 ENDED = {"by itself": "it ended by itself", "on Stop": "it ended on Stop", "failed": "it failed",
-         "not on Stop": "it did not end on Stop", "stopped by a person": "a person stopped it"}
+         "not on Stop": "it did not end on Stop"}   # "stopped by a person": who did, said (Rehearsal.stop_said)
 
 
 def _reaches_past(source: str, where: str = "the simulated lab", skip: Sequence[str] = ()) -> Optional[str]:
@@ -4367,12 +4411,17 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
     why = rehearsal_problem(prep)
     if why:
         raise ScriptError("%s can't be rehearsed: %s" % (prep.name, why))
+    from .agent.approval import stop_said
     from .eventlog import EventLog
     from .gate import SimulationApprover
     stops = None if real is None else real.stop_generation if since is None else since
 
     def person_stopped() -> bool:
         return stops is not None and real.stop_generation != stops
+
+    def stopped_said(message: str) -> Rehearsal:   # who stopped the lab, said (any stop: a Stop, stop_run, an interlock)
+        said = stop_said(real)
+        return Rehearsal(False, "stopped by a person", message % said, 0.0, stop_said=said)
     twin = twin if twin is not None else lab.make_twin()
     if wire is not None:
         for name, inst in twin.instruments.items():
@@ -4386,8 +4435,7 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
         return Rehearsal(False, "failed", "rehearsal on the simulated lab: %s before it started" % ENDED["failed"],
                          0.0, problems)
     if person_stopped():   # a Stop while the lab was copied: nothing runs, not even on the simulated lab
-        return Rehearsal(False, "stopped by a person", "rehearsal on the simulated lab: %s before it started"
-                         % ENDED["stopped by a person"], 0.0)
+        return stopped_said("rehearsal on the simulated lab: %s before it started")
     # its own stops from here on: Kelvin's when its time runs out, a person's on the lab
     job = ScriptRun(gate, prep, RunStore(None), grants, set(), rehearsal=True, since=gate.stop_generation)
     t0 = twin.clock.now()
@@ -4399,8 +4447,8 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
 
         def watch() -> None:
             while not watching.wait(0.1):
-                if person_stopped():
-                    gate.request_abort("a person pressed Stop")
+                if person_stopped():   # whose, said once it ended (stop_said): any stop on the lab's own gate
+                    gate.request_abort("a stop on the lab")
                     return
         threading.Thread(target=watch, name="kelvin-rehearsal-stop", daemon=True).start()
     try:
@@ -4428,16 +4476,18 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
         ended = "on Stop"
     else:
         ended, problems = "failed", [job.bye.get("error") or report.message]
+    said = ""
     if person_stopped():   # whatever else it did: what it would have done next is not known, and the person wanted it
         ended = "stopped by a person"   # stopped, so it never counts as a clean rehearsal (auto mode, the queue)
+        said = stop_said(real)   # who or what it was, never "a person" for stop_run's or an interlock's
     for refused in job.bye.get("refused") or []:   # what its process refused, also when the experiment carried on
         line = "its process refused: %s" % refused
         if line not in problems:
             problems.append(line)
     message = "rehearsal on the simulated lab: %s after %s of lab time, %d commands, %d rows" % (
-        ENDED[ended], _dur(lab_seconds), len(commands), len(report.rows))
+        said or ENDED[ended], _dur(lab_seconds), len(commands), len(report.rows))
     return Rehearsal(ended in ("by itself", "on Stop") and not problems, ended, message, lab_seconds, problems,
-                     [str(r) for r in gate.approver.requests], commands, report.rows, report.columns)
+                     [str(r) for r in gate.approver.requests], commands, report.rows, report.columns, said)
 
 
 def _number(v: Any) -> bool:

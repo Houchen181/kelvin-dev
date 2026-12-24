@@ -1892,7 +1892,11 @@ class ChatAgent:
             for lane in turn.lanes:
                 lane.cancel()
         if chat_id is None:   # the stop count first, then the cards (LabRuntime.stop): none shows after it
-            self.runtime.gate.request_abort()
+            abort = getattr(self.runtime, "abort", None)   # said as what it was (stop_said), never an earlier Stop
+            if abort is not None:
+                abort("%s stopped every chat" % (getattr(self.runtime, "user", None) or "a person"))
+            else:
+                self.runtime.gate.request_abort()
             decline_all = getattr(self.runtime.approver, "decline_all", None)
             if decline_all:
                 decline_all("stop button")

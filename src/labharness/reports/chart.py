@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field, replace
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 from ..cards import thin
 from .numbers import SECONDARY, prefixed
@@ -30,6 +30,10 @@ class Series:
     ys: List[Optional[float]]
     fit: bool = False          # a fitted model curve: drawn dashed, in the series' color (or dark if alone)
     color: str = ""
+    guide: bool = False        # no data: a guard's limit (a dashed line) or where it tripped (a point), named
+
+
+GUIDE = "e34948"   # a guard's limit and its trip, in the palette's red
 
 
 @dataclass
@@ -212,12 +216,14 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
     y_labels = tick_labels(yt, y_factor)
     x_labels = tick_labels(xt, x_factor) if len(xt) > 1 else ["%g" % (v / x_factor) for v in xt]
 
-    multi = len([s for s in chart.series if not s.fit]) > 1
+    multi = len([s for s in chart.series if not s.fit and not s.guide]) > 1
     colors = []
     k = 0
     for s in chart.series:
         if s.color:
             colors.append(s.color)
+        elif s.guide:
+            colors.append(GUIDE)
         elif s.fit:
             colors.append(colors[-1] if multi and colors else FIT)
         else:
@@ -227,21 +233,23 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
     title = y_title(chart, y_shown)
     top = font * 1.8
     legend: List[Tuple[str, str, bool, Point]] = []
-    show_legend = multi or any(s.fit for s in chart.series)
+    show_legend = multi or any(s.fit or s.guide for s in chart.series)
     if show_legend:
         x, y = 0.0, top + font * 0.2
         sample = font * 2.2
         for s, color in zip(chart.series, colors):
-            if s.fit and multi:
+            if s.fit and multi and not s.guide:
                 continue   # one "fit" entry is enough when every curve has its own
-            name = clipped(s.name if not s.fit else "fit", w - sample - font * 1.9, lambda t: measure(t, font * 0.95))
+            name = clipped(s.name if not s.fit or s.guide else "fit", w - sample - font * 1.9,
+                           lambda t: measure(t, font * 0.95))
             need = sample + font * 0.5 + measure(name, font * 0.95) + font * 1.4
             if x + need > w and x > 0:
                 x, y = 0.0, y + font * 1.4
-            legend.append((name, color if not (s.fit and multi) else FIT, s.fit, (x, y + font * 0.55)))
+            legend.append((name, color if not (s.fit and multi) or s.guide else FIT, s.fit or s.guide,
+                           (x, y + font * 0.55)))
             x += need
-        if multi and any(s.fit for s in chart.series):
-            name = "fits" if sum(s.fit for s in chart.series) > 1 else "fit"   # one: the run's, over its repeats
+        if multi and any(s.fit and not s.guide for s in chart.series):
+            name = "fits" if sum(s.fit and not s.guide for s in chart.series) > 1 else "fit"   # one: the run's
             need = font * 2.2 + font * 0.5 + measure(name, font * 0.95)
             if x + need > w and x > 0:
                 x, y = 0.0, y + font * 1.4
@@ -273,9 +281,10 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             segments.append(current)
         if not segments:
             continue
-        lines.append((color, s.fit, segments))
         n = sum(len(seg) for seg in segments)
-        if not s.fit and n <= MARKERS_UP_TO:
+        if not (s.guide and n == 1):   # a guide's one point is a mark, no line
+            lines.append((color, s.fit or s.guide, segments))
+        if (not s.fit and not s.guide and n <= MARKERS_UP_TO) or (s.guide and n == 1):
             markers.append((color, [p for seg in segments for p in seg]))
     return Geometry(title=title, box=(left, top, pw, ph),
                     x_ticks=[(round(sx(v), 2), lab) for v, lab in zip(xt, x_labels)],
@@ -292,6 +301,11 @@ class Table:
     title: str = ""
     r2: Optional[float] = None   # the fit's R² where a fit gave its values: a poor one leads nothing (picks)
     key: str = ""              # the reading where the title names it otherwise (a chain's R_xx is lockin.X)
+    kept: str = ""             # a fit someone kept with the run (fit_run): its name
+    accepted: bool = False     # the run's accepted result (analyze_run with accept)
+    lead: str = ""             # the row that heads it (a kept fit's main parameter: tau, the mobility)
+    warnings: List[str] = field(default_factory=list)   # what the fit itself warns of: said beside its numbers
+    excluded: str = ""         # why its numbers head nothing, decided where the run is known (a clock's curvature)
 
 
 def plot_title(chart: Chart) -> str:
@@ -313,9 +327,106 @@ def matching(chart: Chart, tables: List[Table]) -> Optional[Table]:
 LEADS = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3, "dark spot": 3, "relaxation": 2,
          "quadratic": 2, "linear": 1, "structured map": 1}
 ACCEPTED = 4    # an accepted fit's weight: above every kind's (LEADS)
+KEPT = 3.5      # a fit someone kept with the run: above every automatic result (the brief of 0.3.61)
 POOR = 0.5      # a fit's R² below which its values lead nothing, as a steady level doesn't: a line through noise
 GUARDED = -1.0  # the weight of a guard's or a read-back's result, where the run has nothing else (weighed)
 _TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the accepted fit)?$")
+KEPT_ROWS = ("failed", "points", "warning", "residual rms", "reduced chi-squared")   # a kept fit's rows of no value
+SPREAD_WHY = "an uncertainty or noise column"
+
+
+def warned(text: str) -> str:
+    """A fit's warning in a few words, beside its numbers: what it means, after its last colon ('the residuals run in
+    long stretches ... (runs test z = -6.2): the model misses part of the shape' -> 'the model misses part of the
+    shape')."""
+    short = str(text).rsplit(": ", 1)[-1].split("; ", 1)[0].strip().rstrip(".")   # its first clause
+    return short if len(short) <= 90 else short[:87].rstrip() + "…"
+
+
+def not_a_headline(t: Table) -> str:
+    """Why a results table's numbers may never head a report or a digest ('' when they may), decided here for every
+    chooser (weighed): no signal (flat, or steady against a swept axis: a dead sweep's mean, a laser's power held
+    while the stage moved), a read-back's tracking, an uncertainty or noise column, a fit that failed, and what the
+    run's collector found (excluded: a slope or curvature against an imported file's clock)."""
+    if t.excluded:
+        return t.excluded
+    if t.kept:
+        return "a fit that failed" if any(r and r[0] == "failed" for r in t.rows) else ""
+    y, kind, _ = table_kind(t)
+    x = t.title.split(" vs ", 1)[1].rsplit(" (", 1)[0] if " vs " in t.title else ""
+    if kind in ("flat", "tracking", "none", "no fit"):
+        return "no signal"
+    if kind == "steady" and x not in ("", "time"):   # a time series by intent may hold steady; a sweep may not
+        return "no dependence on %s" % x
+    from ..analysis import spread_column   # (Priya's q_loaded_err's "slope -7.1 ± 1.6"); a sigma_x or an X_noise,
+    if spread_column(table_key(t)):        # which only the run's columns tell, results_tables marks excluded
+        return SPREAD_WHY
+    return ""
+
+
+def quantities(t: Table) -> List[str]:
+    """The names a results table's numbers go by in its run's issues: the reading it is of (table_key: lockin.X, a
+    kept fit's y) and the name it is shown by (R_xx, the reading its measurement chain names)."""
+    shown = t.title.split(" vs ")[0].split(" (")[0].strip() if not t.kept else ""
+    return list(dict.fromkeys(q for q in (table_key(t), shown) if q))
+
+
+def questioned(issues: Sequence[str], used: Sequence[str], quantity: Union[str, Sequence[str]]) -> bool:
+    """Whether a run's own issues question a result of this quantity (or any of these names of it: quantities): one
+    about it ("lockin.X: the peak reaches the edge of the sweep", "R_xx: ..."), or one about no reading in particular
+    that names its instrument's settings ("settle 0 s is under 5 × lockin.tc": every reading lags). An issue about
+    another reading ("counter.rate: a possible dip") or an imported file ("scan1.csv: ...") questions nothing else.
+    used: the instruments the run's plan names."""
+    names = [quantity] if isinstance(quantity, str) else list(quantity)
+    insts = {n.split(".")[0] for n in names if "." in n and n.split(".")[0] in used}
+    mine = re.compile(r"(?<![\w.])(%s)\.\w" % "|".join(re.escape(i) for i in sorted(insts))) if insts else None
+    for issue in issues:
+        about = re.match(r"([\w.]+):", issue)
+        if about and about.group(1) in names:
+            return True
+        if about and "." in about.group(1):
+            continue
+        if mine is not None and mine.search(issue):
+            return True
+    return False
+
+
+def run_headlines(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequence[str] = (),
+                  status: str = "done", flag: str = "", issues: Sequence[str] = (),
+                  used: Sequence[str] = ()) -> List[Tuple[str, str, str, float]]:
+    """The numbers of a run that may head a report, a device or master report, a scan report's key numbers or the
+    digest, the main ones first (weighed), decided here for all of them: none of a run that didn't finish (stopped,
+    tripped, declined, failed: preliminary) or that a person flagged bad or to check, and none its own issues question
+    (questioned, by the reading a table is of and the name it is shown by: R_xx, a chain's lockin.X, and a kept fit of
+    a reading whose points lag headed while the automatic centre of the same points was left out). Mei's device report
+    headed a dead sweep's '300 ± 400 pV mean', Tomás's a held field's '-874 mT mean', Okafor's a curvature against a
+    file's clock, Priya's master report an error column's slope (round 3)."""
+    return [p[:4] for p in headline_picks(tables, guards, settling, status, flag, issues, used)]
+
+
+def headline_picks(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequence[str] = (),
+                   status: str = "done", flag: str = "", issues: Sequence[str] = (),
+                   used: Sequence[str] = ()) -> List[Tuple[str, str, str, float, Table]]:
+    """run_headlines, each with the table it is from: what a device report follows across scans (its trends) and
+    compares across devices takes these, never a run's results unchosen (an error column's slope and a read-back's
+    '0 T' filled the master report's Devices compared)."""
+    if status != "done" or flag in ("bad", "check"):
+        return []
+    return [p for p in _weighed(tables, guards, settling) if not questioned(issues, used, quantities(p[4]))]
+
+
+def key_result(heads: Sequence[Tuple[str, str, str, float]], assessment: str, ended: str = "", flag: str = "") -> str:
+    """A run's key result in one line, for a report's runs table and the device and master reports' indexes alike:
+    its headline number (run_headlines), with what its fit warns of after it ("mobility 5590 ± 70 cm²/(V·s) (the fit
+    warns: ...)"); else, or where its only number is a guard's or a read-back's, its assessment's first sentence (a
+    stopped run's says where it stopped), after the flag a person set on it ("flagged bad: ..."); else why it ended.
+    The runs table once gave a flagged run's centre as its key result, which its device's index left out."""
+    said = assessment.split(". ")[0].rstrip(".") if assessment else ""
+    if heads and (heads[0][3] >= 0 or not said):
+        name, _, warns = heads[0][1].partition(" (the fit warns: ")
+        return "%s %s%s" % (name, heads[0][0], " (the fit warns: " + warns if warns else "")
+    flagged = "flagged %s: " % flag if flag in ("bad", "check") else ""
+    return flagged + (said or ended) if said or ended else flagged.rstrip(": ")
 
 
 def picks(tables: Sequence[Table], guards: Sequence[str] = (),
@@ -342,10 +453,13 @@ def table_kind(t: Table) -> Tuple[str, str, bool]:
 
 
 def table_weight(t: Table) -> float:
-    """How telling a results table's values are: ACCEPTED for an accepted fit's, its kind's LEADS (3 a line's centre,
-    2 a time constant, 1 a slope), 0 for a steady level, -0.5 for a poor fit's (R² below POOR)."""
-    if table_kind(t)[2]:
+    """How telling a results table's values are: ACCEPTED for an accepted fit's, KEPT for a fit someone kept with the
+    run, its kind's LEADS (3 a line's centre, 2 a time constant, 1 a slope), 0 for a steady level, -0.5 for a poor
+    fit's (R² below POOR)."""
+    if t.accepted or table_kind(t)[2]:
         return ACCEPTED
+    if t.kept:
+        return KEPT
     return -0.5 if t.r2 is not None and t.r2 < POOR else LEADS.get(table_kind(t)[1], 0)
 
 
@@ -358,32 +472,50 @@ def table_key(t: Table) -> str:
 def own_results(t: Table) -> bool:
     """A table of the run's own analysis that found something: not a kept fit's, nor a curve of no signal or a
     read-back's tracking."""
-    return not t.title.startswith(("Kept fit", "Other fits")) and table_kind(t)[1] not in ("flat", "tracking", "none")
+    return not t.kept and not t.title.startswith(("Kept fit", "Other fits")) and \
+        table_kind(t)[1] not in ("flat", "tracking", "none")
 
 
 def weighed(tables: Sequence[Table], guards: Sequence[str] = (),
             settling: Sequence[str] = ()) -> List[Tuple[str, str, str, float]]:
     """picks, each with how telling it is (table_weight), GUARDED for a guard's or a read-back's (only where nothing
-    else has results), and never a settling read-back's. A report of several runs leads with the heaviest
-    (pdf.key_numbers)."""
-    own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"] and own_results(t)
-           and table_key(t) not in settling]
-    ys = {table_key(t) for t in own}
-    own = [t for t in own if not (table_key(t).endswith(".Y") and table_key(t)[:-1] + "X" in ys)]   # X leads Y
-    unguarded = [t for t in own if table_key(t) not in guards]
+    else has results), and never a settling read-back's nor a table not_a_headline rules out. A fit someone kept with
+    the run gives its main parameter (lead) and leads the automatic results, its warning beside its name (Mei's
+    graphene fit's 'the model misses part of the shape', and an accepted fit_run fit's alike). A report of several
+    runs leads with the heaviest (pdf.key_numbers)."""
+    return [p[:4] for p in _weighed(tables, guards, settling)]
+
+
+def _weighed(tables: Sequence[Table], guards: Sequence[str] = (),
+             settling: Sequence[str] = ()) -> List[Tuple[str, str, str, float, Table]]:
+    """weighed, each with the table it is from (run_headlines asks of it whether the run's issues question it)."""
+    own = [t for t in tables if [h.lower() for h in t.header[:2]] == ["quantity", "value"]
+           and (own_results(t) or t.kept) and not not_a_headline(t) and table_key(t) not in settling]
+    ys = {table_key(t) for t in own if not t.kept}
+    own = [t for t in own if t.kept or not (table_key(t).endswith(".Y") and table_key(t)[:-1] + "X" in ys)]
+    unguarded = [t for t in own if t.kept or table_key(t) not in guards]
     fallback = not unguarded   # a leakage test's own result is its guard's
     own = unguarded or own
     own.sort(key=lambda t: -table_weight(t))   # stable: the analysis' order otherwise
-    firsts: List[Tuple[str, str, str, float]] = []
-    rest: List[Tuple[str, str, str, float]] = []
+    firsts: List[Tuple[str, str, str, float, Table]] = []
+    rest: List[Tuple[str, str, str, float, Table]] = []
     for t in own:
-        quantity = t.title.split(" vs ")[0].split(" (")[0].strip()
+        w = GUARDED if fallback else table_weight(t)
         rows = [r for r in t.rows if len(r) > 1 and r[1] not in ("", "-")]
+        said = "; ".join(dict.fromkeys(warned(x) for x in t.warnings[:2]))   # what its fit warns of, beside it
+        warns = " (the fit warns: %s)" % said if said else ""
+        if t.kept:   # its main parameter alone, with what the fit warns of
+            row = next((r for r in rows if r[0] == t.lead), None) or \
+                next((r for r in rows if r[0] not in KEPT_ROWS and not r[1].endswith("(held)")), None)
+            if row is not None:
+                firsts.append((row[1], row[0] + warns, "kept fit “%s”" % t.kept, w, t))
+            continue
+        quantity = t.title.split(" vs ")[0].split(" (")[0].strip()
         if table_kind(t)[1] == "quadratic":
             rows.sort(key=lambda r: not str(r[0]).startswith("change at "))
-        main = [r for r in rows if r[0] not in SECONDARY] or [r for r in rows if r[0] == "mean"]
-        w = GUARDED if fallback else table_weight(t)
+        main = [r for r in rows if r[0] not in SECONDARY and r[0] != "warning"] or \
+            [r for r in rows if r[0] == "mean"]
         if main:
-            firsts.append((main[0][1], main[0][0], quantity, w))
-            rest += [(r[1], r[0], quantity, w) for r in main[1:]]
+            firsts.append((main[0][1], main[0][0] + warns, quantity, w, t))
+            rest += [(r[1], r[0], quantity, w, t) for r in main[1:]]
     return firsts + rest

@@ -294,21 +294,22 @@ def charts_caption(charts: Sequence[Chart]) -> str:
     many = len(charts) > 1
     for n, ch in enumerate(charts, 1):
         where = ("Plot %d%s: " % (n, " (%s)" % _place(n, len(charts)) if many else "")) if many else "Plot: "
-        xs = [x for s in ch.series if not s.fit for x in s.xs]
-        ys = [y for s in ch.series if not s.fit for y in s.ys]
+        data = [s for s in ch.series if not s.fit and not s.guide]   # a guard's limit or trip is no data (in red)
+        xs = [x for s in data for x in s.xs]
+        ys = [y for s in data for y in s.ys]
         (x0, x1), (y0, y1) = _range(xs), _range(ys)
-        points = max((sum(1 for x in s.xs if x is not None) for s in ch.series if not s.fit), default=0)   # not gaps
+        points = max((sum(1 for x in s.xs if x is not None) for s in data), default=0)   # not gaps
         text = "%s%s%s vs %s%s" % (where, ch.title, " (%s)" % ch.y_unit if ch.y_unit else "", ch.x_key,
                                    " (%s)" % ch.x_unit if ch.x_unit else "")
-        if x0 is not None and y0 is not None:
-            text += "; x from %s to %s, y from %s to %s" % (_num(x0, ch.x_unit), _num(x1, ch.x_unit),
-                                                            _num(y0, ch.y_unit), _num(y1, ch.y_unit))
-        real = [s for s in ch.series if not s.fit]
+        if x0 is not None and y0 is not None:   # each range in one prefix, to the figures that tell its ends apart
+            from .units import ends   # (Sam: "y from 12.5 mW to 12.5 mW")
+            text += "; x from %s to %s, y from %s to %s" % (ends(x0, x1, ch.x_unit) + ends(y0, y1, ch.y_unit))
+        real = data
         if len(real) > 1:
             colors = []
             k = 0
             for s in ch.series:
-                if s.fit:
+                if s.fit or s.guide:
                     continue
                 name = COLOR_NAMES[PALETTE.index(s.color)] if s.color in PALETTE else COLOR_NAMES[k % len(PALETTE)]
                 colors.append("%s %s" % (s.name, name))
@@ -479,6 +480,15 @@ def _snap(v: float, other: float) -> float:
     return 0.0 if abs(v) < 1e-9 * abs(other) else v
 
 
+def _ends(lo: float, hi: float, unit: str) -> Tuple[str, str]:
+    """A range's two ends to the figures that tell them apart, each with its unit (units.range_ends: 'dark purple
+    12.5 mW to yellow 12.5 mW' said nothing: 0.3.61's review)."""
+    from .units import range_ends
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        return _num(lo, unit), _num(hi, unit)
+    return range_ends(lo, hi, unit)
+
+
 def map_caption(title: str, outs: Sequence[float], ins: Sequence[float], z: Any, x_key: str, x_unit: str,
                 y_key: str, y_unit: str, z_unit: str) -> str:
     import numpy as np
@@ -487,9 +497,10 @@ def map_caption(title: str, outs: Sequence[float], ins: Sequence[float], z: Any,
     lo, hi = (float(finite.min()), float(finite.max())) if finite.size else (float("nan"),) * 2
     at = np.unravel_index(int(np.nanargmax(z)), z.shape) if finite.size else None
     text = ("Map: %s as color over %s (horizontal, %s to %s) and %s (vertical, increasing upward, %s to %s): "
-            "%d x %d points; dark purple %s to yellow %s" % (
-                title, x_key, _num(min(ins), x_unit), _num(max(ins), x_unit), y_key, _num(min(outs), y_unit),
-                _num(max(outs), y_unit), len(ins), len(outs), _num(_snap(lo, hi), z_unit), _num(_snap(hi, lo), z_unit)))
+            "%d x %d points; dark purple %s to yellow %s" % ((title, x_key) + _ends(min(ins), max(ins), x_unit) +
+                                                              (y_key,) + _ends(min(outs), max(outs), y_unit) +
+                                                              (len(ins), len(outs)) +
+                                                              _ends(_snap(lo, hi), _snap(hi, lo), z_unit)))
     if at is not None:
         text += "; largest at %s = %s, %s = %s" % (x_key, _num(ins[at[1]], x_unit), y_key, _num(outs[at[0]], y_unit))
     if missing:

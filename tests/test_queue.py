@@ -107,7 +107,7 @@ def test_stop_pauses_and_chat_tools_answer_while_a_scan_runs(tmp_path):
     rt.queue.add(SWEEP)
     rt.queue.state = "running"
     rt.stop(by="human")
-    assert rt.queue.state == "pausing" and "stopped by human" in rt.queue.reason
+    assert rt.queue.state == "pausing" and "stopped by a person" in rt.queue.reason
     held = threading.Event()
 
     def hold():   # the queue's thread, in the middle of a scan

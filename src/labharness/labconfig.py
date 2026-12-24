@@ -32,7 +32,12 @@ NOT_NAMES = {"i", "t", "time", "repeat", "stabilizing", "gap_s", "on", "off", "t
 # what Kelvin reads in a lab config, and nothing else: a key outside these is refused, saying what it may have meant. A
 # misspelled one was ignored as if it weren't there: `limit:` left a source at its maker's ±210 V, `interlock:` meant no
 # interlocks at all, and `adress:` made a simulated twin that read 0.0 into runs (review of 0.3.45, 6.1)
-TOP_KEYS = ("lab", "instruments", "interlocks", "safe_actions", "watch", "auto_fraction", "observe_only", "names")
+TOP_KEYS = ("lab", "instruments", "interlocks", "safe_actions", "watch", "auto_fraction", "auto_after_trip",
+            "observe_only", "names")
+# after a guard's trip, an interlock or a wait that gave up, auto mode (and the envelope, a queue's approval) covers that
+# instrument's drives again: once a person says Got it to its alarm (the default, decided by the lab's owner
+# 2026-12-23), or never while the same sample is in (a trip of its own drive on it)
+AUTO_AFTER_TRIP = ("acknowledged", "never")
 ENTRY_KEYS = ("card", "address", "trust", "limits", "rates", "guards", "auto", "connection", "vars", "added_by")
 INTERLOCK_KEYS = ("drive", "require")
 WATCH_KEYS = ("read", "above", "below", "for", "every", "then", "stop_run", "note")
@@ -88,7 +93,10 @@ class Allowed:
             return ", ".join(sorted(spec.show(v) for v in self.values))
         if self.lo == self.hi:
             return spec.show(self.lo)
-        return "%s … %s" % (num(self.lo), spec.show(self.hi))
+        if not spec.numeric:
+            return "%s … %s" % (num(self.lo), spec.show(self.hi))
+        from .units import range_text   # both ends in one unit: "0.001 … 10 mA" read the 1 mA end in A (Alex)
+        return range_text(self.lo, self.hi, spec.unit)
 
 
 @dataclass
@@ -135,6 +143,7 @@ class LabConfig:
     watches: List[Dict[str, Any]] = field(default_factory=list)  # watches written in the lab config (see monitor.py)
     observe_only: bool = False   # older auto-setup labs: every instrument counts as added by Kelvin (see added_by)
     names: Dict[str, str] = field(default_factory=dict)   # the lab's own names for settings and readings (names:)
+    auto_after_trip: str = AUTO_AFTER_TRIP[0]   # AUTO_AFTER_TRIP
 
     def unreviewed(self) -> List[str]:
         """Real instruments whose limits no person has reviewed: Kelvin added them (or set up the whole lab)."""
@@ -408,6 +417,11 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
         err("observe_only", "must be true or false")
         observe = True
 
+    after_trip = str(data.get("auto_after_trip") or AUTO_AFTER_TRIP[0]).strip().lower()
+    if after_trip not in AUTO_AFTER_TRIP:
+        err("auto_after_trip", "must be %s" % " or ".join(AUTO_AFTER_TRIP))
+        after_trip = "never"
+
     # names: the lab's own names for settings and readings (a Special Measure rack's channels: Vbg, X_A), which
     # plans and the chat may use for instrument.parameter; one whose instrument isn't in the lab now waits for it
     names: Dict[str, str] = {}
@@ -433,7 +447,7 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
     if errors:
         raise ConfigError(src, errors)
     return LabConfig(str(data.get("lab", "Lab")), instruments, interlocks, safe_actions, src, float(fraction), watches,
-                     observe, names)
+                     observe, names, after_trip)
 
 
 def same_setup(a: LabConfig, b: LabConfig) -> bool:
@@ -450,7 +464,8 @@ def same_setup(a: LabConfig, b: LabConfig) -> bool:
                         sorted((p, allowed(r)) for p, r in ic.auto.items()), sorted(ic.connection.items()),
                         sorted(ic.vars.items())) for n, ic in sorted(cfg.instruments.items())]
         return (cfg.name, instruments, [(lk.drive, lk.require.text) for lk in cfg.interlocks],
-                sorted(cfg.safe_actions.items()), cfg.auto_fraction, json.dumps(cfg.watches, sort_keys=True, default=str))
+                sorted(cfg.safe_actions.items()), cfg.auto_fraction, json.dumps(cfg.watches, sort_keys=True, default=str),
+                cfg.auto_after_trip)
     return signature(a) == signature(b)
 
 

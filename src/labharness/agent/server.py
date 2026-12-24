@@ -483,9 +483,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
         person approves, changes an instrument's limits, marks an instrument Kelvin added or a draft card reviewed,
         protects a device, sets up instruments, queues runs, keeps skills; what auto mode allows; quick starts (a first
         gate sweep with a lock-in, the lab's own scripts, a lab set up by its PI). Look it up before telling a person
-        where to click. A question naming one of the lab's instruments is pointed to describe_instrument first, which
-        has this lab's own rules for it."""
-        return guide.search(question, instruments=list(rt.lab.instruments))
+        where to click. It answers with the one passage that fits best, whole, then a few See also lines: one of those
+        lines asked back gives that passage whole. A question naming one of the lab's instruments is pointed to
+        describe_instrument first, which has this lab's own rules for it."""
+        return guide.search(question, instruments=list(rt.lab.instruments), kit=guide.kit(rt.lab))
 
     @server.tool(annotations=READ, structured_output=False)
     def lab_status() -> str:
@@ -1413,16 +1414,18 @@ def build_server(rt: LabRuntime) -> MCPServer:
         """Re-analyse a recorded run. column: one measured instr.param (or the name its measurement chain gives
         it, R_xx); model: linear, quadratic, lorentzian,
         gaussian, double_lorentzian, exponential or oscillation to force that fit (default: chosen automatically,
-        one model for every row of the run). accept: once the person agrees
-        this is the right fit, make it the run's result (in run.h5), in place of the automatic one; its reports
-        show it as the run's fit from then on (fit_run's kept fits are shown beside it)."""
+        one model for every row of the run), or any of fit_run's models (exp_irf, biexp_irf, graphene...): the
+        run's newest fit of it kept with fit_run, else one fitted with fit_run's defaults. accept: once the person
+        agrees this is the right fit, make it the run's result (in run.h5), in place of the automatic one; its
+        reports, the catalog and the digest headline it from then on (tau first for an exp_irf)."""
         return rt.analyze(run_id, column, model, accept=accept)
 
     # ---- analysis on kept runs (datatools.py): they read runs and write only their own results, never an instrument
     @server.tool(annotations=ACT, structured_output=False, description=(
         "Fit a model to a run's data: its parameters with errors, chi-squared, what to watch, and a picture of the "
         "fit with its residuals; kept with the run (run.h5: /fits/<name>, with the covariance and residuals), and "
-        "shown in its reports with who kept it and when (analyze_run with accept makes a fit the run's result). "
+        "shown in its reports with who kept it and when, with any warning beside its numbers (analyze_run with this "
+        "model and accept: true makes the newest such fit the run's result). "
         "model: one of Kelvin's (%s) or your own expression in x, e.g. 'a*exp(-x/tau) + c' (its other names are "
         "parameters; the run's columns may appear too). x, y: columns or expressions of them (default: the "
         "innermost swept axis and the first reading); a trace column fits one point's trace (row, default the "
@@ -1431,7 +1434,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "held; bounds: {name: [low, high]}. phase: the phase column or trace for resonator (y: its magnitude, dB or linear). "
         "x_values and y_values: numbers you give instead of a run's (Hc2 against T from several runs). x_unit, "
         "y_unit: their units; for a run's columns, the units to fit them in (converted: mT asked as T is divided by "
-        "1000). A resonance "
+        "1000; an expression has the unit its columns give it, (a + b) / 2 of V columns in V); a unit Kelvin can't "
+        "tell, or one an expression can't be shown in (converted by hand: lockin.X / 100 / 1e-8 in Ohm), is refused "
+        "unless assume_unit: true takes the values in it as they are. where on a trace picks its row. A resonance "
         "recorded in dB is fitted on linear power. A fit that finds nothing a flat line doesn't says 'not "
         "significant'; one that failed (no convergence, parameters the data can't fix) says FAILED and is kept only "
         "with keep: true, marked failed. name: what to keep it as; keep: false only looks."
@@ -1441,10 +1446,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
                 fix: Optional[Dict[str, float]] = None, bounds: Optional[Dict[str, List[Optional[float]]]] = None,
                 x_range: Optional[List[Optional[float]]] = None, row: Optional[int] = None, phase: str = "",
                 name: str = "", keep: Optional[bool] = None, x_values: Optional[List[float]] = None,
-                y_values: Optional[List[float]] = None, x_unit: str = "", y_unit: str = "") -> List[Any]:
+                y_values: Optional[List[float]] = None, x_unit: str = "", y_unit: str = "",
+                assume_unit: bool = False) -> List[Any]:
         try:
             png, text = datatools.fit_run(rt, run_id, model, x, y, where, sigma, start, fix, bounds, x_range, row,
-                                          phase, name, keep, x_values, y_values, x_unit, y_unit)
+                                          phase, name, keep, x_values, y_values, x_unit, y_unit, assume_unit)
         except datatools.ToolError as e:
             return ["not fitted: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1454,17 +1460,21 @@ def build_server(rt: LabRuntime) -> MCPServer:
                   y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
                   x_range: Optional[List[Optional[float]]] = None, y_range: Optional[List[Optional[float]]] = None,
                   heat_map: Optional[Dict[str, Any]] = None, formats: Optional[List[str]] = None,
-                  name: str = "") -> List[Any]:
+                  name: str = "", assume_unit: bool = False) -> List[Any]:
         """Draw a figure from runs, as asked, and save it (PNG; SVG and PDF too with formats): the picture comes
         back with a caption of its numbers. curves: [{run ('last' or an id), x, y (columns or expressions of them,
-        e.g. 'lockin.X / 1e-6'), unit (the y values' unit: an expression's own, or a prefixed form of a column's,
-        e.g. mV), where, label, group ('outer' or a column: one curve per value), errors (a column or expression
-        for error bars), row (a trace's point), fit (a kept fit's name, drawn dashed), style (line, points,
-        both)}]. Several curves overlay; x_unit converts x (V to mV); x_log, y_log: log axes; x_range, y_range:
-        [low, high]. heat_map: {run, x, y, z, where, unit, log}: a value over two swept axes as color."""
+        e.g. 'lockin.X / 1e-6'), unit (the unit to show y in: converted from its own, an expression's as its
+        columns give it, (a + b) / 2 of V columns in V), where (on a trace: a curve per row it picks), label, group
+        ('outer' or a column: one curve per value), errors (a column or expression for error bars), row (a trace's
+        point), fit (a kept fit's name, drawn dashed), style (line, points, both), assume_unit}]. Several curves
+        overlay; x_unit converts x (V to mV, Oe to T as μ0H); a label ending in a unit, 'Delay (ps)', is kept as
+        given and its axis drawn in that unit; x_log, y_log: log axes; x_range, y_range: [low, high]. A unit Kelvin
+        can't tell, or one a values' own can't be shown in (converted by hand), is refused unless assume_unit: true
+        draws the values in it as they are. heat_map: {run, x, y, z, where, unit, log}: a value over two swept axes
+        as color."""
         try:
             png, text = datatools.plot_runs(rt, curves, title, x_label, y_label, x_unit, y_unit, x_log, y_log,
-                                            x_range, y_range, heat_map, formats, name)
+                                            x_range, y_range, heat_map, formats, name, assume_unit)
         except datatools.ToolError as e:
             return ["not drawn: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1826,17 +1836,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     lab, _, info = open_home_lab(home, Settings(home / "settings.json").switched_off, collection)
     envelope = load_envelope(args.envelope, lab.config, lab.registry) if args.envelope else None
     approver = WebApprover(timeout=args.approval_timeout)
-    runtime = LabRuntime(lab, approver, args.data_dir or home / "agents", envelope)
-    runtime.lab_info = info
-    runtime.cards_dir = Path.home() / "Kelvin" / "cards"
-    from ..accounts import LabRoles, OwnerPin
-    runtime.owner = OwnerPin(home)   # the lab owner's PIN, when one is set in the app
-    runtime.roles = LabRoles(home)   # the lab's roles: nobody signs in here, so with roles a yes takes the PIN
-    runtime.lab_memory_dir = home    # the lab's memory, the same notes the app's chats have (labmemory.py)
-    runtime.sample_in_setup()        # the sample the app's people left in the setup: its protection holds here too
-    from .. import expstore
-    runtime.experiments = expstore.Store(home / "experiments")   # the lab's experiments, the app's too
-    runtime.labview_map = home / "labview-map.yaml"
+    # wired as the app is (wiring.py): the owner's PIN, the lab's roles (nobody signs in here, so with roles a yes
+    # takes the PIN), the lab's memory, experiments and the sample the app's people left in the setup; the lab config
+    # is the app's to keep
+    from .wiring import build_runtime, start
+    runtime = build_runtime(lab, approver, args.data_dir or home / "agents", home, envelope, lab_info=info,
+                            watch=False, keeps_config=False)
     folders, folded = fold_folders(args.scripts)   # as Settings: one twice kept once, one in another left out
     for note in folded:
         print("Kelvin: --scripts %s" % note, file=sys.stderr, flush=True)
@@ -1847,8 +1852,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     envs.cleanup()
     envs.attach(envs.DRIVERS)   # makers' packages Kelvin installed for its built-in drivers (envs.py)
     runtime.collection = collection
-    runtime.start_watching()   # the watches; what a restart left; outputs left on idle
-    runtime.tidy_later()   # runs a crash ended, and runs from before run.h5, kept as run.h5 and catalogued
+    start(runtime)   # the watches; what a restart left; outputs left on idle; runs a crash ended, catalogued
     ui = ApprovalServer(runtime, port=args.ui_port).start()
 
     print("Kelvin: approval page %s" % ui.url, file=sys.stderr, flush=True)

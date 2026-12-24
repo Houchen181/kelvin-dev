@@ -2,11 +2,10 @@
 fine). The run keeps every digit, in run.h5 and its fit results; only what a report or slide shows is rounded:
 
 - an uncertainty to one significant figure, two when it starts with 1 (0.000043 -> 0.00004, 0.014 -> 0.014);
-- its value to the same place, but to at most FIGURES significant figures; when that leaves the uncertainty below
-  the last digit shown, the ± goes (1.500058 ± 0.000043 V -> 1.500 V);
+- its value to the same place, however many figures that takes, and the ± always shown (the owner, 2026-12-23: a
+  resonance's 3.9999910 ± 0.0000020 GHz, never "4.000 GHz", which hid kHz shifts; 1.49997 ± 0.00003 V, never a bare
+  1.500 V beside a less important channel's 1.591 ± 0.005 V: Priya, Adeyemi);
 - a value without an uncertainty to BARE significant figures (signal / noise 524.9 -> 525);
-- a kept fit's parameter to KEPT figures, so its ± stays (R0 2993.27 ± 0.30 Ω -> 2.9933 ± 0.0003 kΩ, not 2.993 kΩ:
-  Okafor, 2026-12-22);
 - SI prefixes on compound units too: (1.010 ± 0.024)e-12 A/V -> 1.01 ± 0.02 pA/V."""
 from __future__ import annotations
 
@@ -17,9 +16,9 @@ from typing import Any, Dict, Iterable, Optional, Tuple
 
 from ..cards import si, si_parts
 
-FIGURES = 4     # most significant figures of a value shown with its uncertainty
+FIGURES = 12    # most significant figures of a value shown with its uncertainty: about a float's; past it, none
 BARE = 3        # significant figures of a value shown without one
-KEPT = 6        # most significant figures of a kept fit's parameter with its uncertainty
+KEPT = FIGURES  # a kept fit's parameter: as any value with its uncertainty
 # results a report lists but does not lead with (its key numbers are centres, widths, slopes, a steady level)
 SECONDARY = {"background", "signal / noise", "noise (rms)", "noise (rms, point to point)",   # bare: older runs'
              "noise (rms, about the mean)", "noise (rms, about the median)", "intercept", "drift (slope)", "mean"}
@@ -79,7 +78,7 @@ def shown(value: Optional[float], err: Optional[float] = None, unit: str = "",
           scale: Optional[Tuple[float, str]] = None, figures: int = FIGURES) -> str:
     """A value (and its uncertainty) in unit, as a report shows it; scale (divisor, shown unit, from prefixed()) puts
     several values in one unit, as a line comparing them needs (1.01 then 1.00 pA/V, not 1.01 pA/V then 996 fA/V).
-    figures: the most significant figures shown with an uncertainty (KEPT for a kept fit's parameters)."""
+    figures: the most significant figures shown with an uncertainty (a float's 15: the uncertainty sets the digits)."""
     if value is None or not isinstance(value, (int, float)) or not math.isfinite(value):
         return "-"
     has_err = isinstance(err, (int, float)) and math.isfinite(err) and err > 0
@@ -94,8 +93,8 @@ def shown(value: Optional[float], err: Optional[float] = None, unit: str = "",
         text, top = _bare(v), _bare(v)
     else:
         place = _place(e)
-        if v and _lead(v, figures) - place + 1 > figures:   # the uncertainty is below the last digit shown
-            text = top = _round(v, _lead(v, figures) - figures + 1)
+        if v and _lead(v, figures) - place + 1 > figures:   # an uncertainty below what a float holds is no error
+            text = top = _bare(v)                           # bar: an exact line's 1e-20 ("1.00000000000000e-5")
         else:
             top = _round(v, place)
             text = "%s ± %s" % (top, _round(e, place))
@@ -117,16 +116,18 @@ def result(r: Dict[str, Any]) -> str:
 _NUMBER = r"[-+]?\d+(?:\.\d+)?"
 _UNIT = r"(?: ([^\s,;:()]+))?"
 _PM = re.compile(r"\((%s) ± (%s)\)e([-+]?\d+)%s|(%s) ± (%s)%s" % (_NUMBER, _NUMBER, _UNIT, _NUMBER, _NUMBER, _UNIT))
-_PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
-_BASE = ("V", "A", "Ω", "Hz", "T", "K", "s", "W", "F")
+_BASE = ("V", "A", "Ω", "Hz", "T", "K", "s", "W", "F")   # the units cards.si gives prefixes, as tables show them
 
 
 def _unprefixed(unit: str) -> Tuple[float, str]:
     """(1e9, "Ω") for "GΩ": the prefix a sentence's number was written with, taken off so the number is shown as a
-    table shows it (R = 1000 ± 30 GΩ is 1.00 ± 0.03 TΩ); on a compound unit, its numerator's (pA/V)."""
+    table shows it (R = 1000 ± 30 GΩ is 1.00 ± 0.03 TΩ); on a compound unit, its numerator's (pA/V). The prefix is
+    read as every unit is (units.split), so a report and the notebook's number check read "TΩ" alike."""
+    from ..units import _name, split
     top, slash, rest = unit.partition("/")
-    if len(top) > 1 and top[0] in _PREFIX and top[1:] in _BASE:
-        return _PREFIX[top[0]], top[1:] + slash + rest
+    parts = split(_name(top)) if len(top) > 1 else None
+    if parts is not None and parts[0] and parts[1] in _BASE:
+        return 10.0 ** parts[0], parts[1] + slash + rest
     return 1.0, unit
 
 

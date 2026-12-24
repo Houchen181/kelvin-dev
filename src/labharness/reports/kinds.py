@@ -11,14 +11,15 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import yaml
 
+from ..agent.approval import actor_text
 from ..cards import num
 from . import numbers
-from .chart import Chart, Series, Table, picks
-from .collect import planned_of, points_text
+from .chart import Chart, Series, Table, headline_picks, key_result, run_headlines, table_key
+from .collect import kept_table, planned_of, points_text, readings_not_results, results_tables, runnotes_flag
 from .document import Document, Section
 from .model import RunPart
 
@@ -103,11 +104,17 @@ class Digest:
     results: List[Dict[str, Any]] = field(default_factory=list)       # y, group, name, value, num, err, unit
     ranges: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     setup: Dict[str, Any] = field(default_factory=dict)
+    units: Dict[str, str] = field(default_factory=dict)   # its columns' units, as the run recorded them
     queue: Optional[Dict[str, Any]] = None
     attributed: bool = False         # the run recorded its project (runs before Kelvin 0.3.5 did not)
     lab: str = ""
     simulated: bool = True
     protection: List[str] = field(default_factory=list)   # the device protection in force while it ran, in words
+    tables: List[Table] = field(default_factory=list)     # its results as reports show them, kept fits too
+    guards: List[str] = field(default_factory=list)       # its guards and read-backs: no results of their own
+    settling: List[str] = field(default_factory=list)     # read-backs of what it held, still settling
+    flag: str = ""                                        # a person's flag on it (bad, check, key)
+    used: List[str] = field(default_factory=list)         # the instruments its plan names
 
     @property
     def day(self) -> str:
@@ -117,13 +124,38 @@ class Digest:
     def ok(self) -> bool:
         return self.status == "done"
 
+    def headlines(self) -> List[Tuple[str, str, str, float]]:
+        """Its numbers that may head a device or master report (chart.run_headlines: the one rule every report and
+        the digest choose by)."""
+        return [p[:4] for p in self.picks()]
+
+    def picks(self) -> List[Tuple[str, str, str, float, Table]]:
+        """headlines, each with the table it is from (chart.headline_picks)."""
+        return headline_picks(self.tables, self.guards, self.settling, self.status, self.flag, self.issues, self.used)
+
+    def chosen(self) -> List[Dict[str, Any]]:
+        """Its results (as results keeps them, with their numbers) that the one rule lets head a report, in its
+        order: what the device report follows across scans and the master report compares across devices. They took
+        every result once: an error column's slope, a read-back's '0 T' and a run flagged bad (round 3)."""
+        out = []
+        for _, name, _, w, t in self.picks():
+            if w < 0 or t.kept:   # a guard's alone, or a kept fit (not among results)
+                continue
+            name, _, warns = name.partition(" (the fit warns: ")   # an accepted fit's: said beside its number
+            out += [dict(r, warns=" (the fit warns: " + warns if warns else "") for r in self.results
+                    if not r.get("group") and (str(r["y"]), str(r["name"])) == (table_key(t), name)]
+        return out
+
     def key_result(self) -> str:
-        r = next((r for r in self.results if not r.get("group")), self.results[0] if self.results else None)
-        return "%s %s" % (r["name"], numbers.result(r)) if r else (_first_sentence(self.assessment) or self.reason
-                                                                    or "")
+        """Its key result in an index: its headline number, else its assessment's first sentence (a stopped run's:
+        where it stopped), else why it ended (chart.key_result, as a report's runs table). Priya's index cited a noise
+        row's 'mean -33.04 ± 0.15 dB' and a read-back's 'largest difference from the set value 0 T' (round 3)."""
+        return key_result(self.headlines(), self.assessment, self.reason, self.flag)
 
 
-def digest(run_dir: Path) -> Optional[Digest]:
+def digest(run_dir: Path, lab: Any = None) -> Optional[Digest]:
+    """What device and master reports need from one run. lab: for its cards, to tell the readings that are no result
+    of it (collect.readings_not_results)."""
     from .. import rundata
     try:
         rec = rundata.load(run_dir, with_rows=False)
@@ -152,21 +184,42 @@ def digest(run_dir: Path) -> Optional[Digest]:
             value, err, unit = result_number(r)
             results.append({"y": s.get("y"), "group": s.get("group"), "name": r.get("name"), "value": r.get("value"),
                             "num": value, "err": err, "unit": unit})
+    # its results as the reports show them, the fits kept with it first among them: one rule picks its headline
+    tables = results_tables(analysis, rec.columns or {}, bool(meta.get("imported")))
+    try:
+        from .. import fitting
+        accepted = (analysis.get("accepted_fit") or {}).get("name") \
+            if isinstance(analysis.get("accepted_fit"), dict) else None
+        for f in reversed(fitting.stored(run_dir)):
+            t = kept_table(f)
+            if accepted and f.get("name") == accepted:   # its numbers are the run's own result's already
+                t.excluded = "the run's accepted result, among its results"
+            tables.append(t)
+    except Exception:   # no h5py, or its fits can't be read now: its own results
+        pass
+    measures = (rec.columns or {}).get("measures") or []
+    used = sorted(set(re.findall(r"(?<![\w.])([A-Za-z_]\w*)\.\w", rec.plan_text or "")))
     return Digest(run_id=run_dir.name, plan=str(plan.get("plan") or meta.get("plan") or run_dir.name.split("-", 2)[-1]),
                   status=str(meta.get("status") or "unfinished"), started=str(meta.get("started") or ""),
                   finished=str(meta.get("finished") or ""),
                   points=points_text(meta.get("points", "?"), planned_of(meta, plan)),
-                  operator=str(meta.get("operator") or "?"), reason=str(meta.get("reason") or ""),
+                  operator=actor_text(meta.get("operator")), reason=str(meta.get("reason") or ""),
                   project=meta.get("project"), project_name=str(meta.get("project_name") or "General"),
                   device=meta.get("device"), device_name=str(meta.get("device_name") or ""),
                   assessment=numbers.prose(str(analysis.get("assessment") or ""),
                                            [r for s in analysis.get("series") or [] for r in s.get("results") or []]),
                   next=str(analysis.get("next") or ""),
                   issues=[str(i) for i in analysis.get("issues") or []], results=results, ranges=ranges,
-                  setup={str(k): v for k, v in (plan.get("setup") or {}).items()}, queue=meta.get("queue"),
+                  setup={str(k): v for k, v in (plan.get("setup") or {}).items()},
+                  units={str(c.get("key")): str(c.get("unit") or "") for c in (rec.columns or {}).get("axes", []) +
+                         (rec.columns or {}).get("measures", []) if isinstance(c, dict) and c.get("unit")},
+                  queue=meta.get("queue"),
                   attributed="project" in meta, lab=str(meta.get("lab") or ""),
                   simulated=bool(meta.get("simulated", True)),
-                  protection=[str(x) for x in meta.get("protection") or [] if x])
+                  protection=[str(x) for x in meta.get("protection") or [] if x],
+                  tables=tables, guards=readings_not_results(lab, meta, plan, measures),
+                  settling=list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled"))),
+                  flag=runnotes_flag(run_dir), used=used)
 
 
 def _period(ds: Sequence[Digest]) -> str:
@@ -191,8 +244,9 @@ SECONDARY = numbers.SECONDARY
 
 
 def _trends(ds: Sequence[Digest], limit: int = 4) -> Tuple[List[Chart], List[str]]:
-    """A fitted quantity followed across repeated scans of the same measurement (finished scans only); the main
-    results first (centre, width, slope, time constants), not backgrounds or noise."""
+    """A fitted quantity followed across repeated scans of the same measurement; the main results first (centre,
+    width, slope, time constants), not backgrounds or noise; only those the one rule lets head a report
+    (Digest.chosen: finished, not flagged, no uncertainty column, read-back or no-signal level)."""
     series: "OrderedDict[Tuple[str, str, str], List[Tuple[datetime, float, str, Optional[float]]]]" = OrderedDict()
     for d in sorted(ds, key=lambda d: d.started):
         if not d.ok:
@@ -201,8 +255,8 @@ def _trends(ds: Sequence[Digest], limit: int = 4) -> Tuple[List[Chart], List[str
             when = datetime.fromisoformat(d.started)
         except ValueError:
             continue
-        for r in d.results:
-            if r.get("group") or r.get("num") is None or not math.isfinite(r["num"]) or r["name"] in SECONDARY:
+        for r in d.chosen():
+            if r.get("num") is None or not math.isfinite(r["num"]) or r["name"] in SECONDARY:
                 continue
             series.setdefault((d.plan, str(r["y"]), str(r["name"])), []).append((when, r["num"], r["unit"],
                                                                                 r.get("err")))
@@ -228,32 +282,21 @@ def _trends(ds: Sequence[Digest], limit: int = 4) -> Tuple[List[Chart], List[str
 
 
 def _key_numbers(ds: Sequence[Digest], n: int = 6) -> List[Tuple[str, str]]:
-    """The key numbers of the latest finished scan of each measurement, the most frequent measurement first: each
-    one's main result (its first fitted value, or a steady level), then their others."""
-    latest: Dict[str, Digest] = {}
+    """The key numbers of the latest scan of each measurement that may head one (Digest.headlines: finished, not
+    flagged, its numbers no read-back's, no-signal mean, uncertainty column or clock curvature: Mei's device report
+    headed a dead sweep's '300 ± 400 pV mean', Priya's master report a noise row's mean and an error column's slope),
+    the most frequent measurement first: each one's main result (a kept fit's first), then their others."""
+    latest: Dict[str, Tuple[Digest, List[Tuple[str, str, str, float]]]] = {}
     for d in sorted(ds, key=lambda d: d.started):
-        if d.ok:
-            latest[d.plan] = d
-    found = []
-    for plan, _ in Counter(d.plan for d in ds).most_common():
-        if plan not in latest:
-            continue
-        by_y: "OrderedDict[str, List[Dict[str, Any]]]" = OrderedDict()
-        for r in latest[plan].results:
-            if not r.get("group") and r.get("num") is not None:
-                by_y.setdefault(str(r.get("y")), []).append(r)
-        firsts, rest = [], []
-        for rs in by_y.values():
-            main = [r for r in rs if r["name"] not in SECONDARY] or [r for r in rs if r["name"] == "mean"]
-            if main:
-                firsts.append(main[0])
-                rest += main[1:]
-        found.append((plan, firsts + rest))
+        top = [p for p in d.headlines() if p[3] >= 0]   # a guard's alone is no device's key number
+        if top:
+            latest[d.plan] = (d, top)
+    found = [(plan, latest[plan][1]) for plan, _ in Counter(d.plan for d in ds).most_common() if plan in latest]
     out = []
     for level in (0, 1):
-        for plan, rs in found:
-            for r in rs[:1] if level == 0 else rs[1:]:
-                out.append((numbers.result(r), "%s, %s" % (r["name"], plan)))
+        for plan, ps in found:
+            for value, name, _, _ in (ps[:1] if level == 0 else ps[1:]):
+                out.append((value, "%s, %s" % (name, plan)))
     return out[:n]
 
 
@@ -261,9 +304,14 @@ def _scans(ds: Sequence[Digest]) -> str:
     return "%d scan%s (%s)" % (len(ds), "" if len(ds) == 1 else "s", _outcomes(ds)) if ds else "no scans yet"
 
 
-def _ranges(ds: Sequence[Digest]) -> Table:
+def _ranges(ds: Sequence[Digest], unit_of: Optional[Callable[[str], str]] = None) -> Table:
+    """The lowest and highest value of each setting swept or set, each with its unit (Mei's device report read
+    'smu.compliance_I 1e-08 1': no unit on either): the run's own record of it, else this lab's (unit_of); to the
+    figures that tell them apart (units.range_ends: never 2.87 GHz beside 2.87 GHz)."""
+    from ..units import range_ends
     seen: Dict[str, List[float]] = {}
     count: Counter = Counter()
+    unit: Dict[str, str] = {}
     for d in ds:
         for key, (lo, hi) in d.ranges.items():
             seen.setdefault(key, []).extend([lo, hi])
@@ -272,7 +320,16 @@ def _ranges(ds: Sequence[Digest]) -> Table:
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 seen.setdefault(key, []).append(float(v))
                 count[key] += 1
-    rows = [[k, num(min(v)), num(max(v)), str(count[k])] for k, v in sorted(seen.items())]
+        for key, u in d.units.items():
+            unit.setdefault(key, u)
+    for key in seen:
+        if not unit.get(key) and unit_of is not None:
+            try:
+                unit[key] = unit_of(key) or ""
+            except (KeyError, ValueError):
+                pass
+    rows = [[k] + list(range_ends(min(v), max(v), unit.get(k) or "")) + [str(count[k])]
+            for k, v in sorted(seen.items())]
     return Table(["Quantity", "Lowest", "Highest", "Scans"], rows, "Swept or set")
 
 
@@ -302,7 +359,10 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
     if d.queue:
         bits.append("queue item %s" % d.queue.get("position", "?"))
     said = (part.assessment or "").lower()   # an issue its result already says word for word, once (no signal)
-    result = Section("Result", paras=[part.assessment] if part.assessment else [],
+    # a run that ended early says so first, where its assessment doesn't (one analysed before Kelvin said it there)
+    first = [part.preliminary[:1].upper() + part.preliminary[1:].rstrip(".") + "."] \
+        if part.preliminary and not said.startswith("stopped") else []
+    result = Section("Result", paras=first + ([part.assessment] if part.assessment else []),
                      bullets=["Issue: " + i for i in part.issues if i.lower().rstrip(".") not in said],
                      charts=list(part.charts), tables=list(part.results))
     used = {name for name, _ in part.found} | {k.split(".")[0] for k in part.measured}
@@ -330,15 +390,17 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
                     "  ·  ".join(bits), _now(), lab, simulated, [], [result, conditions, timing, events], compact=True,
                     note=note, measured=part.when + (" (%s)" % part.duration if part.duration else ""),
                     source=source, byline="  ·  ".join(bits[:1] + bits[2:]),   # when: in the header's corner
-                    metrics=[(v, "%s, %s" % (name, quantity))
-                             for v, name, quantity in picks(part.results, part.guards, part.settling)[:6]])
+                    metrics=[(v, "%s, %s" % (name, quantity)) for v, name, quantity, _ in run_headlines(
+                        part.results, part.guards, part.settling, part.status, part.flag, part.issues, part.used)[:6]])
 
 
 # ------------------------------------------------------------------ the device report
 
 def device_document(device: Dict[str, Any], project_name: str, ds: Sequence[Digest], latest: Dict[str, RunPart],
-                    mounts: Sequence[Tuple[str, str]], lab: str, simulated: bool) -> Document:
-    """ds: the device's scans; latest: the latest finished scan of each measurement, in full (for its plot)."""
+                    mounts: Sequence[Tuple[str, str]], lab: str, simulated: bool,
+                    unit_of: Optional[Callable[[str], str]] = None) -> Document:
+    """ds: the device's scans; latest: the latest finished scan of each measurement, in full (for its plot); unit_of:
+    a setting's unit in this lab, for one its runs didn't record as a column."""
     types = Counter(d.plan for d in ds)
     facts = [("Project", project_name), ("Material", device.get("material") or "-"),
              ("Scans", "%d (%s)" % (len(ds), _outcomes(ds)) if ds else "none yet"), ("Period", _period(ds)),
@@ -365,7 +427,7 @@ def device_document(device: Dict[str, Any], project_name: str, ds: Sequence[Dige
     trend_charts, trend_lines = _trends(ds)
     trends = Section("Trends", "a fitted value followed across repeated scans", bullets=trend_lines,
                      charts=trend_charts, empty="Trends appear once a measurement has been repeated on this device.")
-    rng = _ranges(ds)
+    rng = _ranges(ds, unit_of)
     ranges = Section("Ranges explored", "the lowest and highest values swept or set in its scans",
                      tables=[rng] if rng.rows else [], empty="No sweeps recorded yet.")
     problems = _problems(ds)
@@ -510,13 +572,14 @@ def _devices_compared(devices: Sequence[Dict[str, Any]], ds: Sequence[Digest]) -
 
 
 def _by_result(ds: Sequence[Digest]) -> Dict[Tuple[str, str, str], Dict[str, str]]:
+    """Each device's latest value of each result the one rule lets head a report (Digest.chosen), with what its fit
+    warns of: Priya's master report compared a read-back's '0 T' and an error column's slope across devices."""
     out: Dict[Tuple[str, str, str], Dict[str, str]] = {}
     for d in sorted(ds, key=lambda d: d.started):
         if not d.ok or not d.device_name:
             continue
-        for r in d.results:
-            if not r.get("group"):
-                out.setdefault((d.plan, str(r["y"]), str(r["name"])), {})[d.device_name] = numbers.result(r)
+        for r in d.chosen():
+            out.setdefault((d.plan, str(r["y"]), str(r["name"])), {})[d.device_name] = numbers.result(r) + r["warns"]
     return out
 
 

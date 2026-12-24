@@ -62,6 +62,7 @@ SETPOINT_EVERY = 15.0        # lab seconds between the set-point watchdog's look
 FOLD_S = 600.0               # lab seconds: the same alarm again within this of its clearing, unseen, folds into it
 CLEAR_BAND = 0.01            # a watch's alarm clears once back past its threshold by this share of it (or 3x its noise)
 KEEP_SEEN = 50               # alarms people said Got it to that are over: the newest this many are kept (no other goes)
+OPEN_KINDS = ("trip", "interlock", "stall")   # alarms that keep auto mode off their drive until Got it (open_on)
 _ids = itertools.count(1)
 
 
@@ -239,6 +240,8 @@ class Alarm:
     acknowledged_at: Optional[float] = None
     latched: bool = False
     source: str = field(default="", repr=False)   # what raised it (a watch, an interlock, a drive): repeats fold by it
+    # the drives its actions sent to safe (a lab watch's then:): open on them as on its own key until Got it (open_on)
+    acted: List[str] = field(default_factory=list)
 
     @property
     def latest(self) -> float:
@@ -250,7 +253,8 @@ class Alarm:
                 "raised": self.raised, "cleared": self.cleared, "acknowledged": self.acknowledged,
                 "count": self.count, "last": self.latest, "cleared_text": self.cleared_text,
                 "acknowledged_by": self.acknowledged_by, "acknowledged_at": self.acknowledged_at,
-                "latched": self.latched, **({"bus": self.key} if self.source == "bus" else {})}
+                "latched": self.latched, **({"bus": self.key} if self.source == "bus" else {}),
+                **({"acted": list(self.acted)} if self.acted else {})}
 
     @classmethod
     def restore(cls, v: Dict[str, Any]) -> "Alarm":
@@ -260,7 +264,8 @@ class Alarm:
         return cls(str(v["id"]), str(v["kind"]), str(v["key"]), str(v["text"]), float(v["raised"]),
                    [str(x) for x in v.get("actions") or []], when("cleared"), bool(v.get("acknowledged")),
                    max(1, int(v.get("count") or 1)), when("last"), str(v.get("cleared_text") or ""),
-                   str(v.get("acknowledged_by") or ""), when("acknowledged_at"), bool(v.get("latched")))
+                   str(v.get("acknowledged_by") or ""), when("acknowledged_at"), bool(v.get("latched")),
+                   acted=[str(x) for x in v.get("acted") or []])
 
     def line(self) -> str:
         """Its history in one line: "02:13 tc.T_sample = 5.001 K is above 5 K (3 times, last 02:20); cleared 02:31
@@ -319,6 +324,7 @@ class Monitor:
         self._late: Optional[Alarm] = None         # "Kelvin's watching is held up", while it is
         self._record: Optional[Alarm] = None       # "the lab's record can't be written", while it can't
         self._unchecked: Dict[int, float] = {}     # interlocks not checked lately, their reading busy: since (lab time)
+        self._unread_drive: Dict[int, float] = {}  # and those whose drive's reading failed, set to safe: since
         self._safing: Dict[str, _Safing] = {}      # the latest to-safe of each drive (instr.param)
         self._safe_last: Dict[str, _Safing] = {}   # and of each instrument: its next waits for it
         self._watchdog: Optional[threading.Thread] = None
@@ -354,8 +360,9 @@ class Monitor:
         self._back: set = set()   # repeats that came back after people were told their alarm cleared: told again
         # an alarm changed without a notice to people (a repeat folded into it, a Got it): the runtime keeps the history
         self.on_change: Callable[[], None] = lambda: None
-        try:   # the gate's trips and the waits it gave up on are alarms too (from_gate)
-            gate.alarm = self.from_gate
+        try:   # the gate's trips and the waits it gave up on are alarms too (from_gate); and the gate asks which are
+            gate.alarm = self.from_gate   # open before anything automatic drives an instrument (open_on)
+            gate.open_alarms = self.open_on
         except AttributeError:
             pass
 
@@ -420,6 +427,18 @@ class Monitor:
 
     def active(self) -> List[Alarm]:
         return [a for a in self.alarms if a.cleared is None]
+
+    def open_on(self, keys: Any) -> List[Alarm]:
+        """The alarms on these drives or instruments that nobody has said Got it to, of the kinds that keep anything
+        automatic off them (gate.alarm_open): a guard's trip, an interlock that failed, a wait for a set point that
+        gave up (the watchdog's own stall only while it is on), and a lab watch whose then: sent one of them to safe
+        (its alarm is keyed on the reading it watches). On or cleared: a trip at 12.05 V, then a plan and a 3 V step on
+        the same gate, both auto-approved while its alarm waited for a person (Sam, 2026-12-23)."""
+        keys = set(keys)
+        with self._lock:
+            return [a for a in self.alarms if not a.acknowledged and (
+                a.key in keys and a.kind in OPEN_KINDS and (a.kind != "stall" or a.latched or a.cleared is None)
+                or keys.intersection(a.acted))]   # a watch's alarm that sent one of them to safe
 
     def unseen(self) -> List[Alarm]:
         """The alarms that cleared before anyone said Got it (overnight, say): shown until someone does."""
@@ -754,6 +773,9 @@ class Monitor:
         which acts the same, since the value could be anything. Its actions run every time it goes up."""
         a = self._new("reading", w.key, text, source=w.id)
         w.alarm = a.id
+        # what its then: sends to safe stays off auto mode until Got it, as a trip's drive does (open_on): a watch
+        # switched laser.emission off at 30 K, and auto mode switched it on again at once, the alarm still up
+        a.acted = list(dict.fromkeys(a.acted + ["%s.%s" % (instr, param) for instr, param, _ in w.then]))
         actions = []
         if w.stop_run:   # the run says what stopped it, not "stop requested", as if a person had
             stopped = self._stopped_words()
@@ -902,7 +924,7 @@ class Monitor:
             self._interlocks_now(now)
 
     def _interlocks_now(self, now: float) -> None:
-        from .gate import _unreachable, interlock_problem, reading_away
+        from .gate import _unreachable, interlock_problem, place_of
         for i, lock in enumerate(self.lab.config.interlocks):
             self._at("checking the interlock on %s" % lock.drive)
             try:
@@ -916,15 +938,28 @@ class Monitor:
                 at, unknown = None, True
             except Exception:
                 continue   # its drive can't be read: silence is the read failures' job
+            unread = ""
             try:   # where it is, not only where it is set to
                 there = self._read(inst.name, spec.readback) if spec.readback and spec.ramp == "instrument" else at
             except Busy:
                 there, unknown = None, True   # not known to be at safe: a field ramping down is up
-            except Exception:
-                there = at   # its reading can't be read: by its set point, as before
+            except Exception as e:   # its reading can't be read: not known to be at safe (gate.Place)
+                there, unread = None, str(e).splitlines()[0][:120] if str(e) else type(e).__name__
+            if spec.readback and spec.ramp == "instrument" and there is not None and not _number(there):
+                unread = "it reads %s" % there   # NaN: no more known than one that failed
             set_safe = at is not None and spec.distance(at) == 0
-            # set to safe, and there: a field ramping down is up
-            safe = set_safe and not reading_away(spec, there) and not unknown
+            if unread and set_safe and not unknown:
+                # set to safe, its reading failed: not checked this round, as a condition whose instrument is busy;
+                # unread past INTERLOCK_UNREAD_S, taken as away and checked. One timeout once raised an interlock alarm
+                # and stopped the run with the field never moved (review of 0.3.61); a failed set point is skipped
+                since = self._unread_drive.setdefault(i, now)
+                if now - since < INTERLOCK_UNREAD_S:
+                    continue
+                unread = "%s for %s" % (unread, _dur(now - since))
+            else:
+                self._unread_drive.pop(i, None)
+            # set to safe, and there (the gate's one rule, gate.Place): a field ramping down is up
+            safe = not unknown and not place_of(lock.drive, spec, at, there, unread).away()
             try:
                 broken = None if safe else interlock_problem(self.lab, lock, read=self._read)
             except Busy as e:   # its reading's instrument is busy, and nothing fresh of it: not checked this round
@@ -950,7 +985,8 @@ class Monitor:
                 continue
             moving = spec.readback and _number(at) and _number(there) and abs(at - there) > spec.tol
             shown = ("a value not known now (%s is busy)" % inst.name if unknown and at is None and not _number(there)
-                     else spec.show(there if _number(there) else at) + (" (set to %s)" % spec.show(at) if moving else ""))
+                     else spec.show(there if _number(there) else at) + (" (set to %s)" % spec.show(at) if moving else "")
+                     + (", its %s.%s not read (%s)" % (inst.name, spec.readback, unread) if unread else ""))
             text = "Interlock: %s is at %s, which needs %s%s" % (lock.drive, shown, lock.require.text, broken)
             a = self._broken[i] = self._new("interlock", lock.drive, text, source="interlock %d" % i)
             stopped = self._stopped_words()

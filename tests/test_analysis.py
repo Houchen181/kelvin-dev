@@ -146,4 +146,6 @@ def test_aborted_run_leads_the_issues_and_the_next_step():
     a = analyze_run(rows, AXES, MEASURES, {"status": "aborted", "points": 30, "planned_points": 123,
                                            "reason": "guard tripped: smu.I"})
     assert a["issues"][0] == "run stopped after 30 of 123 points: guard tripped: smu.I"
-    assert "Run stopped after 30 of 123 points" in a["assessment"]
+    # said first, where it stopped and why: preliminary (0.3.61)
+    assert a["assessment"].startswith("Stopped (guard tripped: smu.I) at smu.V = "), a["assessment"]
+    assert "(30 of 123 points): preliminary." in a["assessment"], a["assessment"]

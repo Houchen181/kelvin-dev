@@ -25,7 +25,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .cards import num
 from .yamlio import load_yaml
@@ -73,11 +73,12 @@ def subject_title(subject: str, text: Optional[str] = None) -> str:
 class ConfigVersions:
     """The history of the lab's config files under one Kelvin home (~/Kelvin)."""
 
-    def __init__(self, home: Any):
+    def __init__(self, home: Any, unit_of: UnitOf = None):
         self.home = Path(home)
         self.folder = self.home / FOLDER
         self.audit = self.folder / "audit.jsonl"
         self._lock = threading.RLock()
+        self.unit_of = unit_of   # a drive's unit by its key (the lab's), so the history's ranges say it
 
     # ------------------------------------------------------------------ the files kept
 
@@ -184,7 +185,7 @@ class ConfigVersions:
                     continue
                 first = was is None and by == OUTSIDE
                 old = self.text(was) if was is not None else None
-                found = changes(subject, old, text) if not first else []
+                found = changes(subject, old, text, self.unit_of) if not first else []
                 n += 1
                 entry: Dict[str, Any] = {
                     "n": n, "type": "version", "subject": subject, "title": subject_title(subject, text or old),
@@ -271,7 +272,7 @@ class ConfigVersions:
         a = "#%d" % base["n"] if base else "(not kept before)"
         lines = list(difflib.unified_diff((old or "").splitlines(True), (new or "").splitlines(True), a,
                                           "#%d" % n, n=2))
-        found = entry.get("changes") if against is None else changes(entry["subject"], old, new)
+        found = entry.get("changes") if against is None else changes(entry["subject"], old, new, self.unit_of)
         return {"n": n, "against": base["n"] if base else None, "subject": entry["subject"],
                 "title": entry.get("title"), "diff": "".join(line if line.endswith("\n") else line + "\n"
                                                             for line in lines),
@@ -335,28 +336,44 @@ def _pair(value: Any) -> Optional[Tuple[float, float]]:
     return None
 
 
-def _span(p: Tuple[float, float]) -> str:
-    return "[%s, %s]" % (num(p[0]), num(p[1]))
+def _span(p: Tuple[float, float], unit: str = "") -> str:
+    """A range as the history writes it, in its unit where it is known ([1 nA, 1 mA]; [1e-09, 0.001] said nothing of
+    a current: 0.3.61's review), to the figures that tell its ends apart (units.range_text)."""
+    from .units import range_text
+    return "[%s]" % range_text(p[0], p[1], unit or "", ", ")
+
+
+UnitOf = Optional[Callable[[str], str]]
+
+
+def _unit(unit_of: UnitOf, key: str) -> str:
+    """A drive's unit by its key (smu.V), where the lab can tell it; "" otherwise (a range is then written bare)."""
+    if unit_of is None:
+        return ""
+    try:
+        return str(unit_of(key) or "")
+    except Exception:   # an instrument no longer in the lab, a card that can't be read: written bare
+        return ""
 
 
 def _wider(old: Tuple[float, float], new: Tuple[float, float]) -> bool:
     return new[0] < old[0] or new[1] > old[1]
 
 
-def _ranges(out: List[Dict[str, Any]], key: str, what: str, old: Any, new: Any) -> None:
+def _ranges(out: List[Dict[str, Any]], key: str, what: str, old: Any, new: Any, unit: str = "") -> None:
     """A [low, high] range that bounds a drive (a lab limit, a card's limit, an auto range): narrowing it is safe."""
     a, b = _pair(old), _pair(new)
     if a == b and (a is not None or old == new):
         return
     if a is None and b is not None:
-        out.append(_change("%s: %s set to %s" % (key, what, _span(b))))
+        out.append(_change("%s: %s set to %s" % (key, what, _span(b, unit))))
     elif b is None and a is not None:
-        out.append(_change("%s: %s %s taken out" % (key, what, _span(a)), True))
+        out.append(_change("%s: %s %s taken out" % (key, what, _span(a, unit)), True))
     elif a is not None and b is not None:
         if _wider(a, b):
-            out.append(_change("%s: %s widened, %s → %s" % (key, what, _span(a), _span(b)), True))
+            out.append(_change("%s: %s widened, %s → %s" % (key, what, _span(a, unit), _span(b, unit)), True))
         else:
-            out.append(_change("%s: %s narrowed, %s → %s" % (key, what, _span(a), _span(b))))
+            out.append(_change("%s: %s narrowed, %s → %s" % (key, what, _span(a, unit), _span(b, unit))))
     else:
         out.append(_change("%s: %s changed" % (key, what), True))
 
@@ -408,8 +425,9 @@ def _watch_rule(w: Dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-def lab_changes(old_text: Optional[str], new_text: Optional[str]) -> List[Dict[str, Any]]:
-    """What changed between two versions of the lab config, in words, with what widens Kelvin's reach marked."""
+def lab_changes(old_text: Optional[str], new_text: Optional[str], unit_of: UnitOf = None) -> List[Dict[str, Any]]:
+    """What changed between two versions of the lab config, in words, with what widens Kelvin's reach marked.
+    unit_of: a drive's unit by its key, where the lab can tell it, for its ranges."""
     if new_text is None:
         return [_change("the lab config was deleted (Kelvin has no instruments until there is one)")]
     old, new = _yaml(old_text) if old_text is not None else {}, _yaml(new_text)
@@ -445,13 +463,14 @@ def lab_changes(old_text: Optional[str], new_text: Optional[str]) -> List[Dict[s
         la, lb = _map(a.get("limits")), _map(b.get("limits"))
         for p in sorted(set(la) | set(lb)):
             x, y = la.get(p), lb.get(p)
+            u = _unit(unit_of, "%s.%s" % (name, p))
             if x is None and y is not None and _pair(y) is not None:   # a lab limit narrows the card's
-                out.append(_change("%s.%s: limited to %s" % (name, p, _span(_pair(y)))))
+                out.append(_change("%s.%s: limited to %s" % (name, p, _span(_pair(y), u))))
             elif y is None and _pair(x) is not None:
-                out.append(_change("%s.%s: limit %s taken out (its card's range applies)" % (name, p, _span(_pair(x))),
-                                   True))
+                out.append(_change("%s.%s: limit %s taken out (its card's range applies)" % (name, p,
+                                                                                           _span(_pair(x), u)), True))
             else:
-                _ranges(out, "%s.%s" % (name, p), "limits", x, y)
+                _ranges(out, "%s.%s" % (name, p), "limits", x, y, u)
         ra, rb = _map(a.get("rates")), _map(b.get("rates"))
         for p in sorted(set(ra) | set(rb)):
             _rates(out, "%s.%s" % (name, p), "rate", ra.get(p), rb.get(p))
@@ -481,9 +500,11 @@ def lab_changes(old_text: Optional[str], new_text: Optional[str]) -> List[Dict[s
             elif y is None:
                 out.append(_change("%s: its own auto range taken out (the lab's auto_fraction applies)" % label, True))
             elif x is None or _pair(x) is None or _pair(y) is None:
-                out.append(_change("%s: its auto range set to %s" % (label, _span(_pair(y)) if _pair(y) else y), True))
+                u = _unit(unit_of, label) if p != "*" else ""
+                out.append(_change("%s: its auto range set to %s" % (label, _span(_pair(y), u) if _pair(y) else y),
+                                   True))
             else:
-                _ranges(out, label, "auto range", x, y)
+                _ranges(out, label, "auto range", x, y, _unit(unit_of, label) if p != "*" else "")
         if a.get("added_by") == "kelvin" and b.get("added_by") != "kelvin":
             out.append(_change("%s: limits marked reviewed (Kelvin's mark taken out: its output changes stop asking "
                                "each time)" % name, True))
@@ -523,6 +544,11 @@ def lab_changes(old_text: Optional[str], new_text: Optional[str]) -> List[Dict[s
     if fa != fb and fa is not None and fb is not None:
         out.append(_change("auto mode covers %.0f%% → %.0f%% of the way from safe to each limit" % (100 * fa, 100 * fb),
                            fb > fa))
+    ta, tb = str(old.get("auto_after_trip") or "acknowledged"), str(new.get("auto_after_trip") or "acknowledged")
+    if ta != tb:   # labconfig.AUTO_AFTER_TRIP: "never" keeps auto mode off a tripped drive for the sample's stay
+        out.append(_change("after a guard's trip, auto mode covers the drive again %s → %s" % (
+            "never (until another sample)" if ta == "never" else "once a person says Got it",
+            "never (until another sample)" if tb == "never" else "once a person says Got it"), ta == "never"))
     if old.get("observe_only") is True and not observe:
         out.append(_change("observe_only taken out: the instruments Kelvin set up count as reviewed", True))
     elif observe and old.get("observe_only") is not True:
@@ -562,8 +588,9 @@ def card_changes(old_text: Optional[str], new_text: Optional[str]) -> List[Dict[
     for p in sorted(set(pa) | set(pb)):
         x, y = pa.get(p), pb.get(p)
         key = "%s %s" % (ident, p)
-        if not isinstance(x, dict) and isinstance(y, dict):
-            out.append(_change("%s: new %s%s" % (key, y.get("kind", "parameter"), " " + _span(_pair(y.get("limits")))
+        if not isinstance(x, dict) and isinstance(y, dict):   # a card's ranges in the unit it gives its parameter
+            out.append(_change("%s: new %s%s" % (key, y.get("kind", "parameter"),
+                                                 " " + _span(_pair(y.get("limits")), str(y.get("unit") or ""))
                                                  if _pair(y.get("limits")) else ""), y.get("kind") == "drive"))
             continue
         if isinstance(x, dict) and not isinstance(y, dict):
@@ -573,7 +600,8 @@ def card_changes(old_text: Optional[str], new_text: Optional[str]) -> List[Dict[
             continue
         if x.get("kind") != y.get("kind"):
             out.append(_change("%s: %s → %s" % (key, x.get("kind"), y.get("kind")), x.get("kind") == "drive"))
-        _ranges(out, key, "limits", x.get("limits"), y.get("limits"))
+        same_unit = str(y.get("unit") or "") == str(x.get("unit") or "")   # a unit changed too: bare, as written
+        _ranges(out, key, "limits", x.get("limits"), y.get("limits"), str(y.get("unit") or "") if same_unit else "")
         if x.get("safe") != y.get("safe"):
             out.append(_change("%s: safe value %s → %s" % (key, x.get("safe"), y.get("safe")), True))
         _rates(out, key, "max_rate", x.get("max_rate"), y.get("max_rate"))
@@ -628,10 +656,12 @@ def review_changes(old_text: Optional[str], new_text: Optional[str]) -> List[Dic
     return out
 
 
-def changes(subject: str, old_text: Optional[str], new_text: Optional[str]) -> List[Dict[str, Any]]:
-    """What changed in a kept file between two of its texts (None: the file wasn't there)."""
+def changes(subject: str, old_text: Optional[str], new_text: Optional[str], unit_of: UnitOf = None
+            ) -> List[Dict[str, Any]]:
+    """What changed in a kept file between two of its texts (None: the file wasn't there); unit_of: a drive's unit by
+    its key, for the lab config's ranges (a card gives its own)."""
     if subject == LAB:
-        return lab_changes(old_text, new_text)
+        return lab_changes(old_text, new_text, unit_of)
     if subject == REVIEWS:
         return review_changes(old_text, new_text)
     return card_changes(old_text, new_text)

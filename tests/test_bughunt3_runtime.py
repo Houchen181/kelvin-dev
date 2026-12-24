@@ -42,8 +42,11 @@ def runtime(tmp_path):
     made = []
 
     def make(approver=None):
+        from labharness.accounts import OwnerPin
         lab = build_virtual_lab(seed=1)
         rt = LabRuntime(lab, approver or Recorder(), tmp_path / ("data%d" % len(made)), demo_envelope(lab))
+        rt.owner = OwnerPin(tmp_path / ("home%d" % len(made)))   # auto mode needs the owner's PIN (2026-12-23)
+        rt.owner.set("2468")
         made.append(rt)
         return rt
     yield make
@@ -64,7 +67,7 @@ def test_an_item_an_agent_rewrites_after_a_web_page_keeps_auto_mode_asking(runti
     so auto mode approved the queue by itself once the agent's own pause was over."""
     ap = Recorder(False)
     rt = runtime(ap)
-    rt.set_approval_mode("auto", by="human")
+    rt.set_approval_mode("auto", by="human", pin="2468")
     assert rt.queue_add(CLEAN).startswith("added plan clean")
     assert rt.queue.items[0].outside is None
     rt.gate.note_outside("a web page")   # read_web_page over MCP (server.outside)
@@ -91,7 +94,7 @@ def test_a_saved_queue_keeps_the_mark_when_it_is_loaded_again(runtime):
     after a web page came back unmarked once the agent's pause was over."""
     ap = Recorder(False)
     rt = runtime(ap)
-    rt.set_approval_mode("auto", by="human")
+    rt.set_approval_mode("auto", by="human", pin="2468")
     rt.queue_add(CLEAN, note="before")
     rt.gate.note_outside("a web page")
     rt.queue_add(EDITED, note="after")
@@ -233,7 +236,7 @@ def test_a_measurement_chain_after_outside_text_asks_a_person(runtime, web):
     assert put.startswith("declined") and removed.startswith("declined"), (put, removed)
     assert ap.asked == ["Keep this measurement chain for the setup?", "Forget the measurement chain of the setup?"]
     kept = rt.measurement_chain("setup")
-    assert "stated as rms, through a 1 MΩ series resistor" in kept and "recorded by human" in kept, kept
+    assert "stated as rms, through a 1 MΩ series resistor" in kept and "recorded by a person" in kept, kept
     with rt.viewing(MCP):   # nothing read lately: kept without asking, as before
         rt.gate.outside.clear()
         assert rt.measurement_chain("setup", steered).startswith("recorded")

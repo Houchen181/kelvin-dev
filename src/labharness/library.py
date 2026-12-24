@@ -206,7 +206,7 @@ class Bridge:
         what = fields.get("name", op)
         if stopped is not None and stopped():   # a Stop came first: the call is never made
             from .instrument import Stopped
-            raise Stopped("%s: stopped by a person before Kelvin called %s" % (self.name, what))
+            raise Stopped("%s: stopped before Kelvin called %s" % (self.name, what))
         self.next_id += 1
         rid = self.next_id
         try:
@@ -239,8 +239,8 @@ class Bridge:
             if stopped is not None and stopped():
                 self.left = (rid, what, timeout, deadline)
                 from .instrument import Stopped
-                raise Stopped("%s: stopped by a person while its library was still in %s, which goes on in its helper: "
-                              "nothing more is sent to it until that is done" % (self.name, what))
+                raise Stopped("%s: stopped while its library was still in %s, which goes on in its helper: nothing "
+                              "more is sent to it until that is done" % (self.name, what))
             if give_up is not None and now - began > give_up:
                 self.left = (rid, what, timeout, deadline)
                 from .instrument import GaveUp
@@ -268,8 +268,7 @@ class Bridge:
                                "instrument again starts a fresh one" % (self.name, what, timeout, self._said()))
             if stopped is not None and stopped():
                 from .instrument import Stopped
-                raise Stopped("%s: stopped by a person while its library was still in %s; nothing was sent"
-                              % (self.name, what))
+                raise Stopped("%s: stopped while its library was still in %s; nothing was sent" % (self.name, what))
             if patience is not None and now - began > patience:
                 from .instrument import Busy
                 raise Busy("%s is busy: its library is still in %s; nothing was sent" % (self.name, what))

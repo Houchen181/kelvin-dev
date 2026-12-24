@@ -14,13 +14,14 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import expr, frames, pulses, techniques
 from ._version import __version__
-from .analysis import analyze_run, card_readbacks, dark
+from .analysis import analyze_run, card_readbacks, dark, guarding as guard_readings
 from .cards import num
 from .chain import derived_readings
 from .conditions import typed
 from .eventlog import EventLog, RunFolderError, RunStore
 from .forecast import Forecast, action_of, floats, runs
-from .gate import ApprovalRequest, SafetyGate, SimulationApprover, _dur, applied_by, feeds_of, paces
+from .gate import (ApprovalRequest, SafetyGate, SimulationApprover, _dur, applied_by, drive_place, feeds_of, paces,
+                   place_of)
 from .instrument import InstrumentOff, SensorError, Stopped
 from .lab import error_words
 from .labconfig import Allowed
@@ -118,6 +119,133 @@ class RunReport:
 
     def __str__(self) -> str:
         return self.message
+
+
+def own_chain(lab: Any, measured: Iterable[str], chain: Any = None) -> Any:
+    """The measurement chain to judge a run's excitation by: the one on record, else, for a run that reads a lock-in,
+    that lock-in's own sine output (its one numeric drive) as the excitation of the readings it takes. A beginner's
+    lock-in sweep with lockin.amplitude at 0 V and no chain on record had no word of it on its card, and was told
+    "raise the excitation or averaging, or check the wiring" after (Mei, 2026-12-23). None when neither tells."""
+    if isinstance(chain, dict) and (chain.get("excitation") or {}).get("source"):
+        return chain
+    keys = [canonical(lab, k) for k in measured]
+    for name in dict.fromkeys(k.split(".")[0] for k in keys):
+        inst = lab.instruments.get(name)
+        if inst is None or "lock-in" not in str(inst.card.kind).lower():
+            continue
+        outs = [p for p in inst.card.drives if p.numeric and p.set_cmd is not None and p.safe == 0]
+        if len(outs) == 1:
+            return {"excitation": {"source": "%s.%s" % (name, outs[0].name), "own": True},
+                    "readings": {k: {} for k in keys if k.split(".")[0] == name}}
+    return chain
+
+
+def rehearse_watches(engine: "RunEngine") -> None:
+    """The lab config's watches that stop runs, on a rehearsal (a plan's dry run, a queue's): no monitor runs on
+    the simulated lab, so a dry run went on to 25 K past the 20 K where its own card said the lab watch stops the run
+    (Ngozi, 2026-12-23). At each of the rehearsal's points, a watch whose reading is out of its range, for its hold
+    since the point before, stops it as the monitor stops the run, saying so, and sends its drives to safe."""
+    lab, gate = engine.lab, engine.gate
+    watches = [w for w in lab.config.watches if w.get("stop_run")]
+    if not watches:
+        return
+    since: Dict[int, float] = {}
+    last = [lab.clock.now()]
+    fired = [None]   # the stop count its own stop made: one stop a run
+
+    def look(event: Dict[str, Any]) -> None:
+        if event.get("event") != "point" or fired[0] == gate.stop_generation:
+            return
+        now = lab.clock.now()
+        for i, w in enumerate(watches):
+            try:
+                value = lab.read(*w["read"].split(".", 1))
+            except Exception:
+                continue
+            out = _num(value) and ((w.get("above") is not None and value > w["above"]) or
+                                   (w.get("below") is not None and value < w["below"]))
+            if not out:
+                since.pop(i, None)
+                continue
+            if now - since.setdefault(i, last[0]) < (w.get("for") or 0.0):
+                continue
+            spec = lab.resolve(w["read"])[1]
+            edge = "above %s" % spec.show(w["above"]) if w.get("above") is not None and value > w["above"] else \
+                "below %s" % spec.show(w["below"])
+            gate.request_abort("a watch (%s = %s is %s, as the lab's watch would on the real run)"
+                               % (w["read"], spec.show(value), edge))
+            fired[0] = gate.stop_generation
+            for instr, param, _ in w["then"]:
+                gate.cut(instr, param, "dry-run")
+            break
+        last[0] = now
+    engine.progress = look
+
+
+def breaches(lab: Any, rows: List[Dict[str, Any]], start: Dict[str, Any], end: Dict[str, Any],
+             reason: str = "") -> List[str]:
+    """What a run's own recorded readings show of the lab's interlocks and watches, in words for its assessment (a
+    plan's, a lab script's): the first point where an interlock's condition failed while its drive was away from safe
+    (by the drive's place in that row, else at the run's start or end: gate.Place), and the first where a lab watch's
+    reading left its range, unless that watch is what stopped it. A laser warmed the sample to 10.4 K with the field
+    held at -874 mT under "T_sample < 10", and the run said "no problems found" (Tomás, 2026-12-23: no monitor ran);
+    the same sweep as a lab script still did after that was fixed for plans (review of 0.3.61)."""
+    out: List[str] = []
+
+    def at(snap: Dict[str, Any], key: str) -> Any:
+        instr, _, param = key.partition(".")
+        v = (snap.get(instr) or {}).get(param) if isinstance(snap, dict) else None
+        return None if isinstance(v, str) else v
+
+    for lock in lab.config.interlocks:
+        cond = canonical(lab, lock.require.key)
+        if "the interlock on %s" % lock.drive in (reason or ""):
+            continue   # it is what stopped the run: said as such
+        try:
+            inst, spec = lab.resolve(lock.drive)
+        except KeyError:
+            continue
+        back = "%s.%s" % (inst.name, spec.readback) if spec.readback else ""
+        ends = [place_of(lock.drive, spec, at(s, lock.drive), at(s, back) if back else None)
+                for s in (start, end) if at(s, lock.drive) is not None]
+        for k, row in enumerate(rows, 1):
+            value = row.get(cond)
+            if not _num(value) or lock.require.check(lambda _i, _p: value)[0]:
+                continue
+            if lock.drive in row or back in row:
+                where = place_of(lock.drive, spec, row.get(lock.drive, at(start, lock.drive)), row.get(back),
+                                 "" if back in row else "not recorded")
+                up = where.set is not None and where.away()
+            else:
+                where = next((p for p in ends if p.away()), None)
+                up = where is not None
+            if not up:
+                continue
+            # where it was set says it, when that is away and its reading wasn't recorded (a script's own column)
+            shown = spec.show(where.set) if back not in row and lock.drive in row and \
+                spec.distance(where.set) > 0 else where.words()
+            out.append("interlock: %s needs %s, but the run recorded %s %s at point %d while %s was %s: the "
+                       "monitor brings %s to safe when it is watching (is it running?)" % (
+                           lock.drive, lock.require.text, cond, lab.resolve(cond)[1].show(value), k, lock.drive,
+                           shown, lock.drive))
+            break
+    for w in lab.config.watches:
+        key = canonical(lab, w["read"])
+        if "a watch" in (reason or "") and key in reason:
+            continue   # it is what stopped the run: said as such
+        for k, row in enumerate(rows, 1):
+            value = row.get(key)
+            if not _num(value):
+                continue
+            over = w.get("above") is not None and value > w["above"]
+            under = w.get("below") is not None and value < w["below"]
+            if over or under:
+                rspec = lab.resolve(key)[1]
+                out.append("the run recorded %s %s at point %d, %s the lab watch's %s" % (
+                    key, rspec.show(value), k, "above" if over else "below",
+                    rspec.show(w["above"] if over else w["below"])))
+                break
+    return out
 
 
 def _nothing() -> Any:
@@ -269,6 +397,26 @@ class RunEngine:
             guards.update(g.key for g in inst.guards(spec.name))
         if guards:
             out["guards"] = sorted(guards)
+            # what each guards and where it trips (a thermometer under a laser's guard is no gate's leakage)
+            out["guarding"] = guard_readings(self.lab, self.drive_values(plan))
+        return out
+
+    def coverage(self, plan: Plan, cols: Dict[str, List[Dict[str, str]]], rows: List[Dict[str, Any]],
+                 start: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        """What a run that ended early covered of each swept axis against what its plan would have ({column:
+        {planned: [lo, hi], covered: [lo, hi]}}), for its analysis and reports (analysis.cut_short): a sweep stopped
+        half way shows half a curve, preliminary. A ramp's planned range runs from where it started through its
+        legs' targets."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for a, col in zip(plan.axes, cols.get("axes") or []):
+            values = [v for v in (a.values or []) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            if a.kind == "ramp":
+                first = (start.get(a.instr) or {}).get(a.param) if isinstance(start.get(a.instr), dict) else None
+                values += [first] if isinstance(first, (int, float)) and not isinstance(first, bool) else []
+            seen = [r.get(col["key"]) for r in rows]
+            seen = [v for v in seen if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            if values and seen:
+                out[col["key"]] = {"planned": [min(values), max(values)], "covered": [min(seen), max(seen)]}
         return out
 
     @staticmethod
@@ -678,6 +826,21 @@ class RunEngine:
                             (level, "%s, with %s.%s at %s" % (cause, inst.name, d.name, d.show(level))))
             return out
 
+        placed: Dict[str, Any] = {}   # each interlocked drive's place in the lab as it is now (gate.Place)
+
+        def up_now(key: str) -> Optional[str]:
+            """Where an interlocked drive the walk hasn't set is away from safe now, in words, or None at safe: by its
+            place, set point and reading (a field set to 0 T still at 1.49 T is up: a plan warmed the sample to 24 K
+            there, Tomás 2026-12-23), and one whose place isn't known counts as up."""
+            if key not in placed:
+                try:
+                    inst, spec = self.lab.resolve(key)
+                    placed[key] = drive_place(self.gate, inst, spec) if inst.enabled else None
+                except Exception:
+                    placed[key] = None
+            where = placed[key]
+            return "a place Kelvin can't read now" if where is None else where.words() if where.away() else None
+
         def check(moment: Dict[str, List[Tuple[Any, Optional[str]]]]) -> None:
             for i, lock in enumerate(locks):
                 try:
@@ -686,15 +849,19 @@ class RunEngine:
                     continue
                 if i in done:
                     continue
-                drives = moment.get(lock.drive) or [now(lock.drive)]
+                walked = moment.get(lock.drive) or ([state[lock.drive]] if lock.drive in state and
+                                                    state[lock.drive][1] is not None else [])
+                if walked:   # what the walk sets it to (a plan's setup waits for its reading to get there)
+                    up = next((dspec.show(d) for d, _ in walked if d is not None and dspec.distance(d) > 0), None)
+                else:
+                    up = up_now(lock.drive)
                 conds = moment.get(lock.require.key) or [now(lock.require.key)]
-                up = next((d for d, _ in drives if d is not None and dspec.distance(d) > 0), None)
                 bad = next(((c, cause) for c, cause in conds if c is not None and cause is not None
                             and not lock.require.check(lambda _i, _p: c)[0]), None)
                 if up is not None and bad is not None:
                     done.add(i)
                     problems.append("interlock: %s needs %s, but it would be at %s while %s is at %s (%s)" % (
-                        lock.drive, lock.require.text, dspec.show(up), lock.require.key,
+                        lock.drive, lock.require.text, up, lock.require.key,
                         self.lab.resolve(lock.require.key)[1].show(bad[0]), bad[1]))
 
         def go(changes: List[Tuple[str, Any, str]], together: bool = False) -> None:
@@ -1034,9 +1201,10 @@ class RunEngine:
         of it only after, though the chain named lockin.amplitude. Only for a plan that reads one of the chain's
         readings, where it names them: a gate-leakage plan that read smu.I alone was told to switch on an excitation
         it doesn't read through. [] otherwise."""
-        exc = (chain.get("excitation") or {}) if isinstance(chain, dict) else {}
         measured = {canonical(self.lab, "%s.%s" % tuple(m)) for m in list(plan.measure) + [m for a in plan.axes
                                                                                            for m in a.measure]}
+        chain = own_chain(self.lab, measured, chain)   # none on record: a lock-in's own sine output
+        exc = (chain.get("excitation") or {}) if isinstance(chain, dict) else {}
         through = {canonical(self.lab, k) for k in (chain.get("readings") or {})} if exc else set()
         if not exc.get("source") or not measured or (through and not measured & through):
             return []
@@ -1056,6 +1224,11 @@ class RunEngine:
             return []
         if not _num(value) or value != 0:
             return []
+        if exc.get("own"):   # no chain on record: the lock-in's own sine output, said as such
+            return ["%s, %s's own sine output, is %s%s, so what the run reads through %s is noise alone unless another "
+                    "source excites the sample: set it in the plan's setup (measurement_chain records what excites "
+                    "it)" % (key, inst.name, spec.show(value), " in the plan's setup" if key in set_up else
+                             " and the plan doesn't set it", inst.name)]
         return ["the measurement chain's excitation, %s, is %s%s, so what the run reads through it is noise alone: "
                 "set it in the plan's setup" % (key, spec.show(value), " in the plan's setup" if key in set_up else
                                                 " and the plan doesn't set it")]
@@ -1090,6 +1263,7 @@ class RunEngine:
         gate = SafetyGate(twin, approver, EventLog(None, twin.clock), envelope=self.gate.envelope, operator="dry-run")
         engine = RunEngine(gate, RunStore(None))
         engine.analyze = False  # the twin's numbers are not the sample's
+        rehearse_watches(engine)   # the lab's watches act on the rehearsal as on the run (its card says where)
         report = engine.run(plan, dry_run=False)
         report.would_ask = [str(r) for r in approver.requests]
         report.message = "dry run: " + report.message
@@ -1153,6 +1327,13 @@ class RunEngine:
             items = list(items) + forecast.action_lines(starting)
         if running or (items and plan.techniques):
             items = list(items) + techniques.lines(self.gate, plan)
+        # an action that drives the sample on an instrument whose alarm nobody has said Got it to: the card names the
+        # alarm (and a queue's yes doesn't cover it then: action_covered)
+        for name in dict.fromkeys([k.split(".")[0] for k in running + starting] + [
+                i for i, a in plan.trigger if self.lab.instruments[i].card.actions[a].drives]):
+            opened = self.gate.alarm_open(self.lab.instruments[name]) if name in self.lab.instruments else None
+            if opened and not any(opened in str(i) for i in items):
+                items = list(items) + [opened]
         if items:   # what would leave its readings empty or lagging, said before the yes, not after the run
             items = list(items) + forecast.closing() + self.unexcited(plan, (meta or {}).get("chain")) + [
                 t for t in told if " lags the step before it" in t] + list(notes)
@@ -1838,6 +2019,10 @@ class RunEngine:
             for key, how in moved.items():
                 warnings.append("%s moved %s while it measured: the run was not taken at a held %s" % (
                     key, how, "field" if lab.resolve(key)[1].unit == "T" else "temperature"))
+            try:   # its own readings against the lab's interlocks and watches: never "no problems found" past them
+                warnings += self.breaches(rec.rows, start, rec.snapshots.get("end") or {}, reason)
+            except Exception:
+                pass
             meta = dict(status=status, reason=reason, points=n, planned_points=planned,
                         duration_s=round(duration, 3), cleanup=cleanup, warnings=warnings, labharness=__version__)
             if moved:
@@ -1848,12 +2033,20 @@ class RunEngine:
                          if v})
             analysis = None
             points = [r for r in rec.rows if not r.get("stabilizing")]   # not the ones logged while it waited
+            if status == "aborted" and points:   # what of its sweep it covered: a part of it is preliminary
+                try:
+                    covered = self.coverage(plan, cols, points, start)
+                    if covered:
+                        meta["coverage"] = covered
+                except Exception:   # a convenience: the run is kept whatever happens here
+                    pass
             if self.analyze and points:
                 try:   # with how it measured (protocol, guards), what it knew kept the sample dark as it started (an
-                    # output off, the chain's excitation at 0) and the device's measurement chain (readings in ohms)
-                    known = {k: rec.meta[k] for k in ("protocol", "guards") if k in rec.meta}
+                    # output off, the chain's excitation at 0, a lock-in's own output at 0) and the device's
+                    # measurement chain (readings in ohms)
+                    known = {k: rec.meta[k] for k in ("protocol", "guards", "guarding") if k in rec.meta}
                     unlit = dark(gate, cols["axes"] + cols.get("set", []), rec.meta.get("setup"), start,
-                                 rec.meta.get("chain"))
+                                 rec.meta.get("chain"), [m["key"] for m in cols["measures"]])
                     if unlit:
                         known["dark"] = unlit
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])
@@ -1895,6 +2088,11 @@ class RunEngine:
                 msg += "; then " + "; ".join(cleanup)
         return RunReport(status, plan.name, msg, rec.run_id, n, duration, rec.rows,
                          str(rec.path) if rec.path and saved else None, analysis=analysis, warnings=warnings)
+
+    def breaches(self, rows: List[Dict[str, Any]], start: Dict[str, Any], end: Dict[str, Any],
+                 reason: str = "") -> List[str]:
+        """breaches, for this engine's lab."""
+        return breaches(self.lab, rows, start, end, reason)
 
     def _unwritten(self, rec: Any, e: BaseException, ended: bool = False) -> str:
         """A run's data that can't be written (its folder's drive or network share went away, a full disk), in words;

@@ -465,7 +465,7 @@ def _run_slides(run: RunPart, footer: str, start: int) -> List[Slide]:
     sub = "  ·  ".join(b for b in (measured(run.when, run.duration), "%s points" % run.points,
                                    run.status if run.status != "done" else "") if b)
     src = "Run %s%s" % (run.run_id, "  ·  " + footer if footer else "")
-    alert = "Stopped: " + run.reason if run.reason and run.status != "done" else ""
+    alert = "Stopped, preliminary: " + run.reason if run.reason and run.status != "done" else ""
     next_step: List[Para] = [[("Next: ", {"bold": True}), (_clip(run.next, 200), {"color": MUTED})]] if run.next else []
     tables = list(run.results)
     if not run.charts:

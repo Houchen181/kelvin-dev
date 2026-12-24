@@ -93,14 +93,22 @@ def routes(runtime: Any, settings: Any, home: Any, who: Callable[[Request], str]
     home = Path(home)
 
     async def help_view(request: Request) -> Response:
-        """GET ?q=words: the passages of Kelvin's documentation that answer them; ?section=doc.md › Heading: that
-        section whole; neither: the sections to browse, with the first-run checklist."""
+        """GET ?q=words: what Kelvin's documentation answers, as kelvin_help gives it (guide.lookup): {answer: the
+        passage that answers, whole, see_also: a few more, each {where, title, ref}}, leaving out makers and programs
+        this lab doesn't have unless the words name them; ?ref=: one of those whole; ?section=doc.md › Heading: that
+        section whole; none: the sections to browse."""
         q, section = request.query_params.get("q", ""), request.query_params.get("section", "")
+        ref = request.query_params.get("ref", "")
         if section:
             text = await asyncio.to_thread(guide.section, section)
             return JSONResponse({"section": section, "text": text}) if text else _error(404, "no such section")
+        if ref.strip():
+            got = await asyncio.to_thread(guide.whole, ref, True)
+            return JSONResponse({"answer": got, "see_also": got.pop("see_also")}) if got else _error(
+                404, "no such passage")
         if q.strip():
-            return JSONResponse({"q": q, "passages": await asyncio.to_thread(guide.lookup, q)})
+            got = await asyncio.to_thread(guide.lookup, q, 4, guide.kit(runtime.lab))
+            return JSONResponse({"q": q, "answer": got, "see_also": got.pop("see_also") if got else []})
         return JSONResponse({"topics": await asyncio.to_thread(guide.topics)})
 
     async def checklist_view(request: Request) -> Response:

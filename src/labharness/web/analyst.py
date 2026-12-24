@@ -99,10 +99,23 @@ def _at(v: Any, unit: str) -> str:
     return si(f, unit or "") if math.isfinite(f) else str(v)
 
 
+def _between(lo: Any, hi: Any, unit: str) -> str:
+    """A range's ends to the figures that tell them apart, each with its unit (units.range_ends: 'y from 12.5 mW to
+    12.5 mW' said nothing: 0.3.61's review)."""
+    from ..units import range_ends
+    try:
+        a, b = float(lo), float(hi)
+    except (TypeError, ValueError):
+        return "from %s to %s" % (_at(lo, unit), _at(hi, unit))
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return "from %s to %s" % (_at(lo, unit), _at(hi, unit))
+    return "from %s to %s" % range_ends(a, b, unit or "")
+
+
 def _span(lo: Any, hi: Any, unit: str) -> str:
     has = [v not in (None, "") for v in (lo, hi)]
     if all(has):
-        return "from %s to %s" % (_at(lo, unit), _at(hi, unit))
+        return _between(lo, hi, unit)
     if has[0]:
         return "from %s on" % _at(lo, unit)
     return "up to %s" % _at(hi, unit) if has[1] else ""
@@ -145,8 +158,9 @@ def _one(s: Dict[str, Any], at: Dict[str, Any]) -> str:
             parts.append("multiplied by %s" % _number(s["factor"]))
         if s.get("offset") not in (None, "", 0, 0.0):
             parts.append("offset by %s" % _number(s["offset"]))
-        if str(s.get("unit") or "").strip():
-            parts.append("in %s" % str(s["unit"]).strip())
+        if str(s.get("unit") or "").strip():   # uV as typed is µV, as the step shows it
+            from ..units import spelled
+            parts.append("in %s" % spelled(str(s["unit"]).strip()))
         return ("Scaled: " + ", ".join(parts)) if parts else "Scaled"
     if op == "symmetrize":
         return "Took the symmetric part about %s = 0" % x
@@ -208,9 +222,8 @@ def seen(result: Dict[str, Any], describe: Callable[[Dict[str, Any]], str]) -> s
         xs = [v for v in c.get("x") or [] if isinstance(v, (int, float))]
         ys = [v for v in c.get("y") or [] if isinstance(v, (int, float))]
         if xs and ys:
-            lines.append("  %s: x from %s to %s, y from %s to %s" % (
-                c.get("label"), _at(min(xs), a.get("x_unit") or ""), _at(max(xs), a.get("x_unit") or ""),
-                _at(min(ys), a.get("y_unit") or ""), _at(max(ys), a.get("y_unit") or "")))
+            lines.append("  %s: x %s, y %s" % (c.get("label"), _between(min(xs), max(xs), a.get("x_unit") or ""),
+                                               _between(min(ys), max(ys), a.get("y_unit") or "")))
     return "\n".join(lines)
 
 

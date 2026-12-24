@@ -165,7 +165,7 @@ def test_an_accepted_fit_is_the_one_its_report_shows(tmp_path):
     kept = [s for s in rundata.load(rt._run_dir(run_id), with_rows=False).analysis["series"] if s["y"] == "smu.I"]
     assert kept and kept[0]["accepted"]["model"] == "linear" and kept[0]["accepted"]["by"] == "agent"
     text = " ".join(pdf_strings(rt._run_dir(run_id) / "report.pdf"))
-    assert "accepted by agent" in text and "the accepted fit" in text
+    assert "accepted by Kelvin's AI" in text and "the accepted fit" in text
     assert any(e["type"] == "fit_accepted" for e in rt.gate.log.events())
     assert "kept as" not in rt.analyze(run_id, "smu.I", "linear")   # looking again keeps nothing
 
@@ -208,21 +208,23 @@ def test_the_fits_fit_run_keeps_are_in_the_runs_reports_with_who_kept_them_and_w
     assert kept["above 0.5 V"]["stored"][:4].isdigit()                       # when, as an ISO time
     folder = rt._run_dir(run_id)
     words = " ".join(pdf_strings(folder / "report.pdf"))
-    assert "Kept fit “smu.I linear” vs smu.V: linear fit, kept by agent for ada on " in words, words
-    assert "Kept fit “above 0.5 V” vs smu.V: expression fit, kept by agent for ada on " in words
-    assert "resistance (1/slope)" in words and "points 8 (smu.V from 0.5 to its end)" in words
+    assert "Kept fit “smu.I linear” vs smu.V: linear fit, kept by Kelvin's AI for ada on " in words, words
+    assert "Kept fit “above 0.5 V” vs smu.V: expression fit, kept by Kelvin's AI for ada on " in words
+    # the window's end in x's unit, as its axis reads (units.range_ends, 0.3.61)
+    assert "resistance (1/slope)" in words and "points 8 (smu.V from 500 mV to its end)" in words
     slides = " ".join(check_pptx(folder / "report.pptx"))
-    assert "Kept fit “smu.I linear”" in slides and "kept by agent for ada" in slides
+    assert "Kept fit “smu.I linear”" in slides and "kept by Kelvin's AI for ada" in slides
     made = rt.report([run_id], title="Gate sweep", fmt="pdf")   # a report of runs someone asks for shows them too
     assert "Kept fit “above 0.5 V”" in " ".join(pdf_strings(rt.reports_dir / made[0]["name"]))
     assert [e for e in rt.gate.log.events() if e["type"] == "fit_kept"][-1]["account"] == "ada"
     for n in range(collect.MAX_KEPT):   # more than a report draws: the rest by name, with who and when
         datatools.fit_run(rt, run_id, "linear", x="smu.V", y="smu.I", name="again %d" % n)
     words = " ".join(pdf_strings(folder / "report.pdf"))
-    assert "Other fits kept with the run (in run.h5)" in words and "above 0.5 V expression by agent for ada" in words
+    assert "Other fits kept with the run (in run.h5)" in words
+    assert "above 0.5 V expression by Kelvin's AI for ada" in words   # who, in words (never "agent")
     answer = rt.analyze(run_id, "smu.I", "linear", accept=True)   # the accepted fit is the run's result, as before
     assert "kept as the run's fit" in answer
-    assert "accepted by agent for ada" in " ".join(pdf_strings(folder / "report.pdf"))
+    assert "accepted by Kelvin's AI for ada" in " ".join(pdf_strings(folder / "report.pdf"))
 
 
 def test_each_lab_keeps_its_data_in_a_folder_named_after_it(tmp_path):

@@ -1,6 +1,8 @@
 """What ten simulated researchers found in Kelvin's records (2026-12-22), kept fixed: the notebook's number check,
 report headlines and tables, the page budget, kept fits, the run's held conditions, the ELN export, provenance, the
 digest and the activity view."""
+import re
+
 import pytest
 
 from labharness import numbercheck
@@ -136,12 +138,12 @@ def test_a_queued_scripts_own_card_is_named_as_what_covered_it():
     later = dict(SCRIPT_ASK, wall="2026-12-22T09:17:32.957", request=SCRIPT_ASK["request"].replace("1.0", "3.0"))
     lines = provenance._run_events(meta, {}, [QUEUE_ASK, SCRIPT_ASK, later])
     assert lines == ["09:17:30 the queue's approval, which started it: Run the queue: 1 scan, 2 scripts and 1 step, "
-                     "at least ~11.4 min: approved; asked by agent",
+                     "at least ~11.4 min: approved; asked by Kelvin's AI; it allowed tc.heater_range: now off",
                      "09:17:30 its own card, which covered it: Run script iv_sweep.py?: approved; asked by queue "
-                     "(started by agent)"], lines
+                     "(started by Kelvin's AI)"], lines
     lines = provenance._run_events(dict(meta, plan="gate", script=None), {}, [QUEUE_ASK, SCRIPT_ASK])
     assert lines == ["09:17:30 the queue's approval, which covered it: Run the queue: 1 scan, 2 scripts and 1 step, "
-                     "at least ~11.4 min: approved; asked by agent"], lines
+                     "at least ~11.4 min: approved; asked by Kelvin's AI; it allowed tc.heater_range: now off"], lines
 
 
 def test_approvals_say_the_cards_title_or_its_change_and_a_mount_its_device_and_protection(rt):
@@ -153,15 +155,15 @@ def test_approvals_say_the_cards_title_or_its_change_and_a_mount_its_device_and_
     plan_ask = {"type": "ask", "wall": "2026-12-22T09:05:33", "by": "agent", "answer": "approved",
                 "request": "Run plan field_sweep_D7_at_peak: 41 points, ~20.8 min\n  - smu.output: now off, plan uses"
                            " off, on; it applies smu.V"}
-    assert event_line(plan_ask).endswith("approved (asked by agent): Run plan field_sweep_D7_at_peak: 41 points, "
+    assert event_line(plan_ask).endswith("approved (asked by Kelvin's AI): Run plan field_sweep_D7_at_peak: 41 points, "
                                          "~20.8 min")
     drive = {"type": "ask", "wall": "2026-12-22T09:11:08", "by": "agent", "answer": "declined",
              "request": "Approve drive change on smu?\n  - smu.output off → on; it applies smu.V at 0 V (its safe "
                         "value, set first)"}
-    assert event_line(drive).endswith("declined (asked by agent): smu.output off → on; it applies smu.V at 0 V (its "
-                                      "safe value, set first)")
+    assert event_line(drive).endswith("declined (asked by Kelvin's AI): smu.output off → on; it applies smu.V at 0 V "
+                                      "(its safe value, set first)")
     line = Collector(rt.data_dir, rt.lab, lambda r: None, lambda: [], event_line)._line(drive)[1]
-    assert line == "Approve drive change on smu? smu.output off → on: declined (asked by agent)", line
+    assert line == "Approve drive change on smu? smu.output off → on: declined (asked by Kelvin's AI)", line
     mount = {"type": "mount", "wall": "2026-12-22T09:04:59", "by": "Folake (portal)", "device": "BLG-D7",
              "project": "General", "protection": ["Gate smu.V within ±6 V (20 nm hBN), stops above 1 nA on smu.I"]}
     assert rt.sample_event_line(mount) == ("09:04:59 Folake (portal): mounted BLG-D7 (General): Gate smu.V within "
@@ -185,7 +187,10 @@ def test_the_digest_cites_each_run_with_what_it_found_and_says_what_bore_on_safe
     for _ in range(2):
         assert "done" in rt.run(IV)
     runs = rt.pick_runs(last=2)
-    rt.set_approval_mode("auto", by="Emeka")
+    from labharness.accounts import OwnerPin
+    rt.owner = OwnerPin(rt.data_dir.parent / "owner-home")   # auto mode needs the lab owner's PIN (2026-12-23)
+    rt.owner.set("2468")
+    rt.set_approval_mode("auto", by="Emeka", pin="2468")
     refused = rt.run("plan: too far\nsweep: {smu.V: {from: 0, to: 9, step: 3}}\nmeasure: [smu.I]\n")
     rt.bring_to_safe(by="Folake")
     said = rt.digest("7d")
@@ -460,7 +465,7 @@ def test_records_say_what_a_card_asked_where_its_title_doesnt():
     assert said("Run plan x: 3 points, ~5 s\n  - smu.output: now off") == "Run plan x: 3 points, ~5 s"
     line = Collector(None, None, lambda r: None, lambda: [], event_line)._line(
         ask("Undo: Approve drive change on smu?\n  - smu.V 3 V → 0 V; it applies", "declined"))[1]
-    assert line == "Undo: Approve drive change on smu? smu.V 3 V → 0 V: declined (asked by agent)", line
+    assert line == "Undo: Approve drive change on smu? smu.V 3 V → 0 V: declined (asked by Kelvin's AI)", line
 
 
 def test_the_digest_cites_a_runs_key_result_as_reports_pick_it_and_lists_a_refused_command(rt):
@@ -469,15 +474,17 @@ def test_the_digest_cites_a_runs_key_result_as_reports_pick_it_and_lists_a_refus
     pytest.importorskip("numpy")   # the result it cites is the automatic analysis's, which is NumPy's
     from labharness import protection
     rt.mount(None, {"id": "d7", "name": "BLG-D7", "protection": protection.normalize(GATE, rt.lab)})
+    # (settled past 5 × lockin.tc: a run its own issues question heads nothing, chart.run_headlines)
     assert "done" in rt.run("plan: field\nsetup: {lockin.amplitude: 0.1}\nsweep: {magnet.B: {from: 0, to: 1, step: "
-                            "0.1}}\nmeasure: [lockin.X]\n")
+                            "0.1}}\nsettle: 0.6\nmeasure: [lockin.X]\n")
     assert "done" in rt.run("plan: gate\nsetup: {lockin.amplitude: 0.1, smu.output: true}\nsweep: {smu.V: {from: 0, "
-                            "to: 3, step: 0.1}}\nmeasure: [lockin.X, smu.I]\n")
+                            "to: 3, step: 0.1}}\nsettle: 0.6\nmeasure: [lockin.X, smu.I]\n")
     assert rt.set("smu", "V", 1000).startswith("refused")
     said = rt.digest("7d")
     field, gate = rt.pick_runs(last=2)
     assert "[run:%s] field, done: 20.0 %% change at magnet.B = 1 T, lockin.X" % field in said, said
-    assert "[run:%s] gate, done: 1.500 V center, lockin.X" % gate in said, said
+    # the centre with the ± and the digits its uncertainty sets (the owner, 2026-12-23), as reports write it
+    assert re.search(r"\[run:%s\] gate, done: 1\.\d{4,6} ± 0\.0000\d+ V center, lockin\.X" % gate, said), said
     safety = said.split("- safety and approvals:")[1]
     assert "refused: smu.V 1 kV (1000 V) is outside" in safety, said
 

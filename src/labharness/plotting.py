@@ -61,6 +61,8 @@ class Panel:
     zero_line: bool = False        # a line at y = 0 (residuals)
     x_fixed: bool = False          # the unit as asked (mV), not rescaled to another prefix
     y_fixed: bool = False
+    x_given: bool = False          # the label is the person's own: one that names its unit is kept as given, its axis
+    y_given: bool = False          # drawn in that unit (axis)
 
 
 @dataclass
@@ -80,34 +82,6 @@ def spelled(unit: str) -> str:
     return _name(unit) if unit else unit
 
 
-TIMES = {"min": 60.0, "h": 3600.0, "d": 86400.0}   # a time in minutes, hours or days: in seconds
-
-
-def convert(unit_from: str, unit_to: str) -> float:
-    """The factor taking values in unit_from to unit_to when they differ only by an SI prefix (V -> mV: 1000), or are
-    both times (s -> min: 1/60; a log in seconds drawn in minutes once had to be faked with timestamp/60: Ngozi).
-    ValueError when they don't."""
-    if unit_to == unit_from or not unit_to:
-        return 1.0
-
-    def split(u: str) -> Tuple[float, str]:
-        u = spelled(u)
-        if u in TIMES:
-            return TIMES[u], "s"
-        if u in SI_UNITS:
-            return 1.0, u
-        if len(u) > 1 and u[0] in _PREFIX_OF and u[1:] in SI_UNITS:
-            return _PREFIX_OF[u[0]], u[1:]
-        if len(u) > 1 and u[0] == "u" and u[1:] in SI_UNITS:   # um, uV as people type them
-            return 1e-6, u[1:]
-        return 1.0, u
-    fa, ba = split(unit_from)
-    fb, bb = split(unit_to)
-    if ba != bb or not ba:
-        raise ValueError("%s can't be shown in %s" % (unit_from or "a number without a unit", unit_to))
-    return fa / fb
-
-
 def prefixed(unit: str) -> bool:
     """Whether a unit carries an SI prefix (µV, mm, kΩ; uV as people type it), not a bare one (V)."""
     return unit not in SI_UNITS and len(unit) > 1 and unit[1:] in SI_UNITS and (unit[0] in _PREFIX_OF or unit[0] == "u")
@@ -125,6 +99,7 @@ class Axis:
     title: str
     said: str = ""                 # the title as the caption says it, beside the values as they are: a log axis says
                                    # so there, not on the picture; an axis drawn ×10⁻¹² is named without it
+    scale: Tuple[float, str] = (1.0, "")   # the caption's values: divided by this, in this unit (GHz, as the ticks)
 
     def at(self, v: Any, start: float, length: float) -> Any:
         np = _np()
@@ -150,11 +125,28 @@ def decade(v: float) -> str:
 _SUPER = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 
 
+def _titled(label: str, unit: str, kept: bool = False) -> str:
+    """An axis's title: its label with its unit, unless it is a label given that names its unit already ("Pump-probe
+    delay (ps)" was drawn "(ps) (ps)": Kenji, Ngozi, Tomás)."""
+    return label if not unit or kept else "%s (%s)" % (label, unit)
+
+
 def axis(values: Sequence[float], unit: str, label: str, log: bool,
          limits: Optional[Tuple[Optional[float], Optional[float]]] = None, pad: bool = False, n: int = 5,
-         fixed: bool = False) -> Axis:
-    """An axis over these values: round ticks, one SI prefix for all of them (µV, not a mix), or decades."""
+         fixed: bool = False, given: bool = False) -> Axis:
+    """An axis over these values: round ticks, one SI prefix for all of them (µV, not a mix), or decades. A label
+    given (not a column's name) that names its unit ("Delay (ps)", "Signal (uV rms)", units.label_unit) is kept as
+    given, its axis drawn in that unit (the values converted; as they are where they have no unit of their own, or the
+    label's is a.u.). Any other gets the values' unit after it, whatever brackets it ends in ("X (lock-in) (µV)"):
+    never raw volts under a title that says no unit (0.3.61's review)."""
+    from .units import arbitrary, factor as unit_factor, label_unit
     np = _np()
+    own = label_unit(label, unit or "") if given else None   # the unit the label names for these values
+    kept = own is not None
+    told = (1.0, "")   # values with no unit of their own, or in a.u.: as they are, under the label's word
+    if own and unit and not arbitrary(own):
+        told = (1.0 / unit_factor(unit, own), own)   # values in unit, ticks in the label's: its divisor
+    unit = unit or ""
     v = np.asarray([x for x in values if x is not None], dtype=float)
     v = v[np.isfinite(v) & ((v > 0) if log else True)]
     lo = float(v.min()) if v.size else (1.0 if log else 0.0)
@@ -175,8 +167,10 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
             lo, hi = 10.0 ** k0, 10.0 ** k1
         shown = [d for d in decades if lo * 0.999 <= d <= hi * 1.001]
         unit = spelled(unit)   # kOhm, as a file writes it, is kΩ on the figure (Ngozi)
-        return Axis(lo, hi, True, shown, [decade(d) for d in shown], "%s (%s)" % (label, unit) if unit else label,
-                    "%s (%s, log)" % (label, unit) if unit else "%s (log)" % label)
+        div = told[0] if kept else 1.0   # a label's prefix moves the decades' names: 10⁻⁶ V is 10⁰ µV
+        return Axis(lo, hi, True, shown, [decade(d / div) for d in shown], _titled(label, unit, kept),
+                    "%s (%s, log)" % (label, unit) if unit and not kept else "%s (log)" % label,
+                    told if kept else (1.0, unit))
     if hi == lo:
         d = abs(lo) * 0.05 or 1.0
         lo, hi = lo - d, hi + d
@@ -192,11 +186,12 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
         t = [x for x in t if lo - 1e-9 * span <= x <= hi + 1e-9 * span] or t
     else:
         t = [x for x in t if lo - 1e-9 * abs(hi - lo) <= x <= hi + 1e-9 * abs(hi - lo)] or [lo, hi]
-    factor, shown = (1.0, unit) if fixed else scale_of(t or [lo, hi], unit)
+    factor, shown = told if kept else (1.0, unit) if fixed else scale_of(t or [lo, hi], unit)
     labels = tick_labels(t, factor) if len(t) > 1 else ["%g" % (x / factor) for x in t]
     unit, shown = spelled(unit), spelled(shown)   # kOhm, as a file writes it, is kΩ on the figure (Ngozi)
-    said = ("%s (%s)" % (label, unit) if unit else label) if shown.startswith("×10") else ""   # its ticks' power of ten
-    return Axis(lo, hi, False, t, labels, "%s (%s)" % (label, shown) if shown else label, said)
+    said = _titled(label, unit, kept) if shown.startswith("×10") else ""   # its ticks' power of ten
+    return Axis(lo, hi, False, t, labels, _titled(label, shown, kept), said,
+                (1.0, unit) if shown.startswith("×10") else (factor, shown))
 
 # ------------------------------------------------------------------ the layout: a list of drawing operations
 
@@ -306,9 +301,9 @@ def _axes(np: Any, p: Panel, h: float) -> Tuple[Axis, Axis]:
         dy = float(np.median(np.abs(np.diff(hy)))) / 2 if hy.size > 1 else 0.5
         xs_all += [float(hx.min()) - dx, float(hx.max()) + dx]
         ys_all += [float(hy.min()) - dy, float(hy.max()) + dy]
-    ax = axis(xs_all, p.x_unit, p.x_label, p.x_log, p.x_range, fixed=p.x_fixed)
+    ax = axis(xs_all, p.x_unit, p.x_label, p.x_log, p.x_range, fixed=p.x_fixed, given=p.x_given)
     ay = axis(ys_all, p.y_unit, p.y_label, p.y_log, p.y_range, pad=heat is None,
-              n=max(2, min(5, int(h / (f * 4.5)))), fixed=p.y_fixed)
+              n=max(2, min(5, int(h / (f * 4.5)))), fixed=p.y_fixed, given=p.y_given)
     return ax, ay
 
 
@@ -469,7 +464,8 @@ def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, b
         heat.label, " (%s)" % unit if unit else "", ", log scale" if heat.log else "",
         bottom_label, top_label, hx.size, hy.size)
     if at is not None:
-        text += "; largest at %s = %.6g, %s = %.6g" % (ax.said or ax.title, hx[at[1]], ay.said or ay.title, hy[at[0]])
+        text += "; largest at %s = %.6g, %s = %.6g" % (ax.said or ax.title, hx[at[1]] / ax.scale[0],
+                                                       ay.said or ay.title, hy[at[0]] / ay.scale[0])   # as its ticks
     if missing:
         text += "; %d points not measured (gray)" % missing
     return text + "."
@@ -492,15 +488,21 @@ def _panel_caption(np: Any, p: Panel, ax: Axis, ay: Axis) -> str:
                 if hi is not None:
                     ok &= v <= hi + tol
 
-        def ends(v: Any, lo: Optional[float], hi: Optional[float]) -> str:
-            """An axis's range: the ends asked for, each said to be, and the data's own where one wasn't."""
+        def ends(v: Any, lo: Optional[float], hi: Optional[float], a: Axis) -> str:
+            """An axis's range in its ticks' unit (GHz, never Hz under a GHz axis: Priya), to the figures that tell its
+            ends apart: the ends asked for, each said to be, and the data's own where one wasn't."""
+            from .units import ends as written
+            a_lo = float(v[ok].min()) if lo is None else lo
+            a_hi = float(v[ok].max()) if hi is None else hi
+            first, last = written(a_lo, a_hi, a.scale[1], scale=a.scale, figures=6)
             if lo is not None and hi is not None:
-                return "%.6g to %.6g (as asked)" % (lo, hi)
-            own = "the data's %.6g" if lo is not None or hi is not None else "%.6g"   # beside an end asked for
-            return "%s to %s" % ("%.6g (as asked)" % lo if lo is not None else own % v[ok].min(),
-                                 "%.6g (as asked)" % hi if hi is not None else own % v[ok].max())
+                return "%s to %s (as asked)" % (first, last)
+            own = "the data's " if lo is not None or hi is not None else ""   # beside an end asked for
+            return "%s to %s" % (first + " (as asked)" if lo is not None else own + first,
+                                 last + " (as asked)" if hi is not None else own + last)
         if ok.any():
-            parts.append(", ".join("%s from %s" % (k, ends(v, lo, hi)) for k, v, (lo, hi) in sides))
+            parts.append(", ".join("%s from %s" % (k, ends(v, lo, hi, a)) for (k, v, (lo, hi)), a
+                                   in zip(sides, (ax, ay))))
         elif p.x_range or p.y_range:
             parts.append("no points in the range asked for")
         if len(real) > 1:

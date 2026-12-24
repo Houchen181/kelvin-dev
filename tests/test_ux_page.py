@@ -71,7 +71,7 @@ def test_kelvin_help_answers_the_researchers_questions():
     assert stop.startswith("[safety.md › Safety › The rules]") and "stop" in stop.lower()[:300]
 
 
-def test_where_a_person_approves_is_the_lab_panels_point_whole():
+def test_where_a_person_approves_is_the_lab_panels_point_whole(monkeypatch):
     """BM25 counted the Lab panel's long point (a line on each of the panel's parts) for so little that "where do I
     approve a request" got MCP's approval page, Auto mode and the iPhone app's Chat, and no Lab panel."""
     lab = "[the portal's map › Where things are in Kelvin's portal › The Lab panel]\n- The **Lab** panel:\n"
@@ -83,10 +83,13 @@ def test_where_a_person_approves_is_the_lab_panels_point_whole():
     assert guide._stem("approval") == guide._stem("approve") == guide._stem("approvals") == "approv"
     assert guide._stem("refusal") == guide._stem("refused") and guide._stem("portal") == "portal" and \
         guide._stem("signal") == "signal"
-    # a point longer than kelvin_help gives (MAX_PASSAGE) keeps the line that matched, though it comes after the cut
     point = guide.search("where do I add a watch").split("\n\n")[0]
-    assert point.startswith(lab) and len(point) < len(lab) + guide.MAX_PASSAGE + 400
-    assert " …\n  - **Watches**, with **Add…**" in point
+    assert point.startswith(lab) and "\n  - **Watches**, with **Add…**" in point                        # whole
+    assert point.endswith("(everyone's: the lab's instrument log).")
+    # a point longer than kelvin_help gives (MAX_PASSAGE) keeps the line that matched, cut between its lines
+    monkeypatch.setattr(guide, "MAX_PASSAGE", 700)
+    point = guide.search("where do I add a watch").split("\n\n")[0]
+    assert "\n  - **Watches**, with **Add…**" in point and len(point) < len(lab) + 700 + 10, point
 
 
 def test_a_question_about_the_lab_now_is_sent_to_lab_status():
@@ -144,12 +147,13 @@ def test_the_plan_format_has_variables_and_sets_and_says_what_on_abort_does(runt
 
 def test_lab_status_says_when_no_owners_pin_guards_the_lab_and_names_the_roles(runtime, tmp_path):
     from labharness.accounts import Accounts, LabRoles, OwnerPin
-    assert "owner's PIN" not in runtime.lab_status()                     # the app gave it none: nothing to say
+    said = ("no lab owner's PIN is set: auto mode can't be turned on, and anyone at this computer can widen limits or "
+            "unlock Hands on the sample (Settings → Instruments → Lab owner's PIN sets one)")
+    assert said in runtime.lab_status()   # the app gave it no PIN store: none is set, said plainly (Sam, 2026-12-23)
     home = tmp_path / "Kelvin"
     runtime.owner, runtime.roles = OwnerPin(home), LabRoles(home)
     status = runtime.lab_status()
-    assert "no lab owner's PIN: anyone at this computer can widen limits, turn on auto mode or unlock Hands on the " \
-           "sample (Settings → Instruments → Lab owner's PIN sets one)" in status
+    assert said in status
     runtime.owner.set("2468")
     assert "owner's PIN" not in runtime.lab_status() and "lab roles" not in runtime.lab_status()
     accounts = Accounts(home)
