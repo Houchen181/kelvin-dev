@@ -9864,7 +9864,7 @@ class LabRuntime:
         from .. import provenance
         try:
             d = self._run_dir(run_id)
-            events = self.seen_events(e for e in self.gate.log.events() if e.get("type") in provenance.RUN_EVENTS)
+            events = self.seen_events(e for e in self.gate.log.events() if e.get("type") in provenance.READS)
             return provenance.run_provenance(d, self.lab, events, [f["name"] for f in self.run_files(run_id)])
         except (KeyError, OSError, ValueError) as e:
             return "cannot read %s: %s" % (run_id, e.args[0] if e.args else e)
@@ -15245,8 +15245,11 @@ class LabRuntime:
 
     def _seen_log(self) -> List[Dict[str, Any]]:
         """The lab record's events a report or record made in this thread may hold (the kinds reports read): only
-        those the viewer of this thread may see (seen_events), as recent_events shows them."""
-        return self.seen_events(e for e in self.gate.log.events() if e.get("type") in LOG_TYPES or refused_command(e))
+        those the viewer of this thread may see (seen_events), as recent_events shows them; and what a run's people and
+        cards are read by (provenance.READS: where a queue's cards end, who imported it)."""
+        from .. import provenance
+        return self.seen_events(e for e in self.gate.log.events() if e.get("type") in LOG_TYPES or
+                                e.get("type") in provenance.READS or refused_command(e))
 
     def _own_events(self, d: Path, events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The lab record's events a run's own report may hold (its scan report, its part of its device's and its

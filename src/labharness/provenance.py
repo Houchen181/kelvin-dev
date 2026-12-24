@@ -19,8 +19,11 @@ from . import chain as chains
 from . import rundata
 
 PLAN_LINES = 60   # a longer plan is cut here: the whole is in run.h5 (/plan)
-# what run_provenance reads of the lab record: approvals, stops, trips and alarms
+# what run_provenance lists of the lab record while a run ran: approvals, stops, trips and alarms
 RUN_EVENTS = {"ask", "answer", "stop", "trip", "alarm", "alarm_cleared", "call_cancelled", "hands_on"}
+# and what it reads besides: where one run's or one queue's cards end (run_cards), who turned auto mode on, who
+# imported it
+READS = RUN_EVENTS | {"run_start", "queue_end", "approval_mode", "run_imported"}
 
 # what the activity tool's kinds stand for
 GROUPS = {"approvals": {"ask", "answer"},
@@ -296,12 +299,22 @@ def unasked_said(meta: Dict[str, Any], lab: Any = None) -> str:
         "no card was asked for; what it changed:"
 
 
+def let_start(e: Dict[str, Any]) -> bool:
+    """Whether a card's answer let what it asked for go ahead (approved, or auto mode's yes): only such a card ever
+    covered a run. A declined one stopped it there."""
+    return str(e.get("answer") or "").endswith("approved")
+
+
 def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
               ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    """(the run's own card, its queue's), each None when there is none: its own a plan's card or a script's, asked in
-    the 15 minutes before it started, and for a queue item only one the queue asked after the queue's yes; its
-    queue's, the last before it started. Its provenance and its reports credit these alike: a queued run's report
-    once credited the card of a direct run of the same plan, before the queue (Sam, review 2026-12-22)."""
+    """(the run's own card, its queue's), each None when there is none: the one rule every record credits a run's
+    approval by (run_provenance, its reports, the ELN, the crate). A card covered a run only when its answer let it
+    start (let_start). Its own: a plan's card or a script's, asked in the 15 minutes before it started and after any
+    other run started (an earlier run's card was that run's), and for a queue item only one the queue asked after the
+    queue's yes; its queue's: the last before it started, since the last queue that ended before it (a queue that
+    ended took its card with it). A queued run's report once credited the card of a direct run of the same plan (Sam,
+    review 2026-12-22); Jordan's fridge check and delay scan, queued with no card, each carried the queue card he had
+    declined minutes before (round 5, F017)."""
     t0 = str(meta.get("started") or "")
     if not t0:
         return None, None
@@ -309,11 +322,15 @@ def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
         before = (datetime.fromisoformat(t0) - timedelta(minutes=15)).isoformat()
     except ValueError:
         before = t0
+    before = max([before] + [str(e.get("wall", "")) for e in events if e.get("type") == "run_start"
+                             and str(e.get("wall", "")) < t0 and e.get("run") != meta.get("run_id")])
     queued = isinstance(meta.get("queue"), dict)
-    queue = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
+    ended = max([str(e.get("wall", "")) for e in events if e.get("type") == "queue_end"
+                 and str(e.get("wall", "")) <= t0] or [""]) if queued else ""
+    queue = [e for e in events if e.get("type") == "ask" and ended <= str(e.get("wall", "")) <= t0 and let_start(e)
              and str(e.get("request", "")).startswith("Run the queue")] if queued else []
     titles = ("Run plan %s:" % name,) + (("Run script %s?" % name,) if meta.get("script") else ())
-    own = [e for e in events if e.get("type") == "ask" and before <= str(e.get("wall", "")) <= t0
+    own = [e for e in events if e.get("type") == "ask" and before <= str(e.get("wall", "")) <= t0 and let_start(e)
            and str(e.get("request", "")).startswith(titles)   # a queue item's, asked by the queue after its yes
            and (not queued or "queue" in str(e.get("by") or "") and (not queue or e["wall"] >= queue[-1]["wall"]))]
     return (own[-1] if own else None), (queue[-1] if queue else None)
