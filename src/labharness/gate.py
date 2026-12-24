@@ -103,8 +103,40 @@ def answer_said(e: Dict[str, Any]) -> str:
     note = str(e.get("note") or "")
     if e.get("unshown"):
         return "%s, never shown to anyone%s" % (e.get("answer") or "declined", " (%s)" % note if note else "")
-    return note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer") or "asked",
+    on, missed = auto_kept(e)
+    if e.get("answer") == "auto-approved" and on and note.startswith("auto mode: "):   # who turned it on (F105)
+        note = "auto mode (%s): %s" % (on, note[len("auto mode: "):])
+    said = note if note.startswith(str(e.get("answer"))) else "%s%s" % (e.get("answer") or "asked",
                                                                          " (%s)" % note if note else "")
+    return said + auto_clause(e)
+
+
+AUTO_MISSED = "Auto mode does not cover this"   # how a card says why auto mode left it to a person
+
+
+def auto_kept(e: Dict[str, Any]) -> Tuple[str, str]:
+    """What a card's record says of auto mode as it was decided: (who turned it on, in words: "" where the record
+    doesn't say or auto mode was off; why auto mode didn't cover it: the card's own line, "" for none). Older records
+    keep no who."""
+    on = e.get("auto")
+    lines = [line[4:] if line.startswith("  - ") else line.strip() for line in str(e.get("request") or "").splitlines()]
+    missed = next((line.split(": ", 1)[1] for line in lines if line.startswith(AUTO_MISSED) and ": " in line), "")
+    return (on if isinstance(on, str) and on != "on" else ""), missed
+
+
+def auto_clause(e: Dict[str, Any]) -> str:
+    """For a card a person answered while auto mode was on, what auto mode decided, after the answer: "; auto mode was
+    on (Ada (portal) turned it on at 10:01, with the lab owner's PIN) and did not cover it: smu.V ... (asks a person)".
+    "" while it was off, and for auto mode's own yes (its note says it). Every view of a card says it so (answer_said,
+    the Lab panel's line: provenance.group_line): Prof. Adeyemi's provenance said only "approved" of a run auto mode
+    had left to her (round 5, F090)."""
+    if e.get("answer") == "auto-approved":
+        return ""
+    on, missed = auto_kept(e)
+    if not (e.get("auto") or missed):
+        return ""
+    return "; auto mode was on%s%s" % (" (%s)" % on if on else "", " and did not cover it: %s" % missed if missed
+                                       else "")
 
 
 class Approver:
@@ -809,6 +841,8 @@ class SafetyGate:
         self.envelope = envelope
         self.operator = operator
         self.auto = False  # auto mode: set by a person through the portal, never by the agent
+        # who turned auto mode on, in words (runtime.auto_words), kept with each card recorded while it is on (_auto_kept)
+        self.auto_said = ""
         # text the model has read that could try to steer it, by kind (WEB, LAB_WORK: outside_reason), as an agent
         # over MCP read it: (time.monotonic(), time.time(), what). outside_chat: a portal chat's own account, during
         # its turn (read_marks)
@@ -1554,7 +1588,7 @@ class SafetyGate:
         """Approve without asking, and say so: in the event log and to the human's screen."""
         request.note = "%s: %s" % (why, "; ".join(reasons))
         self.log.write("ask", by=self._who(), request=str(request), answer="auto-approved", note=request.note,
-                       **self._logged({}))
+                       **self._logged(self._auto_kept()))
         try:
             self.approver.inform(request, reasons)
         except Exception:
@@ -1594,13 +1628,19 @@ class SafetyGate:
             # and said as the approver's veto says it: whose (a watch's or an interlock's stop is never a person's)
             request.note = request.note or "declined by %s while it was being asked" % self.declined_by()
             self.log.write("ask", by=self._who(), request=str(request), answer="declined", note=request.note,
-                           **self._logged({"unshown": True}))
+                           **self._logged(dict(self._auto_kept(), unshown=True)))
             return False
         answer = bool(self.approver.approve(request))
         unshown = not answer and getattr(self.approver, "shows", True) is False   # declined by Kelvin, nobody asked
         self.log.write("ask", by=self._who(), request=str(request), answer="approved" if answer else "declined",
-                       note=request.note or None, **self._logged({"unshown": True} if unshown else {}))
+                       note=request.note or None,
+                       **self._logged(dict(self._auto_kept(), **({"unshown": True} if unshown else {}))))
         return answer
+
+    def _auto_kept(self) -> Dict[str, Any]:
+        """What a card's record keeps of auto mode as it was decided: while auto mode is on, who turned it on (auto_said;
+        "on" where nobody said who), which answer_said reads back. Nothing while it is off."""
+        return {"auto": self.auto_said or "on"} if self.auto else {}
 
     @contextmanager
     def standing(self, grants: Dict[str, Allowed]) -> Iterator[None]:

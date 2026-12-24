@@ -31,6 +31,7 @@ class RunPart:
     operator: str                     # the person responsible (provenance.operator_of): never Kelvin's AI
     reason: str = ""
     submitted: str = ""               # what submitted it, when not the operator: "Kelvin's AI"
+    importer: str = ""                # an import's: who imported it, and when (provenance.importer_of)
     at: str = ""                      # when its data was taken (ISO): an import's by its file, as when says
     device: str = ""                  # the sample measured, if one was mounted
     project: str = ""                 # its project ("General" outside every project)
@@ -73,7 +74,12 @@ class RunPart:
 
     def people(self) -> str:
         """Who a page's header names (provenance.operator_of's operator and submitter), short: "operator Ada (portal)
-        via Kelvin's AI"; "submitted by Kelvin's AI" where nobody can be named; "" for neither."""
+        via Kelvin's AI"; "submitted by Kelvin's AI" where nobody can be named; an import's "measured elsewhere,
+        imported by ..." (its importer is never its operator: Ngozi, W042); "" for neither."""
+        if self.importer:   # who, without when: a header's line stays short
+            return "%s, %s by %s" % ("computed" if self.operator.startswith("none") else "measured elsewhere",
+                                     "kept" if self.operator.startswith("none") else "imported",
+                                     self.importer.rsplit(", ", 1)[0])
         if self.operator and not self.operator.startswith("not recorded"):
             return "operator %s%s" % (self.operator, " via %s" % self.submitted if self.submitted else "")
         return "submitted by %s" % self.submitted if self.submitted else ""

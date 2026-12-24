@@ -1473,6 +1473,8 @@ class LabRuntime:
         # the latest dry runs that went wrong, by the plan's text (a queue's: its items'), as (when, what they said):
         # the real run's card says so (a queue was approved minutes after its rehearsal said two items would fail)
         self._failed_dry_runs: Dict[str, Tuple[str, List[str]]] = {}
+        # every latest dry run, gone right or not, by the same key: the real run's record keeps it (_mode_meta)
+        self._dry_runs: Dict[str, Tuple[str, List[str]]] = {}
         self.monitor = self._new_monitor()
         self.alarms_before = self._restore_alarms()   # the alarms still on when Kelvin last stopped
         self.restored: Dict[str, List[str]] = {"back": [], "dropped": []}
@@ -2526,11 +2528,8 @@ class LabRuntime:
                              % (self.held_by(), "every instrument" if scope is None else ", ".join(sorted(scope))
                                 or "no instrument"))
             if self.gate.auto:   # who turned it on, by name (Adeyemi read "a person turned it on", 2026-12-23)
-                by, account, at = self.auto_by or ("human", None, None)
-                lines.append("approvals: auto mode (%s turned it on%s): low-risk drive changes and runs go ahead "
-                             "without asking; the rest still wait for a human" % (
-                                 actor_text(by, account), " at %s, with the lab owner's PIN" % at.strftime("%H:%M")
-                                 if at else ""))
+                lines.append("approvals: auto mode (%s): low-risk drive changes and runs go ahead without asking; the "
+                             "rest still wait for a human" % self.auto_words())
             try:   # who may widen the lab: a PI asked lab_status, and nothing said that nothing guards it (also where
                 # the runtime has no PIN store at all: a lab_status once said nothing, Sam 2026-12-23)
                 if not self.pin_set():
@@ -3149,7 +3148,7 @@ class LabRuntime:
             if decline_all:
                 decline_all("signed out")
             if self.gate.auto:
-                self.gate.auto = False
+                self.gate.auto, self.gate.auto_said = False, ""
                 self.gate.log.write("approval_mode", by="sign-in", mode="ask")
             if self.user:
                 self.gate.log.write("signed_out", user=self.user)
@@ -3525,6 +3524,22 @@ class LabRuntime:
             self._failed_dry_runs[key] = (time.strftime("%H:%M"), failed)
             while len(self._failed_dry_runs) > 20:
                 self._failed_dry_runs.pop(next(iter(self._failed_dry_runs)))
+        self._dry_runs.pop(key, None)
+        self._dry_runs[key] = (datetime.now().isoformat(timespec="seconds"), list(failed))
+        while len(self._dry_runs) > 20:
+            self._dry_runs.pop(next(iter(self._dry_runs)))
+
+    def _mode_meta(self, text: str = "") -> Dict[str, Any]:
+        """What a run's record keeps of how it was approved, as it began: the approval mode (auto mode with who turned
+        it on, as every card's record keeps it: gate.auto_said) and the latest dry run of the same plan in this
+        session, gone right or not (provenance.mode_lines says them). Prof. Adeyemi's auto-mode run's provenance said
+        neither, nor that a dry run came first (round 5, F090, Q061)."""
+        out: Dict[str, Any] = {"approval_mode": {"mode": "auto", "on": self.gate.auto_said or None}
+                               if self.gate.auto else {"mode": "ask"}}
+        dry = self._dry_runs.get(" ".join(text.split())) if text else None
+        if dry is not None:
+            out["dry_run"] = {"at": dry[0], "ok": not dry[1], "said": "; ".join(dry[1][:2]) or None}
+        return out
 
     def _ramping_elsewhere(self, plan: Plan) -> List[str]:
         """For a run's card and validate_plan: set points on instruments the run doesn't use that are still on their way
@@ -3595,6 +3610,7 @@ class LabRuntime:
         except PlanError as e:
             return "invalid plan: %s" % e, None
         meta = self._attribute(plan)
+        meta.update(self._mode_meta(plan_text))   # its approval mode, and its dry run, as it began
         if getattr(self, "_procedure_step", None):   # a procedure's step (run_procedure_step): kept with the run
             meta["procedure"] = dict(self._procedure_step)
         apart = meta.pop("_apart", "")
@@ -5038,6 +5054,7 @@ class LabRuntime:
         except Exception as e:
             return "the catalog can't be read now: %s" % e
         lines = ["since %s:" % start[:16].replace("T", " ")]
+        seen = self.seen_events(self.gate.log.events())
         by_sample: Dict[str, Dict[str, int]] = {}
         for sample, status, n in counts:
             ended = by_sample.setdefault(sample or "no sample", {})
@@ -5047,10 +5064,12 @@ class LabRuntime:
             lines.append("- %s: %d run%s (%s)" % (sample, total, "" if total == 1 else "s",
                                                    ", ".join("%d %s" % (n, s) for s, n in sorted(ended.items()))))
             mine = [r for r in newest if (r.get("device_name") or "no sample") == sample][:DIGEST_RUNS]
-            for r in reversed(mine):   # oldest first, each with what it found
+            for r in reversed(mine):   # oldest first, each with who ran it and what it found
                 found = self._cited_result(r)
-                lines.append("  [run:%s] %s, %s%s" % (r["run_id"], r.get("plan"), r.get("status"),
-                                                      ": " + at_word(found, 120) if found else ""))
+                who = self._run_people(r["run_id"], seen)
+                lines.append("  [run:%s] %s, %s%s%s" % (r["run_id"], r.get("plan"), r.get("status"),
+                                                        ", " + who if who else "",
+                                                        ": " + at_word(found, 120) if found else ""))
             if total > len(mine):
                 lines.append("  … %d more (find_runs since %s lists them)" % (total - len(mine), since or "7d"))
         if flagged:
@@ -5065,7 +5084,7 @@ class LabRuntime:
         if crossed:   # a run whose own readings crossed a lab watch or an interlock, flagged by name (Sam, round 4)
             lines.append("- crossed a lab watch or an interlock: " + "; ".join(crossed[:12]) + (
                 "; %d more" % (len(crossed) - 12) if len(crossed) > 12 else ""))
-        events = [e for e in self.seen_events(self.gate.log.events()) if str(e.get("wall", "")) >= start]
+        events = [e for e in seen if str(e.get("wall", "")) >= start]
         safety = [e for e in events if (e.get("type") in DIGEST_SAFETY or e.get("type") == "command" and
                                         e.get("action") in DIGEST_COMMANDS or digest_vital(e))
                   and not (e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
@@ -5121,6 +5140,14 @@ class LabRuntime:
         if len(lines) == 1:
             lines.append("- nothing recorded")
         return "\n".join(lines)
+
+    def _run_people(self, run_id: str, events: Sequence[Dict[str, Any]]) -> str:
+        """Who a run's line names (provenance.people_said), "" where its record can't be read now."""
+        from .. import provenance
+        try:
+            return provenance.people_said(rundata.meta(self._run_dir(run_id)), events)
+        except Exception:   # a line without who, never a digest that fails
+            return ""
 
     def _cited_result(self, r: Dict[str, Any]) -> str:
         """A run's key result as its reports pick it (chart.run_headlines, the one rule every report chooses by: a kept
@@ -5670,8 +5697,10 @@ class LabRuntime:
             others.append(r["run_id"])
 
         def make() -> str:
+            by = "agent" if self._actor_now() else "human"
             rec = self.engine.store.create(plan_name, {"plan": plan_name, "values": "given to fit_run"}, "import",
                                            self.attribution.get("folder"))
+            rec.meta["imported_by"] = by   # who kept them (provenance.importer_of)
             whose = self._attribute(types.SimpleNamespace(device=None))
             whose.pop("_apart", None)
             rec.meta.update(whose)
@@ -5693,7 +5722,7 @@ class LabRuntime:
                 rec.add(row)
             rec.finish(status="done", reason=None, points=len(xs), planned_points=len(xs), duration_s=None,
                        warnings=[said], imported_at=rec.meta.get("started"), imported=["values given to fit_run"])
-            self.gate.log.write("run_imported", by="agent" if self._actor_now() else "human", run=rec.run_id,
+            self.gate.log.write("run_imported", by=by, run=rec.run_id,
                                 files=0, uuid=rec.meta.get("uuid"), sha256=getattr(rec, "sha256", None),
                                 computed=runs or None)
             try:
@@ -5916,7 +5945,8 @@ class LabRuntime:
         whose = self._attribute(SimpleNamespace(device=None))
         whose.pop("_apart", None)
         rec.meta.update(whose)
-        rec.meta.update(lab="imported", simulated=False, imported=files)
+        # who imported it (provenance.importer_of): never its operator, whom its file doesn't name (W042)
+        rec.meta.update(lab="imported", simulated=False, imported=files, imported_by=by)
         sources = [dict(s) for s in sources or []]
         if sources:
             why = imports.keep_copies(sources, rec.path, paths=read_from) if keep_copy else "not asked for"
@@ -8694,6 +8724,7 @@ class LabRuntime:
                     if item.kind == "plan":
                         plan = self._plan(item.text)
                         meta = self._attribute(plan, legacy=item.legacy)
+                        meta.update(self._mode_meta(item.text))   # its approval mode, and its dry run, as it began
                         apart = meta.pop("_apart", "")   # kept with the item, said where its chat sees the queue
                         if item.library:   # a scan run again, its settings restored: noted under its own entry
                             meta["library"] = item.library
@@ -13076,6 +13107,7 @@ class LabRuntime:
         meta = self._attribute(None)
         apart = meta.pop("_apart", "")
         meta.update(extra or {})
+        meta.update(self._mode_meta())   # the approval mode as it began (a script has no dry run)
         if kept is not None:
             meta["experiment"] = {"name": kept.name, "version": kept.number}
         # who said yes to it: a person, auto mode, or the queue's approval (a script Kelvin wrote shows, at its next
@@ -16969,11 +17001,20 @@ class LabRuntime:
             e = self.gate.log.write("approval_mode", by=by, mode=mode, pin=True if mode == "auto" else None)
             self.auto_by = (by, e.get("account") if isinstance(e, dict) else None, datetime.now()) \
                 if mode == "auto" else None
+            # and every card's record keeps it while it is on: its provenance says who (Adeyemi, round 5, F105)
+            self.gate.auto_said = self.auto_words() if mode == "auto" else ""
             if mode == "auto":
                 self.audit_event("auto mode on", by)
         return self.approval_mode()
 
     auto_by: Optional[Tuple[str, Optional[str], datetime]] = None   # who turned auto mode on, their account, when
+
+    def auto_words(self) -> str:
+        """Who turned auto mode on, when and how, in words: lab_status says it, and each card's record keeps it while
+        auto mode is on (gate.auto_said): "Ada (portal) turned it on at 10:01, with the lab owner's PIN"."""
+        by, account, at = self.auto_by or ("human", None, None)
+        return "%s turned it on%s" % (actor_text(by, account), " at %s, with the lab owner's PIN" % at.strftime("%H:%M")
+                                      if at else "")
 
     def ui_state(self, fresh: Iterable[str] = ()) -> Dict[str, Any]:
         """fresh: instruments a person just opened in the Lab panel: read now, whenever they were last."""

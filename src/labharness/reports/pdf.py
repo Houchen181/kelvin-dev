@@ -1238,6 +1238,7 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
         rows += [("Timing", run.timing[0])] + [("", line) for line in run.timing[1:]]
     # the person responsible; Kelvin's AI only as what submitted it (one row: a page's length stays as it was)
     rows.append(("Operator", run.operator + ("; submitted by %s" % run.submitted if getattr(run, "submitted", "")
+                                             else "; imported by %s" % run.importer if getattr(run, "importer", "")
                                              else "")))
     flow.kv(rows)
     if run.drawing and detail < 2:

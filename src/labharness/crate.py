@@ -119,7 +119,7 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
     KeyError/ValueError: a run, entry or figure that isn't here."""
     from .derivations import find_figure
     from .procedures import ProcedureBook
-    from .provenance import operator_account, run_cards
+    from .provenance import importer_of, operator_account, run_cards
     from .samples import SampleBook
     # the record, as the chat may see it (the ELN's), for each run's card: who approved it is its operator
     events = getattr(rt, "seen_events", lambda es: es)(rt.gate.log.events())
@@ -225,9 +225,12 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
                 "the values given to fit_run" if computed.get("by") == "fit_run" else "run_python's code",
                 ", ".join(computed.get("from_runs") or []) or "none", " (SIMULATED DATA)" if meta.get("simulated")
                 else "")
-        elif meta.get("imported"):
-            action["description"] = "imported from another program's files%s" % (
+        elif meta.get("imported"):   # measured by someone Kelvin never saw: no Person measured it here (W042)
+            action["description"] = "imported from another program's files%s; who measured it: not recorded" % (
                 "; measured %s" % meta["measured_at"] if meta.get("measured_at") else "")
+        if meta.get("imported"):   # who brought it in, and when, as the ELN says it (provenance.importer_of)
+            action["description"] += "; %s by %s" % ("kept" if computed is not None else "imported",
+                                                     importer_of(meta, events))
         # the person responsible, as the ELN's Operator names them (provenance.operator_of): never Kelvin's AI, which
         # is the participant (its model), nor a Person named by the record's internal "agent" or "human (portal)"
         who = person(operator_account(meta, *run_cards(meta, str(meta.get("plan") or ""), events)))

@@ -375,7 +375,7 @@ class Collector:
                                                                          plan_text)
                          or any(c.startswith(name + ".") for c in part.changes)]
         t0, t1 = meta.get("started"), meta.get("finished")
-        from ..provenance import operator_of, run_cards   # its own card and its queue's, as its provenance credits them
+        from ..provenance import importer_of, operator_of, run_cards   # its cards, as its provenance credits them
         own, queue = run_cards(meta, part.plan, events)
         if t0:
             part.events = [self._line(e) for e in events if e.get("type") in RUN_EVENT_TYPES
@@ -386,6 +386,7 @@ class Collector:
                 part.events.insert(0, self._line(queue))
         # the person responsible, and what submitted it (Kelvin's AI): as the ELN and run_provenance name them
         part.operator, part.submitted = operator_of(meta, own, queue)
+        part.importer = importer_of(meta, events)   # an import's: who brought it in, never its operator
         return part
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:
