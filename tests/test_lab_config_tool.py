@@ -78,10 +78,11 @@ def test_a_refusal_says_whose_limit_it_hit(tmp_path):
     assert by_lab.action == "refused"
     assert "smu.V 6 V is outside the lab config's limits [-5, 5] V (a person changes them with Limits…" in by_lab.message
     by_card = rt.gate.set("lockin", "tc", 1e6)
-    assert by_card.action == "refused" and "is outside its card's limits [1e-05, 3e+04] s" in by_card.message
+    # every limit with every digit it was given, no exponent where digits read (0.3.63's figures: cards.limits_text)
+    assert by_card.action == "refused" and "is outside its card's limits [1e-05, 30000] s" in by_card.message
     assert "the instrument's own range, from its card virtual/lock-in; the lab config sets none tighter" in by_card.message
     assert re.search(r"V  drive  V  \[-5, 5\] lab config", rt.gate.describe("smu"))
-    assert re.search(r"tc  measure  s  \[1e-05, 3e\+04\] card", rt.gate.describe("lockin"))
+    assert re.search(r"tc  measure  s  \[1e-05, 30000\] card", rt.gate.describe("lockin"))
 
 
 def test_the_panel_survives_an_instrument_renamed_in_the_lab_config(tmp_path):
