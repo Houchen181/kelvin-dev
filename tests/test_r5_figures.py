@@ -481,6 +481,7 @@ def test_fits_are_drawn_over_every_curve_and_visible_over_dense_points():
 def test_residual_axis_keeps_its_scale():
     """Kenji, Mei, Ngozi (F183, F203, F277, F287, F307, Q023): the residual panel read 'residuals (V)' with one '0'
     tick under mV data, or 'residuals (Ω)' under mΩ residuals."""
+    pytest.importorskip("numpy")   # plotting.axis works on arrays; CI's core job has none
     from labharness import plotting
     for lo, hi, unit, shown in ((-1.3e-6, 1.4e-6, "V", "µV"), (-4e-3, 4.2e-3, "Ω", "mΩ"), (-0.8, 0.9, "V", "V")):
         ax = plotting.axis([lo, hi], unit, "residuals", False, pad=True, n=2)
