@@ -407,6 +407,31 @@ def test_a_refused_run_is_recorded_as_refused_never_as_queued_or_preflight_by_th
         rt.close_instruments(5)
 
 
+def test_a_runs_items_are_recorded_as_added_before_the_queue_starts_them(tmp_path, monkeypatch):
+    """Review of 0.3.63: queue_run_now wrote queue_add only once queue_start had returned, so Jordan's Run read
+    'started the queue: 1 item, ~4 s', then 'added gate_sweep to the queue as #1', then the run; and a start that
+    raised left its items in the queue with no queue_add at all."""
+    rt = lab_runtime(tmp_path, user="Jordan Patel")
+    try:
+        said = rt.queue_run_now([GATE], by="human (portal)")["message"]
+        assert said.startswith("queue started"), said
+        if rt._queue_thread is not None:
+            rt._queue_thread.join(60)
+        order = [e["type"] for e in rt.gate.log.events() if e["type"] in ("queue_add", "queue_start", "run_start")]
+        assert order.count("queue_add") == 1 and order.index("queue_add") < order.index("queue_start") \
+            and order.index("queue_add") < order.index("run_start"), order
+
+        def broken(by, dry_run=False, added=()):
+            raise RuntimeError("the lab went away")
+        monkeypatch.setattr(rt, "queue_start", broken)
+        with pytest.raises(RuntimeError):
+            rt.queue_run_now([GATE], by="human (portal)")
+        assert not rt.queue.waiting(), rt.queue.text()   # taken out again, as for a start refused
+        assert [e["type"] for e in rt.gate.log.events()].count("queue_add") == 1
+    finally:
+        rt.close_instruments(5)
+
+
 def test_a_stop_with_nothing_going_never_says_it_stopped_something(tmp_path):
     """Sam (F222): stop_run with nothing going logged 'stopped the current ramp or plan'."""
     rt = lab_runtime(tmp_path)

@@ -7080,7 +7080,7 @@ class LabRuntime:
         return first, later
 
     @_lookups_kept
-    def queue_start(self, by: str = "agent", dry_run: bool = False) -> str:
+    def queue_start(self, by: str = "agent", dry_run: bool = False, added: Sequence[Item] = ()) -> str:
         """Check every waiting item, ask a person once for every drive range and for its scripts (each by its file's
         sha256 and its ranges, for this queue run: _script_preapproval), then run the queue in the background.
         Returns at once after the approval; queue_show follows it. dry_run: only a rehearsal of the whole queue in
@@ -7093,7 +7093,9 @@ class LabRuntime:
         rehearsed or approved) means the queue doesn't start. Before anyone is asked, the first item, a plan, is
         checked as it will be when it starts (its instruments, for what it needs of them, and its preconditions): one
         it would refuse doesn't start the queue, and the answer says why; a later plan its instruments would refuse
-        now is said with the start (_queue_preflight). An item reads running only once its own checks passed."""
+        now is said with the start (_queue_preflight). An item reads running only once its own checks passed.
+        added: the items a Run put in for this start (queue_run_now), recorded as added (queue_add) once it starts,
+        before its own record and its first item: never for a start refused, nor after the queue ran them."""
         since = self.gate.stop_generation
         with self.queue.lock:
             if self.queue.state == "pausing":   # said as it is: stopping, not running (queue_pause says the same)
@@ -7169,6 +7171,8 @@ class LabRuntime:
                 self.queue_started_by = getattr(self.viewer, "chat", None) if by != "human" else None
                 self.queue.state, self.queue.reason = "running", ""
                 self.queue.save()
+                for item in added:   # a Run's items, kept now: added, then started (the record once read them added
+                    self._queue_added(item, by)   # after the queue had started them: Jordan's Run, 2026-12-23)
                 # a start with a pause point (Run and Run again make one) is for these items alone, by id
                 self._queue_only = [i.id for i in items] if items[-1].then_pause else None
                 self._queue_thread = threading.Thread(
@@ -8296,20 +8300,27 @@ class LabRuntime:
                 "after the item running now, the queue asks you about %s, as %s came after its approval"
                 % (them, "they" if len(added) > 1 else "it")))
         else:
-            said = self.queue_start(by)
-            if not said.startswith("queue started"):
+            def take_back() -> None:   # a start that didn't happen: nothing of it went in
                 for item in added:
                     try:
                         q.remove(item.id)
                     except (KeyError, ValueError):
                         pass
-                with q.lock:   # nothing of it went in: the emptied queue keeps the name it kept
+                with q.lock:   # the emptied queue keeps the name it kept
                     if set_aside is not None and not q.items:
                         q.name, q.name_kept = set_aside, True
                         q.save()
+            try:   # recorded as added as it starts, before its start and its first item (queue_start's added)
+                said = self.queue_start(by, added=added)
+            except BaseException:
+                with q.lock:
+                    started = q.state in ("running", "pausing")
+                if not started:   # never left in the queue unrecorded
+                    take_back()
+                raise
+            if not said.startswith("queue started"):
+                take_back()
                 raise ValueError(said)   # its record says why (queue_start: refused, declined or a Stop)
-            for item in added:
-                self._queue_added(item, by)
         return {"queue": self.queue_view(), "message": "\n".join(list(notes) + [said])}
 
     def lab_now(self, names: Iterable[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
