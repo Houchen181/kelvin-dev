@@ -2078,7 +2078,8 @@ def curve(model: Model, result: Dict[str, Any], points: int = CURVE_POINTS) -> T
 # ------------------------------------------------------------------ in words
 
 
-def fmt(value: Optional[float], err: Optional[float], unit: str) -> str:
+def fmt(value: Optional[float], err: Optional[float], unit: str, fixed: bool = False) -> str:
+    """A fitted value with its error in its unit; fixed: in that unit as it is (a unit asked), never another prefix."""
     from .analysis import _fmt_pm
     if value is None:
         return "-"
@@ -2096,13 +2097,18 @@ def fmt(value: Optional[float], err: Optional[float], unit: str) -> str:
         return unit
     if unit in ("", "rad") and value is not None and err is None:
         return "%.6g%s" % (value, " " + unit if unit else "")
-    return _fmt_pm(value, err, unit)
+    return _fmt_pm(value, err, unit, fixed)
 
 
-def fit_text(result: Dict[str, Any], what: str = "") -> List[str]:
+def fit_text(result: Dict[str, Any], what: str = "", asked: Sequence[str] = ()) -> List[str]:
     """A fit in lines: its parameters with errors, what follows from them, how good it is, what to watch. A failed
-    fit says so first: its numbers are no result."""
-    lines = ["FAILED: %s; the numbers below are not a result" % result["failed"]] if result.get("failed") else []
+    fit says so first: its numbers are no result. asked: units a person asked for (fit_run's x_unit, y_unit with a
+    prefix: µW), a value in one shown in it: 'P_sat = 1.0001 mW' beside 'b ... counts/s/µW' read as two units (F283)."""
+    kept = {a for a in asked if a}
+
+    def said(value: Optional[float], err: Optional[float], unit: str) -> str:
+        return fmt(value, err, unit, unit in kept)
+    lines =["FAILED: %s; the numbers below are not a result" % result["failed"]] if result.get("failed") else []
     if result["weighted"]:   # chi² against the sigma given: how good the fit is
         how = "chi² %.4g for %d degrees of freedom (reduced %.3g), weighted by the sigma given" % (
             result["chi2"], result["dof"], result["chi2_red"])
@@ -2114,13 +2120,13 @@ def fit_text(result: Dict[str, Any], what: str = "") -> List[str]:
     if result.get("x_start"):
         lines.append("x is counted from x_start = %.6g (the window's first x)" % result["x_start"])
     for p in result["params"]:
-        lines.append("  %s = %s%s" % (p["name"], fmt(p["value"], p["error"], p["unit"]),
+        lines.append("  %s = %s%s" % (p["name"], said(p["value"], p["error"], p["unit"]),
                                       " (held)" if p["held"] else " (at its bound)" if p["at_bound"] else
                                       " (undetermined: the data don't fix it)" if p.get("undetermined") else ""))
     for g in result.get("given") or []:
         lines.append("  %s = %s (given)" % (g["name"], fmt(g["value"], None, g["unit"])))
     for d in result["derived"]:
-        lines.append("  %s = %s" % (d["name"], fmt(d["value"], d["error"], d["unit"])))
+        lines.append("  %s = %s" % (d["name"], said(d["value"], d["error"], d["unit"])))
     for w in result["warnings"]:
         lines.append("warning: " + w)
     for n in result.get("notes") or []:

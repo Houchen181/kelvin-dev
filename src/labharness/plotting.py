@@ -557,6 +557,9 @@ def layout(fig: Figure) -> Tuple[List[Tuple[Any, ...]], List[str]]:
     lost = unshown(ops)
     if lost:   # said, never a "?" left for the eye to find under a caption that names the glyph (Priya, F143)
         caption.append("the figure's font has no %s: drawn as ?" % " ".join(lost))
+    commands = sorted(set(re.findall(r"\\[A-Za-z]+", " ".join(str(op[3]) for op in ops if op[0] == "text"))))
+    if commands:   # math Kelvin doesn't read (_math) stays as written, and is said (F144)
+        caption.append("%s is no math Kelvin draws: written as it is" % ", ".join(commands))
     return ops, caption + fig.notes
 
 

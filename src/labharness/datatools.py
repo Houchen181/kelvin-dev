@@ -950,8 +950,8 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
             yn = yn + "_2"
         given = _label_units(x_label, y_label, x_unit, y_unit, xn, yn, ask.assume)
         m, result, notes = _fit_points(rt, ask, None, None, None, pts, xn, yn)
-        lines = fitting.fit_text(result, "%s vs %s" % (yn, xn)) + ["note: " + n for n in told + notes + _taken(
-            given, (xn, yn))]
+        lines = fitting.fit_text(result, "%s vs %s" % (yn, xn), _asked(ask)) + [
+            "note: " + n for n in told + notes + _taken(given, (xn, yn))]
         if rt is not None and keep is not False:   # (no lab: a fit worked out only)
             why = _not_kept(result, keep)
             lines.append("not kept: " + why if why else _keep_values(rt, m, result, name, ask, pts, xn, yn, from_runs))
@@ -982,7 +982,7 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
     pts = _points(src, picked, piece, ask)
     m, result, notes = _fit_points(rt, ask, src, picked, piece, pts, xn, yn)
     notes = picked.notes + notes
-    lines = ["%s:" % src.run_id] + fitting.fit_text(result, "%s vs %s" % (yn, xn)) + [
+    lines = ["%s:" % src.run_id] + fitting.fit_text(result, "%s vs %s" % (yn, xn), _asked(ask)) + [
         "note: " + n for n in notes + _taken(given, (xn, yn))]   # the picture's, not kept with the fit
     if keep is not False:   # one rule keeps a fit (_not_kept), the run's, each row's and values given alike
         why = _not_kept(result, keep)
@@ -991,6 +991,12 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
     x_shown = "μ0·%s" % xn if picked.xu and x_unit and units.via_mu0(picked.xu, x_unit) else xn
     return _fit_picture(m, result, x_label or x_shown, y_label or yn, src.run_id, lines, given=given), \
         "\n".join(lines)
+
+
+def _asked(ask: _Ask) -> Tuple[str, ...]:
+    """The units fit_run was asked for with a prefix (µW, ps): its values in them are said in them (fit_text)."""
+    named = [units.spelled(u) for u in (ask.x_unit, ask.y_unit) if u]
+    return tuple(u for u in named if (units.split(u) or (0, ""))[0])
 
 
 def _label_units(x_label: str, y_label: str, xu: Optional[str], yu: Optional[str], xn: str, yn: str,
@@ -2148,6 +2154,13 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     if len({plotting.spelled(u) for u in units_y if u}) > 1 and not all(units.same(u, units_y[0]) for u in units_y):
         notes.append("the curves are in different units (%s) on one axis" % ", ".join(sorted(set(u for u in units_y
                                                                                                 if u))))
+    sizes = [float(np.nanmax(np.abs(v))) for v in (np.asarray(c.ys, dtype=float).ravel() for c in real)
+             if np.isfinite(v).any() and np.nanmax(np.abs(v)) > 0]
+    if len(sizes) > 1 and max(sizes) >= 100 * min(sizes) and not y_log:
+        # said, never left flat at 0 under the largest (Ngozi's kΩ curve over two in Ω, 200 times apart: F232)
+        from .cards import num
+        notes.append("the curves differ about %s times in size on one axis: the smaller lie flat at this scale "
+                     "(y_log, normalize, or a figure each)" % num(max(sizes) / min(sizes), 2))
     heat = None
     if heat_map:
         heat, hx, hy, hux, huy, more = _heat(rt, heat_map, assume_unit, lenient)
@@ -2263,7 +2276,10 @@ def rebuild_figure(rt: Any, figure: str, style: str = "", width: Any = "", heigh
     spec = {k: v for k, v in spec.items() if v is not None}
     # drawn as the record says, and what the Kelvin that first drew it took no notice of (a curve's color, x on a
     # trace) left out and said: refused, a figure 0.3.60 kept could no longer be drawn again (0.3.61's review)
-    png, text = plot_runs(rt, _saved=True, _looks=looks, **spec)
+    try:
+        png, text = plot_runs(rt, _saved=True, _looks=looks, **spec)
+    except ToolError as e:   # a unit an earlier Kelvin put on values with none, unasked (conversion): never again
+        raise ToolError("not rebuilt: %s (its record holds its curves: plot_runs draws them as you ask)" % e)
     return png, "rebuilt %s from %d run%s, each as it was sealed\n%s" % (
         record.get("figure"), len(record.get("runs") or []), "" if len(record.get("runs") or []) == 1 else "s", text)
 

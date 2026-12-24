@@ -1,7 +1,7 @@
-"""Figures III (Kelvin 0.3.64, the figures workstream): a figure's numbers, units and scales are right, or Kelvin refuses
-with the fix. One place decides what a unit asked does to values (datatools.conversion): a unit of their own converts,
-a temperature's other zero too (°C, °F and K), and values with no unit of their own are never just relabelled (a
-journal figure 10^6 off: Kenji). One place draws a kept fit on its column's own values (datatools.on_column), so an
+"""Figures III (Kelvin 0.3.64, the figures workstream): a figure's numbers, units and scales are right, or Kelvin
+refuses with the fix. One place decides what a unit asked does to values (datatools.conversion): a unit of their own
+converts, a temperature's other zero too (°C, °F and K), and values with no unit of their own are never just relabelled
+(a journal figure 10^6 off: Kenji). One place draws a kept fit on its column's own values (datatools.on_column), so an
 accepted fit with an x_unit lies on its data in reports and look_at (Lucas). A global fit is drawn one line per row
 (Haines). Numbers keep one prefix for value and error, and a parameter the fit can't fix is said so.
 
@@ -99,11 +99,16 @@ def _plot(rt, path, col, asked, **kw):
     if path == "heat map":
         return datatools.plot_runs(rt, [], heat_map={"run": "last", "x": "sw.x", "y": "g.v", "z": col,
                                                      "unit": asked}, **kw)
+    if path == "rebuild_figure":   # a figure drawn again from its record does as the figure did
+        _, text = datatools.plot_runs(rt, [{"run": "last", "x": "sw.x", "y": col, "where": where, "unit": asked}],
+                                      name="again", **kw)
+        _, again = datatools.rebuild_figure(rt, re.search(r"its record: (\S+)\.json", text).group(1))
+        return None, again + "\n" + text
     raise AssertionError(path)
 
 
 PATHS = ["curve unit", "y_unit", "y_label", "x_unit", "x_label", "fit y_unit", "fit x_unit", "fit y_label",
-         "heat map"]
+         "heat map", "rebuild_figure"]
 
 
 def _shown(fig, path):
@@ -145,6 +150,80 @@ def test_a_unit_asked_converts_or_is_refused_on_every_path(rt, drawn, path, col,
     assert np.allclose(_shown(drawn[-1], path), becomes(own), rtol=1e-9), (path, _shown(drawn[-1], path))
     if path != "fit y_label" or units.converter(COLUMNS[col][0], asked)[1]:   # (a divisor alone is its axis's)
         assert "converted from %s to %s" % (COLUMNS[col][0], asked) in text, text
+
+
+def test_an_earlier_figure_that_relabelled_a_bare_column_is_not_rebuilt_unasked(rt, drawn):
+    """A figure an earlier Kelvin drew by taking a column with no unit in µV unasked (its record without assume_unit)
+    is not drawn again so: rebuild_figure refuses, saying both ways on, and the record holds the curves to draw."""
+    import json
+    from pathlib import Path
+    unit_run(rt)
+    _, text = datatools.plot_runs(rt, [{"run": "last", "x": "sw.x", "y": "bare.x", "unit": "µV"}], name="old",
+                                  assume_unit=True)
+    base = re.search(r"its record: (\S+)\.json", text).group(1)
+    path = Path(rt.data_dir) / "figures" / (base + ".json")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["spec"].pop("assume_unit", None)   # as 0.3.63 kept it: no word that the values were taken as they were
+    path.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(datatools.ToolError, match="not rebuilt: bare.x has no unit of its own.*assume_unit.*plot_runs"):
+        datatools.rebuild_figure(rt, base)
+
+
+def test_journey_kenji_journal_figure_of_columns_without_a_unit(rt, tmp_path, drawn):
+    """Kenji (F163, Y048, Q118, F172, F178, W030, Y052), replayed: an old setup's CSV of three lock-in scans in V with
+    no unit in the file. fit_run with y_unit V had to take them as they are; the journal figure with unit µV, or only
+    y_label 'Lock-in X (µV)', drew volts under µV, 10^6 off, with one note line or none. Now: a unit is never put on
+    them unasked, the figure that contradicts the fit is refused, and unit(scan1_x, "V") converts them."""
+    rng = np.random.default_rng(17)
+    delays = np.round(np.arange(-3, 40.01, 0.5), 3)
+    lines = ["delay_ps,scan1_X,scan2_X,scan3_X"]
+    for t in delays:
+        x = 1.9e-4 * (np.exp(-t / 6.2) if t >= 0 else 0.0)
+        lines.append("%g,%s" % (t, ",".join("%.6e" % (x + rng.normal(0, 3e-6)) for _ in range(3))))
+    run = imported(rt, tmp_path, "pp_old_setup.csv", "\n".join(lines) + "\n")
+    avg = "scan1_x, scan2_x, scan3_x"
+    with pytest.raises(datatools.ToolError, match="no unit of its own.*assume_unit: true"):
+        datatools.fit_run(rt, run, "exponential", x="delay_ps", y=avg, average=True, y_unit="V", x_range=[0, 40])
+    _, said = datatools.fit_run(rt, run, "exponential", x="delay_ps", y=avg, average=True, y_unit="V",
+                                x_range=[0, 40], assume_unit=True, name="avg_exp")
+    assert "kept in" in said and "taken to be in V as they are (assume_unit)" in said, said
+    curve = {"run": run, "x": "delay_ps", "y": avg, "average": True, "fit": "avg_exp"}
+    with pytest.raises(datatools.ToolError, match="the fit avg_exp took .* in V as it is.*in µV"):
+        datatools.plot_runs(rt, [dict(curve, unit="µV")], assume_unit=True, style="journal")
+    with pytest.raises(datatools.ToolError, match="y_label says µV, but .* has no unit of its own"):
+        datatools.plot_runs(rt, [curve], y_label="Lock-in X (µV)", style="journal")
+    _, text = datatools.plot_runs(rt, [dict(curve, unit="V")], assume_unit=True, style="journal")   # as the fit
+    assert np.nanmax(drawn[-1].panels[0].curves[0].ys) < 1e-3, text
+    converted = ", ".join('unit(%s, "V")' % c for c in ("scan1_x", "scan2_x", "scan3_x"))
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "delay_ps", "y": converted, "average": True}],
+                                  y_label="Lock-in X (µV)", style="journal")
+    ys = np.asarray(drawn[-1].panels[0].curves[0].ys, dtype=float)
+    assert 150 < np.nanmax(ys) < 250 and "converted from V to µV" in text, (np.nanmax(ys), text)
+    # taken as they are with assume_unit, their size is checked against the unit's base
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "delay_ps", "y": avg, "average": True, "unit": "µV"}],
+                                  assume_unit=True)
+    assert "check: taken as µV" in text and "were its values in V" in text, text
+
+
+def test_journey_ngozi_room_temperature_in_c_beside_a_cooldown_in_k(rt, tmp_path, drawn):
+    """Ngozi (F227, F229, W041, Y066, Q164), replayed: a probe station's R(T) in °C and a cooldown in K, plot_runs
+    x_unit 'K' -> 'not drawn: temperature: °C can't be shown in K; ... say assume_unit: true to take its values in K as
+    they are', which would have drawn -20 °C as -20 K. Both are drawn in K now, -20 °C at 253.15 K, and fit_run fits
+    the room-temperature line in K."""
+    room = imported(rt, tmp_path, "probestation_S7_RT_roomT.txt", "Probe station PS-2 export\tsample S7\n"
+                    "T [°C]\tR [Ohm]\n" + "".join("%.1f\t%.3f\n" % (t, 96.157 + 0.33 * t) for t in range(-20, 85, 5)))
+    cold = imported(rt, tmp_path, "S7_R_T_cooldown.csv", "T (K),R (Ohm)\n" +
+                    "".join("%g,%.4f\n" % (t, 12.5 + 0.002 * t * t) for t in range(2, 42, 2)))
+    assert datatools.Source(rt, room).units.get("temperature") == "°C"
+    _, text = datatools.plot_runs(rt, [{"run": cold, "x": "temperature", "y": "r", "label": "Lab B (2-40 K)"},
+                                       {"run": room, "x": "temperature", "y": "r", "label": "probe station"}],
+                                  x_unit="K", x_label="T (K)", y_label="R (Ω)")
+    room_curve = drawn[-1].panels[0].curves[1]
+    assert np.isclose(min(room_curve.xs), 253.15) and np.isclose(max(room_curve.xs), 353.15), room_curve.xs
+    assert "converted from °C to K" in text and "can't be shown" not in text, text
+    _, said = datatools.fit_run(rt, room, "linear", x="temperature", y="r", x_unit="K", keep=False)
+    assert "temperature converted from °C to K" in said, said
+    assert drawn[-1].panels[0].curves[0].xs.min() > 250, drawn[-1].panels[0].curves[0].xs
 
 
 def test_errors_and_sigma_take_the_scale_alone(rt, drawn):
@@ -226,6 +305,9 @@ def test_an_accepted_fit_with_an_x_unit_lies_on_its_data(rt, x_unit, kx):
     _, said = datatools.fit_run(rt, run, "saturation", x="laser.P_detected", y="counter.rate", x_unit=x_unit,
                                 name="sat_vs_Pdet")
     assert "kept in" in said, said
+    if x_unit == "uW":   # Lucas (F283): P_sat in the µW asked, beside b per µW, never 'P_sat = 1.0001 ± 0.0045 mW'
+        line = next(s for s in said.splitlines() if s.strip().startswith("P_sat"))
+        assert line.rstrip().endswith(" µW") and "counts/s/µW" in said, said
     out = rt.analyze(run, column="counter.rate", model="saturation", accept=True)
     assert "kept as the run's fit" in out, out
     rec = rundata.load(rt._run_dir(run), with_rows=True)
@@ -303,6 +385,24 @@ def test_value_and_error_share_one_prefix(value, err, unit, expected):
     the assessment and kept tables use)."""
     from labharness.analysis import _fmt_pm
     assert _fmt_pm(value, err, unit) == expected
+
+
+def test_a_number_written_in_another_prefix_is_rounded_from_the_kept_one():
+    """Lucas (F285): report.pdf's caption said 'P_sat 1.000 ± 0.005 mW' over the table's '1.000 ± 0.004 mW' (kept
+    error 4.487 µW): the caption's number, written in mW, was never matched to the result kept in µW and was rounded
+    again from its two written digits."""
+    from labharness.reports import numbers
+    kept = [{"name": "P_sat", "num": 1000.1, "err": 4.487, "unit": "µW"}]
+    assert numbers.prose("saturation fit: P_sat 1.0001 ± 0.0045 mW", kept) == \
+        "saturation fit: P_sat %s" % numbers.shown(1000.1, 4.487, "µW") == "saturation fit: P_sat 1.000 ± 0.004 mW"
+
+
+def test_curves_far_apart_in_size_are_said(rt, drawn):
+    """Ngozi (F232, Q167): an overlay of curves 200 times apart drew the small ones flat at 0 without a word."""
+    unit_run(rt)
+    _, text = datatools.plot_runs(rt, [{"run": "last", "x": "sw.x", "y": "t.k", "where": "g.v == 0"},
+                                       {"run": "last", "x": "sw.x", "y": "t.k / 200", "where": "g.v == 0"}])
+    assert "the curves differ about 200 times in size on one axis" in text, text
 
 
 def test_a_parameter_the_data_dont_fix_is_said_undetermined():
@@ -428,10 +528,15 @@ def test_math_and_unicode_subscripts_draw_in_every_format(label, plain_):
 
 
 def test_a_glyph_the_font_lacks_is_said():
-    """Priya (F143): a character no format can draw is said in the caption, never a '?' left unsaid."""
+    """Priya (F143, F144): a character no format can draw, or math Kelvin doesn't read, is said in the caption, never a
+    '?' or a literal command left unsaid."""
     fig = plotting.Figure([plotting.Panel([plotting.Curve([1, 2], [1, 2], "a")], "x", "", "温度", "")], "")
     _, caption = plotting.layout(fig)
     assert any("has no 温 度: drawn as ?" in c for c in caption), caption
+    label = plotting.markup("$\\overline{n}$ (a.u.)")
+    fig = plotting.Figure([plotting.Panel([plotting.Curve([1, 2], [1, 2], "a")], "x", "", label, "")], "")
+    _, caption = plotting.layout(fig)
+    assert any("\\overline is no math Kelvin draws" in c for c in caption), caption
 
 
 def test_report_curves_under_fits_are_drawn_one_way():
