@@ -130,7 +130,7 @@
           if (pin) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, { pin }) }));
         }
         if (res.status === 403 && data && data.approver && opts.body) {   // a trainee's yes: an operator confirms it
-          const given = await askApprover(msg, data.approvers || [], data.pin_set);
+          const given = await askApprover(msg, data.approvers || [], data.pin_set, data.owner);
           if (given) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, given) }));
         }
         const err = new Error(msg);
@@ -165,19 +165,29 @@
   // the lab owner's PIN (accounts.py OwnerPin), for what widens Kelvin's reach: limits, the lab config, auto mode,
   // unlocking Hands on the sample. "" when the person cancels. owner: the lab owner as the server names them ("Prof.
   // Adeyemi, the lab's owner"): an Ask button tells them, for a person without the PIN (Jordan, F095)
+  // Ask <owner>: tells the lab owner a person needs them for this (what), where they hear of safety changes, and says
+  // how it reached them; changes nothing. On the PIN prompt, the trainee-approval prompt and a Run the lock refused
+  // (Jordan Q002, Q014: a trainee stuck at a bare password field)
+  function askOwnerButton(owner, what) {
+    if (!owner) return null;
+    const ask = h("button", { class: "btn", type: "button", title: "Tell the owner you need them for this, "
+      + "where they hear of safety changes" }, "Ask " + String(owner).split(",")[0]);
+    ask.addEventListener("click", async () => {
+      ask.disabled = true;
+      try { const r = await api("/api/owner/ask", { body: { what } }); toast(r.message ? r.message[0].toUpperCase() + r.message.slice(1) + "." : "Asked."); }
+      catch (e) { toast(e.message); ask.disabled = false; }
+    });
+    return ask;
+  }
+  const sentence = (s) => { s = String(s || ""); return s.charAt(0).toUpperCase() + s.slice(1); };   // the server's words open lower-case
   function askPin(why, label, owner) {
     return new Promise((resolve) => {
       const input = h("input", { type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12",
                                  "aria-label": label || "Lab owner's PIN" });
       const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
-      const ask = owner ? h("button", { class: "btn", type: "button", title: "Tell the owner you need them for this, "
-        + "where they hear of safety changes" }, "Ask " + String(owner).split(",")[0]) : null;
-      if (ask) ask.addEventListener("click", async () => {
-        ask.disabled = true;
-        try { const r = await api("/api/owner/ask", { body: { what: why } }); toast(r.message ? r.message[0].toUpperCase() + r.message.slice(1) + "." : "Asked."); }
-        catch (e) { toast(e.message); ask.disabled = false; }
-      });
-      const form = h("form", { class: "pin-form" }, h("p", {}, why), input,
+      const ask = askOwnerButton(owner, why);
+      // the refusal opens the prompt with a capital ("this needs the lab owner's PIN" read raw: Jordan Q003)
+      const form = h("form", { class: "pin-form" }, h("p", {}, sentence(why)), input,
         h("div", { class: "pin-actions" }, ask, cancel, h("button", { class: "btn primary", type: "submit" }, "OK")));
       const dlg = h("dialog", { class: "pin-dialog" }, form);
       document.body.append(dlg);
@@ -191,7 +201,7 @@
   }
   // With the lab's roles (accounts.py LabRoles), a trainee's yes on a request needs an operator or the owner to
   // confirm it here: their name and their account's password, or the owner's PIN. {approver} or {pin}; "" cancels.
-  function askApprover(why, names, pinSet) {
+  function askApprover(why, names, pinSet, owner) {
     return new Promise((resolve) => {
       const who = h("select", { "aria-label": "Who confirms" },
         ...names.map((n) => h("option", { value: n }, n)),
@@ -201,8 +211,9 @@
       who.addEventListener("change", label);
       label();
       const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
-      const form = h("form", { class: "pin-form" }, h("p", {}, why), who, secret,
-        h("div", { class: "pin-actions" }, cancel, h("button", { class: "btn primary", type: "submit" }, "Approve")));
+      const form = h("form", { class: "pin-form" }, h("p", {}, sentence(why)), who, secret,
+        h("div", { class: "pin-actions" }, askOwnerButton(owner, why), cancel,
+          h("button", { class: "btn primary", type: "submit" }, "Approve")));
       const dlg = h("dialog", { class: "pin-dialog" }, form);
       document.body.append(dlg);
       const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
@@ -642,6 +653,9 @@
     $("account-name").textContent = a.user.name;
     $("account-status").textContent = a.user.central ? a.user.email + " · Kelvin account"
       : a.user.name + (a.user.password ? " · password set" : " · no password");
+    // your role in the lab, and what it lets you do, from the server's one table (accounts.MAY: Jordan F015, Q005)
+    $("account-role").hidden = !a.role;
+    $("account-role").textContent = a.role ? "Your role in this lab: " + a.role.role + ". " + a.role.said : "";
     $("pw-old").hidden = !a.user.password && !a.user.central;
     $("pw-new").placeholder = a.user.central ? "New password (8 characters or more)" : "New password (empty: none)";
     $("account-hub-link").hidden = !(a.user.central && a.account_url);
@@ -5777,6 +5791,7 @@
     part("hands on the sample", () => {
       PROT.rule = s.hands_rule || "";   // who may unlock (runtime.unlock_said), said before locking and while locked
       PROT.confirm = !!s.hands_confirm;
+      PROT.owner = s.owner || "";   // for Ask beside a refusal that needs them (refusedAsk)
       showHands(s.hands_on); showRestore(s.restore_offer);
     });
     PROT.busy = s.busy;
@@ -6936,6 +6951,17 @@
   function scansSay(text, bad) {
     $("scans-msg").textContent = text;
     $("scans-msg").classList.toggle("bad", !!bad);
+    refusedAsk($("scans-msg"), bad && text);
+  }
+  // a Run refused for Hands on the sample, with the owner's PIN set: Ask <owner> beside it, as the PIN prompt has,
+  // for whoever didn't lock it (the refusal says who did: Jordan Q002). Gone with the next message
+  function refusedAsk(box, text) {
+    const old = box.nextElementSibling;
+    if (old && old.classList.contains("refused-ask")) old.remove();
+    if (!text || !PROT.owner || !/hands on the sample/i.test(text)) return;
+    const ask = askOwnerButton(PROT.owner, "unlock Hands on the sample: " + text);
+    ask.classList.add("small", "refused-ask");
+    box.after(ask);
   }
   async function scansOp(body) {
     try {
@@ -8027,6 +8053,9 @@
     }
     const lines = (list) => list.map((t) => h("li", t === "Choose what it changes." ? { class: "ed-todo" } : {}, t));
     $("ed-problems").replaceChildren(...lines(rest));
+    // whether Run asks a person's yes, and who confirms a trainee's, before it is pressed (Jordan Q013)
+    $("ed-asks").hidden = !(c.loads && c.asks);
+    $("ed-asks").textContent = c.loads && c.asks ? peopleText(sentence(c.asks)) + "." : "";
     for (const li of $("ed-loops").children) {   // each card's own, and its points (a ramp's: the check's estimate)
       const list = li.querySelector(".ed-loop-problems"), loop = loops[li.dataset.i], seen = (c.seen || [])[li.dataset.i];
       let said = (mine.get(li.dataset.i) || []).filter((t) => edStill(loop, seen, t));
@@ -8057,6 +8086,7 @@
   function edSay(text, bad) {
     $("ed-msg").textContent = peopleText(edPlain(text));
     $("ed-msg").classList.toggle("bad", !!bad);
+    refusedAsk($("ed-msg"), bad && text);
   }
   // the scan the editor now edits: the entry it was saved as (the one it came from stays in the library; a queue item
   // stays as it was), as it was sent

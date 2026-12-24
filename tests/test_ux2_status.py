@@ -202,7 +202,8 @@ def test_a_plans_refusal_under_hands_on_says_its_reason_once_for_every_drive(tmp
                   "sweep: {smu.V: {from: 0, to: 1, step: 0.5}}\nmeasure: [smu.I]\n")
     assert said.count("has hands on the sample") == 1, said
     assert re.search(r"refused: smu.output, lockin.amplitude, smu.V: Folake Adeyemi has hands on the sample \(since "
-                     r"[^)]+\), so nothing moves away from safe until anyone unlocks it in the Lab panel \(no lab "
+                     r"[^)]+\), so nothing moves away from safe until anyone unlocks it with Unlock… under the "
+                     r"portal's top bar \(no lab "
                      r"owner's PIN is set\)", said), said   # 0.3.63: who unlocks, said (F034, F343)
     assert rt.lab.read("smu", "output") is False and rt.lab.read("lockin", "amplitude") == 0
 

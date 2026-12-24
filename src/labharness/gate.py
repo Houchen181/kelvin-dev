@@ -874,9 +874,12 @@ class SafetyGate:
         self.excitation_words: Optional[Callable[[str, Any], str]] = None
         # who may lift Hands on the sample, and who widens a lab limit, in words naming them (the runtime's, from the
         # lab's roles and hands_unlock: runtime.unlock_said, widen_said): "a person" sent a trainee to a Lab panel
-        # whose unlock needed the owner's PIN (Jordan, Wei, 2026-12-23)
-        self.unlock_said: Callable[[], str] = lambda: "a person unlocks it in the Lab panel"
+        # whose unlock needed the owner's PIN (Jordan, Wei, 2026-12-23); who changes a device's protection too
+        # (protect_said: its refusal named nobody, Mei F038)
+        self.unlock_said: Callable[[], str] = lambda: "a person unlocks it with Unlock… under the portal's top bar"
         self.widen_said: Callable[[], str] = lambda: "a person changes them with Limits… in Lab → Set up…"
+        self.protect_said: Callable[[], str] = lambda: (
+            "a person changes it with Change… beside the device's protection, under Sample in the Lab panel")
         self._prefixes: Dict[int, Template] = {}
         self._acting = threading.local()   # a person's own (Bring to safe, Hands on, a queue), on this thread only
         self._work = threading.local()     # the stop count as this thread's work began (work_since)
@@ -1266,7 +1269,7 @@ class SafetyGate:
         self.trip_count = max(self.trip_count, old.trip_count)
         self.queue_actions = old.queue_actions
         self.excitation_words = old.excitation_words
-        self.unlock_said, self.widen_said = old.unlock_said, old.widen_said
+        self.unlock_said, self.widen_said, self.protect_said = old.unlock_said, old.widen_said, old.protect_said
         self._trip_points = dict(old._trip_points)
         self._checked = set(old._checked)
 
@@ -2186,12 +2189,16 @@ class SafetyGate:
         if lim is None or lim[0] <= target <= lim[1]:
             return None
         src = inst.limits_source(spec.name)
-        try:   # who widens them, named: "a person" sent an operator to Limits…, which needs the owner's PIN (Kenji)
-            widen = self.widen_said()
-        except Exception:
-            widen = "a person changes them with Limits… in Lab → Set up…"
-        why = {"vendor": "the instrument's own range, from its card %s; the lab config sets none tighter" % inst.card.id,
-               "lab": widen}.get(src, "the protection a person set for the mounted device")
+        if src == "vendor":
+            why = "the instrument's own range, from its card %s; the lab config sets none tighter" % inst.card.id
+        else:   # who widens them, or changes the device's protection, named: "a person" sent an operator to Limits…,
+            # which needs the owner's PIN (Kenji), and a device's limit named nobody (Mei, F038, F049)
+            try:
+                why = self.widen_said() if src == "lab" else \
+                    "the protection a person set for the mounted device; %s" % self.protect_said()
+            except Exception:   # a refusal is never lost to its wording
+                why = "a person changes them with Limits… in Lab → Set up…" if src == "lab" else \
+                    "the protection a person set for the mounted device"
         # to the figures that tell it from the limit it passed, the limits with every digit: "300 mm is outside [0,
         # 300] mm" for 300.0007 mm, or against 299.995 mm, read as false (Kenji, W035); a setting's every digit
         shown, limits = outside(target, lim, spec.unit, None if spec.set_cmd is not None else 4)
