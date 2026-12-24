@@ -114,6 +114,10 @@ _ZH_PARTS = _rules([
      "{1} 为 {2}，所以没有什么能把 {3}（{4}）带到 {5}：Kelvin 会立即把 {6} 设回 {7} 现在的值（先打开 {8}，或在同一个计划的"
      "准备步骤中同时设置两者）"),
     (_K + r": (at .+)", "{1}：{t2}"),
+    (_K + r": (stops if .+)", "{1}：{t2}"),   # the guard of a level a switch lets reach the sample (gate._reach_lines)
+    (r"Foreseen to stop early: " + _K + r": (.+)", "预计会提前停止：{1}：{t2}"),
+    (_K + r" is held where it is on a stop \(safe_actions\), not ramped back to safe",
+     "{1} 在停止时保持原位（safe_actions），不会斜坡回到安全值"),
     (r"at ([^(]+?) \(([^()]+)\), " + _K + r"'s guard \((.+)\) fails while " + _K + r" is (.+)",
      "在 {1}（{t2}）时，{3} 的保护（{4}）不再满足，而 {5} 为 {t6}"),
     (r"at (.+?), " + _K + r"'s guard \((.+)\) fails while " + _K + r" is (.+)",

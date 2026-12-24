@@ -8981,12 +8981,19 @@ class LabRuntime:
         no temperature is read."""
         from ..chain import _si, excitation_current
         from ..engine import canonical as canonical_key
+
+        def latest(key: str) -> Any:
+            """A reading as last read (a run's point, the Lab panel, the monitor: within 10 minutes), else read now."""
+            name, _, param = canonical_key(self.lab, key).partition(".")
+            inst = self.lab.instruments.get(name)
+            got = inst.seen(param, 600.0) if inst is not None else None
+            return got[0] if got is not None else self.lab.read(name, param)
         kelvin = None
         for name, inst in self.lab.instruments.items():   # the sample's: what a temperature set point reads back
             for p in inst.card.drives:
                 if p.readback and p.ramp == "instrument" and p.unit == "K" and kelvin is None:
                     try:
-                        t = inst.read(p.readback)
+                        t = latest("%s.%s" % (name, p.readback))
                     except Exception:
                         t = None
                     if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) and t > 0:
@@ -8995,11 +9002,17 @@ class LabRuntime:
             return ""
         kt_e = 8.617333262e-5 * kelvin[1]   # k_B T / e, in volts
         ohms = None
-        try:   # the resistance the chain's reading gives now: its voltage over gain, over the current now
+        try:   # the resistance the chain's reading gives: its voltage over gain, over the current, both as the reading
+            # was last taken at the settings the instrument has now (read after its last change), never asked again
             now = excitation_current(chain, lambda k: self.lab.read(*canonical_key(self.lab, k).split(".", 1))
                                      if k == source else None)
             for key, r in (chain.get("readings") or {}).items():
-                v = self.lab.read(*canonical_key(self.lab, key).split(".", 1))
+                name, _, param = canonical_key(self.lab, key).partition(".")
+                inst = self.lab.instruments.get(name)
+                got = inst.seen(param, 600.0) if inst is not None else None
+                if got is None or got[1] < (getattr(inst, "changed_at", None) or 0.0):
+                    continue
+                v = got[0]
                 if now and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v:
                     ohms = abs(v) / float(r.get("gain") or 1.0) / now[0]
                     break

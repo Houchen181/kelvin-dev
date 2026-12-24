@@ -229,16 +229,18 @@ def test_an_on_abort_card_is_recorded_with_what_it_asked(rt):
     assert "aborted" in said, said
     run = run_id(said)
     text = rt.run_provenance(run)
+    # one card for its whole sequence (Sam, F144, 0.3.63), each step said by its move
     lines = [line for line in text.splitlines() if "its on_abort asks" in line]
-    assert len(lines) == 2 and any("change smu? smu.V 0 V → 13 V: approved; asked by Kelvin's AI" in line
-                                   for line in lines) and any("change smu? smu.output off → on: approved" in line for line in lines), text
+    assert len(lines) == 1 and "run its whole sequence? 1. smu.output off → on, then 2. smu.V 0 V → 13 V: approved; " \
+        "asked by Kelvin's AI" in lines[0], text
     part = rt._collector().run(run, rt.gate.log.events())
     asked = [t for _, t in part.events if "on_abort asks" in t]
-    assert "After plan push_the_gate_again stopped, its on_abort asks: change smu? smu.V 0 V → 13 V: approved (asked " \
-           "by Kelvin's AI)" in asked and not any("asks for:" in t for t in asked), asked
+    assert "After plan push_the_gate_again stopped, its on_abort asks: run its whole sequence? 1. smu.output off → on, " \
+           "then 2. smu.V 0 V → 13 V: approved (asked by Kelvin's AI)" in asked, asked
+    assert not any("asks for" in t for t in asked), asked
     logged = [event_line(e) for e in rt.gate.log.events()
               if e.get("type") == "ask" and "its on_abort asks" in e["request"]]
-    assert len(logged) == 2 and all("asks for:" not in line and ("→ 13 V" in line or "off → on" in line)
+    assert len(logged) == 1 and all("asks for" not in line and "→ 13 V" in line and "off → on" in line
                                     for line in logged), logged
     assert card_said("Send raw command?\n  - smu: OUTP ON") == ("Send raw command?", "smu: OUTP ON")
 

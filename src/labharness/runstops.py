@@ -11,7 +11,9 @@ A watch stops a run as the monitor's alarm goes up: when its reading leaves its 
 range, for its hold (for:). One out of range already as the run begins has its alarm up already, so it doesn't stop the
 run again. Its scope is the lab config's stop_run: true (every run), uses (only a run that uses an instrument its then:
 acts on: a laser's watch leaves a transport run with the laser off alone; Hana, F019), false (none). An interlock stops
-a run as the monitor enforces it: when its condition stops holding while its drive is away from safe."""
+a run as the monitor enforces it: when its condition stops holding while its drive is away from safe. Both are judged
+on the readings the run takes at its points (and the lab as its record took it at its start), never by asking an
+instrument again: a reading the run doesn't take is the monitor's to watch, between the points as ever."""
 from __future__ import annotations
 
 import math
@@ -90,26 +92,28 @@ def watch_text(lab: Any, key: str, value: Any, w: Dict[str, Any]) -> str:
 
 class RunStops:
     """The watches and interlocks that stop one run, checked at its points (check). gate: the run's (the real lab's,
-    or the rehearsal's twin's); used: the instruments the run uses; by: who its actions are by."""
+    or the rehearsal's twin's); used: the instruments the run uses; by: who its actions are by; start: the lab as the
+    run's record took it at its start (Lab.snapshot)."""
 
-    def __init__(self, gate: Any, used: Iterable[str], by: str):
+    def __init__(self, gate: Any, used: Iterable[str], by: str, start: Optional[Dict[str, Any]] = None):
         self.gate, self.lab, self.by = gate, gate.lab, by
         used = set(used)
-
-        def ours(*keys: str) -> bool:   # what the run holds (its instruments, those it acts on): read at its points
-            return any(self._key(k).split(".")[0] in used for k in keys)
-        # a watch on what the run neither reads nor acts on, and an interlock it touches neither side of, are the
-        # monitor's: the run doesn't read instruments other work may have
-        self.watches = [w for w in self.lab.config.watches if watch_stops(w, used)
-                        and (ours(w["read"]) or any(i in used for i in acts_on(w)))]
-        self.locks = [lock for lock in self.lab.config.interlocks if ours(lock.drive, lock.require.key)]
+        start = start if isinstance(start, dict) else {}
+        # judged on what the run reads at its points (its row), never by asking an instrument again: a watch or an
+        # interlock on a reading it doesn't take is the monitor's (between the points, it watches them all)
+        self.watches = [w for w in self.lab.config.watches if watch_stops(w, used)]
+        self.locks = list(self.lab.config.interlocks)
         now = self.lab.clock.now()
-        # each watch's reading: when it was last seen in range (None: out of range since the run began)
+        # each watch's reading: when it was last seen in range (None: out of range since the run began, by the lab
+        # as the run's record took it at its start)
         self.inside: Dict[int, Optional[float]] = {}
         for i, w in enumerate(self.watches):
-            self.inside[i] = None if edge(w, self._read(w["read"])) else now
+            self.inside[i] = None if edge(w, self._at(start, w["read"])) else now
         # each interlock: whether it held (or its drive was at safe) as the run began
-        self.held = {i: self._broken(lock) is None for i, lock in enumerate(self.locks)}
+        self.held: Dict[int, bool] = {}
+        for i, lock in enumerate(self.locks):
+            self.held[i] = self._fails(lock, self._at(start, lock.require.key)) is None or \
+                not self._away_at(start, lock.drive)
 
     def _key(self, key: str) -> str:
         try:
@@ -118,43 +122,61 @@ class RunStops:
         except KeyError:
             return key
 
-    def _read(self, key: str, row: Optional[Dict[str, Any]] = None) -> Any:
-        key = self._key(key)
-        if row is not None and key in row:
-            return row[key]
-        try:
-            return self.lab.read(*key.split(".", 1))
-        except Exception:
-            return None
+    def _at(self, snapshot: Dict[str, Any], key: str) -> Any:
+        """A value as a snapshot of the lab ({instr: {param: value}}) has it; None when it hasn't."""
+        instr, _, param = self._key(key).partition(".")
+        values = snapshot.get(instr)
+        return values.get(param) if isinstance(values, dict) else None
 
-    def _broken(self, lock: Any, row: Optional[Dict[str, Any]] = None) -> Optional[str]:
-        """Why an interlock fails now while its drive is away from safe (gate.interlock_problem's words), or None."""
+    def _away_at(self, snapshot: Dict[str, Any], drive: str) -> bool:
+        """Whether a drive is away from safe by a snapshot (its set point and reading: gate.place_in); not known
+        counts as away."""
+        from .gate import place_in
+        try:
+            inst, spec = self.lab.resolve(drive)
+        except KeyError:
+            return True
+        values = snapshot.get(inst.name)
+        return not isinstance(values, dict) or place_in(drive, spec, values).away()
+
+    def _fails(self, lock: Any, value: Any) -> Optional[str]:
+        """Why an interlock's condition fails at this value of its reading (gate.interlock_problem's words), or None
+        while it holds or the value isn't known."""
         from .gate import interlock_problem
-        where = self.gate._place_of(lock.drive)
-        if where is not None and not where.away():
+        if value is None:
             return None
-        return interlock_problem(self.lab, lock, read=lambda i, p: self._read("%s.%s" % (i, p), row))
+        return interlock_problem(self.lab, lock, read=lambda _i, _p: value)
 
     def check(self, row: Optional[Dict[str, Any]] = None) -> bool:
-        """At a point (row: its readings, used rather than asked again): the first watch whose reading left its range
-        since the run began, for its hold, sends what its then: names to safe and stops the run; else the first
-        interlock that stopped holding while its drive is away sends that drive to safe and stops it. Either is a stop
-        (gate.request_abort), as the monitor's is, said by what stopped it. Whether one did."""
-        gate, now = self.gate, self.lab.clock.now()
+        """At a point (row: its readings): the first watch whose reading left its range since the run began, for its
+        hold, sends what its then: names to safe and stops the run; else the first interlock that stopped holding while
+        its drive is away sends that drive to safe and stops it. Either is a stop (gate.request_abort), as the
+        monitor's is, said by what stopped it. Whether one did. Only a failing interlock asks where its drive is."""
+        gate, now, row = self.gate, self.lab.clock.now(), row or {}
         for i, w in enumerate(self.watches):
-            value = self._read(w["read"], row)
+            key = self._key(w["read"])
+            if key not in row:
+                continue
+            value = row[key]
             if edge(w, value) is None:
                 self.inside[i] = now
                 continue
             last = self.inside[i]
             if last is None or now - last < (w.get("for") or 0.0):
                 continue   # its alarm was up as the run began; or not out for its hold yet
-            gate.request_abort("a watch (%s)" % watch_text(self.lab, self._key(w["read"]), value, w))
+            gate.request_abort("a watch (%s)" % watch_text(self.lab, key, value, w))
             for instr, param, _ in w.get("then") or []:
                 gate.cut(instr, param, self.by)
             return True
         for i, lock in enumerate(self.locks):
-            broken = self._broken(lock, row)
+            key = self._key(lock.require.key)
+            if key not in row:
+                continue
+            broken = self._fails(lock, row[key])
+            if broken is not None:
+                where = gate._place_of(lock.drive)   # (not known: away, as every check takes it)
+                if where is not None and not where.away():
+                    broken = None
             if broken is None:
                 self.held[i] = True
                 continue

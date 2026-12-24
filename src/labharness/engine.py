@@ -962,11 +962,6 @@ class RunEngine:
         for lock in self.lab.config.interlocks:
             if lock.drive not in drives:
                 continue
-            try:
-                if interlock_problem(self.lab, lock) is None:
-                    continue
-            except Exception:
-                continue
             fix = None
             for s in steps:
                 if s.key == lock.drive:
@@ -979,8 +974,11 @@ class RunEngine:
                 if canonical(self.lab, lock.require.key) in feeds_of(inst, spec):
                     holds = lock.require.check(lambda _i, _p: v)[0]
                     fix = "the plan's setup sets %s to %s first" % (s.key, spec.show(v)) if holds else None
-            if fix:
-                out[lock.drive] = fix
+            try:   # (asked only of a plan whose setup works on it)
+                if fix and interlock_problem(self.lab, lock) is not None:
+                    out[lock.drive] = fix
+            except Exception:
+                continue
         return out
 
     def readback_problems(self, steps: List[Step], skip: Any = ()) -> List[str]:
@@ -1573,7 +1571,7 @@ class RunEngine:
         # so an instrument it doesn't use that hangs never holds it up, and a Stop meanwhile ends it at once
         start = lab.snapshot(needed=plan.requires)
         # the watches and interlocks that stop it at its points, as they stand as it begins: the same on its rehearsal
-        stoppers = RunStops(gate, plan.requires, "plan:" + plan.name)
+        stoppers = RunStops(gate, plan.requires, "plan:" + plan.name, start)
         # a ramp with no estimate counts one point a leg: its points are unknown ("51 of about 1": Okafor)
         planned = plan.points if plan.ramp is None or plan.ramp.estimate else None
         try:   # its record's first lines: a folder that can't be written (its drive went away, a full disk) starts none
@@ -2412,7 +2410,8 @@ class RunEngine:
                     gate._asked[s.key] = target
         lines.append("It leaves %s, away from safe, until a person brings them back" % ", ".join(
             "%s %s" % (k, self.lab.resolve(k)[1].show(v)) for k, v in end.items()))
-        request = ApprovalRequest("After plan %s stopped, run its on_abort?" % plan.name, lines)
+        request = ApprovalRequest("After plan %s stopped, its on_abort asks: run its whole sequence?" % plan.name,
+                                  lines)
         if isinstance(gate.approver, SimulationApprover):   # a rehearsal: the real run asks a person this card
             gate.approver.requests.append(request)
             return "if a person approves its on_abort card"

@@ -5709,9 +5709,6 @@
     });
     return ok;
   }
-  function gotItButtons(a) {   // Got it, and for a trip nobody has said the device was checked after, Device checked
-    return a.check ? (a.acknowledged ? [gotIt(a, true)] : [gotIt(a), gotIt(a, true)]) : [gotIt(a)];
-  }
   function clearBus(a) {   // a hung GPIB bus's alarm: an interface clear, then each instrument cleared and asked who it is
     const b = h("button", { class: "btn small primary", type: "button", "data-k": "clear-bus" }, "Clear the bus");
     b.addEventListener("click", async () => {
@@ -5747,7 +5744,8 @@
     S.alertsShown = sig;
     const rows = first ? [h("div", { class: "alert" + (first.cleared ? " cleared" : "") }, icon("warn"), h("div", { class: "alert-body" },
       h("b", {}, first.text), first.actions.length ? h("span", {}, "Kelvin " + first.actions.join("; ")) : null,
-      h("span", { class: "alert-when" }, alarmWhen(first))), first.bus && !first.cleared ? clearBus(first) : null, ...gotItButtons(first))] : [];
+      h("span", { class: "alert-when" }, alarmWhen(first))), first.bus && !first.cleared ? clearBus(first) : null, gotIt(first),
+      first.check ? gotIt(first, true) : null)] : [];   // a trip nobody has said the device was checked after: Device checked
     if (more > 0) {
       const b = h("button", { class: "alert alert-more", type: "button", "data-k": "more", title: "Lab → Watches lists every alarm" }, icon("warn"),
         h("span", { class: "alert-body" }, h("b", {}, more + (more === 1 ? " more alarm" : " more alarms"))), icon("chev"));
@@ -5773,7 +5771,7 @@
     keepPlace($("alarm-history-list"), () => $("alarm-history-list").replaceChildren(...alarms.map((a) => h("li", {},
       h("div", {}, h("b", {}, a.text), h("span", {}, alarmWhen(a) + " · " + (a.acknowledged ? "Got it: " + (a.acknowledged_by || "a person")
         + (a.acknowledged_at ? " " + hhmm(a.acknowledged_at) : "") : "nobody has said Got it yet"))),
-      ...(a.acknowledged && !a.check ? [] : gotItButtons(a))))));
+      a.acknowledged ? null : gotIt(a), a.check ? gotIt(a, true) : null))));
   }
   function notifySystem(notices) {
     if (!notices || !notices.length) return;

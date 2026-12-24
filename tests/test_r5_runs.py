@@ -113,14 +113,15 @@ def test_a_watch_whose_alarm_is_up_as_the_run_begins_stops_neither_the_rehearsal
     lab = build_virtual_lab(seed=1)
     lab.instruments["tc"].backend.state.update(T_sample=30.0, setpoint=30.0, heater_range="high")
     engine, gate, approver = engine_on(lab, [True] * 4)
-    stops = RunStops(gate, ["tc", "smu"], "test")
+    stops = RunStops(gate, ["tc", "smu"], "test", lab.snapshot())
     assert stops.watches and stops.inside[0] is None   # out of range as it begins: its alarm is up
     assert not stops.check({"tc.T_sample": 31.0})
     plan = dict(GATE, measure=["smu.I", "tc.T_sample"])
     sim, real = engine.simulate(plan), engine.run(plan)
     assert stop_of(sim)[0] == stop_of(real)[0] == "trip", (sim.message, real.message)
     lines, _ = gate.trips("tc.setpoint", [30.0, 40.0], stops="the run", plan_uses=["tc"])
-    assert any("doesn't stop the run: tc.T_sample is 30 K now, past it already" in t for t in lines), lines
+    assert any(re.search(r"doesn't stop the run: tc\.T_sample is (29|30)\.?\d* K now, past it already", t)
+               for t in lines), lines
 
 
 def test_a_watch_crossed_during_the_real_run_stops_it_as_its_card_and_rehearsal_say():
@@ -211,7 +212,7 @@ def test_a_stopped_plans_on_abort_is_one_card_with_its_whole_sequence_and_end(la
     assert stop_of(report)[0] == "trip", report.message
     assert len(approver.requests) == 2
     card = approver.requests[1]
-    assert card.title == "After plan gate stopped, run its on_abort?"
+    assert card.title == "After plan gate stopped, its on_abort asks: run its whole sequence?"
     assert card.items[0].startswith("After plan gate stopped (smu.V tripped at ") and "one yes; declined, none of it" \
         in card.items[0]
     assert card.items[1].startswith("1. smu.V 0 V → 5 V") and card.items[2].startswith("2. smu.output off → on")
@@ -237,7 +238,7 @@ def test_the_rehearsal_says_its_on_abort_asks_a_person_never_approved(lab, make_
     sim = engine.simulate(dict(GATE, on_abort={"smu.output": "on", "smu.V": 3}))
     tail = sim.message.split("; then ", 1)[1]
     assert "(approved)" not in tail and "(if a person approves its on_abort card)" in tail, sim.message
-    assert any("run its on_abort?" in r for r in sim.would_ask), sim.would_ask
+    assert any("run its whole sequence?" in r for r in sim.would_ask), sim.would_ask
 
 
 def test_an_on_abort_whose_guard_is_past_its_limit_is_not_done(lab, make_engine):
@@ -481,7 +482,8 @@ def test_an_output_going_on_says_the_guard_of_the_level_it_applies(lab, make_gat
     gate, approver = make_gate([True])
     gate.set("smu", "output", True)
     card = card_text(approver)
-    assert "smu.V: stops if |smu.I| > 1 nA (the lab's guard" in card, card
+    assert "smu.V: stops if |smu.I| > 1 nA (the lab's guard, smu.compliance_I 100 µA is above it, so the guard stops " \
+           "the run first" in card, card
 
 
 def test_an_off_card_raw_command_names_the_interlock_its_reading_feeds(lab, make_gate):
@@ -552,12 +554,12 @@ def test_an_excitation_card_says_the_voltage_across_the_sample_against_kt_over_e
     rt.measurement_chain("setup", CHAIN, by="human")
     words = rt._excitation_words("lockin.amplitude", 1.0)
     assert "100 nA rms through the sample" in words
-    assert re.search(r"at tc\.T_sample 1\.6\d* K now, kT/e is 13\d(\.\d+)? µV", words), words
+    assert re.search(r"at tc\.T_sample 1\.[56]\d* K now, kT/e is 13\d(\.\d+)? µV", words), words
     assert "a sample above 1.3" in words and "kΩ has more than that across it" in words, words
-    rt.lab.instruments["lockin"].backend.state.update(amplitude=0.01)
-    rt.lab.instruments["lockin"]._last["amplitude"] = 0.01
-    rt.lab.instruments["lockin"].read = (lambda orig: lambda p: 9.7e-6 if p == "X" else orig(p))(
-        rt.lab.instruments["lockin"].read)
+    lockin = rt.lab.instruments["lockin"]
+    lockin.backend.state.update(amplitude=0.01)
+    lockin._last["amplitude"] = 0.01
+    lockin._saw("X", 9.7e-6)   # as a run's point at 10 mV last read it, after the lock-in's last change
     words = rt._excitation_words("lockin.amplitude", 1.0)
     assert "across the 9.7 kΩ the chain's reading gives now, I·R is 970 µV" in words and "I²R 97 pW" in words, words
 

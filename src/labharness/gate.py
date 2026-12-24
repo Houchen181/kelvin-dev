@@ -87,7 +87,10 @@ def card_said(request: Any) -> Tuple[str, str]:
         return title, ""
     items = [line[4:] if line.startswith("  - ") else line.strip() for line in lines[1:]]
     if len(items) > 1 and items[0].endswith(":"):   # the line saying why it asks (asking_for), then what: a stopped
-        return title, items[1]                       # plan's on_abort card read "...asks for:" alone (Sam, 2026-12-22)
+        # plan's on_abort card read "...asks for:" alone (Sam, 2026-12-22); its one card for the whole sequence says
+        # each step (1. ..., 2. ...), each by its move
+        steps = [i.split("; ")[0] for i in items[1:] if re.match(r"\d+\. ", i)]
+        return title, ", then ".join(steps) if steps else items[1]   # (the record cuts an item at its first "; ")
     return title, items[0]
 
 
@@ -1436,6 +1439,7 @@ class SafetyGate:
         later = set(later) | set(fixed)
         alarmed: set = set()   # instruments whose open alarm a line says already
         ends = dict(ends or {})
+        guard_seen: Dict[str, Any] = {}   # each guard reading the card takes, asked once (its refusal and its line)
 
         def shown(inst: Instrument, spec: ParamSpec, current: Any, values: List[Any], why: str = "") -> List[str]:
             key = "%s.%s" % (inst.name, spec.name)
@@ -1500,7 +1504,7 @@ class SafetyGate:
             if not problem and not toward and not whole_path:
                 # a guard past its limit already: its first step would trip, the level on the sample first; a plan is
                 # refused as the same single change is (Sam, F069, F147: a laser plan on a 30 K sample was approvable)
-                problem = self._guard_past(inst, spec)
+                problem = self._guard_past(inst, spec, guard_seen)
                 if problem:
                     problem += ": bring it within the guard first"
             standing = self._standing.get(key)
@@ -1519,7 +1523,7 @@ class SafetyGate:
                 continue
             grants[key] = Allowed.of(spec, values)
             bits = shown(inst, spec, current, values) + ([freeze] if freeze else [])
-            g = self._guard_text(inst, spec, now=forecast is not None, sets=drive_values)
+            g = self._guard_text(inst, spec, now=forecast is not None, sets=drive_values, seen=guard_seen)
             if g:
                 bits.append(g)
             bits += self._past_trip(spec, key, away) + self._excites(key, away)
@@ -1667,8 +1671,9 @@ class SafetyGate:
                     "where it is; set it to its safe value (%s) first" % (key, spec.show(spec.safe)))), "set", by)
             elif _same(spec, current, target):
                 res = Result(True, "no-change", key, value=target, message="%s already %s" % (key, spec.show(target)))
-                if spec.ramp == "instrument" and spec.readback and spec.numeric:   # at its target only once its
-                    # reading is: "magnet.B already 0 T" with magnet.B_actual at 2.483 T (Sam, W036)
+                if spec.ramp == "instrument" and spec.readback and spec.numeric and self._asked is None:
+                    # a direct change: at its target only once its reading is, "magnet.B already 0 T" with
+                    # magnet.B_actual at 2.483 T (Sam, W036); a run's step waits for its reading as it goes on
                     where = self.place(inst, spec)
                     shown = where.words()
                     if shown != spec.show(where.set):
@@ -2327,19 +2332,10 @@ class SafetyGate:
         return out
 
     def _tracking(self, inst: Instrument, spec: ParamSpec) -> float:
-        """How far a set point's reading may sit from it once there: its card's tolerance, or more where the reading
-        sits further from its set point now (settled: within 5 tolerances). A set point at a guard's or a watch's edge
-        may read past it: a card put a 20 K guard's failure at the 22 K step, the reading at 20 K being 20.08 K
-        (Sam, W037)."""
-        slack = float(spec.tol or 0.0)
-        if spec.ramp == "instrument" and spec.readback and slack > 0:
-            try:
-                now = abs(float(inst.read(spec.readback)) - float(self._current(inst, spec)))
-            except Exception:
-                now = 0.0
-            if math.isfinite(now) and now <= 5 * slack:
-                slack = max(slack, now)
-        return slack
+        """How far a set point's reading may sit from it once there: its card's tolerance (what its wait counts as
+        there). A set point at a guard's or a watch's edge may read past it: a card put a 20 K guard's failure at the
+        22 K step, the reading at 20 K being 20.08 K (Sam, W037). Nothing is asked of the instrument for it."""
+        return float(spec.tol or 0.0) if spec.ramp == "instrument" and spec.readback else 0.0
 
     def _interlock_fix(self, key: str, noun: str = "plan") -> str:
         """What would let a drive's interlock hold, for a plan's refusal (it once said only "needs tc.T_sample < 10
@@ -2384,7 +2380,15 @@ class SafetyGate:
         for dkey, (dep, level) in reach.items():
             if dkey in skip:
                 continue
-            g = self._guard_text(inst, dep, now=True)
+            sets = None   # its current limit as last read or set: one far above the guard is said (Sam, Q139)
+            if dep.current_limit and dep.current_limit in inst.card.params:
+                got = inst.seen(dep.current_limit, 600.0)   # (nothing asked again: the card's own line read it)
+                limit = got[0] if got is not None else inst._last.get(dep.current_limit)
+                if _number(limit) and any(limit > g.max_abs for g in inst.guards(dep.name)):
+                    sets = {"%s.%s" % (inst.name, dep.current_limit): [limit]}   # (one at it: the clip line, now)
+            # its reading now only for a level that reaches the sample as the switch goes on (one parked at safe has
+            # nothing on it yet, and its own card reads it as it moves)
+            g = self._guard_text(inst, dep, now=level is not None, sets=sets)
             if g:
                 out.append("%s: %s" % (dkey, g))
             if level is not None and dep.distance(level) > 0:
@@ -2488,8 +2492,11 @@ class SafetyGate:
                 dkey = "%s.%s" % (instr, param)
                 if up(dkey) is not None:
                     offs.append("%s %s" % (dkey, self.lab.resolve(dkey)[1].show(safe)))
-            try:
-                now = self.lab.read(*w["read"].split(".", 1))
+            try:   # as last read (the monitor's, the Lab panel's, a run's): a card asks no reading again for it, and
+                # one not read lately is taken as in range, so the card says the watch stops it
+                winst, wspec = self.lab.resolve(w["read"])
+                got = winst.seen(wspec.name, 120.0)
+                now = got[0] if got is not None else None
             except Exception:
                 now = None
             stopping = []
@@ -2539,7 +2546,7 @@ class SafetyGate:
                                                                len(sweep_n), hit, "s" if hit == 1 else "")
 
     def _guard_text(self, inst: Instrument, spec: ParamSpec, now: bool = False,
-                    sets: Optional[Dict[str, List[Any]]] = None) -> str:
+                    sets: Optional[Dict[str, List[Any]]] = None, seen: Optional[Dict[str, Any]] = None) -> str:
         """Its guards, each once (a lab's and a mounted device's alike); now: with each reading as it is now, for a
         card (a laser ramp was approved with the sample already past its guard). A current limit that holds a guard's
         reading at or below it is said too, as a reading at it trips the guard (_clip_limit): a card said "compliance_I
@@ -2569,10 +2576,12 @@ class SafetyGate:
             if above:   # the run's compliance above the guard: the guard, not the compliance, ends it
                 notes.append("%s %s is above it, so the guard stops the run first" % (lkey, lspec.show(max(above))))
             if now:
-                try:
-                    val = self.lab.read(g.instr, g.param)
+                try:   # (a card's own readings, seen, asked once)
+                    val = seen[g.key] if seen is not None and g.key in seen else self.lab.read(g.instr, g.param)
                 except Exception:
                     val = None
+                if seen is not None:
+                    seen[g.key] = val
                 if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
                     notes.append("now %s%s" % (gspec.show(val), ", past it" if abs(val) > g.max_abs else ""))
             parts.append("%s (%s)" % (text, ", ".join(notes)))   # never "; ", which parts a card's line
@@ -2590,15 +2599,18 @@ class SafetyGate:
                                                   g.key, clip[1].show(clip[2])))
         return ("stops if " + " or ".join(parts) + "".join("; " + c for c in clipped)) if parts else ""
 
-    def _guard_past(self, inst: Instrument, spec: ParamSpec) -> Optional[str]:
+    def _guard_past(self, inst: Instrument, spec: ParamSpec, seen: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """A guard whose reading is past its limit already: a move away from safe would trip at its first step, after
         the light or the level had reached the sample (a laser went up at 25 K under a 20 K guard), so it is refused
-        before anything moves. A reading that can't be had is left to the ramp's own check."""
+        before anything moves. A reading that can't be had is left to the ramp's own check. seen: the readings a card
+        took already (and keeps those it takes), asked once for the card."""
         for g in inst.guards(spec.name):
             try:
-                val = self.lab.read(g.instr, g.param)
+                val = seen[g.key] if seen is not None and g.key in seen else self.lab.read(g.instr, g.param)
             except Exception:
                 continue
+            if seen is not None:
+                seen[g.key] = val
             if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) \
                     and abs(val) > g.max_abs:
                 gspec = self.lab.instruments[g.instr].spec(g.param)

@@ -285,7 +285,8 @@ def test_an_on_abort_card_after_a_trip_names_the_plan_the_trip_and_on_abort(lab,
     report = engine.run(plan)
     assert report.status == "aborted" and "tripped" in report.message, report.message
     run_card, abort_card = approver.requests[:2]
-    assert abort_card.title == "After plan push_the_gate stopped, run its on_abort?", abort_card.title
+    assert abort_card.title == "After plan push_the_gate stopped, its on_abort asks: run its whole sequence?", \
+        abort_card.title
     assert abort_card.items[0].startswith("After plan push_the_gate stopped (smu.V tripped at"), abort_card.items
     assert "its on_abort (going to safe is done) asks for this whole sequence on one yes" in abort_card.items[0]
     assert abort_card.items[1].startswith("1. smu.output off → on") and \
