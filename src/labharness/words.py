@@ -36,6 +36,18 @@ PLAIN = [
     [r"\bthe project envelope \(([^()]+)\) doesn't cover", "the project envelope \u201c$1\u201d doesn't cover"],
     [r"\bhuman \((portal|phone [^()]*)\)", "a person ($1)"],
     [r" \(rate_param\)", ""],
+    # idioms a reader of English as a second language reads twice, in plain words (Wei, F302, Y085, Q210; Erik, F113,
+    # F125): "an alarm nobody has said Got it to", "1 K from its edge: should it fail, the monitor brings magnet.B to
+    # safe", "Not in the ~1 s", "it applies laser.power (0 mW, its safe value, as laser.emission goes on, then as its
+    # own line says)"
+    [r"\bnobody has said Got it to\b", "nobody has acknowledged"],
+    [r", ([^,;:()]+) from its edge\b", ", $1 short of the interlock's limit"],
+    [r"\bshould it fail, the monitor brings\b", "if the interlock fails, the monitor brings"],
+    [r"\bNot in (the ~[^:]+|its time): ", "Not counted in $1: "],
+    [r"; it applies ", "; switched on, it applies "],
+    [r"\(([^()]+), its safe value, as \S+ goes on, then as its own line says\)",
+     "(first $1, its safe value, then the values on its own line)"],
+    [r"\(as its own line says\)", "(the values on its own line)"],
 ]
 
 
@@ -306,6 +318,10 @@ LINE_WORDS = 60     # words in a line of a card, a refusal or a status line, at 
 CARD_WORDS = 400    # words in a whole card, at most
 BANNED = ("safe_actions", "rate_param", "human (portal)", "human (phone", "agent approved", "set the rate in setup:",
           "its card gives no rate", "No instruments yet")
+# idioms that read as riddles to a reader of English as a second language (PLAIN says each plainly): the lint finds
+# them in what people read (Wei, F302, Q210)
+IDIOMS = ("nobody has said Got it to", "should it fail", "from its edge", "Not in the ~", "Not in its time",
+          "as its own line says", "its safe value, as")
 _REPR = re.compile(r"\[\{'|\{'[A-Za-z_]+':|\bNone\b|\bTrue\b|\bFalse\b|\bnan\b|\binf\b")
 _WRONG_ORDINAL = re.compile(r"\b(?:\d*[02-9])?[123]th\b")
 _CALL = re.compile(r"\b[a-z]+_[a-z_]+\([a-z_]+=")
@@ -326,8 +342,8 @@ def lint(text: str, names: Optional[Dict[str, str]] = None, card: bool = False) 
     """What keeps a text a person reads from reading as words, each in a line ([] for none): a line longer than
     LINE_WORDS (a card: CARD_WORDS in all), parentheses inside parentheses, a key without its label (names: the lab's
     labels()), Python's own words ([{'to': 2}], None), a tool's call syntax (get_run_data(run_id=...)), an ISO time,
-    a banned phrase (Kelvin's internal terms, or wrong English), a line that ends on "and". Run on rendered examples of
-    every kind of card and refusal (tests/test_r5_words.py)."""
+    a banned phrase (Kelvin's internal terms, or wrong English), an idiom (IDIOMS), a line that ends on "and". Run on
+    rendered examples of every kind of card and refusal (tests/test_r5_words.py, tests/test_r6_words.py)."""
     out = []
     lines = [line for line in str(text).split("\n") if line.strip()]
     for k, line in enumerate(lines, 1):
@@ -348,6 +364,7 @@ def lint(text: str, names: Optional[Dict[str, str]] = None, card: bool = False) 
         if m:
             out.append("%s: %s" % (what, m.group(0)))
     out += ["a banned phrase: %s" % b for b in BANNED if b in str(text)]
+    out += ["an idiom: %s" % i for i in IDIOMS if i in str(text)]
     return out
 
 

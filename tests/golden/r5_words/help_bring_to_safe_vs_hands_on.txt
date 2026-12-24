@@ -1,5 +1,5 @@
 [safety.md › Safety › In short] Hands on the sample
 also: [safety.md › Safety › The rules] Bring to safe
+- [safety.md › Safety › What happens when] — What each button, each alarm and a card nobody answers does, at a glance:
 - [the portal's map › Where things are in Kelvin's portal › The Lab panel]
 - [the portal's map › Where things are in Kelvin's portal] Only people answer approvals, change limits, mark limits or cards reviewed, set the…
-- [the portal's map › Where things are in Kelvin's portal] The Lab panel never scrolls as a whole.
