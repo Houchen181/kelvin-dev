@@ -1,0 +1,7 @@
+[ ] Your lab is set up: The Lab panel's # simulated instruments move nothing real. Lab → Set up… finds your own and writes the lab config.
+[ ] Instruments checked: Only # simulated instruments so far: nothing to check until your own are set up.
+[ ] Limits set for your setup: Only # simulated instruments so far: nothing to check until your own are set up.
+[x] Lab owner's PIN: Set: limits, auto mode and unlocking Hands on the sample need it.
+[ ] Someone to confirm a trainee's yes: No operator yet: every trainee's yes waits for Adeyemi, the owner. Settings → Instruments → Lab roles: make a postdoc or a staff scientist an operator.
+[ ] A phone connected: None yet: Settings → Phone connects one to this computer, or sign in to the Kelvin iPhone app with a Kelvin hub account (not this computer's sign-in), so a request or an alarm in the night reaches you.
+[x] Data folder: Runs, the lab record and reports are saved in <folder>

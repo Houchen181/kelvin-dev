@@ -220,7 +220,7 @@ def _weights(question: str, names: Iterable[str] = ()) -> Dict[str, float]:
     sends it to describe_instrument for that instrument's own rules first, and the documentation says how a rule works
     whatever the instrument. Its "laser" led every laser question to the NV passage (Lucas, F053; Kenji, F275)."""
     words = [w for w in _WORD.findall(str(question or "").lower()) if len(w) > 1 and w not in _STOP]
-    lab = {str(n).lower() for n in names}
+    lab = set(_names_in(question, names))
     out: Dict[str, float] = {}
     for w in words:
         out.setdefault(_stem(w), NAMED if w in lab else 1.0)
@@ -228,6 +228,18 @@ def _weights(question: str, names: Iterable[str] = ()) -> Dict[str, float]:
             out[_stem(SAME[w])] = 1.0
     if out and all(v < 1 for v in out.values()):   # a question of instrument names alone is about them
         out = {w: 1.0 for w in out}
+    return out
+
+
+def _names_in(question: str, names: Iterable[str]) -> List[str]:
+    """The lab's instrument names a question names, lowercased: a word after a number is its unit, never an
+    instrument ("from 50 mW to 60 mW" named the lab's mw, Lucas)."""
+    lab = {str(n).lower() for n in names}
+    out = []
+    for m in re.finditer(r"[\w-]+", str(question or "")):
+        word = m.group(0).lower()
+        if word in lab and word not in out and not re.search(r"\d\s*$", str(question)[:m.start()]):
+            out.append(word)
     return out
 
 
@@ -776,6 +788,7 @@ def answer(question: str, limit: int = 4, kit: Optional[Iterable[str]] = None,
     passage as a lead of its own (_sides), which Sam's got half of (F344). A pointer whose line is its where alone
     has gist, its opening words: one read as an empty entry (Sam, F223)."""
     parts, units = _corpus(people)
+    kit = list(kit) if kit is not None else None   # read more than once below
     found = _found(question, kit, people)
     if not found:
         return None
@@ -994,8 +1007,8 @@ def _rules_of(question: str, instruments: Iterable[str]) -> List[str]:
     """For a question that names some of the lab's instruments by their names: where this lab's own rules for them
     are. The documentation says how rules work, never how this lab set them: "How is the laser protected? Who approves
     laser changes and what does the lab watch on T_sample do?" got the page on protecting a device."""
-    words = set(re.findall(r"[\w-]+", str(question or "").lower()))
-    named = [n for n in instruments if str(n).lower() in words]
+    said = _names_in(question, instruments)   # never a unit after a number ("60 mW" isn't the lab's mw)
+    named = [n for n in instruments if str(n).lower() in said]
     if not named:
         return []
     one = len(named) == 1

@@ -1,0 +1,9 @@
+would be refused (why below): RT_fields, # points, at least ~# min, instruments tc, magnet, lockin
+will be refused: interlock: magnet Field target (magnet.B) needs tc Sample temperature (tc.T_sample) < #, but it would be at # T while tc Sample temperature is at # K (the plan's sweep sets tc Setpoint [tc.setpoint] to # K)
+needs approval: tc Heater range (tc.heater_range): now off, plan uses low
+needs approval: magnet Field target: now # T, plan uses # … # T; at # T/min (magnet Ramp rate [magnet.rate], read now), ~# min; interlock: needs tc Sample temperature < # (now # K); held where it is on a stop, as the lab config says
+needs approval: tc Setpoint: now # K, plan uses # … # K; at its own rate (its instrument definition gives no rate Kelvin can read)
+also on its card: tc Setpoint: at # K (the watch's range is the lab config's), the lab watch on tc Sample temperature (above # K) stops the run
+also on its card: At the end it leaves tc Heater range low, magnet Field target # T and tc Setpoint # K
+also on its card: Not in the ~# min: tc Setpoint's ramp (its instrument definition gives no rate Kelvin can read)
+note: settle # s is under # × lockin Time constant (lockin.tc) (# × # ms = # s): each reading still lags the step before it; settle ≥ # s

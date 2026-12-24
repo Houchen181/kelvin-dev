@@ -12,14 +12,16 @@ answer's line, also and gist), who reads the first screen (labops.checklist by t
 reads (words.py: people's glossary, ordinal, ramp, once, and the style lint), and the refusal's fix (engine's ramp
 rate). Class tests first (matrices and properties), then the round-4 journeys and a test per finding, each naming its
 persona, then the golden snapshots of the main texts (tests/golden/r5_words; KELVIN_GOLDEN=write writes them again)."""
+import difflib
 import json
+import os
 import re
 from pathlib import Path
 
 import pytest
 
 import labharness
-from labharness import ScriptedApprover, guide
+from labharness import ScriptedApprover, guide, words
 from simlab import build_virtual_lab
 from test_bughunt3_webui import JS, _between, _node, _scope, needs_node   # the page's own functions, in node
 from test_r3_help import VIRTUAL, reply
@@ -385,3 +387,518 @@ console.log(JSON.stringify(out));
     assert out["none"][2].startswith("send Help me plan an experiment")      # a plan needs the model
     assert out["model"] == ["send What is on, and is anything away from safe?"]
     assert "help Your first week as a trainee" in out["trainee"] and "setup" not in out["trainee"]
+
+
+# ================================================================== the portal's leftovers: time left, a rename, a headline
+
+SEQ_JS = (Path(labharness.__file__).parent / "web" / "static" / "seq.js").read_text(encoding="utf-8")
+
+
+@needs_node
+def test_the_sequence_says_time_left_on_the_labs_clock_where_that_is_the_one(tmp_path):
+    """0.3.62's follow-up (L14): the Sequence's block counted a simulated lab's time left down on the computer's clock
+    ("26/122 · 0:00 left"). runtime.lab_time_left decides which clock means it; the block, and the Runs pane, show
+    lab_eta_s as the server said it where it is given, and count eta_s down only where it is not."""
+    code = _between(SEQ_JS, "  // the time left the server last said, counted down since", "  function updateProgress(card, it) {")
+    out = _node(tmp_path, _scope(code, {"SEQ": "{ seen: new Map(), live: null }", "parsed": "() => ({})",
+                                        "clock": "(s) => Math.round(s) + 's'", "waitOnly": "() => false"},
+                                 ["progressOf"]) + """
+const lab = { id: "a", kind: "plan", progress: { done: 26, total: 122, eta_s: 0.4, lab_eta_s: 5400 } };
+const pc = { id: "b", kind: "plan", progress: { done: 26, total: 122, eta_s: 90 } };
+const out = { lab1: k.progressOf(lab).text, pc1: k.progressOf(pc).text };
+await new Promise((r) => setTimeout(r, 1100));
+out.lab2 = k.progressOf(lab).text; out.pc2 = k.progressOf(pc).text;
+console.log(JSON.stringify(out));
+""")
+    assert out["lab1"] == out["lab2"] == "26/122 · 5400s left"
+    assert out["pc1"] == "26/122 · 90s left" and out["pc2"] == "26/122 · 89s left"
+    runs = _between(JS, "          // the time left on the lab's own clock", "          tab.phase = v.phase;")
+    assert "const left = v.lab_eta_s != null ? v.lab_eta_s : v.eta_s;" in runs
+    assert "tab.labClock ? tab.etaRaw :" in JS
+
+
+@needs_node
+def test_renaming_an_instrument_renames_it_in_the_open_scan_without_a_lookbehind(tmp_path):
+    """0.3.62's follow-up (L20): the scan editor's rename built new RegExp("(?<![\\\\w.:/\\\\\\\\-])" ...), a syntax
+    error in Safari before 16.4 as soon as an instrument is renamed. It matches what goes before the name and puts it
+    back: the same keys renamed, and none inside a longer name, a number or an address."""
+    code = _between(JS, "  async function edRenamed(from, to) {", "  // the scan open with changes, before it goes")
+    out = _node(tmp_path, """
+const ED = { parts: { name: "s", loops: ["smu.V", "xsmu.V"], set: "smu.V=1; smu.I; 3.smu.V; a/smu.V; smu.V*smu.I" },
+             vars: new Set(), base: "" };
+""" + _scope(code, {"ED": "ED", "edDirty": "() => false", "edRedraw": "() => {}", "edCheck": "() => {}",
+                    "edInstruments": "() => {}", "api": "async () => ({ lab: {} })"}, ["edRenamed"]) + """
+await k.edRenamed("smu", "gate");
+console.log(JSON.stringify(ED.parts));
+""")
+    assert out["loops"] == ["gate.V", "xsmu.V"]
+    assert out["set"] == "gate.V=1; gate.I; 3.smu.V; a/smu.V; gate.V*gate.I"
+    for name in ("app.js", "home.js", "seq.js", "welcome.js"):   # neither a literal's nor a constructor's
+        text = (Path(labharness.__file__).parent / "web" / "static" / name).read_text(encoding="utf-8")
+        assert not re.search(r"(?<![\"'\\])/\(\?<[!=]", text) and not re.search(r"RegExp\(\s*[\"'`]\(\?<[!=]", text), name
+
+
+@needs_node
+def test_an_instruments_headline_says_what_it_is(tmp_path):
+    """Jordan (F271, Q018): the laser's row led with "1.455 uW" while its emission was off, Power 0 mW, the label only
+    in the tooltip. The headline carries its label ("Detected power 1.455 µW")."""
+    code = _between(JS, "  function splitValue(text) {", "  function kv(item) {") + _between(
+        JS, "  function instHead(inst) {", "  // everything else a row draws")
+    out = _node(tmp_path, _scope(code, {}, ["instHead"]) + """
+const inst = { name: "laser", model: "Virtual CW Laser", state: "safe", enabled: true, headline: "P_detected",
+               readings: [{ name: "P_detected", label: "Detected power", value: "1.455 µW" }] };
+console.log(JSON.stringify(k.instHead(inst)));
+""")
+    assert out["hl"] == "Detected power" and out["hv"] == "1.455" and out["hu"] == "µW"
+    assert 'hl && hv ? h("span", { class: "hl" }, hl + " ") : null, hv,' in JS
+
+
+# ================================================================== how a message reads: the matrix of what people read
+
+GATE_SWEEP = ("plan: gate_sweep\nsetup: {lockin.amplitude: 0.1, smu.output: on}\n"
+              "sweep: {smu.V: {from: 0, to: 2, step: 0.5}}\nmeasure: [lockin.X, smu.I]\nafter: {smu.V: 0}\n")
+FIELD_RAMP = ("plan: mr_ramp\nsetup: {smu.output: on}\nsweep: {magnet.B: {ramp: [{to: 0.5, rate: 0.5}], every: 5}}\n"
+              "measure: [lockin.X]\nafter: {magnet.B: 0}\n")
+RT_RAMP = "plan: rt_ramp\nsweep: {tc.setpoint: {ramp: [{to: 19.5, rate: 0.5}], every: 10}}\nmeasure: [tc.T_sample]\n"
+RT_FIELDS = ("plan: RT_fields\nsetup: {tc.heater_range: low}\nsweep: {magnet.B: {values: [0, 1, 2]}, tc.setpoint: "
+             "{from: 2, to: 20, step: 1}}\nmeasure: [lockin.X]\n")
+
+
+def texts(tmp_path):
+    """What people read, in each kind, from the simulated lab as round 4 met it: every kind of card (a single drive
+    change, a switch, a raw command, a plan, a ramp, a queue, an envelope's) and of refusal (a limit, an interlock,
+    hands on the sample, a ramp's rate, a plan that would be refused, a duty cycle), lab_status, a run's reply and the
+    queue's account: {name: (text, labels)}. Each card as title and its lines."""
+    from labharness import load_plan, pulses
+    from labharness.engine import RunEngine
+    from labharness.gate import SafetyGate
+    from simlab import demo_envelope
+    out = {}
+    rt = runtime(tmp_path, [True] * 40)
+    try:
+        names = words.labels(rt.lab)
+        asked = rt.gate.approver.requests
+
+        def card(name, fn):
+            before = len(asked)
+            said = fn()
+            for k, r in enumerate(asked[before:]):
+                out["card: %s%s" % (name, " %d" % (k + 1) if k else "")] = (
+                    "\n".join([r.title] + list(r.items)), names)
+            return said
+        out["reply: set smu.V"] = (card("drive change", lambda: rt.set("smu", "V", 1.5)), names)
+        out["reply: set smu.output"] = (card("switch on", lambda: rt.set("smu", "output", "on")), names)
+        card("raw command", lambda: rt.raw("smu", "SOUR:VOLT 2"))
+        rt.set("smu", "V", 0)
+        rt.set("smu", "output", "off")
+        out["reply: run_plan"] = (card("plan", lambda: rt.run(GATE_SWEEP)), names)
+        out["reply: run_plan ramp"] = (card("ramp", lambda: rt.run(FIELD_RAMP)), names)
+        out["refusal: limit"] = (rt.set("smu", "V", 500), names)
+        out["refusal: ramp rate"] = (rt.run(RT_RAMP), names)
+        out["validate: refused plan"] = (rt.validate(RT_FIELDS), names)
+        rt.lab.instruments["magnet"].backend.state.update(B=0.5, B_actual=0.5)
+        out["refusal: interlock"] = (rt.set("tc", "setpoint", 15), names)
+        rt.lab.instruments["magnet"].backend.state.update(B=0.0, B_actual=0.0)
+        rt.hands_on("human (portal)")
+        out["refusal: hands on"] = (rt.set("smu", "V", 1), names)
+        rt.hands_off("human (portal)")
+        rt.keep_at_safe("human (portal)")
+        out["lab_status"] = (rt.lab_status(), names)
+        plan = load_plan({"plan": "rabi", "setup": {"pg.protocol": "rabi", "pg.running": True},
+                          "sweep": {"pg.tau": {"from": 0, "to": 10e-6, "points": 101}}})
+        out["refusal: duty cycle"] = ("\n".join(pulses.plan_problems(rt.lab, plan)), names)
+        rt.queue_add("plan: q1\nsweep: {smu.V: {from: 0, to: 1, step: 0.5}}\nsetup: {smu.output: on}\n"
+                     "measure: [smu.I]\nafter: {smu.V: 0, smu.output: off}\n")
+        rt.queue_add("step: warm\nset: {tc.setpoint: 4}\n")
+        out["reply: queue_start"] = (card("queue", lambda: rt.queue_start("human (portal)")), names)
+    finally:
+        rt.close_instruments(5)
+    lab = build_virtual_lab(seed=1)   # the envelope's cards: inside it a change goes; leaving it asks, saying why
+    approver = ScriptedApprover([True] * 5)
+    gate = SafetyGate(lab, approver, envelope=demo_envelope(lab))
+    names = words.labels(lab)
+    out["reply: inside the envelope"] = (gate.set("lockin", "amplitude", 0.05).message, names)
+    gate.set("lockin", "amplitude", 0.5)
+    out["card: outside the envelope"] = ("\n".join([approver.requests[-1].title] + list(approver.requests[-1].items)),
+                                        names)
+    return out
+
+
+MODEL = ("reply: run_plan", "reply: run_plan ramp")   # a tool's reply to the model: its tool hints are for the model
+
+
+@pytest.fixture(scope="module")
+def matrix(tmp_path_factory):
+    return texts(tmp_path_factory.mktemp("words"))
+
+
+def test_every_kind_of_card_and_refusal_keeps_the_style_a_person_reads(matrix):
+    """The class of Wei's F156/Y080, Alex's F250/Y065 and Mei's Y011: the style lint (words.lint) over every kind of
+    card and refusal as people read them (words.people): no line over LINE_WORDS, no card over CARD_WORDS, no
+    parentheses inside parentheses, no key without its label, no Python, ISO time or tool call, no Kelvin-internal
+    term (safe_actions, rate_param, "its card gives no rate"), no dangling "and"."""
+    assert len(matrix) >= 20
+    for name, (text, names) in matrix.items():
+        shown = words.people(text, names)
+        problems = words.lint(shown, names, card=name.startswith("card"))
+        if name in MODEL:
+            problems = [p for p in problems if not p.startswith("a tool's call")]
+        assert problems == [], (name, problems, shown)
+
+
+@pytest.mark.parametrize("text, problem", [
+    (" ".join(["word"] * 61), "line 1 has 61 words"),
+    ("held (at 2 T (its limit)) now", "parentheses inside parentheses"),
+    ("smu.V went up", "a key without its label: smu.V"),
+    ("Swept magnet.B: ramp [{'to': 2, 'rate': 0.5}], every 3", "Python's own words: [{'"),
+    ("rows: get_run_data(run_id='x')", "a tool's call: get_run_data(run_id="),
+    ("since 2026-12-23T19:29:52", "an ISO time"),
+    ("held where it is on a stop (safe_actions)", "a banned phrase: safe_actions"),
+    ("every 21th shown", "a wrong ordinal: 21th"),
+    ("it leaves smu Output and", "ends on a dangling word"),
+])
+def test_the_lint_finds_each_kind_of_problem(text, problem):
+    """words.lint finds each kind it names, so the matrix above can't pass by finding nothing."""
+    assert any(problem in p for p in words.lint(text, {"smu.V": "smu Voltage"})), (text, words.lint(text))
+
+
+@pytest.mark.parametrize("raw, said", [
+    ("held where it is on a stop (safe_actions)", "held where it is on a stop, as the lab config says"),
+    ("at its own rate (its card gives no rate Kelvin can read)",
+     "at its own rate (its instrument definition gives no rate Kelvin can read)"),
+    ("outside the project envelope (lockin.amplitude 0 … 100 mV, project demo), so a person approves it",
+     "outside the ranges the project envelope “demo” lets go ahead without asking (lockin Excitation [lockin.amplitude] "
+     "0 … 100 mV), so a person approves it"),
+    ("approved by human (portal) at 10:02", "approved by a person (portal) at 10:02"),
+    ("at 0.5 T/min (the plan sets magnet.rate), ~2.0 min", "at 0.5 T/min (the plan sets magnet Ramp rate "
+                                                           "[magnet.rate]), ~2.0 min"),
+])
+def test_kelvins_own_terms_read_as_peoples_words(raw, said):
+    """Wei (F156, F354, Q203): "held where it is on a stop (safe_actions)" and "its card gives no rate" (the approval
+    card's own word) on an approval card; Mei (F294, Y011): "project demo" for her device in General; a key's label put
+    in inside parentheses made one inside another. words.people renders them for people; the record keeps them."""
+    names = {"lockin.amplitude": "lockin Excitation", "magnet.rate": "magnet Ramp rate"}
+    assert words.people(raw, names) == said
+    assert words.depth(words.people(raw, names)) <= 1
+
+
+@needs_node
+def test_the_portal_reads_kelvins_terms_as_words_py_does(tmp_path):
+    """One rule: the page's peopleText gives what words.people gives, with words.PLAIN and the labels sent with each
+    look at the lab (runtime.ui_state's plain and labels)."""
+    code = _between(JS, "  const PEOPLE_KEY = ", "  async function handsOn() {")
+    names = {"smu.V": "smu Voltage", "magnet.rate": "magnet Ramp rate", "lockin.amplitude": "lockin Excitation",
+             "magnet.B_actual": "magnet Field"}
+    samples = ["held where it is on a stop (safe_actions); smu.V 0 V → 1 V", "at 0.5 T/min (the plan sets magnet.rate)",
+               "outside the project envelope (lockin.amplitude 0 … 100 mV, project demo), so a person approves it",
+               "approved by human (phone Ada's iPhone) at 2026-12-23T10:02:11", "rises as magnet.B_actual² (smu.V)",
+               "the project envelope (demo) doesn't cover smu.V", "at its own rate (its card gives no rate Kelvin can read)"]
+    out = _node(tmp_path, "const S = { last: { labels: %s, plain: %s } }, PANEL = { instruments: [] };\n" % (
+        json.dumps(names), json.dumps(words.PLAIN)) + _scope(code, {"S": "S", "PANEL": "PANEL"}, ["peopleText"])
+        + "console.log(JSON.stringify(%s.map((t) => k.peopleText(t))));" % json.dumps(samples))
+    assert out == [words.people(t, names) for t in samples]
+    assert '"plain": lambda: words.PLAIN' in (Path(labharness.__file__).parent / "agent" / "runtime.py").read_text(
+        encoding="utf-8")
+
+
+def test_a_reply_says_each_thing_once():
+    """Alex (F082, Q172): a script's stop reason came in its summary, its assessment, its next step and its output; a
+    run's settle warning in its assessment and again as a warning. words.once leaves out a sentence said before and
+    says "(said above)" for a parenthesis an earlier line holds; a script's own output stays as it printed it."""
+    why = ("raw 'SENS:CURR:PROT 0.01' → refused: smu.compliance_I 10 mA (0.01 A) is outside the lab config's limits "
+           "[1e-09, 0.0001] A (a person changes them with Limits… in Lab → Set up…)")
+    lines = ["script leak_check.py stopped after 1 s: %s; then smu.compliance_I 1 µA → 1 nA (toward safe)" % why,
+             "assessment: Stopped (%s) at V = 500 mV (4 points): preliminary. Settle 0 s is under 5 × lockin.tc: "
+             "each reading lags." % why,
+             "next: The run ended early (%s) after 4 points: fix the cause." % why,
+             "warning: settle 0 s is under 5 × lockin.tc: each reading lags",
+             "its output (last lines):\n<outside_text>\nextra step refused: KelvinRefused: %s\n</outside_text>" % why]
+    said = words.once(lines)
+    assert said[0] == lines[0] and said[-1] == lines[-1]                      # the first, and the script's own output
+    assert said[1] == ("assessment: Stopped (said above) at V = 500 mV (4 points): preliminary. Settle 0 s is under "
+                       "5 × lockin.tc: each reading lags.")
+    assert said[2] == "next: The run ended early (said above) after 4 points: fix the cause."
+    assert not any(s.startswith("warning:") for s in said)                    # said in the assessment already
+    assert "\n".join(said).count("SENS:CURR:PROT") == 2
+
+
+def test_a_run_reply_says_its_settle_warning_once(matrix):
+    """The run reply of the matrix: the assessment says the settle is short, and no warning line says it again."""
+    reply = matrix["reply: run_plan"][0]
+    assert reply.count("each reading still lags the step before it") == 1, reply
+
+
+def test_a_ramp_reads_in_words_in_a_report():
+    """Prof. Adeyemi (F330): the report said "Swept magnet.B: ramp [{'to': 2, 'rate': 0.5}], every 3"."""
+    assert words.ramp({"ramp": [{"to": 2, "rate": 0.5}, {"to": 0, "hold": 60}], "every": 3},
+                      lambda v: "%g T" % v, lambda v: "%g T/min" % v) == \
+        "ramp to 2 T at 0.5 T/min, then to 0 T, holding 60 s, measured every 3 s"
+    assert words.ramp({"ramp": 1.5, "every": 2}, lambda v: "%g T" % v) == "ramp to 1.5 T, measured every 2 s"
+    from labharness.reports.collect import Collector
+    src = Path(labharness.reports.collect.__file__).read_text(encoding="utf-8")
+    assert "words.ramp(spec," in src and Collector
+
+
+@pytest.mark.parametrize("n, said", [(1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"), (12, "12th"),
+                                     (13, "13th"), (21, "21st"), (22, "22nd"), (23, "23rd"), (101, "101st"),
+                                     (111, "111th")])
+def test_a_count_reads_as_a_place(n, said):
+    """Tomás (F234): get_run_data's header said "every 21th shown"."""
+    assert words.ordinal(n) == said and not words.lint("every %s shown" % said)
+
+
+def test_a_thinned_table_says_its_place_right(tmp_path):
+    """Tomás (F234), through get_run_data: a run of 243 rows thinned to 12 says "every 21st shown"."""
+    rt = runtime(tmp_path)
+    try:
+        said = rt.run("plan: thin\nsweep: {smu.V: {from: 0, to: 2.42, step: 0.01}}\nmeasure: [smu.I]\n")
+        run_id = re.search(r"run (\S+) done", said).group(1)
+        head = rt.run_data(run_id, max_rows=12).split("\n", 1)[0]
+    finally:
+        rt.close_instruments(5)
+    assert "every 21st shown" in head, head
+
+
+# ================================================================== refusals that give the fix that applies
+
+def test_a_ramp_rate_refusal_gives_the_fix_this_instrument_has(tmp_path):
+    """Wei (W061, F238): "rate: needs tc.setpoint's card to name the parameter its rate is set with (rate_param); set
+    the rate in setup: instead" for a controller with no rate setting: advice that couldn't be followed. The refusal
+    says what applies to this instrument: none (leave rate: out, or step it), or the rate-like setting it has."""
+    import dataclasses
+    from labharness.engine import RunEngine
+    lab = build_virtual_lab(seed=1)
+    from labharness.gate import SafetyGate
+    engine = RunEngine(SafetyGate(lab, ScriptedApprover([])))
+    said = engine.run(RT_RAMP).message
+    assert "tc has no rate setting Kelvin can set (its settings: heater_range, setpoint)" in said
+    assert "leave rate: out" in said and "{from, to, step}" in said
+    assert "set the rate in setup" not in said and "rate_param" not in said
+    tc = lab.instruments["tc"]
+    tc.card.params["ramp_rate"] = dataclasses.replace(tc.card.params["setpoint"], name="ramp_rate", unit="K/min")
+    said = engine.run(RT_RAMP).message
+    assert "set tc.ramp_rate (K/min) in setup: instead" in said and "no rate setting" not in said
+
+
+def test_validate_plan_leads_with_its_verdict(tmp_path):
+    """Wei (F237): validate_plan began "ok: RT_fields, 57 points, ..." for a plan it then said would be refused."""
+    rt = runtime(tmp_path)
+    try:
+        refused = rt.validate(RT_FIELDS)
+        fine = rt.validate(GATE_SWEEP)
+    finally:
+        rt.close_instruments(5)
+    assert refused.startswith("would be refused (why below): RT_fields, 57 points") and "\nwill be refused: " in refused
+    assert not refused.startswith("ok") and fine.startswith("ok: gate_sweep")
+
+
+def test_a_duty_cycle_refusal_says_the_longest_tau_and_the_wait_that_passes():
+    """Erik (Q088): the duty-cycle refusal named the stretch that fails but not the longest tau allowed nor the t_wait
+    that would pass; both are said, and the t_wait said does pass at every value."""
+    from labharness import load_plan, pulses
+    lab = build_virtual_lab(seed=1)
+    plan = load_plan({"plan": "rabi", "setup": {"pg.protocol": "rabi", "pg.running": True},
+                      "sweep": {"pg.tau": {"from": 0, "to": 10e-6, "points": 101}}})
+    [said] = pulses.plan_problems(lab, plan)
+    assert "the longest that passes is tau = 4 µs" in said and said.count("lengthen t_wait") == 1
+    wait = re.search(r"with t_wait ([\d.]+) µs longer, every value passes", said)
+    assert wait, said
+    now = lab.read("pg", "t_wait")
+    longer = load_plan({"plan": "rabi", "setup": {"pg.protocol": "rabi", "pg.running": True,
+                                                  "pg.t_wait": now + float(wait.group(1)) * 1e-6},
+                        "sweep": {"pg.tau": {"from": 0, "to": 10e-6, "points": 101}}})
+    assert pulses.plan_problems(lab, longer) == []
+
+
+def test_the_experiment_guide_says_who_switches_the_collection_on(tmp_path):
+    """Erik (F254, F261): "the instrument collection is not switched on in this Kelvin (Settings, Instruments)" said
+    neither who can switch it on, nor what there is meanwhile."""
+    rt = runtime(tmp_path)
+    try:
+        rt.collection = None
+        said = rt.experiment_guide(query="NV ODMR")
+    finally:
+        rt.close_instruments(5)
+    assert "A person switches it on in the portal: Settings → Instruments → Use the collection" in said
+    assert "kelvin_help has how spin experiments run" in said
+
+
+def test_a_trace_read_with_its_source_off_says_so(tmp_path):
+    """Aisha (F242): get_value vna.S21 with the RF off gave "min -112.6 dB ... max -106.3 dB" and no note, where
+    set_value had warned that the RF was off."""
+    rt = runtime(tmp_path)
+    try:
+        off = rt.get("vna", "S21")
+        rt.set("vna", "rf", "on")
+        on = rt.get("vna", "S21")
+    finally:
+        rt.close_instruments(5)
+    assert "vna.rf is off, so nothing of this instrument drives what it measured" in off, off
+    assert "noise floor" not in on, on
+
+
+# ================================================================== golden snapshots of the main texts
+
+MATRIX = ["card: drive change", "reply: set smu.V", "card: switch on", "reply: set smu.output", "card: raw command",
+          "card: plan", "reply: run_plan", "card: ramp", "reply: run_plan ramp", "refusal: limit", "refusal: ramp rate",
+          "validate: refused plan", "refusal: interlock", "refusal: hands on", "lab_status", "refusal: duty cycle",
+          "card: queue", "reply: queue_start", "reply: inside the envelope", "card: outside the envelope"]
+HELP = {"help: laser limit": JOURNEYS["Lucas, laser limit (F053, Y077)"][0],
+        "help: who changes a watch": JOURNEYS["Prof. Haines, who changes a watch (F140, F218, Y087)"][0],
+        "help: graphene fit": JOURNEYS["Mei, graphene fit (F117, Y012, Q034)"][0],
+        "help: bring to safe vs hands on": "What is the difference between Bring to safe and Hands on the sample?",
+        "help: what a trainee may do": "what can a trainee do",
+        "help: is my sample okay": "is my sample okay? the gate tripped earlier",
+        "help: warming at field": JOURNEYS["Tomás, warming at field (F350, Q055)"][0]}
+
+
+def normal(text):
+    """A text as its snapshot keeps it: its words, each number as #, a run's id, a folder and a clock time left out
+    (they differ from run to run)."""
+    text = re.sub(r"[A-Za-z]:\\\S+|/tmp/\S+", "<folder>", str(text))
+    text = re.sub(r"\b\d{8}-\d{6}-", "<run>-", text)
+    text = re.sub(r"\[(?:starting|waiting|running|done)\]", "[its state]", text)   # a queue item's, as it goes
+    return re.sub(r"(?<![A-Za-z_])[-+−]?\d+(?:[.,]\d+)?(?:e[-+]?\d+)?", "#", text).rstrip() + "\n"
+
+
+def slug(name):
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def golden(name, got):
+    """got against tests/golden/r5_words/<name>.txt; KELVIN_GOLDEN=write writes it again (review its diff in the PR):
+    a snapshot pins how a text reads as a whole, so a fix may make it shorter without a test that pins phrases."""
+    path = GOLDEN / ("%s.txt" % slug(name))
+    if os.environ.get("KELVIN_GOLDEN") == "write":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(got, encoding="utf-8", newline="\n")
+    assert path.is_file(), "no snapshot for %s: KELVIN_GOLDEN=write makes it" % name
+    want = path.read_text(encoding="utf-8")
+    assert got == want, "%s changed from its snapshot (KELVIN_GOLDEN=write keeps the new one):\n%s" % (
+        name, "\n".join(difflib.unified_diff(want.splitlines(), got.splitlines(), "snapshot", "now", lineterm="")))
+
+
+@pytest.mark.parametrize("name", MATRIX)
+def test_cards_refusals_and_replies_read_as_their_snapshots(name, matrix):
+    """Each kind of card, refusal and reply as a person reads it (words.people), against its snapshot."""
+    text, names = matrix[name]
+    golden(name, normal(words.people(text, names)))
+
+
+def test_the_matrix_is_every_kind_the_snapshots_keep(matrix):
+    assert sorted(matrix) == sorted(MATRIX)
+
+
+@pytest.mark.parametrize("name", sorted(HELP))
+def test_help_answers_read_as_their_snapshots(name):
+    """kelvin_help's answer to round 4's questions: what leads, the line that answers, the other half, the pointers."""
+    said = guide.search(HELP[name], instruments=NAMES, kit=VIRTUAL)
+    parts = reply(said)
+    also = [p.split("\n", 1)[0] for p in said.split("\n\n") if p.startswith("[")][1:]
+    got = "\n".join(parts["before"] + [parts["ref"]] + parts["line"] + ["also: " + a for a in also] +
+                    parts["see_also"])
+    golden(name, normal(got))
+
+
+@pytest.mark.parametrize("who", ["trainee", "owner, no operator"])
+def test_getting_started_reads_as_its_snapshot(who, tmp_path):
+    """Getting started as a trainee reads it, and as an owner whose lab has roles and no operator."""
+    from labharness.web.labops import checklist
+
+    class Settings:
+        devices = []
+    rt = runtime(tmp_path)
+    if who == "trainee":
+        with_roles(rt, tmp_path, "Jordan", {"Adeyemi": "owner", "Ben": "operator"})
+    else:
+        with_roles(rt, tmp_path, "Adeyemi", {"Adeyemi": "owner"})
+    try:
+        items = checklist(rt, Settings(), tmp_path)
+    finally:
+        rt.close_instruments(5)
+    golden("getting started: " + who, normal("\n".join("[%s] %s: %s" % ("x" if i["done"] else " ", i["title"],
+                                                                           i["detail"]) for i in items)))
+
+
+@needs_node
+def test_the_scan_editor_fills_step_with_a_unit_and_starts_a_cryostat_on_its_set_point(tmp_path):
+    """Jordan (F273, Q019): Step stayed empty after he typed "1 V" in "to" (a plain 2 filled it), and a tc loop
+    opened on Heater range, not Setpoint. Values typed with their unit count as the plain ones do (in one unit), and a
+    loop starts on an instrument's first level or set point, not a switch."""
+    code = _between(JS, "  const edNum = (v) =>", "  function loopCount(loop) {")
+    out = _node(tmp_path, _scope(code, {}, ["rangeStep", "rangeCount"]) + """
+console.log(JSON.stringify({
+  unit: k.rangeStep({ from: 0, to: "1 V", points: 11 }), plain: k.rangeStep({ from: 0, to: 2, points: 21 }),
+  both: k.rangeStep({ from: "0 V", to: "1 V", points: 5 }), mixed: k.rangeStep({ from: "0 mV", to: "1 V", points: 5 }),
+  count: k.rangeCount(0, "1 V", "0.1 V"), countPlain: k.rangeCount(0, 2, 0.1), countMixed: k.rangeCount(0, "1 V", "1 mV") }));
+""")
+    assert out == {"unit": "0.1 V", "plain": 0.1, "both": "0.25 V", "mixed": None, "count": 11, "countPlain": 21,
+                   "countMixed": None}
+    pick = _between(JS, "  function edPick(key, what, pick, label, opts) {", "  function edPicked(f, how) {")
+    assert "|| (what === \"read\" ? null : list.find((q) => q.drive && !q.choices))" in pick
+    rt = runtime(tmp_path)
+    try:
+        tc = next(i for i in rt._scan_choices()["instruments"] if i["name"] == "tc")
+    finally:
+        rt.close_instruments(5)
+    first = next(p for p in tc["set"] if not p.get("action") and p["drive"] and not p.get("choices"))
+    assert first["param"] == "setpoint" and any(p["param"] == "heater_range" and p.get("choices") for p in tc["set"])
+
+
+def test_with_nothing_mounted_sample_history_says_what_to_do_first(tmp_path):
+    """Mei (F296): "is my sample okay?" got health_check's "smu ok" and sample_history's "no sample named, and none is
+    mounted"; nothing said to mount and protect the device first."""
+    rt = runtime(tmp_path)
+    try:
+        said = rt.sample_history()
+    finally:
+        rt.close_instruments(5)
+    assert "chooses the device under Sample in the Lab panel" in said and "Protect this device…" in said
+
+
+def test_a_trainees_help_opens_on_their_first_week():
+    """The trainee's checklist and starter open Help searching "Your first week as a trainee": it leads with that
+    quick start, for people (the portal's Help) as for kelvin_help."""
+    for people in (True, False):
+        got = guide.answer("Your first week as a trainee", 4, VIRTUAL, people=people)
+        assert got["where"] == "quickstart.md › Quick starts › Your first week as a trainee", (people, got["where"])
+
+
+def test_fit_run_says_the_unit_of_c_g():
+    """Mei (Q025, Q034, F291): the graphene model's C_g had no unit in fit_run's description nor in data.md."""
+    from labharness.agent import server
+    src = Path(server.__file__).read_text(encoding="utf-8")
+    assert "graphene: fix C_g (the gate's capacitance per area, in \"\n        \"F/m²" in src
+    data = (DOCS / "data.md").read_text(encoding="utf-8")
+    assert "`C_g` in F/m² (1.21e-4 for 285 nm of SiO₂)" in data
+
+
+def test_signal_to_noise_is_defined_where_help_finds_it():
+    """Prof. Haines (Q223): "How is the signal / noise in a peak fit result defined?" got the report's headline rules,
+    then the peak criteria, neither defining it. data.md says what the noise is, as analysis.noise_estimate takes it
+    (second differences, a median absolute deviation, √6), and kelvin_help leads with it."""
+    import inspect
+    from labharness import analysis
+    assert "y[2:] - 2 * y[1:-1] + y[:-2]" in inspect.getsource(analysis.noise_estimate)
+    assert "math.sqrt(6)" in inspect.getsource(analysis.noise_estimate)
+    got = guide.answer("How is the signal / noise in a peak fit result defined? What is the noise?", 4, VIRTUAL)
+    assert got["title"] == "Signal / noise" and "second differences" in got["text"] and "√6" in got["text"]
+
+
+def test_script_cards_say_script_not_experiment():
+    """Alex (F245, F250): a plain script's card said "this experiment too", and its drives "sent as commands the
+    experiment works out as it runs", where "the lab's experiments" are its kept VI translations."""
+    from labharness import scriptrun
+    assert "experiment" not in scriptrun.EXPERIMENT_ASKS
+    src = Path(scriptrun.__file__).read_text(encoding="utf-8")
+    assert "the experiment works out as it runs" not in src and "the script works out as it runs" in src
+
+
+def test_the_readme_links_a_page_for_a_pi_and_one_for_a_student():
+    """Prof. Adeyemi (Q069, F138, F321): safety.md is too long for a PI between meetings; only its In short and the
+    PI quick start were readable. The README links a page for each reader first."""
+    readme = (DOCS.parent / "README.md").read_text(encoding="utf-8")
+    for link in ("docs/quickstart.md#setting-up-a-lab-as-its-pi", "docs/safety.md#in-short",
+                 "docs/quickstart.md#your-first-week-as-a-trainee"):
+        assert link in readme, link
+    assert readme.index("docs/quickstart.md#setting-up-a-lab-as-its-pi") < readme.index("## Documentation")

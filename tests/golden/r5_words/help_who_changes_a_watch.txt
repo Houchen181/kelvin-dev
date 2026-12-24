@@ -1,0 +1,5 @@
+describe_instrument (for each of tc, laser) gives this lab's own rules for them: its limits, guards and interlocks, the lab watches that act on them, and each drive's auto range or auto: never (lab_config has them as written); Kelvin's documentation, below, says how such rules work.
+[safety.md › Safety › The rules › Lab roles]
+- [safety.md › Safety › The rules › The lab owner's PIN] — Everyone at the computer is equal, unless the lab sets an owner's PIN (Settings →…
+- [safety.md › Safety › Watches and notifications] Light left on with nothing happening goes to safe
+- [data.md › Plans, data and reports › Your data] Where a run came from, and who did what

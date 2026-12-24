@@ -1,0 +1,3 @@
+describe_instrument (for each of tc, magnet) gives this lab's own rules for them: its limits, guards and interlocks, the lab watches that act on them, and each drive's auto range or auto: never (lab_config has them as written); Kelvin's documentation, below, says how such rules work.
+[safety.md › Safety › The rules] Interlocks are enforced, not only checked
+- [safety.md › Safety › Why these rules › One place for a drive. A plan once warmed the sample to # K while the field read # T on its way down] — One place for a drive.

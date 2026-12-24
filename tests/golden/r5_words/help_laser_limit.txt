@@ -1,0 +1,2 @@
+describe_instrument laser gives this lab's own rules for laser: its limits, guards and interlocks, the lab watches that act on it, and each drive's auto range or auto: never (lab_config has them as written); Kelvin's documentation, below, says how such rules work.
+[safety.md › Safety › The rules › The lab owner's PIN]

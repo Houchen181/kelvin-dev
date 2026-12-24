@@ -13,6 +13,7 @@ from ..agent.approval import actor_text, asked_by, done_by   # who did it, in wo
 from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said, follows_reading, place_in
 from ..rundata import planned_of, readings   # a run's planned points as its card and list_runs read them too
+from .. import words
 from ..units import range_ends, range_text
 from . import numbers
 from .chart import FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, warned
@@ -364,6 +365,12 @@ class Collector:
                                                 self._show(key, spec["to"], True),
                                                 (", step %s" % self._show(key, spec["step"], True)) if spec.get("step")
                                                 else (", %s points" % step if step else "")))
+            elif "ramp" in spec:   # in words, never Python's list ([{'to': 2, 'rate': 0.5}]: Prof. Adeyemi, F330)
+                spec_of = self._spec(str(key))
+                rate = "%s.%s" % (str(key).split(".", 1)[0], spec_of.rate_param) if spec_of is not None and \
+                    getattr(spec_of, "rate_param", None) else ""
+                out.append("%s: %s" % (key, words.ramp(spec, lambda v, k=str(key): self._show(k, v, True),
+                                                       (lambda v: self._show(rate, v, True)) if rate else str)))
             else:
                 out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items() if kv[0] != "with")))
             for moved, own in (spec["with"].items() if isinstance(spec.get("with"), dict) else ()):

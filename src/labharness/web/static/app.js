@@ -2367,14 +2367,21 @@
     }
     return names;
   }
+  // Kelvin's own terms in people's words, before the labels (words.PLAIN, sent with them: "held where it is on a stop
+  // (safe_actions)" read as config, Wei F156); a key inside parentheses goes in brackets, never one ( inside another
+  const peoplePlain = () => (S.last && Array.isArray(S.last.plain) ? S.last.plain : []);
   function peopleText(text, seen) {
     const names = peopleNames(), said = seen || new Set();
-    return String(text == null ? "" : text).replace(PEOPLE_KEY, (m, before, k) => {
+    let t = String(text == null ? "" : text);
+    for (const [p, r] of peoplePlain()) { try { t = t.replace(new RegExp(p, "g"), r); } catch (e) { /* as written */ } }
+    return t.replace(PEOPLE_KEY, (m, before, k, at, whole) => {
       const name = Object.prototype.hasOwnProperty.call(names, k) ? names[k] : "";
       if (!name) return m;
       if (said.has(k)) return before + name;
       said.add(k);
-      return before + name + " (" + k + ")";
+      const ahead = whole.slice(0, at + before.length);
+      const inside = (ahead.match(/\(/g) || []).length > (ahead.match(/\)/g) || []).length;
+      return before + name + (inside ? " [" + k + "]" : " (" + k + ")");
     }).replace(PEOPLE_ISO, "$1");
   }
   async function handsOn() {   // at once, also while Kelvin works: it stops that work (no dialog on the stop path)

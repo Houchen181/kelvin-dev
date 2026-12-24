@@ -1,0 +1,4 @@
+[x] You are a trainee here: Yours: reading, measuring, runs that need no yes, Stop, Decline and Hands on the sample. An operator's or the owner's: limits, the lab config, auto mode and a device's protection.
+[x] Who confirms your yes: When you approve a card, Ben (operator) or Adeyemi (owner) confirms it there, with their password (the owner also with the lab owner's PIN).
+[ ] Your device, mounted and protected: Nothing mounted: choose your device under Sample in the Lab panel.
+[ ] Your first week as a trainee: A short walk-through in Help: what is yours, what needs whom, a first look that drives nothing.

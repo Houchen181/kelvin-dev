@@ -3448,7 +3448,7 @@ class LabRuntime:
                 % " and ".join(made)) if made else ""))
         if report.run_id and report.rows:
             lines.append("rows: get_run_data(run_id=%r)" % report.run_id)
-        return "\n".join(lines), report
+        return "\n".join(words.once(lines)), report   # each thing said once (Alex, F082)
 
     # ------------------------------------------------------------------ recipes (recipes.py)
 
@@ -4350,7 +4350,8 @@ class LabRuntime:
         from ..samples import SampleBook, describe, thermal_cycles
         dev_id, name = self._chain_device(sample)
         if not name:
-            return "no sample named, and none is mounted"
+            return ("no sample named, and none is mounted: a person chooses the device under Sample in the Lab panel, "
+                    "then Protect this device… gives its gates their limits")   # what to do first (Mei, F296)
         book = SampleBook(self.data_dir)
         _, s = book.find(dev_id, name)
         if s and s.get("project") and not self.may_see({"project": s["project"]}):
@@ -8497,7 +8498,7 @@ class LabRuntime:
         if shown[-1] != picked[-1]:
             shown.append(picked[-1])
         head = "%s: %d rows%s%s" % (run_id, table.n, "; %d where %s" % (len(picked), where) if where else "",
-                                    "" if step == 1 else ", every %dth shown" % step)
+                                    "" if step == 1 else ", every %s shown" % words.ordinal(step))
         return "\n".join([head, ",".join(cols)] + [",".join(table.cell(c, i) for c in cols) for i in shown])
 
     @staticmethod
@@ -8566,7 +8567,7 @@ class LabRuntime:
         if shown and shown[-1] != n - 1:
             shown.append(n - 1)
         if step > 1:
-            lines.append("every %dth value shown" % step)
+            lines.append("every %s value shown" % words.ordinal(step))
         head = "value" + (" [%s]" % q.unit if q.unit else "")
         if per_point:
             lines.append(",".join(["i"] + axes + [head]))
@@ -11759,7 +11760,7 @@ class LabRuntime:
             lines.append("rows: get_run_data(run_id=%r)" % report.run_id)
         if report.output:
             lines.append("its output (last lines):\n" + mark("\n".join(report.output)))
-        return "\n".join(lines), report
+        return "\n".join(words.once(lines)), report   # each thing said once, its output as it was (Alex, F082)
 
     def _saved_card(self, ref: str) -> Any:
         """A card Kelvin has, by its id (Kelvin's own, or one in ~/Kelvin/cards); None if there is none."""
@@ -15483,7 +15484,8 @@ class LabRuntime:
             "live": lambda: {k: v for k, v in (self.live_view(10 ** 9) or {}).items()
                              if k in ("run_id", "plan", "done", "total", "eta_s", "lab_eta_s", "status")} or None,
             "events": lambda: self.panel_events(self.latest_events()),
-            "labels": lambda: words.labels(self.lab), "restore_offer": self.restore_offer_view}
+            "labels": lambda: words.labels(self.lab), "plain": lambda: words.PLAIN,   # people's words: app.js peopleText
+            "restore_offer": self.restore_offer_view}
         state: Dict[str, Any] = {"lab": self.lab.config.name, "busy": self.busy, "status": status,
                                  "hands_on": self.hands, "approval_mode": "auto" if self.gate.auto else "ask",
                                  "lab_info": self.lab_info, "setup": self.setup_status, "survey": self.last_survey}
