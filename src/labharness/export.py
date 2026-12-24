@@ -161,7 +161,15 @@ class Table:
         meta = self.rec.meta
         out: List[Tuple[str, Any]] = [(k, meta.get(k)) for k in (
             "run_id", "plan", "status", "reason", "started", "finished", "points", "planned_points", "duration_s",
-            "lab", "simulated", "project_name", "device_name", "operator") if meta.get(k) not in (None, "")]
+            "lab", "simulated", "project_name", "device_name") if meta.get(k) not in (None, "")]
+        # who, in words by the one rule (provenance): an import's operator is not recorded and its importer named;
+        # the record's raw "import" and "agent" read as people in the run sheet (Ngozi, round 5, W042)
+        from .agent.approval import done_by
+        from .provenance import importer_of, operator_of
+        if meta.get("imported"):
+            out += [("operator", operator_of(meta)[0]), ("imported by", importer_of(meta))]
+        elif meta.get("operator"):
+            out.append(("started by", done_by(meta.get("operator"), meta.get("user"))))
         analysis = self.rec.analysis or {}
         if analysis.get("assessment"):
             out.append(("assessment", analysis["assessment"]))
