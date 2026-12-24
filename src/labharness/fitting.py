@@ -313,6 +313,10 @@ class Model:
     # what the fitted values and the knowns given say beyond the numbers: (warnings, notes), e.g. what Qi needs
     says: Optional[Callable[[Dict[str, float], Dict[str, float], str], Tuple[List[str], List[str]]]] = None
     hints: Dict[str, str] = field(default_factory=dict)      # what a value it needs is, with a typical one
+    # other places to start from beside guess, each tried, the best fit kept (fit): one start alone collapsed on a
+    # noisy trace (a resonator's circle read its delay 4 times off: "Ql = (1 ± 1e14)e21, A = 0", Priya, F129)
+    starts: Optional[Callable[[Any, Any], List[Dict[str, float]]]] = None
+    starts_said: str = ""                                    # what those starts are, said when one of them wins
 
 
 def _median(np: Any, a: Any) -> float:
@@ -744,6 +748,15 @@ def _damped_cosine() -> Model:
 
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
         out = [("period", 1 / v["f"], xu)] if v["f"] else []
+        kind = str(v.get("_kind") or "")
+        if xu == "s" and v["f"] and kind == "ramsey":
+            # a Ramsey fringe's frequency is the detuning, its envelope T2*: its turn is no π pulse (a "π time for
+            # Rabi" of 246 ns from a 2.4 MHz detuning, carried into a report, could go into the next sequence: Erik,
+            # W018)
+            return out + [("detuning (the fringe frequency)", v["f"], "Hz"),
+                          ("T2* (the envelope's 1/e time)", v["tau"], "s")]
+        if xu == "s" and v["f"] and kind not in ("", "rabi"):   # an echo, a T1, a written sequence: no pulse's turn
+            return out
         if xu == "s" and v["f"]:
             out.append(("half period", 0.5 / v["f"], "s"))
             lead = v.get("_y_first", v["y0"]) - v["y0"]   # the shortest pulse's level, from the midline
@@ -875,6 +888,87 @@ def _notch_guess(f: Any, z: Any) -> Dict[str, float]:
     return {"fr": fr, "Ql": ql, "Qc": qc, "phi": phi, "a": a, "alpha": alpha, "tau": tau}
 
 
+def _delay(np: Any, f: Any, h: Any) -> float:
+    """The cable delay tau that best lines up h (the points over the resonance's shape) as one phasor: the largest
+    |Σ h·exp(2πi f tau)|, by an FFT of h on an even grid of f padded eight times, so any delay is in reach (the
+    circle's spread, searched within 2/span of the ends' phase slope, missed it on a noisy trace)."""
+    n = f.size
+    span = float(f[-1] - f[0])
+    if n < 4 or not span > 0:
+        return 0.0
+    m = int(min(n, 4096))
+    grid = np.linspace(float(f[0]), float(f[-1]), m)
+    even = np.interp(grid, f, h.real) + 1j * np.interp(grid, f, h.imag)
+    k = 8 * m
+    power = np.abs(np.fft.ifft(even, k))
+    j = int(np.argmax(power))
+    step = span / (m - 1)
+    return (j if j <= k // 2 else j - k) / (k * step)
+
+
+def _line_center(np: Any, f: Any, p: Any) -> Tuple[float, float, float]:
+    """A resonance's line in |S21|² (p, against f): (its center, its FWHM from its area over its height, its height
+    over the edges' level). The area is a sum, which no single noise point cuts short as it did a half-power
+    crossing (a 600 kHz line read 7.5 kHz wide, Ql 5e5, on Priya's -40 dBm trace)."""
+    base, amp, c, _, _ = _peak(np, f, p)
+    step = _step(np, f)
+    area = float(np.sum(0.5 * (p[1:] + p[:-1] - 2 * base) * np.diff(f)))
+    span = float(f[-1] - f[0]) or 1.0
+    fwhm = 2 * area / (math.pi * amp) if amp else span / 10
+    return c, min(max(fwhm, 2 * step), span), amp
+
+
+def _shape_fit(np: Any, f: Any, w: Any, fr: float, fwhm: float, delay: bool) -> Dict[str, float]:
+    """The Lorentzian resonance 1/(1 + 2i Ql (f/fr - 1)) that best matches w (complex) with a delay (when asked) and
+    one complex amplitude: Ql among a few around fr/fwhm, the delay by _delay, the amplitude by least squares.
+    {Ql, tau, amp (complex)}."""
+    best: Optional[Tuple[float, float, float, complex]] = None
+    for k in (0.5, 0.7, 1.0, 1.4, 2.0):
+        ql = abs(fr) / max(fwhm * k, 1e-300)
+        shape = 1.0 / (1 + 2j * ql * (f / fr - 1))
+        h = w * np.conj(shape)
+        tau = _delay(np, f, h) if delay else 0.0
+        g = shape * np.exp(-2j * math.pi * (f - fr) * tau)
+        norm = float(np.vdot(g, g).real) or 1e-300
+        s = complex(np.vdot(g, w)) / norm
+        score = abs(s) ** 2 * norm
+        if best is None or score > best[0]:
+            best = (score, ql, tau, s)
+    assert best is not None
+    return {"Ql": best[1], "tau": best[2], "amp": best[3]}
+
+
+def _inline_line_start(f: Any, z: Any) -> List[Dict[str, float]]:
+    """A transmission resonator's start from its line itself (_line_center, _shape_fit): fr at the |S21|² peak, Ql
+    from its width, the delay and A·exp(i alpha) that best match the points to the resonance's shape."""
+    np = _np()
+    c, fwhm, _ = _line_center(np, f, np.abs(z) ** 2)
+    s = _shape_fit(np, f, z, c, fwhm, True)
+    return [{"fr": c, "Ql": s["Ql"], "A": abs(s["amp"]), "alpha": float(np.angle(s["amp"])), "tau": s["tau"]}]
+
+
+def _notch_line_start(f: Any, z: Any) -> List[Dict[str, float]]:
+    """A notch's start from its line: the environment's delay and a·exp(i alpha) from the points as they are (the dip
+    a small part of them), then the dip divided out of it, 1 - S21/environment = (Ql/|Qc|)·exp(i phi)/(1 + 2i Ql
+    (f/fr - 1)), matched as a transmission line is (_shape_fit) for fr, Ql, |Qc| and phi."""
+    np = _np()
+    tau = _delay(np, f, z)
+    turn = np.exp(-2j * math.pi * (f - float(np.median(f))) * tau)
+    env = complex(np.vdot(turn, z)) / (float(np.vdot(turn, turn).real) or 1e-300)
+    if not abs(env) > 0:
+        return []
+    w = 1 - z / (env * turn)
+    c, fwhm, _ = _line_center(np, f, np.abs(w) ** 2)
+    s = _shape_fit(np, f, w, c, fwhm, False)
+    depth = abs(s["amp"])
+    alpha = float(np.angle(env * np.exp(-2j * math.pi * (c - float(np.median(f))) * tau)))
+    return [{"fr": c, "Ql": s["Ql"], "Qc": s["Ql"] / max(depth, 1e-3), "phi": float(np.angle(s["amp"])),
+             "a": abs(env), "alpha": alpha, "tau": tau}]
+
+
+LINE_STARTS = "the line's own centre, width and delay"   # what the S21 models' starts are, when one wins
+
+
 HBAR = 1.054571817e-34
 KB = 1.380649e-23
 H_PLANCK = 6.62607015e-34
@@ -948,7 +1042,8 @@ def _resonator() -> Model:
                  "alpha drop out",
                  lower={"Ql": 0.0, "Qc": 0.0, "a": 0.0}, derived=_notch_derived, complex=True, must=("fr", "Ql"),
                  sizes=lambda f, z: {"tau": 0.01 / (2 * math.pi * (float(_np().ptp(f)) or 1.0)), "phi": 0.01,
-                                     "alpha": 0.01}, knowns=dict(DRIVE_KNOWNS), says=_notch_says)
+                                     "alpha": 0.01}, knowns=dict(DRIVE_KNOWNS), says=_notch_says,
+                 starts=_notch_line_start, starts_said=LINE_STARTS)
 
 
 def _resonator_magnitude() -> Model:
@@ -965,11 +1060,21 @@ def _resonator_magnitude() -> Model:
         depth = min(max(float(y[k]) / (a or 1.0), 0.0), 0.99)
         ql = c / max(w, 1e-300)
         return {"fr": c, "Ql": ql, "Qc": ql / max(1 - depth, 1e-3), "phi": 0.0, "a": a}
+
+    def starts(x: Any, y: Any) -> List[Dict[str, float]]:   # the dip's width from its area (_line_center)
+        np = _np()
+        c, fwhm, amp = _line_center(np, x, y * y)
+        edge = max(3, y.size // 10)
+        a = math.sqrt(max(_median(np, np.concatenate([y[:edge], y[-edge:]]) ** 2), 1e-300))
+        depth = math.sqrt(max(a * a + amp, 0.0)) / a
+        ql = c / max(fwhm, 1e-300)
+        return [{"fr": c, "Ql": ql, "Qc": ql / max(1 - depth, 1e-3), "phi": 0.0, "a": a}]
     m = _resonator()
     return Model("resonator", ("fr", "Ql", "Qc", "phi", "a"), f, "|S21| = " + m.formula.replace("·exp(i(alpha - 2π f "
                  "tau))", ""), guess, m.units, "a notch-type resonator from its |S21| alone (no phase given)",
                  lower={"Ql": 0.0, "Qc": 0.0, "a": 0.0}, derived=_notch_derived, sizes=lambda f, z: {"phi": 0.01},
-                 must=("fr", "Ql"), knowns=dict(DRIVE_KNOWNS), says=_notch_says)
+                 must=("fr", "Ql"), knowns=dict(DRIVE_KNOWNS), says=_notch_says, starts=starts,
+                 starts_said=LINE_STARTS)
 
 # ------------------------------------------------------------------ a transmission (inline) resonator
 
@@ -1035,7 +1140,8 @@ def _transmission_resonator() -> Model:
                  "attenuation too", lower={"Ql": 0.0, "A": 0.0}, derived=_inline_derived, complex=True,
                  must=("Ql", "fr"), sizes=lambda f, z: {"tau": 0.01 / (2 * math.pi * (float(_np().ptp(f)) or 1.0)),
                                                         "alpha": 0.01},
-                 knowns=dict(LINE_KNOWN, **DRIVE_KNOWNS), says=_inline_says)
+                 knowns=dict(LINE_KNOWN, **DRIVE_KNOWNS), says=_inline_says, starts=_inline_line_start,
+                 starts_said=LINE_STARTS)
 
 
 def _transmission_magnitude() -> Model:
@@ -1048,10 +1154,17 @@ def _transmission_magnitude() -> Model:
         np = _np()
         _, _, c, w, k = _peak(np, x, y * y)
         return {"fr": c, "Ql": c / max(w, 1e-300), "A": float(abs(y[k]))}
+
+    def starts(x: Any, y: Any) -> List[Dict[str, float]]:   # the peak's width from its area (_line_center)
+        np = _np()
+        c, fwhm, amp = _line_center(np, x, y * y)
+        edge = max(3, y.size // 10)
+        base = _median(np, np.concatenate([y[:edge], y[-edge:]]) ** 2)
+        return [{"fr": c, "Ql": c / max(fwhm, 1e-300), "A": math.sqrt(max(base + amp, 1e-300))}]
     return Model("transmission_resonator", ("fr", "Ql", "A"), f, "|S21| = A / |1 + 2i Ql (f/fr - 1)|", guess,
                  _inline_units, "a transmission (inline) resonator from its |S21| alone (no phase given)",
                  lower={"Ql": 0.0, "A": 0.0}, derived=_inline_derived, must=("Ql", "fr"),
-                 knowns=dict(LINE_KNOWN, **DRIVE_KNOWNS), says=_inline_says)
+                 knowns=dict(LINE_KNOWN, **DRIVE_KNOWNS), says=_inline_says, starts=starts, starts_said=LINE_STARTS)
 
 
 # a resonator's S21: (the model with its phase, the model on |S21| alone), the one place every caller picks it from
@@ -1421,10 +1534,14 @@ def _as_float(v: Any) -> Optional[float]:
 def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[str, Any]] = None,
         fix: Optional[Dict[str, Any]] = None, bounds: Optional[Dict[str, Any]] = None,
         extra: Optional[Dict[str, Any]] = None, x_unit: Optional[str] = "", y_unit: Optional[str] = "",
-        deadline: Optional[float] = None, power: bool = False) -> Dict[str, Any]:
+        deadline: Optional[float] = None, power: bool = False, kind: str = "",
+        extra_units: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Fit model to the points (x, y), y complex for a complex model; sigma: each point's one-sigma error (or one
     number for all). start: starting values; fix: values held; bounds: {name: [low, high]}. power: y is a line's
-    linear power (a trace in dB, 10^(dB/10)), which is never below zero. Returns the result (fit_text writes it out):
+    linear power (a trace in dB, 10^(dB/10)), which is never below zero. kind: the experiment the points are of (rabi,
+    ramsey, hahn_echo, t1: analysis_recipes' types), which names what a model's numbers are (an oscillation's turn is a
+    π time only in a Rabi). extra_units: the units of the run's columns an expression model reads (the x column by
+    its own name too), for its parameters' units (units.model_units). Returns the result (fit_text writes it out):
     values, errors, covariance, chi-squared, residuals and what to look out for. x_unit or y_unit None: its unit can't
     be told (an expression of hand-converted numbers), so nothing gets a unit from it, never the model's own: the hall
     model's "" is ohms, and a y in 10⁴ mV read R_H 1000 times off in Ω/T (Ngozi, W046)."""
@@ -1532,11 +1649,27 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     sizes = model.sizes(xs, y) if model.sizes else {}
     named_units = _told(model.units(ux, uy)) if model.name != "expression" else {}
     places = [j for j, k in enumerate(model.params) if k in LOCATIONS] if model.name != "expression" else []
-    scale = []
-    for j, (k, v) in enumerate(zip(model.params, p0)):
-        u = named_units.get(k)
-        scale.append(sizes.get(k) or (span_x if j in places else abs(v)) or (
-            span_x if u and u == x_unit else span_y if u and u == y_unit else 1.0))
+
+    def scale_of(q: Sequence[float]) -> List[float]:
+        out_ = []
+        for j, (k, v) in enumerate(zip(model.params, q)):
+            u = named_units.get(k)
+            out_.append(sizes.get(k) or (span_x if j in places else abs(v)) or (
+                span_x if u and u == x_unit else span_y if u and u == y_unit else 1.0))
+        return out_
+    scale = scale_of(p0)
+    # the model's other starts (Model.starts), each in place of the guess where neither start nor fix gives a value
+    tries = [p0]
+    if model.starts is not None and any(k not in held and k not in start for k in model.params):
+        try:
+            alts = model.starts(xs, y) or []
+        except (FitError, ValueError, ArithmeticError, IndexError, np.linalg.LinAlgError):
+            alts = []   # the guess alone, as before
+        for alt in alts:
+            q = [p0[j] if k in held or k in start or _as_float(alt.get(k)) is None else float(alt[k])
+                 for j, k in enumerate(model.params)]
+            if q != p0:
+                tries.append(q)
     free = [model.params.index(k) for k in free_names]
 
     def values(p: Any) -> Dict[str, Any]:
@@ -1556,21 +1689,41 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
             return np.concatenate([np.real(r), np.imag(r)])
         return np.broadcast_to(r, (n,)) if np.ndim(r) == 0 else r
 
-    try:
-        sol = least_squares(resid, p0, free, lower, upper, scale, deadline=deadline, places=places)
-    except ArithmeticError as e:   # a model's own arithmetic past what a float holds: no fit, said as one
-        raise FitError("the model can't be worked out near these parameters (%s)" % e)
+    sol: Optional[Solution] = None
+    won = 0
+    for t, q0 in enumerate(tries):
+        try:
+            got = least_squares(resid, q0, free, lower, upper, scale if t == 0 else scale_of(q0), deadline=deadline,
+                                places=places)
+        except (ArithmeticError, FitError):   # another start may do: the guess's own error is said below if none does
+            continue
+        # the best of the starts: one that converged with every parameter told apart before one that didn't, then
+        # the lower chi-squared
+        rank = (not (got.converged and got.rank >= len(free)), got.cost)
+        if sol is None or rank < (not (sol.converged and sol.rank >= len(free)), sol.cost):
+            sol, won = got, t
+    if sol is None:   # every start failed: the guess's own error, as before
+        try:
+            sol = least_squares(resid, p0, free, lower, upper, scale, deadline=deadline, places=places)
+        except ArithmeticError as e:   # a model's own arithmetic past what a float holds: no fit, said as one
+            raise FitError("the model can't be worked out near these parameters (%s)" % e)
+    if won:
+        scale = scale_of(tries[won])
     p = sol.p
     m = 2 * n if model.complex else n
     dof = max(1, m - len(free))
     chi2 = sol.cost
     red = chi2 / dof
-    cov = sol.cov * (1.0 if sig is not None else red)
-    errs = np.full(k_all, np.nan)
-    errs[free] = np.sqrt(np.clip(np.diag(cov), 0, None)) if len(free) else []
     fitted = np.asarray(evaluate(p))
     fitted = np.broadcast_to(fitted, y.shape) if np.ndim(fitted) == 0 else fitted
     res = y - fitted
+    # residuals that follow one another are fewer independent points than they look: the errors count them so
+    # (_misfit_scale), never as if the model were right (Ql 6679 ± 45 on a line it visibly missed: Priya, F147)
+    misfit = _misfit_scale(np, res)
+    stat = sol.cov * (1.0 if sig is not None else red)   # the statistics alone, for what the model itself allows
+    cov = stat * misfit[0] ** 2
+    errs = np.full(k_all, np.nan)
+    errs[free] = np.sqrt(np.clip(np.diag(cov), 0, None)) if len(free) else []
     plain = np.abs(res) ** 2 if model.complex else res ** 2
     yy = np.abs(y - y.mean()) ** 2 if model.complex else (y - y.mean()) ** 2
     r2 = 1 - float(plain.sum()) / (float(yy.sum()) or 1e-300)
@@ -1586,9 +1739,11 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
                 formula = re.sub(r"(?<![\w.])%s(?![\w(])" % re.escape(k), "(%r)" % float(v), formula)
         xs_unit, ys_unit = None if "x" in untold else x_unit or None, None if "y" in untold else y_unit or None
         try:   # each parameter's unit as the whole form fixes it (a held one's too), then the free ones' with the held
-            units = model_units(model.formula, model.params, xs_unit, ys_unit)   # put in as their numbers
+            units = model_units(model.formula, model.params, xs_unit, ys_unit,   # put in as their numbers
+                                columns=extra_units)
             if formula != model.formula:
-                units.update(model_units(formula, [k for k in model.params if k not in held], xs_unit, ys_unit))
+                units.update(model_units(formula, [k for k in model.params if k not in held], xs_unit, ys_unit,
+                                         columns=extra_units))
         except Exception:   # the fit stands without its units
             units = {}
     out: Dict[str, Any] = {
@@ -1608,23 +1763,31 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
                               float(errs[j]), "unit": units.get(k, ""), "held": k in held, "at_bound": at_bound})
     if model.knowns:   # what the person gave, beside the parameters (never fitted)
         out["given"] = [{"name": k, "value": v, "unit": model.knowns[k][0]} for k, v in knowns.items()]
-    _warnings(np, out, sol, model, free, cov, no_start, res, sig, y)
+    if misfit[0] > 1:
+        out["error_scale"] = round(misfit[0], 3)
+    _warnings(np, out, sol, model, free, cov, no_start, res, sig, y, misfit)
     _shape(np, out, model, xs)
     if model.derived:
         out["derived"] = [d for d in _derived(np, model, p, free, cov, ux, uy, dict({
-            "_x_start": x0, "_y_first": float(np.real(y[0])), "_noise": math.sqrt(float(plain.mean()))}, **knowns))
+            "_x_start": x0, "_y_first": float(np.real(y[0])), "_noise": math.sqrt(float(plain.mean())),
+            "_kind": str(kind or "")}, **knowns))
             if "¤" not in str(d["unit"])]   # one in a unit that can't be told: none
     if model.says:
         warn, notes = model.says(dict(zip(model.params, (float(v) for v in p))), knowns, x_unit)
         out["warnings"] += warn
         if notes:
             out["notes"] = notes
+    if won and model.starts_said:   # which start the fit came from, where it wasn't the model's usual one
+        out["notes"] = (out.get("notes") or []) + ["started from %s as well as from the model's usual start: this fit "
+                                                   "is the better of the two" % model.starts_said]
     _significance(np, out, model, xs, y, sig)
     if model.name == "hall":   # after the significance: the density follows the same test
         _hall_density(out, x_unit, y_unit, untold)
     if model.name in ("gl_hc2", "whh_hc2"):
         _field_unit(out, "" if "y" in untold else y_unit)
     out["failed"] = _failed(out, sol, model, xs)
+    if model.name == "transmission_resonator" and (out.get("p_flat") or 0.0) <= SIGNIFICANT:
+        _half_power(np, out, xs, y)   # (a line found: noise has no width to tell)
     if power and model.name in PEAK_MODELS and fitted.size and float(fitted.min()) < 0:
         # a line's power below zero is no line, as analyze_run says: fit_run kept one without a word ("y0 = (-5.81 ±
         # 0.37)e-4", Priya); within twice its error, the power there is only unresolved from zero
@@ -1635,7 +1798,9 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
             q = p.copy()
             q[j] += h
             grad[col] = (float(np.asarray(evaluate(q, xs[k:k + 1])).ravel()[0]) - lowest) / h
-        err = math.sqrt(max(float(grad @ cov @ grad), 0.0)) if len(free) else 0.0
+        # against the fit's statistics alone: whether the model at its best goes below zero, which a misfit's wider
+        # errors (_misfit_scale) would hide while it is the misfit that pushes it there
+        err = math.sqrt(max(float(grad @ stat @ grad), 0.0)) if len(free) else 0.0
         said = "its power fits below zero (%s at x = %s)" % (fmt(lowest, err, y_unit), fmt(float(x[k]), None, x_unit))
         if lowest < -2 * err:
             out["failed"] = out["failed"] or "%s: a line's power is never negative, so these points in linear " \
@@ -1670,8 +1835,13 @@ def _significance(np: Any, out: Dict[str, Any], model: Model, x: Any, y: Any, si
         trials = max(1.0, out["n"] / 2.0)
     out["p_flat"] = p = min(1.0, f_sf(f, k - k0, m - k) * trials)
     if p > SIGNIFICANT:
-        why = "" if model.complex else systematic_misfit(np, x, y, np.asarray(out["residuals"], dtype=float), sig,
-                                                         out.get("y_unit") or "")
+        res = np.asarray(out["residuals"], dtype=float)
+        if model.complex:   # told on the magnitude: a fit that missed a clear peak was "the parameters describe
+            # noise" (Priya's 23 dB line, W021)
+            res = res[:, 0] + 1j * res[:, 1]
+            why = systematic_misfit(np, x, np.abs(y), np.abs(y) - np.abs(y - res), None, "")
+        else:
+            why = systematic_misfit(np, x, y, res, sig, out.get("y_unit") or "")
         if why:   # the test took the model's misfit for noise: the points vary, the model doesn't follow them
             out["misfit"] = why
             out["warnings"].insert(0, "this model doesn't describe these points: %s; a flat line's F test (p = %.2g) "
@@ -1859,8 +2029,96 @@ def _plain(np: Any, a: Any) -> Any:
     return a.tolist()
 
 
+MISFIT_Z = -4.0   # residuals' runs test below this: they run in long stretches, the model misses part of the shape
+# what a warning says of a fit whose errors are scaled for its misfit (_misfit_scale): reports read it
+MISFIT_SCALED = "its errors are scaled"
+
+
+def _lag1(np: Any, part: Any) -> float:
+    """Neighbouring residuals' correlation (0 for too few, or none that vary)."""
+    if part.size < 6 or not float(np.std(part)) > 0:
+        return 0.0
+    r = float(np.corrcoef(part[:-1], part[1:])[0, 1])
+    return r if math.isfinite(r) else 0.0
+
+
+def _misfit_scale(np: Any, res: Any) -> Tuple[float, Optional[float], float]:
+    """How much a fit's errors grow for residuals that run in stretches (the runs test below MISFIT_Z, the model
+    missing part of the shape): sqrt((1 + r)/(1 - r)), r the neighbouring residuals' correlation (the worse of a complex
+    fit's real and imaginary parts, at most 0.99), as n points whose errors follow one another count as n(1 - r)/(1 +
+    r) independent ones; 1 when they don't run in stretches. (factor, the runs test's z, r). The covariance takes each
+    point as independent, which a model that misses the shape makes untrue: a transmission fit that missed its line
+    said Ql 6679 ± 45 where the line's own width gave 5410 (Priya, F147)."""
+    parts = (res.real, res.imag) if np.iscomplexobj(res) else (np.asarray(res, dtype=float),)
+    zs = [z for z in (_runs_z(np, part) for part in parts) if z is not None]
+    z = min(zs) if zs else None
+    if z is None or z >= MISFIT_Z:
+        return 1.0, z, 0.0
+    r = min(max(max(_lag1(np, part) for part in parts), 0.0), 0.99)
+    factor = math.sqrt((1 + r) / (1 - r))
+    return (factor if factor >= 1.05 else 1.0), z, r   # (under 5 %: the errors as they are, nothing to say)
+
+
+HALF_POWER = "Ql from the half-power width (no model)"
+
+
+def _half_power(np: Any, out: Dict[str, Any], x: Any, y: Any) -> None:
+    """A transmission resonator's Ql told without the model: fr over the width at half the peak of |S21|² (above the
+    edges' level) about the fitted centre, smoothed over a fifth of the fitted line. Said beside Ql, and a warning when
+    they differ by over 10 % and three times what the noise lets the width be told to: the model then misses the
+    line's shape, and Ql (with Qi and Qc) is uncertain by about that much whatever its ± (Priya measured 739 kHz where
+    Kelvin's fit said 599 ± 4: F147, Q109). Nothing where the line isn't resolved within the points, or the noise
+    doesn't let its width be told to 5 %."""
+    v = {p["name"]: p["value"] for p in out["params"]}
+    fr, ql = v.get("fr"), v.get("Ql")
+    if out.get("failed") or fr is None or not ql or not ql > 0 or x.size < 20:
+        return
+    p = np.abs(y) ** 2
+    step = _step(np, x)
+    width = abs(fr / ql)
+    if width < 5 * step:   # fewer than 5 points across the line: its width can't be told by them
+        return
+    edge = max(3, p.size // 10)
+    base = _median(np, np.concatenate([p[:edge], p[-edge:]]))
+    m = max(1, int(round(0.2 * width / step)))
+    s = _smooth(np, p, m)
+    k = int(np.argmin(np.abs(x - fr)))   # at the fitted centre: a noise spike's top is no line's
+    top = float(s[k]) - base
+    if not top > 0:
+        return
+    half = base + top / 2
+    lo = np.flatnonzero(s[:k] <= half)
+    hi = np.flatnonzero(s[k:] <= half)
+    if not lo.size or not hi.size:   # the line's wings run past the points
+        return
+    i, j = int(lo[-1]), k + int(hi[0])
+    left = x[i] + (half - s[i]) * (x[i + 1] - x[i]) / ((s[i + 1] - s[i]) or 1e-300)
+    right = x[j - 1] + (half - s[j - 1]) * (x[j] - x[j - 1]) / ((s[j] - s[j - 1]) or 1e-300)
+    fwhm = float(right - left)
+    if not fwhm > 0:
+        return
+    q = abs(fr) / fwhm
+    # the points' own scatter about their smoothed curve, across the line (where a noisy trace scatters most), and
+    # what it lets the width be told to: each crossing's spread over the slope there (the line's height over its width).
+    # Its standard deviation, not a median's: noise in dB is many times its median in power at its spikes, which the
+    # smoothing takes in whole (a -60 dBm row's "Ql 21520 from the half-power width" beside a model's 7835)
+    near = np.abs(x - fr) <= 1.5 * width
+    noise = float(np.std((p - s)[near])) if near.sum() >= 5 else math.inf
+    told = math.sqrt(2) * noise / math.sqrt(m) / top * q
+    if not told < 0.05 * q:   # the trace too noisy to tell its width to 5 %: no check at all
+        return
+    out["derived"].append({"name": HALF_POWER, "value": q, "error": None, "unit": ""})
+    off = (q - ql) / ql
+    if abs(off) > 0.1 and abs(q - ql) > 3 * told:
+        # (its meaning after the last colon, as reports shorten a warning)
+        out["warnings"].append("the half-power width of |S21|² gives Ql = %.4g, %d %% %s the model's %.4g, so Ql, Qi "
+                               "and Qc are uncertain by about that much whatever their ±: the model misses the line's "
+                               "shape" % (q, round(abs(off) * 100), "below" if off < 0 else "above", ql))
+
+
 def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: List[int], cov: Any,
-              no_start: List[str], res: Any, sig: Any, y: Any) -> None:
+              no_start: List[str], res: Any, sig: Any, y: Any,
+              misfit: Tuple[float, Optional[float], float] = (1.0, None, 0.0)) -> None:
     w = out["warnings"]
     if not sol.converged:
         w.append("the fit %s: its numbers are where it stopped, not a minimum" % (sol.message or "did not converge"))
@@ -1903,14 +2161,17 @@ def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: L
                      "smoothed along x, weighs the points fairly" % math.exp(jitter))
     # a complex fit's residuals tested in their real and imaginary parts, the worse counting (skipped, a transmission
     # fit of the simulated VNA's S21 at R² 0.98 with Ql 30% off said nothing: 0.3.62's review)
-    zs = [z for z in (_runs_z(np, part) for part in ((res.real, res.imag) if np.iscomplexobj(res) else (res,)))
-          if z is not None]
-    if zs:
-        z = min(zs)
+    factor, z, r = misfit
+    if z is not None:
         out["runs_z"] = round(z, 2)
-        if z < -4:
+        if z < MISFIT_Z:
+            n = res.size
             w.append("the residuals run in long stretches above and below zero (runs test z = %.1f): the model "
-                     "misses part of the shape" % z)
+                     "misses part of the shape%s" % (z, "; %s by %.2g for it (neighbouring residuals correlate, r = "
+                                                        "%.2f, so the %d points count as about %d independent ones)" % (
+                                                            MISFIT_SCALED, factor, r, n,
+                                                            max(1, round(n / factor ** 2)))
+                                                     if factor > 1 else ""))
 
 
 def _runs_z(np: Any, res: Any) -> Optional[float]:

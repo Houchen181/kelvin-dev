@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import math
 import re
+import threading
 from fractions import Fraction
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -930,9 +931,11 @@ _DIMENSIONLESS_ARG = {"exp", "log", "log10", "sin", "cos", "tan", "arcsin", "arc
 
 
 def model_units(formula: str, params: Sequence[str], x_unit: Optional[str], y_unit: Optional[str],
-                x_name: str = "x") -> Dict[str, str]:
+                x_name: str = "x", columns: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """The units of a model's parameters where its form fixes them (a*exp(-x/tau) + c: a and c in y's unit, tau in
-    x's; R0*(1 + a*x**2): a in 1/x²). The rest are left out, never guessed."""
+    x's; R0*(1 + a*x**2): a in 1/x²). The rest are left out, never guessed. columns: the units of the run's columns
+    the model reads (tc.T_sample in K, or col("name")): a model that read one gave no parameter a unit, bg = 999.97 ±
+    0.39 beside 'bg = 968.47 ± 0.72 Ω' without it (Prof. Haines, F341); one not given leaves the form unknown."""
     try:
         tree = ast.parse(str(formula or "").strip(), mode="eval")
     except SyntaxError:
@@ -940,10 +943,13 @@ def model_units(formula: str, params: Sequence[str], x_unit: Optional[str], y_un
     names = list(params) + ([x_name] if x_unit is None else [])
     hard: List[Tuple[Dict[str, Fraction], Dict[str, Fraction]]] = []   # (multiples, atoms): sum = atoms
     soft: List[Tuple[Dict[str, Fraction], Dict[str, Fraction]]] = []   # 1 + a*x**2: a*x**2 has no unit, if it can be
+    _COLUMNS.units = dict(columns or {})   # (read by _shape, this thread's alone)
     try:
         root = _shape(tree.body, set(names), x_name, x_unit, hard, soft)
     except (_Unknown, RecursionError, ValueError, ZeroDivisionError):
         return {}
+    finally:
+        _COLUMNS.units = {}
     if root is not None and y_unit is not None:
         level = _equal(root, (parse(y_unit).atoms, {}))
         # a level in decibels as 10*log10(...) is a ratio's logarithm, which no multiple of the parameters' units
@@ -958,6 +964,17 @@ def model_units(formula: str, params: Sequence[str], x_unit: Optional[str], y_un
             kept.append(c)
     found = _solve(kept, names) or {}
     return {p: Unit(found[p]).text() or "" for p in params if p in found}
+
+
+_COLUMNS = threading.local()   # model_units' columns' units, while _shape walks its form
+
+
+def _column_form(name: str) -> Optional[Tuple[Dict[str, Fraction], Dict[str, Fraction]]]:
+    """A run's column in a model's form, by the unit model_units was given for it; None for one it wasn't."""
+    known = getattr(_COLUMNS, "units", None) or {}
+    if name not in known:
+        return None
+    return dict(parse(known[name]).atoms), {}
 
 
 def _equal(a: Tuple[Dict[str, Fraction], Dict[str, Fraction]],
@@ -1001,6 +1018,9 @@ def _shape(node: Any, names: set, x_name: str, x_unit: Optional[str], hard: List
             return {}, {name: Fraction(1)}
         if name in (x_name, "x"):
             return dict(parse(x_unit).atoms), {}
+        column = _column_form(name)
+        if column is not None:
+            return column
         if name in CONSTANTS and len(name) > 1:
             return dict(parse(CONSTANTS[name]).atoms), {}
         if name in expr.CONSTANTS and len(name) > 1:   # pi
@@ -1035,6 +1055,12 @@ def _shape(node: Any, names: set, x_name: str, x_unit: Optional[str], hard: List
                     hard.append(_equal(part, _NOTHING))
             return _NOTHING
         raise _Unknown("an operator")
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "col" and \
+            len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+        column = _column_form(node.args[0].value)   # col("name"): the run's column, by its unit
+        if column is None:
+            raise _Unknown(node.args[0].value)
+        return column
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1 and not node.keywords:
         arg = walk(node.args[0])
         if node.func.id in _DIMENSIONLESS_ARG:
