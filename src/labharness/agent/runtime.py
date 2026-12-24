@@ -849,6 +849,34 @@ def writable_folder(path: Any) -> Path:
     return new
 
 
+REPORT_FILES = (".pdf", ".pptx", ".html", ".docx")   # a report's documents
+
+
+def count_reports(data_dir: Path) -> int:
+    """The reports a data folder holds, as Settings counts them: every report under reports/, in each of its folders
+    (a device's master report in reports/General, a queue's in reports/queues), and each run's own scan report, one
+    each whatever its formats (a .pdf beside its .pptx is one report); never the older versions a master keeps in
+    history/. Counted in reports/ alone, a folder with a master, a queue report and a run's report said "0 reports"
+    (Jordan, W001)."""
+    data_dir = Path(data_dir)
+    folder = data_dir / "reports"
+    try:
+        files = [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in REPORT_FILES and
+                 "history" not in p.relative_to(folder).parts[:-1] and not p.name.startswith(".")] \
+            if folder.is_dir() else []
+    except OSError:
+        files = []
+    total = len({(p.parent, p.stem) for p in files})
+    runs = data_dir / "runs"
+    if runs.is_dir():
+        try:
+            folders = [d for d in runs.iterdir() if d.is_dir()]
+        except OSError:
+            folders = []
+        total += sum(1 for d in folders if any((d / ("report" + s)).is_file() for s in REPORT_FILES))
+    return total
+
+
 def _writable(path: str) -> None:
     """A kept file's read-only mark cleared (a run.h5 and its seal have one: rundata._read_only)."""
     import os
@@ -2966,8 +2994,7 @@ class LabRuntime:
     def data_summary(self) -> Dict[str, Any]:
         runs = self.data_dir / "runs"
         return {"path": str(self.data_dir), "runs": sum(1 for d in runs.iterdir() if d.is_dir()) if runs.exists() else 0,
-                "reports": sum(1 for f in (self.data_dir / "reports").glob("*") if f.is_file())
-                if (self.data_dir / "reports").exists() else 0,
+                "reports": count_reports(self.data_dir),
                 "elsewhere": sum(1 for d in self.runs.iterdir() if d.parent != runs)}   # in chats' own folders
 
     # what a data folder holds that follows it, with "Move what is saved now": each item of these folders (a run, a
@@ -5419,7 +5446,8 @@ class LabRuntime:
             x, stated, series = imports.stated(x, analysis)
             with imports.dates(order):
                 table, sources = self._assembled([(p, Path(p).name) for p in files], x, rename, pair_on, series,
-                                                 analysis_x=(stated or {}).get("x") or "", lenient=lenient, left=left)
+                                                 analysis_x=(stated or {}).get("x") or "", lenient=lenient, left=left,
+                                                 analysis_type=(stated or {}).get("type") or "")
         except imports.DataError as e:
             return "not imported: %s%s%s" % (e, held, "; the folders in it: %s" % ", ".join(inner[:20])
                                               if inner else "")
@@ -5513,14 +5541,15 @@ class LabRuntime:
             if len(group) > 1:
                 try:
                     table = imports.assemble([t for _, t, _ in group], x, rename, "", series,
-                                             (stated or {}).get("x") or "")
+                                             (stated or {}).get("x") or "", (stated or {}).get("type") or "")
                     made_runs.append((table, [f for f, _, _ in group], [dict(s) for _, _, s in group]))
                     continue
                 except imports.DataError:   # side by side they don't go: each a run of its own
                     pass
             for f, t, s in group:
                 try:
-                    table = imports.assemble([t], x, rename, "", series, (stated or {}).get("x") or "")
+                    table = imports.assemble([t], x, rename, "", series, (stated or {}).get("x") or "",
+                                             (stated or {}).get("type") or "")
                 except imports.DataError as e:
                     refused.append("%s (%s)" % (Path(f).name, e))
                     continue
@@ -5546,7 +5575,8 @@ class LabRuntime:
     @staticmethod
     def _assembled(files: Sequence[Tuple[Any, str]], x: str = "", rename: Any = None, pair_on: str = "",
                    series: bool = False, attached: bool = False, analysis_x: str = "",
-                   lenient: Sequence[Any] = (), left: Optional[List[str]] = None) -> Tuple[Any, List[Dict[str, Any]]]:
+                   lenient: Sequence[Any] = (), left: Optional[List[str]] = None,
+                   analysis_type: str = "") -> Tuple[Any, List[Dict[str, Any]]]:
         """Files (path, its name as given or attached) read, and made one table (imports.assemble), with each file's
         record of the bytes it was read from (imports.read_kept: its SHA-256, size and own dates): every import's way
         in. attached: files attached in a chat, whose records keep no path (imports.source_of). lenient: files (a
@@ -5562,7 +5592,8 @@ class LabRuntime:
                 left.append("%s (%s)" % (shown, e if isinstance(e, imports.DataError) else e.strerror or e))
         if not kept:
             raise imports.DataError("no file in it could be read: %s" % "; ".join(left or []))
-        return imports.assemble([t for t, _ in kept], x, rename, pair_on, series, analysis_x), [s for _, s in kept]
+        return imports.assemble([t for t, _ in kept], x, rename, pair_on, series, analysis_x, analysis_type), \
+            [s for _, s in kept]
 
     def _computed(self, rec: Any, made: List[Dict[str, Any]]) -> str:
         """A run made of run_python's output (_imported): marked computed, never measured. Its record keeps which code
@@ -5598,20 +5629,26 @@ class LabRuntime:
                 "measured by Kelvin; the code is kept beside it (%s)" % where)
 
     def values_run(self, name: str, xn: str, xu: str, xs: List[float], yn: str, yu: str, ys: List[float],
-                   sigma: Optional[List[float]], from_runs: Sequence[str]) -> Dict[str, Any]:
+                   sigma: Optional[List[float]], from_runs: Sequence[str],
+                   more: Sequence[Tuple[str, str, List[Optional[float]]]] = (),
+                   what: str = "the values given to fit_run (x_values, y_values)") -> Dict[str, Any]:
         """Numbers given to fit_run (x_values, y_values: a result of each of several runs, as a scaling across
         slices) kept as a run of their own, for their fit to be kept with (datatools._keep_values): marked computed,
         never measured (its lab, its record's computed: by fit_run, from the runs named), simulated when any of
         those runs is, and filed with this chat's runs. The same values under the same name are the run kept before,
         whose fit of that name a fit replaces: four models tried on one set of values made four runs of it, each
-        reply saying the same name replaced the fit (review of 0.3.63). {run: its id, again: whether it was kept
-        before, others: the runs of that name that hold other values}. KeyError: a run named that isn't here."""
+        reply saying the same name replaced the fit (review of 0.3.63). more: other columns beside y ((name, unit,
+        values)), what: what the numbers are (each_row's results of each row: datatools._keep_rows). {run: its id,
+        again: whether it was kept before, others: the runs of that name that hold other values}. KeyError: a run
+        named that isn't here."""
         folders = {r: self._run_dir(r) for r in from_runs}   # KeyError, saying which: a run named must be one
         runs = sorted(d.name for d in folders.values())
         simulated = sorted(d.name for d in folders.values() if self._source_simulated(d))
         plan_name = re.sub(r"[^\w.-]+", "_", str(name or "values").strip())[:48] or "values"
+        more = [(str(k), str(u or ""), list(v)) for k, u, v in more]
         # what the run holds, as a digest: the same digest under the same name is the same run
-        held = hashlib.sha256(json.dumps([xn, xu, xs, yn, yu, ys, sigma, runs]).encode("utf-8")).hexdigest()
+        held = hashlib.sha256(json.dumps([xn, xu, xs, yn, yu, ys, sigma, runs] + ([more] if more else []))
+                              .encode("utf-8")).hexdigest()
         others: List[str] = []
         try:
             named = self._fresh_catalog().find(plan=plan_name, limit=50, skip=self._hidden_runs())
@@ -5629,29 +5666,33 @@ class LabRuntime:
             others.append(r["run_id"])
 
         def make() -> str:
-            rec = self.engine.store.create(plan_name, {"plan": plan_name, "values": "given to fit_run"}, "import",
+            given = "given to fit_run" if not more else "of fit_run's fits"
+            rec = self.engine.store.create(plan_name, {"plan": plan_name, "values": given}, "import",
                                            self.attribution.get("folder"))
             whose = self._attribute(types.SimpleNamespace(device=None))
             whose.pop("_apart", None)
             rec.meta.update(whose)
-            said = ("computed: the values given to fit_run (x_values, y_values)%s, not measured%s" % (
-                " from run%s %s" % ("" if len(runs) == 1 else "s", ", ".join(runs)) if runs else "",
+            said = ("computed: %s%s, not measured%s" % (
+                what, " from run%s %s" % ("" if len(runs) == 1 else "s", ", ".join(runs)) if runs else "",
                 "; SIMULATED DATA: %s %s simulated, so these numbers are too" % (
                     ", ".join(simulated), "was" if len(simulated) == 1 else "were") if simulated else ""))
-            rec.meta.update(lab=FIT_COMPUTED, simulated=bool(simulated), imported=["values given to fit_run"],
+            rec.meta.update(lab=FIT_COMPUTED, simulated=bool(simulated), imported=["values %s" % given],
                             computed={"by": "fit_run", "from_runs": runs, "code": [], "simulated_runs": simulated,
                                       "values_sha256": held})
             measures = [{"key": yn, "unit": yu, "kind": "scalar"}]
             if sigma is not None:
                 measures.append({"key": "sigma", "unit": yu, "kind": "scalar"})
+            measures += [{"key": k, "unit": u, "kind": "scalar"} for k, u, _ in more]
             rec.set_columns({"axes": [{"key": xn, "unit": xu, "kind": "imported"}], "measures": measures})
             for i, (x, y) in enumerate(zip(xs, ys)):
                 row: Dict[str, Any] = {"i": i, xn: x, yn: y}
                 if sigma is not None:
                     row["sigma"] = sigma[i]
+                for k, _, v in more:
+                    row[k] = v[i]
                 rec.add(row)
             rec.finish(status="done", reason=None, points=len(xs), planned_points=len(xs), duration_s=None,
-                       warnings=[said], imported_at=rec.meta.get("started"), imported=["values given to fit_run"])
+                       warnings=[said], imported_at=rec.meta.get("started"), imported=["values %s" % given])
             self.gate.log.write("run_imported", by="agent" if self._actor_now() else "human", run=rec.run_id,
                                 files=0, uuid=rec.meta.get("uuid"), sha256=getattr(rec, "sha256", None),
                                 computed=runs or None)
@@ -5688,10 +5729,13 @@ class LabRuntime:
         try:
             entries = sorted(folder.iterdir(), key=lambda p: p.name.lower())
             files = [p for p in entries if p.is_file() and not p.name.startswith(".")]   # (sign-ins: _unreadable)
-            data = {p.name for p in files if imports.may_be_data(p)}
+            notes = {p.name for p in files if imports.notes_only(p)}   # a TRUTH.txt of prose: no run (F214)
+            data = {p.name for p in files if p.name not in notes and imports.may_be_data(p)}
             found = [str(p) for p in files if p.name in data]
             if left is not None:
-                left += ["%s (not a data file Kelvin reads)" % p.name for p in files if p.name not in data]
+                left += ["%s (%s)" % (p.name, "notes in words, not a table: name it alone to import it all the same"
+                                      if p.name in notes else "not a data file Kelvin reads")
+                         for p in files if p.name not in data]
             folders = [p.name for p in entries if p.is_dir() and not p.name.startswith(".")
                        and not RUN_NAME.match(p.name) and not rundata.is_run(p) and not folderfiles.secret(p)]
         except OSError as e:
@@ -5699,8 +5743,10 @@ class LabRuntime:
         if inner is not None:
             inner += [f for f in folders if f not in inner]
         if not found:
-            raise imports.DataError("there are no data files (%s) in the folder %s%s" % (
-                imports.WHAT, path, "; the folders in it: %s" % ", ".join(folders[:20]) if folders else ""))
+            raise imports.DataError("there are no data files (%s) in the folder %s%s%s" % (
+                imports.WHAT, path, "".join("; %s (notes in words, not a table: name it alone to import it all the "
+                                            "same)" % n for n in sorted(notes)),
+                "; the folders in it: %s" % ", ".join(folders[:20]) if folders else ""))
         if len(found) > 20:
             raise imports.DataError("the folder %s holds %d data files, and Kelvin imports at most 20 at once: name "
                                     "the ones to import" % (path, len(found)))
