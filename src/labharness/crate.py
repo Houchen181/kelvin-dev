@@ -16,6 +16,7 @@ unless a person sends it (to Zenodo, an institutional repository, another ELN)."
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import zipfile
 from datetime import datetime
@@ -141,11 +142,17 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
         return {"@id": pid}
 
     def ai_of(ai: Any) -> Optional[Dict[str, str]]:
+        """The AI that wrote it, named as every record names it (approval.ai_text: "Kelvin's AI", with its model where
+        Kelvin knows it), its id without spaces: the crate's "#ai-an agent over MCP" beside provenance's "Kelvin's AI"
+        (Hana, round 5, F270)."""
+        from .agent.approval import MCP_AGENT, ai_text
         if not isinstance(ai, dict) or not ai.get("model"):
             return None
-        aid = "#ai-" + str(ai["model"])
-        ais.setdefault(aid, {"@id": aid, "@type": "SoftwareApplication", "name": str(ai["model"]),
-                             "description": "the AI model that wrote it, through Kelvin"})
+        model = str(ai["model"])
+        aid = "#ai-" + (re.sub(r"[^\w.-]+", "-", model).strip("-") if model != MCP_AGENT else "kelvins-ai")
+        ais.setdefault(aid, {"@id": aid, "@type": "SoftwareApplication", "name": ai_text(ai), "description": (
+            "the AI that wrote it, through Kelvin's tools: %s" % ("an agent over MCP, whose model Kelvin doesn't know"
+                                                                   if model == MCP_AGENT else "the model %s" % model))})
         return {"@id": aid}
 
     wanted = list(dict.fromkeys(str(r) for r in runs if str(r).strip()))

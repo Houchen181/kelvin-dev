@@ -65,8 +65,8 @@ from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
 from ..timing import Timing
 from ..yamlio import load_yaml
-from .approval import (AI, AI_STOP, actor_text, allowed_text, asked_by, card_drives, done_by, event_actor, note_parts,
-                       reason_text, stop_said)
+from .approval import (AI, AI_STOP, MCP_AGENT, actor_text, allowed_text, asked_by, card_drives, done_by, event_actor,
+                       note_parts, reason_text, stop_said)
 
 if TYPE_CHECKING:
     from ..catalog import Catalog
@@ -1568,7 +1568,7 @@ class LabRuntime:
         with self._viewers_lock:
             self._viewers.pop(token, None)
 
-    MCP_AGENT = "an agent over MCP"   # the AI kelvin-mcp's other clients are, as the lab's record names it
+    MCP_AGENT = MCP_AGENT   # the AI kelvin-mcp's other clients are, as the lab's record names it (approval.ai_text)
 
     def viewer_of(self, token: Any) -> Viewer:
         """The viewer a token names; any other caller is an agent over MCP: no chat, so it sees shared work only, and
@@ -4849,7 +4849,7 @@ class LabRuntime:
                 from ..numbercheck import said
                 out.append("numbers: " + said(v["check"]))
             out.append("versions: " + "; ".join("v%d %s by %s" % (x["version"], x["at"][:16].replace("T", " "),
-                                                                  done_by(x.get("by"), x.get("account")))
+                                                                  notebook.written_by(x))
                                                 for x in e["versions"]))
             return "\n".join(out)
         day = str(day or "").strip()[:10]
