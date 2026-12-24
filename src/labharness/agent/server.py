@@ -1427,7 +1427,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "shown in its reports with who kept it and when, with any warning beside its numbers (analyze_run with this "
         "model and accept: true makes the newest such fit the run's result). "
         "model: one of Kelvin's (%s) or your own expression in x, e.g. 'a*exp(-x/tau) + c' (its other names are "
-        "parameters; the run's columns may appear too). x, y: columns or expressions of them (default: the "
+        "parameters; the run's columns may appear too, as instrument.parameter or col(\"name\")). x, y: columns or "
+        "expressions of them (default: the "
         "innermost swept axis and the first reading); a trace column fits one point's trace (row, default the "
         "last). where: a condition on the points; x_range: [low, high]; sigma: each point's error (a column, an "
         "expression or one number, in y's own unit), which weights the fit; start: starting values; fix: values "
@@ -1468,7 +1469,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
                   y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
                   x_range: Optional[List[Optional[float]]] = None, y_range: Optional[List[Optional[float]]] = None,
                   heat_map: Optional[Dict[str, Any]] = None, formats: Optional[List[str]] = None,
-                  name: str = "", assume_unit: bool = False) -> List[Any]:
+                  name: str = "", assume_unit: bool = False, style: str = "",
+                  width: Optional[Union[str, float]] = None) -> List[Any]:
         """Draw a figure from runs, as asked, and save it (PNG; SVG and PDF too with formats): the picture comes
         back with a caption of its numbers. curves: [{run ('last' or an id), x, y (columns or expressions of them,
         e.g. 'lockin.X / 1e-6'), unit (the unit to show y in: converted from its own, an expression's as its
@@ -1481,10 +1483,13 @@ def build_server(rt: LabRuntime) -> MCPServer:
         given and its axis drawn in that unit; x_log, y_log: log axes; x_range, y_range: [low, high]. A unit Kelvin
         can't tell, or one a values' own can't be shown in (converted by hand), is refused unless assume_unit: true
         draws the values in it as they are. heat_map: {run, x, y, z, where, unit, log}: a value over two swept axes
-        as color."""
+        as color. style (the whole figure's, not a curve's): journal (for a paper: 3.4 in wide, 8 pt black text, no
+        grid, thin lines; PNG at 300 dpi, SVG and PDF), slides (8 x 4.5 in, 16 pt) or default (the screen's);
+        width: single (3.4 in), double (7 in) or inches."""
         try:
             png, text = datatools.plot_runs(rt, curves, title, x_label, y_label, x_unit, y_unit, x_log, y_log,
-                                            x_range, y_range, heat_map, formats, name, assume_unit)
+                                            x_range, y_range, heat_map, formats, name, assume_unit, style,
+                                            width if width is not None else "")
         except datatools.ToolError as e:
             return ["not drawn: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1522,11 +1527,12 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return rt.digest(since)
 
     @server.tool(annotations=ACT, structured_output=False)
-    def rebuild_figure(figure: str) -> List[Any]:
+    def rebuild_figure(figure: str, style: str = "", width: Optional[Union[str, float]] = None) -> List[Any]:
         """Draw a figure Kelvin saved again from the raw data it was drawn from (its record names each run and its
-        seal), after checking every run is still as it was kept. figure: its file name or its record's id."""
+        seal), after checking every run is still as it was kept. figure: its file name or its record's id. style:
+        journal, slides or default, to draw it again for a paper or a talk (width: single, double or inches)."""
         try:
-            png, text = datatools.rebuild_figure(rt, figure)
+            png, text = datatools.rebuild_figure(rt, figure, style, width if width is not None else "")
         except datatools.ToolError as e:
             return [str(e)]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1588,7 +1594,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def import_data(paths: str, name: str = "") -> str:
+    def import_data(paths: str, name: str = "", x: str = "", rename: Optional[Dict[str, str]] = None,
+                    analysis: Optional[Dict[str, str]] = None, pair_on: str = "", keep_copy: bool = True) -> str:
         """Make data Kelvin didn't measure into a run, so the run tools work on it (describe_run, get_run_data,
         compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits): another program's tables
         (CSV, TSV, text, Excel .xlsx; dates become seconds, text columns are left out; a long x, y, value table of a
@@ -1598,9 +1605,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         loop's set channel, its outer loop a 2-D scan's slow axis; another file's numeric variables), NumPy's .npy and
         .npz, and TIFF images (a camera frame, or a stack: a point per frame). paths: the files' full paths, ';'
         between several, or a folder of data files (up to 20); files with the same x values go side by side into
-        one run, to compare, normalise or subtract them with compute. name: the run's name. Only numbers are read.
-        Data files a person attaches in the chat are imported as they attach them."""
-        return rt.import_data(paths, name)
+        one run, to compare, normalise or subtract them with compute; files whose clocks start at different times
+        are refused unless pair_on names a column they share (temperature: the others interpolated onto the first's
+        values) or 'time'. name: the run's name. Columns are named by their headers (temperature, r), with the
+        file's name only where two files share one. x: the column to analyse and plot against (a log's clock is
+        replaced by the one column that moves one way through it, and the reply asks when several do); rename:
+        {old: new}, e.g. {"r": "R_A"}; analysis: {type, x}, what the data are ('R(T)', 'time series'...). Each
+        file's SHA-256 and the times its dates say it was measured are kept, with a copy of it beside the run
+        (keep_copy: false for none). Only numbers are read. Data files a person attaches in the chat are imported
+        as they attach them."""
+        return rt.import_data(paths, name, x, rename, analysis, pair_on, keep_copy)
 
     @server.tool(annotations=READ, structured_output=False)
     def describe_run(run_id: str) -> str:

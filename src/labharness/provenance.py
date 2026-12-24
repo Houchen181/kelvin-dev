@@ -41,15 +41,116 @@ def _when(iso: Any) -> str:
         return str(iso or "?")
 
 
+def _size(n: Any) -> str:
+    n = int(n or 0)
+    return "%d bytes" % n if n < 1024 else "%.1f kB" % (n / 1024) if n < 2 ** 20 else "%.1f MB" % (n / 2 ** 20)
+
+
+def imported_lines(meta: Dict[str, Any], full: bool = False) -> List[str]:
+    """Where an imported run came from, in words: the one wording its import's reply, run_provenance and the reports
+    give (Ngozi's provenance gave the import's time as the measurement's, a done run as one that 'did not end', and
+    neither a copy nor a hash of the file: F042, F074). When its file says it was measured (or that it doesn't say),
+    when it was imported, each file with its SHA-256, size and the copy kept beside the run; for run_python's output,
+    the code and the runs it read, and whether they were simulated. full: each hash whole and where each file was
+    (run_provenance); else a hash's first 16 characters. [] for a run Kelvin measured."""
+    if not meta.get("imported"):
+        return []
+    out: List[str] = []
+    computed = meta.get("computed") if isinstance(meta.get("computed"), dict) else None
+    start = rundata.measured_at(meta)
+    if computed is not None:
+        code = [c for c in computed.get("code") or [] if isinstance(c, dict)]
+        runs = computed.get("from_runs") or []
+        sim = computed.get("simulated_runs") or []
+        out.append("not measured: computed by run_python's code (%s) from %s%s" % (
+            ", ".join("%s, SHA-256 %s" % (c.get("code") or "kept in %s" % c.get("folder"),
+                                          str(c.get("sha256") or "?") if full else str(c.get("sha256") or "?")[:16] +
+                                          "…") for c in code) or "not kept",
+            "run%s %s" % ("" if len(runs) == 1 else "s", ", ".join(runs)) if runs else "no run",
+            "; SIMULATED DATA: %s %s simulated" % (", ".join(sim), "was" if len(sim) == 1 else "were") if sim else ""))
+    sources = [s for s in meta.get("sources") or [] if isinstance(s, dict)]
+    span = lambda a, b: "%s%s" % (_when(a), " to %s" % _when(b) if b and b != a else "")  # noqa: E731
+    if computed is None and len(sources) > 1 and any(s.get("measured_at") for s in sources):   # each its own times
+        out.append("measured (as their files say): %s" % "; ".join(
+            "%s %s" % (s.get("file"), span(s["measured_at"], s.get("measured_until")) if s.get("measured_at") else
+                       "unknown") for s in sources))
+    elif computed is None and start:
+        out.append("measured (as its file says): %s" % span(start, meta.get("measured_until")))
+    elif computed is None:   # (a computed run was never measured: said above). An .mpr's day alone is no start:
+        # 'gives no date or time' sat below its note 'recorded on 2021-07-13' (makers' starts: imports.dated_by_header)
+        out.append("measured: unknown (%s)" % ("their files don't say when they started" if len(sources) > 1 else
+                                               "its file doesn't say when it started"))
+    out.append("imported (this computer's clock): %s" % _when(meta.get("imported_at") or meta.get("started")))
+    for s in sources:
+        sha = str(s.get("sha256") or "?")
+        copy = "a copy kept in the run's folder (%s)" % s["copy"] if s.get("copy") else "no copy kept%s" % (
+            ": " + str(s["no_copy"]) if s.get("no_copy") else "")
+        out.append("from %s: SHA-256 %s, %s; %s" % (s.get("file"), sha if full else sha[:16] + "…",
+                                                    _size(s.get("bytes")), copy))
+        if full and s.get("path"):
+            out.append("  it was at %s" % s["path"])
+        elif full and s.get("attached"):   # never the folder it was put in for the import, gone with it
+            out.append("  it was attached in a chat")
+    if not sources:   # imported before Kelvin kept its files' records
+        out.append("from %s (imported before Kelvin kept each file's SHA-256 and a copy)" % ", ".join(
+            Path(str(f)).name for f in meta.get("imported") or []))
+    return out
+
+
+def _imported_provenance(run_dir: Path, rec: Any, files: Iterable[str]) -> str:
+    """An imported run's provenance: where it came from (imported_lines), who imported it, how it was read, and what
+    the import noted. No conditions, chain or approvals: an import touches no instrument."""
+    from .agent.approval import actor_text
+    meta = rec.meta
+    computed = isinstance(meta.get("computed"), dict)
+    out = ["run %s: %s, %s (%s)" % (run_dir.name, meta.get("plan") or "?", meta.get("status") or "unfinished",
+                                    "computed, not measured" if computed else
+                                    "imported from another program's files: Kelvin didn't measure it")]
+    out += imported_lines(meta, full=True)
+    out.append("points: %s" % meta.get("points", "?"))
+    who = [("imported by", actor_text(meta["operator"]) if meta.get("operator") not in (None, "import") else None),
+           ("signed-in person", meta.get("user")), ("project", meta.get("project_name")),
+           ("device", meta.get("device_name"))]
+    if any(v for _, v in who):
+        out.append("; ".join("%s %s" % (k, v) for k, v in who if v))
+    out.append("lab: %s (%s); Kelvin %s" % (meta.get("lab") or "imported", "SIMULATED DATA" if meta.get("simulated")
+                                            else "no instrument of this lab measured it", meta.get("labharness") or "?"))
+    how = meta.get("import") if isinstance(meta.get("import"), dict) else {}
+    if how.get("x"):
+        out.append("x: %s (%s)%s" % (how["x"], {"asked": "as asked", "inferred": "the one column that moved one way "
+                                                "through the file", "paired": "the column the files were paired on"}
+                                     .get(how.get("how"), "the file's own"),
+                                     "; the file's clock is column %s" % how["clock"] if how.get("clock") and
+                                     how["clock"] != how["x"] else ""))
+    if how.get("renamed"):
+        out.append("renamed as asked: " + ", ".join("%s → %s" % kv for kv in how["renamed"].items()))
+    if how.get("paired_on"):
+        out.append("files paired on %s" % how["paired_on"])
+    if isinstance(meta.get("analysis"), dict) and any(meta["analysis"].values()):
+        out.append("analysis as stated: %s" % ", ".join("%s %s" % kv for kv in meta["analysis"].items() if kv[1]))
+    out.append("")
+    out.append("instrument settings, measurement chain and approvals: none (an import touches no instrument)")
+    for w in meta.get("warnings") or []:
+        out.append("  note: " + str(w))
+    out.append("")
+    out.append("as asked:")
+    out += ["  " + r for r in (rec.plan_text or "").rstrip().splitlines()[:PLAN_LINES]] or ["  (none kept)"]
+    out.append("")
+    out.append("files: %s, in %s" % (", ".join(sorted(set(files))) or "none yet", run_dir))
+    return "\n".join(out)
+
+
 def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
                    files: Iterable[str] = ()) -> str:
-    """The run's provenance as text (see the module's docstring)."""
+    """The run's provenance as text (see the module's docstring); an imported run's, _imported_provenance."""
     import yaml
     from .agent.runtime import event_line
     from .reports import Collector
     from .reports.collect import planned_of, points_text
     rec = rundata.load(run_dir, with_rows=False)   # its record without its points: quick for any size of run
     meta = rec.meta
+    if meta.get("imported"):
+        return _imported_provenance(run_dir, rec, files)
     try:
         plan = yaml.safe_load(rec.plan_text) or {}
     except yaml.YAMLError:

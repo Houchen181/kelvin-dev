@@ -383,23 +383,23 @@ def test_an_imported_tables_swept_field_is_its_axis_not_the_clock(rt, tmp_path):
     path.write_bytes(("\r\n".join(lines) + "\r\n").encode("cp1252"))
     out = rt.import_data(str(path))
     run_id = re.search(r" as run (\S+): ", out).group(1)
-    a = rundata.load(rt._run_dir(run_id)).analysis
     head = assessment(out)
-    assert re.match(r"messung_b12_mr_4k2_juelich\.r rises as messung_b12_mr_4k2_juelich\.b² from 2\.76 kOhm", head), \
-        head
+    assert re.match(r"r rises as b² from 2\.76 kOhm", head), head   # its columns by their own names (0.3.62)
     assert "datum" not in head and "/s" not in out, out
-    b = next(s for s in a["series"] if s["y"] == "messung_b12_mr_4k2_juelich.b")
-    assert b["kind"] == "tracking" and "is the sweep: from -2 T to 2 T in 40 steps of 100 mT" in b["summary"], b
+    # since 0.3.62 the import makes the field the run's x itself, and says so: the one column that moves one way
+    assert "x: b (mT), which moves one way through the file, from -2000 to 2000 mT" in out, out
+    axes = rundata.load(rt._run_dir(run_id), with_rows=False).columns["axes"]
+    assert [a["key"] for a in axes] == ["b"]
     # its plot (the report's, look_at's) and fit_run go by the same axis: a fit in mT once lay across a plot against
     # datum in s, and fit_run fitted against the clock
     from labharness import datatools
-    chart = next(c for c in rt._collector().run(run_id, []).charts if c.title == "messung_b12_mr_4k2_juelich.r")
-    assert chart.x_key == "messung_b12_mr_4k2_juelich.b" and chart.x_unit == "mT", (chart.x_key, chart.x_unit)
+    chart = next(c for c in rt._collector().run(run_id, []).charts if c.title == "r")
+    assert chart.x_key == "b" and chart.x_unit == "mT", (chart.x_key, chart.x_unit)
     for s in chart.series:
         xs = [x for x in s.xs if x is not None]
         assert min(xs) >= -2000.5 and max(xs) <= 2000.5, (s.name, min(xs), max(xs))
-    _, text = datatools.fit_run(rt, run_id, "quadratic", y="messung_b12_mr_4k2_juelich.r", keep=False)
-    assert "messung_b12_mr_4k2_juelich.r vs messung_b12_mr_4k2_juelich.b" in text, text
+    _, text = datatools.fit_run(rt, run_id, "quadratic", y="r", keep=False)
+    assert "r vs b" in text, text
 
 
 def test_an_imported_tables_row_counter_is_never_its_sweep(rt, tmp_path):
@@ -416,8 +416,8 @@ def test_an_imported_tables_row_counter_is_never_its_sweep(rt, tmp_path):
     path = tmp_path / "mr_log.csv"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     head = assessment(rt.import_data(str(path)))
-    assert re.match(r"mr_log\.r rises as mr_log\.b² from 2\.76 kOhm", head), head
-    assert "mr_log.nr" not in head, head
+    assert re.match(r"r rises as b² from 2\.76 kOhm", head), head   # its columns by their own names (0.3.62)
+    assert not re.search(r"\bnr\b", head), head
 
 # ------------------------------------------------------------------ a parabola that doesn't follow the curve
 

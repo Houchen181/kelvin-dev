@@ -57,7 +57,7 @@ def test_a_tab_log_after_a_line_of_words_is_split_at_its_tabs(rt, tmp_path):
     assert t.columns["log.r"][1][0] == pytest.approx(2270.0)
     assert not any("text column" in n for n in t.notes), t.notes
     _, out = imported(rt, tmp_path, "pc_relax_log_US_afternoon.txt", _us_log())
-    assert "pc_relax_log_us_afternoon.r relaxes exponentially" in out, out
+    assert "assessment: r relaxes exponentially" in out, out   # its own name, the file's in no column (0.3.62)
 
 
 def test_a_tab_log_whose_rows_end_in_a_tab_or_not_is_split_at_its_tabs(tmp_path):
@@ -423,7 +423,7 @@ def test_an_imported_lock_ins_x_leads_its_assessment_over_its_quadrature(rt, tmp
     text = "# pump 800 nm, probe 400 nm\nstage position (mm),X (uV),Y (uV)\n" + "".join(
         "%.4f,%.5f,%.5f\n" % row for row in zip(x, y, yq))
     _, out = imported(rt, tmp_path, "scan1.csv", text)
-    assert out.split("\nassessment: ")[1].startswith("scan1.x "), out
+    assert out.split("\nassessment: ")[1].startswith("x "), out   # its X, named bare since 0.3.62, beside its y
     from labharness.analysis import analyze_run
     rows = [{"i": i, "f.V": v, "lockin.X": 1e-6 * (1 + 0.01 * i), "lockin.Y": 1e-9 * i ** 2 / 50}
             for i, v in enumerate(np.linspace(0, 1, 21))]
@@ -441,12 +441,14 @@ def test_a_date_and_its_clock_are_one_time_named_for_the_clock(rt, tmp_path):
     log = "Date,Time,T (K),R (Ohm)\n" + "".join("2019-03-14,23:%02d:00,%.2f,%.1f\n" % (40 + k, 40 - k, 1700 + 30 * k)
                                                  for k in range(10))
     run, out = imported(rt, tmp_path, "B12_RT_cooldown_oldcryo.csv", log)
-    assert " points of time (s), columns" in out and "date and time, as seconds from 2019-03-14 23:40:00" in out, out
-    _, text = datatools.plot_runs(rt, [{"run": run, "x": "time", "y": "b12_rt_cooldown_oldcryo.r"}])
+    # the cooldown's T is its x (0.3.62: the one column that moves one way through it), the joined clock a column
+    assert " points of temperature (K), columns time, r" in out and \
+        "date and time, as seconds from 2019-03-14 23:40:00" in out, out
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "time", "y": "r"}])
     assert "vs time (s)" in text and "date" not in text.split("\n")[0], text
-    # without an x, the column its analysis told it against, as fit_run, look_at and the reports take it (0.3.61)
-    _, text = datatools.plot_runs(rt, [{"run": run, "y": "b12_rt_cooldown_oldcryo.r"}])
-    assert "vs b12_rt_cooldown_oldcryo.temperature (K)" in text, text
+    # without an x, the run's own, as fit_run, look_at and the reports take it
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": "r"}])
+    assert "vs temperature (K)" in text, text
     assert "measured_at: '2019-03-14T23:40:00.000'" in rt.describe_run(run)
 
 
@@ -455,13 +457,16 @@ def test_a_cooldowns_hours_are_drawn_in_hours(rt, tmp_path):
     ks are drawn in minutes, hours or days; a short run keeps its seconds."""
     from datetime import datetime, timedelta
     t0 = datetime(2019, 3, 14, 13, 0, 0)
-    # the thermometer relaxes as a cooldown's does, so the clock stays the axis (a T in equal steps would be the sweep)
+    # the thermometer relaxes as a cooldown's does; said to be a time series, the clock stays its axis (0.3.62: else
+    # the one column that moves one way through it, its T, would be)
     log = "Date,Time,T (K),R (Ohm)\n" + "".join("%s,%.2f,%.1f\n" % ((t0 + timedelta(minutes=10 * k)).strftime(
         "%Y-%m-%d,%H:%M:%S"), 4 + 296 * math.exp(-k / 15), 1700 + 30 * k) for k in range(61))
-    run, _ = imported(rt, tmp_path, "B12_RT_cooldown_oldcryo.csv", log)
-    (c,) = [c for c in rt._collector().run(run, []).charts if c.title.endswith(".r")]
+    (tmp_path / "B12_RT_cooldown_oldcryo.csv").write_text(log, encoding="utf-8")
+    out = rt.import_data(str(tmp_path / "B12_RT_cooldown_oldcryo.csv"), analysis={"type": "time series"})
+    run = re.search(r" as run (\S+): ", out).group(1)
+    (c,) = [c for c in rt._collector().run(run, []).charts if c.title.split(" vs ")[0] == "r"]
     assert c.x_unit == "h" and max(c.series[0].xs) == pytest.approx(10.0), (c.x_unit, max(c.series[0].xs))
-    _, caption = rt.look(run, "b12_rt_cooldown_oldcryo.r")
+    _, caption = rt.look(run, "r")
     assert "vs time (h); x from 0 h to 10 h" in caption, caption
     short = ran(rt, GATE)
     assert all(c.x_unit != "h" for c in rt._collector().run(short, []).charts)

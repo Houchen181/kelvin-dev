@@ -187,7 +187,7 @@ def kenji_table():
     return "\n".join(lines) + "\n"
 
 
-AVG = "(pp_sampleb.x_scan1 + pp_sampleb.x_scan2 + pp_sampleb.x_scan3) / 3"
+AVG = "(x_scan1 + x_scan2 + x_scan3) / 3"
 
 
 def test_kenjis_journey_an_average_of_v_columns_fits_and_draws_in_uv(rt, tmp_path, drawn):
@@ -198,7 +198,7 @@ def test_kenjis_journey_an_average_of_v_columns_fits_and_draws_in_uv(rt, tmp_pat
     m = re.search(r"\n\s*A = ([\d.]+) ± [\d.]+ (\S+)", text)
     assert m and m.group(2) == "µV" and 4.8 < float(m.group(1)) < 5.2, text
     assert "converted from V to µV" in text and "no unit of its own" not in text, text
-    datatools.plot_runs(rt, [{"run": run, "x": "delay", "y": "pp_sampleb.x_scan1", "unit": "uV"},
+    datatools.plot_runs(rt, [{"run": run, "x": "delay", "y": "x_scan1", "unit": "uV"},
                              {"run": run, "x": "delay", "y": AVG, "unit": "uV"}])
     one, avg = drawn[-1].panels[0].curves
     assert 4.0 < np.nanmax(avg.ys) < 6.0 and abs(np.nanmax(avg.ys) - np.nanmax(one.ys)) < 1.0
@@ -323,10 +323,10 @@ def test_F072_an_x_label_with_its_unit_is_not_given_it_twice(rt, tmp_path):
     being a pure number; a ratio of columns has none)."""
     table = "T (K),R (Ohm)\n" + "".join("%d,%.1f\n" % (t, 100 + t) for t in range(2, 40))
     run = imported(rt, tmp_path, "rt.csv", table)
-    _, text = datatools.plot_runs(rt, [{"run": run, "x": "temperature", "y": "rt.r / 102"}], x_label="T (K)",
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "temperature", "y": "r / 102"}], x_label="T (K)",
                                   y_label="R / R(2 K)", formats=["png", "svg"])
     assert text.startswith("Plot: R / R(2 K) (Ω) vs T (K);") and "(K) (K)" not in text, text
-    _, text = datatools.plot_runs(rt, [{"run": run, "x": "temperature", "y": "rt.r / interp(2, temperature, rt.r)"}],
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "temperature", "y": "r / interp(2, temperature, r)"}],
                                   x_label="T (K)", y_label="R / R(2 K)")
     assert text.startswith("Plot: R / R(2 K) vs T (K);"), text
     # a column's or an expression's own name still gets its unit: it is no label anyone gave
@@ -396,11 +396,11 @@ def test_F120_a_field_in_oe_is_shown_in_tesla_as_mu0_h(rt, tmp_path):
     by being taken as T as it was. Oe converts (μ0H), and a hand conversion asks for assume_unit, saying so."""
     run = imported(rt, tmp_path, "mr_2k_log_us.csv", "Field (Oe),R (Ohm)\n" + "".join(
         "%d,%.2f\n" % (h, 100 + 1e-6 * h * h) for h in range(-5000, 5001, 500)))
-    _, text = datatools.plot_runs(rt, [{"run": run, "x": "field", "y": "mr_2k_log_us.r"}], x_unit="T")
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "field", "y": "r"}], x_unit="T")
     assert "vs μ0·field (T); x from -0.5 T to 0.5 T" in text, text
     assert "converted from Oe to T as μ0H" in text
     with pytest.raises(datatools.ToolError, match="a column's own unit in T, which converts"):
-        datatools.plot_runs(rt, [{"run": run, "x": "field / 10000", "y": "mr_2k_log_us.r"}], x_unit="T")
+        datatools.plot_runs(rt, [{"run": run, "x": "field / 10000", "y": "r"}], x_unit="T")
     assert units.factor("kOe", "mT") == pytest.approx(100) and units.factor("G", "T") == pytest.approx(1e-4)
     with pytest.raises(units.UnitError, match="logarithmic"):
         units.factor("dBm", "mW")

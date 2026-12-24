@@ -12,7 +12,7 @@ import yaml
 from ..agent.approval import actor_text, asked_by, done_by   # who did it, in words: never the internal "agent"
 from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said, follows_reading, place_in
-from ..rundata import planned_of   # a run's planned points as its card and list_runs read them too
+from ..rundata import planned_of, readings   # a run's planned points as its card and list_runs read them too
 from ..units import range_ends, range_text
 from . import numbers
 from .chart import FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, warned
@@ -459,7 +459,8 @@ class Collector:
                 back = ramp is not None and _turns(ramp["ramp"], rows[0].get(xa["key"]))
             passes = list(dict.fromkeys(r.get(repeat) for r in rows)) if repeat and not (outer or back) else []
             each = 1 < len(passes) <= MAX_GROUPS   # a line per repeat (more: one line, broken at each new start)
-            for m in [m for m in measures if m.get("kind") not in ("trace", "image")   # frames are files
+            # frames are files; an import's clock, a column of its own, is charted no more than a run's own t
+            for m in [m for m in readings(measures) if m.get("kind") not in ("trace", "image")
                       and any(_numbers(r.get(m["key"])) for r in rows)]:
                 groups: Dict[Any, List[Dict[str, Any]]] = {}
                 for r in rows:

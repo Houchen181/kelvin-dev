@@ -514,6 +514,35 @@ def planned_of(meta: Dict[str, Any], plan: Any) -> Any:
     return None if n == legs else n
 
 
+def kept_beside(folder: Path, meta: Dict[str, Any]) -> List[Tuple[str, str, Dict[str, Any]]]:
+    """The files a run keeps beside its run.h5 that its record names: (what, its path in the run's folder, the record's
+    entry for it), "code" the code that computed it (made_by.py: meta computed.code) and "source" a copy of a file it
+    was imported from (source/...: meta sources' copy). Only those in the run's own folder that are there. What goes
+    with run.h5 wherever it goes, an RO-Crate and a backup alike (a backup left them out: review of 0.3.62)."""
+    folder = Path(folder)
+    out: List[Tuple[str, str, Dict[str, Any]]] = []
+    computed = meta.get("computed") if isinstance(meta.get("computed"), dict) else {}
+    for c in computed.get("code") or []:
+        name = str(c.get("code") or "") if isinstance(c, dict) else ""
+        if name and not any(ch in name for ch in "/\\:") and (folder / name).is_file():
+            out.append(("code", name, c))
+    for s in meta.get("sources") or []:
+        copy = str(s.get("copy") or "") if isinstance(s, dict) else ""
+        if copy.startswith("source/") and ".." not in copy and not any(ch in copy[7:] for ch in "/\\:") and \
+                (folder / copy).is_file():
+            out.append(("source", copy, s))
+    return out
+
+
+def readings(measures: Any) -> List[Dict[str, Any]]:
+    """A run's measures that are readings: an import's clock (its file's time kept as a column, marked clock by
+    imports.assemble) left out, as a run's own t is, unless it is all there is. What plots and fits take when no y is
+    given, what the analysis tells and what reports chart: the clock led them all once an import's x was its
+    temperature ('time is linear in temperature: slope -20 s/K', review of 0.3.62)."""
+    ms = [m for m in measures or [] if isinstance(m, dict)]
+    return [m for m in ms if not m.get("clock")] or ms
+
+
 def recounted(card: Dict[str, Any], meta: Dict[str, Any], plan_text: str) -> Dict[str, Any]:
     """A card kept before Kelvin knew a ramp with no estimate has no planned count, with its points as make_card
     gives them now: never "51 of 1" (Okafor, review 2026-12-22)."""
@@ -537,7 +566,7 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
     for m in rec.columns.get("measures") or []:
         s = stats.get(m["key"]) or {}
         item = {"key": m["key"], "unit": m.get("unit") or "", "kind": m.get("kind") or "scalar",
-                "quantity": info.get(m["key"], {}).get("quantity", "")}
+                "quantity": info.get(m["key"], {}).get("quantity", ""), "clock": True if m.get("clock") else None}
         if "min" in s:
             item.update(min=_round(s["min"]), max=_round(s["max"]), mean=_round(s["mean"]))
         if s.get("trace"):
@@ -556,6 +585,10 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
             "points": "%s of %s" % (done, planned) if planned else done,
             "started": meta.get("started"),
             "measured_at": measured_at(meta, swept[-1]["key"] if swept else ""),   # an import's, from its file
+            "measured_until": meta.get("measured_until") if meta.get("imported") else None,
+            "imported_at": meta.get("imported_at") if meta.get("imported") else None,   # beside started, the same
+            "sources": ["%s (SHA-256 %s…)" % (s.get("file"), str(s.get("sha256") or "?")[:16])
+                        for s in meta.get("sources") or [] if isinstance(s, dict)],
             "duration_s": meta.get("duration_s"),
             "device": meta.get("device_name"), "project": meta.get("project_name"),
             "lab": meta.get("lab"), "simulated": meta.get("simulated"),
@@ -710,7 +743,11 @@ def _nexus(f: Any, rec: Recorded, meta: Dict[str, Any]) -> None:
     entry = f.create_group("entry")
     entry.attrs["NX_class"] = "NXentry"
     text = h5py.string_dtype()
-    for name, key in (("title", "plan"), ("start_time", "started"), ("end_time", "finished")):
+    # an import's measurement times are its file's (none when it gives none): never the import's own, which NeXus
+    # readers took for when it was measured (Ngozi, F042)
+    timed = (("start_time", "measured_at"), ("end_time", "measured_until")) if meta.get("imported") else (
+        ("start_time", "started"), ("end_time", "finished"))
+    for name, key in (("title", "plan"),) + timed:
         if meta.get(key):
             entry.create_dataset(name, data=str(meta[key]), dtype=text)
     if meta.get("uuid"):

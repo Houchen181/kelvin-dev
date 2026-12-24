@@ -65,13 +65,69 @@ class Panel:
     y_given: bool = False          # drawn in that unit (axis)
 
 
+@dataclass(frozen=True)
+class Style:
+    """How a figure is drawn: its size, text, grid and strokes. The default is Kelvin's screen figure (960 x 600
+    pixels, grey labels on a grid); a print style is laid out in points at its width in inches (single column 3.4 in,
+    double 7 in), black text, no grid, strokes that stay crisp as vectors, and its PNG drawn at dpi (Ngozi: a fixed
+    960 x 600 canvas with grey text and grid lines was no journal's figure, F119)."""
+    name: str = "default"
+    font: float = FONT        # the text's size (pixels; points in a print style)
+    ink: str = MUTED          # labels, ticks and legend
+    title_ink: str = INK
+    frame: str = AXIS         # the axes' lines and ticks
+    grid: bool = True
+    line: float = 2.0         # a curve's stroke
+    edge: float = 1.0         # the axes'
+    dot: float = 2.6          # a point's radius
+    inches: float = 0.0       # its width in inches (0: pixels, as the screen's)
+    aspect: float = H / W     # height over width
+    dpi: int = 0              # its PNG's pixels per inch (0: one per pixel of the layout)
+
+
+STYLES = {"default": Style(),
+          "journal": Style("journal", 8.0, "000000", "000000", "000000", False, 1.0, 0.6, 1.5, 3.4, 0.75, 300),
+          "slides": Style("slides", 16.0, "000000", "000000", "000000", False, 2.5, 1.2, 3.5, 8.0, 0.5625, 200)}
+WIDTHS = {"single": 3.4, "double": 7.0}   # a journal's columns, in inches
+
+
+def style_of(name: Any = "", width: Any = "") -> Style:
+    """A style by its name (default, journal, slides), at a width: single (3.4 in), double (7 in) or inches (1 to
+    13.33, a slide's). ValueError: neither."""
+    from dataclasses import replace
+    key = str(name or "default").strip().lower()
+    if key not in STYLES:
+        raise ValueError("style is %s, not %s" % (", ".join(STYLES), name))
+    st = STYLES[key]
+    if width in (None, ""):
+        return st
+    if not st.inches:
+        raise ValueError("width goes with style journal or slides (the default is the screen's figure)")
+    w = WIDTHS.get(str(width).strip().lower())
+    if w is None:
+        try:
+            w = float(str(width).strip().lower().replace("in", "").strip())
+        except ValueError:
+            raise ValueError("width is single (3.4 in), double (7 in) or inches, not %s" % width)
+    if not 1.0 <= w <= 13.34:
+        raise ValueError("width is 1 to 13.33 inches, not %g" % w)
+    # a double column is wide and low; a single one keeps its own shape
+    return replace(st, inches=w, aspect=0.5 if key == "journal" and w > 5 else st.aspect)
+
+
 @dataclass
 class Figure:
     panels: List[Panel]
     title: str = ""
-    width: int = W
-    height: int = H
+    width: float = W
+    height: float = H
     notes: List[str] = field(default_factory=list)   # what the caption adds (points left out, ...)
+    style: Style = Style()
+
+    def __post_init__(self) -> None:
+        if self.style.inches:   # laid out in points at its width in inches
+            self.width = round(self.style.inches * 72.0, 2)
+            self.height = round(self.width * self.style.aspect, 2)
 
 # ------------------------------------------------------------------ units
 
@@ -261,31 +317,36 @@ def _segments(np: Any, xs: Any, ys: Any, ax: Axis, ay: Axis, box: Tuple[float, f
 
 
 def layout(fig: Figure) -> Tuple[List[Tuple[Any, ...]], List[str]]:
-    """The figure as drawing operations in a W x H frame (y downward), and the caption's lines."""
+    """The figure as drawing operations in a width x height frame (y downward; points in a print style), and the
+    caption's lines. Every length is the screen figure's, scaled with its style's text."""
     np = _np()
+    st = fig.style
     ops: List[Tuple[Any, ...]] = [("rect", 0, 0, fig.width, fig.height, "ffffff")]
     caption: List[str] = []
-    f = FONT
-    top = 10.0
+    f = st.font
+    m = f / FONT
+    top = 10.0 * m
     if fig.title:
-        ops.append(("text", 12, top + f * 1.2, fig.title, f * 1.15, INK, "left", True))
+        ops.append(("text", 12 * m, top + f * 1.2, fig.title, f * 1.15, st.title_ink, "left", True))
         top += f * 2.0
     total = sum(p.weight for p in fig.panels) or 1.0
-    avail = fig.height - top - 8
+    avail = fig.height - top - 8 * m
     heights = [avail * p.weight / total for p in fig.panels]
     # panels stacked over one x axis start their plots where the widest y labels of them all end: each by its own
     # labels put a fit's residuals 22 px right of their points (Ngozi)
-    gutter = max(max([_measure(t, f) for t in _axes(np, p, h)[1].labels] + [f]) for p, h in zip(fig.panels, heights))
+    gutter = max(max([_measure(t, f) for t in _axes(np, p, h, st)[1].labels] + [f]) for p, h in zip(fig.panels,
+                                                                                                    heights))
     y0 = top
     for n, (panel, h) in enumerate(zip(fig.panels, heights)):
-        caption += _panel(np, ops, panel, 12.0, y0, fig.width - 24.0, h, n == len(fig.panels) - 1, gutter)
+        caption += _panel(np, ops, panel, 12.0 * m, y0, fig.width - 24.0 * m, h, n == len(fig.panels) - 1, gutter,
+                          st)
         y0 += h
     return ops, caption + fig.notes
 
 
-def _axes(np: Any, p: Panel, h: float) -> Tuple[Axis, Axis]:
+def _axes(np: Any, p: Panel, h: float, st: Style = Style()) -> Tuple[Axis, Axis]:
     """A panel's x and y axes over its curves (error bars and a heat map's cells too), for a panel h high."""
-    f = FONT
+    f = st.font
     xs_all = [v for c in p.curves for v in np.asarray(c.xs, dtype=float).ravel().tolist()]
     ys_all = []
     for c in p.curves:
@@ -308,11 +369,12 @@ def _axes(np: Any, p: Panel, h: float) -> Tuple[Axis, Axis]:
 
 
 def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, w: float, h: float,
-           last: bool, gutter: float = 0.0) -> List[str]:
+           last: bool, gutter: float = 0.0, st: Style = Style()) -> List[str]:
     """One panel drawn in its box; gutter: the room for y labels its plot leaves at least (the figure's widest)."""
-    f = FONT
+    f = st.font
+    ink, frame = st.ink, st.frame
     heat = p.heat
-    ax, ay = _axes(np, p, h)
+    ax, ay = _axes(np, p, h, st)
     # the legend above the plot, then the y axis' title, the plot, the x axis under it
     legend: List[Tuple[str, str, str]] = []
     named = [c for c in p.curves if c.label and c.style != "fit"]
@@ -324,13 +386,14 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
     dark = bool(fits) and all(f.color == FIT for f in fits)
     own = len(named) > 1 and fits and (dark or all(f.color and any(f.color == c.color for c in named) for f in fits))
     if len(named) > MAX_LEGEND:
-        legend = [(named[0].label, named[0].color, "line"), ("…", MUTED, "none"),
+        legend = [(named[0].label, named[0].color, "line"), ("…", ink, "none"),
                   (named[-1].label, named[-1].color, "line")]
     else:
         legend = [(c.label, c.color, c.style) for c in p.curves if c.label and not (own and c.style == "fit")]
     if own:
-        legend.append(("fits" if len(fits) > 1 else "fit", FIT if dark else MUTED, "fit"))
-    y = y0 + 4
+        legend.append(("fits" if len(fits) > 1 else "fit", FIT if dark else ink, "fit"))
+    m = f / FONT   # the screen figure's lengths, in this style's
+    y = y0 + 4 * m
     if legend:   # every curve that has a name (one alone, unnamed, is the axis's)
         x = x0
         for name, color, style in legend:
@@ -338,14 +401,14 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
             if x + need > x0 + w and x > x0:
                 x, y = x0, y + f * 1.4
             if style in ("line", "both", "fit"):   # its sample drawn as the curve is: a line, dots, or both
-                ops.append(("line", [(x, y + f * 0.55), (x + f * 1.8, y + f * 0.55)], color or INK, 2.0,
+                ops.append(("line", [(x, y + f * 0.55), (x + f * 1.8, y + f * 0.55)], color or INK, st.line,
                             style == "fit"))
             if style in ("points", "both"):
-                ops.append(("dots", [(x + f * 0.9, y + f * 0.55)], color or INK, 2.6))
-            ops.append(("text", x + f * 2.3, y + f * 0.95, name, f * 0.9, MUTED, "left", False))
+                ops.append(("dots", [(x + f * 0.9, y + f * 0.55)], color or INK, st.dot))
+            ops.append(("text", x + f * 2.3, y + f * 0.95, name, f * 0.9, ink, "left", False))
             x += need
         y += f * 1.6
-    ops.append(("text", x0, y + f * 0.95, ay.title, f, MUTED, "left", False))
+    ops.append(("text", x0, y + f * 0.95, ay.title, f, ink, "left", False))
     y += f * 2.0
     left = x0 + max([_measure(t, f) for t in ay.labels] + [f, gutter]) + f * 0.8
     right = x0 + w - f * 1.2
@@ -353,50 +416,56 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
         right -= f * 3.2 + max(_measure(t, f * 0.85) for t in [_heat_labels(np, heat)[2]] +
                                [label for _, label in _heat_ticks(np, heat)])
     bottom = y0 + h - (f * 3.6 if last else f * 2.2)
-    box = (left, y, right - left, max(10.0, bottom - y))
+    box = (left, y, right - left, max(10.0 * m, bottom - y))
     bl, bt, bw, bh = box
+    tick = f * 0.4
     for v, lab in zip(ay.ticks, ay.labels):
         py = float(ay.at(v, bt + bh, -bh))
-        ops.append(("line", [(bl, py), (bl + bw, py)], GRID, 1.0, False))
-        ops.append(("text", bl - f * 0.5, py + f * 0.4, lab, f, MUTED, "right", False))
+        if st.grid:
+            ops.append(("line", [(bl, py), (bl + bw, py)], GRID, st.edge, False))
+        else:   # no grid: a tick on the axis, as print figures have
+            ops.append(("line", [(bl - tick, py), (bl, py)], frame, st.edge, False))
+        ops.append(("text", bl - f * 0.5 - (0 if st.grid else tick), py + f * 0.4, lab, f, ink, "right", False))
     for v, lab in zip(ax.ticks, ax.labels):
         px = float(ax.at(v, bl, bw))
-        ops.append(("line", [(px, bt), (px, bt + bh)], GRID, 1.0, False))
-        ops.append(("line", [(px, bt + bh), (px, bt + bh + f * 0.4)], AXIS, 1.0, False))
-        ops.append(("text", px, bt + bh + f * 1.6, lab, f, MUTED, "center", False))
+        if st.grid:
+            ops.append(("line", [(px, bt), (px, bt + bh)], GRID, st.edge, False))
+        ops.append(("line", [(px, bt + bh), (px, bt + bh + tick)], frame, st.edge, False))
+        ops.append(("text", px, bt + bh + f * 1.6, lab, f, ink, "center", False))
     if last:   # panels above share the x axis' title
-        ops.append(("text", bl + bw / 2, bt + bh + f * 3.0, ax.title, f, MUTED, "center", False))
+        ops.append(("text", bl + bw / 2, bt + bh + f * 3.0, ax.title, f, ink, "center", False))
     lines: List[str] = []
     if heat is not None:
-        lines.append(_heat(np, ops, heat, ax, ay, box))
+        lines.append(_heat(np, ops, heat, ax, ay, box, st))
     if p.zero_line and ay.lo < 0 < ay.hi:
         py = float(ay.at(0.0, bt + bh, -bh))
-        ops.append(("line", [(bl, py), (bl + bw, py)], AXIS, 1.2, True))
-    ops.append(("line", [(bl, bt + bh), (bl + bw, bt + bh)], AXIS, 1.0, False))
-    ops.append(("line", [(bl, bt), (bl, bt + bh)], AXIS, 1.0, False))
+        ops.append(("line", [(bl, py), (bl + bw, py)], frame, st.edge * 1.2, True))
+    ops.append(("line", [(bl, bt + bh), (bl + bw, bt + bh)], frame, st.edge, False))
+    ops.append(("line", [(bl, bt), (bl, bt + bh)], frame, st.edge, False))
     for c in p.curves:
         color = c.color or INK
         line = c.style in ("line", "both", "fit")
         segs = _segments(np, c.xs, c.ys, ax, ay, box, line)
         if line:
             for seg in segs:
-                ops.append(("line", seg, color, 1.6 if c.style == "fit" else 2.0, c.style == "fit"))
+                ops.append(("line", seg, color, st.line * (0.8 if c.style == "fit" else 1.0), c.style == "fit"))
         pts = [pt for seg in segs for pt in seg]
         if c.style in ("points", "both") or (c.style == "line" and len(pts) <= 40):
-            ops.append(("dots", pts, color, 2.6 if c.style != "points" or len(pts) < 400 else 1.6))
+            ops.append(("dots", pts, color, st.dot if c.style != "points" or len(pts) < 400 else st.dot * 1.6 / 2.6))
         if c.yerr is not None:
             x = np.asarray(c.xs, dtype=float)
             yv = np.asarray(c.ys, dtype=float)
             e = np.asarray(c.yerr, dtype=float)
             ok = np.isfinite(x) & np.isfinite(yv) & np.isfinite(e)
             if ok.sum() <= 400:
+                cap = 3 * m
                 for xi, yi, ei in zip(x[ok], yv[ok], e[ok]):
                     px = float(ax.at(xi, bl, bw))
                     lo, hi = float(ay.at(yi - ei, bt + bh, -bh)), float(ay.at(yi + ei, bt + bh, -bh))
                     if math.isfinite(lo) and math.isfinite(hi):
-                        ops.append(("line", [(px, lo), (px, hi)], color, 1.2, False))
-                        ops.append(("line", [(px - 3, lo), (px + 3, lo)], color, 1.2, False))
-                        ops.append(("line", [(px - 3, hi), (px + 3, hi)], color, 1.2, False))
+                        ops.append(("line", [(px, lo), (px, hi)], color, st.line * 0.6, False))
+                        ops.append(("line", [(px - cap, lo), (px + cap, lo)], color, st.line * 0.6, False))
+                        ops.append(("line", [(px - cap, hi), (px + cap, hi)], color, st.line * 0.6, False))
     lines.insert(0, _panel_caption(np, p, ax, ay))
     return lines
 
@@ -439,7 +508,8 @@ def _heat_ticks(np: Any, heat: Heat) -> List[Tuple[float, str]]:
     return [((v - lo) / span, label) for v, label in zip(t, tick_labels(t, factor))]
 
 
-def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, box: Tuple[float, ...]) -> str:
+def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, box: Tuple[float, ...],
+          st: Style = Style()) -> str:
     from .pictures import colormap
     bl, bt, bw, bh = box
     z = np.asarray(heat.z, dtype=float)
@@ -451,16 +521,16 @@ def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, b
     x0, x1 = float(ax.at(float(hx.min()) - dx, bl, bw)), float(ax.at(float(hx.max()) + dx, bl, bw))
     y0, y1 = float(ay.at(float(hy.max()) + dy, bt + bh, -bh)), float(ay.at(float(hy.min()) - dy, bt + bh, -bh))
     ops.append(("image", x0, y0, x1 - x0, y1 - y0, rgb))
-    f = FONT
+    f = st.font
     cx = bl + bw + f * 1.2
     ops.append(("image", cx, bt, f * 1.3, bh, colormap(np.linspace(1, 0, 256))[:, None, :].repeat(4, axis=1)))
     top_label, bottom_label, unit = _heat_labels(np, heat)
     if unit:
-        ops.append(("text", cx, bt - f * 0.4, unit + (" (log)" if heat.log else ""), f * 0.85, MUTED, "left", False))
+        ops.append(("text", cx, bt - f * 0.4, unit + (" (log)" if heat.log else ""), f * 0.85, st.ink, "left", False))
     for at, label in _heat_ticks(np, heat):   # ticks along the scale, not only its ends
         py = bt + bh * (1 - at)
-        ops.append(("line", [(cx + f * 1.3, py), (cx + f * 1.6, py)], AXIS, 1.0, False))
-        ops.append(("text", cx + f * 1.8, py + f * 0.3, label, f * 0.85, MUTED, "left", False))
+        ops.append(("line", [(cx + f * 1.3, py), (cx + f * 1.6, py)], st.frame, st.edge, False))
+        ops.append(("text", cx + f * 1.8, py + f * 0.3, label, f * 0.85, st.ink, "left", False))
     missing = int(z.size - np.isfinite(z).sum())
     at = np.unravel_index(int(np.nanargmax(z)), z.shape) if np.isfinite(z).any() else None
     text = "Heat map: %s%s as color%s (dark purple %s to yellow %s), %d x %d points" % (   # in its labels' unit
@@ -526,10 +596,28 @@ def _panel_caption(np: Any, p: Panel, ax: Axis, ay: Axis) -> str:
 # ------------------------------------------------------------------ PNG, SVG, PDF
 
 
+def _scaled(op: Tuple[Any, ...], k: float) -> Tuple[Any, ...]:
+    """A drawing operation k times its size (a print style's points as its PNG's pixels)."""
+    kind = op[0]
+    if kind in ("rect", "image"):
+        return (kind,) + tuple(v * k for v in op[1:5]) + tuple(op[5:])
+    if kind == "line":
+        return (kind, [(x * k, y * k) for x, y in op[1]], op[2], op[3] * k, op[4])
+    if kind == "dots":
+        return (kind, [(x * k, y * k) for x, y in op[1]], op[2], op[3] * k)
+    if kind == "text":
+        return (kind, op[1] * k, op[2] * k, op[3], op[4] * k) + tuple(op[5:])
+    return op
+
+
 def to_png(fig: Figure) -> bytes:
+    """The figure as PNG: a print style's at its dpi (its points as dpi/72 pixels each), which the PNG says."""
     from .pictures import Canvas
     ops, _ = layout(fig)
-    c = Canvas(fig.width, fig.height)
+    k = fig.style.dpi / 72.0 if fig.style.inches and fig.style.dpi else 1.0
+    if k != 1.0:
+        ops = [_scaled(op, k) for op in ops]
+    c = Canvas(int(round(fig.width * k)), int(round(fig.height * k)))
     for op in ops:
         kind = op[0]
         if kind == "rect":
@@ -542,7 +630,7 @@ def to_png(fig: Figure) -> bytes:
             c.image(op[1], op[2], op[3], op[4], op[5])
         elif kind == "text":
             c.text(op[1], op[2], op[3], op[4], op[5], op[6], op[7])
-    return c.png()
+    return c.png(fig.style.dpi if fig.style.inches else None)
 
 
 def _esc(s: str) -> str:
@@ -552,8 +640,11 @@ def _esc(s: str) -> str:
 def to_svg(fig: Figure) -> bytes:
     from .pictures import png
     ops, caption = layout(fig)
-    out = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" '
-           'font-family="Helvetica, Arial, sans-serif">' % (fig.width, fig.height, fig.width, fig.height),
+    # a print style's size in inches, its drawing in points; the screen's in pixels
+    size = ('width="%gin" height="%gin" viewBox="0 0 %g %g"' % (fig.style.inches, round(fig.height / 72.0, 3),
+                                                                fig.width, fig.height) if fig.style.inches else
+            'width="%d" height="%d" viewBox="0 0 %d %d"' % (fig.width, fig.height, fig.width, fig.height))
+    out = ['<svg xmlns="http://www.w3.org/2000/svg" %s font-family="Helvetica, Arial, sans-serif">' % size,
            "<title>%s</title><desc>%s</desc>" % (_esc(fig.title or "Kelvin figure"), _esc(" ".join(caption)))]
     for op in ops:
         kind = op[0]
@@ -589,7 +680,7 @@ def to_pdf(fig: Figure) -> bytes:
     heat map as an image."""
     from .reports.pdf import SYMBOL, _esc as pdf_esc, _parts, _show, encode, measure as helvetica
     ops, caption = layout(fig)
-    s = PDF_SCALE
+    s = 1.0 if fig.style.inches else PDF_SCALE   # a print style is laid out in points already
     pw, ph = fig.width * s, fig.height * s
 
     def rgb(color: str) -> str:
