@@ -68,6 +68,10 @@ conditions: every instrument setting and reading each run measured with (as at i
 results: the automatic fits. run_id, reading (the fitted column; a reading the measurement chain names by that name,
   R_xx, its results in ohms), grp (the group, when a run has several curves),
   name, value, error, unit, text (as shown)."""
+# what the catalog reads of each run, raised when that changes so every run is read again (its stamp alone never
+# changes): 1, results filed under a chain's name (R_xx), where runs indexed before stayed under lockin.X and a query of
+# R_xx missed them (review of 0.3.63)
+INDEXED = 1
 MAX_ROWS = 200          # rows a query answers with at most
 QUERY_SECONDS = 5.0     # a query that runs longer is stopped
 TABLES = ("runs", "columns", "conditions", "results", "notes")
@@ -191,8 +195,10 @@ class Catalog:
         added = [c for c in ("marks", "uuid", "sha256", "flag", "tags", "measured_at") if c not in have]
         for c in added:   # each run is read again at the next look
             con.execute("ALTER TABLE runs ADD COLUMN %s TEXT" % c)
-        if added:
+        older = con.execute("PRAGMA user_version").fetchone()[0] < INDEXED
+        if added or older:
             con.execute("UPDATE runs SET mtime = NULL")
+            con.execute("PRAGMA user_version = %d" % INDEXED)
             con.commit()
             self.synced = 0.0
         return con
@@ -380,6 +386,26 @@ class Catalog:
             r.pop("mtime", None)
             r.pop("marks", None)
         return rows
+
+    def sources(self, skip: Iterable[str] = ()) -> Dict[str, List[Tuple[str, str]]]:
+        """The files the runs hold, by the first 16 characters of each one's SHA-256 as their cards name it: {sha:
+        [(run_id, started)]}, oldest first, in one look: a batch of imports asks once, never a search of every card
+        for each file (Special Measure's 500 at a time). skip: runs left out (unshared work the asker may not see)."""
+        sql = ("SELECT run_id, started, json_extract(card, '$.sources') FROM runs WHERE json_extract(card, '$.sources') "
+               "IS NOT NULL AND run_id NOT IN (SELECT value FROM json_each(?)) ORDER BY started")
+
+        def found() -> List[Tuple[str, str, str]]:
+            with _lock:
+                con = self._connect()
+                try:
+                    return list(con.execute(sql, (json.dumps(sorted(skip)),)))
+                finally:
+                    con.close()
+        out: Dict[str, List[Tuple[str, str]]] = {}
+        for run_id, started, held in self._mended(found):
+            for sha in dict.fromkeys(re.findall(r"SHA-256 ([0-9a-f]{16})", str(held or ""))):
+                out.setdefault(sha, []).append((run_id, str(started or "")))
+        return out
 
     def runs_of(self, device: Optional[str], name: Optional[str], skip: Iterable[str] = ()) -> List[Dict[str, Any]]:
         """A sample's runs, oldest first, each with its coldest temperature at the start (kelvin: its conditions in

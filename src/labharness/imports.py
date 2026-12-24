@@ -285,21 +285,43 @@ def _date(kind: str, m: Any, day_first: bool) -> Optional[datetime]:
         return None
 
 
+# how the dates of a file's header were read (parse_time), while read reads it: (the date as written, how), which read
+# puts in its notes, as seconds_of's reading of a column is (a Gamry header's 05/04/2019 was 4 May, unsaid)
+_HEADER: "contextvars.ContextVar[Optional[List[Tuple[str, str]]]]" = contextvars.ContextVar("kelvin_header_dates",
+                                                                                            default=None)
+
+
 def parse_time(text: Any, order: str = "") -> Optional[datetime]:
     """One date and time, as a maker's file writes it in its settings (month first unless the day can't be one, or
-    the import's date_order says: dates)."""
+    the import's date_order says: dates; a date that can't be read so is refused, DataError). How it was read is kept
+    for the file's notes (read says it: date_note), a guess said as one."""
     if isinstance(text, datetime):
         return text
     s = str(text or "").strip()
     kind = time_kind(s)
     if kind == "ymd":
         return _date(kind, _YMD.match(s), False)
-    if kind == "dmy":
-        m = _DMY.match(s)
-        order = order or _ORDER.get()
-        return _date(kind, m, order == "dmy" if order in ("dmy", "mdy") else
-                     m.group(2) == "." or int(m.group(1)) > 12)
-    return None
+    if kind != "dmy":
+        return None
+    m = _DMY.match(s)
+    order = order or _ORDER.get()
+    first, second = int(m.group(1)), int(m.group(3))
+    if order in ("dmy", "mdy"):
+        day_first, how = order == "dmy", order + ":stated"
+    elif m.group(2) == ".":
+        day_first, how = True, "dmy:dots"
+    elif first > 12 or second > 12:
+        day_first, how = first > 12, "dmy:day" if first > 12 else "mdy:day"
+    else:   # nothing tells, unless both are one number
+        day_first, how = False, "" if first == second else "dmy?"
+    when = _date(kind, m, day_first)
+    if when is None and order in ("dmy", "mdy"):
+        raise DataError("%r is no date read %s first, as date_order %s says" % (
+            s, "day" if order == "dmy" else "month", order))
+    said = _HEADER.get()
+    if said is not None and when is not None and how and (s, how) not in said:
+        said.append((s, how))
+    return when
 
 
 # how a column of dates with the year last was read (seconds_of's third value), in the import's notes: every way it
@@ -314,7 +336,11 @@ _DATE_HOW = {
     "mdy:day": "read month first (MM/DD): a date in it has a day above 12 second",
     "mdy:midnight": "read month first (MM/DD): its clock crosses midnight into the next day read so",
     "dmy?": "read month first (MM/DD), a guess: nothing in the file tells day from month; if it was written day "
-            "first, import it again with date_order: dmy (redate corrects a run already imported)"}
+            "first, import it again with date_order: dmy (redate corrects a run already imported)",
+    # read day first its rows are other times apart (a row a day: 9 days, not 273): its time column changes, which a
+    # run's redate never does, so only an import again with the order said corrects it
+    "dmy?apart": "read month first (MM/DD), a guess: nothing in the file tells day from month; if it was written day "
+                 "first, import it again with date_order: dmy (read so, its rows are other times apart)"}
 
 
 def date_note(how: str) -> str:
@@ -416,7 +442,9 @@ def seconds_of(cells: Sequence[Any], order: str = "") -> Tuple[List[Optional[flo
         elif month and not day:
             kind = "mdy:midnight"
         elif (day or not month) and any(m.group(1) != m.group(3) for m in matches if m):
-            kind = "dmy?"   # a guess, which the import's notes say
+            # a guess, which the import's notes say, and whether a redate could correct it (its start alone moves)
+            gaps = [[b - a for a, b in zip(r, r[1:]) if a is not None and b is not None] for r in (out, other)]
+            kind = "dmy?" if gaps[0] == gaps[1] else "dmy?apart"
     first = next((v for v in out if v is not None), None)
     if first is None:
         return [None] * len(cells), None, kind
@@ -472,13 +500,19 @@ def read(path: Any) -> Table:
     p = _found(path)
     if p.stat().st_size > MAX_BYTES:
         raise DataError("%s is bigger than Kelvin imports (%d MB)" % (p.name, MAX_BYTES // 2 ** 20))
+    said: List[Tuple[str, str]] = []   # its header's dates, as parse_time read them
+    token = _HEADER.set(said)
     try:
-        return _read(p)
+        table = _read(p)
     except DataError:
         raise
     except (ValueError, IndexError, KeyError, struct.error, zlib.error, EOFError, UnicodeError) as e:
         raise DataError("%s could not be read: it looks damaged, or isn't what its name says (%s)" % (
             p.name, str(e).splitlines()[0][:120] if str(e) else type(e).__name__))
+    finally:
+        _HEADER.reset(token)
+    table.notes += ["%s: its date %s %s" % (p.name, text, date_note(how)) for text, how in said if date_note(how)]
+    return table
 
 
 def _read(p: Path) -> Table:
@@ -527,6 +561,24 @@ def takes(name: Any, data: bytes) -> bool:
     suffix = Path(str(name or "")).suffix.lower()
     return suffix in DATA_SUFFIXES or tiff.is_tiff(data[:4]) or data[:6] == b"\x93NUMPY" or \
         data[:22] == b"BIO-LOGIC MODULAR FILE" or data[:4] == b"TDSm" or matfile.is_mat(data[:520])
+
+
+def may_be_data(p: Path) -> bool:
+    """Whether a file in a folder given to import_data may be data, to be read (and imported, or said why not): one
+    of the kinds Kelvin imports (takes), or any other text (a .log, an .out: the table it may be), never a picture or a
+    document (NOT_DATA), nor another program's binary file (Thumbs.db), which refused a folder's pair_on import and
+    hid its subfolders (review of 0.3.63). One that can't be opened may be: its reading says why."""
+    suffix = p.suffix.lower()
+    if suffix in NOT_DATA:
+        return False
+    if suffix in DATA_SUFFIXES or suffix in (".xls", ".res"):   # (those two: _read says what to do with them)
+        return True
+    try:
+        with open(p, "rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return True
+    return takes(p.name, head) or head[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" not in head
 
 
 # ------------------------------------------------------------------ tables
@@ -1565,6 +1617,21 @@ def measured(table: Optional[Table]) -> Dict[str, Optional[str]]:
     day = getattr(table, "day", None) if table is not None and table.started is None else None
     return {"measured_at": stamp(table.started if table else None) or day,
             "measured_until": stamp(table.ended if table else None)}
+
+
+def differs(a: Table, b: Table) -> str:
+    """The first column whose numbers differ between two readings of one file (its x, its slow axis, a column: by its
+    key), "" when none does: a date order read anew that moves its clock between rows changes its run's data, never
+    only when it started (LabRuntime.redate)."""
+    same = lambda u, v: len(u) == len(v) and all(p == q or (p != p and q != q) for p, q in zip(u, v))  # noqa: E731
+    if not same(a.x, b.x):
+        return a.x_key
+    if (a.outer is None) != (b.outer is None) or (a.outer and b.outer and not same(a.outer[2], b.outer[2])):
+        return (a.outer or b.outer)[0]
+    for key in dict.fromkeys(list(a.columns) + list(b.columns)):
+        if key not in a.columns or key not in b.columns or not same(a.columns[key][1], b.columns[key][1]):
+            return key
+    return ""
 
 
 def _sha256(p: Path) -> Tuple[str, int]:

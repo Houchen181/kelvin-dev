@@ -1077,7 +1077,8 @@
       if (!s.results.length) continue;
       const fitText = s.fit ? s.fit.model + " fit, R² " + Number(s.fit.r2).toFixed(3) : "";
       const what = s.fit && s.fit.model === s.kind ? fitText : (KIND_LABEL[s.kind] || s.kind) + (fitText ? " (" + fitText + ")" : "");
-      const title = s.y + (s.group ? " · " + s.group : "") + " — " + what;
+      // a chain's reading by its name (R_xx, its results in ohms), as describe_run and the catalog title it
+      const title = (s.name || s.y) + (s.group ? " · " + s.group : "") + " — " + what;
       rows.push(h("tr", { class: "res-head" }, h("th", { colspan: "2" }, title)));
       for (const r of s.results) rows.push(h("tr", {}, h("td", {}, r.name), h("td", {}, r.value)));
     }
@@ -8649,7 +8650,10 @@
     said.textContent = "Importing…";
     try {
       const k = await api("/api/instruments/specialmeasure/runs", { body: { folder: LAB.scripts.folder, runs: [folder] } });
+      // a file a run held already (by its bytes) is said, as an import of it in a chat says it
+      const again = k.imported.filter((f) => f.already);
       said.textContent = [k.imported.length ? k.imported.length + " imported" : "", k.left ? k.left + " already" : "",
+        again.length ? again.length + " of them imported before (" + again.slice(0, 2).map((f) => f.file + ": run " + f.already.join(", ")).join("; ") + ")" : "",
         k.failed.length ? k.failed.length + " not (" + k.failed.slice(0, 2).map((f) => f.file + ": " + f.why).join("; ") + ")" : "",
         k.more ? k.more + " more: Import again" : ""].filter(Boolean).join(" · ") || "nothing new";
     } catch (e) { said.textContent = e.message; }

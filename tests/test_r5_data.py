@@ -229,6 +229,77 @@ def test_w045_y055_f025_ngozi_a_uk_file_is_imported_on_its_day_and_a_wrong_guess
     assert "already imported: uk_hall_D2.csv is the file of run %s" % guessed in out, out
 
 
+def test_a_redate_reads_its_import_notes_anew_and_run_python_reads_its_date(rt, tmp_path):
+    """The review of 0.3.63: after redate(date_order dmy) the card's issues and verdict still said 'as seconds from
+    2019-05-04 ...; read month first (MM/DD), a guess', and run_python's run.meta['measured_at'] was the date the
+    correction replaced."""
+    run, _ = imported(rt, _uk_hall(tmp_path / "uk_hall_D2.csv"), name="UK_Hall_D2")
+    assert "measured 2019-04-05" in rt.redate(run, date_order="dmy", why="a UK lab's file")
+    card = rt.describe_run(run)
+    assert "a guess" not in card and "as seconds from 2019-05-04" not in card, card
+    assert "as seconds from 2019-04-05 14:10:00; read day first (DD/MM), as date_order says" in card, card
+    _, said = datatools.run_python(rt, "print('at', run.meta['measured_at'])", [run])
+    assert "at 2019-04-05T14:10:00.000" in said, said
+
+
+def test_a_redate_that_would_move_its_rows_apart_is_refused_and_said_at_import(rt, tmp_path):
+    """The review of 0.3.63: one row a day, 01/04 to 10/04/2019 written day first, imported as the guess (Jan 4 to
+    Oct 4); redate(dmy) said it was measured 1 to 10 April while its time column still spanned 273 days and its slope
+    was 30 times too small. Its rows' times are its data, which a run never changes: refused, with the way to go."""
+    p = tmp_path / "pressure_daily.csv"
+    p.write_text("Date,Time,P (mbar)\n" + "".join("%02d/04/2019,09:00:00,%g\n" % (1 + k, 1e-6 * (1 + k))
+                                                  for k in range(10)), encoding="utf-8")
+    run, out = imported(rt, p)
+    assert "import it again with date_order: dmy (read so, its rows are other times apart)" in out, out
+    said = rt.redate(run, date_order="dmy", why="a UK lab")
+    assert said.startswith("not corrected: read day first, pressure_daily.csv spans 9 days, not 273 days") and \
+        "import it again with date_order: dmy" in said, said
+    assert "2019-01-04" in rt.describe_run(run)   # as it was
+
+
+def test_a_redate_of_a_runs_start_moves_each_files_dates_with_it(rt, tmp_path):
+    """The review of 0.3.63: two files started together, imported as one run, then redate(measured_at): its
+    provenance listed each file at its old date, right above the correction."""
+    for name in ("ch1.csv", "ch2.csv"):
+        _rt_log(tmp_path / name, datetime(2019, 5, 4, 14, 10), 4.0, 0.1, n=10)
+    out = rt.import_data("%s;%s" % (tmp_path / "ch1.csv", tmp_path / "ch2.csv"))
+    run = re.search(r" as run (\S+): ", out).group(1)
+    assert "measured 2019-04-05T14:10:00.000" in rt.redate(run, measured_at="2019-04-05T14:10:00", why="logbook")
+    prov = rt.run_provenance(run)
+    assert "ch1.csv 2019-04-05 14:10:00 to 2019-04-05 14:19:00; ch2.csv 2019-04-05 14:10:00" in prov, prov
+    assert "2019-05-04 14:10:00 to" not in prov, prov
+    rt.redate(run, measured_at="2019-04-06", why="the logbook's day")   # a day alone: whole days, each clock kept
+    assert "ch1.csv 2019-04-06 14:10:00 to 2019-04-06 14:19:00" in rt.run_provenance(run)
+
+
+def _dta(path, date):
+    rows = ["EXPLAIN", "TAG\tCV", "DATE\tLABEL\t%s\tDate" % date, "TIME\tLABEL\t14:10:00\tTime", "CURVE1\tTABLE",
+            "\tPt\tT\tVf\tIm", "\t#\ts\tV vs. Ref.\tA"]
+    rows += ["\t%d\t%g\t%g\t%g" % (k, 0.1 * k, -0.5 + 0.05 * k, 1e-6 * k) for k in range(20)]
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("date,stated,start,said", [
+    ("05/04/2019", "", datetime(2019, 5, 4, 14, 10), "read month first (MM/DD), a guess"),
+    ("05/04/2019", "dmy", datetime(2019, 4, 5, 14, 10), "read day first (DD/MM), as date_order says"),
+    ("25/04/2019", "", datetime(2019, 4, 25, 14, 10), "read day first (DD/MM): a date in it has a day above 12"),
+    ("04/25/2019", "", datetime(2019, 4, 25, 14, 10), "read month first (MM/DD): a date in it has a day above 12"),
+])
+def test_a_makers_header_date_is_said_how_it_was_read(tmp_path, date, stated, start, said):
+    """The review of 0.3.63: a Gamry .DTA's 'DATE 05/04/2019' from a UK computer was read 4 May with no word of a
+    guess, and a stated order went unsaid: every reading of a date is said, a header's as a column's."""
+    with imports.dates(stated):
+        t = imports.read(_dta(tmp_path / "cv.DTA", date))
+    assert t.started == start
+    note = next(n for n in t.notes if "its date %s 14:10:00" % date in n)
+    assert said in note, t.notes
+    with pytest.raises(imports.DataError) as e:   # a stated order a header's date can't be read in
+        with imports.dates("mdy"):
+            imports.read(_dta(tmp_path / "uk.DTA", "25/04/2019"))
+    assert "'25/04/2019 14:10:00' is no date read month first" in str(e.value)
+
+
 def test_l11_an_ec_lab_mpr_that_gives_its_day_alone_is_dated_that_day_never_its_midnight():
     """0.3.62's follow-up (L11): an .mpr gives only 'recorded on 2021-07-13', and its run's measured_at stayed
     unknown. It is that day now, said as a day, never as midnight."""
@@ -303,6 +374,35 @@ def test_y058_f057_ngozi_a_folder_becomes_a_run_per_measurement_and_no_file_is_l
     again = rt.import_data(str(folder / "hall_sweep_US.log"))
     hall = dict(runs)["hall_sweep_US.log"]
     assert "already imported: hall_sweep_US.log is the file of run %s" % hall in again, again
+
+
+def test_a_folders_stray_files_are_named_never_refusing_its_import_nor_hiding_its_folders(rt, tmp_path):
+    """The review of 0.3.63: a folder's files were every one not a picture or a document, so with pair_on a Thumbs.db
+    or an old .bak refused the whole import, a folder of a Thumbs.db beside day1/ no longer named day1, and such files
+    counted toward the 20."""
+    folder = tmp_path / "cooldowns"
+    folder.mkdir()
+    _rt_log(folder / "cool.csv", datetime(2019, 3, 14, 10, 0), 300.0, -5.0, n=30)
+    _rt_log(folder / "warm.csv", datetime(2019, 3, 15, 10, 0), 155.0, 5.0, n=30)
+    (folder / "Thumbs.db").write_bytes(b"\xd0\xcf\x11\xe0" + b"\x00" * 600)
+    (folder / "cool.csv.bak").write_text("old copy\n", encoding="utf-8")
+    out = rt.import_data(str(folder), pair_on="temperature")
+    assert out.startswith("imported cool.csv, warm.csv as run "), out
+    assert "Thumbs.db (not a data file Kelvin reads)" in out and "cool.csv.bak (cool.csv.bak holds no rows" in out, out
+    project = tmp_path / "project"
+    (project / "day1").mkdir(parents=True)
+    _rt_log(project / "day1" / "a.csv", datetime(2019, 3, 14, 10, 0), 300.0, -5.0)
+    (project / "Thumbs.db").write_bytes(b"\xd0\xcf\x11\xe0" + b"\x00" * 600)
+    assert "the folders in it: day1" in rt.import_data(str(project))
+    (project / "notes.txt").write_text("sample B, second cooldown\n", encoding="utf-8")   # text, tried: not a table
+    out = rt.import_data(str(project))
+    assert "notes.txt (" in out and "the folders in it: day1" in out, out
+    many = tmp_path / "many"
+    many.mkdir()
+    _rt_log(many / "a.csv", datetime(2019, 3, 14, 10, 0), 300.0, -5.0)
+    for k in range(25):   # another program's binary files: not data, never counted toward the 20
+        (many / ("cache%02d.bin" % k)).write_bytes(b"\x01\x00\x00\x00" * 64)
+    assert rt.import_data(str(many)).startswith("1 run from 1 file")
 
 
 def test_a_folder_of_one_measurements_files_started_together_is_one_run_side_by_side(rt, tmp_path):
@@ -593,6 +693,45 @@ def test_f175_f198_f227_f231_a_chains_results_are_filed_under_its_name_and_f300_
     assert "R_xx" in rows and "lockin.X" not in rows, rows
     _, said = datatools.run_python(rt, "print(sorted(run.keys()), run.units['R_xx'])", [run])
     assert "'R_xx'" in said and "Ω" in said, said
+
+
+def test_a_chains_results_are_titled_by_its_name_in_the_runs_pane_and_old_catalog_rows_read_again(rt):
+    """The review of 0.3.63: the Runs pane titled a reading's results by its raw column (lockin.X, its Ω results
+    beneath), and runs indexed before the catalog filed them under R_xx kept lockin.X, so a query of R_xx missed
+    them: the catalog reads every run again once what it reads of one changes."""
+    import sqlite3
+    import labharness
+    js = (Path(labharness.__file__).parent / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    block = js[js.index("function analysisBlock("):js.index("function rvFold(")]
+    assert "(s.name || s.y) + (s.group" in block
+    rt.mount(None, {"id": "b12", "name": "B12"})
+    rt.measurement_chain(chain=CHAIN)
+    run, _ = ran(rt, "plan: gate_sweep\nsetup: {lockin.amplitude: 0.05, smu.output: on}\nsweep: {smu.V: {from: 0, to: "
+                     "2, points: 21}}\nmeasure: [lockin.X, smu.I]\nafter: {smu.V: 0}")
+    assert "R_xx" in rt.query_runs("SELECT DISTINCT reading FROM results WHERE run_id = '%s'" % run)
+    con = sqlite3.connect(str(rt.catalog.path))   # as a catalog of 0.3.62 kept it
+    con.execute("UPDATE results SET reading = 'lockin.X' WHERE run_id = ?", (run,))
+    con.execute("PRAGMA user_version = 0")
+    con.commit()
+    con.close()
+    rows = rt.query_runs("SELECT DISTINCT reading FROM results WHERE run_id = '%s'" % run)
+    assert "R_xx" in rows and "lockin.X" not in rows, rows
+
+
+def test_special_measures_runs_imported_again_say_the_runs_that_hold_them(rt, tmp_path):
+    """The review of 0.3.63: From Special Measure... imported a file whose bytes a run held (sm-imports.json lost,
+    the files copied anew) with no word of it, which import_data says."""
+    import matfiles
+    data = tmp_path / "SpecialMeasure" / "data"
+    data.mkdir(parents=True)
+    gate = matfiles.loop(npoints=5, setchan=["Vbg"], getchan=["X_A"], ranges=[(-1, 1)])
+    matfiles.write(data / "007_gate.mat", matfiles.sm_run([gate], [np.arange(5.0).reshape(5, 1)], name="gate"))
+    first = rt.import_sm_runs(str(data.parent), ["data"])
+    run = first["imported"][0]["run"]
+    assert not first["again"] and "already" not in first["imported"][0], first
+    (rt.data_dir / "sm-imports.json").unlink()
+    again = rt.import_sm_runs(str(data.parent), ["data"])
+    assert again["again"] == 1 and again["imported"][0]["already"] == [run], again
 
 
 def test_q100_q109_priya_a_variable_that_sets_a_setting_as_it_is_takes_its_unit(rt):

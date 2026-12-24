@@ -360,7 +360,9 @@ class Run:
         if self._info.get("h5"):
             import h5py
             with h5py.File(self.path, "r") as f:
-                self._meta = json.loads(f.attrs.get("meta_json", "{}"))
+                # as Kelvin reads it (given): with what derived.h5 corrected since, as a redate's measured_at
+                given = self._info.get("meta")
+                self._meta = given if isinstance(given, dict) else json.loads(f.attrs.get("meta_json", "{}"))
                 for k, ds in _columns(f.get("points")):
                     v = ds[()]
                     self._data[k] = np.array([x.decode("utf-8") if isinstance(x, bytes) else str(x) for x in v]) \

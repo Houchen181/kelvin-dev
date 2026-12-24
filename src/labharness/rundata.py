@@ -818,16 +818,36 @@ def read_h5(folder: Path, with_rows: bool = True) -> Recorded:
     fixes = derived_text(folder, "redated")
     if fixes:
         try:
-            redated(rec.meta, json.loads(fixes))
+            fixes = json.loads(fixes)
+            redated(rec.meta, fixes)
+            if isinstance(rec.analysis, dict):   # its verdict quotes its import's notes too
+                rec.analysis = dict(rec.analysis, **{k: renoted(rec.analysis[k], fixes) for k in ("assessment",
+                                                                                                    "issues")
+                                                     if rec.analysis.get(k)})
         except (ValueError, TypeError, KeyError, IndexError):   # one that can't be read: the dates it was kept with
             pass
     return rec
 
 
+def renoted(said: Any, fixes: List[Dict[str, Any]]) -> Any:
+    """A text (or a list of them) with each import note a date-order correction read anew in its place (redate's
+    notes: [as it said, as read now]): 'read month first, a guess' stayed in the card's issues and verdict of a run
+    redated to day first (review of 0.3.63)."""
+    if isinstance(said, list):
+        return [renoted(s, fixes) for s in said]
+    if not isinstance(said, str):
+        return said
+    for fix in fixes:
+        for was, now in (fix.get("notes") or []) if isinstance(fix, dict) else []:
+            said = said.replace(str(was), str(now))
+    return said
+
+
 def redated(meta: Dict[str, Any], fixes: List[Dict[str, Any]]) -> Dict[str, Any]:
     """An imported run's meta with its measured_at as corrected since (LabRuntime.redate, kept in derived.h5:
-    run.h5 never changes): the latest correction's dates, each file's too, and every correction (redated) for its
-    provenance. Every reader of the run (find_runs, the catalog, reports, provenance) reads it so."""
+    run.h5 never changes): the latest correction's dates, each file's too, its import's notes of how its dates were
+    read (renoted), and every correction (redated) for its provenance. Every reader of the run (find_runs, the catalog,
+    reports, provenance, run_python) reads it so."""
     if not fixes:
         return meta
     last = fixes[-1]
@@ -836,6 +856,8 @@ def redated(meta: Dict[str, Any], fixes: List[Dict[str, Any]]) -> Dict[str, Any]
     for s in meta.get("sources") or []:
         if isinstance(s, dict) and str(s.get("file")) in files:
             s.update({k: files[str(s.get("file"))].get(k) for k in ("measured_at", "measured_until")})
+    if meta.get("warnings"):
+        meta["warnings"] = renoted(list(meta["warnings"]), fixes)
     meta["redated"] = fixes
     return meta
 

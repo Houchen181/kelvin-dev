@@ -263,20 +263,26 @@ def _label_low(folder: Path) -> Optional[str]:
         return "%s: %s" % (type(e).__name__, e)
 
 
-def _chain_of(run_dir: Path) -> Dict[str, Dict[str, Any]]:
-    """The readings a run's measurement chain names (R_xx = lockin.X / gain / I), for the code's data as every other
-    tool has them (datatools.chain_columns): {name: {from, factor, unit, source, value}}; run_python had none, and the
-    division was redone by hand (Ngozi, F300)."""
+def _as_read(run_dir: Path) -> Tuple[Dict[str, Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """What every other tool reads of a run beside its run.h5, for the code's run: the readings its measurement chain
+    names (R_xx = lockin.X / gain / I, as datatools.chain_columns has them: {name: {from, factor, unit, source,
+    value}}; run_python had none, and the division was redone by hand: Ngozi, F300), and its meta as rundata reads it,
+    with what derived.h5 corrected since (redate's measured_at: run.meta kept the date the correction replaced). None:
+    run.h5's own meta, read there."""
     from . import rundata
     from .chain import derived_readings
     try:
         rec = rundata.load(run_dir, with_rows=False)
+    except Exception:   # a convenience: the run's own columns and meta are there without them
+        return {}, None
+    meta = rec.meta if isinstance(rec.meta, dict) else None   # (read from run.h5's JSON: JSON as it is)
+    try:
         derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), (rec.snapshots or {}).get("start"),
                                   rec.columns.get("measures"))
-    except Exception:   # a convenience: the run's own columns are there without them
-        return {}
+    except Exception:
+        return {}, meta
     return {d[1]: {"from": key, "factor": float(d[0]), "unit": d[2], "source": getattr(d, "source", "") or "",
-                   "value": float(getattr(d, "value", 0.0) or 0.0)} for key, d in derive.items()}
+                   "value": float(getattr(d, "value", 0.0) or 0.0)} for key, d in derive.items()}, meta
 
 
 def run(code: str, runs: Dict[str, Path], base: Path, timeout_s: float = TIME_LIMIT,
@@ -302,7 +308,9 @@ def run(code: str, runs: Dict[str, Path], base: Path, timeout_s: float = TIME_LI
             item["h5"] = str(h5)
             if (run_dir / rundata.DERIVED).exists():   # the fits kept since (run.h5 never changes once kept)
                 item["derived"] = str(run_dir / rundata.DERIVED)
-            item["chain"] = _chain_of(run_dir)   # (a snapshot's .npz has them already: export.Table)
+            item["chain"], meta = _as_read(run_dir)   # (a snapshot's .npz has them already: export.Table)
+            if meta is not None:
+                item["meta"] = meta
         else:   # still being measured (or no h5py): a snapshot of its points, in the scratch folder
             from .export import write_npz
             (folder / "runs").mkdir(exist_ok=True)
