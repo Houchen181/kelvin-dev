@@ -4469,6 +4469,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         if isinstance(analysis, dict) and analysis.get("next"):
             from ..reports.result import next_of
             analysis = dict(analysis, next=await asyncio.to_thread(next_of, runtime._run_dir(run_id), analysis))
+        from ..analysis import real_time   # a time plan's points at the time each was read, as its fit is drawn
+        rows = real_time(rows, cols["axes"])[0]
         axes = [{"key": a["key"], "unit": a["unit"]} for a in cols["axes"]]
         scalars = [{"key": m["key"], "unit": m["unit"]} for m in cols["measures"] if m["kind"] == "scalar"]
         traces = []

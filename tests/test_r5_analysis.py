@@ -608,3 +608,57 @@ def test_erik_f252_a_poor_rabi_fit_says_what_its_low_r2_means():
     if s["kind"] == "oscillation" and s["fit"]["r2"] < 0.8:
         said = s["summary"] + " ".join(s["flags"])
         assert "second frequency" in said or "its R² is low" in said, said
+
+# ================================================================== the review's follow-up: one place, every path
+
+
+def time_rows(traces, every, took, key=None, values=()):
+    """A time plan's rows: each trace's clock from 0 in steps of every, its points read took apart on the run's t."""
+    rows, t = [], 0.0
+    for k in range(traces):
+        for j in range(31):
+            r = {"i": len(rows), "time": every * j, "t": t, "smu.I": float(1e-9 * math.exp(-took * j / 15.0))}
+            if key:
+                r[key] = values[k]
+            rows.append(r)
+            t += took
+        t += 2.0   # the time between two traces
+    return rows
+
+
+@pytest.mark.parametrize("traces, key, values", [(2, "repeat", (1, 2)), (2, "magnet.B", (0.0, 0.2))])
+def test_a_repeated_or_nested_time_plan_is_told_trace_by_trace(traces, key, values):
+    """Review (0.3.63): a time plan with repeat: 2, its points 2.0 s apart as planned, read 'The points came every
+    1.984 s, not every 983.6 ms as planned: the run took 121 s for its 60 s', its second repeat at 62 to 122 s."""
+    axes = [{"key": key, "unit": "T" if key != "repeat" else "", "kind": "repeat" if key == "repeat" else
+             "instrument"}, {"key": "time", "unit": "s", "kind": "time"}]
+    meas = [{"key": "smu.I", "unit": "A", "kind": "scalar"}]
+    a = analyze_run(time_rows(traces, 2.0, 2.0, key, values), axes, meas, dict(DONE, points=62))
+    assert not any("the points came every" in i for i in a["issues"]), a["issues"]
+    assert max(max(s["fit"]["x"]) for s in a["series"] if s.get("fit")) <= 60.0 + 1e-9
+    a = analyze_run(time_rows(traces, 2.0, 4.0, key, values), axes, meas, dict(DONE, points=62))
+    assert "the points came every 4 s, not every 2 s" in a["issues"][0], a["issues"]
+    assert max(max(s["fit"]["x"]) for s in a["series"] if s.get("fit")) == pytest.approx(120.0)
+
+
+def test_a_time_plans_report_chart_and_fit_run_take_the_time_each_point_was_read(rt):
+    """Review (0.3.63, W055 on sibling paths): the report drew the analysis's fit on real seconds over its points on
+    the plan's (0 to 120 s over 0 to 60 s), and fit_run's τ on the plan's clock came out half the analysis's."""
+    from pathlib import Path
+    from labharness import datatools
+    from labharness.reports.collect import Collector
+    rows = [{"i": i, "time": 0.1 * i, "t": 0.2 * i, "tc.T_sample": float(1.68 + 0.038 * math.exp(-0.2 * i / 15.0))}
+            for i in range(601)]
+    cols = {"axes": [{"key": "time", "unit": "s", "kind": "time"}],
+            "measures": [{"key": "tc.T_sample", "unit": "K", "kind": "scalar"}]}
+    a = analyze_run(rows, cols["axes"], cols["measures"], dict(DONE, points=601))
+    (chart,) = Collector(Path("."), None, lambda r: None, lambda: [], str)._charts(rows, cols, {}, a)
+    ends = {s.name: (min(s.xs), max(s.xs)) for s in chart.series}
+    assert ends["fit"] == pytest.approx(ends["tc.T_sample"]) and ends["fit"][1] == pytest.approx(120.0), ends
+    # fit_run on a stored run whose points came slower than its every: t against its time is t's own clock
+    out, _ = ran(rt, "plan: slow_trace\nsetup: {counter.integration: 1}\ntime: {every: 0.5, points: 21}\n"
+                     "measure: [counter.rate]\n")
+    run_id = re.match(r"run (\S+) ", out).group(1)
+    said = datatools.fit_run(rt, run_id, "linear", y="t", keep=False)[1]
+    slope = float(re.search(r"\bb = ([-\d.]+)", said).group(1))
+    assert slope == pytest.approx(1.0, abs=0.01), said

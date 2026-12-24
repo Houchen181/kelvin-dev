@@ -437,6 +437,9 @@ class Collector:
         derive = derive or {}
         if not rows:
             return []
+        if cols is not None:   # a time plan's points at the time each was read, as its analysis and fit take them
+            from ..analysis import real_time
+            rows = real_time(rows, cols.get("axes") or [])[0]
         if cols is None:   # the run's instruments are not in this lab any more: plot without units
             axes = [{"key": k, "unit": ""} for k in (plan.get("sweep") or {})]
             measures = [{"key": str(m), "unit": "", "kind": "trace" if isinstance(rows[-1].get(str(m)), list)

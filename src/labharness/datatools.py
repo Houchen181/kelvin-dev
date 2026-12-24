@@ -88,6 +88,7 @@ class Source:
             raise ToolError(e.args[0] if e.args else "no run %r" % run_id)
         except (OSError, ValueError) as e:
             raise ToolError("run %s can't be read: %s" % (self.run_id, e))
+        self._real_time()
         self.units = {"t": "s", "i": ""}
         for c in (self.cols.get("axes") or []) + (self.cols.get("measures") or []):
             self.units[c["key"]] = c.get("unit") or ""
@@ -95,6 +96,20 @@ class Source:
         self.kinds = {m["key"]: m.get("kind", "scalar") for m in self.cols.get("measures") or []}
         self.x_units = {m["key"]: m.get("x_unit", "") for m in self.cols.get("measures") or []}
         self._rows: Optional[List[Dict[str, Any]]] = None
+
+    def _real_time(self) -> None:
+        """A time plan's time column as the time each point was read (analysis.real_clock), as its analysis, its
+        reports and the portal take it: fit_run's τ on the plan's clock came out half the analysis's."""
+        from .analysis import real_clock
+        axes = [a for a in self.cols.get("axes") or [] if isinstance(a, dict) and a.get("key")]
+        key = next((a["key"] for a in axes if a.get("kind") == "time"), None)
+        if key is None or key not in self.table.numbers or "t" not in self.table.numbers:
+            return
+        others = [self.table.number(a["key"]) for a in axes if a["key"] != key and a["key"] in self.table.numbers]
+        told, _ = real_clock(self.table.number(key).tolist(), self.table.number("t").tolist(),
+                             list(zip(*[o.tolist() for o in others])) if others else None)
+        if told is not None:
+            self.table.numbers[key] = _np().asarray(told, dtype=float)
 
     @property
     def axes(self) -> List[str]:

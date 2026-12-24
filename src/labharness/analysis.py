@@ -3460,7 +3460,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     deadline = time.monotonic() + time_limit
     # a time plan's curves against the time each point was read, never its nominal clock (decided here for every
     # path, whatever the engine records), and an issue where the points came slower than its every:
-    rows, slow = _real_time(rows, axes)
+    rows, slow = real_time(rows, axes)
     if slow:
         issues.append(slow)
     # what the run was, decided once for every caller (context.build_context): its x (an import's swept column, never
@@ -3847,30 +3847,62 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     return out
 
 
-def _real_time(rows: List[Dict[str, Any]], axes: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], str]:
-    """A time plan's rows with its time column as the time each point was read (the engine's t, from the run's start,
-    shifted to begin where the plan's clock does), and what to say where the points came more than a fifth slower than
-    the plan's period: a 60 s trace "every 0.02" s took 120 s, its τ came out 7.5 s for a real 15 s and "stable over
-    60 s" (Lucas). Rows as they were for a run without a time axis, or whose t agrees with its clock to 1 %."""
-    key = next((a["key"] for a in axes if a.get("kind") == "time" and a.get("key")), None)
-    if key is None or len(rows) < 3:
-        return rows, ""
-    pairs = [(r.get(key), r.get("t")) for r in rows]
-    if not all(_number(a) and _number(b) for a, b in pairs):
-        return rows, ""
-    t0, n0 = pairs[0][1], pairs[0][0]
-    nominal, real = pairs[-1][0] - n0, pairs[-1][1] - t0
-    if not nominal > 0 or not real > 0 or abs(real - nominal) <= 0.01 * nominal:
-        return rows, ""
-    out = [dict(r, **{key: n0 + (r["t"] - t0)}) for r in rows]
-    every = nominal / (len(rows) - 1)
-    took = real / (len(rows) - 1)
+def real_clock(times: Sequence[Any], ts: Sequence[Any], apart: Optional[Sequence[Any]] = None
+               ) -> Tuple[Optional[List[float]], str]:
+    """A time plan's time column as the time each point was read, decided here for every reader (the analysis, the
+    reports' charts, the portal's, fit_run and plot_runs alike: a report drew a fit on real seconds over its points on
+    the plan's): each trace from where its clock starts, plus the engine's t since that trace's first point. A repeat's
+    or an outer value's trace starts its clock again (apart: what sets each point's trace apart, its other loops'
+    values), so each is told on its own: taken over the whole run, the repeats of a 60 s trace read "the run took 121 s
+    for its 60 s" and the second drawn at 62 to 122 s. Also what to say where the points came more than a fifth slower
+    than the plan's period: a 60 s trace "every 0.02" s took 120 s, its τ came out 7.5 s for a real 15 s and "stable
+    over 60 s" (Lucas). A point that lacks either (one logged while a stabilize: waited) is left as it was. (None, "")
+    where t agrees with the plan's clock to 1 %."""
+    n = len(times)
+    if len(ts) != n:
+        return None, ""
+    idx = [i for i in range(n) if _number(times[i]) and _number(ts[i])]
+    if len(idx) < 3:
+        return None, ""
+    tag = [str(v) for v in apart] if apart is not None and len(apart) == n else None   # (NaN is never equal to itself)
+    starts = [0] + [k for k in range(1, len(idx)) if not float(times[idx[k]]) > float(times[idx[k - 1]]) or
+                    (tag is not None and tag[idx[k]] != tag[idx[k - 1]])]
+    out: List[Any] = list(times)
+    nominal = real = 0.0
+    steps = 0
+    for a, b in zip(starts, starts[1:] + [len(idx)]):
+        n0, t0 = float(times[idx[a]]), float(ts[idx[a]])
+        for k in range(a, b):
+            out[idx[k]] = n0 + (float(ts[idx[k]]) - t0)
+        if b - a > 1:
+            nominal += float(times[idx[b - 1]]) - n0
+            real += float(ts[idx[b - 1]]) - t0
+            steps += b - a - 1
+    if not steps or not nominal > 0 or not real > 0 or abs(real - nominal) <= 0.01 * nominal:
+        return None, ""
+    every, took = nominal / steps, real / steps
     said = ""
     if took > 1.2 * every:
-        said = "the points came every %s, not every %s as planned: the run took %s for its %s, so its curves are " \
-               "told against the time each point was read" % (si(took, "s"), si(every, "s"), si(real, "s"),
-                                                              si(nominal, "s"))
+        said = "the points came every %s, not every %s as planned: %s %s for %s %s, so its curves are told against " \
+               "the time each point was read" % (si(took, "s"), si(every, "s"), "the run took" if len(starts) == 1
+                                                  else "its %d traces took" % len(starts), si(real, "s"),
+                                                  "its" if len(starts) == 1 else "their", si(nominal, "s"))
     return out, said
+
+
+def real_time(rows: List[Dict[str, Any]], axes: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], str]:
+    """A time plan's rows with its time column as the time each point was read (real_clock), and what to say of it;
+    rows as they were for a run without a time axis, or whose t agrees with its clock."""
+    key = next((a["key"] for a in axes or () if isinstance(a, dict) and a.get("kind") == "time" and a.get("key")),
+               None)
+    if key is None or len(rows) < 3:
+        return rows, ""
+    others = [a["key"] for a in axes if isinstance(a, dict) and a.get("key") and a["key"] != key]
+    told, said = real_clock([r.get(key) for r in rows], [r.get("t") for r in rows],
+                            [tuple(r.get(k) for k in others) for r in rows] if others else None)
+    if told is None:
+        return rows, ""
+    return [dict(r, **{key: v}) for r, v in zip(rows, told)], said
 
 
 def _period_part(s: Dict[str, Any], rows: List[Dict[str, Any]], x_axis: Dict[str, str], ratio: str,
