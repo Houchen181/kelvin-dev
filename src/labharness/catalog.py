@@ -65,7 +65,8 @@ columns: one row per column of each run. run_id, key (instrument.parameter, or i
 conditions: every instrument setting and reading each run measured with (as at its start, with the plan's setup
   applied). run_id, key (instrument.parameter), value (when a number; on/off as 1/0), text (otherwise, or on/off),
   unit.
-results: the automatic fits. run_id, reading (the fitted column), grp (the group, when a run has several curves),
+results: the automatic fits. run_id, reading (the fitted column; a reading the measurement chain names by that name,
+  R_xx, its results in ohms), grp (the group, when a run has several curves),
   name, value, error, unit, text (as shown)."""
 MAX_ROWS = 200          # rows a query answers with at most
 QUERY_SECONDS = 5.0     # a query that runs longer is stopped
@@ -312,9 +313,11 @@ class Catalog:
         for series in (rec.analysis or {}).get("series") or []:
             for r in series.get("results") or []:
                 value, err, unit = result_number(r)
+                # a reading the measurement chain names (R_xx, in ohms) by that name, never its raw column's (a
+                # curvature in Ω/T² filed under lockin.X, in volts: Tomás, F227)
                 con.execute("INSERT INTO results VALUES (?,?,?,?,?,?,?,?)", (
-                    run_id, series.get("y"), series.get("group"), r.get("name"), value, err, unit,
-                    None if r.get("value") is None else str(r.get("value"))))
+                    run_id, series.get("name") or series.get("y"), series.get("group"), r.get("name"), value, err,
+                    unit, None if r.get("value") is None else str(r.get("value"))))
         return 1
 
     # ------------------------------------------------------------------ asking it

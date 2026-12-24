@@ -35,6 +35,8 @@ GROUPS = {"approvals": {"ask", "answer"},
 
 
 def _when(iso: Any) -> str:
+    if re.fullmatch(r"\d{4}-\d\d-\d\d", str(iso or "")):   # a day alone (an .mpr's): never said as its midnight
+        return str(iso)
     try:
         return datetime.fromisoformat(str(iso)).strftime("%Y-%m-%d %H:%M:%S")
     except ValueError:
@@ -58,7 +60,12 @@ def imported_lines(meta: Dict[str, Any], full: bool = False) -> List[str]:
     out: List[str] = []
     computed = meta.get("computed") if isinstance(meta.get("computed"), dict) else None
     start = rundata.measured_at(meta)
-    if computed is not None:
+    if computed is not None and computed.get("by") == "fit_run":   # values given to fit_run, kept for their fit
+        runs, sim = computed.get("from_runs") or [], computed.get("simulated_runs") or []
+        out.append("not measured: the values given to fit_run (x_values, y_values), kept with their fit, from %s%s" % (
+            "run%s %s" % ("" if len(runs) == 1 else "s", ", ".join(runs)) if runs else "no run named",
+            "; SIMULATED DATA: %s %s simulated" % (", ".join(sim), "was" if len(sim) == 1 else "were") if sim else ""))
+    elif computed is not None:
         code = [c for c in computed.get("code") or [] if isinstance(c, dict)]
         runs = computed.get("from_runs") or []
         sim = computed.get("simulated_runs") or []
@@ -80,6 +87,14 @@ def imported_lines(meta: Dict[str, Any], full: bool = False) -> List[str]:
         # 'gives no date or time' sat below its note 'recorded on 2021-07-13' (makers' starts: imports.dated_by_header)
         out.append("measured: unknown (%s)" % ("their files don't say when they started" if len(sources) > 1 else
                                                "its file doesn't say when it started"))
+    for fix in meta.get("redated") or []:   # each correction of when it was measured, with who and why (redate)
+        if isinstance(fix, dict):
+            out.append("when it was measured corrected %s by %s: %s, was %s%s (%s)" % (
+                _when(fix.get("at")), fix.get("account") or ("Kelvin's AI" if fix.get("by") == "agent" else
+                                                              "a person"),
+                _when(fix.get("to")) if fix.get("to") else "unknown", _when(fix.get("from")) if fix.get("from") else
+                "unknown", ", its dates read with date_order %s" % fix["date_order"] if fix.get("date_order") else "",
+                fix.get("why") or "no reason given"))
     out.append("imported (this computer's clock): %s" % _when(meta.get("imported_at") or meta.get("started")))
     for s in sources:
         sha = str(s.get("sha256") or "?")
@@ -91,7 +106,7 @@ def imported_lines(meta: Dict[str, Any], full: bool = False) -> List[str]:
             out.append("  it was at %s" % s["path"])
         elif full and s.get("attached"):   # never the folder it was put in for the import, gone with it
             out.append("  it was attached in a chat")
-    if not sources:   # imported before Kelvin kept its files' records
+    if not sources and not (computed or {}).get("by") == "fit_run":   # imported before Kelvin kept files' records
         out.append("from %s (imported before Kelvin kept each file's SHA-256 and a copy)" % ", ".join(
             Path(str(f)).name for f in meta.get("imported") or []))
     return out

@@ -2936,10 +2936,11 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             mean = sum(numbers) / len(numbers) * factor
             sd = _mad_sigma(numbers) * factor if len(numbers) > 2 else 0.0
             err = sd / math.sqrt(len(numbers)) if sd else None
-            series.append({"x": None, "y": m["key"], "kind": "value", "fit": None, "flags": [],
-                           "summary": "%s = %s" % (name, _fmt_pm(mean, err, unit)),
-                           "results": [{"name": "mean", "value": _fmt_pm(mean, None, unit),
-                                        **_numeric(mean, err, unit)}]})
+            series.append(dict({"x": None, "y": m["key"], "kind": "value", "fit": None, "flags": [],
+                                "summary": "%s = %s" % (name, _fmt_pm(mean, err, unit)),
+                                "results": [{"name": "mean", "value": _fmt_pm(mean, None, unit),
+                                             **_numeric(mean, err, unit)}]},
+                               **({"name": name, "chain": how} if how else {})))   # in ohms: R_xx, as the curves
             continue
         # (the axes it swept, where its curves are told against a stated x: their read-backs are read-backs still)
         swept_too = [a for a in ctx.planned if a["key"] not in {b["key"] for b in real_axes} and a["key"] != m["key"]]

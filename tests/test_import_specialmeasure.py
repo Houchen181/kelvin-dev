@@ -255,6 +255,8 @@ def test_runs_become_kelvin_runs(tmp_path):
     for k in (1, 2):
         M.write(folder / ("%03d_iv.mat" % k), M.sm_run([M.loop(3, (0, 1), ["V"], ["I"])], [column(3, k, 2 * k, 3 * k)]))
     out = rt.import_data(str(folder))
-    assert out.startswith("imported 001_iv.mat, 002_iv.mat as run ") and "f_001_iv.i, f_002_iv.i" in out, out
+    # a run each (0.3.63): nothing in them says they started together
+    assert out.startswith("2 runs from 2 files") and "imported 001_iv.mat as run " in out and \
+        "imported 002_iv.mat as run " in out, out
     made = rt.import_attached(path, "012_map.mat", {"folder": str(tmp_path / "Maps")})   # attached in a chat
     assert made["points"] == 12 and not made["frames"] and "saved in %s" % (tmp_path / "Maps") in made["text"]

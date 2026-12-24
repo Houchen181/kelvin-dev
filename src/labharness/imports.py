@@ -23,6 +23,8 @@ units of its columns (a few characters of a unit's own). What a maker's file say
 the model only as Kelvin's own words for it (a technique's name, when it started, an electrode's area)."""
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import csv
 import functools
 import os
@@ -34,7 +36,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 MAX_BYTES = 200 * 2 ** 20
 MAX_ROWS = 200000
@@ -42,6 +44,11 @@ MAX_FRAMES = 5000
 UNIT = re.compile(r"^(.*?)\s*[\(\[]\s*([^\)\]]{1,20})\s*[\)\]]\s*$")   # "Wavelength (nm)", "Intensity [counts]"
 DATA_SUFFIXES = (".csv", ".tsv", ".txt", ".dat", ".asc", ".xlsx", ".xlsm", ".mpt", ".mpr", ".dta", ".npy", ".npz",
                  ".tif", ".tiff", ".spe", ".lvm", ".tdms", ".mat")
+# a folder's files that are no data, never read for an import (and named as such): every other one is tried, a .log or
+# an .out as the text table it may be
+NOT_DATA = (".h5", ".hdf5", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".zip", ".7z", ".docx",
+            ".doc", ".pptx", ".ppt", ".opj", ".opju", ".py", ".ipynb", ".m", ".md", ".json", ".yaml", ".yml", ".exe",
+            ".dll", ".lnk", ".ini", ".html", ".htm", ".xml", ".vi", ".lvproj", ".sha256", ".lock")
 WHAT = ("tables (CSV, TSV, text, Excel .xlsx), BioLogic's .mpt and .mpr, Gamry's .dta, Arbin's CSV and Excel "
         "exports, LabVIEW's .lvm and TDMS (.tdms, with npTDMS installed), LightField's .spe, MATLAB's .mat (Special "
         "Measure's runs too), NumPy's .npy and .npz, and TIFF images")
@@ -76,6 +83,7 @@ class Table:
     # the columns that tell the files' time (a clock, an elapsed time x was moved off), by their names in the run: kept
     # as columns, never a reading (the run's measures mark them: rundata.readings)
     clocks: List[str] = field(default_factory=list)
+    day: Optional[str] = None            # the day it was measured, where its file gives that alone (EC-Lab's .mpr)
 
 
 def key_of(text: Any, fallback: str) -> str:
@@ -231,6 +239,37 @@ def _offset(text: Optional[str]) -> float:
     return (-1 if text[0] == "-" else 1) * (int(digits[:2]) * 3600 + int(digits[2:]) * 60)
 
 
+# the order of a date written with its year last, as a person states it for an import (date_order): its readers all
+# read dates through seconds_of and parse_time, which take it from here while the files are read (dates)
+DATE_ORDERS = ("dmy", "mdy", "ymd")
+_ORDER: "contextvars.ContextVar[str]" = contextvars.ContextVar("kelvin_date_order", default="")
+_ORDER_WORDS = {"dmy": "dmy", "day first": "dmy", "day_first": "dmy", "dd/mm/yyyy": "dmy", "dd.mm.yyyy": "dmy",
+                "dd-mm-yyyy": "dmy", "mdy": "mdy", "month first": "mdy", "month_first": "mdy", "mm/dd/yyyy": "mdy",
+                "ymd": "ymd", "yyyy-mm-dd": "ymd", "iso": "ymd"}
+
+
+def date_order(text: Any) -> str:
+    """A date order as people say it (dmy, day first, DD/MM/YYYY; mdy, month first; ymd): one of DATE_ORDERS, or ""
+    for none. DataError for anything else."""
+    said = str(text or "").strip().lower()
+    if not said:
+        return ""
+    if said not in _ORDER_WORDS:
+        raise DataError("date_order is dmy (day first, 05/04/2019 is 5 April), mdy (month first, 4 May) or ymd "
+                        "(year first), not %r" % text)
+    return _ORDER_WORDS[said]
+
+
+@contextlib.contextmanager
+def dates(order: str) -> Iterator[None]:
+    """Files read inside it take their dates in this order (date_order): every reader, makers' headers too."""
+    token = _ORDER.set(date_order(order))
+    try:
+        yield
+    finally:
+        _ORDER.reset(token)
+
+
 def _date(kind: str, m: Any, day_first: bool) -> Optional[datetime]:
     if kind == "ymd":
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -246,8 +285,9 @@ def _date(kind: str, m: Any, day_first: bool) -> Optional[datetime]:
         return None
 
 
-def parse_time(text: Any) -> Optional[datetime]:
-    """One date and time, as a maker's file writes it in its settings (month first unless the day can't be one)."""
+def parse_time(text: Any, order: str = "") -> Optional[datetime]:
+    """One date and time, as a maker's file writes it in its settings (month first unless the day can't be one, or
+    the import's date_order says: dates)."""
     if isinstance(text, datetime):
         return text
     s = str(text or "").strip()
@@ -256,17 +296,41 @@ def parse_time(text: Any) -> Optional[datetime]:
         return _date(kind, _YMD.match(s), False)
     if kind == "dmy":
         m = _DMY.match(s)
-        return _date(kind, m, m.group(2) == "." or int(m.group(1)) > 12)
+        order = order or _ORDER.get()
+        return _date(kind, m, order == "dmy" if order in ("dmy", "mdy") else
+                     m.group(2) == "." or int(m.group(1)) > 12)
     return None
 
 
-def seconds_of(cells: Sequence[Any]) -> Tuple[List[Optional[float]], Optional[datetime], str]:
+# how a column of dates with the year last was read (seconds_of's third value), in the import's notes: every way it
+# can be read is said, never only the guess (Ngozi: "05.04.2019" read day first, said nowhere, Q163)
+_DATE_HOW = {
+    "dmy:stated": "read day first (DD/MM), as date_order says",
+    "mdy:stated": "read month first (MM/DD), as date_order says",
+    "dmy:dots": "read day first (DD.MM), as dates with dots are written",
+    "dmy:day": "read day first (DD/MM): a date in it has a day above 12 first",
+    "dmy:midnight": "read day first (DD/MM): its clock crosses midnight into the next day read so, into the next "
+                    "month read month first",
+    "mdy:day": "read month first (MM/DD): a date in it has a day above 12 second",
+    "mdy:midnight": "read month first (MM/DD): its clock crosses midnight into the next day read so",
+    "dmy?": "read month first (MM/DD), a guess: nothing in the file tells day from month; if it was written day "
+            "first, import it again with date_order: dmy (redate corrects a run already imported)"}
+
+
+def date_note(how: str) -> str:
+    """What to say of how a column of dates was read ("" where nothing needs saying: year first, times of day)."""
+    return _DATE_HOW.get(how, "")
+
+
+def seconds_of(cells: Sequence[Any], order: str = "") -> Tuple[List[Optional[float]], Optional[datetime], str]:
     """A column of dates or times as seconds from its first, that first date (None for times of day or spans), and
-    the kind read. Day and month: day first where a day comes first ("25/01/2004", "25.01.2004"), else month first,
-    unless nothing tells and the clock says day first: a row a minute on across midnight read day first, a month on
-    read month first (01-03-26 23:59 then 02-03-26 00:00). Month first with nothing to tell is a guess, the kind read
-    then "dmy?". Times with a UTC offset ("+02:00", "Z") are taken at it: a log across a change of daylight saving
-    runs on, the start said at the first one's offset."""
+    how it was read (date_note says it). Day and month, with the year last: as order (or the import's date_order:
+    dates) says, a date that can't be read so refused (DataError); else day first where a day comes first
+    ("25/01/2004", "25.01.2004"), else month first, unless nothing tells and the clock says day first: a row a minute
+    on across midnight read day first, a month on read month first (01-03-26 23:59 then 02-03-26 00:00). Month first
+    with nothing to tell is a guess, "dmy?". Times with a UTC offset ("+02:00", "Z") are taken at it: a log across a
+    change of daylight saving runs on, the start said at the first one's offset."""
+    order = date_order(order) or _ORDER.get()
     texts = [c.strip() if isinstance(c, str) else c for c in cells]
     sample = texts[::max(1, len(texts) // 2000)]
     kinds = Counter(k for k in (("dt" if isinstance(c, datetime) else time_kind(c) if isinstance(c, str) else None)
@@ -320,16 +384,37 @@ def seconds_of(cells: Sequence[Any]) -> Tuple[List[Optional[float]], Optional[da
                 zone = shift
             values.append(None if number is None else number * 86400.0 + _clock(*clock) - shift)
         return values, zone or 0.0
+    if kind == "dmy" and order in ("dmy", "mdy"):   # as the person said: a date that can't be so is refused
+        out, zone = read(order == "dmy")
+        bad = next((c for c, m, v in zip(texts, matches, out) if m and v is None), None)
+        if bad is not None:
+            raise DataError("%r is no date read %s first, as date_order %s says" % (
+                bad, "day" if order == "dmy" else "month", order))
+        kind = order + ":stated"
+        first = next((v for v in out if v is not None), None)
+        if first is None:
+            return [None] * len(cells), None, kind
+        start = datetime.fromordinal(int((first + zone) // 86400)) + timedelta(seconds=(first + zone) % 86400)
+        return [None if v is None else v - first for v in out], start, kind
+    if kind == "dmy" and order == "ymd":
+        raise DataError("the dates (%s) are written with the year last, not first as date_order ymd says: say dmy or "
+                        "mdy" % next(c for c, m in zip(texts, matches) if m))
     # the whole column says which comes first: a 13th of the month late in a log settles it
     day_first = kind == "dmy" and any(m.group(2) == "." or int(m.group(1)) > 12 for m in matches if m)
     out, zone = read(day_first)
-    if kind == "dmy" and not day_first and not any(int(m.group(3)) > 12 for m in matches if m):
+    if day_first:
+        kind = "dmy:dots" if any(m.group(2) == "." for m in matches if m) else "dmy:day"
+    elif kind == "dmy" and any(int(m.group(3)) > 12 for m in matches if m):
+        kind = "mdy:day"
+    elif kind == "dmy":
         # nothing in a date tells: month first, unless the log's clock says day first and never month first. A US
         # log of one row a month (01/01/26, 02/01/26) moves less read day first, and is month first all the same
         other, _ = read(True)
         day, month = _overnight(other, out), _overnight(out, other)
         if day and not month:
-            out = other
+            out, kind = other, "dmy:midnight"
+        elif month and not day:
+            kind = "mdy:midnight"
         elif (day or not month) and any(m.group(1) != m.group(3) for m in matches if m):
             kind = "dmy?"   # a guess, which the import's notes say
     first = next((v for v in out if v is not None), None)
@@ -748,7 +833,7 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
     if words:
         table.notes.append("%s: text column%s left out: %s" % (filename, "" if len(words) == 1 else "s",
                                                                ", ".join(words)))
-        table.notes += ["%s: %s" % (filename, odd) for odd in (_odd_rows(keys[k], cells[k]) for k in range(width)
+        table.notes += ["%s: %s" % (filename, odd) for odd in (_odd_rows(keys[k], cells[k], use) for k in range(width)
                                                                if kinds[k] == "w") if odd]
     dated = [(k, first) for k, (first, _) in sorted(starts.items(), key=lambda kv: kv[0] != choice)
              if k in kept and first]
@@ -765,7 +850,7 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
             table.notes.append("%s: %s, as seconds from %s%s" % (
                 filename, said[k] + (" and " + said[joined[k]] if k in joined else ""),
                 first.isoformat(sep=" ", timespec="seconds") if first else "its first time",
-                "; read month first, a guess: nothing in the file tells day from month" if how == "dmy?" else ""))
+                "; " + date_note(how) if date_note(how) else ""))
     held = {v for v in table.x if v == v}
     if found and table.outer is None and len(use) > 2 and len(held) == 1:   # said first: the fits on it mean nothing
         table.notes.insert(0, "%s: x (%s) is the same on all %d rows, so its columns may be misread: check the file's "
@@ -774,18 +859,23 @@ def table_from_rows(stem: str, filename: str, rows: List[List[Any]], comma: bool
     return table
 
 
-def _odd_rows(key: str, cells: Sequence[Any]) -> str:
+def _odd_rows(key: str, cells: Sequence[Any], use: Optional[Sequence[int]] = None) -> str:
     """Where a text column left out holds something other than its usual value (a status column's one warning among
-    its OKs, a log's few comments), by data row, never by its words (a file's words don't reach the model): "" when
-    its rows are all alike, or are mostly different (names)."""
+    its OKs, a log's few comments), never by its words (a file's words don't reach the model): by the run's own point
+    number i, as get_run_data and where count them, with its data row in the file (Ngozi read "data row 18" where the
+    tables said i=17, Q157); use: the data rows kept, in order. "" when its rows are all alike, or are mostly
+    different (names)."""
     values = ["" if c is None else str(c).strip() for c in cells]
     usual = Counter(values).most_common(1)[0][0] if values else ""
-    odd = [i + 1 for i, v in enumerate(values) if v and v != usual]
+    odd = [i for i, v in enumerate(values) if v and v != usual]
     if not odd or len(odd) > max(3, len(values) // 10):
         return ""
-    return "%d of %d rows of %s %s other text than the rest: data row%s %s (read %s in the file)" % (
+    at = {row: i for i, row in enumerate(use)} if use is not None else {row: row for row in range(len(values))}
+    where = ["i=%d (data row %d)" % (at[row], row + 1) if row in at else "data row %d (left out)" % (row + 1)
+             for row in odd]
+    return "%d of %d rows of %s %s other text than the rest: point%s %s (read %s in the file)" % (
         len(odd), len(values), key, "holds" if len(odd) == 1 else "hold", "" if len(odd) == 1 else "s",
-        ", ".join(map(str, odd)), "it" if len(odd) == 1 else "them")
+        ", ".join(where), "it" if len(odd) == 1 else "them")
 
 
 def _date_then_clock(dates: Sequence[Any], clocks: Sequence[Any]) -> bool:
@@ -1116,6 +1206,14 @@ def _apart(tables: List[Table]) -> str:
     return "unknown" if len(starts) < len(tables) else ""
 
 
+def together(a: Table, b: Table) -> bool:
+    """Whether two files of a folder are one measurement's, to go side by side in one run: both dated, their dates
+    say they started together (_apart), on the same x values; anything else is a run of its own (import_data)."""
+    if a.started is None or b.started is None or a.frames or b.frames or (a.outer is None) != (b.outer is None):
+        return False
+    return not _apart([a, b]) and _close(a.x, b.x)
+
+
 def dated_by_header(table: Table, when: Optional[datetime]) -> Table:
     """A maker's file's start as its header gives it (LabVIEW's Date and Time, EC-Lab's "Acquisition started on",
     Gamry's DATE and TIME) as when it was measured: its clock (its x, or its time column, in s) and its end by that
@@ -1244,13 +1342,13 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
     said = []
     for n, (u, values, cols) in enumerate(picked[1:], 1):
         if u != unit and u and unit:
-            from .units import factor
-            try:
-                k = factor(u, unit)
+            from .units import converter
+            try:   # a temperature in °C beside one in K: its offset too (0.3.62's follow-up, L10)
+                k, zero = converter(u, unit)
             except (ValueError, KeyError, TypeError):
                 raise DataError("pair_on: %s's %s is in %s, %s's in %s, which don't convert" % (
                     tables[n].name, how, u, first.name, unit))
-            values = [v * k for v in values]
+            values = [v * k + zero for v in values]
         finite = [v for v in values if v == v]
         if not finite:
             raise DataError("pair_on: %s's %s holds no numbers" % (tables[n].name, how))
@@ -1265,8 +1363,9 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
         for c in cols:
             c.values = _interp(base, values, c.values)
         out += cols
-        said.append("%s's columns interpolated onto %s's %s (linearly, within its %s from %g to %g%s%s)" % (
+        said.append("%s's columns interpolated onto %s's %s (linearly, within its %s from %g to %g%s%s%s)" % (
             tables[n].name, first.name, how, how, lo, hi, " " + unit if unit else "",
+            ", converted from %s" % u if u and unit and u != unit else "",
             "; %d row%s outside it left empty" % (outside, "" if outside == 1 else "s") if outside else ""))
     hit = next(c for c in [_Col(0, first.x_key, first.x_unit, [])] + _cols(0, first) if c.short.lower() == want)
     notes[:0] = ["paired on %s: %s" % (hit.short, "; ".join(said))]
@@ -1429,6 +1528,9 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
     out = Table(first.name, xk, xu, xv, {c.name: (c.unit, c.values) for c in cols}, notes, outer, frames,
                 all(t.fits for t in tables), min(started) if started else None, max(ended) if ended else None,
                 clock, lead, how, renamed, paired, clocks=[c.name for c in cols if c.clock])
+    days = [t.day for t in tables if t.day]
+    if not started and days:   # files that give only the day they were measured (an EC-Lab .mpr)
+        out.day = min(days)
     return out
 
 
@@ -1457,9 +1559,11 @@ def stated(x: Any, analysis: Any) -> Tuple[str, Optional[Dict[str, str]], bool]:
 
 
 def measured(table: Optional[Table]) -> Dict[str, Optional[str]]:
-    """When a file's own dates say it was measured, from and to (None: it gives none)."""
+    """When a file's own dates say it was measured, from and to (None: it gives none); a file that gives the day alone
+    (EC-Lab's .mpr: "recorded on 2021-07-13"), that day, written as a date with no clock: never midnight."""
     stamp = lambda d: d.isoformat(timespec="milliseconds") if d else None  # noqa: E731
-    return {"measured_at": stamp(table.started if table else None),
+    day = getattr(table, "day", None) if table is not None and table.started is None else None
+    return {"measured_at": stamp(table.started if table else None) or day,
             "measured_until": stamp(table.ended if table else None)}
 
 

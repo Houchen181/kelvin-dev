@@ -317,8 +317,8 @@ def test_an_imports_notes_are_said_once_and_a_text_columns_odd_rows_by_place(rt,
     card = rt.describe_run(us)
     issues = card.split("\nissues:")[1].split("\nfile:")[0]
     assert issues.count("text column left out: status") == 1 and issues.count("as seconds from") == 1, card
-    assert "US_partner_log_B7.csv: 1 of 12 rows of status holds other text than the rest: data row 8 (read it in " \
-           "the file)" in card
+    assert "US_partner_log_B7.csv: 1 of 12 rows of status holds other text than the rest: point i=7 (data row 8) " \
+           "(read it in the file)" in " ".join(card.split())   # (the card's YAML folds long lines)
     assert "WARN" not in card and "He level" not in card
     out = rt.import_data(str(tmp_path / "US_partner_log_B7.csv"))
     assert "WARN" not in out and "data row 8" in out

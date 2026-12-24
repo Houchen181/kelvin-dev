@@ -575,8 +575,8 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
     results = []
     a = rec.analysis or {}
     for series in a.get("series") or []:
-        for r in series.get("results") or []:
-            label = series.get("y") or ""
+        for r in series.get("results") or []:   # a chain's reading (R_xx) by its name: its results are in ohms
+            label = series.get("name") or series.get("y") or ""
             if series.get("group"):
                 label += " (%s)" % series["group"]
             results.append("%s: %s %s" % (label, r.get("name"), r.get("value")))
@@ -815,7 +815,29 @@ def read_h5(folder: Path, with_rows: bool = True) -> Recorded:
             rec.analysis = json.loads(later)
         except ValueError:   # a re-analysis that can't be read: the one the run was kept with
             pass
+    fixes = derived_text(folder, "redated")
+    if fixes:
+        try:
+            redated(rec.meta, json.loads(fixes))
+        except (ValueError, TypeError, KeyError, IndexError):   # one that can't be read: the dates it was kept with
+            pass
     return rec
+
+
+def redated(meta: Dict[str, Any], fixes: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """An imported run's meta with its measured_at as corrected since (LabRuntime.redate, kept in derived.h5:
+    run.h5 never changes): the latest correction's dates, each file's too, and every correction (redated) for its
+    provenance. Every reader of the run (find_runs, the catalog, reports, provenance) reads it so."""
+    if not fixes:
+        return meta
+    last = fixes[-1]
+    meta["measured_at"], meta["measured_until"] = last.get("to"), last.get("until")
+    files = {str(s.get("file")): s for s in last.get("sources") or [] if isinstance(s, dict)}
+    for s in meta.get("sources") or []:
+        if isinstance(s, dict) and str(s.get("file")) in files:
+            s.update({k: files[str(s.get("file"))].get(k) for k in ("measured_at", "measured_until")})
+    meta["redated"] = fixes
+    return meta
 
 
 def _read_run(folder: Path, with_rows: bool) -> Recorded:

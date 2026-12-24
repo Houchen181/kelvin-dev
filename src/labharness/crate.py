@@ -211,7 +211,8 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
         if computed is not None:   # the runs its code read (each its own action, packaged or not: below)
             sourced += [str(r) for r in computed.get("from_runs") or []]
             objects += [{"@id": "#run-%s" % r} for r in computed.get("from_runs") or []]
-            action["description"] = "computed by run_python's code from runs %s, not measured%s" % (
+            action["description"] = "computed by %s from runs %s, not measured%s" % (
+                "the values given to fit_run" if computed.get("by") == "fit_run" else "run_python's code",
                 ", ".join(computed.get("from_runs") or []) or "none", " (SIMULATED DATA)" if meta.get("simulated")
                 else "")
         elif meta.get("imported"):
