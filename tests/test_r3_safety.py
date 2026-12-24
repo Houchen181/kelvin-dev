@@ -542,7 +542,8 @@ def test_auto_mode_needs_the_owners_pin_and_lab_status_says_so(tmp_path):
     with pytest.raises(PermissionError):
         rt2.set_approval_mode("auto", "human")
     assert rt2.set_approval_mode("auto", "human", pin="2468")["mode"] == "auto"
-    assert "owner's PIN" not in rt2.lab_status()
+    status = rt2.lab_status()   # no missing-PIN warning; the auto-mode line says it took the PIN (0.3.63)
+    assert "no lab owner's PIN is set" not in status and "with the lab owner's PIN)" in status, status
 
 
 def test_removing_the_owners_pin_turns_auto_mode_off(tmp_path):
