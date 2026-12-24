@@ -1096,13 +1096,17 @@ def _rehearsing(link, sandbox, pairing, record):
 
 
 _ELSEWHERE = []   # what a rehearsal wrote that its real run writes elsewhere (beside the script), said as it ends
-# the libraries that open a file in their own compiled code, past open() and the fence's hook, which a rehearsal turns
-# aside too: {module: (its class that opens one, the modes that write, those that keep what is there)}. One a script
-# saved results.h5 beside itself with was written there for real by its dry run (review of 0.3.62); any other such
-# write in the script's folder its rehearsal finds afterwards, and says (rehearse)
+# the libraries that open a file in their own compiled code, past open() and the fence's hook: {module: (its class that
+# opens one, the modes that write, those that keep what is there)}. In every fenced process their writing opens are
+# put to the fence's write check (_native_watch), and a rehearsal turns them aside first. One a script saved
+# results.h5 beside itself with was written there for real by its dry run (review of 0.3.62); netCDF4 wrote past the
+# fence of a kept experiment's run (0.3.62's follow-up, L19). Any other such write in the script's folder its
+# rehearsal finds afterwards, and says (rehearse)
 _NATIVE_WRITERS = {"h5py": ("File", (None, "w", "w-", "x", "a", "r+"), (None, "a", "r+")),
-                   "tables": ("File", ("w", "a", "r+"), ("a", "r+"))}
+                   "tables": ("File", ("w", "a", "r+"), ("a", "r+")),
+                   "netCDF4": ("Dataset", ("w", "x", "a", "r+", "ws", "as", "r+s"), ("a", "r+", "as", "r+s"))}
 _NO_MODE = object()   # such a class called without a mode: the library's own default (h5py 2's None appends)
+_TURN = [None]   # a rehearsal's turned(file, writes, keeps) (_keep_writes), for what _native_watch turns aside too
 
 
 def _keep_writes(run_dir, where, beside):
@@ -1111,12 +1115,12 @@ def _keep_writes(run_dir, where, beside):
     instead, and read back from there, so a script that saves its CSV beside itself rehearses to its end as its real
     run does. A rehearsal failed for it ("writing gate_leak_last.csv, outside its own folders") while the real run
     wrote it (Alex, 2026-12-23). open() (builtins and io: pathlib, csv, numpy's savetxt), making a folder (os.mkdir,
-    os.makedirs) and the files h5py and PyTables open in their own code (_NATIVE_WRITERS, pandas' to_hdf too) are
-    turned aside; the fence after it still refuses every other write it sees, and every device. Each file is said to
-    Kelvin as it ends, by its path from the script's folder (beside)."""
+    os.makedirs) and, through _native_watch, the files h5py, PyTables and netCDF4 open in their own code
+    (_NATIVE_WRITERS, pandas' to_hdf too) and sqlite3's databases are turned aside; the fence after it still refuses
+    every other write it sees, and every device. Each file is said to Kelvin as it ends, by its path from the script's
+    folder (beside)."""
     if not where:
         return
-    import inspect   # (before the fence: what a library's class opens with no mode, as it loads later)
     import io
     anywhere = where == "*"
     norm = os.path.normcase
@@ -1183,8 +1187,27 @@ def _keep_writes(run_dir, where, beside):
         return real_open(file if target is None else target, mode, *args, **kwargs)
     builtins.open = io.open = opened
     os.mkdir = mkdir
+    _TURN[0] = turned   # the native writers' and sqlite3's files too, as the fence goes up (_native_watch)
 
-    def native(module, cls_name, writing, keeping):   # its class's file turned aside as open() turns one
+
+def _native_watch(sandbox):
+    """In a fenced process (a rehearsal, a kept experiment's real run, a run auto mode approved): the files the
+    libraries of _NATIVE_WRITERS open in their own compiled code, and sqlite3's databases (a URI filename's file too:
+    sandbox.sqlite_file), are put to the fence's write check as open() puts its own: an "open" audit event for each
+    that writes, so one outside the run's folders is refused, never written unseen (0.3.62's follow-up, L18/L19); in a
+    rehearsal each is turned aside first (_TURN: _keep_writes), so a script that writes beside itself rehearses as its
+    real run writes. A class of compiled code whose __init__ can't be replaced (netCDF4's Dataset) gets a subclass in
+    its place on its module. What another maker's compiled code writes is still found only afterwards (rehearse)."""
+    import inspect   # (before the fence: what a library's class opens with no mode, as it loads later)
+    turn, audit, fspath = _TURN[0], sys.audit, os.fspath
+    paths = (str, bytes, os.PathLike)
+
+    def seen(path, writes):
+        """The fence's write check of a file a library writes (its hook refuses it outside the run's folders)."""
+        if writes and isinstance(path, paths):
+            audit("open", fspath(path), "w", 0)
+
+    def native(module, cls_name, writing, keeping):
         cls = getattr(module, cls_name, None)
         init = getattr(cls, "__init__", None)
         if init is None or getattr(init, "_kelvin_turned", False):
@@ -1197,20 +1220,54 @@ def _keep_writes(run_dir, where, beside):
 
         def __init__(self, name, mode=_NO_MODE, *args, **kwargs):
             used = default if mode is _NO_MODE else mode
-            target = turned(name, used in writing, used in keeping) if isinstance(
-                name, (str, bytes, os.PathLike)) else None
+            writes = used in writing
+            target = turn(name, writes, used in keeping) if turn is not None and isinstance(name, paths) else None
+            seen(name if target is None else target, writes)
             if mode is _NO_MODE:   # left to the library, as the script left it
                 return init(self, name if target is None else target, *args, **kwargs)
             return init(self, name if target is None else target, mode, *args, **kwargs)
         __init__._kelvin_turned = True
         try:
             cls.__init__ = __init__
-        except (TypeError, AttributeError):   # a class of compiled code: its writes are found afterwards (rehearse)
-            pass
+        except (TypeError, AttributeError):   # a class of compiled code: a subclass in its place on its module
+            try:
+                setattr(module, cls_name, type(cls.__name__, (cls,), {"__init__": __init__, "__doc__": cls.__doc__,
+                                                                      "__module__": cls.__module__}))
+            except Exception:   # a class that can't be subclassed: its writes are found afterwards (rehearse)
+                pass
 
+    def sqlite(module):
+        real = getattr(module, "connect", None)
+        if real is None or getattr(real, "_kelvin_turned", False):
+            return
+
+        def connect(database, *args, **kwargs):
+            uri = kwargs.get("uri", args[6] if len(args) > 6 else False)
+            raw = database.decode("utf-8", "surrogateescape") if isinstance(database, bytes) else database
+            raw = fspath(raw) if isinstance(raw, os.PathLike) else raw
+            if isinstance(raw, str):
+                file = sandbox.sqlite_file(raw) if uri else (None if raw in ("", ":memory:") else raw)
+                if file is not None:
+                    target = turn(file, True, True) if turn is not None else None
+                    if target is not None:   # kept in the rehearsal's folder: a URI keeps its parameters
+                        import pathlib
+                        query = raw.partition("?")[2].partition("#")[0] if uri and file != raw else ""
+                        database = (pathlib.Path(target).as_uri() + ("?" + query if query else "")) \
+                            if uri and file != raw else target
+                    seen(target or file, True)
+            return real(database, *args, **kwargs)
+        connect._kelvin_turned = True
+        module.connect = connect
+        dbapi = sys.modules.get("sqlite3.dbapi2")
+        if dbapi is not None:
+            dbapi.connect = connect
+
+    patches = {"sqlite3": sqlite}
     for name, (cls_name, writing, keeping) in _NATIVE_WRITERS.items():
         def patch(module, _c=cls_name, _w=writing, _k=keeping):
             native(module, _c, _w, _k)
+        patches[name] = patch
+    for name, patch in patches.items():
         if name in sys.modules:
             patch(sys.modules[name])
         else:   # patched as it loads (_Late)
@@ -1496,6 +1553,7 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
         import numpy  # noqa: F401  loaded before the fence: its own loading may use what the fence refuses
     except Exception:
         pass
+    _native_watch(sandbox)   # what libraries write in their own compiled code, and sqlite3, put to the check below
     if os.name == "nt":   # each path as the system resolves it now (the folder it is in may change: os.chdir)
         import nt
         full, fold, sep = nt._getfullpathname, str.lower, "\\"
@@ -1538,7 +1596,7 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
              _inside=inside, _roots=roots, _own=own, _kept=kept, _python=python, _code=_CODE, _reads=_REGISTRY_READS,
              _auto=auto, _telling=telling, _sep=sep, _link=link, _pairing=pairing, _isdir=os.path.isdir,
              _real=real, _sockets=_FENCE_SOCKETS, _kelvin=kelvin, _Fenced=KelvinFenced, _tuple=tuple, _mine=mine,
-             _getattr=getattr):
+             _getattr=getattr, _sqlite=sandbox.sqlite_file):
         def refuse(what, imported=""):
             if _len(_refused) < 20:
                 _refused.append(what)
@@ -1575,6 +1633,12 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
             else:
                 mode = None
                 spots = _tuple((args[i], True) for i in _writes[event] if i < _len(args))
+                if event == "sqlite3.connect" and spots and _isinstance(spots[0][0], (_str, _bytes)):
+                    db = spots[0][0]
+                    db = db.decode("utf-8", "surrogateescape") if _isinstance(db, _bytes) else db
+                    file = _sqlite(db)   # a URI filename's own file: sqlite writes there, not at "file:..." (L18)
+                    if file is not None and file != db:   # both readings: the event never says if uri=True
+                        spots = spots + ((file, True),)
             for path, writing in spots:
                 if path is None or _isinstance(path, _int):
                     continue   # no file, or one opened already (so already checked)

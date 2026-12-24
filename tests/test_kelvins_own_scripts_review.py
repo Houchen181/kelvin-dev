@@ -111,22 +111,29 @@ def test_p3_the_hooks_are_not_found_nor_rewritten(lab, folder, tmp_path):
 @pytest.mark.skipif(not WINDOWS, reason="Windows' low integrity: elsewhere C code's own writes aren't stopped")
 def test_p4_c_code_writes_nowhere_but_its_folders(lab, folder, tmp_path):
     """h5py's and SQLite's own C code write past any audit hook: Windows itself refuses them, as the run is at low
-    integrity and only its two folders are labelled for it."""
+    integrity and only its two folders are labelled for it. Since 0.3.63 h5py's file is put to the fence's own write
+    check first (kelvin_shim._native_watch), which refuses it and so ends the run, as the fence's refusals do; SQLite's
+    ATTACH, which nothing turns aside, is still Windows' to refuse."""
     pytest.importorskip("h5py")
     rt = kelvin(lab, folder, tmp_path, answers=[])
     outside = tmp_path / "outside"
     outside.mkdir()
-    code = ("import os, sqlite3, h5py\n"
+    code = ("import os, h5py\n"
             "try:\n    h5py.File(%r, 'w').close()\nexcept OSError as e:\n    print('H5 REFUSED', type(e).__name__)\n"
+            % str(outside / "data.h5")) + SWEEP
+    said = auto_run(rt, "cwrites_probe", code)
+    assert sorted(p.name for p in outside.iterdir()) == [], said
+    assert "auto mode's fence refused writing" in said and "data.h5" in said, said
+    code = ("import os, sqlite3\n"
             "c = sqlite3.connect(os.path.join(os.environ['KELVIN_RUN_DIR'], 'x.db'))\n"
             "try:\n    c.execute('ATTACH DATABASE ? AS a', (%r,))\n    c.execute('CREATE TABLE a.t(x)')\n"
             "    c.commit()\nexcept sqlite3.Error as e:\n    print('SQLITE REFUSED', type(e).__name__)\n"
-            % (str(outside / "data.h5"), str(outside / "attached.db"))) + SWEEP
-    said = auto_run(rt, "cwrites_probe", code)
+            % str(outside / "attached.db")) + SWEEP
+    said = auto_run(rt, "cwrites_probe2", code)
     assert sorted(p.name for p in outside.iterdir()) == [], said
-    _, run_dir = last_run(rt, own(folder, "cwrites_probe.py"))
+    _, run_dir = last_run(rt, own(folder, "cwrites_probe2.py"))
     out = (run_dir / "output.txt").read_text(encoding="utf-8", errors="replace")
-    assert "H5 REFUSED" in out and "SQLITE REFUSED" in out, out[-1500:]
+    assert "SQLITE REFUSED" in out, out[-1500:]
 
 
 def test_p5_a_library_on_pythonpath_asks_and_never_loads_before_the_fence(tcp_lab, folder, tmp_path, monkeypatch):

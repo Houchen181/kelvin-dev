@@ -45,6 +45,46 @@ WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC | 
     getattr(os, "O_TEMPORARY", 0) | getattr(os, "O_SHORT_LIVED", 0)
 
 
+def sqlite_file(database):
+    """The file sqlite3.connect(database) opens, for a write check: a plain path as it is; a URI filename ("file:...",
+    which sqlite reads as one with uri=True) its path, percent-decoded (file:///C:/x.db is C:/x.db); None for a
+    database in memory (":memory:", mode=memory, an empty path: sqlite's own temporary one). The audit event gives the
+    database as written, never whether uri=True, so both readings are checked: a URI's file once got past the fence,
+    read as a name inside the run's folder (0.3.62's follow-up, L18). Bound into the hooks as they are made."""
+    if not isinstance(database, str):
+        return database
+    if database in ("", ":memory:"):
+        return None
+    if database[:5].lower() != "file:":
+        return database
+    path, _, query = database[5:].partition("?")
+    path = path.partition("#")[0]
+    if any(p.split("=", 1)[0].lower() == "mode" and p.split("=", 1)[-1].lower() == "memory"
+           for p in query.partition("#")[0].split("&")):
+        return None
+    if path.startswith("//"):   # an authority: sqlite takes only none or localhost; any other is checked as written
+        authority, slash, rest = path[2:].partition("/")
+        if authority.lower() not in ("", "localhost"):
+            return database
+        path = slash + rest
+    out, k = bytearray(), 0
+    raw = path.encode("utf-8", "surrogateescape")
+    while k < len(raw):   # %XX, as sqlite decodes it (no urllib: the hook binds nothing that may be patched)
+        hexes = raw[k + 1:k + 3]
+        if raw[k:k + 1] == b"%" and len(hexes) == 2 and all(c in b"0123456789abcdefABCDEF" for c in hexes):
+            out.append(int(hexes, 16))
+            k += 3
+        else:
+            out.append(raw[k])
+            k += 1
+    path = out.decode("utf-8", "surrogateescape")
+    if os.name == "nt" and len(path) > 2 and path[0] in "/\\" and path[2] == ":":   # /C:/x.db is C:/x.db
+        path = path[1:]
+    if path in ("", ":memory:"):
+        return None
+    return path
+
+
 def _low_integrity():
     """This process at Windows' low integrity level, once what it uses is loaded: from then on the operating system
     itself refuses it any write or delete outside its own folder (Kelvin labels that one low), whatever the code does
@@ -172,7 +212,7 @@ def _install_hook(scratch, reads):
     def hook(event, args, _sw=str.startswith, _fspath=os.fspath, _isinstance=isinstance, _str=str, _bytes=bytes,
              _int=int, _decode=bytes.decode, _full=full, _fold=fold, _sep=sep, _w=writable, _r=readable,
              _denied=DENIED_EVENTS, _imports=DENIED_IMPORTS, _writes=WRITES, _lists=LISTS, _flags=write_flags,
-             _PE=PermissionError, _len=len, _range=range, _scratch=scratch):
+             _PE=PermissionError, _len=len, _range=range, _scratch=scratch, _sqlite=sqlite_file):
         if event == "import":
             name = args[0] if args else ""
             if _isinstance(name, _str):
@@ -190,6 +230,10 @@ def _install_hook(scratch, reads):
                 spots = ((path, writing),)
             elif event in _writes:
                 spots = tuple((args[i], True) for i in _writes[event] if i < _len(args))
+                if event == "sqlite3.connect" and spots and _isinstance(spots[0][0], _str):
+                    file = _sqlite(spots[0][0])   # a URI filename's own file, checked too (sqlite_file)
+                    if file is not None and file != spots[0][0]:
+                        spots = spots + ((file, True),)
             else:
                 if not _lists[event]:   # the computer's drives
                     raise _PE("run_python sees only its own folder and the runs it was given")
