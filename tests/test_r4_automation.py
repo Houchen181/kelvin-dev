@@ -828,6 +828,7 @@ def test_queue_edit_and_queue_change_take_an_item_number_as_a_number(tmp_path, f
     """Tomás's case (F086): queue_edit {"item": 4, ...} was refused before it ran: 'Input should be a valid string',
     though its description says 'by its number'. Both tools take 4 and "4" alike, over MCP and in the portal's chats
     (which list the same tools)."""
+    pytest.importorskip("mcp")   # CI's core job has neither
     import anyio
     from mcp import Client
     from labharness.agent.server import build_server

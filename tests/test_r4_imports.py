@@ -462,6 +462,7 @@ def test_a_makers_file_dated_in_its_header_is_measured_then_and_never_paired_acr
     with pytest.raises(imports.DataError, match=re.escape("clocks start at different times: cool (2019-03-14 "
                                                           "23:40:00), warm (2019-04-05 10:15:30)")):
         imports.assemble([cool, warm])
+    pytest.importorskip("numpy")   # the test files' writer (datafiles) needs it; the .lvm half above doesn't
     import datafiles as D
     mpt = tmp_path / "cv.mpt"
     mpt.write_text(D.mpt(["mode", "time/s", "Ewe/V", "<I>/mA"], [[2, 0.5 * k, 0.1 * k, 0.01 * k] for k in range(6)],
