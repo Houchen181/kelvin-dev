@@ -1118,6 +1118,7 @@ def _keep_writes(run_dir, where, beside):
         return
     import inspect   # (before the fence: what a library's class opens with no mode, as it loads later)
     import io
+    import pathlib
     anywhere = where == "*"
     norm = os.path.normcase
     folders = [] if anywhere else [norm(os.path.abspath(w)) for w in where.split(os.pathsep) if w]
@@ -1180,9 +1181,19 @@ def _keep_writes(run_dir, where, beside):
         if not isinstance(mode, str):
             return real_open(file, mode, *args, **kwargs)
         target = turned(file, any(c in mode for c in "wax+"), "a" in mode or "+" in mode)
+        if target is not None and isinstance(getattr(kwargs.get("opener"), "__self__", None), pathlib.PurePath):
+            kwargs["opener"] = None   # Python 3.9's Path.open: its opener opens the path itself, whatever it is given
         return real_open(file if target is None else target, mode, *args, **kwargs)
     builtins.open = io.open = opened
     os.mkdir = mkdir
+    # Python 3.9 and 3.10: pathlib calls os.mkdir (3.10 io.open too) as it held them when it loaded (CI's 3.9: a
+    # rehearsal's Path(here, "out.txt").write_text failed, writing beside the script)
+    accessor = getattr(pathlib, "_NormalAccessor", None)
+    if accessor is not None:
+        if getattr(accessor, "open", None) is real_open:
+            accessor.open = staticmethod(opened)
+        if getattr(accessor, "mkdir", None) is real_mkdir:
+            accessor.mkdir = staticmethod(mkdir)
 
     def native(module, cls_name, writing, keeping):   # its class's file turned aside as open() turns one
         cls = getattr(module, cls_name, None)

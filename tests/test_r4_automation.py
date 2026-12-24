@@ -4,7 +4,6 @@ ranges from its own settings; save_script without a scripts folder; queue item n
 
 Each class of finding is tested as a class (a matrix over its cases), then by the journey that met it, then by a
 regression test per finding, its docstring naming the persona."""
-import os
 import sys
 import threading
 import time
@@ -689,6 +688,9 @@ WRITE_STYLES = {
     "in a folder it makes beside it": ('os.makedirs(os.path.join(here, "data"), exist_ok=True)\n'
                                        'open(os.path.join(here, "data", "x.csv"), "w").write("1")',
                                        "data%sx.csv" % ("\\" if sys.platform == "win32" else "/")),
+    "in a folder it makes beside it, with pathlib": ('pathlib.Path(here, "pdata").mkdir(exist_ok=True)\n'
+                                                     'pathlib.Path(here, "pdata", "y.csv").write_text("1")',
+                                                     "pdata%sy.csv" % ("\\" if sys.platform == "win32" else "/")),
     "where it runs": ('open("rel.csv", "w").write("x")', None),
 }
 
@@ -752,15 +754,16 @@ SLOW_WMI = (
     '    raise OSError("WMI did not answer in time")\n'
     'platform._wmi_query = slow\n'
     'platform._uname_cache = None\n'
-    'print("windows", platform.uname().release)\n')
+    'u = platform.uname()\n'
+    'print("platform", u.system, u.release, u.processor, platform.architecture()[0])\n')
 
 
-@pytest.mark.skipif(os.name != "nt" or not hasattr(__import__("platform"), "_wmi_query"),
-                    reason="platform runs cmd /c ver only on Windows, when its WMI query fails (Python 3.12 on)")
-def test_a_rehearsal_on_a_busy_machine_starts_no_program_for_platform(lab, folder, tmp_path):
-    """The full suite of 0.3.62, on a loaded machine: h5py's import asks platform for Windows' version, WMI didn't
-    answer in time, and platform ran cmd /c ver instead, which the fence refused; the rehearsal ended by itself but
-    said "problem: its process refused: msvcrt.get_osfhandle". platform takes Python's own version of Windows now."""
+def test_a_rehearsal_starts_no_program_for_platform(lab, folder, tmp_path):
+    """h5py's import asks platform.uname() and its processor. On Linux platform runs uname -p for the processor (CI on
+    0.3.62), and on Windows, when WMI doesn't answer in time (a loaded machine: the full suite of 0.3.62), cmd /c ver
+    for the version; the fence refused each, and a rehearsal that ended by itself said "problem: its process refused:
+    subprocess.Popen" (or msvcrt.get_osfhandle). platform answers without them now. The script makes WMI slow and
+    asks all of it."""
     write(folder, "w.py", WRITES.replace("{write}", SLOW_WMI))
     rt = script_runtime(lab, folder, tmp_path)
     out = rt.run_script("w.py", dry_run=True)

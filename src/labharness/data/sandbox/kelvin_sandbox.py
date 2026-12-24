@@ -92,22 +92,32 @@ def _low_integrity():
 
 
 def quiet_platform():
-    """Windows, for a fenced script run (kelvin_shim.py), which shares this module: platform asks WMI for Windows'
-    version (h5py's import asks it, through platform.uname), and when WMI doesn't answer in time (a busy machine) it
-    runs cmd /c ver instead: a program, which the fence refuses. The script went on, but its run said "its process
-    refused: msvcrt.get_osfhandle" (the full suite of 0.3.62, on a loaded machine). Here platform takes the version
-    Python itself has (sys.getwindowsversion), as it does when ver says nothing, and starts no program. (run_python's
-    code runs on: its hook refuses quietly, and platform carries on the same way.)"""
-    if os.name != "nt":
-        return
+    """For a fenced script run (kelvin_shim.py), which shares this module: platform's helper programs, run where the
+    fence refuses programs. h5py's import asks platform.uname() and its processor: on Linux platform runs uname -p
+    for that (CI, 0.3.62), and on Windows, when WMI doesn't answer in time (a busy machine), cmd /c ver for the
+    version. The script went on, but its run said "its process refused: subprocess.Popen" (or msvcrt.get_osfhandle).
+    Here platform starts none of them (uname, file, ver) and answers as it does when they say nothing: Windows'
+    version from Python itself (sys.getwindowsversion), the processor blank, the architecture from Python's own build.
+    (run_python's code runs on: its hook refuses quietly, and platform carries on the same way.)"""
     try:
         import platform
     except Exception:
         return
-
-    def _syscmd_ver(system="", release="", version="", supported_platforms=None):
-        return system, release, version
-    platform._syscmd_ver = _syscmd_ver
+    if hasattr(platform, "_syscmd_ver"):
+        def _syscmd_ver(system="", release="", version="", supported_platforms=None):
+            return system, release, version
+        platform._syscmd_ver = _syscmd_ver
+    if hasattr(platform, "_syscmd_uname"):   # Python 3.8's uname -p
+        def _syscmd_uname(option, default=""):
+            return default
+        platform._syscmd_uname = _syscmd_uname
+    if hasattr(platform, "_syscmd_file"):
+        def _syscmd_file(target, default=""):
+            return default
+        platform._syscmd_file = _syscmd_file
+    processor = getattr(platform, "_Processor", None)
+    if processor is not None and hasattr(processor, "from_subprocess"):
+        processor.from_subprocess = staticmethod(lambda: None)
 
 
 def _preload():
