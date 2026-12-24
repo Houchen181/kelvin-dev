@@ -84,7 +84,8 @@ def test_the_same_folder_twice_and_one_inside_another_are_folded(tmp_path):
         "%s is listed already" % (tmp_path / "to-other")])
     from labharness.agent import server
     assert "lab_scripts(runtime, args.scripts" in inspect.getsource(server.main)   # kelvin-mcp's --scripts alike
-    assert "fold_folders(named)" in inspect.getsource(server.lab_scripts)
+    source = inspect.getsource(server.lab_scripts)   # folded as Settings folds them, after Settings' one rule
+    assert "fold_folders([f for f, why in problems if not why])" in source and "folder_problem(f, own)" in source
 
 
 # ------------------------------------------------------------------ over HTTP: Settings, the first start, Set up

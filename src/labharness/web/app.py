@@ -530,7 +530,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     team = TeamChat(home)                                 # the lab's team chat, everyone's (teamchat.py)
     runtime.scripts_folders = lambda: settings.lab_scripts or []   # run_script runs only the scripts in them
     runtime.scripts_python = lambda: settings.lab_scripts_python
-    runtime.keep_scripts_folder = settings.add_lab_scripts   # add_scripts_folder, once a person said yes on its card
+    # add_scripts_folder, once a person said yes on its card; each way in checks by one rule, with Kelvin's own folders
+    runtime.keep_scripts_folder = lambda folder: settings.add_lab_scripts(folder, own=runtime.kelvin_folders())
     from .. import envs
     envs.set_home(home)          # the instrument environments Kelvin installs makers' packages into (envs.py)
     envs.cleanup()               # environments removed while their files were in use
@@ -3821,13 +3822,14 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         folders = None
         if Path(folder).expanduser().is_dir():
             try:
-                folders, _ = settings.lab_scripts_with((settings.lab_scripts or []) + [folder])
+                folders, _ = settings.lab_scripts_with((settings.lab_scripts or []) + [folder],
+                                                       own=runtime.kelvin_folders())
             except ValueError as e:
                 return error(400, str(e))
         try:
             found = await asyncio.to_thread(runtime.scripts_found, folders or folder)
             if folders:   # a person's choice, among the folders as they are now (one taken off meanwhile stays off):
-                settings.add_lab_scripts(folder)   # run_script runs the scripts in them from now on
+                settings.add_lab_scripts(folder, own=runtime.kelvin_folders())   # run_script runs them from now on
         except (OSError, ValueError) as e:
             return error(400, str(e))
         return JSONResponse(found)
@@ -4419,7 +4421,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 return error(400, e.args[0])
         if "add" in body:
             try:
-                folders, said = settings.add_lab_scripts(body["add"])
+                folders, said = settings.add_lab_scripts(body["add"], own=runtime.kelvin_folders())
             except ValueError as e:
                 return error(400, str(e))
             return JSONResponse({"ok": True, "folders": folders, "folded": said})
@@ -4427,7 +4429,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             if not isinstance(body["folders"], list):
                 return error(400, "folders is a list of folders")
             try:
-                folders, said = settings.set_lab_scripts(body["folders"])
+                folders, said = settings.set_lab_scripts(body["folders"], own=runtime.kelvin_folders())
             except ValueError as e:
                 return error(400, str(e))
             return JSONResponse({"ok": True, "folders": folders, "folded": said})
@@ -4436,9 +4438,10 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             settings.set_lab_scripts([])
             return JSONResponse({"ok": True, "now": False, "folders": [], "folded": []})
         try:
-            folders, _ = settings.lab_scripts_with((settings.lab_scripts or []) + [folder])   # refused before a read
+            own = runtime.kelvin_folders()
+            folders, _ = settings.lab_scripts_with((settings.lab_scripts or []) + [folder], own)   # refused before a read
             answer = await asyncio.to_thread(setup.use_scripts, folders)
-            folders, said = settings.add_lab_scripts(folder)
+            folders, said = settings.add_lab_scripts(folder, own)
         except (OSError, ValueError) as e:
             return error(400, str(e))
         return JSONResponse(dict(answer, ok=True, folder=folder, folders=folders, folded=said))

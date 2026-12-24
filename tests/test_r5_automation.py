@@ -936,6 +936,71 @@ def test_a_kelvin_wired_by_the_builder_alone_keeps_an_added_folder_for_its_run(t
     assert box["said"].startswith("not added: this Kelvin's scripts folders are kept elsewhere"), box
 
 
+def test_a_folder_inside_a_scripts_folder_is_one_already_and_asks_nobody(tmp_path):
+    """The review of 0.3.63: add_scripts_folder matched the lab's folders exactly, so lab_scripts/iv inside the lab's
+    lab_scripts got a card (the owner's PIN where one is set), then was folded away and answered 'not added: ... kept
+    elsewhere', though run_script already ran iv/sweep.py through lab_scripts. Inside one, it is one already: no card."""
+    rt, kept = _folder_runtime(tmp_path)
+    scripts = tmp_path / "lab_scripts"
+    (scripts / "iv").mkdir(parents=True)
+    kept.append(str(scripts.resolve()))
+    out = rt.add_scripts_folder(str(scripts / "iv"))
+    assert out == "%s is in %s, one of the lab's scripts folders already: run_script runs the scripts in it" % (
+        (scripts / "iv").resolve(), scripts.resolve()), out
+    assert rt.approver.pending_list() == [] and kept == [str(scripts.resolve())]
+
+
+@pytest.mark.parametrize("folder, said", [
+    ("{root}", "is a drive's root"),
+    ("{home}", "is the home folder"),
+    ("{tmp}/Kelvin", "is Kelvin's own folder"),
+    ("{tmp}", "is Kelvin's own folder, or holds it"),
+])
+def test_one_rule_says_which_folders_can_be_the_labs_scripts_folders(tmp_path, folder, said):
+    """The review of 0.3.63: whether a folder may be a scripts folder was decided twice. add_scripts_folder refused a
+    drive's root, the home folder and Kelvin's own; Settings → Add folder and kelvin-mcp's --scripts took C:\\ or ~, so
+    run_script would run any .py under them. Settings' folder_problem is the one rule; each way in asks it. A folder a
+    person made inside Kelvin's for the lab's scripts stays theirs, as Settings always took it."""
+    from pathlib import Path
+    from labharness.web.settings import Settings, folder_problem
+    rt, kept = _folder_runtime(tmp_path)
+    (tmp_path / "Kelvin" / "lab scripts").mkdir()
+    path = folder.format(tmp=tmp_path.as_posix(), root=Path(tmp_path.anchor).as_posix(), home=Path.home().as_posix())
+    own = rt.kelvin_folders()
+    assert folder_problem(str(tmp_path / "Kelvin" / "lab scripts"), own) is None
+    assert said in (folder_problem(path, own) or ""), folder_problem(path, own)
+    assert said in rt.add_scripts_folder(path)                      # an agent's card: never shown
+    settings = Settings(tmp_path / "Kelvin" / "settings.json")
+    with pytest.raises(ValueError, match=re.escape(said)):           # Settings → Add folder (the portal passes its own)
+        settings.add_lab_scripts(path, own=own)
+    assert settings.lab_scripts in (None, [])
+    if importlib.util.find_spec("mcp") is not None:                # kelvin-mcp --scripts: left out, and said
+        from labharness.agent.server import lab_scripts
+        notes = lab_scripts(rt, [path], settings)
+        assert rt.scripts_folders() == [] and any(said in n for n in notes), notes
+
+
+def test_no_scripts_folder_says_how_this_kelvin_adds_one(tmp_path):
+    """The review of 0.3.63 (Y069/F014's dead end): survey_scripts with no folders, and run_script of a package that is
+    itself the scripts folder, sent an agent to Settings alone; over MCP it has none, and add_scripts_folder now asks
+    a person for one. Both say how this Kelvin adds one (scripts_added)."""
+    from test_module_scripts import nvpulse
+    rt, kept = _folder_runtime(tmp_path)
+    survey = rt.survey_scripts("")
+    assert survey.startswith("not read: this lab has no scripts folders yet") and rt.scripts_added in survey, survey
+    lab = tmp_path / "lab"
+    package = nvpulse(lab)
+    kept.append(str(package))                                       # the package itself is the scripts folder
+    said = rt.run_script("", module="nvpulse")
+    assert "is the scripts folder" in said and rt.scripts_added in said, said
+    rt.scripts_added = "a person starts kelvin-mcp with --scripts <folder>, or add_scripts_folder asks for one"
+    said = rt.run_script("", module="nvpulse")
+    assert rt.scripts_added in said and "Settings" not in said, said
+    kept.clear()
+    survey = rt.survey_scripts("")
+    assert rt.scripts_added in survey and "Settings" not in survey, survey
+
+
 def test_a_no_adds_nothing(tmp_path):
     """A person's no on the card: nothing is kept, and the agent hears why."""
     rt, kept = _folder_runtime(tmp_path)

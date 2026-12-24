@@ -143,9 +143,12 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-NO_FOLDER = ("this lab has no scripts folder: a person adds them in Settings (Instruments → Your lab's scripts → Add "
-             "folder…) or Set up, or add_scripts_folder asks a person for one on a card; Kelvin runs only the scripts "
-             "in them, or those they import in the Runs panel")
+# how a person adds one of the lab's scripts folders, in the app's words: a runtime says it as its Kelvin adds one in
+# their place (LabRuntime._no_folder: kelvin-mcp has no Settings)
+SCRIPTS_ADDED = ("a person adds one in Settings (Instruments → Your lab's scripts → Add folder…) or Set up, or "
+                 "add_scripts_folder asks a person for one on a card")
+NO_FOLDER = ("this lab has no scripts folder: %s; Kelvin runs only the scripts in them, or those they import in the "
+             "Runs panel" % SCRIPTS_ADDED)
 
 
 def _identifier(name: str) -> bool:
@@ -429,8 +432,8 @@ def locate_module(name: str, folders: Sequence[Any]) -> Tuple[Path, str, Path]:
 
 # python -m runs a package from the folder above it, which must be one of the lab's scripts folders too
 _ABOVE = ("%s's package is the scripts folder %s itself: python -m runs it from the folder above, %s, which is not one "
-          "of the lab's scripts folders, and Kelvin runs nothing from outside them. A person adds that folder in "
-          "Settings (Instruments → Your lab's scripts → Add folder…), and it runs from there")
+          "of the lab's scripts folders, and Kelvin runs nothing from outside them. As one of them, that folder runs "
+          "it: " + SCRIPTS_ADDED.replace("%", "%%"))
 
 
 def package_asked(path: Any, folders: Sequence[Any]) -> Optional[Tuple[Path, str, Path]]:

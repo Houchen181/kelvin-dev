@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .store import IN_USE_TRIES, MAX_INSTRUCTIONS
 
@@ -199,6 +199,19 @@ def script_folders(value: Any) -> Optional[List[str]]:
     return [t for t in (_folder_text(f) for f in items) if t]
 
 
+def covered_by(folders: Iterable[Any], folder: Any) -> Optional[str]:
+    """The one of these folders that is this folder (however written) or holds it, as fold_folders folds them; None:
+    none does. A folder inside one of the lab's scripts folders is one already: run_script runs its scripts through
+    the one that holds it (add_scripts_folder once asked a person for lab_scripts/iv, then said it was kept elsewhere:
+    review of 0.3.63)."""
+    key = _folder_key(_folder_text(folder))
+    for text in script_folders(list(folders)) or []:
+        k = _folder_key(text)
+        if k == key or k in key.parents:
+            return text
+    return None
+
+
 def fold_folders(folders: Any) -> Tuple[List[str], List[str]]:
     """The lab's scripts folders, folded rather than refused: the same folder twice (however written) is kept once, and
     one inside another is left out, as the outer one holds its scripts (an outer one added later takes the place of
@@ -207,12 +220,10 @@ def fold_folders(folders: Any) -> Tuple[List[str], List[str]]:
     said: List[str] = []
     for text in script_folders(folders if isinstance(folders, str) else list(folders)) or []:
         key = _folder_key(text)
-        same = next((t for t, k in kept if k == key), None)
-        outer = next((t for t, k in kept if k in key.parents), None)
-        if same is not None:
-            said.append("%s is listed already" % text)
-        elif outer is not None:
-            said.append("%s covers %s" % (outer, text))
+        holder = covered_by([t for t, _ in kept], text)
+        if holder is not None:
+            said.append("%s is listed already" % text if _folder_key(holder) == key else
+                        "%s covers %s" % (holder, text))
         else:
             inner = [(t, k) for t, k in kept if key in k.parents]
             said += ["%s covers %s" % (text, t) for t, _ in inner]
@@ -220,9 +231,14 @@ def fold_folders(folders: Any) -> Tuple[List[str], List[str]]:
     return [t for t, _ in kept], said
 
 
-def folder_problem(folder: str) -> Optional[str]:
-    """Why a folder can't be one of the lab's scripts folders (None: it can): named by its full path, a folder that is
-    there now, and no Kelvin run's (a run keeps the script it ran)."""
+def folder_problem(folder: str, own: Iterable[Any] = ()) -> Optional[str]:
+    """Why a folder can't be one of the lab's scripts folders (None: it can): the one rule for each way one is added
+    (Settings and Set up, add_scripts_folder's card, kelvin-mcp's --scripts). Named by its full path, a folder that is
+    there now; not a drive's root nor the home folder, every file under which would be a script run_script runs; no
+    Kelvin run's (a run keeps the script it ran); none of Kelvin's own folders (own: its folder and its data folder,
+    as whoever adds it knows them), nor one holding one (a folder a person made inside ~/Kelvin for the lab's scripts
+    is theirs, as Settings has always taken it). Settings and --scripts once took C:\\ and the home folder, which
+    add_scripts_folder refused (review of 0.3.63)."""
     from ..folderfiles import run_of
     p = Path(_folder_text(folder)).expanduser()
     if not p.is_absolute():
@@ -231,8 +247,20 @@ def folder_problem(folder: str) -> Optional[str]:
         return "%s does not exist" % p
     if not p.is_dir():
         return "%s is not a folder" % p
-    if run_of(p.resolve()) is not None:
+    found = _folder_key(str(p))
+    if found.parent == found:
+        return "%s is a drive's root: name the folder the lab's scripts are in" % p
+    if found == _folder_key(str(Path.home())):
+        return "%s is the home folder: name the folder the lab's scripts are in" % p
+    if run_of(found) is not None:
         return "%s is in a Kelvin run, not the lab's scripts" % p
+    for mine in own:
+        if not mine:
+            continue
+        key = _folder_key(str(mine))
+        if found == key or found in key.parents:
+            return ("%s is Kelvin's own folder, or holds it (%s): Kelvin's own scripts are kept in kelvin_scripts "
+                    "(save_script)" % (p, key))
     return None
 
 
@@ -811,32 +839,33 @@ class Settings:
         asked. One folder kept as text, as before a lab could have several, is a list of it until they change."""
         return script_folders(self._lab.get("lab_scripts"))
 
-    def lab_scripts_with(self, folders: Any) -> Tuple[List[str], List[str]]:
+    def lab_scripts_with(self, folders: Any, own: Iterable[Any] = ()) -> Tuple[List[str], List[str]]:
         """The lab's scripts folders as they would be (folders: a list, or one as text; "" none), folded
         (fold_folders), with what was folded in words; nothing is kept. ValueError: one not named before can't be
-        one (folder_problem)."""
+        one (folder_problem; own: Kelvin's own folders, LabRuntime.kelvin_folders)."""
         before = {_folder_key(f) for f in self.lab_scripts or []}
         wanted = script_folders(folders if isinstance(folders, str) else list(folders or [])) or []
+        own = list(own)
         for f in wanted:
-            problem = folder_problem(f) if _folder_key(f) not in before else None
+            problem = folder_problem(f, own) if _folder_key(f) not in before else None
             if problem:
                 raise ValueError(problem)
         return fold_folders(wanted)
 
-    def set_lab_scripts(self, folders: Any) -> Tuple[List[str], List[str]]:
+    def set_lab_scripts(self, folders: Any, own: Iterable[Any] = ()) -> Tuple[List[str], List[str]]:
         """Keep the lab's scripts folders (lab_scripts_with; [] or "": there are none), as a list."""
-        kept, said = self.lab_scripts_with(folders)
+        kept, said = self.lab_scripts_with(folders, own)
         self._lab["lab_scripts"] = kept
         self._save()
         return kept, said
 
-    def add_lab_scripts(self, folder: Any) -> Tuple[List[str], List[str]]:
+    def add_lab_scripts(self, folder: Any, own: Iterable[Any] = ()) -> Tuple[List[str], List[str]]:
         """One folder added to the lab's scripts folders as they are now, and kept (set_lab_scripts): an add that read
         the folders first keeps one taken off meanwhile off. ValueError: it can't be one (folder_problem)."""
         text = _folder_text(folder)
         if not text:
             raise ValueError(folder_problem(text))
-        return self.set_lab_scripts((self.lab_scripts or []) + [text])
+        return self.set_lab_scripts((self.lab_scripts or []) + [text], own)
 
     def remove_lab_scripts(self, folder: str) -> List[str]:
         """One of the lab's scripts folders taken off (the last one off: there are none). KeyError: it isn't one."""

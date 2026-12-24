@@ -1851,9 +1851,14 @@ def lab_scripts(runtime: LabRuntime, named: List[str], settings: Any, python: st
     """kelvin-mcp's scripts folders: those --scripts names (folded as Settings folds them: one twice kept once, one in
     another left out), else the lab's own as the Kelvin app keeps them (Settings): with none named it once ran none,
     though the app named the lab's (Alex, Y069). A folder a person approves on add_scripts_folder's card is kept for
-    this server and in those settings, for its next start and the app's. What was folded, in words."""
-    from ..web.settings import fold_folders
-    folders, folded = fold_folders(named)
+    this server and in those settings, for its next start and the app's. Each named folder is checked by Settings' one
+    rule (folder_problem): one it wouldn't take (C:\\, the home folder, Kelvin's own) is left out, saying why. What
+    was folded or left out, in words."""
+    from ..web.settings import fold_folders, folder_problem
+    own = runtime.kelvin_folders()
+    problems = [(f, folder_problem(f, own)) for f in named]
+    left = ["%s left out: %s" % (f, why) for f, why in problems if why]
+    folders, folded = fold_folders([f for f, why in problems if not why])
     if not named:
         folders, _ = fold_folders(settings.lab_scripts or [])
 
@@ -1861,7 +1866,7 @@ def lab_scripts(runtime: LabRuntime, named: List[str], settings: Any, python: st
         kept, said = fold_folders(folders + [folder])
         folders[:] = kept
         try:
-            settings.add_lab_scripts(folder)
+            settings.add_lab_scripts(folder, own=own)
         except (OSError, ValueError) as e:
             said = list(said) + ["not kept for the next start: %s" % e]
         return list(folders), list(said)
@@ -1870,7 +1875,7 @@ def lab_scripts(runtime: LabRuntime, named: List[str], settings: Any, python: st
     runtime.keep_scripts_folder = keep
     runtime.scripts_added = ("a person starts kelvin-mcp with --scripts <folder> (again for each other one), or "
                              "add_scripts_folder asks a person for one on the approval page")
-    return list(folded)
+    return left + list(folded)
 
 
 def main(argv: Optional[List[str]] = None) -> None:

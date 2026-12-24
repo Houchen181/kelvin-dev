@@ -10046,8 +10046,9 @@ class LabRuntime:
         from ..adapters import resource_name
         where: Any = str(path or "").strip() or self.scripts_folders()
         if not where:
-            return Unread("not read: this lab has no scripts folders yet (a person adds them in Settings → "
-                          "Instruments → Your lab's scripts): survey the folder the person names")
+            # how this Kelvin adds one (scripts_added): over MCP there is no Settings (review of 0.3.63)
+            return Unread("not read: this lab has no scripts folders yet (%s): survey the folder the person names"
+                          % self.scripts_added)
         try:
             found = lab_scripts.survey(where, self.script_cards(), own=self._kelvins())
         except (OSError, ValueError) as e:
@@ -11318,11 +11319,12 @@ class LabRuntime:
     def add_scripts_folder(self, folder: str, by: str = "agent") -> str:
         """One more of the lab's scripts folders, asked for by an agent (over MCP, or a portal chat), so setting up
         scripted automation needs no detour through Settings (Alex Y069, Aisha F014/Y082): the folder checked (there, a
-        folder, none of Kelvin's own nor a drive's root or the home folder, not one already), then one card a person
-        answers, saying what is in it and that each run of its scripts still asks; where the lab owner's PIN is set,
-        the yes takes it (OWNER_CARDS: the owner's, once), and the card says so up front. On a yes the folder is kept
-        as Settings keeps one (keep_scripts_folder), and run_script runs its scripts from then on."""
+        folder, one Settings would take: settings.folder_problem; not one already, nor in one: covered_by), then one
+        card a person answers, saying what is in it and that each run of its scripts still asks; where the lab owner's
+        PIN is set, the yes takes it (OWNER_CARDS: the owner's, once), and the card says so up front. On a yes the
+        folder is kept as Settings keeps one (keep_scripts_folder), and run_script runs its scripts from then on."""
         import os
+        from ..web.settings import covered_by
         raw = str(folder or "").strip().strip('"').strip()
         if not raw:
             return "not added: give the folder's full path"
@@ -11338,9 +11340,11 @@ class LabRuntime:
             return "not added: %s" % why
         if self.keep_scripts_folder is None:
             return "not added: this Kelvin keeps no scripts folder that way: %s" % self.scripts_added
-        have = {os.path.normcase(str(Path(f).expanduser().resolve())) for f in self.scripts_folders() if f}
-        if os.path.normcase(str(found)) in have:
-            return "%s is one of the lab's scripts folders already: run_script runs the scripts in it" % found
+        holder = covered_by(self.scripts_folders(), str(found))   # it, or one holding it: its scripts run already
+        if holder is not None:
+            outer = Path(holder).expanduser().resolve()
+            return "%s %s one of the lab's scripts folders already: run_script runs the scripts in it" % (
+                found, "is" if os.path.normcase(str(outer)) == os.path.normcase(str(found)) else "is in %s," % outer)
         scripts = sorted((p.name for p in found.glob("*.py")), key=str.lower)
         notebooks = sorted(p.name for p in found.glob("*.ipynb"))
         held = scripts + notebooks
@@ -11360,8 +11364,8 @@ class LabRuntime:
             folders, folded = self.keep_scripts_folder(str(found))
         except (OSError, ValueError) as e:
             return "not added: %s" % e
-        now = {os.path.normcase(str(Path(f).expanduser().resolve())) for f in self.scripts_folders() if f}
-        if os.path.normcase(str(found)) not in now:   # kept where run_script doesn't look: never said as added
+        # kept where run_script doesn't look: never said as added
+        if covered_by(self.scripts_folders(), str(found)) is None:
             return "not added: this Kelvin's scripts folders are kept elsewhere: %s" % self.scripts_added
         self.gate.log.write("scripts_folder", by=by, change="added", folder=str(found), note=request.note or None)
         self.audit_event("Scripts folder added: %s" % found.name, by)
@@ -11379,22 +11383,16 @@ class LabRuntime:
         return list(self._scripts_added), list(said)
 
     def _scripts_folder_problem(self, folder: Path) -> Optional[str]:
-        """Why a folder can't be one of the lab's scripts folders, or None: a drive's root or the home folder (every
-        file under it would be a script run_script runs), or one of Kelvin's own (its data, its records)."""
-        import os
-        if folder.parent == folder:
-            return "%s is a drive's root: name the folder the lab's scripts are in" % folder
-        if folder == Path.home().resolve():
-            return "%s is the home folder: name the folder the lab's scripts are in" % folder
-        for own in [self.home, self.data_dir]:
-            if own is None:
-                continue
-            key, mine = os.path.normcase(str(folder)), os.path.normcase(str(Path(own).resolve()))
-            inside = key.startswith(mine.rstrip("\\/") + os.sep) or mine.startswith(key.rstrip("\\/") + os.sep)
-            if key == mine or inside:
-                return "%s is Kelvin's own folder, or holds it: its scripts are kept in kelvin_scripts (save_script)" \
-                       % folder
-        return None
+        """Why a folder can't be one of the lab's scripts folders, or None: Settings' one rule (folder_problem), with
+        Kelvin's own folders as this Kelvin has them (kelvin_folders)."""
+        from ..web.settings import folder_problem
+        return folder_problem(str(folder), self.kelvin_folders())
+
+    def kelvin_folders(self) -> List[str]:
+        """Kelvin's own folders, which none of the lab's scripts folders may be, be in or hold (folder_problem): its
+        folder (~/Kelvin) and its data folder. Each way a scripts folder is added passes them (the portal's Settings,
+        kelvin-mcp's --scripts, add_scripts_folder)."""
+        return [str(p) for p in (self.home, self.data_dir) if p]
 
     def _owner_named(self) -> str:
         """The lab owner, by name where the roles name one ("Prof. Haines, the lab owner"), for what needs their PIN:
@@ -11416,6 +11414,8 @@ class LabRuntime:
         if str(e) == scriptrun.NO_FOLDER and self.scripts_added != self.SCRIPTS_ADDED:
             return scriptrun.ScriptError("this lab has no scripts folder: %s; Kelvin runs only the scripts in them"
                                          % self.scripts_added)
+        if scriptrun.SCRIPTS_ADDED in str(e) and self.scripts_added != scriptrun.SCRIPTS_ADDED:   # (_ABOVE's too)
+            return scriptrun.ScriptError(str(e).replace(scriptrun.SCRIPTS_ADDED, self.scripts_added))
         return e
 
     def save_script(self, name: str, code: str) -> str:
