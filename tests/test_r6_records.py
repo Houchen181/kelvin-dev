@@ -350,6 +350,34 @@ def test_a_number_matches_a_record_only_in_a_unit_it_could_be(written, held, fou
     assert (numbercheck.check("x %s" % written, [record])["missing"] == []) is found
 
 
+def test_a_runs_counts_match_only_whole_numbers_and_its_bookkeeping_nothing(tmp_path):
+    """Review of 0.3.64 (Y086, F344, Q217): set points were held in their units, but a queued run's place (2), its 2
+    points, its '2 of 2', the day's run_start and queue_end counts were still bare 2s, and 'exponent 2.000' was 'in the
+    records it cites'. A count is a whole number in no unit: only a number written to a whole matches it; a *_s field
+    holds seconds; a queue place and Kelvin's version are bookkeeping."""
+    from labharness import numbercheck
+    rt = lab_runtime(tmp_path, user="Robert Haines")
+    try:
+        queued(rt, FRIDGE)
+        second = queued(rt, FRIDGE.replace("fridge_check", "field_series"))   # queue place 2, 2 points
+        said = rt.write_entry("Series", "Field series [run:%s]: exponent 2.000." % second)
+        assert "not found: 2.000" in said, said
+        day, _ = rt._records_of([], [], "")   # the day's record alone holds none either
+        assert numbercheck.check("exponent 2.000", day)["missing"] == ["2.000"]
+    finally:
+        rt.close_instruments(5)
+    meta = {"points": 33, "planned_points": 33, "duration_s": 2.0, "queue": {"item": "ab", "position": 13},
+            "labharness": "0.3.62"}
+    held = [numbercheck.without_bookkeeping(meta), {"type": "queue_end", "done": 14}, "All 33 points recorded"]
+
+    def found(text):
+        return numbercheck.check(text, held)["missing"] == []
+    assert found("33 points") and found("all 33 recorded") and found("14 done")   # counts, as whole numbers
+    assert not found("33.0") and not found("14.00")   # never one written finer than a whole
+    assert found("2 s") and found("2.0 s") and not found("2.000")   # its duration is in seconds
+    assert not found("13 items") and not found("0.3")   # its queue place and Kelvin's version: none
+
+
 @pytest.mark.parametrize("written", ["fields of 0.5, 1 and 1.5 T", "B = 0.5, 1, 1.5 and 2 T", "0.5, 1, and 1.5 T",
                                      "between 0.5 and 2 T", "swept magnet.B 0.5→2 T", "magnet.B 0.5 → 2 T"])
 def test_numbers_listed_with_their_unit_once_are_each_in_it(written):

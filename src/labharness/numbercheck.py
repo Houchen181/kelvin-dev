@@ -87,7 +87,14 @@ SKIP = re.compile(r"\[[^\]]*\]|\b\d{8}-\d{6}[\w.-]*|\b\d{4}-\d{2}-\d{2}(?:[T ]\d
                   r"\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b|\b(?=\d*[a-fA-F])[0-9a-fA-F]{16,}\b", re.M)
 # a record's own bookkeeping, never a measurement: an event's line numbers, times, links and whose it is
 BOOKKEEPING = ("seq", "own_seq", "prev", "t", "wall", "user", "whose", "ai", "sha256", "uuid",
-               "version", "position")   # an entry's or a procedure's version, a queue item's place (Haines's "2.000")
+               "version", "position",   # an entry's or a procedure's version, a queue item's place (Haines's "2.000")
+               "labharness")            # the Kelvin a run was measured with: its 0.3.62 is no 0.3
+# a value a record holds as a whole number and in no unit, as values_in gives its unit: a count (a run's points, its
+# queue's done, "all 2 points recorded", "2 of 2"), or a value said no finer than that. Only a number written to a
+# whole matches it: "exponent 2.000" passed on a run of 2 points (review of 0.3.64, Y086). No unit is spelled so
+WHOLE = "(a whole number)"
+# a record's field named so holds seconds (duration_s, eta_s, per_point_s): its 2.0 is no bare 2
+SECONDS_KEY = "_s"
 
 Found = Tuple[str, float, float, float, Optional[str]]   # as written, value, its SI scale, its rounding, its unit
 
@@ -300,26 +307,31 @@ def with_units(record: Any, unit_for: Any) -> Any:
 
 
 def without_bookkeeping(record: Any) -> Any:
-    """A record (an event) without its own bookkeeping fields (BOOKKEEPING)."""
-    return {k: v for k, v in record.items() if k not in BOOKKEEPING} if isinstance(record, dict) else record
+    """A record (an event, a run's meta) without its own bookkeeping fields (BOOKKEEPING), its queue's too (a run's
+    place in its queue)."""
+    if not isinstance(record, dict):
+        return record
+    return {k: without_bookkeeping(v) if k == "queue" else v for k, v in record.items() if k not in BOOKKEEPING}
 
 
 def values_in(record: Any) -> List[Tuple[float, Optional[str]]]:
     """Every number a record holds, with its unit when the record says it (a dict's "unit" for the numbers beside
     it, a fit's "units" for its "values" and "errors", a unit written after a number in text; None: not said): in its
     fields, and written in its text (a plan's, a step's). A number in a prefixed unit is held in SI ({"value": 50,
-    "unit": "mV"} holds 0.05 V; a fit's tau 12.449 in "ps" holds 1.2449e-11 s)."""
+    "unit": "mV"} holds 0.05 V; a fit's tau 12.449 in "ps" holds 1.2449e-11 s). One held as a whole number in no unit
+    (an int, or written so in its text: "all 2 points recorded") is held as WHOLE; a field named *_s, in seconds."""
     out: List[Tuple[float, Optional[str]]] = []
+    seconds = unit_of("s")
 
     def walk(v: Any, unit: Tuple[bool, float, Optional[str]] = (False, 1.0, None)) -> None:
         if isinstance(v, bool):
             return
         if isinstance(v, (int, float)):
             if math.isfinite(float(v)):
-                out.append((float(v) * unit[1], unit[2]))
+                out.append((float(v) * unit[1], unit[2] if unit[0] or isinstance(v, float) else WHOLE))
         elif isinstance(v, str):
-            for _, x, scale, _, base in numbers_in(v, counts=False):
-                out.append((x * scale, base))
+            for _, x, scale, step, base in numbers_in(v, counts=False):
+                out.append((x * scale, base if base is not None else WHOLE if step >= 0.5 else None))
         elif isinstance(v, dict):
             said = v.get("unit")
             here = unit_of(said) if isinstance(said, str) and said else (False, 1.0, None)
@@ -335,7 +347,7 @@ def values_in(record: Any) -> List[Tuple[float, Optional[str]]]:
             shown(v.get("num"), v.get("err"), here)   # a result as reports show it: 952 ± 82 GΩ as 950
             for k, x in v.items():
                 if k not in paired:
-                    walk(x, here if here[0] else (False, 1.0, None))
+                    walk(x, here if here[0] else seconds if str(k).endswith(SECONDS_KEY) else (False, 1.0, None))
         elif isinstance(v, (list, tuple)):
             for x in v:
                 walk(x)
@@ -440,15 +452,19 @@ def span_values(record: Any) -> List[Tuple[float, Optional[str]]]:
     return out
 
 
-def _fits(base: Optional[str], held: Set[Optional[str]]) -> bool:
+def _fits(base: Optional[str], held: Set[Optional[str]], whole: bool = False) -> bool:
     """Whether a number written in `base` (None: no unit) matches a record's value said in these units (None: no unit
     said): one in no unit, or in this one; a percentage only one the record says in %, on every path a number is
     checked by (Wei's "5 %, 20 % and 80 %" passed on a step of 5 and 20 points; "over 20 %" still did as a span). A
     number written without a unit only one the record holds without one: Prof. Haines's "exponent 2.000" passed on
-    his 2 T field (round 5, F344), so "every number is in the records" was said of one that was in none (Wei, Y086)."""
+    his 2 T field (round 5, F344), so "every number is in the records" was said of one that was in none (Wei, Y086).
+    whole: the number is written to a whole (its rounding a unit or more), as a count is: only such a number matches a
+    value held as a whole number in no unit (WHOLE), never one written finer: "exponent 2.000" passed on a run's 2
+    points, its queue place and its "2 of 2" (review of 0.3.64)."""
     if base == "%":
         return base in held
-    return None in held if base is None else None in held or base in held
+    bare = None in held or whole and WHOLE in held
+    return bare if base is None else bare or base in held
 
 
 def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
@@ -466,17 +482,19 @@ def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     widths = span_values(records)
     for written, v, scale, step, base in spans:   # "over 4 MHz": a sweep's span, or a value the records hold
         target, tol = v * scale, abs(step * scale) * (1 + 1e-9)
-        ok = any(abs(w - target) <= tol and _fits(base, {u}) for w, u in widths) or any(
-            abs(abs(x) - target) <= tol and _fits(base, units[x])
+        whole = abs(step * scale) >= 0.5   # written to a whole, as a count is
+        ok = any(abs(w - target) <= tol and _fits(base, {u}, whole) for w, u in widths) or any(
+            abs(abs(x) - target) <= tol and _fits(base, units[x], whole)
             for x in _near(values, target, tol) + _near(values, -target, tol))
         (found if ok else missing).append(written)
     for written, v, scale, step, base in numbers:
         target = v * scale
         tol = abs(step * scale) * (1 + 1e-9)   # its rounding alone: a floor let 0.004 ps match any 0
+        whole = abs(step * scale) >= 0.5
 
         def near(xs: List[float], at: float, within: float) -> bool:   # a sign in words too
-            return any(abs(abs(x) - abs(at)) <= within and _fits(base, units[x]) for x in _near(xs, at, within) +
-                       _near(xs, -at, within))
+            return any(abs(abs(x) - abs(at)) <= within and _fits(base, units[x], whole)
+                       for x in _near(xs, at, within) + _near(xs, -at, within))
         within = abs(step) * (1 + 1e-9)   # as written: an expression's number, in its columns' unsaid units
         ok = near(values, target, tol) or (scale != 1.0 and any(
             abs(abs(x) - abs(v)) <= within for x in _near(written_as, v, within) + _near(written_as, -v, within)))

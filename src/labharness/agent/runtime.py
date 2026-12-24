@@ -4755,8 +4755,8 @@ class LabRuntime:
         """What an entry's numbers are checked against: its runs (meta, card, analysis, settings, plan, kept fits),
         its samples and the day's record; and the runs it names that can't be read here."""
         from .. import fitting
-        from ..numbercheck import with_units
-        from ..samples import SampleBook
+        from ..numbercheck import with_units, without_bookkeeping   # an event's line number, a run's queue place and
+        from ..samples import SampleBook                            # Kelvin's version are no measurements (Y086)
         recs: List[Any] = []
         missing: List[str] = []
 
@@ -4769,9 +4769,11 @@ class LabRuntime:
             except (KeyError, OSError, ValueError):
                 missing.append(r)
                 continue
-            # its settings and set points in their units: a 2 T field is no bare 2 (Prof. Haines, F344)
-            recs += [with_units(rec.meta, unit_for), rec.analysis, with_units(rec.snapshots, unit_for),
-                     with_units(rec.plan_text, unit_for), rundata.card(d), runnotes.read(d)]
+            # its settings and set points in their units: a 2 T field is no bare 2 (Prof. Haines, F344); its counts
+            # held as whole numbers (numbercheck.WHOLE), its queue place and Kelvin's version left out (Y086)
+            recs += [with_units(without_bookkeeping(rec.meta), unit_for), rec.analysis,
+                     with_units(rec.snapshots, unit_for), with_units(rec.plan_text, unit_for), rundata.card(d),
+                     runnotes.read(d)]
             points = rec.meta.get("points")
             # a small run's own numbers, row by row: a computed table's Q_L 5376.7 (Priya, round 4); its columns'
             # alone (no repeat count, no clock), each in its column's unit: an smu.I reading of -3.47 pA is no
@@ -4800,7 +4802,6 @@ class LabRuntime:
             found = book.find(None, s)[1]
             if found:
                 recs.append(found)
-        from ..numbercheck import without_bookkeeping   # an event's line number is no measurement (audit 0.3.52, D5)
         recs += [with_units(without_bookkeeping(e), unit_for) for e in self.seen_events(self.gate.log.events())
                  if str(e.get("wall", "")).startswith(day) or str(e.get("at", "")).startswith(day)]
         return recs, missing
