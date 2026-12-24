@@ -639,6 +639,9 @@ class SafetyGate:
         # open_alarms(keys): the alarms on these drives or instruments nobody has said Got it to (Monitor.open_on, set
         # with alarm); with no monitor listening, the latched alarms the gate raised itself, by drive (_unheard)
         self.open_alarms: Optional[Callable[[List[str]], List[Any]]] = None
+        # watch_alarm(w): whether a lab config watch's alarm is up now (Monitor.watch_alarm), None when not known: a run
+        # starts its check of that watch by it (runstops.alarm_up); a rehearsal's gate has the real one's (rehearsing)
+        self.watch_alarm: Optional[Callable[[Dict[str, Any]], Optional[bool]]] = None
         self._unheard: Dict[str, Tuple[str, str, float]] = {}
         # each chat's own direct changes (None: a client with no chats), (instr, param, before, after, when), latest
         # last: undo takes back only its own chat's, never a run's steps or another chat's (an undo in one chat once
@@ -1056,6 +1059,20 @@ class SafetyGate:
         self.excitation_words = old.excitation_words
         self._trip_points = dict(old._trip_points)
         self._checked = set(old._checked)
+
+    def rehearsing(self, twin: "SafetyGate") -> "SafetyGate":
+        """A rehearsal's gate (on a twin of this lab) knows what this one knows of the lab that the twin's instruments
+        don't: which lab watches have their alarm up now (watch_alarm), so the rehearsal's watches stop where the real
+        run's will (runstops.alarm_up). The twin's gate."""
+        up: Dict[Tuple[str, Any, Any], Optional[bool]] = {}
+        if self.watch_alarm is not None:
+            for w in self.lab.config.watches:
+                try:
+                    up[(w["read"], w.get("above"), w.get("below"))] = self.watch_alarm(w)
+                except Exception:
+                    continue
+        twin.watch_alarm = lambda w: up.get((w["read"], w.get("above"), w.get("below")))
+        return twin
 
     def forget_trip_points(self) -> None:
         """Another sample is in the setup (mounted, or none): where the last one's drives tripped says nothing of it."""
@@ -2409,7 +2426,7 @@ class SafetyGate:
         first value that surely does. A watch stops the work as runstops decides: in its scope (plan_uses: the keys
         the run uses; None: a change of its own), and not while its reading is past its edge already (its alarm is
         up as the work begins), as the run and its rehearsal check it (F011)."""
-        from .runstops import edge as watch_edge, watch_stops
+        from .runstops import alarm_up, watch_stops
         try:
             inst, spec = self.lab.resolve(key)
         except KeyError:
@@ -2501,7 +2518,7 @@ class SafetyGate:
                 now = None
             stopping = []
             if stops and watch_stops(w, used):
-                if watch_edge(w, now):   # its alarm is up already: it stops no run until back in range (runstops)
+                if alarm_up(self, w, now):   # its alarm is up already: it stops no run until back in range (runstops)
                     stopping = ["doesn't stop %s: %s is %s now, past it already (its alarm is up), unless it comes "
                                 "back in range first" % (stops, w["read"], rspec.show(now))]
                 else:

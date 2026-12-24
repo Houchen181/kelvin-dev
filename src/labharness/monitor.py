@@ -364,6 +364,7 @@ class Monitor:
         try:   # the gate's trips and the waits it gave up on are alarms too (from_gate); and the gate asks which are
             gate.alarm = self.from_gate   # open before anything automatic drives an instrument (open_on)
             gate.open_alarms = self.open_on
+            gate.watch_alarm = self.watch_alarm   # a run's check of a lab watch starts from its alarm (runstops)
         except AttributeError:
             pass
 
@@ -425,6 +426,23 @@ class Monitor:
             view["paused"] = inst is not None and not inst.enabled   # switched off: nothing is read, so not watched
             out.append(view)
         return out
+
+    def _lab_watch(self, w: Dict[str, Any]) -> Optional[Watch]:
+        """This monitor's watch for a lab config watch ({read, above, below, ...}), or None."""
+        try:
+            key = "%s.%s" % tuple(x.name for x in self.lab.resolve(w["read"]))
+        except (KeyError, TypeError):
+            key = str(w.get("read"))
+        with self._lock:
+            return next((x for x in self.watches.values() if x.source == "lab" and x.key in (key, w.get("read"))
+                         and x.above == w.get("above") and x.below == w.get("below")), None)
+
+    def watch_alarm(self, w: Dict[str, Any]) -> Optional[bool]:
+        """Whether a lab config watch has its alarm up now (gate.watch_alarm): a run that begins with its reading out of
+        range counts its hold from its start when it isn't up yet (its for: not passed, or it went unread). None: no
+        such watch here."""
+        mine = self._lab_watch(w)
+        return None if mine is None else mine.alarm is not None
 
     def active(self) -> List[Alarm]:
         return [a for a in self.alarms if a.cleared is None]

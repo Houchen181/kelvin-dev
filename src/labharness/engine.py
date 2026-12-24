@@ -1119,13 +1119,13 @@ class RunEngine:
             driving = False
         actions = [(s.instr, s.param) for s in steps if action_of(lab, s.instr, s.param) is not None] \
             + list(plan.trigger)
-        for instr, readings in self.drive_needs(settings, actions, driving).items():
+        for instr, readings in self.drive_needs(settings, actions, driving, plan.requires).items():
             for reading, why in readings.items():
                 out.setdefault(instr, {}).setdefault(reading, why)
         return out
 
     def drive_needs(self, keys: Iterable[str], actions: Iterable[Tuple[str, str]] = (),
-                    driving: bool = False) -> Dict[str, Dict[str, str]]:
+                    driving: bool = False, used: Optional[Iterable[str]] = None) -> Dict[str, Dict[str, str]]:
         """What changing these settings reads, by instrument ({instr: {reading: what for}}): each one itself (read
         before it moves and back after); what its card ties to it (the reading a set point takes there, the switch it
         acts through, its rate, its range and current limit, the levels a switch applies); the guards, interlocks and
@@ -1133,7 +1133,10 @@ class RunEngine:
         are up). actions: the cards' actions the work does (instr, action): the switch one drives the sample under.
         A lab watch that sends a drive of an instrument it drives to safe (then:) is needed too, whether or not it
         stops runs: it protects what the work drives there. Once anything drives the sample (a drive among keys, an
-        action that drives, or driving), the lab watches that stop runs are needed too: they are what stops it."""
+        action that drives, or driving), the lab watches that stop it are needed too: they are what stops it, each
+        in its scope (runstops.watch_stops; used: the instruments the work uses, None when not known). A watch with
+        stop_run: uses once refused a transport run whose cryostat couldn't be read, though it would never stop it."""
+        from .runstops import watch_stops
         lab, out = self.lab, {}   # type: Any, Dict[str, Dict[str, str]]
         interlocks, watches = lab.config.interlocks, lab.config.watches
         driven: Dict[str, str] = {}   # the instruments it drives, each with a drive it sets there
@@ -1195,7 +1198,7 @@ class RunEngine:
                     there, there.split(".")[0], driven[there.split(".")[0]]))
         if driving:
             for w in watches:
-                if w["stop_run"]:
+                if watch_stops(w, used):
                     need(lab, out, w["read"], "the lab watch on it stops the run (%s)" % watch_edge(lab, w))
         return out
 
@@ -1343,7 +1346,8 @@ class RunEngine:
         plan = plan if isinstance(plan, Plan) else load_plan(plan, names=self.lab.config.names, units=self.unit_of)
         twin = self.lab.make_twin()
         approver = SimulationApprover()
-        gate = SafetyGate(twin, approver, EventLog(None, twin.clock), envelope=self.gate.envelope, operator="dry-run")
+        gate = self.gate.rehearsing(SafetyGate(twin, approver, EventLog(None, twin.clock), envelope=self.gate.envelope,
+                                               operator="dry-run"))
         engine = RunEngine(gate, RunStore(None))
         engine.analyze = False  # the twin's numbers are not the sample's
         report = engine.run(plan, dry_run=False)   # the lab's watches and interlocks stop it as the run (RunStops)

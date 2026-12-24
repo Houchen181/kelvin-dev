@@ -8,12 +8,16 @@ and the real run going to 30 K past a watch the card and its dry run said would 
 the dry run checked the watches at its points, the real run left them to the monitor, which reads on its own clock.
 
 A watch stops a run as the monitor's alarm goes up: when its reading leaves its range during the run, after being in
-range, for its hold (for:). One out of range already as the run begins has its alarm up already, so it doesn't stop the
-run again. Its scope is the lab config's stop_run: true (every run), uses (only a run that uses an instrument its then:
-acts on: a laser's watch leaves a transport run with the laser off alone; Hana, F019), false (none). An interlock stops
-a run as the monitor enforces it: when its condition stops holding while its drive is away from safe. Both are judged
-on the readings the run takes at its points (and the lab as its record took it at its start), never by asking an
-instrument again: a reading the run doesn't take is the monitor's to watch, between the points as ever."""
+range, for its hold (for:). One whose alarm is up already as the run begins doesn't stop the run again (alarm_up). Its
+scope is the lab config's stop_run: true (every run), uses (only a run that uses an instrument its then: acts on: a
+laser's watch leaves a transport run with the laser off alone; Hana, F019), false (none). Its reading is checked at
+every point: as the run took it there, else read then (an instrument the run doesn't use only looked at, never waited
+for behind other work), as the preflight read it before the run (engine.drive_needs): a run that didn't record the
+watched reading went on to 30 K with the laser on, its card and 0.3.62's rehearsal saying the watch stops it at 26 K
+(review of 0.3.63). An interlock stops a run as the monitor enforces it: when its condition stops holding while its
+drive is away from safe, judged on the readings the run takes at its points (and the lab as its record took it at its
+start); between the points the monitor watches them all, as ever. A stop here raises the alarm the monitor's own would
+(gate.run_stop_alarm), so a person hears of it and says Got it."""
 from __future__ import annotations
 
 import math
@@ -76,6 +80,23 @@ def edge(w: Dict[str, Any], value: Any) -> Optional[str]:
     return None
 
 
+def alarm_up(gate: Any, w: Dict[str, Any], value: Any) -> bool:
+    """Whether a lab watch counts as alarmed already as work begins, its reading at value: out of range, and its alarm
+    up by the monitor's word (gate.watch_alarm; a rehearsal's gate has the real one's, as the run began). Without a
+    monitor's word, one out of range has its alarm up. One out of range whose alarm isn't up yet (its for: not passed,
+    or it went unread) stops the run once its hold has passed from the run's start: the monitor's alarm would. The run,
+    its rehearsal and its card's foresight all ask this."""
+    if edge(w, value) is None:
+        return False
+    ask = getattr(gate, "watch_alarm", None)
+    if ask is None:
+        return True
+    try:
+        return ask(w) is not False
+    except Exception:
+        return True
+
+
 def watch_text(lab: Any, key: str, value: Any, w: Dict[str, Any]) -> str:
     """A watch's alarm in words, the monitor's and a run's alike: "tc.T_sample = 25 K is above 20 K for 10s"."""
     side = edge(w, value) or ("above" if w.get("above") is not None else "below")
@@ -97,18 +118,17 @@ class RunStops:
 
     def __init__(self, gate: Any, used: Iterable[str], by: str, start: Optional[Dict[str, Any]] = None):
         self.gate, self.lab, self.by = gate, gate.lab, by
-        used = set(used)
+        self.used = set(used)
         start = start if isinstance(start, dict) else {}
-        # judged on what the run reads at its points (its row), never by asking an instrument again: a watch or an
-        # interlock on a reading it doesn't take is the monitor's (between the points, it watches them all)
-        self.watches = [w for w in self.lab.config.watches if watch_stops(w, used)]
+        # the watches that stop it, each checked at every point (_value); the interlocks on what its points read
+        self.watches = [(n, w) for n, w in enumerate(self.lab.config.watches) if watch_stops(w, self.used)]
         self.locks = list(self.lab.config.interlocks)
         now = self.lab.clock.now()
-        # each watch's reading: when it was last seen in range (None: out of range since the run began, by the lab
-        # as the run's record took it at its start)
+        # each watch's reading: when it was last seen in range (None: its alarm up as the run began, by the lab as the
+        # run's record took it at its start, until it is back in range)
         self.inside: Dict[int, Optional[float]] = {}
-        for i, w in enumerate(self.watches):
-            self.inside[i] = None if edge(w, self._at(start, w["read"])) else now
+        for i, (_, w) in enumerate(self.watches):
+            self.inside[i] = None if alarm_up(gate, w, self._at(start, w["read"])) else now
         # each interlock: whether it held (or its drive was at safe) as the run began
         self.held: Dict[int, bool] = {}
         for i, lock in enumerate(self.locks):
@@ -139,6 +159,30 @@ class RunStops:
         values = snapshot.get(inst.name)
         return not isinstance(values, dict) or place_in(drive, spec, values).away()
 
+    def _value(self, key: str, row: Dict[str, Any]) -> Any:
+        """A watch's reading at a point: the run's own, else read now, as the preflight read it (engine.drive_needs):
+        on an instrument the run uses, asked; on another, only looked at (patience): never waited for behind other work
+        that has it, whose own fresh reading stands in. None when it can't be had: the monitor's, between the points."""
+        if key in row:
+            return row[key]
+        from .instrument import Busy, patience
+        from .lab import LOOK_S
+        from .monitor import FRESH_S
+        instr, _, param = key.partition(".")
+        inst = self.lab.instruments.get(instr)
+        if inst is None or not inst.enabled:
+            return None
+        try:
+            if instr in self.used:
+                return inst.read(param)
+            with patience(LOOK_S):
+                return inst.read(param)
+        except Busy:
+            got = inst.seen(param, FRESH_S)
+            return got[0] if got is not None else None
+        except Exception:
+            return None
+
     def _fails(self, lock: Any, value: Any) -> Optional[str]:
         """Why an interlock's condition fails at this value of its reading (gate.interlock_problem's words), or None
         while it holds or the value isn't known."""
@@ -152,12 +196,12 @@ class RunStops:
         hold, sends what its then: names to safe and stops the run; else the first interlock that stopped holding while
         its drive is away sends that drive to safe and stops it. Either is a stop (gate.request_abort), as the
         monitor's is, said by what stopped it. Whether one did. Only a failing interlock asks where its drive is."""
-        gate, now, row = self.gate, self.lab.clock.now(), row or {}
-        for i, w in enumerate(self.watches):
+        gate, now, row = self.gate, self.lab.clock.now(), dict(row or {})
+        for i, (_, w) in enumerate(self.watches):
             key = self._key(w["read"])
-            if key not in row:
-                continue
-            value = row[key]
+            value = row[key] = self._value(key, row)   # (once a point, whichever watches read it)
+            if not _number(value):
+                continue   # not known now: neither in range nor out (the monitor alarms on a sensor that fails)
             if edge(w, value) is None:
                 self.inside[i] = now
                 continue

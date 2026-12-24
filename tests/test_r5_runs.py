@@ -141,6 +141,60 @@ def test_a_watch_crossed_during_the_real_run_stops_it_as_its_card_and_rehearsal_
     assert lab.read("smu", "V") == 0 and len(approver.requests) == 1   # only the plan's own card was asked
 
 
+def test_a_watch_on_a_reading_the_run_doesnt_record_stops_it_as_its_card_and_rehearsal_say():
+    """Review of 0.3.63 (F031's class): the run checked a watch only on its own row's readings, so a plan that didn't
+    measure tc.T_sample went on to 30 K with the laser on, its card saying the watch stops it at 26 K and its dry run
+    going on to the end. The watch's reading is read at each point, as the preflight read it: card, rehearsal and run
+    stop alike."""
+    lab = build_virtual_lab(seed=1)
+    engine, gate, approver = engine_on(lab, [False, True])
+    plan = dict(WARM, setup={"tc.heater_range": "high", "laser.emission": "on", "laser.shutter": "open"},
+                measure=["lockin.X"])
+    engine.run(plan)   # declined: only its card
+    assert card_text(approver, 0).splitlines()[1].startswith("  - Foreseen to stop early: tc.setpoint: at 26 K "
+                                                             "(point 3 of 4"), card_text(approver, 0)
+    sim, real = engine.simulate(plan), engine.run(plan)
+    assert stop_of(sim) == stop_of(real) == ("watch", 3), (sim.message, real.message)
+    assert lab.read("laser", "emission") is False
+
+
+def test_a_watch_out_of_range_whose_alarm_isnt_up_yet_stops_the_run_after_its_hold():
+    """Review of 0.3.63: a reading out of range as the run began was taken as its alarm being up, so the run's check
+    never fired, though the monitor's alarm, its for: not passed yet, went up a few seconds in and stopped the real
+    run while the rehearsal ran on, its card saying the watch doesn't stop it. Whether the alarm is up is the monitor's
+    word (gate.watch_alarm), for the run, its rehearsal (gate.rehearsing) and its card alike."""
+    from labharness.runstops import alarm_up
+    lab = build_virtual_lab(seed=1)
+    lab.instruments["tc"].backend.state.update(T_sample=21.0, setpoint=21.0, heater_range="high")
+    engine, gate, approver = engine_on(lab, [True] * 4)
+    w = lab.config.watches[0]
+    assert alarm_up(gate, w, 21.0)   # no monitor's word: out of range has its alarm up
+    gate.watch_alarm = lambda watch: False   # the monitor: not up yet (held 3 s of its 10)
+    assert not alarm_up(gate, w, 21.0) and not alarm_up(gate, w, 19.0)
+    stops = RunStops(gate, ["tc", "laser"], "test", lab.snapshot())
+    assert stops.inside[0] is not None   # its hold counts from the run's start
+    lab.clock.sleep(11)
+    assert stops.check({"tc.T_sample": 21.5}) and "a watch (tc.T_sample = 21.5 K" in gate.stop_reason
+    twin_gate = gate.rehearsing(SafetyGate(lab.make_twin(), ScriptedApprover([]), EventLog(None, lab.clock)))
+    assert not alarm_up(twin_gate, w, 21.0)
+    lines, _ = gate.trips("tc.setpoint", [21.0, 25.0], stops="the run", plan_uses=["tc", "laser"])
+    assert any(t.endswith("stops the run") for t in lines) and not any("doesn't stop" in t for t in lines), lines
+
+
+def test_the_preflight_needs_a_scoped_watchs_reading_only_for_a_run_it_stops():
+    """Review of 0.3.63: drive_needs took stop_run: uses as true, so a gate sweep using only smu was refused when the
+    cryostat couldn't be read, 'the lab watch on it stops the run', which it never would."""
+    lab = build_virtual_lab(seed=1)
+    engine, gate, _ = engine_on(lab)
+    from labharness.plans import load_plan
+    plan = load_plan(GATE)
+    assert "T_sample" in engine.needs(plan).get("tc", {})   # stop_run: true stops every run
+    lab.config.watches[0]["stop_run"] = "uses"
+    assert "T_sample" not in engine.needs(plan).get("tc", {}), engine.needs(plan)
+    laser = load_plan(dict(GATE, setup={"smu.output": "on", "laser.emission": "on"}))
+    assert "T_sample" in engine.needs(laser).get("tc", {})   # a run that uses the laser it acts on
+
+
 def test_a_scoped_watch_leaves_a_run_without_what_it_acts_on_alone(tmp_path):
     """Hana (F019, Q183): the laser's watch stopped every running plan, a transport R(T) with the laser off too. A
     watch with stop_run: uses stops only a run that uses an instrument its then: acts on, in the run, its rehearsal,

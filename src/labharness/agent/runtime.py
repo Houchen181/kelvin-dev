@@ -6923,8 +6923,8 @@ class LabRuntime:
         from ..gate import SimulationApprover
         since = self.gate.stop_generation if since is None else since
         twin = self.lab.make_twin() if twin is None else twin
-        gate = SafetyGate(twin, SimulationApprover(), EventLog(None, twin.clock), envelope=self.gate.envelope,
-                          operator="dry-run")
+        gate = self.gate.rehearsing(SafetyGate(twin, SimulationApprover(), EventLog(None, twin.clock),
+                                               envelope=self.gate.envelope, operator="dry-run"))
         engine = RunEngine(gate, RunStore(None))
         engine.analyze = False   # the lab's watches and interlocks stop its runs as the night's (engine.RunStops)
         t0, problems = twin.clock.now(), []
@@ -11689,7 +11689,7 @@ class LabRuntime:
         found = prep.found
         driving = bool(grants or found.drives or found.open or found.actions)
         needs = self.engine.drive_needs(list(found.drives) + list(found.open), [
-            tuple(a.split(".", 1)) for a in found.actions if "." in a], driving=driving)
+            tuple(a.split(".", 1)) for a in found.actions if "." in a], driving=driving, used=names)
         checked = self.engine.preflight(names, fresh=bool(grants), needs=needs) if names else []
         bad, unread = self.engine.judge(checked, needs, unused="if the script reads it, it gets that error")
         bad += self.engine.read_needed([i for i in needs if i not in names], needs)   # what protects its drives
