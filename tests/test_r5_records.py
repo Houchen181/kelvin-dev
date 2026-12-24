@@ -486,3 +486,7 @@ def test_a_percentage_is_found_only_where_a_record_says_it_in_percent():
                {"assessment": "rises by +41% at magnet.B = 2 T"}]
     result = numbercheck.check("MR of about 5 %, 20 % and 80 %; 12.3 % at 1 T and 41 % at 2 T", records)
     assert result["missing"] == ["5 %", "20 %", "80 %"], result
+    # written as a span ("over 20 %") too: the same rule, never a count or a step (review of 0.3.63)
+    assert numbercheck.check("MR rose over 20 % at 1 T", records)["missing"] == ["20 %"]
+    assert numbercheck.check("a change across 5 % of the range", records)["missing"] == ["5 %"]
+    assert numbercheck.check("MR rose over 12.3 % at 1 T", records)["missing"] == []

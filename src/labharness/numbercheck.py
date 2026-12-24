@@ -343,6 +343,13 @@ def span_values(record: Any) -> List[Tuple[float, Optional[str]]]:
     return out
 
 
+def _fits(base: Optional[str], held: Set[Optional[str]]) -> bool:
+    """Whether a number written in `base` (None: no unit) matches a record's value said in these units (None: no unit
+    said): one in no unit, or in this one; a percentage only one the record says in %, on every path a number is
+    checked by (Wei's "5 %, 20 % and 80 %" passed on a step of 5 and 20 points; "over 20 %" still did as a span)."""
+    return base in held if base == "%" else base is None or None in held or base in held
+
+
 def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     """{"checked": how many numbers, "found": [as written], "missing": [as written: no cited record holds it]}."""
     records = list(records)
@@ -358,20 +365,16 @@ def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     widths = span_values(records)
     for written, v, scale, step, base in spans:   # "over 4 MHz": a sweep's span, or a value the records hold
         target, tol = v * scale, abs(step * scale) * (1 + 1e-9)
-        ok = any(abs(w - target) <= tol and (base is None or u is None or u == base) for w, u in widths) or any(
-            abs(abs(x) - target) <= tol and (base is None or None in units[x] or base in units[x])
+        ok = any(abs(w - target) <= tol and _fits(base, {u}) for w, u in widths) or any(
+            abs(abs(x) - target) <= tol and _fits(base, units[x])
             for x in _near(values, target, tol) + _near(values, -target, tol))
         (found if ok else missing).append(written)
     for written, v, scale, step, base in numbers:
         target = v * scale
         tol = abs(step * scale) * (1 + 1e-9)   # its rounding alone: a floor let 0.004 ps match any 0
 
-        def fits(x: float) -> bool:   # a value the record holds in no unit, or in this one; a percentage only one the
-            # record says in % (Wei's "5 %, 20 % and 80 %" passed on a step of 5 and 20 points: 2026-12-23)
-            return base in units[x] if base == "%" else base is None or None in units[x] or base in units[x]
-
         def near(xs: List[float], at: float, within: float) -> bool:   # a sign in words too
-            return any(abs(abs(x) - abs(at)) <= within and fits(x) for x in _near(xs, at, within) +
+            return any(abs(abs(x) - abs(at)) <= within and _fits(base, units[x]) for x in _near(xs, at, within) +
                        _near(xs, -at, within))
         within = abs(step) * (1 + 1e-9)   # as written: an expression's number, in its columns' unsaid units
         ok = near(values, target, tol) or (scale != 1.0 and any(
