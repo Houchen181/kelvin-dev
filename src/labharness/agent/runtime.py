@@ -3471,8 +3471,11 @@ class LabRuntime:
                                                            driven=engine.driven(plan))
             problems += engine.interlock_problems(plan)
             asked = forecast.asked + forecast.action_lines()
-            # its first word is its verdict: "ok:" led a plan it then said would be refused (Wei, F237)
-            lines = ["%s: %s, %s%s, instruments %s" % ("would be refused (why below)" if problems else "ok", plan.name,
+            # its first word is its verdict: "ok:" led a plan it then said would be refused (Wei, F237), and one its
+            # guard and lab watch were sure to stop (Erik, F124)
+            lines = ["%s: %s, %s%s, instruments %s" % ("would be refused (why below)" if problems else
+                                                      "ok, but foreseen to stop early" if forecast.stops else "ok",
+                                                      plan.name,
                                                       self.engine.shape(plan), forecast.duration(),
                                                       ", ".join(plan.requires))]
             lines += ["will be refused: " + p for p in problems]
@@ -8183,6 +8186,22 @@ class LabRuntime:
             # what an open alarm takes from it (gate.alarm_open), said: a stall's took the night's set points from an
             # on_error: continue queue, its card saying only that a trip or an interlock pauses it (review of 0.3.61)
             alarms = [ALARM_UNCOVERED]
+            # one open now on an instrument it drives, said first and plainly: a restarted overnight queue would have
+            # stopped to ask at each tc step, its card naming the stall's alarm only in passing (Tomás, F076, Q054)
+            waiting: Dict[str, str] = {}
+            for key in forecast.drives():
+                try:
+                    inst, spec = self.lab.resolve(key)
+                    opened = self.gate.alarm_open(inst, spec)
+                except Exception:
+                    continue
+                if opened and inst.name not in waiting:
+                    waiting[inst.name] = opened
+            first = ["Say Got it first: %s %s an alarm nobody has said Got it to, so each change this queue makes on "
+                     "%s asks a person and the queue waits there until someone answers (Got it, or Device checked "
+                     "after a trip, in the portal's notice row)" % (
+                         ", ".join(waiting), "has" if len(waiting) == 1 else "have", "it" if len(waiting) == 1
+                         else "them")] + first if waiting else first
             request = ApprovalRequest(title, first + lines + forecast.action_lines(starting) + technique_lines
                                       + forecast.closing() + going_on + scripts + pause
                                       + self._dry_run_note("\n".join(item.text for item in items)) + alarms + [
@@ -8319,8 +8338,9 @@ class LabRuntime:
                   + list(prep.found.actions)}
         for name in sorted(drives):
             inst = self.lab.instruments.get(name)
-            opened = self.gate.alarm_open(inst) if inst is not None else None
-            if opened:
+            # a script that drives it: a trip elsewhere on the sample holds its yes too (gate.sample_trip, F201)
+            opened = self.gate.alarm_open(inst, acting=True) if inst is not None else None
+            if opened and opened not in why:
                 why.append(opened)
         if why:
             return [], "; ".join(why)

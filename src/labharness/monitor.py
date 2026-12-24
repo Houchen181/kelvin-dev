@@ -870,15 +870,21 @@ class Monitor:
 
     def _stopped_words(self) -> str:
         """What a watch's or an interlock's stop ends, in words, asked before it goes out: "stopped the running plan"
-        while work has the lab (a run, a queue item, a ramp) or Kelvin can't tell (no in_use), else that nothing was
-        running (an alarm with the lab at rest once said it had stopped the running plan)."""
+        while a plan, a queue item or a script runs under its approval (gate._asked) or Kelvin can't tell (no in_use);
+        a single change under way (a set, a raw command, its ramp) said as one, by its instruments; else that nothing
+        was running. An interlock fired as a raw laser change's ramp ended, and its alarm and the record said it had
+        stopped the running plan, with no plan running (Sam, W036)."""
         if self.in_use is None or getattr(self.gate, "_asked", None) is not None:
             return "stopped the running plan"
         try:
-            working = any(self.in_use(name) for name in list(self.lab.instruments))
+            held = [name for name in list(self.lab.instruments) if self.in_use(name)]
         except Exception:
-            working = True
-        return "stopped the running plan" if working else "nothing was running to stop"
+            return "stopped the work under way"
+        if not held:
+            return "nothing was running to stop"
+        if len(held) > 3 or len(held) == len(self.lab.instruments) > 1:   # work that holds the whole lab
+            return "stopped the work under way (no plan was running)"
+        return "stopped the change under way on %s (no plan was running)" % ", ".join(held)
 
     def _cut(self, instr: str, param: str) -> List[Tuple[bool, str]]:
         """A watch's action: the drive to safe, and its switch off too (gate.cut): V = 0 does nothing on a source in

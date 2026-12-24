@@ -22,8 +22,8 @@ from .conditions import typed
 from .context import previous_run
 from .eventlog import EventLog, RunFolderError, RunStore, plan_text
 from .forecast import Forecast, action_of, floats, runs
-from .gate import (ApprovalRequest, SafetyGate, SimulationApprover, _dur, _same, _toward_safe, applied_by,
-                   drive_place, feeds_of, paces, place_of)
+from .gate import (SETTINGS_SET, ApprovalRequest, SafetyGate, SimulationApprover, _dur, _same, _toward_safe,
+                   applied_by, drive_place, feeds_of, paces, place_of)
 from .instrument import InstrumentOff, SensorError, Stopped
 from .lab import error_words
 from .labconfig import Allowed
@@ -1150,13 +1150,16 @@ class RunEngine:
                 out.append("%s reads %s, not the %s the plan set" % (key, spec.show(now), spec.show(want)))
         return out
 
-    def drive_values(self, plan: Plan) -> Dict[str, List[Any]]:
+    def drive_values(self, plan: Plan, after: bool = True) -> Dict[str, List[Any]]:
+        """Every value the plan sets each drive to, in order. after=False: while it measures (its setup and sweep),
+        not what its after: leaves, for what holds during the run (a guard's drive as the plan sets it, W034)."""
         out: Dict[str, List[Any]] = {}
 
         def settings(steps: List[Step]) -> List[Tuple[str, Any]]:   # not the card's actions a step may name
             return [(s.key, s.value) for s in steps if action_of(self.lab, s.instr, s.param) is None]
         for key, value in settings(plan.setup) + [(k, v) for k, values in plan.swept_settings() for v in values] \
-                + self._ramp_values(plan) + techniques.drive_values(self.lab, plan) + settings(plan.after):
+                + self._ramp_values(plan) + techniques.drive_values(self.lab, plan) + \
+                (settings(plan.after) if after else []):
             _, spec = self.lab.resolve(key)
             if spec.is_drive:
                 out.setdefault(key, []).append(value)
@@ -1467,6 +1470,9 @@ class RunEngine:
             return []
         if not _num(value) or value != 0:
             return []
+        if exc.get("own") and self._pumped(plan, swept):   # the plan's own pump (or one on now) excites it: a
+            # pump-probe card was told to set the sine out its own laser and shutter made needless (Kenji, W028)
+            return []
         if exc.get("own"):   # no chain on record: the lock-in's own sine output, said as such
             return ["%s, %s's own sine output, is %s%s, so what the run reads through %s is noise alone unless another "
                     "source excites the sample: set it in the plan's setup (measurement_chain records what excites "
@@ -1475,6 +1481,31 @@ class RunEngine:
         return ["the measurement chain's excitation, %s, is %s%s, so what the run reads through it is noise alone: "
                 "set it in the plan's setup" % (key, spec.show(value), " in the plan's setup" if key in set_up else
                                                 " and the plan doesn't set it")]
+
+    def _pumped(self, plan: Plan, swept: Set[str]) -> bool:
+        """Whether a light or a microwave reaches the sample in this run, by the rule the assessment uses after it
+        (analysis._pumped): as the plan's setup sets it, else as the lab stands now. Its card and its assessment
+        judge the lock-in's own output alike."""
+        from .analysis import PUMPS, _pumped
+        setup: Dict[str, Any] = {}
+        for s in self.ordered(plan.setup):
+            try:
+                setup[canonical(self.lab, s.key)] = self.lab.resolve(s.key)[1].coerce(s.value)
+            except (KeyError, ValueError):
+                continue
+        start: Dict[str, Dict[str, Any]] = {}
+        for name, inst in self.lab.instruments.items():   # only the pumps' drives are read, as the card has them
+            if not any(p in str(inst.card.kind) for p in PUMPS):
+                continue
+            for d in inst.card.drives:
+                try:
+                    start.setdefault(name, {})[d.name] = self.gate._current(inst, d)
+                except Exception:
+                    continue
+        try:
+            return _pumped(self.gate, {"setup": setup}, start, swept)
+        except Exception:   # a card is never lost to it
+            return False
 
     def _preconditions_problem(self, plan: Plan) -> Optional[str]:
         """Why the plan's preconditions don't hold now, in words; None when they do."""
@@ -1581,7 +1612,8 @@ class RunEngine:
         # alarm (and a queue's yes doesn't cover it then: action_covered)
         for name in dict.fromkeys([k.split(".")[0] for k in running + starting] + [
                 i for i, a in plan.trigger if self.lab.instruments[i].card.actions[a].drives]):
-            opened = self.gate.alarm_open(self.lab.instruments[name]) if name in self.lab.instruments else None
+            opened = self.gate.alarm_open(self.lab.instruments[name], acting=True) if name in self.lab.instruments \
+                else None
             if opened and not any(opened in str(i) for i in items):
                 items = list(items) + [opened]
         if items:   # what would leave its readings empty or lagging, said before the yes, not after the run
@@ -1595,7 +1627,14 @@ class RunEngine:
             if sim.status == "refused":
                 return self._refuse(plan.name, "refused by %s" % sim.message, sim)
         if items:
-            title = "Run plan %s: %s" % (plan.name, self.shape(plan))
+            proc = (meta or {}).get("procedure") if isinstance((meta or {}).get("procedure"), dict) else None
+            title = "Run plan %s%s: %s" % (plan.name, " (step %s of procedure %s v%s)" % (
+                proc.get("step"), proc.get("name"), proc.get("version")) if proc else "", self.shape(plan))
+            if proc:   # an SOP's step says so, and what of it this run changes (Hana, F277, Q198)
+                dev = proc.get("deviations") or []
+                items = list(items) + ["%s procedure %s v%s's step %s%s" % (
+                    "Deviations from" if dev else "As written in", proc.get("name"), proc.get("version"),
+                    proc.get("step"), ": " + "; ".join(str(d) for d in dev) if dev else "")]
             if sim is not None and not sim.ok:   # what its dry run met, on a line of its own: a title once carried the
                 # whole abort narrative, 600 characters (Sam, F132)
                 title += "; its dry run stopped early (see below)"
@@ -1642,7 +1681,8 @@ class RunEngine:
             # a queue's yes, or toward safe (run_provenance said "a plan that only measures" of one that drove vna.power
             # and rf inside the envelope: Priya, 2026-12-23)
             try:
-                unasked = self.gate.plan_approval(drives, forecast=forecast, asking=True)[0]
+                unasked = [u for u in self.gate.plan_approval(drives, forecast=forecast, asking=True)[0]
+                           if not u.startswith(SETTINGS_SET)]   # what it drove, not what it configured
             except Exception:   # words about it never stop a run
                 unasked = []
             if unasked:   # in the caller's meta too: run_plan's reply says it
@@ -1663,7 +1703,9 @@ class RunEngine:
         return report
 
     def shape(self, plan: Plan) -> str:
-        """Its size in words: "21 points"; a ramp says what it does, its points an estimate."""
+        """Its size in words: "21 points"; a ramp says what it does, its points an estimate, and the loops outside it
+        ("at each of smu.V's 5 values (-2 … 2 V), measures every 3 s while magnet.B ramps …": a gate map's title once
+        named only its field ramp, Tomás, F072)."""
         ramp = plan.ramp
         if ramp is None:
             return "%d points" % plan.points
@@ -1674,9 +1716,21 @@ class RunEngine:
                                   for leg in ramp.segments)
         except KeyError:
             legs = ", then ".join(str(leg.to) for leg in ramp.segments)
-        return "measures every %s while %s ramps to %s (%s)" % (
-            _dur(ramp.every), ramp.key, legs, "~%d points" % plan.points if ramp.estimate else
-            "as many points as it takes")
+        outer = []
+        for a in plan.axes:
+            if a is ramp or len(a.values) < 2:
+                continue
+            if a.kind == "repeat":
+                outer.append("%d times" % len(a.values))
+                continue
+            try:
+                span = Allowed.of(self.lab.resolve(a.key)[1], list(a.values)).show(self.lab.resolve(a.key)[1])
+            except (KeyError, ValueError, TypeError):
+                span = "%s … %s" % (a.values[0], a.values[-1])
+            outer.append("at each of %s's %d values (%s)" % (a.key, len(a.values), span))
+        return "%smeasures every %s while %s ramps to %s (%s)" % (
+            ", ".join(outer) + ", " if outer else "", _dur(ramp.every), ramp.key, legs,
+            "~%d points" % plan.points if ramp.estimate else "as many points as it takes")
 
     def _refuse(self, name: str, why: str, sim: Optional[RunReport] = None) -> RunReport:
         self.gate.log.write("run_refused", by=self.gate.operator, plan=name, reason=why)
@@ -2563,7 +2617,7 @@ class RunEngine:
             # laser's switch-off along with the 3 V the card asked for)
             either = [s for s in plan.on_abort or [] if s not in away and action_of(self.lab, s.instr, s.param) is None
                       and self.lab.config.safe_actions.get(s.key) != "hold"]
-            asked = self._ask_on_abort(plan, why, away, either)
+            asked = self._ask_on_abort(plan, why, away, either, tripped)
             if asked is None:
                 out.append("declined: nothing its on_abort card asked for ran (%s); those drives stay at safe" % (
                     ", ".join("%s %s" % (s.key, self.lab.resolve(s.key)[1].show(s.value)) for s in away)))
@@ -2620,12 +2674,15 @@ class RunEngine:
             return False
         return spec.distance(target) > 0 or current is None
 
-    def _ask_on_abort(self, plan: Plan, why: str, away: List[Step], either: Iterable[Step] = ()) -> Optional[str]:
+    def _ask_on_abort(self, plan: Plan, why: str, away: List[Step], either: Iterable[Step] = (),
+                      tripped: Optional[str] = None) -> Optional[str]:
         """One card for a stopped plan's whole on_abort: each step away from safe in order, what it moves and sets
         off, and the state it leaves. Auto mode answers it where it covers every step (as a plan's on_abort is judged
         on its card); a rehearsal's says what the real card asks. either: its steps toward safe, which run whatever
         the answer, said so. What approves it, in words for each step's result ("on_abort's card"), or None when
-        declined."""
+        declined. tripped: the drive whose guard's trip ended it: then a person answers, never auto mode, as after a
+        Stop nothing goes up unasked (auto mode switched the lock-in's 200 mV on seconds after a breakdown-like trip
+        of the gate on the same device: Sam, F201, Q145)."""
         gate = self.gate
         toward = ", ".join("%s %s" % (s.key, self.lab.resolve(s.key)[1].show(s.value)) for s in either)
         lines = ["After plan %s stopped%s, its on_abort (going to safe is done) asks for this whole sequence on one "
@@ -2639,7 +2696,7 @@ class RunEngine:
             for k, s in enumerate(away, 1):
                 inst, spec = self.lab.resolve(s.key)
                 target = spec.coerce(s.value)
-                opened = gate.alarm_open(inst) if inst.name not in alarmed else None
+                opened = gate.alarm_open(inst, spec) if inst.name not in alarmed else None
                 if opened:
                     alarmed.add(inst.name)
                 try:   # its lines as the same change alone's card has them (gate._change_lines): the card once
@@ -2668,7 +2725,10 @@ class RunEngine:
             gate.approver.requests.append(request)
             return "if a person approves its on_abort card"
         ok, said = False, []
-        if gate.auto and not gate.stopped_since_work() and sets_off:
+        if gate.auto and not gate.stopped_since_work() and tripped:
+            request.items.append("Auto mode does not cover this: it follows %s's guard trip, after which a person "
+                                 "looks at the device before anything goes up again" % tripped)
+        elif gate.auto and not gate.stopped_since_work() and sets_off:
             request.items.append("Auto mode does not cover this: %s sets off what is listed above, which a person "
                                  "approves" % ", ".join(sets_off))
         elif gate.auto and not gate.stopped_since_work():
