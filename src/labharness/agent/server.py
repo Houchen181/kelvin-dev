@@ -1422,7 +1422,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
         gaussian, double_lorentzian, exponential or oscillation to force that fit (default: chosen automatically,
         one model for every row of the run), or any of fit_run's models (exp_irf, biexp_irf, graphene...): the
         run's newest fit of it kept with fit_run, else one fitted with fit_run's defaults. accept: once the person
-        agrees this is the right fit, make it the run's result (in run.h5), in place of the automatic one; its
+        agrees this is the right fit, make it the run's result (in derived.h5), in place of the automatic one; its
         reports, the catalog and the digest headline it from then on (tau first for an exp_irf)."""
         return rt.analyze(run_id, column, model, accept=accept)
 
@@ -1446,11 +1446,15 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "tls fit (fix T: the sample's temperature, for it). average: the points averaged at each x, per value of the "
         "other swept axes (a repeated sweep's repeats; several runs, run_id 'a, b'; several columns, y 'a, b'), "
         "fitted with their standard error as sigma; an average of several runs is not kept (a kept fit is one run's). "
-        "x_values and y_values: numbers you give instead of a run's (Hc2 against T from several runs). x_unit, "
+        "x_values and y_values: numbers you give instead of a run's (Hc2 against T from several runs), named by x and "
+        "y; they are kept with their fit as a run of their own, marked computed from from_runs (the runs they came "
+        "from), which reports and notebook entries cite as [run:<id>]. x_unit, "
         "y_unit: their units; for a run's columns, the units to fit them in (converted: mT asked as T is divided by "
-        "1000; an expression has the unit its columns give it, (a + b) / 2 of V columns in V); a unit Kelvin can't "
+        "1000; an expression has the unit its columns give it, (a + b) / 2 of V columns in V, and a number may carry "
+        "its own: vxy / unit(100, 'uA') is in kΩ); a unit Kelvin can't "
         "tell, or one an expression can't be shown in (converted by hand: lockin.X / 100 / 1e-8 in Ohm), is refused "
-        "unless assume_unit: true takes the values in it as they are. where on a trace picks its row. A resonance "
+        "unless assume_unit: true takes the values in it as they are; a fit of y whose unit can't be told gives its "
+        "parameters no unit. where on a trace picks its row. A resonance "
         "recorded in dB is fitted on linear power. A fit that finds nothing a flat line doesn't says 'not "
         "significant'; one that failed (no convergence, parameters the data can't fix) says FAILED and is kept only "
         "with keep: true, marked failed. name: what to keep it as; keep: false only looks."
@@ -1461,11 +1465,12 @@ def build_server(rt: LabRuntime) -> MCPServer:
                 x_range: Optional[List[Optional[float]]] = None, row: Optional[int] = None, phase: str = "",
                 name: str = "", keep: Optional[bool] = None, x_values: Optional[List[float]] = None,
                 y_values: Optional[List[float]] = None, x_unit: str = "", y_unit: str = "",
-                assume_unit: bool = False, average: bool = False, each_row: bool = False) -> List[Any]:
+                assume_unit: bool = False, average: bool = False, each_row: bool = False,
+                from_runs: Optional[List[str]] = None) -> List[Any]:
         try:
             png, text = datatools.fit_run(rt, run_id, model, x, y, where, sigma, start, fix, bounds, x_range, row,
                                           phase, name, keep, x_values, y_values, x_unit, y_unit, assume_unit,
-                                          average, each_row)
+                                          average, each_row, from_runs)
         except datatools.ToolError as e:
             return ["not fitted: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1544,13 +1549,17 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return [Image(data=png, format="png"), text] if png else [text]
 
     @server.tool(annotations=ACT, structured_output=False)
-    def export_run(run_id: str = "last", format: str = "csv") -> str:   # noqa: A002 - the tool's own word
+    def export_run(run_id: str = "last", format: str = "csv",   # noqa: A002 - the tool's own word
+                   bom: bool = True) -> str:
         """Write a run's data as files other programs open, by code (every digit kept): csv (data.csv with every
-        point, and one CSV per trace), xlsx (Excel: the points, each trace and the run on sheets) or npz (NumPy:
-        every column, trace and camera frame as arrays). They go in the run's folder; the person can also download
-        them from the run's tab in the Runs pane. Say where they went; never copy data out through the chat."""
+        point, and one CSV per trace; bom: false leaves out the UTF-8 mark Excel needs for µ and Ω, for readers that
+        trip on it), xlsx (Excel: the points, each trace and the run on sheets), npz (NumPy: every column, trace and
+        camera frame as arrays) or touchstone (.s1p/.s2p for scikit-rf and resonator fitters: each S-parameter trace
+        with its phase, a file per point; parameters not measured written 0 and said). They go in the run's folder;
+        the person can also download them from the run's tab in the Runs pane. Say where they went; never copy data
+        out through the chat."""
         try:
-            return datatools.export_run(rt, run_id, format)
+            return datatools.export_run(rt, run_id, format, bom)
         except datatools.ToolError as e:
             return "not exported: %s" % e
 
@@ -1561,7 +1570,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         with Kelvin's packages (numpy, h5py and scipy: from scipy.optimize import curve_fit; lmfit and matplotlib
         only if installed: the answer says), in a
         fresh folder that is the only place it may write. runs: the run ids it may read ('last' by default); in the
-        code, runs[id] (or run, the first) gives data[key] (a column, or a trace as points x samples), units, meta,
+        code, runs[id] (or run, the first) gives data[key] (a column, or a trace as points x samples; the readings the
+        measurement chain names, R_xx, in ohms, as every tool has them), units, meta,
         x(key) for a trace's x values and fits; plot((x, y, 'label', yerr), ..., title=..., x_label=..., y_label=...,
         y_log=True) draws a figure without matplotlib (yerr: error bars; name the axes of numbers that aren't a run's
         own columns); np is numpy. What it prints, and the PNG pictures it saves, come back. It can't reach
@@ -1601,7 +1611,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
     def import_data(paths: str, name: str = "", x: str = "", rename: Optional[Dict[str, str]] = None,
-                    analysis: Optional[Dict[str, str]] = None, pair_on: str = "", keep_copy: bool = True) -> str:
+                    analysis: Optional[Dict[str, str]] = None, pair_on: str = "", keep_copy: bool = True,
+                    date_order: str = "") -> str:
         """Make data Kelvin didn't measure into a run, so the run tools work on it (describe_run, get_run_data,
         compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits): another program's tables
         (CSV, TSV, text, Excel .xlsx; dates become seconds, text columns are left out; a long x, y, value table of a
@@ -1610,17 +1621,28 @@ def build_server(rt: LabRuntime) -> MCPServer:
         install it), LightField's .spe), MATLAB's .mat (a Special Measure run, NNN_name.mat, on its scan: x its inner
         loop's set channel, its outer loop a 2-D scan's slow axis; another file's numeric variables), NumPy's .npy and
         .npz, and TIFF images (a camera frame, or a stack: a point per frame). paths: the files' full paths, ';'
-        between several, or a folder of data files (up to 20); files with the same x values go side by side into
-        one run, to compare, normalise or subtract them with compute; files whose clocks start at different times
-        are refused unless pair_on names a column they share (temperature: the others interpolated onto the first's
-        values) or 'time'. name: the run's name. Columns are named by their headers (temperature, r), with the
-        file's name only where two files share one. x: the column to analyse and plot against (a log's clock is
-        replaced by the one column that moves one way through it, and the reply asks when several do); rename:
-        {old: new}, e.g. {"r": "R_A"}; analysis: {type, x}, what the data are ('R(T)', 'time series'...). Each
-        file's SHA-256 and the times its dates say it was measured are kept, with a copy of it beside the run
-        (keep_copy: false for none). Only numbers are read. Data files a person attaches in the chat are imported
-        as they attach them."""
-        return rt.import_data(paths, name, x, rename, analysis, pair_on, keep_copy)
+        between several, or a folder (up to 20 files: each its own run, those whose dates say they started together
+        side by side, and every file not imported named with why); files named together with the same x values go
+        side by side into one run, to compare, normalise or subtract them with compute; files whose clocks start at
+        different times are refused unless pair_on names a column they share (temperature: the others interpolated
+        onto the first's values, K and °C converted) or 'time'. name: the run's name. Columns are named by their
+        headers (temperature, r), with the file's name only where two files share one. x: the column to analyse and
+        plot against (a log's clock is replaced by the one column that moves one way through it, and the reply asks
+        when several do); rename: {old: new}, e.g. {"r": "R_A"}; analysis: {type, x}, what the data are ('R(T)',
+        'time series'...); date_order: dmy (05/04/2019 is 5 April), mdy or ymd, how dates with the year last are
+        written (the reply says how they were read, and when it had to guess). Each file's SHA-256 and the times its
+        dates say it was measured are kept, with a copy of it beside the run (keep_copy: false for none); a file
+        imported before is said, with its run. Only numbers are read. Data files a person attaches in the chat are
+        imported as they attach them."""
+        return rt.import_data(paths, name, x, rename, analysis, pair_on, keep_copy, date_order)
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def redate_import(run_id: str, why: str, date_order: str = "", measured_at: str = "") -> str:
+        """Correct when an imported run was measured, kept with who did it and why: date_order (dmy or mdy) reads its
+        files' dates again in that order from the copies kept beside it; measured_at (2019-04-05T14:10:00, or a day)
+        moves its start there. find_runs, the catalog, describe_run, reports and run_provenance date it so from then
+        on; run.h5 never changes. why: the reason, kept with it (e.g. 'a UK lab's file, written day first')."""
+        return rt.redate(run_id, date_order, measured_at, why)
 
     @server.tool(annotations=READ, structured_output=False)
     def describe_run(run_id: str) -> str:
@@ -1640,10 +1662,12 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "Compute from a run's columns without writing code: one number (mean(smu.I)), or a value at each point "
         "shown against the swept axes with its minimum and maximum (lockin.X / smu.I, deriv(lockin.X, smu.V)). "
         "Columns by their names (instrument.parameter, i, t) in the run's own units; arithmetic, comparisons, "
-        "and/or/not, a if cond else b, and the %s. where: only the points meeting a condition, applied first." %
-        expr.HELP))
-    def compute(run_id: str, expression: str, where: str = "", max_rows: int = 50) -> str:
-        return rt.compute(run_id, expression, where, max_rows)
+        "and/or/not, a if cond else b, and the %s; unit(100, 'uA') is a number with its unit (vxy / unit(100, 'uA') "
+        "is in kΩ). where: the points meeting a condition, those shown and those a result of one number is taken over "
+        "(max(R) where B > 0); a reference inside (R / interp(0, B, R), R / max(R)) uses every point, as the answer "
+        "says, unless where_first: true works the whole expression on those points alone." % expr.HELP))
+    def compute(run_id: str, expression: str, where: str = "", max_rows: int = 50, where_first: bool = False) -> str:
+        return rt.compute(run_id, expression, where, max_rows, where_first)
 
     @server.tool(annotations=READ, structured_output=False)
     def get_trace(run_id: str, row: int, column: str, max_points: int = 200) -> str:

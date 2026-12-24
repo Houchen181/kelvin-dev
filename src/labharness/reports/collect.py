@@ -624,7 +624,7 @@ class Collector:
             tables.append(Table(["Fit", "Model", "Kept"], [
                 [str(f.get("name")), str(f.get("model") or "") + (" (failed)" if f.get("failed") else ""),
                  _stamp(f.get("by"), f.get("account"), f.get("stored"))]
-                for f in kept[MAX_KEPT:]], "Other fits kept with the run (in run.h5)"))
+                for f in kept[MAX_KEPT:]], "Other fits kept with the run (in derived.h5)"))
         return charts, tables
 
     @staticmethod

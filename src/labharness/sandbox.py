@@ -263,6 +263,22 @@ def _label_low(folder: Path) -> Optional[str]:
         return "%s: %s" % (type(e).__name__, e)
 
 
+def _chain_of(run_dir: Path) -> Dict[str, Dict[str, Any]]:
+    """The readings a run's measurement chain names (R_xx = lockin.X / gain / I), for the code's data as every other
+    tool has them (datatools.chain_columns): {name: {from, factor, unit, source, value}}; run_python had none, and the
+    division was redone by hand (Ngozi, F300)."""
+    from . import rundata
+    from .chain import derived_readings
+    try:
+        rec = rundata.load(run_dir, with_rows=False)
+        derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), (rec.snapshots or {}).get("start"),
+                                  rec.columns.get("measures"))
+    except Exception:   # a convenience: the run's own columns are there without them
+        return {}
+    return {d[1]: {"from": key, "factor": float(d[0]), "unit": d[2], "source": getattr(d, "source", "") or "",
+                   "value": float(getattr(d, "value", 0.0) or 0.0)} for key, d in derive.items()}
+
+
 def run(code: str, runs: Dict[str, Path], base: Path, timeout_s: float = TIME_LIMIT,
         stopped: Optional[Callable[[], bool]] = None, memory_mb: int = MEMORY_MB) -> Outcome:
     """Run code with runs' data readable (run id -> its folder); its files go to a new folder in base."""
@@ -286,6 +302,7 @@ def run(code: str, runs: Dict[str, Path], base: Path, timeout_s: float = TIME_LI
             item["h5"] = str(h5)
             if (run_dir / rundata.DERIVED).exists():   # the fits kept since (run.h5 never changes once kept)
                 item["derived"] = str(run_dir / rundata.DERIVED)
+            item["chain"] = _chain_of(run_dir)   # (a snapshot's .npz has them already: export.Table)
         else:   # still being measured (or no h5py): a snapshot of its points, in the scratch folder
             from .export import write_npz
             (folder / "runs").mkdir(exist_ok=True)

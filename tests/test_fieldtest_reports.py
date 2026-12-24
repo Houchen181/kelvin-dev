@@ -160,7 +160,7 @@ def test_an_accepted_fit_is_the_one_its_report_shows(tmp_path):
     rt.run(SWEEP)
     run_id = rt.runs_index(1)[0]["run_id"]
     answer = rt.analyze(run_id, "smu.I", "linear", accept=True)
-    assert "kept as the run's fit (in run.h5); its scan report shows it now" in answer
+    assert "kept as the run's fit (in derived.h5 beside run.h5, which never changes); its scan report shows it now" in answer
     from labharness import rundata
     kept = [s for s in rundata.load(rt._run_dir(run_id), with_rows=False).analysis["series"] if s["y"] == "smu.I"]
     assert kept and kept[0]["accepted"]["model"] == "linear" and kept[0]["accepted"]["by"] == "agent"
@@ -220,7 +220,7 @@ def test_the_fits_fit_run_keeps_are_in_the_runs_reports_with_who_kept_them_and_w
     for n in range(collect.MAX_KEPT):   # more than a report draws: the rest by name, with who and when
         datatools.fit_run(rt, run_id, "linear", x="smu.V", y="smu.I", name="again %d" % n)
     words = " ".join(pdf_strings(folder / "report.pdf"))
-    assert "Other fits kept with the run (in run.h5)" in words
+    assert "Other fits kept with the run (in derived.h5)" in words
     assert "above 0.5 V expression by Kelvin's AI for ada" in words   # who, in words (never "agent")
     answer = rt.analyze(run_id, "smu.I", "linear", accept=True)   # the accepted fit is the run's result, as before
     assert "kept as the run's fit" in answer

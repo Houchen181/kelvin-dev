@@ -476,10 +476,17 @@ class RunEngine:
                 return self.lab.resolve(key)[1].unit
             except KeyError:
                 return ""
+        def own(a: Axis) -> str:
+            """A variable's unit: its own, else the setting's it sets as it is (sets: {vna.power: P}: P in dBm, in
+            legends, tables and reports: Priya, Q100), never one it is worked into (10 + delay/6.67 is no mm)."""
+            if a.unit:
+                return a.unit
+            same = {unit(c.key) for c in plan.sets if str(c.text).strip() == a.key}
+            return same.pop() if len(same) == 1 else ""
         axes = []
         for a in plan.axes:
             key = (self.followed(a) or a.key) if a.kind == "ramp" else a.key
-            axes.append({"key": key, "unit": "s" if a.kind == "time" else "" if a.kind == "repeat" else a.unit
+            axes.append({"key": key, "unit": "s" if a.kind == "time" else "" if a.kind == "repeat" else own(a)
                          if a.kind == "variable" else techniques.axis_unit(self.lab, a) if a.kind == "technique"
                          else unit(key), "kind": a.kind})
         ramped = {c["key"] for c in axes if c["kind"] == "ramp"}
