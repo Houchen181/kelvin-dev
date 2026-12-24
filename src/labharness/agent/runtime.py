@@ -3301,7 +3301,8 @@ class LabRuntime:
                 return "invalid plan: " + "; ".join(errors[:5])
             from ..forecast import Forecast
             forecast = Forecast(engine).plan(plan)   # as the run's own card: its setup actions, a draft's settings
-            items, _, problems = engine.gate.plan_approval(engine.drive_values(plan), forecast=forecast)
+            items, _, problems = engine.gate.plan_approval(engine.drive_values(plan), forecast=forecast,
+                                                           driven=engine.driven(plan))
             problems += engine.interlock_problems(plan)
             asked = forecast.asked + forecast.action_lines()
             lines = ["ok: %s, %s%s, instruments %s" % (plan.name, self.engine.shape(plan), forecast.duration(),
@@ -14438,6 +14439,8 @@ class LabRuntime:
         # it hears the gate's trips too (gate.alarm); an instrument the work under way holds, whose connection has no
         # lock to wait on (a maker's driver), it leaves to that work (in_use)
         monitor = Monitor(self.lab, self.gate, self._monitor_said, in_use=self.lock.holds)
+        # what the plan running now drives, for a lab watch scoped to the runs that drive its own (its card's set)
+        monitor.driving = lambda: getattr(getattr(self, "engine", None), "driving", None)
         monitor.on_change = self._save_alarms   # a repeat folded into an alarm, a Got it: kept with the history
         from ..scanqueue import save_trouble   # its queue, alarms and watches, while they can't be saved: an alarm
         monitor.saves_trouble = lambda: save_trouble(within=[self.data_dir])

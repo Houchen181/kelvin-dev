@@ -531,6 +531,70 @@ def test_a_lab_watch_scoped_to_its_instrument_stops_only_the_runs_that_drive_it(
     assert "stopping only a run that drives what it switches off" in change["text"] and change["safety"]
 
 
+def scoped_lab(tmp_path):
+    return lab_from(tmp_path, lambda t: t.replace("then: { laser.emission: off }",
+                                                  "then: { laser.emission: off }\n    stop_run: drives"))
+
+
+RT_WITH_LASER = ("plan: RT_18to25K\nsetup: {tc.heater_range: medium}\nsweep: {tc.setpoint: {from: 18, to: 25, step: 1}}"
+                 "\nsettle: 60\nmeasure: [tc.T_sample, laser.power]\n")   # it reads the laser, drives only tc
+
+
+def test_a_queues_rehearsal_scopes_a_lab_watch_as_the_plans_dry_run_does(tmp_path):
+    """Review of 0.3.63 (Hana Y070): the queue's rehearsal took a scoped lab watch as stopping every item, and said the
+    watch stopped the R(T) 'as the lab's watch would on the real run', which it wouldn't. Overnight work goes through
+    the queue."""
+    rt = runtime(tmp_path, lab=scoped_lab(tmp_path))
+    plan = RT_WITH_LASER.replace(", laser.power", "")
+    assert rt.engine.simulate(plan).status == "done"
+    rt.queue_add(plan, by="human (portal)")
+    _, problems = rt._rehearse(list(rt.queue.items))
+    assert problems == [], problems
+    (tmp_path / "u").mkdir()   # unscoped, as before: it stops every run, in the queue's rehearsal too
+    other = runtime(tmp_path / "u")
+    other.queue_add(plan, by="human (portal)")
+    _, problems = other._rehearse(list(other.queue.items))
+    assert problems and "stopped by a watch (tc.T_sample = " in problems[0], problems
+
+
+def test_a_scoped_lab_watch_goes_by_what_the_run_drives_on_the_card_the_dry_run_and_the_monitor(tmp_path):
+    """Review of 0.3.63: the monitor stopped a run that only read the laser (it held the laser), which its card, its
+    dry run and its preflight said the laser's watch wouldn't stop: one set of instruments now, what the plan drives
+    (RunEngine.driven), the monitor's while it runs (RunEngine.driving)."""
+    rt = runtime(tmp_path, lab=scoped_lab(tmp_path))
+    plan = rt._plan(RT_WITH_LASER)
+    assert rt.engine.driven(plan) == {"tc"}
+    assert rt.engine.simulate(RT_WITH_LASER).status == "done"
+    assert "stops the run" not in "; ".join(rt.engine.needs(plan).get("tc", {}).values())
+    [watch] = [w for w in rt.monitor.watches.values() if w.stop_run]
+    seen = []
+    rt.engine.progress = lambda e: seen.append(set(rt.engine.driving or ())) if e.get("event") == "point" else None
+    report = rt.engine.run(RT_WITH_LASER)
+    assert seen and all(s == {"tc"} for s in seen), (report.message, seen)
+    assert rt.engine.driving is None   # between runs: not known, so other work goes by the instruments it holds
+    took, done = threading.Event(), threading.Event()
+
+    def hold():   # the run holds the laser, as it reads it
+        rt.lock.acquire(timeout=5, names=["tc", "laser"])
+        took.set()
+        done.wait(10)
+        rt.lock.release()
+    t = threading.Thread(target=hold, daemon=True)
+    t.start()
+    assert took.wait(5)
+    try:
+        rt.engine.driving = {"tc"}
+        assert not rt.monitor._stops_now(watch)   # it reads the laser, drives only tc: as its card said
+        rt.engine.driving = {"tc", "laser"}
+        assert rt.monitor._stops_now(watch)
+        rt.engine.driving = None                  # not a plan's run (a script, a ramp): the instruments it holds
+        assert rt.monitor._stops_now(watch)
+    finally:
+        rt.engine.driving = None
+        done.set()
+        t.join(5)
+
+
 def test_the_terminal_is_for_operators_and_the_owner(tmp_path):
     """Prof. Adeyemi Y020, Q061: the Terminal gave every signed-in trainee a shell past the gate and the roles."""
     rt = with_roles(tmp_path, runtime(tmp_path), {"Prof. Adeyemi": "owner", "Wei Zhang": "operator"}, "Jordan Lee")

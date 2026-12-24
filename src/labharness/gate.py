@@ -1537,8 +1537,8 @@ class SafetyGate:
             self._guarding = watched
 
     def plan_approval(self, drive_values: Dict[str, List[Any]], forecast: Any = None, asking: bool = False,
-                      whole_path: bool = False, later: Iterable[str] = (), noun: str = "plan"
-                      ) -> Tuple[List[str], Dict[str, Allowed], List[str]]:
+                      whole_path: bool = False, later: Iterable[str] = (), noun: str = "plan",
+                      driven: Optional[Iterable[str]] = None) -> Tuple[List[str], Dict[str, Allowed], List[str]]:
         """For a plan's drive targets: lines to show the human, the ranges to grant, and refusals. forecast: the run
         walked through (forecast.py), for a card that shows every drive it changes, toward safe or inside the envelope
         too, with the rate an instrument moves each at; and that covers a draft card's settings in the plan, which
@@ -1549,7 +1549,8 @@ class SafetyGate:
         away from safe counts, not only those beyond where the drive is now, so no item asks again in the night.
         later: drives whose interlock a queue item before theirs works on (a cool-down before a field sweep): their
         interlock is checked when they move, not now, and the line says so. noun: what uses the values, as the
-        lines say it (the plan; the script, for a lab's script)."""
+        lines say it (the plan; the script, for a lab's script). driven: the instruments the plan drives
+        (RunEngine.driven), for what a lab watch scoped to some stops; else those these values drive away from safe."""
         lines: List[Tuple[bool, str]] = []   # (a person approves it, the line)
         grants: Dict[str, Allowed] = {}
         problems: List[str] = []
@@ -1675,7 +1676,7 @@ class SafetyGate:
             on = [k for k, vs in drive_values.items() if any(self.lab.resolve(k)[1].distance(v) > 0 for v in vs)]
             points = getattr(forecast, "points", {})   # where a watch stops a sweep, in its points
             for key, values in drive_values.items():
-                tripped = self.trips(key, values, on, "the run", points.get(key))[0]
+                tripped = self.trips(key, values, on, "the run", points.get(key), driven)[0]
                 lines += [(False, "%s: %s" % (key, t)) for t in tripped]
         # what the person approves first (a phone's notice shows the first line), then what else the run changes
         items = [text for asks, text in lines if asks] + [text for asks, text in lines if not asks]
@@ -2394,14 +2395,17 @@ class SafetyGate:
         return out
 
     def trips(self, key: str, values: List[Any], on: Iterable[str] = (), stops: str = "",
-              points: Optional[Tuple[str, List[Any], List[Any]]] = None) -> Tuple[List[str], bool]:
+              points: Optional[Tuple[str, List[Any], List[Any]]] = None,
+              driven: Optional[Iterable[str]] = None) -> Tuple[List[str], bool]:
         """What setting this drive (a set point) to these values sets off, for its card (a card for heating to 25 K
         once didn't say that the laser was on, nor that the laser's guard and the lab's watch sit at 20 K): another
         drive's guard on the reading it drives while that drive is away from safe (now, or in the run: on), and a lab
         watch on that reading whose range it leaves. stops: what such a watch stops, when it stops the running work
         ("the run"; "" when nothing waits on it). points: (the plan, what its setup sets the drive to, the values its
-        one loop takes its points at), the first of values (Forecast.points): where a watch stops it, in points. The
-        lines, and whether one acts on something that is on or stops the work (auto mode leaves that to a person)."""
+        one loop takes its points at), the first of values (Forecast.points): where a watch stops it, in points.
+        driven: the instruments the work drives (RunEngine.driven), for a watch scoped to some; else on's and this
+        drive's. The lines, and whether one acts on something that is on or stops the work (auto mode leaves that to a
+        person)."""
         try:
             inst, spec = self.lab.resolve(key)
         except KeyError:
@@ -2463,9 +2467,10 @@ class SafetyGate:
                 dkey = "%s.%s" % (instr, param)
                 if up(dkey) is not None:
                     offs.append("%s %s" % (dkey, self.lab.resolve(dkey)[1].show(safe)))
-            # one scoped to the runs that drive its own instruments stops only those (labconfig.watch_stops)
-            stopping = ["stops " + stops] if stops and watch_stops(w, {k.split(".")[0] for k in on} | {inst.name}) \
-                else []
+            # one scoped to the runs that drive its own instruments stops only those (labconfig.watch_stops), by the
+            # same instruments the monitor goes by on the run (RunEngine.driving)
+            scope = set(driven) if driven is not None else {k.split(".")[0] for k in on} | {inst.name}
+            stopping = ["stops " + stops] if stops and watch_stops(w, scope) else []
             does = (["sets " + ", ".join(offs)] if offs else []) + stopping
             lines.append("at %s%s, the lab watch on %s (%s) %s" % (rspec.show(at), where, w["read"], edge,
                                                                    " and ".join(does) if does else "raises an alarm"))

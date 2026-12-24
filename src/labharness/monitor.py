@@ -27,7 +27,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .adapters import only_numbers
 from .instrument import Busy, Garbled, InstrumentLost, SensorError, briefly, leave_alone, patience, unstoppable
@@ -314,6 +314,9 @@ class Monitor:
         self.notify = notify
         self.poll_s = poll_s
         self.in_use = in_use
+        # the instruments the plan running now drives (RunEngine.driving), None when no plan runs or that isn't known:
+        # what a lab watch scoped to the runs that drive its own goes by, as the plan's card and dry run did
+        self.driving: Callable[[], Optional[Iterable[str]]] = lambda: None
         self.watches: Dict[str, Watch] = {}
         # wall time of the latest sign of life: a pass began, or a check in one (the heartbeat pings only while there
         # is one within the last minute: watching)
@@ -796,9 +799,17 @@ class Monitor:
 
     def _stops_now(self, w: Watch) -> bool:
         """Whether this watch stops the work under way: always for stop_run true; for one scoped to instruments
-        (labconfig.watch_stops), only while work uses one of them, or when that can't be told."""
+        (labconfig.watch_stops), only while a plan that drives one of them runs (driving, the set its card and dry run
+        went by: one that only read the laser was stopped, review of 0.3.63); other work, while it uses one of them, or
+        when that can't be told."""
         if not isinstance(w.stop_run, (list, tuple)):
             return bool(w.stop_run)
+        try:
+            driving = self.driving()
+        except Exception:
+            driving = None
+        if driving is not None:
+            return bool(set(w.stop_run) & set(driving))
         if self.in_use is None:
             return True
         try:

@@ -322,7 +322,7 @@ watch:
     note: The sample must stay cold; the laser is the usual culprit.
 ```
 
-**What a lab watch stops.** A watch with `then:` stops the running plan too (`stop_run: true`, its default). `stop_run: false` only acts and tells people. `stop_run: drives` stops only a run that drives what its `then:` switches off (here, a run that uses the laser), so a transport R(T) from 20 to 50 K that never touches the laser runs on while the watch still switches the laser off; `stop_run: [laser, mw]` names the instruments. A run's card, its rehearsal, `describe_instrument` and the alarm say which (*no run that drives laser was running to stop*). A scope is a loosening: the config's history marks it as widening.
+**What a lab watch stops.** A watch with `then:` stops the running plan too (`stop_run: true`, its default). `stop_run: false` only acts and tells people. `stop_run: drives` stops only a run that drives what its `then:` switches off (here, a plan that sets the laser or does one of its actions that drive the sample, or other work such as a lab script while it has the laser; a plan that only reads the laser's power runs on), so a transport R(T) from 20 to 50 K that never touches the laser runs on while the watch still switches the laser off; `stop_run: [laser, mw]` names the instruments. A run's card, its dry run and a queue's, its preflight and the monitor on the night go by the same instruments the plan drives, and the card, `describe_instrument` and the alarm say which (*no run that drives laser was running to stop*). A scope is a loosening: the config's history marks it as widening.
 
 ```yaml
 watch:
