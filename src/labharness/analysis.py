@@ -41,6 +41,7 @@ import math
 import re
 import time
 import warnings
+from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .cards import si, si_parts, trace_x
@@ -1127,14 +1128,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             c, w = min(thin, key=lambda cw: cw[1])
             return "noise", "the fit follows a single point (FWHM %s, under the %s step there)" % (
                 si(w, x_unit), si(spacing(c, w), x_unit))
-        if f.get("on_power") and sigma >= NOISY_DB:
-            # a point 3σ up on this noise is many times the power of its neighbours: the fit follows such spikes (a
-            # forced Lorentzian on a 5 dB row was "Q ≈ 5997 ± 499 ... no problems found", Priya)
-            found = _extreme_line(np, xs_s, ys_s, sigma, step)
-            return "noise", "its noise (%s per point) puts spikes many times the power into a fit on 10^(dB/10), " \
-                            "which follows them%s" % (si(sigma, y_unit), "; without a model, a %s stands at %s" % (
-                                "peak" if found[2] > 0 else "dip", _fmt_pm(found[0], found[1], x_unit))
-                                if found is not None else "")
+        spiky = spiky_power(xs_s, ys_s, x_unit, y_unit, sigma) if f.get("on_power") else ""
+        if spiky:   # a forced Lorentzian on a 5 dB row was "Q ≈ 5997 ± 499 ... no problems found" (Priya)
+            return "noise", spiky
         if m in LINES and not physical(f):
             return "model", "its power fits below zero by more than twice its error"
         if m == "exponential" and v[2] > 10 * reach:   # a straight line, bent a hair (by 1/e over "9.4e+06 Gs" of ps)
@@ -1767,7 +1763,31 @@ def _unfollowed(out: Dict[str, Any], res: Callable[..., None], f: Dict[str, Any]
 
 
 LINE_Z = 10.0   # how far a model-free line stands above its smoothed curve's noise, in that noise (_extreme_line)
-NOISY_DB = 2.0  # dB of point-to-point noise from which a line in dB is never fitted on 10^(dB/10) (analyze_curve)
+NOISY_DB = 2.0  # dB of point-to-point noise from which a line in dB is never fitted on 10^(dB/10) (spiky_power)
+
+
+def spiky_power(xs: Sequence[Any], ys: Sequence[Any], x_unit: str, y_unit: str,
+                noise: Optional[float] = None) -> str:
+    """Why a line in dB is no fit on its linear power 10^(dB/10), the one place that is decided (the analysis's own
+    look, a model asked of analyze_run, and fit_run, one row or each_row): a trace with NOISY_DB of noise per point or
+    more puts a point 3σ up at many times its neighbours' power, and such a fit follows the spikes (fit_run's Lorentzian
+    on a 5.2 dB row of Priya's power sweep gave "fwhm = 25.4 ± 3.8 kHz; Q = (1.57 ± 0.24)e5" for a 740 kHz line, and
+    each_row an 84 kHz "shift" at 11σ). The reason, with where the line stands without a model (_extreme_line); "" for
+    a trace it can be fitted on. noise: its point-to-point noise in dB, where already known."""
+    if not _db(y_unit):
+        return ""
+    np = _np()
+    x, y, _ = _clean(xs, ys)
+    sigma = noise_estimate(y) if noise is None else noise
+    if x.size < 3 or not sigma >= NOISY_DB:
+        return ""
+    steps = np.abs(np.diff(x))
+    steps = steps[steps > 0]
+    found = _extreme_line(np, x, y, sigma, float(np.median(steps)) if steps.size else 0.0)
+    return "its noise (%s per point) puts spikes many times the power into a fit on 10^(dB/10), which follows them%s" \
+        % (si(sigma, y_unit), "; without a model, a %s stands at %s" % ("peak" if found[2] > 0 else "dip",
+                                                                       _fmt_pm(found[0], found[1], x_unit))
+           if found is not None else "")
 
 
 def _running_median(np: Any, y: Any, m: int) -> Any:
@@ -2660,16 +2680,21 @@ PUMPS = ("laser", "microwave")   # card kinds whose output excites a sample besi
 
 def _pumped(gate: Any, plan: Dict[str, Any], start: Dict[str, Any], swept: Set[str]) -> bool:
     """Whether the run had a light or a microwave on the sample (a laser's emission on, a microwave output on, as its
-    setup set it or the lab stood at its start, or swept): something besides a lock-in's own output excited it."""
+    setup set it or the lab stood at its start, or swept): something besides a lock-in's own output excited it. A level
+    whose switch was off reached nothing (the gate's own "laser.emission is off, so laser.power won't reach the
+    sample", gate._switch_of): a laser's 5 mW with its emission off once kept a lock-in at 0 V from being named."""
     from .chain import setting_in_run
+
+    def on(key: str, spec: Any) -> bool:
+        value = setting_in_run(key, plan, start)
+        return key in swept or (value is not None and spec.distance(value) > 0)
     for name, inst in gate.lab.instruments.items():
         try:
             if not any(p in inst.card.kind for p in PUMPS):
                 continue
             for d in inst.card.drives:
-                key = "%s.%s" % (name, d.name)
-                value = setting_in_run(key, plan, start)
-                if key in swept or (value is not None and d.distance(value) > 0):
+                switch = gate._switch_of(inst, d)
+                if on("%s.%s" % (name, d.name), d) and (switch is None or on("%s.%s" % (name, switch.name), switch)):
                     return True
         except Exception:   # a card that can't say: nothing assumed
             continue
@@ -2778,23 +2803,50 @@ def guard_columns(gate: Any, driven: Iterable[str], read: Dict[str, Sequence[Any
             continue
     if not keys:
         return []
-
-    def tag(v: Any) -> float:   # the same number, written to a file and read back
-        return float("%.12g" % v)
-    ordered = sorted(keys)
-    seen = [{tag(v) for v in read.get(k) or () if _number(v)} for k in ordered]
     out = []
     for m in measures:
         if m.get("kind", "scalar") != "scalar":
             continue
-        values = [tag(r[m["key"]]) for r in rows if _number(r.get(m["key"]))]
-        hit = m["key"] if m["key"] in keys else next(
-            (k for k, s in zip(ordered, seen) if len(values) >= 3 and s and sum(v in s for v in values)
-             >= 0.8 * len(values)), None)
+        hit = _column_of(m["key"], rows, {k: read.get(k) or () for k in keys})
         if hit is not None:
             out.append(m["key"])
             if which is not None:
                 which[m["key"]] = hit
+    return out
+
+
+def _column_of(column: str, rows: List[Dict[str, Any]], numbers: Dict[str, Sequence[Any]]) -> Optional[str]:
+    """Which of a lab script's instrument keys a column of its own records: the one it is named after, or the one
+    whose numbers (numbers: each key's, as the script set or read them) are the column's at 80 % of its points or
+    more (written to a file and read back: compared to 12 digits). None for any other."""
+    if column in numbers:
+        return column
+
+    def tag(v: Any) -> float:
+        return float("%.12g" % v)
+    values = [tag(r[column]) for r in rows if _number(r.get(column))]
+    if len(values) < 3:
+        return None
+    for key in sorted(numbers):
+        seen = {tag(v) for v in numbers[key] if _number(v)}
+        if seen and sum(v in seen for v in values) >= 0.8 * len(values):
+            return key
+    return None
+
+
+def drive_columns(rows: List[Dict[str, Any]], axes: Sequence[Dict[str, Any]],
+                  set_values: Optional[Dict[str, Sequence[Any]]]) -> Dict[str, str]:
+    """A lab script's axes that record a drive it set, {column: drive}: one named after it, or one whose numbers are
+    those it set it to (record(V=lab.set("smu.V", v))), as its guard readings are found (guard_columns). A script names
+    its own columns, so how far the lab lets its sweep go (lab_edges, keyed by the drive) never reached its next step:
+    "extend the range" of V, at smu.V's 10 V limit (for a lab script's run and its re-analysis alike)."""
+    numbers = {k: list(v or ()) for k, v in (set_values or {}).items()}
+    out: Dict[str, str] = {}
+    for a in axes:
+        key = a.get("key") if isinstance(a, dict) else None
+        hit = _column_of(str(key), rows, numbers) if key else None
+        if hit is not None and hit != key:
+            out[str(key)] = hit
     return out
 
 # ---------------------------------------------------------------------------- guards and trips, said one way
@@ -2855,19 +2907,22 @@ def guarding(lab: Any, drives: Optional[Iterable[str]] = None) -> Dict[str, Dict
     return out
 
 
-def lab_edges(gate: Any, axes: Sequence[Dict[str, Any]], setup: Any, start: Any) -> Dict[str, Dict[str, List[Any]]]:
+def lab_edges(gate: Any, axes: Sequence[Dict[str, Any]], setup: Any, start: Any,
+              named: Optional[Dict[str, str]] = None) -> Dict[str, Dict[str, List[Any]]]:
     """How far the lab lets each swept setting (and the reading it drives) go, as the run stood, decided here for
     every next step that would take a sweep further: {key: {"above": [edge, why], "below": [edge, why]}}, the tightest
     of its limits, a lab watch on the reading it drives, an interlock whose condition reads that while the drive it
     protects was up in the run, and another drive's guard on it while that drive was up. Wei was told to "widen
     tc.setpoint past 19.5 K" under the lab's 20 K watch, and to "extend the range" of a 2 T R(T) into the magnet's
     interlock (T_sample < 10 K); the reports repeated both. axes: what the run swept (and moved with it); setup and
-    start: the run's (chain.setting_in_run), for what was up."""
+    start: the run's (chain.setting_in_run), for what was up; named: a lab script's columns that record a drive
+    ({column: drive}, drive_columns), each given its drive's edges under its own name, as its curves are told."""
     from .chain import setting_in_run
     from .gate import feeds_of
     plan = {"setup": setup if isinstance(setup, dict) else {}}
     start = start if isinstance(start, dict) else {}
-    swept = {str(a.get("key")) for a in axes if isinstance(a, dict) and a.get("key")}
+    named = named or {}
+    swept = {str(a.get("key")) for a in axes if isinstance(a, dict) and a.get("key")} | set(named.values())
     out: Dict[str, Dict[str, List[Any]]] = {}
 
     def up(dkey: str) -> bool:
@@ -2898,8 +2953,8 @@ def lab_edges(gate: Any, axes: Sequence[Dict[str, Any]], setup: Any, start: Any)
         feeds = feeds_of(inst, spec)
         lim = inst.limits(spec.name) if spec.name in inst.card.params else None
         if lim:
-            tighten([key], "below", lim[0], "%s's limits (%s)" % (key, inst.limits_where(spec.name)))
-            tighten([key], "above", lim[1], "%s's limits (%s)" % (key, inst.limits_where(spec.name)))
+            tighten([key], "below", lim[0], "%s's lower limit (%s)" % (key, inst.limits_where(spec.name)))
+            tighten([key], "above", lim[1], "%s's upper limit (%s)" % (key, inst.limits_where(spec.name)))
         same = [k for k in feeds if _unit_of(gate, k) == (spec.unit or "")]   # an edge on it is one on the sweep
         for w in gate.lab.config.watches:
             if w.get("read") in same:
@@ -2922,6 +2977,9 @@ def lab_edges(gate: Any, axes: Sequence[Dict[str, Any]], setup: Any, start: Any)
                                                                          dkey)
                         tighten(same, "above", g.max_abs, why)
                         tighten(same, "below", -g.max_abs, why)
+    for column, key in named.items():
+        if key in out and column not in out:
+            out[column] = dict(out[key])
     return out
 
 
@@ -2932,21 +2990,49 @@ def _unit_of(gate: Any, key: str) -> Optional[str]:
         return None
 
 
+def hands_known(lab: Any, started: Any) -> Dict[str, Any]:
+    """What a run's analysis knows of hands on the sample, worked out here for each of its callers (the engine, a lab
+    script's run, a re-analysis): {"hands_on": who and since when, as a refusal says it; "hands_held": True where the
+    lock was on as the run started, so it held every drive at safe all the run long}, or {} with no lock on. A lock put
+    on while the run ran stopped it, after the run had driven the sample: a run stopped by Hands on, its output on and
+    the field at 275 mT, was told "every drive was held at safe and nothing drove the sample". started: the run's
+    start, as its record keeps it (ISO). The lock's time is kept to the second: one put on in the second the run
+    started is never taken to have held it (the plain "stays at safe until it is unlocked" is said then)."""
+    from .words import hands_held
+    hands = getattr(lab, "hands_on", None)
+    if not isinstance(hands, dict):
+        return {}
+    out: Dict[str, Any] = {"hands_on": hands_held(hands)}
+    try:
+        since, began = datetime.fromisoformat(str(hands.get("since"))), datetime.fromisoformat(str(started))
+        if since.tzinfo is None and began.tzinfo is None and since < began.replace(microsecond=0):
+            out["hands_held"] = True
+    except (TypeError, ValueError):   # a start or a lock time that can't be read: never said to have held the run
+        pass
+    return out
+
+
 def _within_lab(advice: str, said: Dict[str, Any]) -> str:
     """A next step that would take a sweep further (widen, extend), checked against how far the lab lets it go
     (lab_edges): where the run already reached the lab's edge, said not possible here and why; where little room is
     left, the edge said beside it. The advice as it was for any other."""
     edges = said.get("edges") or {}
     ranges = said.get("range") or {}
-    # (advice that already holds a sweep back, a trip's "never a further sweep", is left as it is)
-    if not edges or not re.search(r"\b(widen|extend)\b", advice, re.I) or re.search(r"\bnever\b", advice):
+    # (advice that already holds a sweep back, a trip's "never a further sweep", or that was checked already: a flag's
+    # own, taken up as the next step, is left as it is)
+    if not edges or not re.search(r"\b(widen|extend)\b", advice, re.I) or re.search(r"\bnever\b", advice) or \
+            re.search(r"not possible here|the lab lets ", advice):
         return advice
     told: List[str] = []
+    x = said.get("x")
+    drive = (said.get("drive") or {}).get(x)   # the setting that swept a reading told as x (tc.setpoint for its T)
+    own = drive if drive in ranges and drive in edges else x   # what "the range" of the curve is
+    generic = re.search(r"\b(the range|its range|the sweep|widen it)\b", advice)
     for key, (lo, hi) in ranges.items():
         e = edges.get(key)
-        # named, or the curve's own x where the advice says only "the range" (never an outer loop's)
-        if not e or key not in advice and not (key == said.get("x") and re.search(
-                r"\b(the range|its range|the sweep range|widen it)\b", advice)):
+        # named, or the curve's own x where the advice says only "the range" or "the sweep" (never an outer loop's);
+        # a reading told as x is the setting that swept it, where that is named or said so (its edge said once)
+        if not e or key not in advice and not (key == own and generic) or (key == x and own != x):
             continue
         m = re.search(r"%s (past|below) " % re.escape(key), advice)
         sides = ["above"] if m and m.group(1) == "past" else ["below"] if m else ["above", "below"]
@@ -2965,7 +3051,8 @@ def _within_lab(advice: str, said: Dict[str, Any]) -> str:
                 told.append("the lab lets %s go only to %s here (%s)" % (key, si(edge, unit), why))
     if not told:
         return advice
-    return "%s; but %s." % (advice.rstrip("."), "; and ".join(dict.fromkeys(told)))
+    return "%s; but %s%s" % (advice.rstrip().rstrip("."), "; and ".join(dict.fromkeys(told)),
+                             "." if advice.rstrip().endswith(".") else "")   # (an issue has no full stop of its own)
 
 
 def _unit_of_said(said: Dict[str, Any], key: str) -> str:
@@ -3358,6 +3445,14 @@ def _groups(r: Dict[str, Any], outs: Sequence[Dict[str, Any]]) -> Tuple[str, str
     return ", ".join(said), ", ".join(said[:-1])
 
 
+def trace_row_label(rows: List[Dict[str, Any]], r: Dict[str, Any], axes: Sequence[Dict[str, Any]]) -> Tuple[str, str]:
+    """A trace run's row as the analysis names it, the one place it is worked out (_trace_series, and the reports'
+    trace chart that draws that row's fit): (every loop whose value changes over the run, the outer ones' part), else
+    the innermost loop's. The chart found its fit by the innermost loop alone, so a nested sweep's had none."""
+    outs = [a for a in axes if len({str(t.get(a["key"])) for t in rows}) > 1] or list(axes[-1:])
+    return _groups(r, outs)
+
+
 def _z_beyond(p: float) -> float:
     """The number of standard errors a normal deviation passes (either way) with chance p: 2.58 for 1 %."""
     lo, hi = 0.0, 40.0
@@ -3745,10 +3840,25 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         primary = max(same, key=strength)
     if primary is not None:
         primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
+    # how far each swept axis went, for advice that would take it further (lab_edges: how far the lab lets it), in
+    # the issues and the next step alike: a peak at a 2 T limit was "widen the range to see its full shape" in the
+    # assessment beside "not possible here: magnet.B's upper limit ... stops magnet.B at 2 T" as the next step
+    units_of = {a["key"]: a.get("unit", "") for a in real_axes + ctx.planned + moved}
+    decided["units"] = units_of
+    decided["x"] = primary.get("x") if primary is not None else None
+    decided["edges"] = meta.get("edges") if isinstance(meta.get("edges"), dict) else {}
+    decided["range"] = {}
+    for key in units_of:
+        vals = [float(r[key]) for r in rows if _number(r.get(key))]
+        if vals:
+            decided["range"][key] = (min(vals), max(vals))
+    drive = ctx.planned[-1]["key"] if ctx.planned and ctx.x and ctx.x.get("key") != ctx.planned[-1]["key"] and \
+        not ctx.imported else None
+    decided["drive"] = {ctx.x["key"]: drive} if drive else {}   # a reading told as x: the setting that swept it
 
     def said(of: List[Dict[str, Any]]) -> List[str]:   # a reading its chain names by its name, in its unit
-        return ["%s%s: %s" % (s.get("name") or s["y"], " (" + s["group"] + ")" if s.get("group") else "", f)
-                for s in of for f in s["flags"]]
+        return ["%s%s: %s" % (s.get("name") or s["y"], " (" + s["group"] + ")" if s.get("group") else "",
+                              _within_lab(f, dict(decided, x=s.get("x")))) for s in of for f in s["flags"]]
     issues += said([s for s in series if s is primary] + [s for s in series if s is not primary and
                                                            s["y"] not in parts])   # the leading curve's first
     if skipped:
@@ -3811,27 +3921,18 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     elif not first:
         sentences.append("%s%s." % (_cap(quality[0] if quality else "run complete", columns),
                                     "" if issues else "; no problems found"))
-    # how far each swept axis went, for advice that would take it further (lab_edges: how far the lab lets it)
-    units_of = {a["key"]: a.get("unit", "") for a in real_axes + ctx.planned + moved}
-    decided["units"] = units_of
-    decided["x"] = primary.get("x") if primary is not None else None
-    decided["edges"] = meta.get("edges") if isinstance(meta.get("edges"), dict) else {}
-    decided["range"] = {}
-    for key in units_of:
-        vals = [float(r[key]) for r in rows if _number(r.get(key))]
-        if vals:
-            decided["range"][key] = (min(vals), max(vals))
     nxt = _next_step(primary, issues, trends, protocol, meta, imported, decided)
     better = _no_better(primary, ctx, meta) if primary is not None else ""
     if better and re.search(r"\b[Aa]verag(e|ing) (longer|more)\b", nxt):   # it was tried, and didn't help
         nxt = better + "."
     nxt = _within_lab(nxt, decided)
     if meta.get("hands_on") and primary is not None:
-        # with hands on the sample nothing is driven: a "no signal" is the lock's, and no step goes ahead before it is
-        # unlocked (Jordan's log, "Stable: go ahead with the measurement", under a lock only the owner could lift)
+        # with hands on the sample nothing is driven: no step goes ahead before it is unlocked (Jordan's log, "Stable:
+        # go ahead with the measurement", under a lock only the owner could lift), and a "no signal" is the lock's
+        # where it held the drives all the run long (hands_known), never where it stopped a run that drove the sample
         hands = str(meta["hands_on"])
         nxt = "No signal: %s, so every drive was held at safe and nothing drove the sample; measure again once it is " \
-              "unlocked." % hands if primary["kind"] == "flat" else \
+              "unlocked." % hands if primary["kind"] == "flat" and meta.get("hands_held") else \
             "%s, so every drive stays at safe until it is unlocked; then: %s" % (_cap(hands), nxt)
     # the leading column's results first, a ratio's parts last: a report's key result is the first (an echo's
     # headline was a window's counts, "11.2 ± 0.5 µs time constant tau (T2), counter.signal")
@@ -4148,8 +4249,7 @@ def _trace_series(rows: List[Dict[str, Any]], m: Dict[str, str], x_axis: Optiona
         s = analyze_curve(xs, ys, "frequency" if m.get("x_unit") == "Hz" else "x", m["key"], m.get("x_unit", ""),
                           m["unit"], force, deadline, protocol, models, recipe=recipe)
         if x_axis is not None and len(rows) > 1:   # named by every loop that changes, a nested sweep's outer one too
-            outs = [a for a in (axes or [x_axis]) if len({str(t.get(a["key"])) for t in rows}) > 1] or [x_axis]
-            s["group"], within = _groups(r, outs)
+            s["group"], within = trace_row_label(rows, r, axes or [x_axis])
             if within:
                 s["within"] = within
         # keep curves light for the browser
@@ -4440,9 +4540,18 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     if kind == "quadratic":
         rough = any(f.startswith("a parabola doesn't follow its shape") for f in primary["flags"])
         if primary.get("turns_beyond"):   # a curving rise or fall: its curvature says little (a peak's flank)
-            return "It curves without turning inside the sweep: widen %s %s to see where it turns or levels off%s." % (
-                primary["x"], primary["turns_beyond"], ", or fit the model its physics gives (fit_run): no parabola "
-                                                        "follows its shape" if rough else "")
+            where = "%s %s" % (primary["x"], primary["turns_beyond"])
+            drive = (said.get("drive") or {}).get(primary["x"])
+            lo_hi = (said.get("range") or {}).get(drive or "")
+            side = primary["turns_beyond"].split(" ", 1)[0]
+            if lo_hi and side in ("past", "below"):   # a reading told as x is widened by the setting that swept it,
+                # never by itself ("widen tc.T_sample past 19.46 K", a thermometer)
+                where = "%s %s %s (%s reached %s)" % (drive, side, si(lo_hi[1] if side == "past" else lo_hi[0],
+                                                                     _unit_of_said(said, drive)),
+                                                    primary["x"], primary["turns_beyond"].split(" ", 1)[1])
+            return "It curves without turning inside the sweep: widen %s to see where it turns or levels off%s." % (
+                where, ", or fit the model its physics gives (fit_run): no parabola follows its shape" if rough
+                else "")
         if rough:
             return "A parabola doesn't follow its shape closely: fit the model its physics gives (fit_run) before " \
                    "reading a curvature from it."

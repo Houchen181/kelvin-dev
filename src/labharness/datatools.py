@@ -981,6 +981,7 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
     xv, yv, sig, ph, pu, xu, yu = pts.x, pts.y, pts.sig, pts.ph, pts.pu, pts.xu, pts.yu
     fix = dict(ask.fix or {})
     power = False   # a line in dB, fitted on its linear power
+    spiky = ""      # why it is no fit on that power (analysis.spiky_power), as the run's analysis says
     if key in fitting.S21_MODELS:   # S21: magnitude (dB or linear) and, when given, phase
         mag = 10 ** (yv / 20) if yu in DB_UNITS else yv
         if yu in DB_UNITS and sig is not None:   # a sigma in dB, as the amplitude's: d|S21| = |S21|·ln10/20·d(dB)
@@ -1000,7 +1001,9 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
     elif key in fitting.MODELS:
         m = fitting.MODELS[key]()
         if yu in DB_UNITS and key in ("lorentzian", "gaussian", "double_lorentzian"):
+            from .analysis import spiky_power
             power = True
+            spiky = spiky_power(xv, yv, xu or "", yu)
             yv = 10 ** (yv / 10)   # a resonance is a Lorentzian in power, not in dB
             if sig is not None:    # its sigma in dB too, as the power's: dP = P·ln10/10·d(dB)
                 sig = np.asarray(sig, dtype=float) * yv * (math.log(10) / 10)
@@ -1030,6 +1033,8 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
                              deadline=time.monotonic() + FIT_S, power=power)
     except fitting.FitError as e:
         raise ToolError(str(e))
+    if spiky:   # never kept by default, never in each_row's trend: a spike's 25 kHz "line" made an 84 kHz shift
+        result["failed"] = spiky
     if src is not None and _run_type(src) in ("cw_odmr", "pulsed_odmr"):
         # an ODMR line is told by its FWHM and contrast, never a resonator's Q ("Q (center/FWHM) = 262": Erik), whether
         # its protocol says so or the run states it (a script's columns(analysis=...), a plan's analysis:, an import)

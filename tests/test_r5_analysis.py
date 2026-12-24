@@ -9,6 +9,7 @@ a map's edge or a coarse step makes no spot (analyze_map); next steps respect th
 the sample, a leakage guard and a pump (lab_edges, _within_lab, dark); noise is taken per way of a there-and-back
 sweep, a settling reading is the run's start, a negative value changes in size, a turn among tied rows is said as
 tied; a saturation curve is told as one, a time plan against real time."""
+import json
 import math
 import re
 
@@ -21,6 +22,7 @@ from labharness.agent.runtime import LabRuntime  # noqa: E402
 from labharness.analysis import (_trend, analyze_curve, analyze_map, analyze_run, dark,  # noqa: E402
                                  lab_edges, NOISY_DB)
 from simlab import build_virtual_lab  # noqa: E402
+from test_script_runs import folder, lab  # noqa: E402,F401 (fixtures: a lab script on the simulated lab)
 
 S21 = {"key": "vna.S21", "unit": "dB", "kind": "trace", "x_unit": "Hz"}
 POWER = [{"key": "vna.power", "unit": "dBm", "kind": "instrument"}]
@@ -131,6 +133,28 @@ def test_bank_a_spike_in_noise_is_never_a_line(seed):
     y[300] += 20
     s = analyze_curve(f.tolist(), y.tolist(), "frequency", "vna.S21", "Hz", "dB")
     assert s["kind"] not in ("peak", "dip"), s["summary"]
+
+
+AISHA = ("plan: res_power_fine_100Hz\nsetup: {vna.f_start: 3.996 GHz, vna.f_stop: 4.004 GHz, vna.points: 801, "
+         "vna.ifbw: 100 Hz, vna.rf: on}\nsweep:\n  vna.power: {from: -60, to: -10, step: 5}\nmeasure: [vna.S21]\n"
+         "after: {vna.rf: off, vna.power: -90}\n")
+
+
+@pytest.mark.parametrize("seed", [1, 2, 4])
+def test_aisha_w062_no_row_of_her_power_sweep_is_headed_by_its_noise(tmp_path, seed):
+    """Aisha (W062), the case itself (review, 0.3.63: the bank above has a spike but no line beside it): her power
+    sweep's -45 dBm row was headed by one noise spike, 'the vna.S21 peak center shifts by -74 ± 18 kHz' of a line
+    that never moved. Every row's centre is the line's, within its error, and no trend shifts it."""
+    from labharness import rundata
+    pytest.importorskip("h5py")
+    rt = LabRuntime(build_virtual_lab(seed=seed), ScriptedApprover([True] * 50), tmp_path / "data")
+    rt.auto_report = "off"
+    out = rt.run(AISHA)
+    a = rundata.load(rt._run_dir(re.match(r"run (\S+) ", out).group(1))).analysis
+    for s in a["series"]:
+        c, e, _ = s["params"]["center"]
+        assert s["kind"] == "peak" and abs(c - 4e9) <= 4 * e + 5e3, (s["group"], s["summary"])
+    assert not any("shifts by" in t for t in a["trends"]), a["trends"]
 
 
 def wide_dip(seed):
@@ -296,7 +320,7 @@ def test_hands_on_the_sample_is_said_in_the_next_step_and_for_no_signal():
     assert a["next"].startswith(hands) and "until it is unlocked" in a["next"], a["next"]
     i = [{"i": k, "time": 10.0 * k, "smu.I": float(rng.normal(0, 7e-15))} for k in range(20)]
     a = analyze_run(i, [{"key": "time", "unit": "s", "kind": "time"}],
-                    [{"key": "smu.I", "unit": "A", "kind": "scalar"}], dict(DONE, hands_on=hands))
+                    [{"key": "smu.I", "unit": "A", "kind": "scalar"}], dict(DONE, hands_on=hands, hands_held=True))
     assert a["next"].startswith("No signal: " + hands) and "raise the excitation" not in a["next"], a["next"]
 
 
@@ -321,7 +345,7 @@ def test_a_pumped_run_never_blames_the_lock_ins_own_output(rt):
     chained = dark(rt.gate, axes, {"lockin.amplitude": 0}, {}, {"excitation": {"source": "laser.power"}},
                    ["lockin.X"])
     assert not any("lockin.amplitude" in d for d in chained), chained
-    bare = dark(rt.gate, axes, {"lockin.amplitude": 0}, {"laser.emission": False, "laser.power": 0}, None,
+    bare = dark(rt.gate, axes, {"lockin.amplitude": 0}, {"laser": {"emission": False, "power": 0}}, None,
                 ["lockin.X"])
     assert any("lock-in's own output drove nothing" in d for d in bare), bare   # (nothing else drove it)
 
@@ -441,6 +465,8 @@ def test_wei_rt_journey_is_told_against_the_measured_temperature_and_never_past_
     assert a["context"]["x"]["key"] == "tc.T_sample", a["context"]["x"]
     nxt = re.search(r"^next: (.*)$", out, re.M).group(1)
     assert not re.search(r"\b(widen|extend)\b", nxt) or "20 K" in nxt, nxt
+    # a thermometer is never what is widened: the set point that swept it is (review, 0.3.63)
+    assert not re.search(r"\b(widen|extend) tc\.T_sample\b", nxt), nxt
 
 
 TOMAS = ("plan: MR_upsweep\nsetup: {lockin.amplitude: 0.1, magnet.rate: 0.5}\nsweep:\n  magnet.B: {from: 1.5, to: "
@@ -662,3 +688,257 @@ def test_a_time_plans_report_chart_and_fit_run_take_the_time_each_point_was_read
     said = datatools.fit_run(rt, run_id, "linear", y="t", keep=False)[1]
     slope = float(re.search(r"\bb = ([-\d.]+)", said).group(1))
     assert slope == pytest.approx(1.0, abs=0.01), said
+
+
+@pytest.mark.parametrize("noise", [0.5, 1.5, 2.5, 5.0])
+def test_bank_a_noisy_db_trace_is_no_fit_on_power_wherever_it_is_fitted(noise):
+    """Review (0.3.63): the 2 dB rule (NOISY_DB) was the analysis's alone; fit_run fitted a 5.2 dB row on power."""
+    from labharness.analysis import spiky_power
+    f, y = vna_row(noise, 3)
+    why = spiky_power(f.tolist(), y.tolist(), "Hz", "dB")
+    assert bool(why) == (noise >= NOISY_DB), why
+    if why:
+        c = float(re.search(r"a peak stands at ([\d.]+) ± ([\d.]+) GHz", why).group(1))
+        assert c == pytest.approx(4.0, abs=1e-4), why
+    assert not spiky_power(f.tolist(), (10 ** (y / 10)).tolist(), "Hz", "")   # a linear trace is fitted as it is
+
+
+def test_priyas_noisy_rows_fit_run_fails_on_power_one_row_and_each_row(rt):
+    """Review (0.3.63): fit_run lorentzian row=2 (-60 dBm, 5.16 dB of noise) gave 'fwhm = 25.4 ± 3.8 kHz; Q = (1.57
+    ± 0.24)e5', kept; each_row then 'x0 against vna.power: 3.9998962 ± 0.0000018 GHz at -60 dBm; ...', an 84 kHz shift
+    at 11σ, for a line about 740 kHz wide that never moved."""
+    from labharness import datatools
+    out, a = ran(rt, PRIYA)
+    run_id = re.match(r"run (\S+) ", out).group(1)
+    noisy = [s["group"] for s in a["series"] if s["scatter"] >= NOISY_DB]
+    assert "vna.power = -60 dBm" in noisy, [(s["group"], s["scatter"]) for s in a["series"]]
+    said = datatools.fit_run(rt, run_id, "lorentzian", y="vna.S21", row=2)[1]
+    assert "FAILED: its noise (" in said and "a peak stands at" in said and "not kept" in said, said
+    said = datatools.fit_run(rt, run_id, "lorentzian", y="vna.S21", each_row=True, keep=False)[1]
+    for group in noisy:
+        row = next(line for line in said.splitlines() if line.strip().startswith(group + ":"))
+        assert "FAILED (its noise (" in row, row
+        trend = next((line for line in said.splitlines() if " against vna.power: " in line), "")
+        assert "at %s" % group.split(" = ")[1] not in trend, trend
+
+
+def test_hands_on_held_the_run_only_where_it_was_on_as_the_run_started():
+    """Review (0.3.63): the lock pressed after 12 points of a run that drove the sample (smu.output on, magnet.B at
+    275 mT) was told 'every drive was held at safe and nothing drove the sample'."""
+    from types import SimpleNamespace
+    from labharness.analysis import hands_known
+    lab = SimpleNamespace(hands_on={"by": "Jordan (portal)", "since": "2026-12-23T23:06:00"})
+    assert hands_known(lab, "2026-12-23T23:07:12.250")["hands_held"] is True
+    for started in ("2026-12-23T23:05:10.120", "2026-12-23T23:06:00.400", "", None):   # before it, in its second
+        known = hands_known(lab, started)
+        assert "has hands on the sample (since 23:06)" in known["hands_on"] and not known.get("hands_held"), known
+    assert hands_known(SimpleNamespace(hands_on=None), "2026-12-23T23:07:12") == {}
+    rng = np.random.default_rng(2)
+    rows = [{"i": k, "magnet.B": 0.025 * k, "smu.I": float(rng.normal(0, 3e-13))} for k in range(12)]
+    a = analyze_run(rows, [{"key": "magnet.B", "unit": "T", "kind": "instrument"}],
+                    [{"key": "smu.I", "unit": "A", "kind": "scalar"}],
+                    dict(DONE, **hands_known(lab, "2026-12-23T23:05:10.120")))
+    assert "nothing drove the sample" not in a["next"] and "until it is unlocked; then: " in a["next"], a["next"]
+
+
+def test_a_run_stopped_by_hands_on_never_says_the_lock_held_it(rt):
+    """Review (0.3.63): Hands on pressed after 12 points of a field sweep with smu.output on; its stored next step
+    blamed the flat signal on the lock."""
+    import threading
+    pytest.importorskip("h5py")
+    from labharness import rundata
+    told, fired = rt.engine.progress, []
+
+    def watch(e):
+        if told is not None:
+            told(e)
+        if e.get("event") == "point" and (e.get("done") or 0) >= 12 and not fired:
+            fired.append(threading.Thread(target=rt.hands_on, args=("Jordan (portal)",), daemon=True))
+            fired[0].start()
+            fired[0].join(0.5)
+    rt.engine.progress = watch
+    out = rt.run("plan: flatcheck\nsetup: {smu.output: on, smu.V: 0}\nsweep:\n  magnet.B: {from: 0, to: 0.5, step: "
+                 "0.025}\nsettle: 0.5\nmeasure: [smu.I]\nafter: {magnet.B: 0, smu.output: off}\n")
+    fired[0].join(30)
+    a = rundata.load(rt._run_dir(re.match(r"run (\S+) ", out).group(1))).analysis
+    assert "has hands on the sample" in a["next"] and "nothing drove the sample" not in a["next"], a["next"]
+
+
+def test_a_reanalysis_under_hands_on_says_the_lock_as_the_run_did(rt):
+    """Review (0.3.63, W004 through the re-analysis): with the lock still on, analyze_run answered 'next: Stable: go
+    ahead with the measurement.'"""
+    rt.hands_on("Jordan (portal)")
+    out, a = ran(rt, "plan: temperature_log\ntime: {every: 2, points: 20}\nmeasure: [tc.T_sample]\n")
+    assert "has hands on the sample" in a["next"], a["next"]
+    said = rt.analyze(re.match(r"run (\S+) ", out).group(1))
+    nxt = re.search(r"^next: (.*)$", said, re.M).group(1)
+    assert "has hands on the sample" in nxt and "until it is unlocked" in nxt, said
+
+
+@pytest.mark.parametrize("inst, level, switch", [("laser", ("power", 5.0), "emission"),
+                                                 ("mw", ("power", -10.0), "output")])
+def test_a_pumps_level_with_its_switch_off_pumps_nothing(rt, inst, level, switch):
+    """Review (0.3.63): laser.power at 5 mW with laser.emission off (the gate: 'won't reach the sample') counted as a
+    pump, so a lock-in at 0 V was never named and the next step said 'check the wiring' (F094, Alex)."""
+    for on in (False, True):   # the lab as the run found it (its start snapshot)
+        said = dark(rt.gate, [{"key": "smu.V"}], {"lockin.amplitude": 0}, {inst: {level[0]: level[1], switch: on}},
+                    None, ["lockin.X"])
+        assert any("lock-in's own output drove nothing" in d for d in said) != on, (on, said)
+    swept = dark(rt.gate, [{"key": "%s.%s" % (inst, level[0])}], {"lockin.amplitude": 0}, {inst: {switch: False}},
+                 None, ["lockin.X"])
+    assert any("lock-in's own output drove nothing" in d for d in swept), swept
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_bank_advice_to_go_further_respects_the_lab_in_the_issues_as_in_the_next_step(rt, seed):
+    """Review (0.3.63): a peak at the end of a field sweep that ends at the magnet's limit read 'widen the range to see
+    its full shape' in the assessment and the issues, beside the next step's 'not possible here'; and 'X's limits
+    ... stops'."""
+    rng = np.random.default_rng(seed)
+    b = np.linspace(0, 3, 121)
+    y = 1e-6 + 5e-7 / (1 + ((b - 2.96) / 0.15) ** 2) + rng.normal(0, 2e-9, b.size)
+    axes = [{"key": "magnet.B", "unit": "T", "kind": "instrument"}]
+    a = analyze_run([{"i": i, "magnet.B": float(x), "lockin.X": float(v)} for i, (x, v) in enumerate(zip(b, y))],
+                    axes, [{"key": "lockin.X", "unit": "V", "kind": "scalar"}],
+                    dict(DONE, edges=lab_edges(rt.gate, axes, {}, {})))
+    said = [t for t in a["issues"] + [a["assessment"], a["next"]] if re.search(r"\b(widen|extend)\b", t, re.I)]
+    assert said and a["next"] in said, (a["issues"], a["next"])
+    for text in said:
+        assert "not possible here: magnet.B's upper limit (the lab config's) stops magnet.B at 3 T" in text, text
+        assert text.count("not possible here") == 1, text
+
+
+def test_an_odmr_lines_widen_the_sweep_is_checked_against_the_lab():
+    """Review (0.3.63): 'Widen the sweep: ...' (an ODMR dip wider than its window) matched none of the phrases the
+    lab's edges were checked for."""
+    f, contrast = wide_dip(7)
+    edges = {"mw.frequency": {"above": [2.878e9, "mw.frequency's upper limit (the card's)"],
+                              "below": [2.862e9, "mw.frequency's lower limit (the card's)"]}}
+    a = analyze_run([{"i": i, "mw.frequency": float(x), "counter.contrast": float(c)}
+                     for i, (x, c) in enumerate(zip(f, contrast))],
+                    [{"key": "mw.frequency", "unit": "Hz", "kind": "instrument"}],
+                    [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
+                    dict(DONE, protocol="pulsed_odmr", edges=edges))
+    assert a["next"].startswith("Widen the sweep") and "not possible here: mw.frequency's" in a["next"], a["next"]
+
+
+LINEAR_SCRIPT = """
+import random
+from kelvin import lab, record, columns
+
+columns(axes=("V",), units={"V": "V", "Y": "V"})
+lab.set("smu.output", "on")
+try:
+    for k in range(21):
+        got = lab.set("smu.V", 0.5 * k)
+        record(V=got, Y=2.0 * float(got) + random.gauss(0, 1e-3))
+finally:
+    lab.set("smu.V", 0.0)
+    lab.set("smu.output", "off")
+"""
+
+
+def test_a_lab_scripts_own_columns_are_checked_against_the_drives_they_record(lab, folder, tmp_path):
+    """Review (0.3.63): a script sweeping smu.V to its 10 V limit, recorded as V, was told 'extend the range to look
+    for where it stops being linear' with no word of the limit, by its run and by its re-analysis alike."""
+    from pathlib import Path
+    from test_script_runs import run, write
+    write(folder, "lin.py", LINEAR_SCRIPT)
+    _, _, report = run(lab, folder, tmp_path, "lin.py")
+    assert report.status == "done", report.message
+    limit = "not possible here: smu.V's upper limit (the lab config's) stops V at 10 V"
+    assert limit in report.analysis["next"], report.analysis["next"]
+    said = LabRuntime(lab, ScriptedApprover([True] * 5), tmp_path).analyze(Path(report.path).name)
+    assert limit in re.search(r"^next: (.*)$", said, re.M).group(1), said
+
+
+def test_a_nested_trace_sweeps_report_chart_draws_its_rows_fit():
+    """Review (0.3.63): with rows named by both loops ('vna.ifbw = 100 Hz, vna.power = -20 dBm'), the report's trace
+    chart looked its fit up by the inner loop alone and drew none."""
+    from pathlib import Path
+    from labharness.reports.collect import Collector
+    axes = [{"key": "vna.ifbw", "unit": "Hz", "kind": "instrument"}] + POWER
+    rows = []
+    f = np.linspace(3.996e9, 4.004e9, 401)
+    for i, (ifbw, p) in enumerate([(1000, -30), (1000, -20), (100, -30), (100, -20)]):   # a Lorentzian in power
+        y = 10 * np.log10(1e-4 + 1e-2 / (1 + (2 * (f - 4e9) / 7.4e5) ** 2)) + \
+            np.random.default_rng(i).normal(0, 0.05, f.size)
+        rows.append({"i": i, "vna.ifbw": ifbw, "vna.power": p, "vna.S21": y.tolist(),
+                     "vna.S21.axis": [float(f[0]), float(f[-1])]})
+    a = analyze_run(rows, axes, [S21], dict(DONE, points=4))
+    assert lead(a) and a["series"][-1].get("fit"), [(s["group"], s["kind"]) for s in a["series"]]
+    (chart,) = Collector(Path("."), None, lambda r: None, lambda: [], str)._charts(rows, {"axes": axes,
+                                                                                         "measures": [S21]}, {}, a)
+    assert [s.name for s in chart.series] == ["vna.S21", "fit"] and chart.caption, (chart.series, chart.caption)
+
+
+def test_accepting_a_reanalysis_of_a_run_analysed_before_replaces_its_rows_named_the_old_way(rt):
+    """Review (0.3.63): a nested sweep analysed before 0.3.63 kept its rows as 'vna.power = …'; accepting a
+    re-analysis kept them beside the new 'vna.ifbw = …, vna.power = …' rows, each row shown twice."""
+    from labharness import rundata
+    out, a = ran(rt, "plan: ifbw_power\nsetup: {vna.f_start: 3.996e9, vna.f_stop: 4.004e9, vna.points: 201, vna.rf: "
+                     "true}\nsweep:\n  vna.ifbw: {values: [1000, 100]}\n  vna.power: {values: [-30, -20]}\n"
+                     "measure: [vna.S21]\nafter: {vna.rf: false, vna.power: -90}\n")
+    run_id = re.match(r"run (\S+) ", out).group(1)
+    groups = [s["group"] for s in a["series"]]
+    assert len(set(groups)) == 4 and all(g.startswith("vna.ifbw = ") for g in groups), groups
+    old = dict(a, series=[dict(s, group=s["group"].split(", ")[-1]) for s in a["series"]])   # as 0.3.62 named them
+    rundata.set_analysis(rt._run_dir(run_id), old)
+    said = rt.analyze(run_id, column="vna.S21", accept=True)
+    assert "kept as the run's fit" in said, said
+    kept = [s["group"] for s in rundata.load(rt._run_dir(run_id)).analysis["series"]]
+    assert sorted(kept) == sorted(groups), kept
+
+
+def test_a_forced_models_rows_say_why_in_the_reports_tables_too():
+    """Review (0.3.63): only the chat's reply showed a [no fit] row's reason; once accepted, the reports' tables listed
+    such rows as bare '—' cells (and the portal as '— no fit' with its noise)."""
+    from labharness.reports.collect import results_tables
+    rows = power_rows([(-80, 5.0), (-70, 3.2), (-60, 1.5), (-50, 1.0), (-40, 0.5), (-30, 0.3), (-20, 0.15)], 1)
+    a = analyze_run(rows, POWER, [S21], dict(DONE, points=7), force="lorentzian")
+    failed = [s for s in a["series"] if s["kind"] == "no fit"]
+    (table,) = results_tables(a)
+    for s in failed:
+        row = next(r for r in table.rows if r[0].startswith(s["group"]))
+        assert row[0] == "%s (no fit: %s)" % (s["group"], s["why"]), row
+    one = analyze_run(rows[:1], POWER, [S21], dict(DONE, points=1), force="lorentzian")
+    (table,) = results_tables(one)
+    assert table.rows[0] == ["no fit", one["series"][0]["why"]] and table.numbers[0] is None, table.rows
+
+
+def test_the_portals_run_view_shows_why_a_row_has_no_fit(tmp_path):
+    """Review (0.3.63): the portal's run view listed a forced model's rows as 'vna.S21 · vna.power = -80 dBm — no fit'
+    with only its noise beside it."""
+    from test_bughunt3_webui import H, JS, _between, _node, _scope, needs_node  # noqa: F401
+    if needs_node.args[0]:
+        pytest.skip("node runs the page's own functions")
+    code = _between(JS, "  const KIND_LABEL = {", "  function rvFold(")
+    a = {"assessment": "x", "next": "y", "issues": ["z"], "series": [
+        {"y": "vna.S21", "group": "vna.power = -80 dBm", "kind": "no fit", "fit": None,
+         "why": "its noise (4.546 dB per point) puts spikes many times the power into a fit on 10^(dB/10)",
+         "results": [{"name": "noise (rms, point to point)", "value": "4.546 dB"}]}]}
+    out = _node(tmp_path, H + _scope(code, {"h": "h", "icon": "(() => h('i', {}))", "window": "({})"},
+                                     ["analysisBlock"])
+                + "console.log(JSON.stringify(k.analysisBlock(%s).table.textContent));" % json.dumps(a))
+    assert "no fit" in out and "puts spikes many times the power" in out, out
+
+
+def test_accepting_a_columns_fit_takes_its_own_never_a_later_fit_of_another_quantity(rt):
+    """Review (0.3.63): fit_run saturation of counter.rate, then of counter.rate / counter.reference (kept later);
+    analyze_run {column: counter.rate, model: saturation, accept: true} made the ratio's fit counter.rate's result. An
+    expression of the column in its own unit (Kenji's average, F182) is still taken."""
+    from labharness import datatools
+    out, a = ran(rt, SATURATION)
+    run_id = re.match(r"run (\S+) ", out).group(1)
+    datatools.fit_run(rt, run_id, "saturation", y="counter.rate", name="sat_rate")
+    # (the test lab's counter has no reference here: the ratio's fit is kept as fit_run keeps one, without a unit)
+    p = np.array([0, 0.2, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 14, 18])
+    ratio = fitting.fit(fitting.MODELS["saturation"](), p, 0.9 * p / (p + 2.0) + 1e-3 * np.cos(p), x_unit="mW")
+    fitting.store(rt._run_dir(run_id), "sat_ratio", ratio, {"model": "saturation", "x": "laser.power",
+                                                             "y": "counter.rate / counter.reference"})
+    said = rt.analyze(run_id, column="counter.rate", model="saturation")
+    assert "the fit kept as “sat_rate”" in said, said
+    # (named to come after them: fits kept in one second are in name order)
+    datatools.fit_run(rt, run_id, "saturation", y="(counter.rate + counter.rate) / 2", name="sat_scans_mean")
+    said = rt.analyze(run_id, column="counter.rate", model="saturation")
+    assert "the fit kept as “sat_scans_mean”" in said, said

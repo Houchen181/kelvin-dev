@@ -130,9 +130,10 @@ def test_repeats_are_a_curve_each_and_a_there_and_back_sweep_its_way_up_and_down
 
 def test_the_runs_one_fit_over_its_repeats_is_dark_in_the_pdf_and_every_repeat_keeps_its_line(rt):
     """Review: in the scan report's PDF the run's one fit, after its last repeat (or its way down), was drawn in that
-    curve's color, that curve lost its line, and the legend said 'fits' for one fit."""
+    curve's color, that curve lost its line, and the legend said 'fits' for one fit. (The way there and back is the
+    same Lorentzian line at 1.5 V as the repeats: its noise taken along each way, 0.3.63, it is no parabola.)"""
     for plan, names, model in ((REPEAT, ["repeat 1", "repeat 2", "repeat 3"], "lorentzian"),
-                               (BACK, ["up", "down"], "quadratic")):
+                               (BACK, ["up", "down"], "lorentzian")):
         (ch,) = [c for c in rt._collector().run(ran(rt, plan), []).charts if c.title == "lockin.X"]
         assert [s.name for s in ch.series if not s.fit] == names
         assert [s.fit for s in ch.series] == [False] * len(names) + [True]

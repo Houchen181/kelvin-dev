@@ -1079,6 +1079,8 @@
       const what = s.fit && s.fit.model === s.kind ? fitText : (KIND_LABEL[s.kind] || s.kind) + (fitText ? " (" + fitText + ")" : "");
       const title = s.y + (s.group ? " · " + s.group : "") + " — " + what;
       rows.push(h("tr", { class: "res-head" }, h("th", { colspan: "2" }, title)));
+      // a row a chosen model doesn't describe says why beside it, as the chat's reply does (a bare "no fit" said nothing)
+      if (s.why) rows.push(h("tr", { class: "res-why" }, h("td", { colspan: "2" }, s.why)));
       for (const r of s.results) rows.push(h("tr", {}, h("td", {}, r.name), h("td", {}, r.value)));
     }
     const table = rows.length ? h("div", { class: "results" }, h("table", {}, h("tbody", {}, ...rows))) : null;

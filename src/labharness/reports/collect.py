@@ -534,9 +534,10 @@ class Collector:
             xs = trace_x(last, m["key"], len(ys))
             series = [Series(m["key"], xs, ys)]
             # the drawn row's own fit, never the first row's (its line may have moved since): the analysis's last
-            # series of this trace, where it is that row's, by the same label the analysis gives it
-            label = "%s = %s" % (axes[-1]["key"], si(last.get(axes[-1]["key"]), axes[-1].get("unit", ""))) \
-                if axes and len(rows) > 1 else None
+            # series of this trace, where it is that row's, by the same label the analysis gives it (a nested sweep's
+            # by both its loops)
+            from ..analysis import trace_row_label
+            label = trace_row_label(rows, last, axes)[0] if axes and len(rows) > 1 else None
             own = [s for s in analysis.get("series") or [] if s.get("y") == m["key"]]
             fit = own[-1] if own and own[-1].get("group") == label and own[-1] in fits else None
             if fit:
@@ -1046,14 +1047,17 @@ def results_tables(analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] =
             why = "a %s against the clock" % ("curvature" if s.get("kind") == "quadratic" else "slope") \
                 if s.get("kind") in ("linear", "quadratic") and s.get("x") in clocks else \
                 SPREAD_WHY if spread_column(s["y"], keys) else ""
-            # a fit kept with the run that is its result (analyze_run with accept) warns where its numbers head
-            tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]],
+            # a fit kept with the run that is its result (analyze_run with accept) warns where its numbers head; a
+            # model asked for that doesn't describe it says why first (such a table heads nothing: not_a_headline)
+            why_not = [["no fit", str(s["why"])]] if s.get("why") else []
+            tables.append(Table(["Quantity", "Value"], why_not + [[r["name"], numbers.result(r)] for r in s["results"]],
                                 ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
                                 + (", the accepted fit" if s.get("accepted") else ""),
                                 r2=float(r2) if _numbers(r2) else None, key=s["y"], excluded=why,
                                 warnings=[str(w) for w in s.get("warnings") or [] if w],
-                                numbers=[_kept_number(r.get("num"), r.get("err"), str(r.get("unit") or ""), False)
-                                         if r.get("num") is not None else None for r in s["results"]],
+                                numbers=[None] * len(why_not) + [
+                                    _kept_number(r.get("num"), r.get("err"), str(r.get("unit") or ""), False)
+                                    if r.get("num") is not None else None for r in s["results"]],
                                 x=str(s.get("x") or "")))
             continue
         # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was
@@ -1071,7 +1075,10 @@ def results_tables(analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] =
             values = {column(r["name"]): (numbers.result(r) + ("" if r["name"] in names else " (%s)" % (
                 r["name"].split(" ", 2)[-1] if r["name"].startswith("change at ") else r["name"])))
                 for r in s["results"]}
-            rows.append([s.get("group") or ""] + [values.get(column(n), "—") for n in names])
+            label = str(s.get("group") or "")
+            if s.get("why"):   # a row a model asked for doesn't describe says why beside it (a bare "—" said nothing)
+                label = "%s (no fit: %s)" % (label, s["why"]) if label else "no fit: %s" % s["why"]
+            rows.append([label] + [values.get(column(n), "—") for n in names])
         if len(series) > MAX_GROUPS:   # said, never cut silently (Priya)
             rows.append(["… %d more (run.h5 has them)" % (len(series) - MAX_GROUPS)] + [""] * len(names))
         first = series[0]
