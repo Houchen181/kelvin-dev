@@ -162,6 +162,28 @@ def test_a_decline_reason_reaches_the_model_the_record_the_digest_and_the_eln_on
         rt.close_instruments(5)
 
 
+def test_a_reports_lab_log_reads_a_decline_once(tmp_path):
+    """Review of 0.3.63 (Hana F173/F262, Prof. Adeyemi F322 in report.pdf and the deck): a plan's card declined with a
+    reason, then approved when asked again, read twice in the report's lab log, the card's line and the plan's own
+    record of the no, each with who declined and the whole reason. The ELN reads it once."""
+    from labharness.agent.approval import WebApprover
+    rt = lab_runtime(tmp_path, WebApprover(timeout=20), user="Prof. Adeyemi")
+    why = "set the lock-in excitation first"
+    try:
+        t, _ = answering(rt, False, why)
+        assert rt.run(GATE).startswith("declined: plan gate_sweep not run")
+        t.join(10)
+        t, _ = answering(rt, True)
+        said = rt.run(GATE)
+        t.join(10)
+        log = rt._collector().report([run_id(said)]).log
+        declined = [text for _, text in log if why in text]
+        assert len(declined) == 1 and "declined by Prof. Adeyemi (portal)" in declined[0], log
+        assert any("approved by Prof. Adeyemi (portal)" in text for _, text in log), log
+    finally:
+        rt.close_instruments(5)
+
+
 def test_an_approval_reason_is_in_the_runs_provenance_and_its_eln_record(tmp_path):
     """Erik (F259: 'Goggles on' never reached the record) and Hana (Q184): a yes's reason is kept with the run."""
     from labharness.agent.approval import WebApprover

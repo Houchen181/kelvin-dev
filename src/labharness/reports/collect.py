@@ -884,6 +884,7 @@ class Collector:
                 continue
             windows.append(((t0 - timedelta(minutes=2)).isoformat(), meta["started"],
                             (t1 + timedelta(minutes=1)).isoformat() if t1 != datetime.max else "9999", part.plan))
+        kept: List[Dict[str, Any]] = []
         for e in events:
             kind, wall = e.get("type"), str(e.get("wall", ""))
             refused = refused_command(e)   # an interlock's refusal, as a refused plan (Adeyemi, 2026-12-22)
@@ -903,10 +904,16 @@ class Collector:
             if keep:
                 if kind == "run_start" and e.get("run") in uncounted:   # never "started, 1 points" (Okafor)
                     e = dict(e, points=None)
-                t, text = self._line(e)
-                if refused:
-                    text = "%s: %s" % (actor_text(e.get("by"), e.get("account")), text)
-                log.append((wall[5:10] + " " + t[:5] if len(days) > 1 else t, text))
+                kept.append(e)
+        # one line per decision, as every view of the record reads it (provenance.together): a declined card and its
+        # plan's own record of that no are one line, which says who declined and why (the report's log said both)
+        from ..provenance import together
+        for group in together(kept, steps=False):
+            e = group[0]
+            t, text = self._line(e)
+            if refused_command(e):
+                text = "%s: %s" % (actor_text(e.get("by"), e.get("account")), text)
+            log.append((str(e.get("wall", ""))[5:10] + " " + t[:5] if len(days) > 1 else t, text))
         return Report(title=title or "Experiment report", subtitle=subtitle,
                       created=datetime.now().strftime("%b %d %Y, %H:%M").replace(" 0", " "),
                       lab=lab_name, simulated=simulated, summary=[p.strip() for p in summary.split("\n\n") if p.strip()],
