@@ -901,9 +901,10 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         elif model == "step":   # a sharp, a middling and a broad start: a sharp one has no slope to follow
             xc, xs_, yc, ys_ = _scale(xd, yd)
             starts = _step_starts((xd - xc) / xs_, (yd - yc) / ys_)
-        elif model in PEAKS and xd.size >= 30:
-            # from the points, and from the curve smoothed: a noise spike is the largest excursion of a wide dip in
-            # heavy noise, and a start there fitted the spike (a pulsed ODMR dip wider than its window, Erik)
+        elif model in PEAKS and xd.size >= 30 and span < 10 * max(sigma, 1e-300):
+            # from the points, and from the curve smoothed, where the curve's whole range is within ten times its noise:
+            # a noise spike is then the largest excursion of a wide dip, and a start there fitted the spike (a pulsed
+            # ODMR dip wider than its window, Erik)
             data = 10 ** (yd / 10) if on_power else yd
             xc, xs_, yc, ys_ = _scale(xd, data)
             starts = [None, _guess(model, (xd - xc) / xs_,
@@ -911,7 +912,9 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
         else:
             starts = [None]
         best = None
-        for p0 in starts:
+        for i, p0 in enumerate(starts):
+            if i and model in PEAKS and best is not None and abs(best["values"][3]) >= 3 * max(step, 1e-300):
+                break   # the points' own start found a line wider than a spike: the smoothed one isn't needed
             f = fit(model, xd, yd, p0, deadline, on_power)
             if f and math.isfinite(f["r2"]) and (best is None or f["r2"] > best["r2"]):
                 best = f
@@ -1927,11 +1930,32 @@ def _half_power(np: Any, xs: Any, ys: Any, noise: float, c: float) -> Optional[T
             return x0, abs(x1 - x0), math.inf
         return x0 + (half - y0) / slope, (1.2533 * noise / math.sqrt(m)) / abs(slope), abs(slope)
     (left, el, sl), (right, er, sr) = cross(lo, lo - 1), cross(hi, hi + 1)
-    # the top's own error moves both points the same way, by it over each slope
-    shift = e_peak / sl + e_peak / sr if math.isfinite(sl) and math.isfinite(sr) else 0.0
     if right - left > (float(xs[-1]) - float(xs[0])) / 3:   # its wings not reached on both sides: no baseline
         return None
-    return right - left, math.sqrt(el * el + er * er + shift * shift)
+
+    def refine(at: float, err: float, slope: float) -> Tuple[float, float, float]:
+        """Where a straight line through the points within an eighth of the width around it crosses half: the
+        smoothed curve bends across its window, and its crossing came out a few % wide."""
+        near = np.abs(xs - at) <= (right - left) / 8
+        if int(near.sum()) < 5:
+            return at, err, slope
+        u = xs[near] - at
+        a = np.column_stack([np.ones(u.size), u])
+        coef, *_ = np.linalg.lstsq(a, ys[near], rcond=None)
+        rest = ys[near] - a @ coef
+        cov = np.linalg.pinv(a.T @ a) * max(float(rest @ rest) / max(1, u.size - 2), (noise * noise) / 4)
+        b0, b1 = float(coef[0]), float(coef[1])
+        if not b1 or not abs(b1) > 3 * math.sqrt(max(float(cov[1, 1]), 0.0)):
+            return at, err, slope
+        x = (half - b0) / b1
+        g = np.array([-1.0 / b1, -x / b1])   # d x / d (b0, b1)
+        return at + x, math.sqrt(max(float(g @ cov @ g), 0.0)), abs(b1)
+    (left, el, sl), (right, er, sr) = refine(left, el, sl), refine(right, er, sr)
+    # the top's own error moves both points the same way, by it over each slope; and a straight line through a curve
+    # that bends crosses it a little off: 1 % of the width is kept as error for that (the test lab's rows, 2 % apart)
+    shift = e_peak / sl + e_peak / sr if math.isfinite(sl) and math.isfinite(sr) else 0.0
+    width = right - left
+    return width, math.sqrt(el * el + er * er + shift * shift + (0.01 * width) ** 2)
 
 
 def _no_shape(out: Dict[str, Any], res: Callable[..., None], found: Tuple[float, ...],
