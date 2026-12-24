@@ -445,8 +445,11 @@ def test_f052_f111_f192_q193_a_kept_expression_fit_is_accepted_by_its_name_and_t
     assert res.headline.source == "accepted" and res.headline.name == "Isat", res.headline
     assert "“saturation_poisson” is the run's result" in res.next, res.next
     result = pdf_text(rt._run_dir(run) / "report.pdf").split("\nResult\n", 1)[1]
-    assert result.startswith("Accepted as the run's result: Isat") and "rises exponentially" in result.split(
-        "Before it was accepted")[1], result[:400]
+    # then the automatic analysis in its own words (since 0.3.63's analysis a saturation curve is told as one, not
+    # "rises exponentially"), however the page wraps them
+    auto = " ".join(R.of_run(rt._run_dir(run), rt.lab).assessment.split())
+    assert result.startswith("Accepted as the run's result: Isat") and auto[:40] in " ".join(result.split(
+        "Before it was accepted")[1].split()), result[:400]
 
 
 CW = """plan: cw_odmr_fine
@@ -478,7 +481,10 @@ def test_f040_f041_f086_q075_an_accepted_fit_rewrites_the_result_and_whats_next_
     step = re.search(r"\nnext: (.*)", out).group(1)
     res = R.of_run(rt._run_dir(cw), rt.lab)
     assert res.headline.source == "accepted" and res.next == step and res.next != auto.next, (res.next, auto.next)
-    assert res.told.startswith(re.search(r"assessment: (.*?)\. ", out).group(1)), res.told
+    # the accept's own words, its numbers rounded as every report rounds them (numbers.prose: "2.87005 ± 0.00022 GHz"
+    # in analyze_run's reply is 2.8701 ± 0.0002 GHz in the reports)
+    from labharness.reports import numbers
+    assert res.told.startswith(numbers.prose(re.search(r"assessment: (.*?)\. ", out).group(1))), res.told
     assert "Before it was accepted, the automatic analysis said: " in res.told
     scan = pdf_text(rt._run_dir(cw) / "report.pdf").split("\nResult\n", 1)[1]
     assert scan.startswith(res.told[:40]), scan[:300]
