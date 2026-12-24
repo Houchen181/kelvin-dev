@@ -2312,7 +2312,8 @@ class RunEngine:
         past = []   # a guard past its limit already: its first step would trip, as a single change's is refused
         for s in away if not stopped else []:
             try:
-                why_not = gate._guard_past(*self.lab.resolve(s.key))
+                inst, spec = self.lab.resolve(s.key)
+                why_not = gate._guard_past(inst, spec, target=spec.coerce(s.value))
             except Exception:
                 why_not = None
             if why_not and why_not not in past:
@@ -2402,21 +2403,28 @@ class RunEngine:
                      " (its steps toward safe, %s, run either way)" % toward if toward else "")]
         alarmed = set()
         end: Dict[str, Any] = {}
+        sets_off: List[str] = []   # a step that sets something off or goes back past a trip: a person's, as alone
         with gate.preapproved({}):   # each step as the sequence leaves the one before (an output puts its level back)
             for k, s in enumerate(away, 1):
                 inst, spec = self.lab.resolve(s.key)
                 target = spec.coerce(s.value)
-                try:
-                    current = end.get(s.key, gate._current(inst, spec))
-                    bits = [gate._describe_move(inst, spec, current, target)] + \
-                        gate._past_trip(spec, s.key, [target]) + gate._interlock_text(s.key) + \
-                        gate._held_lines(s.key, [target])
-                except Exception as e:
-                    bits = ["%s → %s (%s)" % (s.key, spec.show(target), str(e).splitlines()[0][:120] if str(e) else e)]
                 opened = gate.alarm_open(inst) if inst.name not in alarmed else None
                 if opened:
                     alarmed.add(inst.name)
-                    bits.append(opened)
+                try:   # its lines as the same change alone's card has them (gate._change_lines): the card once
+                    # dropped a guard and a lab watch a set point sets off (review of 0.3.63)
+                    current = end.get(s.key, gate._current(inst, spec))
+                    off = gate._sets_off(inst, spec, target, on=list(end))
+                    unsure = gate.unsure(inst)
+                    bits = gate._change_lines(inst, spec, current, target, off, opened, gate._outside_envelope(
+                        inst, spec, s.key, unsure or opened, target=target)) + (
+                        ["Kelvin isn't sure about %s: %s" % (inst.name, unsure)] if unsure else [])
+                    if off[3] or off[4]:
+                        sets_off.append(s.key)
+                except Exception as e:
+                    bits = ["%s → %s (%s)" % (s.key, spec.show(target), str(e).splitlines()[0][:120] if str(e) else e)]
+                    bits += [opened] if opened else []
+                    sets_off.append(s.key)
                 lines.append("%d. %s" % (k, "; ".join(bits)))
                 end[s.key] = target
                 if spec.is_drive and gate._asked is not None:
@@ -2429,7 +2437,10 @@ class RunEngine:
             gate.approver.requests.append(request)
             return "if a person approves its on_abort card"
         ok, said = False, []
-        if gate.auto and not gate.stopped_since_work():
+        if gate.auto and not gate.stopped_since_work() and sets_off:
+            request.items.append("Auto mode does not cover this: %s sets off what is listed above, which a person "
+                                 "approves" % ", ".join(sets_off))
+        elif gate.auto and not gate.stopped_since_work():
             ranges = {}
             for s in away:
                 spec = self.lab.resolve(s.key)[1]

@@ -1521,7 +1521,8 @@ class SafetyGate:
             if not problem and not toward and not whole_path:
                 # a guard past its limit already: its first step would trip, the level on the sample first; a plan is
                 # refused as the same single change is (Sam, F069, F147: a laser plan on a 30 K sample was approvable)
-                problem = self._guard_past(inst, spec, guard_seen)
+                problem = self._guard_past(inst, spec, guard_seen,
+                                           target=next((v for v in away if spec.distance(v) > 0), None))
                 if problem:
                     problem += ": bring it within the guard first"
             standing = self._standing.get(key)
@@ -1725,7 +1726,8 @@ class SafetyGate:
                     return self._done(Result(False, "stopped", key, value=current, message="%s stays %s (%s)"
                                              % (key, spec.show(current), self.stop_words())), "set", by)
                 direct = self._asked is None   # not a step of a run, whose card showed all this (and a step reads less)
-                problem = self._away_problem(inst, spec) or (self._guard_past(inst, spec) if direct else None) or \
+                problem = self._away_problem(inst, spec) or (self._guard_past(inst, spec, target=target) if direct
+                                                             else None) or \
                     self._fixed_range_problem(inst, spec, target) or stuck
                 if problem:
                     return self._done(Result(False, "refused", key, value=target, message="refused: " + problem), "set", by)
@@ -1735,33 +1737,24 @@ class SafetyGate:
                 # after the Stop, and a queued one ramped a gate to 8 V "(queue approval)"
                 stopped = self.stopped_since_work()
                 how = None if stopped else self._covered(inst, spec, target, envelope=not unsure)
-                dark = self._dark(inst, spec, target, wait) if direct or how is None else ""
-                tripped, acts = self.trips(key, [target], stops="this change" if wait else "") \
-                    if direct or how is None else ([], False)
-                applies, applied_trips = self._applies(inst, spec, target)
-                tripped = tripped + [t for t in applied_trips if t not in tripped]
-                again = self._past_trip(spec, key, [target]) if how is None else []
-                if how is None:   # the move (and whether it reaches the sample), what it sets off, what it undoes;
-                    # an output's own line says what it applies already (_describe_move): one "it applies" a card
-                    move = "; ".join([self._describe_move(inst, spec, current, target)] + ([dark] if dark else [])
-                                     + ([applies] if applies and not spec.enables else []))
+                if direct or how is None:   # what it does beyond its move: said on its card and with its result
+                    dark, applies, tripped, acts, again = self._sets_off(inst, spec, target, wait,
+                                                                         "this change" if wait else "")
+                else:   # a run's step its card covers: what it applies sets off, said with the result
+                    dark, acts, again = "", False, []
+                    applies, tripped = self._applies(inst, spec, target)
+                again = again if how is None else []
+                if how is None:   # the move (and whether it reaches the sample), what it sets off, what it undoes
                     opened = self.alarm_open(inst)
                     ok, why = self._auto_decision(inst, spec, target, unsure=unsure, stopped=stopped, undo=undo,
                                                   acts=acts, again=again, opened=opened)
                     title, first = self._asking(inst, undo)   # its interlock, read now: a card once said nothing of
                     # T_sample < 10 with the sample at 9.99 K, and the change was refused once it was answered. What a
                     # switch lets reach the sample, with its guards; a drive the lab holds on a stop (Sam, F142, F339)
-                    paced = self._paces_words(inst, spec, current, target)   # a rate: what it paces now (F338)
-                    request = ApprovalRequest(title, first + [move] + ([paced] if paced else []) + again
-                                              + self._excites(key, [target]) + self._reach_lines(inst, spec, target)
-                                              + (["%s is held where it is on a stop (safe_actions), not ramped back to "
-                                                  "safe" % key] if self.lab.config.safe_actions.get(key) == "hold"
-                                                 else [])
-                                              + self._interlock_text(key) + self._held_lines(key, [target])
-                                              + ([opened] if opened else [])
-                                              + self._outside_envelope(inst, spec, key, unsure or stopped or opened,
-                                                                       asks=not ok, target=target)
-                                              + tripped + ([undo] if undo else []))
+                    request = ApprovalRequest(title, first + self._change_lines(
+                        inst, spec, current, target, (dark, applies, tripped, acts, again), opened,
+                        self._outside_envelope(inst, spec, key, unsure or stopped or opened, asks=not ok,
+                                               target=target)) + ([undo] if undo else []))
                     pulses.illustrate(request, inst, {spec.name: target})   # a generator's timing, if it starts one
                     if unsure:
                         request.items.append("Kelvin isn't sure about %s: %s" % (inst.name, unsure))
@@ -2348,6 +2341,42 @@ class SafetyGate:
             out.append(line + ": should it fail, the monitor brings %s to safe" % lock.drive)
         return out
 
+    def _sets_off(self, inst: Instrument, spec: ParamSpec, target: Any, wait: bool = False, stops: str = "",
+                  on: Iterable[str] = ()) -> Tuple[str, str, List[str], bool, List[str]]:
+        """What a change away from safe does beyond its move, whichever path asks for it (a single change, a raw
+        chain's part, a stopped plan's on_abort card): (dark: its level won't reach the sample; applies: what a switch
+        going on applies; tripped: what it and what it applies set off, a guard or a lab watch (trips); acts: one of
+        those acts on something or stops the work; again: it goes back past where it tripped). on: drives away from
+        safe in the work, as trips takes them."""
+        key = "%s.%s" % (inst.name, spec.name)
+        dark = self._dark(inst, spec, target, wait)
+        tripped, acts = self.trips(key, [target], on, stops)
+        applies, applied_trips = self._applies(inst, spec, target)
+        tripped = tripped + [t for t in applied_trips if t not in tripped]
+        return dark, applies, tripped, acts, self._past_trip(spec, key, [target])
+
+    def _change_lines(self, inst: Instrument, spec: ParamSpec, current: Any, target: Any,
+                      off: Tuple[str, str, List[str], bool, List[str]], opened: Optional[str] = None,
+                      envelope: Iterable[str] = ()) -> List[str]:
+        """A change's lines on any card that asks a person for it: its move (and whether it reaches the sample, what a
+        switch applies), what a rate paces, a trip point it goes back past, the current an excitation drives, what a
+        switch lets reach the sample with its guards, the lab's hold on a stop, its interlocks and those its reading
+        feeds, an alarm nobody has said Got it to, why the envelope doesn't cover it, and what it sets off (off:
+        _sets_off's). One list for every path: a raw chain's card and a stopped plan's on_abort card each built their
+        own and dropped what the same change alone said (the shutter's light on the sample, the field's interlock, a
+        guard and a watch a set point sets off: review of 0.3.63)."""
+        key = "%s.%s" % (inst.name, spec.name)
+        dark, applies, tripped, _, again = off
+        move = "; ".join([self._describe_move(inst, spec, current, target)] + ([dark] if dark else [])
+                         + ([applies] if applies and not spec.enables else []))   # an output's own line says it
+        paced = self._paces_words(inst, spec, current, target)   # a rate: what it paces now (F338)
+        return [move] + ([paced] if paced else []) + list(again) + self._excites(key, [target]) \
+            + self._reach_lines(inst, spec, target) \
+            + (["%s is held where it is on a stop (safe_actions), not ramped back to safe" % key]
+               if self.lab.config.safe_actions.get(key) == "hold" else []) \
+            + self._interlock_text(key) + self._held_lines(key, [target]) + ([opened] if opened else []) \
+            + list(envelope) + list(tripped)
+
     def _tracking(self, inst: Instrument, spec: ParamSpec) -> float:
         """How far a set point's reading may sit from it once there: its card's tolerance (what its wait counts as
         there). A set point at a guard's or a watch's edge may read past it: a card put a 20 K guard's failure at the
@@ -2616,11 +2645,24 @@ class SafetyGate:
                                                   g.key, clip[1].show(clip[2])))
         return ("stops if " + " or ".join(parts) + "".join("; " + c for c in clipped)) if parts else ""
 
-    def _guard_past(self, inst: Instrument, spec: ParamSpec, seen: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    def _guard_past(self, inst: Instrument, spec: ParamSpec, seen: Optional[Dict[str, Any]] = None,
+                    target: Any = None) -> Optional[str]:
         """A guard whose reading is past its limit already: a move away from safe would trip at its first step, after
         the light or the level had reached the sample (a laser went up at 25 K under a 20 K guard), so it is refused
         before anything moves. A reading that can't be had is left to the ramp's own check. seen: the readings a card
-        took already (and keeps those it takes), asked once for the card."""
+        took already (and keeps those it takes), asked once for the card. target: a switch going there is judged by
+        the levels it lets reach the sample too (applied_levels): a shutter opened onto 20 mW with the sample at 30 K
+        under the laser's 20 K guard was approved, alone and in a plan, and the run tripped at its first point."""
+        if target is not None and spec.is_drive and spec.type in ("bool", "enum") and spec.distance(target) > 0:
+            try:
+                levels = self.applied_levels(inst, spec)[0]
+            except Exception:
+                levels = []
+            for dkey, dep, level in levels:
+                past = self._guard_past(inst, dep, seen) if level is not None and dep.distance(level) > 0 else None
+                if past:
+                    return "switching %s.%s %s lets %s %s reach the sample, and %s" % (
+                        inst.name, spec.name, spec.show(target), dkey, dep.show(level), past)
         for g in inst.guards(spec.name):
             try:
                 val = seen[g.key] if seen is not None and g.key in seen else self.lab.read(g.instr, g.param)
@@ -3699,11 +3741,12 @@ class SafetyGate:
                     return None
                 elif self._auto_decision(inst, spec, target, unsure=unsure, opened=opened)[0]:
                     return None   # auto mode's one decision, as the part alone would get it (_set)
-            bits = [self._describe_move(inst, spec, current, target)] + ([freezing] if freezing else []) \
-                + self._past_trip(spec, key, [target]) + self._interlock_text(key) + self._held_lines(key, [target]) \
-                + ([opened] if opened else []) + self._outside_envelope(inst, spec, key, unsure or opened) \
-                + self.trips(key, [target])[0] + (["Kelvin isn't sure about %s: %s" % (inst.name, unsure)]
-                                                   if unsure else [])
+            # the same change alone's lines (_change_lines): what a shutter lets reach the sample, with its guard and
+            # the field's interlock, once went unsaid on a chain's card (review of 0.3.63)
+            bits = self._change_lines(inst, spec, current, target, self._sets_off(inst, spec, target), opened,
+                                      self._outside_envelope(inst, spec, key, unsure or opened, target=target))
+            bits[1:1] = [freezing] if freezing else []
+            bits += ["Kelvin isn't sure about %s: %s" % (inst.name, unsure)] if unsure else []
             return "; ".join(bits), ("set", key, target)
         if any(len(a.send) == 1 and a.send[0].strip().lower() == cmd.strip().lower() for a in card.actions.values()) \
                 or any(r.match(cmd) is not None for r in card.reset):

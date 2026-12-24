@@ -424,6 +424,58 @@ def test_a_plan_whose_guard_reads_past_its_limit_is_refused_as_a_single_change_i
     assert lab.read("laser", "emission") is False
 
 
+def test_a_switch_that_lets_a_level_past_its_guard_reach_the_sample_is_refused(lab, make_engine):
+    """Review of 0.3.63 (F069, F147's class): only the moved drive's own guards were checked, so opening the shutter
+    onto 20 mW with the sample at 30 K under the laser's 20 K guard was asked and approved, alone or in a plan, and the
+    run tripped at its first point, the light on the sample first. A switch is judged by the levels it lets reach the
+    sample, as a single change and as a plan."""
+    engine, gate, approver = make_engine([True] * 4)
+    assert gate.set("laser", "emission", True).ok and gate.set("laser", "power", 20).ok
+    lab.instruments["tc"].backend.state.update(T_sample=30.0, setpoint=30.0, heater_range="high")
+    asked = len(approver.requests)
+    r = gate.set("laser", "shutter", True)
+    assert r.action == "refused" and len(approver.requests) == asked, r.message
+    assert "switching laser.shutter open lets laser.power 20 mW reach the sample, and laser.power: its guard needs " \
+           "|tc.T_sample| ≤ 20 K, and it reads 30 K now" in r.message, r.message
+    report = engine.run({"plan": "look", "setup": {"laser.shutter": "open"}, "time": {"every": 1, "points": 3},
+                         "measure": ["laser.P_detected"]})
+    assert report.status == "refused" and len(approver.requests) == asked, report.message
+    assert "lets laser.power 20 mW reach the sample" in report.message, report.message
+    assert lab.read("laser", "shutter") is False
+
+
+def test_the_on_abort_card_says_what_each_step_sets_off_as_its_own_card_did(lab, make_engine):
+    """Review of the one card: it built each step's line itself and dropped what the step's own card had said: a set
+    point that fails another drive's guard and sets off a lab watch (tc.setpoint 30 K with the laser at 2 mW). A step's
+    lines are a single change's (gate._change_lines), and auto mode leaves such a card to a person."""
+    engine, gate, approver = make_engine([True] * 4 + [False])
+    assert gate.set("tc", "heater_range", "low").ok
+    assert gate.set("laser", "emission", True).ok and gate.set("laser", "power", 2).ok
+    engine.run(dict(GATE, on_abort={"tc.setpoint": 30}))
+    card = approver.requests[-1]
+    assert card.title.endswith("its on_abort asks: run its whole sequence?"), card.title
+    step = next(i for i in card.items if i.startswith("1. "))
+    assert "laser.power's guard (|tc.T_sample| ≤ 20 K) fails while laser.power is 2 mW" in step, step
+    assert "the lab watch on tc.T_sample (above 20 K) sets laser.emission off" in step, step
+
+
+def test_a_raw_chains_part_says_what_it_lets_reach_the_sample_as_the_single_change_does(lab, make_gate):
+    """Review of 0.3.63 (F142's class on a chain): the chain's card said only "'SHUT OPEN': laser.shutter closed →
+    open" with the laser at 2 mW and the field at 1 T, where the same change alone says what reaches the sample, its
+    guard and the field's interlock. A chain's part has the single change's lines (gate._change_lines)."""
+    gate, approver = make_gate([True] * 8)
+    assert gate.set("magnet", "rate", 0.5).ok and gate.set("magnet", "B", 1.0).ok
+    assert gate.set("laser", "emission", True).ok and gate.set("laser", "power", 2).ok
+    asked = len(approver.requests)
+    gate.raw("laser", "SHUT OPEN;SYST:BEEP")
+    chain = str(approver.requests[asked])
+    assert chain.startswith("Send this chain to laser?"), chain
+    for said in ("laser.emission is on, so laser.power 2 mW reaches the sample",
+                 "laser.power: stops if |tc.T_sample| > 20 K",
+                 "magnet.B is 1 T, and its interlock needs tc.T_sample < 10"):
+        assert said in chain, chain
+
+
 def test_a_card_says_first_that_its_foresight_sees_the_run_stopped(lab, make_engine):
     """Erik (F090, Y032, Q087): 'laser.power's guard ... fails' and 'the lab watch ... stops the run' sat at items 7-8
     of 12. What its foresight sees ending the run comes first, and its title says so."""
