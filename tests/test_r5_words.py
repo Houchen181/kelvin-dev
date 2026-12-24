@@ -32,6 +32,11 @@ NAMES = [line.split()[0] for line in VIRTUAL]   # the simulated lab's instrument
 PIN = "safety.md › Safety › The rules › The lab owner's PIN"
 ROLES = "safety.md › Safety › The rules › Lab roles"
 WIDEN = "safety.md › Safety › In short › Who may widen the lab"
+# merged with 0.3.63's runs and lock: what a lab watch stops (stop_run: uses, drives) answers "my run is stopped by the
+# watch: who changes it, and how?" with the how, and names who (the owner's PIN); a saturation curve, the analysis'
+# own passage, says fit_run's `saturation` model too
+WATCH_SCOPE = "safety.md › Safety › Watches and notifications"
+SATURATION = "data.md › Plans, data and reports › Plans"
 
 
 def runtime(tmp_path, answers=None):
@@ -263,7 +268,8 @@ JOURNEYS = {
         (PIN, WIDEN, ROLES), ["PIN"]),
     "Lucas, saturation (F113)": (
         "How do I measure a saturation curve of the NV counts against laser power?",
-        ("data.md › Plans, data and reports › Your data › Fits, figures, files and Python › Fits",), ["`saturation`"]),
+        ("data.md › Plans, data and reports › Your data › Fits, figures, files and Python › Fits", SATURATION),
+        ["`saturation`"]),
     "Kenji, laser limit (F275)": (
         "I am an operator; can I raise the laser power limit from 50 mW to 80 mW, or who has to do it?",
         (PIN, WIDEN, ROLES), ["PIN"]),
@@ -281,7 +287,7 @@ JOURNEYS = {
         ("data.md › Plans, data and reports › Your data › Fits, figures, files and Python › Fits",), ["F/m²"]),
     "Prof. Haines, who changes a watch (F140, F218, Y087)": (
         "The lab watch on tc.T_sample above 20 K stops my run. I need to measure up to 40 K with the laser off. Who "
-        "can change or suspend that watch, and how?", (PIN, ROLES), ["PIN"]),
+        "can change or suspend that watch, and how?", (PIN, ROLES, WATCH_SCOPE), ["PIN"]),
     "Prof. Haines, signal / noise (Q223)": (
         "How is the signal / noise in a peak fit result defined? What is the noise?",
         ("data.md › Plans, data and reports › Plans",), ["second differences"]),
@@ -295,7 +301,7 @@ JOURNEYS = {
          "quickstart.md › Quick starts › Your own Python scripts"), ["from kelvin import lab"]),
     "Erik, who changes a lab watch (F251, Q082)": (
         "The lab watch switches the laser off above 20 K. I want to do ODMR at 25 K. Who can change a lab watch from "
-        "the lab config, and where?", (PIN, ROLES), ["watches"]),
+        "the lab config, and where?", (PIN, ROLES, WATCH_SCOPE), ["watches"]),
     "Prof. Adeyemi, can a student widen (F319, Q062)": (
         "Can a student widen the gate voltage limit, or lift the protection on a mounted device? What does it take?",
         (ROLES, PIN, WIDEN), ["trainee"]),
