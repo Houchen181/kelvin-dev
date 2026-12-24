@@ -143,8 +143,12 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-NO_FOLDER = ("this lab has no scripts folder: a person adds them in Settings (Instruments → Your lab's scripts → Add "
-             "folder…) or Set up, and Kelvin runs only the scripts in them, or those they import in the Runs panel")
+# how a person adds one of the lab's scripts folders, in the app's words: a runtime says it as its Kelvin adds one in
+# their place (LabRuntime._no_folder: kelvin-mcp has no Settings)
+SCRIPTS_ADDED = ("a person adds one in Settings (Instruments → Your lab's scripts → Add folder…) or Set up, or "
+                 "add_scripts_folder asks a person for one on a card")
+NO_FOLDER = ("this lab has no scripts folder: %s; Kelvin runs only the scripts in them, or those they import in the "
+             "Runs panel" % SCRIPTS_ADDED)
 
 
 def _identifier(name: str) -> bool:
@@ -428,8 +432,8 @@ def locate_module(name: str, folders: Sequence[Any]) -> Tuple[Path, str, Path]:
 
 # python -m runs a package from the folder above it, which must be one of the lab's scripts folders too
 _ABOVE = ("%s's package is the scripts folder %s itself: python -m runs it from the folder above, %s, which is not one "
-          "of the lab's scripts folders, and Kelvin runs nothing from outside them. A person adds that folder in "
-          "Settings (Instruments → Your lab's scripts → Add folder…), and it runs from there")
+          "of the lab's scripts folders, and Kelvin runs nothing from outside them. As one of them, that folder runs "
+          "it: " + SCRIPTS_ADDED.replace("%", "%%"))
 
 
 def package_asked(path: Any, folders: Sequence[Any]) -> Optional[Tuple[Path, str, Path]]:
@@ -1985,9 +1989,33 @@ class Prepared:
                              % (key, why))
                 continue
             values[key] = every
-            whole[key] = ("anywhere within its limits, since it is %s and no setting of the script gives its range "
-                          "(drives narrows it)" if spec.numeric else "since it is %s") % why
+            # the values its code does set, said first: a card said only "1 nA … 100 µA, anywhere within its limits"
+            # of a compliance the script sets to 1 µA, and then "set to 1 nA by the run" (Alex, F038)
+            known = [v for v in self.found.drives.get(key, []) if spec.numeric and _number(v)
+                     and spec.distance(v) > 0]   # a level, not the way back to safe
+            sets = "its code sets %s; " % ", ".join(spec.show(v) for v in sorted(set(known))[:4]) if known else ""
+            whole[key] = (sets + ("anywhere within its limits besides" if sets else "anywhere within its limits") +
+                          ", since it is %s and no setting of the script gives its range (drives narrows it)"
+                          if spec.numeric else "since it is %s") % why
         return values, whole, lines
+
+    def set_values(self, lab: Any) -> Dict[str, List[Any]]:
+        """The values this run's own code and settings set on each drive, as far as they can be read: those its code
+        names, those the agent's drives give, and those its own settings give (suggested_range) where the read can't
+        tell; never the whole limits a card asks for when nothing tells, nor a drive's safe value. What a card states
+        as set "by the run" comes from these: a compliance the script sets to 1 µA was said "set to 1 nA by the run",
+        the bottom of its limits (Alex, F038/Y063)."""
+        out: Dict[str, List[Any]] = {k: [v for v in vals if v is not None] for k, vals in self.found.drives.items()}
+        for key, vals in self.declared.items():
+            out[key] = list(vals)
+        for key in self.found.open:
+            if key in self.declared:
+                continue
+            spec = lab.resolve(key)[1]
+            told = suggested_range(lab, self, key, safe=False) if spec.numeric else None
+            if told is not None:
+                out[key] = told[0]
+        return {k: v for k, v in out.items() if v}
 
 
 def as_kept(prep: Prepared) -> Prepared:
@@ -2349,6 +2377,29 @@ def own_script(prep: Prepared) -> Own:
     return own
 
 
+COMMAND_TITLE = 80   # the most of a program's command line a card's title shows
+
+
+def command_title(line: str) -> str:
+    """A program's command line as a card's title shows it: its program by name and its first line, at most
+    COMMAND_TITLE characters, "…" for the rest (the card's items show it whole). A child's -c code once filled a
+    title, every newline in it (Alex, F167)."""
+    text = str(line or "").strip()
+    first, _, rest = text.partition("\n")
+    if first.startswith('"') and '"' in first[1:]:   # a quoted program, spaces in its path
+        prog, _, after = first[1:].partition('"')
+        sep, args = (" ", after.strip()) if after.strip() else ("", "")
+    else:
+        prog, sep, args = first.partition(" ")
+    name = re.split(r"[\\/]", prog)[-1] or prog
+    short = (name + sep + args).rstrip()
+    if len(short) > COMMAND_TITLE:
+        short = short[:COMMAND_TITLE].rsplit(" ", 1)[0].rstrip(" ,;:") + " …"
+    elif rest:
+        short += " …"
+    return short
+
+
 def _block(text: str, path: Path) -> str:
     """Code as one item of a card, which the portal shows as it is written (a <pre>, its indentation kept): whole, up
     to CARD_CODE_CHARS."""
@@ -2488,13 +2539,13 @@ def _named_for(name: str, param: str) -> Optional[bool]:
     return True if len(level) == len(parts) else None
 
 
-def suggested_range(lab: Any, prep: Prepared, key: str) -> Optional[Tuple[List[Any], str]]:
+def suggested_range(lab: Any, prep: Prepared, key: str, safe: bool = True) -> Optional[Tuple[List[Any], str]]:
     """For a drive whose values the read of a script can't tell: the values its own settings give, as this run has
-    them (its params set), with what the read did find and the drive's safe value, and those settings in words
-    ("setting VMAX = 2.0 (top of the sweep, V)"); None when none does. A setting counts when its name is the drive's
-    level (VMAX for smu.V) or, failing any such, when its comment gives the drive's unit (VMIN_MV = -500  # mV). The
-    range is only what the card asks for: anything beyond asks again as the script sets it, so a narrow guess costs a
-    question, never a value nobody saw."""
+    them (its params set), with what the read did find and the drive's safe value (safe: False, without it: what the
+    script itself sets, Prepared.set_values), and those settings in words ("setting VMAX = 2.0 (top of the sweep,
+    V)"); None when none does. A setting counts when its name is the drive's level (VMAX for smu.V) or, failing any
+    such, when its comment gives the drive's unit (VMIN_MV = -500  # mV). The range is only what the card asks for:
+    anything beyond asks again as the script sets it, so a narrow guess costs a question, never a value nobody saw."""
     _, spec = lab.resolve(key)
     try:
         found = parameters(prep.source)
@@ -2520,7 +2571,7 @@ def suggested_range(lab: Any, prep: Prepared, key: str) -> Optional[Tuple[List[A
     for p, scale in named:
         values += [v * scale for v in numbers(p.value)]
     values += [v for v in prep.found.drives.get(key, []) if _number(v)]
-    if spec.safe is not None and _number(spec.safe):
+    if safe and spec.safe is not None and _number(spec.safe):
         values.append(spec.safe)
     said = " and ".join("%s = %r%s" % (p.name, p.value, " (%s)" % p.note if p.note else "") for p, _ in named[:3])
     return values, "setting%s %s" % ("s" if len(named) > 1 else "", said)
@@ -2563,7 +2614,9 @@ def approval(gate: SafetyGate, prep: Prepared, whole_path: bool = False
     the drive is now (gate.plan_approval)."""
     lab = gate.lab
     values, whole, open_lines = prep.drive_values(lab)
-    items, grants, problems = gate.plan_approval(values, noun="the script", whole_path=whole_path)
+    # what the run sets "by the run", for its guard's words: only what its code and settings set (set_values)
+    items, grants, problems = gate.plan_approval(values, noun="the script", whole_path=whole_path,
+                                                 sets=prep.set_values(lab))
     found = prep.found
     for k, item in enumerate(items):   # "smu.V: now 0 V, the script uses -5 … 5 V, anywhere within its limits, …"
         key = item.partition(":")[0]
@@ -2588,6 +2641,9 @@ def approval(gate: SafetyGate, prep: Prepared, whole_path: bool = False
     if prep.args:
         head += "; arguments: " + " ".join(prep.args)
     lines = [head] + kelvin_wrote(prep)
+    if not whole_path and prep.sha256:   # what runs, to check against run_provenance (the queue's card says its own)
+        lines.insert(1, "%s's sha256: %s… (run_provenance keeps it whole)" % (
+            "The text it ran then" if prep.version else "Its file", prep.sha256[:16]))
     opened = {n: a for n, a in found.instruments.items() if n not in found.named}
     if opened:
         lines.append("It opens %s" % ", ".join("%s (%s)" % (n, a) for n, a in opened.items()))
@@ -3819,11 +3875,13 @@ class ScriptRun:
             return {}
         if self.auto:
             raise _Refuse(FENCE_REFUSED % ("starting %s" % line))
-        request = ApprovalRequest("Let %s start %s?" % (self.prep.name, line), [
+        short = command_title(line)
+        request = ApprovalRequest("Let %s start %s?" % (self.prep.name, short), [
             "%s starts %s: %s, so what it sends to the lab's instruments skips the safety gate, and Kelvin can't check "
-            "it" % (self.prep.name, line, why or "it doesn't load Kelvin's stand-in")])
+            "it" % (self.prep.name, short, why or "it doesn't load Kelvin's stand-in")] + (
+            ["Its whole command line:", _block(line, self.prep.path)] if short != line else []))
         if not self._ask(request):
-            raise _Refuse("declined: %s may not start %s%s" % (self.prep.name, line,
+            raise _Refuse("declined: %s may not start %s%s" % (self.prep.name, short,
                                                                " (%s)" % request.note if request.note else ""))
         self.allowed.add(line)
         self.passed.append(line)

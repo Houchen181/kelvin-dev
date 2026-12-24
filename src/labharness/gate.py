@@ -760,6 +760,18 @@ def _number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def held_levels(spec: Optional[ParamSpec], values: Iterable[Any]) -> List[float]:
+    """The levels a run holds a setting at, of the values it sets it to (a plan's, a script's): its numbers, less its
+    way back to safe when it sets any other. A compliance set to 1 µA for a sweep and back to its safe 1 nA after (a
+    script's finally, a plan's after) was said "set to 1 nA by the run, holds smu.I there" (review of 0.3.63); one it
+    sets only to its safe value is held there, and said so."""
+    levels = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if spec is None:
+        return levels
+    away = [v for v in levels if spec.distance(v) > 0]
+    return away or levels
+
+
 # how a request Kelvin would approve itself says, among its items, why a person answers it instead (auto_simple)
 NOT_ITSELF = "Not approved by Kelvin itself: "
 _UNSET = object()   # an argument its caller hasn't worked out (_auto_decision works it out itself)
@@ -1637,7 +1649,8 @@ class SafetyGate:
     def plan_approval(self, drive_values: Dict[str, List[Any]], forecast: Any = None, asking: bool = False,
                       whole_path: bool = False, later: Iterable[str] = (), noun: str = "plan",
                       ends: Optional[Dict[str, Any]] = None, fixed: Optional[Dict[str, str]] = None,
-                      driven: Optional[Iterable[str]] = None) -> Tuple[List[str], Dict[str, Allowed], List[str]]:
+                      driven: Optional[Iterable[str]] = None, sets: Optional[Dict[str, List[Any]]] = None
+                      ) -> Tuple[List[str], Dict[str, Allowed], List[str]]:
         """For a plan's drive targets: lines to show the human, the ranges to grant, and refusals. forecast: the run
         walked through (forecast.py), for a card that shows every drive it changes, toward safe or inside the envelope
         too, with the rate an instrument moves each at; and that covers a draft card's settings in the plan, which
@@ -1653,7 +1666,9 @@ class SafetyGate:
         fixed: drives whose interlock fails now but the plan's own setup makes hold before they move (engine.
         setup_fixes: {drive: what does it}), checked again as they move, as a queue's later; a refusal says the
         fix (Tomás, F151; Haines, F331). driven: the instruments the plan drives (RunEngine.driven), for what a lab
-        watch scoped to the runs that drive some stops; else those these values drive away from safe."""
+        watch scoped to the runs that drive some stops; else those these values drive away from safe. sets: the
+        values the run itself sets, where they differ from those approved (a script's: its approval may span a drive's
+        limits it doesn't set), for what a guard's words say is "set by the run" (_guard_text); None: drive_values."""
         lines: List[Tuple[bool, str]] = []   # (a person approves it, the line)
         grants: Dict[str, Allowed] = {}
         problems: List[str] = []
@@ -1746,7 +1761,8 @@ class SafetyGate:
                 continue
             grants[key] = Allowed.of(spec, values)
             bits = shown(inst, spec, current, values) + ([freeze] if freeze else [])
-            g = self._guard_text(inst, spec, now=forecast is not None, sets=drive_values, seen=guard_seen)
+            g = self._guard_text(inst, spec, now=forecast is not None, sets=drive_values if sets is None else sets,
+                                 seen=guard_seen)
             if g:
                 bits.append(g)
             bits += self._past_trip(spec, key, away) + self._excites(key, away)
@@ -2895,11 +2911,11 @@ class SafetyGate:
                 if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
                     notes.append("now %s%s" % (gspec.show(val), ", past it" if abs(val) > g.max_abs else ""))
             parts.append("%s (%s)" % (text, ", ".join(notes)))   # never "; ", which parts a card's line
-            if now or sets:
-                levels = [v for v in (sets or {}).get(lkey, []) if isinstance(v, (int, float))
-                          and not isinstance(v, bool)]
-                # held at the guard only where every level the run sets holds it there: the lowest of them once said
-                # "set to 1 nA by the run" of a script that sets 1 µA (Alex, W048)
+            if now or sets is not None:   # a run's card: {} when it sets nothing Kelvin can read (a script's)
+                levels = held_levels(lspec, (sets or {}).get(lkey, []))
+                # held at the guard only where every level the run holds it at holds it there (its way back to safe
+                # aside: held_levels): the lowest of them once said "set to 1 nA by the run" of a script that sets
+                # 1 µA (Alex, W048)
                 clip = None if levels and not all(self._clip_limit(inst, spec, g, v) for v in levels) else \
                     self._clip_limit(inst, spec, g, min(levels) if levels else None)
                 if clip is not None:

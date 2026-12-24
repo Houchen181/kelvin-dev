@@ -99,7 +99,7 @@ def test_a_saved_queue_keeps_the_mark_when_it_is_loaded_again(runtime):
     rt.gate.note_outside("a web page")
     rt.queue_add(EDITED, note="after")
     assert [i.outside for i in rt.queue.items] == [None, "a web page"]
-    assert rt.queue_save("night") == "saved the queue as night.yaml"
+    assert rt.queue_save("night") == "saved 2 items as night.yaml: #1 clean, #2 edited"
     rt.queue_change("remove", "2")
     rt.queue_change("remove", "1")
     read_long_ago(rt)
@@ -197,14 +197,18 @@ def test_an_agent_over_mcp_neither_names_rewrites_nor_saves_an_incognito_chats_i
     assert edited.startswith("not changed: #1 is an item of unshared work") and params.startswith("not changed")
     item = rt.queue.items[0]
     assert item.name == "secretzebra" and item.chat == "c-incog" and item.incognito
-    assert saved == "saved the queue as mine.yaml (2 items of unshared work left out)"
+    # every item of the sequence, the skipped one too (0.3.63: a template keeps them all, Hana's F044); the unshared
+    # ones counted, never named
+    assert saved == "saved 1 item as mine.yaml: #4 clean; left out: 3 items of unshared work (another project's or " \
+                    "chat's)", saved
     text = (rt.data_dir / "queues" / "mine.yaml").read_text(encoding="utf-8")
     assert "secret" not in text and "plan: clean" in text
     assert [i.name for i in rt.queue.items][-1] == "clean" and len(rt.queue.items) == 5
     with rt.viewing(INCOGNITO):   # its own chat still sees, changes and keeps them
         assert rt.queue_change("duplicate", "1") == "duplicated secretzebra as #2"
         assert rt.queue_edit("1", SECRET.replace("0.2", "0.1")).startswith("changed secretzebra")
-        assert rt.queue_save("its own") == "saved the queue as its own.yaml"
+        mine = rt.queue_save("its own")
+        assert mine.startswith("saved 6 items as its own.yaml: #1 secretzebra") and "left out" not in mine, mine
     assert "secretzebra" in (rt.data_dir / "queues" / "its own.yaml").read_text(encoding="utf-8")
 
 

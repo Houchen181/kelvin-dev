@@ -215,7 +215,8 @@ def test_an_experiments_view_says_its_versions_actions_and_checks(rt_kept):
 def test_a_new_experiment_an_agent_writes_itself_is_checked_and_saved_as_a_draft(rt_keysight):
     said = rt_keysight.save_experiment("iv-two", GOOD, notes=NOTES_K, vi=str(VI))
     assert re.search(r"draft d[0-9]{8}", said) and "keep_experiment" in said, said
-    assert rt_keysight.save_experiment("iv-two", GOOD).startswith("not saved")    # no VI to check it against
+    # no VI: one written by hand, checked by the same rules against no VI (0.3.63, Aisha F162: it was refused)
+    assert re.search(r"draft d[0-9]{8}", rt_keysight.save_experiment("iv-three", GOOD))
 
 
 def test_without_a_model_translate_vi_says_how_an_agent_does_it_itself(rt_keysight):

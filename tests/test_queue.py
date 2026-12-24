@@ -125,7 +125,7 @@ def test_queues_are_saved_and_loaded(tmp_path):
     rt = runtime(tmp_path, [])
     rt.queue_add(SWEEP, note="first")
     rt.queue_add(STEP)
-    assert rt.queue_save("overnight") == "saved the queue as overnight.yaml"
+    assert rt.queue_save("overnight") == "saved 2 items as overnight.yaml: #1 gate_sweep, #2 field to 0.5 T"
     rt.queue_change("clear")
     rt.queue_change("remove", "1")
     rt.queue_change("remove", "1")

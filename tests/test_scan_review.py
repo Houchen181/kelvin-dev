@@ -178,8 +178,10 @@ def test_the_scripts_card_says_when_its_file_changed_since_its_last_run(tmp_path
     assert not any("changed since" in line for line in rt.gate.approver.requests[0].items)
     script.write_text(script.read_text(encoding="utf-8").replace("version one", "version two"), encoding="utf-8")
     assert "done" in rt.run_script("sweep.py")
-    assert rt.gate.approver.requests[1].items[1] == \
-        "sweep.py has changed since its last run (%s): what runs is the file as it is now" % first
+    items = rt.gate.approver.requests[1].items
+    assert items[1] == \
+        "sweep.py has changed since its last run (%s): what runs is the file as it is now; what changed:" % first
+    assert '-print("version one")\n+print("version two")' in items[2]   # the diff against that run's own text
     rt.queue_add("script: sweep.py")                                  # unchanged since that run: nothing to say
     rt.queue_start()
     finish(rt)
@@ -265,12 +267,14 @@ def test_run_again_while_the_queue_pauses_keeps_the_pause(tmp_path):
     rt.queue.state = "pausing"                                        # finishing its item, then pausing
     out = rt.queue_run_now(["step: now\nwait: 1"])
     now, later = rt.queue.items
-    assert now.name == "now" and now.then_pause and not later.then_pause
-    assert "start it again to run it, and it pauses after it" in out["message"]
+    # a Run's mark (alone), never then_pause, a person's Pause after (W005)
+    assert now.name == "now" and now.alone and not now.then_pause and not later.alone
+    assert "start it again to run it on its own" in out["message"]
     rt.queue.state = "paused"
     rt.queue_start()
     finish(rt)
     assert now.status == "done" and later.status == "waiting" and rt.queue.state == "paused"
+    assert "which you ran with Run" in rt.queue.reason and "as asked" not in rt.queue.reason
 
 
 # ------------------------------------------------------------------ 6: a failed restore holds its run back

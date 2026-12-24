@@ -731,10 +731,20 @@ def build_server(rt: LabRuntime) -> MCPServer:
                         vi: str = "") -> str:
         """Save an experiment you wrote or changed, checked as a translation is (refused while anything blocks): a
         new version of one of the lab's experiments (name), edited from its latest, which a person approves at its
-        first run, with what changed; or, for a new name, a draft keep_experiment asks a person to keep (vi: the VI
-        it translates, to check it against; notes: {inputs, not_translated, columns, mappings} as a translation
-        gives them)."""
+        first run, with what changed; or, for a new name, a draft keep_experiment asks a person to keep. vi: the VI
+        it translates, to check it against (notes: {inputs, not_translated, columns, mappings} as a translation gives
+        them); without vi, an experiment written by hand, checked by the same rules but against no VI (its imports,
+        kelvin.lab only, every key written out) and rehearsed on the simulated lab."""
         return rt.save_experiment(name, source, note, notes, vi)
+
+    @server.tool(annotations=ACT, structured_output=False)
+    @cancellable
+    def add_scripts_folder(folder: str) -> str:
+        """Ask a person to add a folder (its full path) to the lab's scripts folders, where run_script and the queue
+        run the lab's own scripts: one card on the approval page says what is in it; where the lab owner's PIN is set,
+        the yes takes it (the owner's, once). Nothing runs then: each run of one of its scripts still asks a person.
+        Use it when run_script or save_script says the lab has no scripts folder, or the person names one."""
+        return rt.add_scripts_folder(folder, by="agent")
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
@@ -1316,9 +1326,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
-    def queue_save(name: str) -> str:
-        """Keep the waiting items as a named queue, to load again later (queue_load)."""
-        return rt.queue_save(name)
+    def queue_save(name: str, items: Optional[List[Union[int, str]]] = None) -> str:
+        """Keep the sequence as a named queue, to load again later (queue_load): every item in order, whatever it is
+        doing (running, done or waiting), or only items (their numbers or ids). Its answer names each item saved and
+        each left out. A name takes letters, digits, spaces and . _ - + , ( ). It never waits for the lab or a card."""
+        return rt.queue_save(name, items)
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
@@ -1879,6 +1891,37 @@ def build_server(rt: LabRuntime) -> MCPServer:
     return server
 
 
+def lab_scripts(runtime: LabRuntime, named: List[str], settings: Any, python: str = "") -> List[str]:
+    """kelvin-mcp's scripts folders: those --scripts names (folded as Settings folds them: one twice kept once, one in
+    another left out), else the lab's own as the Kelvin app keeps them (Settings): with none named it once ran none,
+    though the app named the lab's (Alex, Y069). A folder a person approves on add_scripts_folder's card is kept for
+    this server and in those settings, for its next start and the app's. Each named folder is checked by Settings' one
+    rule (folder_problem): one it wouldn't take (C:\\, the home folder, Kelvin's own) is left out, saying why. What
+    was folded or left out, in words."""
+    from ..web.settings import fold_folders, folder_problem
+    own = runtime.kelvin_folders()
+    problems = [(f, folder_problem(f, own)) for f in named]
+    left = ["%s left out: %s" % (f, why) for f, why in problems if why]
+    folders, folded = fold_folders([f for f, why in problems if not why])
+    if not named:
+        folders, _ = fold_folders(settings.lab_scripts or [])
+
+    def keep(folder: str) -> Tuple[List[str], List[str]]:
+        kept, said = fold_folders(folders + [folder])
+        folders[:] = kept
+        try:
+            settings.add_lab_scripts(folder, own=own)
+        except (OSError, ValueError) as e:
+            said = list(said) + ["not kept for the next start: %s" % e]
+        return list(folders), list(said)
+    runtime.scripts_folders = lambda: list(folders)
+    runtime.scripts_python = lambda: python or settings.lab_scripts_python
+    runtime.keep_scripts_folder = keep
+    runtime.scripts_added = ("a person starts kelvin-mcp with --scripts <folder> (again for each other one), or "
+                             "add_scripts_folder asks a person for one on the approval page")
+    return left + list(folded)
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m labharness.agent", description=__doc__.splitlines()[0])
     ap.add_argument("--data-dir", help="event log and run folders (default: ~/Kelvin/agents, so no one's own folder)")
@@ -1907,7 +1950,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     except (OSError, ValueError, AttributeError):
         off = False
     collection = None if off else Collection(home)
-    from ..web.settings import Settings, fold_folders
+    from ..web.settings import Settings
     lab, _, info = open_home_lab(home, Settings(home / "settings.json").switched_off, collection)
     envelope = load_envelope(args.envelope, lab.config, lab.registry) if args.envelope else None
     approver = WebApprover(timeout=args.approval_timeout)
@@ -1917,12 +1960,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     from .wiring import build_runtime, start
     runtime = build_runtime(lab, approver, args.data_dir or home / "agents", home, envelope, lab_info=info,
                             watch=False, keeps_config=False)
-    folders, folded = fold_folders(args.scripts)   # as Settings: one twice kept once, one in another left out
-    for note in folded:
+    for note in lab_scripts(runtime, args.scripts, Settings(home / "settings.json"), args.scripts_python):
         print("Kelvin: --scripts %s" % note, file=sys.stderr, flush=True)
-    runtime.scripts_folders = lambda: list(folders)
-    runtime.scripts_python = lambda: args.scripts_python
-    runtime.scripts_added = "a person starts kelvin-mcp with --scripts <folder> (again for each other one)"
     from .. import envs
     envs.cleanup()
     envs.attach(envs.DRIVERS)   # makers' packages Kelvin installed for its built-in drivers (envs.py)

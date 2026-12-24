@@ -11,7 +11,7 @@ import yaml
 
 pytest.importorskip("mcp")
 
-from labharness import ScriptedApprover, folderfiles, rundata  # noqa: E402
+from labharness import ScriptedApprover, folderfiles, rundata, scanqueue  # noqa: E402
 
 from test_scan_library import (SCRIPT, SWEEP, finish, portal, run_id_of, script_runtime, scripts,  # noqa: E402,F401
                                virtual, write)
@@ -205,12 +205,12 @@ def test_a_run_while_another_runs_waits_for_the_next_start(tmp_path, monkeypatch
     monkeypatch.setattr(rt, "_queue_item", meanwhile)
     assert rt.queue_run_now(["step: mine\nwait: 1"])["message"].startswith("queue started")
     finish(rt)
-    assert said["now"] == ("added now next in line: the queue pauses after mine, as asked; start it again to run it, "
-                           "and it pauses after it")
-    assert [(i.name, i.status, i.then_pause) for i in rt.queue.items] == [
-        ("added", "waiting", False), ("mine", "done", True), ("now", "waiting", True),
-        ("for_tonight", "waiting", False)]
-    assert rt.queue.state == "paused" and rt.queue.reason == "paused after mine, as asked"
+    # a Run marks its item as a Run's (alone), never then_pause, a person's Pause after; nor says "as asked" (W005)
+    assert said["now"] == "added now next in line: the queue stops after mine; start it again to run it on its own"
+    assert [(i.name, i.status, i.then_pause, i.alone) for i in rt.queue.items] == [
+        ("added", "waiting", False, False), ("mine", "done", False, True), ("now", "waiting", False, True),
+        ("for_tonight", "waiting", False, False)]
+    assert rt.queue.state == "paused" and rt.queue.reason == scanqueue.RAN_ALONE % "mine"
     assert rt.queue_start().startswith("queue started: 2 steps")       # the next start: up to the one marked
     finish(rt)
     assert [i.status for i in rt.queue.items] == ["done", "done", "done", "waiting"] and rt.queue.state == "paused"

@@ -97,7 +97,7 @@ def test_save_and_load_use_the_sequences_name(tmp_path):
     rt.queue_add(WAIT, note="first")
     assert rt.queue_rename("Cool down: 2 K", by="human") == "renamed Cool down: 2 K"
     assert saved_name("Cool down: 2 K") == "Cool down. 2 K" and saved_name("夜间") .startswith("20")
-    assert rt.queue_save() == "saved the queue as Cool down. 2 K.yaml"   # no name: the sequence's, made to fit
+    assert rt.queue_save() == "saved 1 item as Cool down. 2 K.yaml: #1 wait 10 min"   # no name: the sequence's
     assert "Cool down. 2 K" in rt.queue_view()["saved"]
     rt.queue_change("remove", "1")
     assert rt.queue.items == []

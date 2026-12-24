@@ -200,8 +200,11 @@ def _same_value(v: Any, control: Dict[str, Any]) -> bool:
 
 
 def static(source: str, desc: Dict[str, Any], mappings: Dict[str, Mapping], lab: Any,
-           notes: Dict[str, Any]) -> List[Finding]:
-    """The rules on a translation's text (see the module's docstring), without running it."""
+           notes: Dict[str, Any], vi: bool = True) -> List[Finding]:
+    """The rules on a translation's text (see the module's docstring), without running it. vi: False for an experiment
+    written by hand, which translates no VI: the same rules (its imports, kelvin.lab only, every key and raw command
+    written out), but nothing is held against a VI's calls (a drive "the VI never sets"): a person reads what it sets
+    on the card that keeps it, and each run's card (Aisha F162/Q212: a new experiment was refused without a VI)."""
     out: List[Finding] = []
     said: Set[str] = set()
 
@@ -275,7 +278,7 @@ def static(source: str, desc: Dict[str, Any], mappings: Dict[str, Mapping], lab:
         if found is None:
             continue
         card, part = found
-        if part in allowed_sets.get(card.id, set()):
+        if not vi or part in allowed_sets.get(card.id, set()):
             continue
         if card.params[part].is_drive:
             add("drive", "it sets %s, a drive the VI never sets (none of its calls maps to %s's %s)"
@@ -289,7 +292,7 @@ def static(source: str, desc: Dict[str, Any], mappings: Dict[str, Mapping], lab:
         if found is None:
             continue
         card, part = found
-        if getattr(card.actions[part], "drives", False) and part not in allowed_does.get(card.id, set()):
+        if vi and getattr(card.actions[part], "drives", False) and part not in allowed_does.get(card.id, set()):
             add("drive", "it does %s, which drives the sample, and the VI never does" % key, True)
     for name, commands in uses.raw.items():
         inst = lab.instruments.get(name)
@@ -302,12 +305,13 @@ def static(source: str, desc: Dict[str, Any], mappings: Dict[str, Mapping], lab:
                               "out, or uses the card's parameters" % name, True)
                 continue
             spec, _ = scriptrun._setter(inst.card, cmd)
-            if spec is not None and spec.is_drive and spec.name not in allowed_sets.get(inst.card.id, set()):
+            if vi and spec is not None and spec.is_drive and spec.name not in allowed_sets.get(inst.card.id, set()):
                 add("drive", "it sends %r to %s, which sets %s, a drive the VI never sets" % (cmd, name, spec.name),
                     True)
     if uses.unread:   # the translator's rules write every key out: one worked out as it runs could be any drive
-        add("unread", "Kelvin can't read ahead which instrument or parameter these use, so it can't check them against "
-                      "the VI: %s; write the key out, as \"smu.V\"" % "; ".join(uses.unread[:5]), True)
+        add("unread", "Kelvin can't read ahead which instrument or parameter these use, so it can't check them%s: %s; "
+                      "write the key out, as \"smu.V\"" % (" against the VI" if vi else " or show them on its card",
+                                                           "; ".join(uses.unread[:5])), True)
 
     # its inputs keep the VI's saved values: those its notes name, and each module-level value tagged with one control
     panel = {c.get("id"): c for c in desc.get("panel") or []}
@@ -522,12 +526,14 @@ def review(ask: Ask, desc_text: str, source: str) -> List[Finding]:
 
 def check(source: str, desc: Dict[str, Any], lab: Any, mappings: Dict[str, Mapping], notes: Dict[str, Any],
           path: Path, twin_of: Callable[[], Any], plan_text: str = "", review_ask: Optional[Ask] = None,
-          real: Any = None, prepare: Optional[Callable[[Path, str], Any]] = None, desc_text: str = "") -> Report:
+          real: Any = None, prepare: Optional[Callable[[Path, str], Any]] = None, desc_text: str = "",
+          vi: bool = True) -> Report:
     """Every check on a translation saved at path. The rehearsals, columns, trace and review run only when the static
     rules found nothing that blocks (a file that reaches past the gate never runs, even on the simulated lab). A
-    person's Stop on the lab (real) during the rehearsals ends the check there: it is not passed."""
+    person's Stop on the lab (real) during the rehearsals ends the check there: it is not passed. vi: False for an
+    experiment written by hand (static)."""
     since = real.stop_generation if real is not None else None
-    report = Report(static(source, desc, mappings, lab, notes))
+    report = Report(static(source, desc, mappings, lab, notes, vi=vi))
     if report.blocking:
         return report
     report.rehearsals, found = rehearse_actions(lab, Path(path), source, twin_of, prepare, real, since)

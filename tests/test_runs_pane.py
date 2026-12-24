@@ -616,8 +616,9 @@ def test_a_finished_runs_plot_keeps_a_landscape_shape_and_its_analysis_takes_the
 
 
 def test_save_as_offers_the_sequences_name_as_a_file_name_may_hold_it():
-    """Save as… suggests the sequence's name, what a file name can't hold made a space: "Gate scan, cold" is offered
-    as "Gate scan cold", never "Gate scan- cold". The page's own replacements are applied here, in order."""
+    """Save as… suggests the sequence's name, what a file name can't hold made a space: "Gate scan: cold" is offered
+    as "Gate scan cold", never "Gate scan- cold"; + , ( ) stay, as a saved queue's name takes them since 0.3.63
+    (Hana F264). The page's own replacements are applied here, in order."""
     seq = (STATIC / "seq.js").read_text(encoding="utf-8")
     save = seq[seq.index("function openSave() {"):]
     line = save[save.index("const fit = (s) =>"):save.index(".slice(0, 61).trim();")]
@@ -628,4 +629,7 @@ def test_save_as_offers_the_sequences_name_as_a_file_name_may_hold_it():
         for pattern, every, by in steps:
             s = re.sub(pattern, by, s, count=0 if every else 1)
         return s[:61].strip()
-    assert fit("Gate scan, cold") == "Gate scan cold" and fit("  ,Hello/world  ") == "Hello world"
+    assert fit("Gate scan: cold") == "Gate scan cold" and fit("  ,Hello/world  ") == "Hello world"
+    assert fit("RT + MR (2 K, 8 K)") == "RT + MR (2 K, 8 K)"
+    from labharness.scanqueue import SAVED_NAME
+    assert SAVED_NAME.match(fit("RT + MR (2 K, 8 K)")) and SAVED_NAME.match(fit("Gate scan: cold"))
