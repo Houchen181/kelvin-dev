@@ -519,6 +519,11 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
         from .approval import who_text
         text = "%s said Got it to the alarm: %s" % (who_text({"account": e.get("account"), "channel": e.get("channel"),
                                                               "device": e.get("device")}), e.get("text"))
+    elif kind == "device_checked":   # after a guard's trip: auto mode may drive it again (auto_after_trip: checked)
+        from .approval import who_text
+        text = "%s said the device was checked after the trip of %s" % (
+            who_text({"account": e.get("account"), "channel": e.get("channel"), "device": e.get("device")}),
+            ", ".join(e.get("drives") or []) or "its drive")
     elif kind == "watch":
         text = "%s watch %s: %s" % (e.get("change"), e.get("watch"), e.get("rule"))
     elif kind == "review":
