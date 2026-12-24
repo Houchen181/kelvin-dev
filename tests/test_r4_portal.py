@@ -595,7 +595,9 @@ def test_a_computed_settings_refusal_names_the_loop_values_that_caused_it(tmp_pa
     rt = runtime(tmp_path)
     said = rt.run("plan: pp_delay_scan\nsweep:\n  delay: {from: -10 ps, to: 200 ps, step: 2 ps}\nsets:\n"
                   "  stage.position: \"1 + delay/6.67\"\nsettle: 0.3\nmeasure: [lockin.X, lockin.Y]\n")
-    assert said.startswith("refused") and "stage.position -499.3 µm" in said
+    # the value the plan would set, with every digit it holds (0.3.63, W035), and how far its values go
+    assert said.startswith("refused") and "stage.position -499.2504 µm (-0.4992504 mm)" in said, said
+    assert "2 of its values are outside them, the furthest -499.2504 µm" in said, said
     assert "stage.position = 1 + delay/6.67 at delay = -10 ps to -8 ps (2 of the 106 values, every one up to -8 ps); " \
            "delay = -6 ps to 200 ps (104 of the 106 values, every one from -6 ps on) keeps it within its limits" in \
         said, said
