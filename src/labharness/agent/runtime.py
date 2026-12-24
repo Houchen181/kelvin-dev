@@ -4716,9 +4716,14 @@ class LabRuntime:
         if safety or approvals:   # each its own latest lines: a day of approved runs never pushes an alarm out
             shown = {id(e) for e in safety[-DIGEST_LINES:] + approvals[-DIGEST_APPROVALS:]}
             lines.append("- safety and approvals:")
-            lines += ["  %s %s" % (str(e.get("wall", ""))[5:10], at_word(self.sample_event_line(e) + allowed_text(e),
-                                                                         DIGEST_WIDTH))
-                      for e in events if id(e) in shown]   # in the record's order
+            from .. import provenance   # in the record's order, one line per decision (Hands on's own Stop is its)
+            for group in provenance.together([e for e in events if id(e) in shown], steps=False):
+                e = group[0]
+                said = self.sample_event_line(e)
+                if e.get("type") == "command":   # who sent a refused or declined command, as Activity says it
+                    said = "%s %s: %s" % (said[:8], event_actor(e), said[9:])
+                lines.append("  %s %s" % (str(e.get("wall", ""))[5:10], at_word(said + allowed_text(e),
+                                                                                DIGEST_WIDTH)))
             left = [len(safety) - DIGEST_LINES, len(approvals) - DIGEST_APPROVALS]
             if max(left) > 0:
                 lines.append("  … %s before these (activity lists them)" % " and ".join(

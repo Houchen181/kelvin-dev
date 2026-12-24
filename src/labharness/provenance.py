@@ -468,8 +468,8 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
             text = text[:8] + " " + _ask(e)
         elif e.get("type") == "command" and e.get("by"):   # who sent it: Kelvin's AI, a plan, a person's Bring to safe
             partial = begun and group is groups[0]   # a run that began before since: its latest steps, said so
-            text = "%s %s: %s" % (text[:8], event_actor(e), _steps_line(group, partial) if len(group) > 1 else
-                                  ("… " if partial else "") + text[9:])
+            text = "%s %s: %s" % (text[:8], _run_by(e["by"], e.get("account")), _steps_line(group, partial)
+                                  if len(group) > 1 else ("… " if partial else "") + text[9:])
         lines.append("  %s %s%s" % (text[:8], _who(e) if e.get("type") != "answer" else "", text[9:]))
     if not picked:
         lines.append("nothing recorded then%s" % (" that matches" if needle or wanted else ""))
