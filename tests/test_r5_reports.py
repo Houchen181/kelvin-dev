@@ -813,3 +813,54 @@ def test_f207_a_notebook_entry_is_checked_against_a_cited_small_runs_own_rows(tm
     shown = "%.6g" % value   # a reading of one row, as a person copies it from the table
     out = rt.write_entry(title="t", body="lockin.X read %s V at one gate value [run:%s]" % (shown, run))
     assert out.split("Numbers:", 1)[1].strip().startswith("every number"), out
+
+
+# ------------------------------------------------------------------ the workstream's review
+
+def accepted_series(y, name, at, x="smu.V", fit=None):
+    s = {"y": y, "x": x, "kind": "fit", "results": [{"name": name, "value": "1.50 ± 0.01", "num": 1.5, "err": 0.01,
+                                                     "unit": ""}], "accepted": {"by": "agent", "at": at}}
+    if fit:
+        s["fit"] = {"name": fit}
+    return s
+
+
+def test_a_later_accept_supersedes_only_an_accept_of_the_same_result():
+    """collect.standing, the matrix of a second accept (the same result of another reading, another result of another
+    reading) x the first accept (automatic, a fit kept with the run): only one of the same result supersedes it, and
+    the kept fit it was is then no longer the run's accepted result (review: an accept of smu.I's slope marked the
+    accepted Dirac point superseded, its kept fit still 'the run's accepted result')."""
+    from labharness.reports.collect import results_tables, standing, superseded_fits
+    for fit in (None, "dirac"):
+        first = accepted_series("lockin.X", "center", "2026-12-23T10:00:00", fit=fit)
+        kept = {"name": "dirac", "model": "lorentzian", "y": "lockin.X"} if fit else None
+        for later, gone in ((accepted_series("smu.I", "slope", "2026-12-23T10:05:00"), False),
+                            (accepted_series("lockin.Y", "center", "2026-12-23T10:05:00"), True)):
+            analysis = {"series": [first, later]}
+            if kept:
+                analysis["accepted_fit"] = kept
+            got = standing(analysis)
+            assert ("superseded" in got["series"][0]) == gone and "accepted" in got["series"][1], (fit, later, got)
+            titles = [t.title for t in results_tables(got)]
+            assert titles[0].endswith("superseded by a later accept" if gone else "the accepted fit"), titles
+            if kept:   # one decision: the kept fit is the accepted result exactly when its series stands
+                assert ("accepted_fit" in got) != gone and (superseded_fits(got) == ["dirac"]) == gone, got
+    assert standing({"series": [first]}) == {"series": [first]}
+
+
+def test_an_accept_of_another_reading_leaves_the_kept_fit_accepted_in_every_table(tmp_path):
+    """Review: fit_run 'dirac' on lockin.X accepted by its name, then smu.I's linear fit accepted: one report called
+    lockin.X's fit 'accepted earlier, superseded by a later accept' and the kept fit 'the run's accepted result'."""
+    import time
+    from labharness import datatools
+    rt = lab(tmp_path)
+    run = ran(rt, GOOD)
+    datatools.fit_run(rt, run, "lorentzian", x="smu.V", y="lockin.X", name="dirac")
+    assert "kept as the run's fit" in rt.analyze(run, model="dirac", accept=True)
+    time.sleep(1.1)   # accepts a second apart, as a person makes them
+    assert "kept as the run's fit" in rt.analyze(run, column="smu.I", model="linear", accept=True)
+    for tables in (rt._collector().run(run, []).results, R.of_run(rt._run_dir(run), rt.lab).tables):
+        titles = [t.title for t in tables]
+        assert not any("superseded" in t for t in titles), titles
+        assert any(t.startswith("lockin.X") and t.endswith("the accepted fit") for t in titles), titles
+        assert any(t.startswith("Kept fit “dirac”") and t.endswith("the run's accepted result") for t in titles)

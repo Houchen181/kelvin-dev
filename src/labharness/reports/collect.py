@@ -1109,25 +1109,45 @@ def readings_not_results(lab: Any, meta: Dict[str, Any], plan: Any, measures: Se
 SUPERSEDED = "an accepted fit a later accepted one replaced"
 
 
+def _gives(s: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """What an accepted series gives as the run's result: its first result's name (a kept fit's lead: tau) against
+    what it was told against; None where it gives no number."""
+    results = s.get("results") if isinstance(s.get("results"), list) else []
+    first = results[0] if results and isinstance(results[0], dict) else None
+    if first is None or not first.get("name"):
+        return None
+    return re.sub(r"\s*\(.*\)$", "", str(first["name"])), str(s.get("x") or "")
+
+
 def standing(analysis: Dict[str, Any]) -> Dict[str, Any]:
-    """A run's analysis with only its latest accept standing as its accepted result: a series accepted earlier (another
-    column's, accepted before) is marked superseded, its stamp kept, and never reads as the run's result again. Kenji's
-    report gave two 'accepted' taus for one run, the scan-1 fit he had replaced by the average's (round 4). Every reader
-    of a run's results comes here: the run's result, its report's tables and plots, the device and master reports."""
+    """A run's analysis with only the latest accept of each result standing as the run's accepted result: a series
+    accepted earlier is superseded by a later accept that gives the same result (_gives: its tau against the same delay,
+    another column's or an expression's), its stamp kept, and never reads as the run's result again; an accept of
+    another quantity (a gate's leakage slope after the Dirac point) leaves it standing. Kenji's report gave two
+    'accepted' taus for one run, the scan-1 fit he had replaced by the average's (round 4); an accept of smu.I's slope
+    once marked the accepted Dirac point superseded (review). The fit kept with the run that a superseded series is
+    (accepted_fit) is no longer the run's accepted result either. Every reader of a run's results comes here: the run's
+    result, its report's tables and plots, the device and master reports, the catalog."""
     series = analysis.get("series") if isinstance(analysis, dict) else None
-    stamps = [str(s["accepted"].get("at") or "") for s in series or [] if isinstance(s, dict)
-              and isinstance(s.get("accepted"), dict)]
-    if len(set(stamps)) < 2:
+    accepted = [s for s in series or [] if isinstance(s, dict) and isinstance(s.get("accepted"), dict)]
+    if len({str(s["accepted"].get("at") or "") for s in accepted}) < 2:
         return analysis
-    latest = max(stamps)
+
+    def at(s: Dict[str, Any]) -> str:
+        return str(s["accepted"].get("at") or "")
     out = []
     for s in series:
-        acc = s.get("accepted") if isinstance(s, dict) else None
-        if isinstance(acc, dict) and str(acc.get("at") or "") < latest:
+        gives = _gives(s) if any(s is a for a in accepted) else None
+        if gives is not None and any(at(t) > at(s) and _gives(t) == gives for t in accepted):
+            acc = s["accepted"]
             s = {k: v for k, v in s.items() if k != "accepted"}
             s["superseded"] = acc
         out.append(s)
-    return dict(analysis, series=out)
+    got = dict(analysis, series=out)
+    fit = got.get("accepted_fit") if isinstance(got.get("accepted_fit"), dict) else None
+    if fit is not None and fit.get("name") in superseded_fits(got):   # its series replaced: never accepted beside it
+        got.pop("accepted_fit")
+    return got
 
 
 def superseded_fits(analysis: Dict[str, Any]) -> List[str]:
