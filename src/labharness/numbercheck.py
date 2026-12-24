@@ -39,8 +39,10 @@ _FACTOR = _SYM + _POW + "?"
 _UNIT_BODY = r"%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:(?:[·⋅*]|\s+)%s)*\)|%s(?:[·⋅*]%s)*))?" % ((_FACTOR,) * 6)
 _UNIT = r"((?:%s)?)" % _UNIT_BODY
 _SUP = str.maketrans("⁻¹²³⁴⁰−", "-12340-")
+# an uncertainty after ±, +/- or the plain-keyboard +- (Lucas's "401300 +- 1700 counts/s" read 1700 as a value of its
+# own, not found: 2026-12-23)
 NUMBER = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")(?:\s*[×x]\s*10\^?([-+−]?\d+))?"
-                    r"(?:\s*(±|\+/-)\s*(" + _NUM + r"))?\s*" + _UNIT)
+                    r"(?:\s*(±|\+/-|\+-)\s*(" + _NUM + r"))?\s*" + _UNIT)
 # a range, its unit after its second end: the number after the hyphen was never looked at, and the first was checked
 # without its unit; in words too: "from 3.998 to 4.002 GHz" (Priya's "not found: 3.998 to")
 RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|\.\.|\s+to\s+)\s*([-+−]?" + _NUM + r")\s*" +
