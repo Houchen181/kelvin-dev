@@ -573,7 +573,8 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     elif kind == "stop":   # one with nothing going stopped nothing (Sam's stop_run, 2026-12-23)
         text = ("Stop, with nothing going to stop" if e.get("idle") else "stopped the current ramp or plan") + (
             "; declined %d open request(s)" % e["declined"] if e.get("declined") else "") + (
-            " (asked: %s)" % e["note"] if e.get("note") else "")
+            " (asked: %s)" % e["note"] if e.get("note") else "") + (
+            "; reason: “%s”" % e["reason"] if e.get("reason") else "")   # a person's why, as a decline keeps it
     elif kind == "incident":
         text = "after a restart: %s" % "; ".join(
             "%s %s" % (k, ", ".join(map(str, v)) if isinstance(v, list) else v) for k, v in e.items()
@@ -3267,14 +3268,17 @@ class LabRuntime:
         return ok
 
     def stop(self, by: str = "human", note: str = "", report: bool = True, ended: bool = False,
-             declined_before: int = 0) -> int:
+             declined_before: int = 0, reason: str = "") -> int:
         """A person's stop: decline open requests and stop the current ramp or plan. Drives stay where they are
         (a stopped plan still runs its own on_abort steps). The queue stops after the scan it ends, and a call still
         waiting for the lab is not run (_do). Takes no lock, so it never waits. Returns how many requests were
         declined. report: once the stopped work has finished its safe-stop steps, say what is left on (_after_stop).
         ended, declined_before: what the same Stop ended a moment before (the portal's: the chats answering, and the
         cards it declined then: ChatAgent.stop_counted), which its record counts as stopped and declined, and its card
-        as work it stopped (an AI between two of its calls holds no lab, yet it may have switched an output on)."""
+        as work it stopped (an AI between two of its calls holds no lab, yet it may have switched an output on).
+        reason: the person's why, when they give one (reason_text): kept with the stop, said wherever it is and to the
+        work it stopped, as a decline's is (Prof. Adeyemi, round 5, Q060)."""
+        reason = reason_text(reason)
         # the stop count first, then the cards open now: work asking one meanwhile sees the count (the approver's veto,
         # under the lock decline_all takes), so no card shows after a Stop. The other way round, a card added between
         # the two (behind the queue's lock, a moment on a slow share) stayed open after the Stop, holding the lab.
@@ -3284,7 +3288,7 @@ class LabRuntime:
         # at 5 V, no card)
         going = ended or (self.live or {}).get("status") == "running" or self.lock.owner()[0] is not None or \
             self.queue.state in ("running", "pausing") or self.running_now() is not None or self.gate.going_to_safe()
-        self._press_stop(by)
+        self._press_stop(by, reason)
         decline_all = getattr(self.approver, "decline_all", None)
         # a card it declines says whose Stop, by name: "declined by stop button" named nobody (Sam, 2026-12-23)
         declined = (decline_all(self.stop_by(by)) if decline_all else 0) + max(0, int(declined_before or 0))
@@ -3303,7 +3307,7 @@ class LabRuntime:
             threading.Thread(target=self._save_queue, name="kelvin-queue-save", daemon=True).start()
         try:   # one with nothing going stopped nothing: never "stopped the current ramp or plan" (Sam, 2026-12-23)
             self.gate.log.write("stop", by=by, account=self.user, declined=declined, note=note or None,
-                                idle=True if not (going or declined) else None)
+                                idle=True if not (going or declined) else None, reason=reason or None)
         except Exception:   # the stop went out all the same; a record that can't be written has its own alarm
             pass
         if report:
@@ -6025,13 +6029,15 @@ class LabRuntime:
             self.gate.stopped_by = (self.gate.stop_generation + 1, declined_by)
             self.gate.request_abort(why)
 
-    def _press_stop(self, by: str) -> None:
-        """A Stop (stop, stop_run): a person's, by their account when signed in; Kelvin's AI's (stop_run's tool) is at
-        a person's request, and the stopped run, change or card says so (the gate's stop_words)."""
+    def _press_stop(self, by: str, reason: str = "") -> None:
+        """A Stop (stop, stop_run): a person's, by their account when signed in, with their reason when they gave one;
+        Kelvin's AI's (stop_run's tool) is at a person's request, and the stopped run, change or card says so (the
+        gate's stop_words)."""
         if actor_text(by).startswith(AI):
             self.abort("%s stopped the lab at a person's request" % AI, AI_STOP, self.stop_by(by))
         else:
-            self.abort("%s pressed Stop" % (self.user or "a person"), declined_by=self.stop_by(by))
+            self.abort("%s pressed Stop%s" % (self.user or "a person", ", saying “%s”" % reason if reason else ""),
+                       declined_by=self.stop_by(by))
 
     def stop_by(self, by: str) -> str:
         """Whose Stop declined a card, as its note says after "declined by": "the Stop Ada (portal) pressed", "the Stop

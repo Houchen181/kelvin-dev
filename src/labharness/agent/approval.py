@@ -581,8 +581,9 @@ class ApprovalServer:
                         return self._json(403, {"error": str(e)} if said else {"error": str(e), "pin": True})
                     except ValueError as e:
                         return self._json(400, {"error": str(e)})
-                if self.path == "/api/stop":
-                    return self._json(200, {"ok": True, "declined": server.runtime.stop(by="human (approval page)")})
+                if self.path == "/api/stop":   # with the person's reason, when the page sends one (Q060)
+                    return self._json(200, {"ok": True, "declined": server.runtime.stop(
+                        by="human (approval page)", reason=str(body.get("reason") or ""))})
                 self._json(404, {"error": "not found"})
 
         return Handler

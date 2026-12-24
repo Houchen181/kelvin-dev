@@ -4263,7 +4263,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             # one Stop, one record: what the chats' part of it ended and declined is counted there too (a Stop that
             # declined a chat's card was recorded "with nothing going to stop"); a chat's answer it ended counts as work
             # it stopped, so its card says what is still on (runtime.stop)
-            await own_thread(lambda: runtime.stop(by, ended=bool(stopped), declined_before=declined))
+            # reason: the person's why, when the page or a client sends one: kept with the Stop (Adeyemi, Q060)
+            await own_thread(lambda: runtime.stop(by, ended=bool(stopped), declined_before=declined,
+                                                  reason=str(body.get("reason") or "")))
             stopped = True
             tell_later(person_notices.stop_said(before, runtime.queue_started_by), before.get("items"))
             still = await own_thread(runtime.still_after_stop)
