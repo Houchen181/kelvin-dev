@@ -56,7 +56,8 @@ def test_a_queued_plans_on_abort_moves_nothing_away_from_safe_after_a_persons_st
     assert item.status == "stopped", item.message
     assert rt.lab.read("smu", "V") == 0 and rt.lab.read("smu", "output") is False
     assert "(queue approval)" not in item.message
-    assert "declined: smu.output stays off (a person pressed Stop" in item.message
+    # not done, and never asked (0.3.63: engine._on_abort, on the run as on its rehearsal)
+    assert "its on_abort's smu.output on, smu.V 8 V not done: after a stop (" in item.message, item.message
     assert len(rt.gate.approver.requests) == 1
 
 
@@ -80,8 +81,9 @@ def test_a_plans_card_says_what_its_on_abort_sets_on_a_line_of_its_own(lab, make
     assert report.status == "declined"
     [card] = approver.requests
     line = [i for i in card.items if "on_abort" in i]
-    assert line == ["If it fails or a guard trips, its on_abort sets smu.output on and smu.V 8 V, away from safe (a "
-                    "change of its own then: this approval doesn't cover it; never after a Stop)"], card.items
+    assert line == ["If it fails or a guard trips, its on_abort sets smu.output on and smu.V 8 V, away from safe (asked "
+                    "then on one card for its whole sequence, which a decline cancels: this approval doesn't cover it; "
+                    "never after a Stop)"], card.items
     assert any("plan uses 0 … 3 V" in i for i in card.items)
 
 
@@ -282,17 +284,18 @@ def test_a_scan_that_writes_a_switch_as_a_word_asks_once_in_the_queue(tmp_path):
 def test_an_on_abort_card_after_a_trip_names_the_plan_the_trip_and_on_abort(lab, make_engine):
     """Sam's sweep tripped on leakage, and the next cards read "Approve drive change on smu? smu.output off → on", with
     nothing of the trip, the plan or its on_abort."""
-    engine, gate, approver = make_engine([True, False, False, False])  # the plan's card, then its on_abort's two
+    engine, gate, approver = make_engine([True, False, False])   # the plan's card, its on_abort's one (0.3.63), a set
     plan = dict(plan="push_the_gate", setup={"smu.output": "on"}, sweep={"smu.V": {"values": [1, 13]}},
                 measure=["smu.I"], on_abort={"smu.output": "on", "smu.V": 2})
     report = engine.run(plan)
     assert report.status == "aborted" and "tripped" in report.message, report.message
-    run_card, abort_card, volts = approver.requests[:3]
-    assert volts.title == abort_card.title and volts.items[1].startswith("smu.V 0 V → 2 V")
-    assert abort_card.title == "After plan push_the_gate stopped, its on_abort asks: change smu?", abort_card.title
+    run_card, abort_card = approver.requests[:2]
+    assert abort_card.title == "After plan push_the_gate stopped, its on_abort asks: run its whole sequence?", \
+        abort_card.title
     assert abort_card.items[0].startswith("After plan push_the_gate stopped (smu.V tripped at"), abort_card.items
-    assert "its on_abort (going to safe is done) asks for:" in abort_card.items[0]
-    assert abort_card.items[1].startswith("smu.output off → on")
+    assert "its on_abort (going to safe is done) asks for this whole sequence on one yes" in abort_card.items[0]
+    assert abort_card.items[1].startswith("1. smu.output off → on") and \
+        abort_card.items[2].startswith("2. smu.V 0 V → 2 V"), abort_card.items
     assert lab.read("smu", "output") is False
     assert gate.set("smu", "V", 0.5).action == "declined"            # later cards are plain again
     assert approver.requests[-1].title == "Approve drive change on smu?"
@@ -399,7 +402,7 @@ def test_a_single_change_card_shows_the_drives_interlock_as_it_reads_now(lab, ma
     lab.instruments["tc"].backend.state.update(T_sample=9.99)
     assert gate.set("magnet", "B", 0.2).action == "declined"
     [card] = approver.requests
-    assert card.items[1].startswith("interlock: needs tc.T_sample < 10 (now 9.99"), card.items
+    assert any(i.startswith("interlock: needs tc.T_sample < 10 (now 9.99") for i in card.items), card.items
 
 
 def test_a_reading_beside_its_conditions_edge_shows_the_digits_that_tell_them_apart(lab):
@@ -522,8 +525,9 @@ def test_a_card_says_which_value_sets_a_lab_watch_off_and_how_many_come_before_i
     assert engine.run(plan).status == "declined"
     [card] = approver.requests
     line = next(i for i in card.items if "the lab watch on tc.T_sample" in i)
-    assert line == "tc.setpoint: at 24.5 K (point 2 of 21, so 1 comes before it; the watch's range is the lab " \
-                   "config's), the lab watch on tc.T_sample (above 20 K) stops the run", line
+    assert line == "Foreseen to stop early: tc.setpoint: at 24.5 K (point 2 of 21, so 1 comes before it; the watch's " \
+                   "range is the lab config's), the lab watch on tc.T_sample (above 20 K) stops the run", line
+    assert card.items[0] == line   # what ends it early heads the card (Erik, Q087; 0.3.63)
 
 
 def test_where_a_watch_stops_a_sweep_is_counted_in_its_points_not_its_setup_or_after(lab, make_engine):
@@ -535,11 +539,13 @@ def test_where_a_watch_stops_a_sweep_is_counted_in_its_points_not_its_setup_or_a
                 after={"tc.setpoint": 2})
     assert engine.run(plan).status == "declined"
     line = next(i for i in approver.requests[0].items if "the lab watch on tc.T_sample" in i)
-    assert line.startswith("tc.setpoint: at 24.5 K (point 2 of 21, so 1 comes before it; the watch's range"), line
+    assert line.startswith("Foreseen to stop early: tc.setpoint: at 24.5 K (point 2 of 21, so 1 comes before it; the "
+                           "watch's range"), line
     plan["setup"]["tc.setpoint"] = 25                                  # its setup sets it off before any point
     assert engine.run(plan).status == "declined"
     line = next(i for i in approver.requests[1].items if "the lab watch on tc.T_sample" in i)
-    assert line.startswith("tc.setpoint: at 25 K (as it sets up, before its first point; the watch's range"), line
+    assert line.startswith("Foreseen to stop early: tc.setpoint: at 25 K (as it sets up, before its first point; the "
+                           "watch's range"), line
 
 
 def test_a_queues_card_counts_a_watch_in_the_points_of_the_scan_it_stops(tmp_path):
@@ -601,7 +607,8 @@ def test_an_emission_cards_says_what_it_applies_once(lab, make_gate):
     gate, approver = make_gate([True, True, True])
     assert gate.set("laser", "power", 2).ok and gate.set("laser", "shutter", True).ok
     assert gate.set("laser", "emission", True).ok and lab.read("laser", "power") == 0
-    [line] = approver.requests[-1].items
+    line, guard = approver.requests[-1].items   # and the guard of what it applies (Sam, F142; 0.3.63)
+    assert guard.startswith("laser.power: stops if |tc.T_sample| > 20 K"), guard
     assert line.count("it applies") == 1 and "laser.power 2 mW" not in line, line
     assert "it applies laser.power at 0 mW (its safe value, set first)" in line
 

@@ -168,7 +168,8 @@ class Watch:
     every: float = 10.0                        # lab seconds between reads
     then: List[Tuple[str, str, Any]] = field(default_factory=list)   # drives to send to safe on alarm
     stop_run: Any = False                      # also stop the running plan (lab-config watches with actions); a
-    #                                            list of instruments: only a run that uses one (labconfig.watch_stops)
+    #                                            scope: "uses", or a list of instruments (drives): only the work it
+    #                                            covers (runstops.watch_stops)
     source: str = "person"                     # lab | person | agent
     note: str = ""
     id: str = field(default_factory=lambda: "w%d" % next(_ids))
@@ -367,6 +368,8 @@ class Monitor:
         try:   # the gate's trips and the waits it gave up on are alarms too (from_gate); and the gate asks which are
             gate.alarm = self.from_gate   # open before anything automatic drives an instrument (open_on)
             gate.open_alarms = self.open_on
+            gate.watch_alarm = self.watch_alarm   # a run's check of a lab watch starts from its alarm (runstops)
+            gate.stop_alarm = self.run_stop       # and a run's own stop for one raises its alarm here
         except AttributeError:
             pass
 
@@ -432,6 +435,50 @@ class Monitor:
                                          and not self.lab.instruments[i].enabled})
             out.append(view)
         return out
+
+    def _lab_watch(self, w: Dict[str, Any]) -> Optional[Watch]:
+        """This monitor's watch for a lab config watch ({read, above, below, ...}), or None."""
+        try:
+            key = "%s.%s" % tuple(x.name for x in self.lab.resolve(w["read"]))
+        except (KeyError, TypeError):
+            key = str(w.get("read"))
+        with self._lock:
+            return next((x for x in self.watches.values() if x.source == "lab" and x.key in (key, w.get("read"))
+                         and x.above == w.get("above") and x.below == w.get("below")), None)
+
+    def watch_alarm(self, w: Dict[str, Any]) -> Optional[bool]:
+        """Whether a lab config watch has its alarm up now (gate.watch_alarm): a run that begins with its reading out of
+        range counts its hold from its start when it isn't up yet (its for: not passed, or it went unread). None: no
+        such watch here."""
+        mine = self._lab_watch(w)
+        return None if mine is None else mine.alarm is not None
+
+    def run_stop(self, kind: str, n: int, text: str, acted: List[str], actions: List[str]) -> Optional[Alarm]:
+        """A run's own check stopped it at one of its points for the lab config's watch or interlock number n
+        (runstops.RunStops, gate.run_stop_alarm): the alarm this monitor raises for that watch or interlock, as its own
+        (the watch's alarm keeps what its then: sent to safe off auto mode until Got it: open_on), and told. None while
+        that alarm is up already; once it is, the monitor's own check doesn't raise it again, and clears it as ever."""
+        if kind == "watch":
+            w = self._lab_watch(self.lab.config.watches[n])
+            with self._lock:
+                if w is not None and w.alarm is not None:
+                    return None
+                a = self._new("reading", w.key if w is not None else str(self.lab.config.watches[n].get("read")), text,
+                              source=w.id if w is not None else "run")
+                if w is not None:
+                    w.alarm = a.id
+                a.acted = list(dict.fromkeys(a.acted + list(acted)))
+                a.actions = list(actions)
+            self._tell(a, "; ".join(a.actions), **({"watch": w.id} if w is not None else {}))
+            return a
+        lock = self.lab.config.interlocks[n]
+        with self._lock:
+            if n in self._broken:
+                return None
+            a = self._broken[n] = self._new("interlock", lock.drive, text, source="interlock %d" % n)
+            a.actions = list(actions)
+        self._tell(a, "; ".join(a.actions), interlock=lock.drive)
+        return a
 
     def active(self) -> List[Alarm]:
         return [a for a in self.alarms if a.cleared is None]
@@ -770,11 +817,8 @@ class Monitor:
         self.notify("alarm", "Alarm: " + a.text, detail)
 
     def _raise_reading(self, w: Watch, value: Any) -> None:
-        which = "above %g" % w.above if w.above is not None and value > w.above else "below %g" % w.below
-        unit = self.lab.resolve(w.key)[1].unit
-        text = "%s = %s is %s%s%s" % (w.key, self._show(w.key, value), which, " " + unit if unit else "",
-                                     " for %gs" % w.for_s if w.for_s else "")
-        self._raise(w, text)
+        from .runstops import watch_text   # the run's own stop says it in the same words
+        self._raise(w, watch_text(self.lab, w.key, value, {"above": w.above, "below": w.below, "for": w.for_s}))
 
     def _raise(self, w: Watch, text: str) -> None:
         """The watch's alarm and its actions: for a reading out of range, or one that can't be had (a sensor fault),
@@ -789,8 +833,10 @@ class Monitor:
             stopped = self._stopped_words()
             self.gate.request_abort("a watch (%s)" % text)
             actions.append(stopped)
-        elif w.stop_run:   # scoped to the runs that drive its own instruments: the work under way doesn't (Hana)
-            actions.append("no run that drives %s was running to stop" % " or ".join(w.stop_run))
+        elif w.stop_run:   # scoped to the runs that use or drive its instruments: the work under way doesn't (Hana)
+            from .runstops import scope_words
+            actions.append("no %s was running to stop" % scope_words(
+                {"stop_run": w.stop_run, "then": w.then}).replace("a run", "run", 1))
         # only ever toward safe (lab-config watches name safe values), each on a thread of its own (_to_safe)
         started = [self._to_safe(a, "%s.%s" % (instr, param), lambda i=instr, p=param: self._cut(i, p))
                    for instr, param, safe in w.then]
@@ -798,24 +844,26 @@ class Monitor:
         self._tell(a, "; ".join(a.actions) or (w.note or "Kelvin is watching it."), watch=w.id)
 
     def _stops_now(self, w: Watch) -> bool:
-        """Whether this watch stops the work under way: always for stop_run true; for one scoped to instruments
-        (labconfig.watch_stops), only while a plan that drives one of them runs (driving, the set its card and dry run
-        went by: one that only read the laser was stopped, review of 0.3.63); other work, while it uses one of them, or
-        when that can't be told."""
-        if not isinstance(w.stop_run, (list, tuple)):
+        """Whether this watch's alarm stops the work under way, as a run decides it at its points (watch_stops):
+        always for stop_run true; one scoped to the runs that use what it acts on (uses), only work that has one of
+        those instruments; one scoped to the runs that drive some (drives, or named), only while a plan that drives one
+        of them runs (driving, the set its card and dry run went by: one that only read the laser was stopped, review
+        of 0.3.63), other work while it has one of them. Any work when Kelvin can't tell what it has."""
+        from .runstops import scope, watch_stops
+        rule = {"stop_run": w.stop_run, "then": w.then}
+        if scope(rule) in ("all", "none"):
             return bool(w.stop_run)
         try:
             driving = self.driving()
         except Exception:
             driving = None
-        if driving is not None:
-            return bool(set(w.stop_run) & set(driving))
-        if self.in_use is None:
-            return True
-        try:
-            return any(self.in_use(name) for name in w.stop_run)
-        except Exception:
-            return True
+        used = None
+        if self.in_use is not None:
+            try:
+                used = [name for name in list(self.lab.instruments) if self.in_use(name)]
+            except Exception:
+                used = None
+        return watch_stops(rule, used, driving)
 
     def _stopped_words(self) -> str:
         """What a watch's or an interlock's stop ends, in words, asked before it goes out: "stopped the running plan"

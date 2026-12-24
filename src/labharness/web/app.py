@@ -2832,9 +2832,15 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         return JSONResponse({"ok": True})
 
     async def alarm_ack(request: Request) -> Response:
-        """A person's Got it, from the portal or a phone: kept with the alarm and in the record, with who and where."""
+        """A person's Got it, from the portal or a phone: kept with the alarm and in the record, with who and where.
+        {"checked": true}: they say the device was checked after a guard's trip, too (auto_after_trip: checked)."""
+        try:
+            body = await request.json()
+        except Exception:   # a Got it with no body, as phones send it
+            body = {}
+        checked = bool(body.get("checked")) if isinstance(body, dict) else False
         ok = await own_thread(runtime.acknowledge_alarm, request.path_params["alarm_id"], person(request),
-                              *channel(request))   # on a thread of its own: never behind the shared threads' polls
+                              *channel(request), checked)   # on a thread of its own: never behind the shared polls
         return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
 
     def lab_memory_now(said: str = "") -> Dict[str, Any]:

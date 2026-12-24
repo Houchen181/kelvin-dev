@@ -17,10 +17,11 @@ import difflib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from .cards import CONNECTION_KEYS, Card, CardError, CardRegistry, ParamSpec, num
 from .conditions import Condition, parse_condition, typed
+from .runstops import watch_stops  # noqa: F401  (a lab watch's scope: one rule, in runstops)
 from .yamlio import load_yaml
 
 TRUST = ("ask", "envelope")
@@ -35,9 +36,11 @@ NOT_NAMES = {"i", "t", "time", "repeat", "stabilizing", "gap_s", "on", "off", "t
 TOP_KEYS = ("lab", "instruments", "interlocks", "safe_actions", "watch", "auto_fraction", "auto_after_trip",
             "observe_only", "names")
 # after a guard's trip, an interlock or a wait that gave up, auto mode (and the envelope, a queue's approval) covers that
-# instrument's drives again: once a person says Got it to its alarm (the default, decided by the lab's owner
-# 2026-12-23), or never while the same sample is in (a trip of its own drive on it)
-AUTO_AFTER_TRIP = ("acknowledged", "never")
+# instrument's drives again: once a person says Got it to its alarm and, for a drive whose own move tripped its guard
+# (breakdown, a leak), that the device was checked (checked, the default the lab's owner chose, 2026-12-23: Got it means
+# "I saw it", not "the device is fine", Sam F145); once Got it is said (acknowledged); or never while the same sample is
+# in (a trip of its own drive on it)
+AUTO_AFTER_TRIP = ("checked", "acknowledged", "never")
 # who may unlock Hands on the sample without the lab owner's PIN (decided by the lab's owner, 2026-12-23): the person
 # who locked it (locker, the default), or nobody (owner: the PIN always); and who may open the portal's Terminal, whose
 # shell runs past the gate and the roles: operators and the owner (the default), or everyone, trainees too
@@ -48,25 +51,6 @@ ENTRY_KEYS = ("card", "address", "trust", "limits", "rates", "guards", "auto", "
 INTERLOCK_KEYS = ("drive", "require")
 WATCH_KEYS = ("read", "above", "below", "for", "every", "then", "stop_run", "note")
 GUARD_KEYS = ("read", "max_abs", "on_trip")
-
-
-def watch_stops(w: Dict[str, Any], driven: Optional[Iterable[str]]) -> bool:
-    """Whether a lab watch stops work that drives these instruments: `stop_run: true` stops every run; a scope (the
-    instruments its then: acts on, `stop_run: drives`, or named) only a run that drives one of them; driven None
-    (not known) as if it did. A laser's watch on the sample's temperature stopped a visitor's 20-50 K R(T) that never
-    touched the laser (Hana, 2026-12-23)."""
-    s = w.get("stop_run")
-    if isinstance(s, (list, tuple)):
-        return driven is None or bool(set(s) & set(driven))
-    return bool(s)
-
-
-def watch_scope_said(w: Dict[str, Any]) -> str:
-    """What a lab watch stops, in words: "the run", "a run that drives laser", or ""."""
-    s = w.get("stop_run")
-    if isinstance(s, (list, tuple)):
-        return "a run that drives %s" % " or ".join(s)
-    return "the run" if s else ""
 
 
 def unknown_key(key: Any, known: Tuple[str, ...], where: str) -> str:
@@ -430,10 +414,16 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
                 continue
             instr, _, param = str(key).partition(".")
             then.append((instr, param, v))
-        # stop_run: true (every run), false, or a scope: drives (the instruments its then: acts on) or instruments by
-        # name, whose runs alone it stops (watch_stops)
+        # stop_run: true (every run; the default for a watch with then:), false, or a scope: uses (only a run that uses
+        # an instrument its then: acts on: a laser's watch left a transport run with the laser off alone, Hana F019),
+        # drives (only a run that drives one of them: one that only reads the laser goes on, Hana Y070) or instruments
+        # by name, whose runs alone it stops (kept as their names). runstops.watch_stops decides by it
         stop: Any = w.get("stop_run", bool(then))
-        if isinstance(stop, str) and stop.strip().lower() == "drives":
+        if isinstance(stop, str) and stop.strip().lower() == "uses":
+            stop = "uses"
+            if not then:
+                err(path + ".stop_run", "uses stops the runs that use what its then: switches off; it has no then:")
+        elif isinstance(stop, str) and stop.strip().lower() == "drives":
             stop = sorted({i for i, _, _ in then})
             if not stop:
                 err(path + ".stop_run", "drives stops the runs that drive what its then: switches off; it has no then:")
@@ -441,11 +431,11 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
             names = [stop] if isinstance(stop, str) else stop
             stray = [str(n) for n in names if str(n) not in cards]
             if stray or not names:
-                err(path + ".stop_run", "true, false, drives, or instruments of this lab (%s isn't one)"
+                err(path + ".stop_run", "true, false, uses, drives, or instruments of this lab (%s isn't one)"
                     % ", ".join(stray) if stray else "a scope names one instrument at least")
             stop = sorted({str(n) for n in names})
         elif not isinstance(stop, bool):
-            err(path + ".stop_run", "true, false, drives, or instruments of this lab")
+            err(path + ".stop_run", "true, false, uses, drives, or instruments of this lab")
             stop = True
         watches.append({"read": str(w["read"]), "above": nums.get("above"), "below": nums.get("below"),
                         "for": nums.get("for", 0.0), "every": nums.get("every", 10.0), "then": then,

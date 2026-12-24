@@ -225,6 +225,15 @@ class Forecast:
         # stops the run is counted in those points (gate.trips): an R(T) card counted its setup's and after's values
         # with them ("value 3 of 23" for its 2nd point of 21), and a queue's every item's
         self.points: Dict[str, Optional[Tuple[str, List[Any], List[Any]]]] = {}
+        # each drive the walk sets: the instruments of the plans (and steps) that set it, which a lab watch with
+        # stop_run: uses goes by (runstops.watch_stops), as the run's own check does (plan.requires). run_plan's card
+        # once judged it by those, validate_plan's and the queue's by the keys set, so one plan "stops the run" on
+        # one card and "raises an alarm" on the others (review of 0.3.63)
+        self.used: Dict[str, Set[str]] = {}
+        # the drives whose interlock fails now but a plan's own setup makes hold before they move, each with what does
+        # it (engine.setup_fixes): every card judges a plan on its own sequence, not run_plan's alone (Tomás, F151)
+        self.fixed: Dict[str, str] = {}
+        self.stops: List[str] = []              # what its foresight says ends it early (gate.plan_approval sets them)
         self._rates: Dict[str, List[Tuple[str, str]]] = {}   # each instrument-ramped key's rates: (shown, from where)
         self._name = "the plan"                 # the plan being walked
         # how long readings and steps take in this lab (timing.py): a twin's lab is paced at the real lab's
@@ -435,6 +444,16 @@ class Forecast:
         try:
             self._points(plan)
         except Exception:   # a count the card goes without
+            pass
+        moved = set(self.uses)   # what the plans and steps before it set
+        try:   # its own sequence: a drive no earlier part moves, whose interlock its setup makes hold first
+            for drive, words in self.engine.setup_fixes(plan, "the plan" if self.who == "the plan"
+                                                        else self._name).items():
+                if drive not in moved:
+                    self.fixed.setdefault(drive, words)
+            for key in self.engine.drive_values(plan):
+                self.used.setdefault(key, set()).update(getattr(plan, "requires", None) or [])
+        except Exception:   # a plan validate refuses: said there
             pass
         try:
             self._walk(plan)
@@ -735,6 +754,7 @@ class Forecast:
         for instr, param, _ in sets:
             self._note("%s.%s" % (instr, param))
             self.points.setdefault("%s.%s" % (instr, param), None)   # set before a later scan's points
+            self.used.setdefault("%s.%s" % (instr, param), set()).update(i for i, _, _ in sets)
         for instr, param, value in sets:
             self._step(instr, param, value, "setup")
         if stabilize is not None:
@@ -760,6 +780,16 @@ class Forecast:
     def drives(self) -> Dict[str, Change]:
         """The drives the run changes, in the order its text names them."""
         return self._kind(True)
+
+    def users(self, key: str) -> Optional[List[str]]:
+        """The instruments of the plans (or steps) that set this drive, for a scoped watch (self.used); None when
+        the walk didn't set it."""
+        return sorted(self.used[key]) if key in self.used else None
+
+    def stop_title(self) -> str:
+        """What a card's title says when its foresight sees the run ended early, its first line saying where: a plan's
+        and a queue's alike (a phone's notice shows the title)."""
+        return "; foreseen to stop early (its first line)" if self.stops else ""
 
     def settings(self, every: bool = False) -> Dict[str, Change]:
         """The settings (not drives) the run changes: on a draft card each asks, so the run's card covers them.
@@ -1010,8 +1040,9 @@ class Forecast:
             who = "it" if plan else name
             if away:
                 line = "If %s fails or a guard trips, its on_abort sets %s, away from safe (%s; never after a Stop)%s" \
-                    % (who, _and(away), "a change of its own then: this approval doesn't cover it" if plan else
-                       "this approval covers it", "; " + keep if keep else "")
+                    % (who, _and(away), "asked then on one card for its whole sequence, which a decline cancels: "
+                       "this approval doesn't cover it" if plan else "this approval covers it",
+                       "; " + keep if keep else "")
             else:
                 line = "If %s fails or a guard trips, its on_abort sets nothing away from safe: %s" % (who, keep)
             counts[line] = counts.get(line, 0) + 1

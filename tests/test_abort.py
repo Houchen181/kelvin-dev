@@ -50,16 +50,20 @@ measure: [smu.I]
 """)
     assert report.status == "aborted" and "tripped" in report.message
     assert lab.clock.now() - t["stopping"] < 60                     # no 30-minute wait for 0 K
-    assert lab.read("tc", "heater_range") == "off"                  # the plan's heater, back to safe first
-    # then its 0 K, set and not waited for: with the heater off it warms nothing, now or when the heater goes on
-    # (0.3.63: held at 5 K, it was set above the sample once the sample cooled)
-    assert lab.read("tc", "setpoint") == 0
+    # a guard's trip holds temperature and field (the owner's decision, 0.3.63): the heater stays as the plan set it
+    assert lab.read("tc", "heater_range") == "low"
+    assert lab.read("tc", "setpoint") == 5                          # held: the reading was there already
     state = lab.instruments["tc"].backend.state
-    state.update(heater_range="low", setpoint=5.0, T_sample=3.0)    # a stop of the set point alone, its heater on
+    state.update(T_sample=3.0)                                      # a stop of the set point alone, its heater on
     held = gate.abort_to_safe(["tc.setpoint"], "test")[0]                  # at the reading, give or take its noise
     assert held.message.startswith("tc.setpoint held at ")
     assert held.message.endswith(" K (its safe 0 K can't be reached)")
     assert abs(held.value - 3.0) < 0.01
+    # with its heater off, its 0 K, set and not waited for: it warms nothing, now or when the heater goes on (0.3.63:
+    # held at 5 K, it was set above the sample once the sample cooled)
+    state.update(heater_range="off", setpoint=5.0)
+    gate.abort_to_safe(["tc.setpoint"], "test")
+    assert lab.read("tc", "setpoint") == 0
 
 
 def test_a_stop_ends_a_wait_toward_safe_at_once():

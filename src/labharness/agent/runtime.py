@@ -524,6 +524,11 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
         from .approval import who_text
         text = "%s said Got it to the alarm: %s" % (who_text({"account": e.get("account"), "channel": e.get("channel"),
                                                               "device": e.get("device")}), e.get("text"))
+    elif kind == "device_checked":   # after a guard's trip: auto mode may drive it again (auto_after_trip: checked)
+        from .approval import who_text
+        text = "%s said the device was checked after the trip of %s" % (
+            who_text({"account": e.get("account"), "channel": e.get("channel"), "device": e.get("device")}),
+            ", ".join(e.get("drives") or []) or "its drive")
     elif kind == "watch":
         text = "%s watch %s: %s" % (e.get("change"), e.get("watch"), e.get("rule"))
     elif kind == "review":
@@ -2705,8 +2710,32 @@ class LabRuntime:
                     with self._asked(instrument, parameter):
                         xs, x_unit = self._trace_axis(instrument, spec, len(r.value))
                     return "%s.%s: %s" % (instrument, parameter, trace_summary(spec, r.value, xs, x_unit))
-                return r.message
+                return r.message + (self._unexcited_note(r.target) if r.ok else "")
         return self._not_read(instrument, parameter, why)
+
+    def _unexcited_note(self, key: str) -> str:
+        """A reading of the measurement chain (or of a lock-in, its own sine output its excitation) while that
+        excitation is at 0, said with the value: "lockin.X = -4.264 nV" read as a signal (Wei, F357). "" otherwise."""
+        from ..chain import Chains
+        from ..engine import canonical, own_chain
+        try:
+            m = self.mounted or {}
+            found = Chains(self.data_dir).get(m.get("device"), m.get("device_name"))
+            chain = found["chain"] if found and (found["of"] == "setup" or self.may_see(
+                {"project": m.get("project")})) else None
+            chain = own_chain(self.lab, [key], chain)
+            source = ((chain or {}).get("excitation") or {}).get("source")
+            readings = {canonical(self.lab, k) for k in ((chain or {}).get("readings") or {})}
+            if not source or canonical(self.lab, key) not in readings:
+                return ""
+            inst, spec = self.lab.resolve(source)
+            value = self.gate._current(inst, spec)
+        except Exception:
+            return ""
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value != 0:
+            return ""
+        return " (%s, what excites the sample for it, is %s: unless another source does, this is noise alone)" % (
+            canonical(self.lab, source), spec.show(value))
 
     def _trace_axis(self, instrument: str, spec: Any, n: int) -> Tuple[Optional[List[float]], str]:
         """A trace's x values as its instrument gives them now (its start and stop, its origin and step, or its own x
@@ -3312,9 +3341,11 @@ class LabRuntime:
             lines = ["ok: %s, %s%s, instruments %s" % (plan.name, self.engine.shape(plan), forecast.duration(),
                                                       ", ".join(plan.requires))]
             lines += ["will be refused: " + p for p in problems]
+            lines += list(forecast.stops)   # first, as on its card ("Foreseen to stop early: ...")
             lines += ["needs approval: " + i for i in asked] or ["no approval needed (measurement only or inside the envelope)"]
-            if asked:
-                lines += ["also on its card: " + i for i in items[len(forecast.asked):] + forecast.closing()]
+            if asked:   # the card's other lines (its foreseen stops head it, said above)
+                lines += ["also on its card: " + i for i in items if i not in forecast.asked and i not in
+                          forecast.stops] + ["also on its card: " + i for i in forecast.closing()]
             try:   # what would leave its readings empty or lagging: said before it runs, as its card says it
                 notes = engine.unexcited(plan, self._attribute(plan).get("chain")) + engine.lags(plan)
             except Exception:
@@ -7022,8 +7053,10 @@ class LabRuntime:
 
     def _queue_later(self, items: List[Item]) -> List[str]:
         """The drives whose interlock condition an item before the first that moves them works on (it sets something on
-        the condition's instrument: a cool-down step before a field sweep). Their interlock is checked when they move,
-        not at the start: a queue that cools first could not start while the sample was still warm."""
+        the condition's instrument: a cool-down step before a field sweep), or that item's own setup makes hold before
+        they move (engine.setup_fixes, as its run judges it: the queue refused, twice, the plan run_plan approved).
+        Their interlock is checked when they move, not at the start: a queue that cools first could not start while
+        the sample was still warm."""
         touched: set = set()   # instruments an item so far sets something on
         used: set = set()      # drives an item so far moves
         later = []
@@ -7032,6 +7065,7 @@ class LabRuntime:
                 plan = self._plan(item.text)
                 keys = {s.key for s in plan.setup + plan.after} | {k for k, _ in plan.swept_settings()} \
                     | ({plan.ramp.key} if plan.ramp else set())
+                later += [d for d in self.engine.setup_fixes(plan) if d not in used and d not in later]
             elif item.kind == "step":
                 keys = set(load_step(item.text).keys)
             else:
@@ -7108,12 +7142,10 @@ class LabRuntime:
         from ..gate import SimulationApprover
         since = self.gate.stop_generation if since is None else since
         twin = self.lab.make_twin() if twin is None else twin
-        gate = SafetyGate(twin, SimulationApprover(), EventLog(None, twin.clock), envelope=self.gate.envelope,
-                          operator="dry-run")
+        gate = self.gate.rehearsing(SafetyGate(twin, SimulationApprover(), EventLog(None, twin.clock),
+                                               envelope=self.gate.envelope, operator="dry-run"))
         engine = RunEngine(gate, RunStore(None))
-        engine.analyze = False
-        from ..engine import rehearse_watches
-        rehearse_watches(engine)   # the lab's watches act on the rehearsal as on the night (its card says where)
+        engine.analyze = False   # the lab's watches and interlocks stop its runs as the night's (engine.RunStops)
         t0, problems = twin.clock.now(), []
         for n, item in enumerate(items, 1):
             if self.gate.stop_generation != since:
@@ -7320,7 +7352,8 @@ class LabRuntime:
                 self._queue_thread.start()
             self.gate.log.write("queue_start", by=by, items=len(items),
                                 expected_s=round(got["duration"]) if got["duration"] else None)
-            return "queue started: %s\n%s\n%s%s" % (got["title"][len("Run the queue: "):], self._queue_text(),
+            return "queue started: %s\n%s\n%s%s" % (got["title"][len("Run the queue: "):].replace(
+                " (its first line)", " (its card said where)"), self._queue_text(),
                                                     "".join(line + "\n" for line in later), self.alarms_reach())
         return self._do("starting the queue", prepare, stoppable=True,
                         uses=self._uses("\n".join(item.text for item in items)))   # the rest stay readable
@@ -7365,7 +7398,8 @@ class LabRuntime:
         if refusals:
             return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8]))}
         duration = forecast.seconds or None
-        title = "Run the queue: %s%s" % (self._queue_counts(items), forecast.duration())
+        # its title says a foreseen stop as a plan's does: a phone's notice shows the title (safety.md)
+        title = "Run the queue: %s%s%s" % (self._queue_counts(items), forecast.duration(), forecast.stop_title())
         # the lab's scripts a person approves here for this queue run, each by its files' sha256 and its ranges over
         # the night (the owner's decision, 2026-12-23): an overnight queue stopped at its first script, which asked
         # a person as it started, nobody there to answer (Alex, round 3)
@@ -9188,8 +9222,71 @@ class LabRuntime:
         current = excitation_current(found["chain"], lambda k: value if k == source else None)
         if current is None:
             return ""
-        return "through the measurement chain on record, that is %s rms through the sample (%s)" % (
+        said = "through the measurement chain on record, that is %s rms through the sample (%s)" % (
             _si(current[0], "A"), current[1])
+        heat = self._heating_words(found["chain"], source, current[0])
+        return said + ("; " + heat if heat else "")
+
+    def _heating_words(self, chain: Dict[str, Any], source: str, amps: float) -> str:
+        """What a current through the sample does to it, for an excitation's card: the voltage across it against kT/e
+        at the sample's temperature now, and the power I²R, at the resistance its chain's reading gives now (its
+        reading over gain, over the current now); without one, the resistance above which I·R passes kT/e. A card
+        that let 100 nA through a ~10 kΩ sample at 1.6 K said nothing of heating (Haines, F139; Mei, Q031). "" when
+        no temperature is read."""
+        from ..chain import _si, excitation_current
+        from ..engine import canonical as canonical_key
+
+        def latest(key: str) -> Any:
+            """A reading as last read (a run's point, the Lab panel, the monitor: within 10 minutes), else read now."""
+            name, _, param = canonical_key(self.lab, key).partition(".")
+            inst = self.lab.instruments.get(name)
+            got = inst.seen(param, 600.0) if inst is not None else None
+            return got[0] if got is not None else self.lab.read(name, param)
+        kelvin = None
+        for name, inst in self.lab.instruments.items():   # the sample's: what a temperature set point reads back
+            for p in inst.card.drives:
+                if p.readback and p.ramp == "instrument" and p.unit == "K" and kelvin is None:
+                    try:
+                        t = latest("%s.%s" % (name, p.readback))
+                    except Exception:
+                        t = None
+                    if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) and t > 0:
+                        kelvin = ("%s.%s" % (name, p.readback), float(t))
+        if kelvin is None or not amps:
+            return ""
+        kt_e = 8.617333262e-5 * kelvin[1]   # k_B T / e, in volts
+        ohms = None
+        try:   # the resistance the chain's reading gives: its voltage over gain, over the current, both as the reading
+            # was last taken at the settings the instrument has now (read after its last change), never asked again.
+            # Only a reading in volts, as the run's own resistance is worked out (chain.derived), and not a Hall
+            # voltage, which says nothing of what drops across the sample: R_xy's reading, or one in amperes, once
+            # gave a confident I·R and I²R
+            from ..chain import derived
+            now = excitation_current(chain, lambda k: self.lab.read(*canonical_key(self.lab, k).split(".", 1))
+                                     if k == source else None)
+            for key, r in (chain.get("readings") or {}).items():
+                if re.search(r"xy|hall", str(r.get("name") or ""), re.I):
+                    continue
+                name, _, param = canonical_key(self.lab, key).partition(".")
+                inst = self.lab.instruments.get(name)
+                spec = inst.card.params.get(param) if inst is not None else None
+                d = derived(chain, key, spec.unit if spec is not None else "", now)
+                got = inst.seen(param, 600.0) if d is not None else None
+                if got is None or got[1] < (getattr(inst, "changed_at", None) or 0.0):
+                    continue
+                v = got[0]
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v:
+                    ohms = abs(v) * d[0]
+                    break
+        except Exception:
+            ohms = None
+        head = "at %s %s now, kT/e is %s" % (kelvin[0], _si(kelvin[1], "K"), _si(kt_e, "V"))
+        if ohms:
+            volts = amps * ohms
+            return "%s: across the %s the chain's reading gives now, I·R is %s (%s kT/e) and I²R %s" % (
+                head, _si(ohms, "Ω"), _si(volts, "V"), "%.2g ×" % (volts / kt_e), _si(amps * amps * ohms, "W"))
+        return "%s: a sample above %s has more than that across it (I·R), which heats its electrons" % (
+            head, _si(kt_e / amps, "Ω"))
 
     def _chain_line(self) -> str:
         """The measurement chain of the mounted device (or the setup's), in one line, for every chat's brief."""
@@ -11866,7 +11963,7 @@ class LabRuntime:
         found = prep.found
         driving = bool(grants or found.drives or found.open or found.actions)
         needs = self.engine.drive_needs(list(found.drives) + list(found.open), [
-            tuple(a.split(".", 1)) for a in found.actions if "." in a], driving=driving)
+            tuple(a.split(".", 1)) for a in found.actions if "." in a], driving=driving, used=names)
         checked = self.engine.preflight(names, fresh=bool(grants), needs=needs) if names else []
         bad, unread = self.engine.judge(checked, needs, unused="if the script reads it, it gets that error")
         bad += self.engine.read_needed([i for i in needs if i not in names], needs)   # what protects its drives
@@ -14667,13 +14764,21 @@ class LabRuntime:
                                                                 self.shown_sample(device, "the sample"), rules)]
 
     def acknowledge_alarm(self, alarm_id: str, by: str = "human", channel: str = "portal",
-                          device: Optional[str] = None) -> bool:
-        """A person's Got it: kept with the alarm and in the lab's record, with who said it and where."""
+                          device: Optional[str] = None, checked: bool = False) -> bool:
+        """A person's Got it: kept with the alarm and in the lab's record, with who said it and where. checked: they
+        also say the device was checked after a guard's trip (its Device checked), which auto mode, the envelope and a
+        queue's approval wait for where the lab config says auto_after_trip: checked (the default)."""
         from .approval import who_text
         who = who_text({"account": self.user, "channel": channel, "device": device})
         a = self.monitor.acknowledge(alarm_id, who)
         if a is None:
             return False
+        if checked and a.kind == "trip":
+            done = self.gate.device_checked(a.key)
+            if done:
+                self.gate.log.write("device_checked", by=by, alarm=a.id, drives=done, account=self.user,
+                                    channel=channel, device=device)
+                self._save_alarms()
         if not getattr(a, "just_acknowledged", True):   # it was already: the record has it once
             return True
         self.gate.log.write("alarm_ack", by=by, alarm=a.id, text=a.text, account=self.user, channel=channel,
@@ -14774,7 +14879,9 @@ class LabRuntime:
         """The alarms for the portal and the phones (/api/state): every one nobody has said Got it to yet, still on or
         not, and the latest 20 with their history, newest first."""
         alarms = list(self.monitor.alarms)
-        return [a.view() for n, a in enumerate(alarms) if n < 20 or not a.acknowledged]
+        # a guard's trip whose device nobody has said was checked: its Device checked button (auto_after_trip: checked)
+        return [dict(a.view(), **({"check": True} if a.kind == "trip" and self.gate.unchecked(a.key) else {}))
+                for n, a in enumerate(alarms) if n < 20 or not a.acknowledged]
 
     def _saved_watches(self) -> Dict[str, Any]:
         from ..scanqueue import _written

@@ -77,7 +77,9 @@ def test_auto_mode_never_raises_a_stopped_plans_on_abort_after_a_persons_stop(la
     assert report.status == "aborted"
     assert lab.read("smu", "V") == 0 and lab.read("smu", "output") is False
     assert "auto-approved" not in report.message.split("stop requested")[1]
-    assert "declined: smu.output stays off" in report.message and not approver.requests
+    # never asked at all after a Stop, on the run as on its rehearsal (0.3.63: engine._on_abort decides it)
+    assert "its on_abort's smu.output on, smu.V 3 V not done: after a stop (stop requested)" in report.message
+    assert not approver.requests
 
 
 def test_a_watchs_stop_declines_the_on_abort_and_says_the_watch_not_a_person(lab, make_engine):
@@ -93,12 +95,11 @@ def test_a_watchs_stop_declines_the_on_abort_and_says_the_watch_not_a_person(lab
     with gate.work_since(gate.stop_generation):
         report = engine.run(ON_ABORT_UP)
     assert report.status == "aborted" and lab.read("smu", "V") == 0 and lab.read("smu", "output") is False
-    assert "declined: smu.output stays off (it was stopped by a watch (tc.T_sample above 5 K) while it was being " \
-           "asked)" in report.message
+    assert ("its on_abort's smu.output on, smu.V 3 V not done: after a stop (stopped by a watch (tc.T_sample above "
+            "5 K)) on_abort never moves anything away from safe") in report.message, report.message
     assert "a person pressed Stop" not in report.message and not approver.requests
-    asked = [e for e in gate.log.events() if e.get("type") == "ask" and e.get("answer") == "declined"]
-    assert len(asked) == 2 and all("watch" in e["note"] for e in asked)   # the output and the 3 V
-    assert not any("Auto mode does not cover this" in e["request"] for e in asked)   # no reason, then none said
+    # not even asked unshown: the engine leaves it undone, on the run as on its rehearsal (0.3.63)
+    assert not [e for e in gate.log.events() if e.get("type") == "ask" and e.get("answer") == "declined"]
 
 
 def test_the_envelope_never_raises_a_stopped_plans_on_abort_after_a_persons_stop(lab, make_engine):
