@@ -564,10 +564,11 @@ class Collector:
                     return [y * factor * (at_start / o if source and _numbers(at_start) and _numbers(o) and o else 1)
                             if _numbers(y) else y for y, o in zip(ys, own)]
                 shown = drawn_groups(list(groups.items()))
+                from ..analysis import axis_label, axis_labels, axis_value
+                labels = axis_labels(rows, outer) if outer else {}
                 for k, (gval, grows) in enumerate(shown):
-                    if outer:   # the same label the analysis gives this group
-                        name = "%s = %s" % (outer["key"], si(gval, outer.get("unit", ""), None) if _numbers(gval)
-                                            else gval)
+                    if outer:   # the same label the analysis gives this group (analysis.axis_label)
+                        name = axis_label(outer, gval, labels)
                     elif each:
                         name = "repeat %s" % (num(gval) if _numbers(gval) else gval)
                     else:
@@ -598,7 +599,7 @@ class Collector:
                     left = [g for g in groups if g not in drawn]
                     caption = ("%s Drawn: %d of its %d %s values; not drawn: %s (run.h5 has every one)." % (
                         caption, len(shown), len(groups), outer["key"], ", ".join(
-                            si(g, outer.get("unit", "")) if _numbers(g) else str(g) for g in left[:6]) +
+                            axis_value(outer, g, labels) for g in left[:6]) +
                         (" …" if len(left) > 6 else ""))).strip()
                 marks = self._trip_marks(analysis.get("trip"), m, xm, series, rows) if not how and not outer \
                     else []

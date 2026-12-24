@@ -871,8 +871,9 @@ def test_a_nested_trace_sweeps_report_chart_draws_its_rows_fit():
                                                                                          "measures": [S21]}, {}, a)
     # its rows overlaid (0.3.63's figures), each named as the analysis names it, the last drawn with its fit
     names = [s.name for s in chart.series]
-    assert names[-1] == "fit" and names[-2] == "vna.ifbw = 100 Hz, vna.power = -20 dBm", names
-    assert chart.caption.startswith("Dashed: lorentzian fit to vna.S21 (vna.ifbw = 100 Hz, vna.power = -20 dBm)"), \
+    # (each loop's values in its one prefix, the largest's: 0.1 kHz beside 1 kHz, as the Analysis pane names them)
+    assert names[-1] == "fit" and names[-2] == "vna.ifbw = 0.1 kHz, vna.power = -20 dBm", names
+    assert chart.caption.startswith("Dashed: lorentzian fit to vna.S21 (vna.ifbw = 0.1 kHz, vna.power = -20 dBm)"), \
         chart.caption
 
 

@@ -3440,13 +3440,41 @@ def _inner(s: Dict[str, Any]) -> str:
     return g[len(w) + 2:] if w and g.startswith(w + ", ") else g
 
 
-def _groups(r: Dict[str, Any], outs: Sequence[Dict[str, Any]]) -> Tuple[str, str]:
+def axis_labels(rows: Sequence[Dict[str, Any]], a: Dict[str, Any]) -> Dict[float, str]:
+    """Each number a run's axis takes, as a label names it: in one prefix, its largest's, every digit it was set to and
+    the figures that tell it from its neighbours (units.axis_texts, own), as the Analysis pane's curves, plot_runs' and
+    fit_run's rows and a kept fit's name say them. The analysis' groups and the reports' curves take it here too, so
+    one sweep never reads "500 mT" beside "1 T" in its report and "0.5 T" in the pane (0.3.63's figures wrote a sweep's
+    values in one prefix; its analysis groups each in its own). The points a run took, not those it logged while it
+    waited (stabilizing): the analysis is told the same rows."""
+    from .units import axis_texts
+    vals = sorted({float(r[a["key"]]) for r in rows if not r.get("stabilizing") and _number(r.get(a["key"]))})
+    return dict(zip(vals, axis_texts(vals, a.get("unit", ""), own=True)))
+
+
+def axis_value(a: Dict[str, Any], value: Any, labels: Optional[Dict[float, str]] = None) -> str:
+    """"0.5 T": one of an axis's values as its row's label says it (axis_labels: labels, the run's), alone where the
+    run's aren't given."""
+    if not _number(value):
+        return str(value)
+    said = (labels or {}).get(float(value))
+    if said is None:
+        from .units import axis_texts
+        said = axis_texts([float(value)], a.get("unit", ""), own=True)[0]
+    return said
+
+
+def axis_label(a: Dict[str, Any], value: Any, labels: Optional[Dict[float, str]] = None) -> str:
+    """"magnet.B = 0.5 T": one of an axis's values as its row is named (axis_value)."""
+    return "%s = %s" % (a["key"], axis_value(a, value, labels))
+
+
+def _groups(r: Dict[str, Any], outs: Sequence[Dict[str, Any]],
+            rows: Optional[Sequence[Dict[str, Any]]] = None) -> Tuple[str, str]:
     """(a row's label: every outer loop's value, the outer ones' part of it) for a run whose curves are along its last
     axis: a nested sweep's rows named by one loop alone read "noise-limited at -70 dBm, -50 dBm, -50 dBm" (Aisha's
-    IF bandwidth x power sweep). Each value with every digit it was set to (mw.frequency = 2.8695 GHz, not 2.87 twice),
-    as the reports' plots name it."""
-    said = ["%s = %s" % (a["key"], si(r.get(a["key"]), a.get("unit", ""), None)) if _number(r.get(a["key"])) else
-            "%s = %s" % (a["key"], r.get(a["key"])) for a in outs]
+    IF bandwidth x power sweep). Each value as the run's rows name it (axis_label: rows, the run's)."""
+    said = [axis_label(a, r.get(a["key"]), axis_labels(rows, a) if rows is not None else None) for a in outs]
     return ", ".join(said), ", ".join(said[:-1])
 
 
@@ -3455,7 +3483,7 @@ def trace_row_label(rows: List[Dict[str, Any]], r: Dict[str, Any], axes: Sequenc
     trace chart that draws that row's fit): (every loop whose value changes over the run, the outer ones' part), else
     the innermost loop's. The chart found its fit by the innermost loop alone, so a nested sweep's had none."""
     outs = [a for a in axes if len({str(t.get(a["key"])) for t in rows}) > 1] or list(axes[-1:])
-    return _groups(r, outs)
+    return _groups(r, outs, rows)
 
 
 def _z_beyond(p: float) -> float:
@@ -3703,6 +3731,7 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             groups.setdefault(tuple(r.get(a["key"]) for a in mids) if len(mids) > 1 else
                               r.get(outer["key"]) if outer else None, []).append(r)
         every = list(groups.items())   # spread over the whole run: the first ones alone once stood for all of it
+        outer_labels = axis_labels(rows, outer) if outer is not None else {}
         items = [every[k] for k in _spread(len(every), CURVE_ROWS)]
         if len(items) < len(every):
             partly.append("%s at %d of its %d %s values" % (m["key"], len(items), len(every), outer["key"]))
@@ -3732,12 +3761,11 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                 if s.get("fit"):
                     s["fit"]["y"] = _recorded(s["fit"], grows, swept, x_axis["key"], start)
             if len(mids) > 1:
-                s["group"], s["within"] = _groups(grows[0], mids)
+                s["group"], s["within"] = _groups(grows[0], mids, rows)
             elif outer is not None:
-                # a swept value with every digit it was set to (mw.frequency = 2.8695 GHz, not 2.87 twice): the
-                # report's plots name it alike (reports.collect)
-                s["group"] = "%s = %s" % (outer["key"], si(gval, outer.get("unit", ""), None)) if _number(gval) \
-                    else str(gval)
+                # a swept value with every digit it was set to (mw.frequency = 2.8695 GHz, not 2.87 twice), in its
+                # sweep's one prefix: the report's plots and the Analysis pane name it alike (axis_labels)
+                s["group"] = axis_label(outer, gval, outer_labels) if _number(gval) else str(gval)
             if m["key"] in period_of and s["kind"] not in ("flat", "steady", "none", "tracking"):
                 _period_part(s, grows, x_axis, period_of[m["key"]], unit, k == 0)
             pairs = [(x, y) for x, y in zip(xs, ys) if _number(x) and _number(y)]   # kept together: one gap shifts none
