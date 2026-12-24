@@ -111,11 +111,11 @@ def test_over_mcp_a_tool_whose_maker_package_exits_fails_alone(tmp_path, monkeyp
     status = rt.lab_status
     calls = []
 
-    def exits():
+    def exits(detail=False):   # the tool passes detail (0.3.62: lab_status short by default)
         calls.append(threading.current_thread().name)
         if len(calls) == 1:
             raise SystemExit(SAID)
-        return status()
+        return status(detail=detail)
     monkeypatch.setattr(rt, "lab_status", exits)
     first, second = call(rt, ("lab_status", {}), ("lab_status", {}))
     assert "Error executing tool lab_status: lab_status: a maker's package stopped: " + SAID in first, first

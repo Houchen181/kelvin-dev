@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from . import expr, frames, pulses, techniques
+from . import expr, frames, pulses, techniques, words
 from ._version import __version__
 from .analysis import analyze_run, card_readbacks, dark, guarding as guard_readings
 from .cards import num
@@ -601,7 +601,9 @@ class RunEngine:
             for w in axis.with_:
                 check_all(w, "sweep.%s.with" % axis.key)
         for c in plan.sets:
-            check_all(c, "sets")
+            before = len(errors)
+            if check_all(c, "sets") is not None and len(errors) > before:
+                errors[before] += self._sets_note(plan, c)
         for axis in plan.instrument_axes:
             spec = check_all(axis, "sweep")
             st = axis.stabilize
@@ -652,6 +654,40 @@ class RunEngine:
         if not errors:   # a generator it plays, at every value its sweep gives it, before anything plays
             errors += pulses.plan_problems(lab, plan)
         return errors
+
+    def _sets_note(self, plan: Plan, c: Any) -> str:
+        """For a sets: value outside its limits: the loop values that give it, and those that keep it inside, in the
+        loop's own terms. "stage.position -499.3 µm is outside its card's limits [0, 300] mm" named the position, not
+        the delay that made it nor the delays the stage can reach (Kenji, F108). "" where one loop can't tell."""
+        from .cards import si
+        try:
+            inst, spec = self.lab.resolve(c.key)
+            axes = [a for a in plan.axes if a.key in c.names or any(w.key in c.names for w in a.with_)]
+            if len(axes) != 1 or len(c.values) != len(axes[0].values) or not c.values:
+                return ""
+            axis = axes[0]
+            bad = []
+            for i, v in enumerate(c.values):
+                try:
+                    if self.gate._limit_problem(inst, spec, spec.coerce(v)):
+                        bad.append(i)
+                except (TypeError, ValueError):
+                    bad.append(i)
+            if not bad:
+                return ""
+            if axis.kind in ("instrument", "ramp", "technique"):
+                own = self.lab.resolve(axis.key)[1]
+                show = own.show
+            else:
+                show = (lambda v: si(float(v), axis.unit) if isinstance(v, (int, float)) and not isinstance(v, bool)
+                        else str(v))
+            good = [i for i in range(len(c.values)) if i not in set(bad)]
+            from .words import span
+            said = " — %s = %s at %s" % (c.key, c.text, span(axis.values, bad, show, axis.key))
+            return said + ("; %s keeps it within its limits" % span(axis.values, good, show, axis.key) if good
+                           else "; no value of %s keeps it within them" % axis.key)
+        except Exception:   # a refusal is never lost to its note
+            return ""
 
     def _check_ramp(self, axis: Axis, settable: Any, check_value: Any, errors: List[str]) -> None:
         """A ramp sweep's set point, the reading it follows, how close counts as there, and its legs' rates."""
@@ -1350,11 +1386,15 @@ class RunEngine:
                 return self._refuse(plan.name, "refused by %s" % sim.message, sim)
         if items:
             title = "Run plan %s: %s" % (plan.name, self.shape(plan))
-            if sim is not None:
-                title += ", ~%s" % _dur(sim.duration_s) if sim.ok else "; %s" % sim.message
+            if sim is not None and not sim.ok:   # what its dry run met, on a line of its own: a title once carried the
+                # whole abort narrative, 600 characters (Sam, F132)
+                title += "; its dry run stopped early (see below)"
+                items = list(items) + ["Its dry run: %s" % sim.message]
+            elif sim is not None:
+                title += ", ~%s" % _dur(sim.duration_s)
             else:   # no dry run: the forecast's ramps, settling and waits
                 title += forecast.duration()
-            request = ApprovalRequest(title, items)
+            request = ApprovalRequest(title, items, fixes=forecast.fixes())
             pulses.illustrate_plan(request, self.lab, plan)   # a generator it plays: its timing, drawn and exact
             auto, why = self.gate.auto_plan(grants, sim)
             if self.gate.auto and forecast.aborts:   # what its on_abort sets after a failure, judged as a queue's is
@@ -1372,7 +1412,7 @@ class RunEngine:
             if auto:
                 self.gate.auto_approve(request, why)
             elif why:
-                request.items.append("Auto mode does not cover this run: " + "; ".join(why))
+                request.items.append("Auto mode does not cover this run: " + words.reasons(why))
             with self.gate.work_since(since[0]):
                 asked = auto or self.gate.ask(request)
             if not asked:

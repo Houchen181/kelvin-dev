@@ -489,12 +489,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return guide.search(question, instruments=list(rt.lab.instruments), kit=guide.kit(rt.lab))
 
     @server.tool(annotations=READ, structured_output=False)
-    def lab_status() -> str:
-        """Every instrument's current values, after a line that says what is away from safe now (what reaches the
-        sample, then a field, a temperature or a position by its reading) or that nothing is. * marks each setting away
-        from its safe value, also one that acts on nothing now (a rate, a level whose output is off). An instrument a
-        run (or another change in progress) uses isn't asked meanwhile: its latest values, with how old each is."""
-        return at_most("the lab's instruments", rt.lab_status)
+    def lab_status(detail: bool = False) -> str:
+        """Every instrument's current values, under a first line that says what is away from safe now (what reaches the
+        sample, then a field, a temperature or a position by its reading) or that nothing is; then only the notices that
+        apply now. * marks each setting away from its safe value, also one that acts on nothing now (a rate, a level
+        whose output is off). An instrument a run (or another change in progress) uses isn't asked meanwhile: its
+        latest values, with how old each is. detail=true adds what concerns this computer (programs installed here
+        that Kelvin can drive as instruments) and what the * marks, also when nothing is starred."""
+        return at_most("the lab's instruments", lambda: rt.lab_status(detail=bool(detail)))
 
     @server.tool(annotations=READ, structured_output=False)
     def describe_instrument(instrument: str) -> str:

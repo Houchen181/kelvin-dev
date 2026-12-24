@@ -184,10 +184,11 @@ def test_the_unlock_says_what_stays_at_safe_in_a_sentence(tmp_path):
         said = rt.hands_off("Jordan")[0]
     finally:
         rt.close_instruments(5)
-    assert said == ("Still at safe after Hands on the sample (set again what your next measurement needs): "
-                    "smu.compliance_I 1 nA (was 100 µA), vna.power -90 dBm (was -30 dBm)"), said
-    # the toast puts it after "Unlocked.", as the Lab panel names the settings
-    assert 'toast("Unlocked." + (r.lines.length ? " " + asInPanel(r.lines.join("; ")) : ""));' in JS
+    assert said == ("Still at safe after Hands on the sample (set again what your next measurement needs, or Set "
+                    "them back in the Lab panel): smu.compliance_I 1 nA (was 100 µA), vna.power -90 dBm (was -30 "
+                    "dBm)"), said   # offered back there since 0.3.62 (Jordan, F031: the lab owner decided it)
+    # the toast puts it after "Unlocked.", each setting as the Lab panel names it (peopleText)
+    assert 'toast("Unlocked." + (r.lines.length ? " " + peopleText(r.lines.join("; ")) : ""));' in JS
 
 
 # ------------------------------------------------------------------ F109: Hands on names what was at safe already
@@ -261,7 +262,7 @@ console.log(JSON.stringify(out));
     changed = _between(JS, "  function edChanged(redraw) {", "  function edRedraw() {")
     assert "else if (ED.check) renderEdCheck();" in changed
     check = _between(JS, "  async function edCheck() {", "  // a value not given yet is Python's None")
-    assert check.index("const seen = ") < check.index('await api("/api/library"') and "Object.assign(c, { seen })" in check
+    assert check.index("const seen = ") < check.index('await api("/api/library"') and "Object.assign(c, { seen, rows, sent })" in check
 
 
 @needs_node

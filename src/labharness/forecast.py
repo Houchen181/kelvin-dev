@@ -169,10 +169,12 @@ def applies(inst: Any, spec: Any, value_of: Callable[[str], Any], set_by: Set[st
                                                      if p.applies_when == spec.name and p.name not in spec.enables]:
         key = "%s.%s" % (inst.name, d.name)
         if key in set_by and d.name in spec.enables:   # parked at safe as the switch goes on, whatever it was: a
-            # newcomer read "it applies smu.V" beside "smu.V: now 2 V" as 2 V the moment the output went on
-            bits.append("%s at %s first (its safe value, then as its own line says)" % (key, d.show(d.safe)))
-        elif key in set_by:
-            bits.append(key)   # its own line says what the run sets it to
+            # newcomer read "it applies smu.V" beside "smu.V: now 2 V" as 2 V the moment the output went on; "at 0 V
+            # first (its safe value, then as its own line says)" read as a riddle (Mei, F111)
+            bits.append("%s (%s, its safe value, as %s.%s goes on, then as its own line says)" % (
+                key, d.show(d.safe), inst.name, spec.name))
+        elif key in set_by:   # its own line says what the run sets it to: said so, never a bare key left dangling at
+            bits.append("%s (as its own line says)" % key)   # the end of the line (Mei, F069)
         elif d.name in spec.enables:
             bits.append("%s at %s (its safe value, set first)" % (key, d.show(d.safe)))
         else:
@@ -883,6 +885,40 @@ class Forecast:
     def _dark(self) -> List[str]:
         """Drives the run sets away from safe whose switch is off and stays off: they never reach the sample (a queue
         swept a gate whose output was off, and its card didn't say)."""
+        dark, shut = self._unreached()
+        out = []
+        for skey, keys in dark.items():
+            switch = self.lab.resolve(skey)[1]
+            out.append("%s is %s, and %s doesn't switch it on: %s won't reach the sample" % (
+                skey, switch.show(switch.safe), self.who, _and(keys)))
+        for pkey, keys in shut.items():
+            shutter = self.lab.resolve(pkey)[1]
+            out.append("%s is %s, and %s doesn't open it: %s won't reach the sample" % (
+                pkey, shutter.show(shutter.safe), self.who, _and(keys)))
+        return out
+
+    def fixes(self) -> List[Dict[str, Any]]:
+        """What the card can offer to fix from what it found (the facts _dark says): a switch the run never switches on,
+        a shutter it never opens, each {label, key, value} for a person's own set of it. Only an on/off switch (a word
+        such as a heater's range has no one value to offer). The card once said "smu.output is off, and the queue
+        doesn't switch it on" and offered nothing: the person declined, found the scan and added Output on themselves
+        (Jordan, F032)."""
+        from .words import label
+        out: List[Dict[str, Any]] = []
+        try:
+            dark, shut = self._unreached()
+        except Exception:   # a card is never lost to its fixes
+            return out
+        for key, verb in [(k, "Switch on") for k in dark] + [(k, "Open") for k in shut]:
+            inst, spec = self.lab.resolve(key)
+            if spec.type != "bool" or not isinstance(spec.safe, bool):
+                continue
+            out.append({"label": "%s %s first" % (verb, label(inst, spec)), "key": key, "value": not spec.safe})
+        return out
+
+    def _unreached(self) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+        """(switches off that the run doesn't switch on, shutters closed that it doesn't open), each with the drives
+        it sets away from safe that therefore never reach the sample."""
         dark: Dict[str, List[str]] = {}
         shut: Dict[str, List[str]] = {}   # a shutter closed in front of a level the run sets, which it doesn't open
         started = {key.split(".")[0] for key in self.driving_actions()}   # an action it runs may switch it on
@@ -906,16 +942,7 @@ class Forecast:
                 pstate = self.start(pkey)
                 if pstate is not None and p.distance(pstate) == 0 and not opened:
                     shut.setdefault(pkey, []).append(key)
-        out = []
-        for skey, keys in dark.items():
-            switch = self.lab.resolve(skey)[1]
-            out.append("%s is %s, and %s doesn't switch it on: %s won't reach the sample" % (
-                skey, switch.show(switch.safe), self.who, _and(keys)))
-        for pkey, keys in shut.items():
-            shutter = self.lab.resolve(pkey)[1]
-            out.append("%s is %s, and %s doesn't open it: %s won't reach the sample" % (
-                pkey, shutter.show(shutter.safe), self.who, _and(keys)))
-        return out
+        return dark, shut
 
     def _end(self) -> List[str]:
         """What the run leaves away from safe when it ends, and what is back at safe."""

@@ -41,8 +41,8 @@ def test_a_plan_card_shows_every_drive_it_changes_the_duration_and_what_it_leave
     assert title == "Run plan cool_and_sweep: 5 points, at least ~13 s", title
     assert "tc.setpoint: now 20 K, plan uses 4 K, toward its safe value" in text     # cooling is on the card too
     assert "smu.compliance_I: now 100 µA, plan uses 1 µA, toward its safe value" in text
-    assert "smu.output: now off, plan uses on; it applies smu.V at 0 V first (its safe value, then as its own line " \
-           "says) and smu.compliance_I" in text
+    assert "smu.output: now off, plan uses on; it applies smu.V (0 V, its safe value, as smu.output goes on, then as its " \
+           "own line says) and smu.compliance_I (as its own line says)" in text
     assert "smu.V: now 0 V, plan uses 0 … 2 V; ramp 0.5 V/s" in text
     assert "At the end it leaves tc.setpoint 4 K, smu.output on and smu.compliance_I 1 µA; back at safe: smu.V 0 V; " \
            "as before the plan, still on: tc.heater_range low" in text

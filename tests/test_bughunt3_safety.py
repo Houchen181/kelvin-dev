@@ -109,7 +109,7 @@ def test_the_envelope_never_raises_a_stopped_plans_on_abort_after_a_persons_stop
     with gate.work_since(gate.stop_generation):
         report = engine.run(plan)
     assert report.status == "aborted" and lab.read("lockin", "amplitude") == 0
-    assert "(inside the project envelope)" not in report.message and not approver.requests
+    assert "inside the project envelope" not in report.message and not approver.requests
 
 
 def test_a_stopped_plans_on_abort_still_goes_up_in_auto_mode_after_a_failure(lab, make_engine, monkeypatch):

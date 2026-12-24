@@ -309,7 +309,7 @@ def test_a_card_shows_a_guards_reading_now_and_a_drive_whose_output_is_off(lab, 
     engine, _, approver = make_engine([False])
     engine.run("plan: light\nsetup: { laser.emission: on, laser.power: 2 }\ntime: { every: 1, points: 2 }\n"
                "measure: [laser.P_detected]\n")
-    assert "stops if |tc.T_sample| > 20 K (now 25 K, past it)" in str(approver.requests[-1])
+    assert "stops if |tc.T_sample| > 20 K (the lab's guard, now 25 K, past it)" in str(approver.requests[-1])
 
 
 def test_the_queue_card_says_its_dry_run_just_failed(tmp_path):
@@ -528,7 +528,7 @@ def test_hands_on_the_sample_holds_a_positioner_through_a_stops_clean_up(lab, ma
     stop_at_first_point(engine, hands_on)
     report = engine.run(GATE_SWEEP.format(name="scan", top=2))
     assert report.status == "aborted" and lab.read("smu", "V") == 0 and lab.read("smu", "output") is True
-    assert "smu.output stays where it is: human (portal) has hands on the sample" in report.message
+    assert "smu.output stays where it is: a person (portal) has hands on the sample" in report.message
     lab.instruments["smu"].backend.state.update(V=0.5)
     assert [r.message.split(":")[0] for r in gate.to_safe("smu")] == [
         "smu.V stays where it is", "smu.output stays where it is", "smu.compliance_I stays where it is"]
