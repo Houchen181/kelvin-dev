@@ -1153,13 +1153,22 @@ class RunEngine:
     def drive_values(self, plan: Plan) -> Dict[str, List[Any]]:
         out: Dict[str, List[Any]] = {}
 
+        drive: Dict[str, bool] = {}   # each key resolved once: a million-point sweep is one key, not a million lookups
+
         def settings(steps: List[Step]) -> List[Tuple[str, Any]]:   # not the card's actions a step may name
             return [(s.key, s.value) for s in steps if action_of(self.lab, s.instr, s.param) is None]
-        for key, value in settings(plan.setup) + [(k, v) for k, values in plan.swept_settings() for v in values] \
-                + self._ramp_values(plan) + techniques.drive_values(self.lab, plan) + settings(plan.after):
-            _, spec = self.lab.resolve(key)
-            if spec.is_drive:
-                out.setdefault(key, []).append(value)
+
+        def put(key: str, values: Any) -> None:
+            if key not in drive:
+                drive[key] = self.lab.resolve(key)[1].is_drive
+            if drive[key]:
+                out.setdefault(key, []).extend(values)
+        for key, value in settings(plan.setup):
+            put(key, [value])
+        for key, values in plan.swept_settings():
+            put(key, values)
+        for key, value in self._ramp_values(plan) + techniques.drive_values(self.lab, plan) + settings(plan.after):
+            put(key, [value])
         return out
 
     def _ramp_values(self, plan: Plan) -> List[Tuple[str, Any]]:
