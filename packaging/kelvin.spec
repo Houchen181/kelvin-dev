@@ -26,7 +26,12 @@ PACKAGES = [
     ("yaml", "PyYAML", ()),
     ("h5py", "h5py", ()),                          # each run's data file, run.h5 (rundata.py)
     ("scipy", "scipy", ()),                        # run_python's code (sandbox.py): curve_fit and the rest
-    #   (its tests are left out by the loop's filter; lmfit and matplotlib stay out: used only when installed)
+    # run_python's figures as a paper wants them (the owner, 0.3.63: bundled, as SciPy); its Tk and Qt backends stay
+    # out (the sandbox draws with Agg, and the app has no Tk)
+    ("matplotlib", "matplotlib", ("matplotlib.backends.backend_tk", "matplotlib.backends._backend_tk",
+                                  "matplotlib.backends.backend_qt", "matplotlib.backends.qt_compat",
+                                  "matplotlib.tests", "mpl_toolkits.tests")),
+    #   (tests are left out by the loop's filter; lmfit stays out: used only when installed)
     ("pyvisa", "PyVISA", ()),                      # real instruments
     ("pyvisa_py", "PyVISA-py", ()),                # loaded by name when no vendor VISA is installed
     ("serial", "pyserial", ()),
