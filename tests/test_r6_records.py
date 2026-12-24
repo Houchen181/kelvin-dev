@@ -302,6 +302,50 @@ def test_the_portals_stop_takes_a_reason(tmp_path):
         rt.close_instruments(5)
 
 
+@pytest.mark.parametrize("queue", [False, True])
+def test_the_runs_panes_stop_keeps_a_reason_too(tmp_path, queue):
+    """Review of 0.3.64 (Q060): /api/stop kept a Stop's reason, but the Runs pane's and a phone's run Stop
+    (/api/runs/stop: LabRuntime.stop_run, or the queue's stop) dropped the same body's reason: the record, Activity
+    and the stopped run never heard it. Every Stop a person can send a reason with keeps it, by one path."""
+    pytest.importorskip("starlette")
+    pytest.importorskip("httpx")
+    import threading
+    import time
+    from starlette.testclient import TestClient
+    from labharness import ScriptedApprover
+    from labharness.agent.runtime import LabRuntime
+    from labharness.clock import RealClock
+    from labharness.web.app import create_app
+    from labharness.web.settings import Settings
+    from labharness.web.store import ChatStore
+    from simlab import build_virtual_lab
+    rt = LabRuntime(build_virtual_lab(clock=RealClock(), seed=1), ScriptedApprover([True] * 10), tmp_path / "data")
+    rt.auto_report = "off"
+    rt.use_user("Prof. Adeyemi", tmp_path / "adeyemi")
+    settings = Settings(tmp_path / "settings.json")
+    client = TestClient(create_app(rt, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"], providers={}))
+    watch = "plan: watch\ntime: { every: 30, points: 3 }\nmeasure: [smu.I]\n"   # a minute between its points
+    said = {}
+    worker = threading.Thread(target=lambda: said.update(run=rt.run(watch)), daemon=True)
+    try:
+        worker.start()
+        t0 = time.time()
+        while (rt.live_view() or {}).get("status") != "running" and time.time() - t0 < 5:
+            time.sleep(0.05)
+        r = client.post("/api/runs/stop", json={"queue": queue, "reason": "wrong sample"},
+                        headers={"X-Kelvin-Token": settings.access_key})
+        assert r.status_code == 200 and r.json()["ok"], r.text
+        worker.join(10)
+        [stop] = [e for e in rt.gate.log.events() if e.get("type") == "stop"]
+        assert stop["reason"] == "wrong sample", stop
+        assert said["run"].startswith("run ") and "aborted" in said["run"], said
+        # what the work it stopped says of it (approval.stop_said: a queue's mark, a wait, a script's reply)
+        assert rt.stop_said() == "Prof. Adeyemi pressed Stop, saying “wrong sample”", rt.stop_said()
+        assert "reason: “wrong sample”" in rt.activity(since="1h", kinds="stops"), rt.activity(since="1h")
+    finally:
+        rt.close_instruments(5)
+
+
 # ------------------------------------------------------------------ the rest: what a record view shows
 
 def test_recent_events_reads_a_sweep_as_one_line(tmp_path):

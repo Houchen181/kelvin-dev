@@ -4620,22 +4620,24 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     async def stop_run(request: Request) -> Response:
         """Stop the run in progress. {queue: true}: the queue too, nothing else starts after this scan. With no run in
         progress while the queue runs (between its scans: a step's wait or settle), the queue's stop: a phone's Stop
-        there did nothing, and the queue went on to the next scan."""
+        there did nothing, and the queue went on to the next scan. {reason}: the person's why, kept with the Stop as
+        /api/stop keeps it (Adeyemi, Q060)."""
         try:
             body = await request.json()
         except ValueError:
             body = {}
-        with_queue, by = isinstance(body, dict) and body.get("queue"), person(request)
+        body = body if isinstance(body, dict) else {}
+        with_queue, by, reason = body.get("queue"), person(request), str(body.get("reason") or "")
         before = queue_now()   # what ran, for the chats the stop concerns
 
         def stopping() -> bool:
             if with_queue:
-                runtime.stop(by)
+                runtime.stop(by, reason=reason)
                 return True
-            if runtime.stop_run(by):
+            if runtime.stop_run(by, reason=reason):
                 return True
             if runtime.queue.state in ("running", "pausing"):   # between its scans
-                runtime.stop(by)
+                runtime.stop(by, reason=reason)
                 return True
             return False
         stopped = await own_thread(stopping)

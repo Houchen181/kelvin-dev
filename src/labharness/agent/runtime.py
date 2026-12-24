@@ -6068,18 +6068,20 @@ class LabRuntime:
         return {"text": "\n".join(lines), "run": rec.run_id, "points": len(rows), "frames": bool(framed),
                 "before": before}
 
-    def stop_run(self, by: str = "human") -> bool:
+    def stop_run(self, by: str = "human", reason: str = "") -> bool:
         """Stop the plan that is running (its on_abort steps then run); a queue it is part of stops after it.
-        False if none is running."""
+        False if none is running. reason: the person's why, kept and said as stop's is (the Runs pane's and a phone's
+        Stop once dropped it where the Stop for everything kept it: review of 0.3.64)."""
         live = self.live_view(10 ** 9)
         if not live or live["status"] != "running":
             return False
-        self._press_stop(by)
+        reason = reason_text(reason)
+        self._press_stop(by, reason)
         decline = getattr(self.approver, "decline_from", None)
         if decline is not None:   # its own card (a script's, asked from the run's thread), as Skip does: one left
             for thread in {self.lock.owner()[0], getattr(self._queue_thread, "ident", None)} - {None}:   # open
                 decline(thread, self.stop_by(by))   # held the stopped run (and the lab) its timeout
-        self.gate.log.write("stop", by=by, account=self.user, run=live["run_id"])
+        self.gate.log.write("stop", by=by, account=self.user, run=live["run_id"], reason=reason or None)
         threading.Thread(target=self._after_stop, args=(by, self.gate.stop_generation), daemon=True,
                          name="kelvin-after-stop").start()
         return True
