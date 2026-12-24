@@ -589,8 +589,9 @@ def next_step(said: str, kept: Sequence[Dict[str, Any]], accepted: Optional[str]
     if accepted and accepted in good:
         return "The fit “%s” is the run's result (accepted); set it beside other runs (plot_runs) or cite it in a " \
                "notebook entry." % accepted
-    return "Fits kept: %s. Make the one that describes the data the run's result (analyze_run with its model and " \
-           "accept: true), or compare them on a figure (plot_runs with fit)." % ", ".join("“%s”" % g for g in good[:4])
+    return "Fits kept: %s. Make the one that describes the data the run's result (analyze_run with its name as the " \
+           "model and accept: true), or compare them on a figure (plot_runs with fit)." % ", ".join(
+               "“%s”" % g for g in good[:4])
 
 
 def run_result(part: Any) -> RunResult:
