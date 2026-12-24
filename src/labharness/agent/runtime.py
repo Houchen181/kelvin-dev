@@ -3743,7 +3743,9 @@ class LabRuntime:
         run's own analysis, which query_runs lists row by row; else (a re-analysis, a model chosen) the rest are
         listed here in short, since query_runs holds the run's own, other numbers (a forced Gaussian's rows 7-12
         were in no tool's answer). key: its key result, as its reports and the digest give it (_said_result)."""
-        lines = ["assessment: " + a["assessment"], "next: " + a["next"]] + (["key result: " + key] if key else [])
+        # the assessment a line at a time where it is long (words.lines_of): every line a person reads, read whole
+        lines = words.lines_of("assessment: ", a["assessment"]) + ["next: " + a["next"]] + (
+            ["key result: " + key] if key else [])
         told = [s for s in a["series"] if s["results"]]
         shown = told[:6]
         lead = next((s for s in told if s.get("lead")), None)

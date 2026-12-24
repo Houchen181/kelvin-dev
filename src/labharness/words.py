@@ -220,6 +220,26 @@ def words_in(text: str) -> int:
 
 _LABEL = re.compile(r"^([a-z][a-z ]{1,24}): ")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z(\"'])")
+_KEY_IN = re.compile(r"\b[A-Za-z_][\w-]*\.[A-Za-z_]\w*")   # an instrument.parameter in a text
+
+
+def lines_of(head: str, text: str, most: Optional[int] = None) -> List[str]:
+    """A text a person reads as lines of at most most words (LINE_WORDS: lint): head and as many of its sentences
+    as fit, then the rest a line at a time, indented, as many to a line as fit; a sentence longer than that on a line
+    of its own. A run's reply once held its assessment and every issue its analysis told on one line of 66 words (a
+    ramp's too few points after its fit: the merge of 0.3.63's analysis and words)."""
+    most = LINE_WORDS if most is None else most
+    # as people read it (people): a key there is its label beside it, a couple of words more each
+    said = lambda s: words_in(s) + 2 * len(_KEY_IN.findall(s))   # noqa: E731
+    out: List[str] = []
+    line = head
+    for sentence in _SENTENCE.split(str(text or "").strip()):
+        if line.strip() and said(line) + said(sentence) > most and line != head:
+            out.append(line)
+            line = "  "
+        line = (line + " " if line.strip() and not line.endswith(" ") else line) + sentence
+    out.append(line)
+    return out
 _PAREN = re.compile(r" \(((?:[^()]|\([^()]*\))+)\)")
 ONCE_WORDS = 6   # a sentence this long or longer said word for word before is left out (once)
 
