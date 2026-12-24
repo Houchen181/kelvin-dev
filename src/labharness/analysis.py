@@ -356,7 +356,8 @@ def fit(model: str, xs: Sequence[float], ys: Sequence[float], p0: Optional[Seque
         b, a, tau = p
         vals = [yc + b * ys_, a * ys_, abs(tau) * xs_]
         errv = [errs[0] * ys_, errs[1] * ys_, errs[2] * xs_]
-    grid = np.linspace(x0, x1, FIT_POINTS)
+    from .fitting import drawn_grid   # at the data's own x and around the peak: a narrow line is never stepped over
+    grid = drawn_grid(x0, x1, x, lambda g: f((g - xc) / xs_, p), FIT_POINTS)
     curve = yc + ys_ * f((grid - xc) / xs_, p)   # in linear power for a line in dB
     rms = math.sqrt(chi / n) * ys_
     return dict({"model": model, "names": list(names), "values": [float(v) for v in vals],
@@ -530,20 +531,23 @@ def _registry_fit(name: str, xs: Any, ys: Any, x_unit: str, y_unit: str, db: boo
     si_ = fitting._si(model, x_unit, "" if db else y_unit)
     x0 = r.get("x_start") or 0.0
 
+    def linear(u: Any) -> Any:   # the model as fitted (linear power for a line in dB), as the curve is kept
+        return np.asarray(model.f(np.asarray(u, dtype=float) - x0, dict(every, **si_)), dtype=float)
+
     def at(u: Any) -> Any:   # the model at these x, on the values as recorded (dB for a line on power)
-        v = np.asarray(model.f(np.asarray(u, dtype=float) - x0, dict(every, **si_)), dtype=float)
         if not db:
-            return v
+            return linear(u)
         with np.errstate(all="ignore"):
-            return 10 * np.log10(v)
-    grid = np.linspace(float(x.min()), float(x.max()), FIT_POINTS)
+            return 10 * np.log10(linear(u))
+    # at the data's own x and around the peak, as every fit Kelvin draws (fitting.drawn_grid): a resonator a recipe
+    # names, drawn on 200 points 5 MHz apart, missed its 750 kHz line's top (Aisha, F035; 0.3.63's review)
+    grid = fitting.drawn_grid(float(x.min()), float(x.max()), x, linear, FIT_POINTS)
     out: Dict[str, Any] = {"model": name, "registry": True, "names": [p["name"] for p in free],
                            "values": [float(p["value"]) for p in free], "errors": [float(p["error"]) for p in free],
                            "units": [p.get("unit") or "" for p in free], "r2": float(r["r2"]),
                            "rms": math.sqrt(float(np.mean(np.asarray(r["residuals"], dtype=float) ** 2))),
                            "on_power": db, "physical": not (db and r.get("failed")), "_at": at, "_result": r,
-                           "curve": {"x": grid.tolist(),
-                                     "y": np.asarray(model.f(grid - x0, dict(every, **si_)), dtype=float).tolist()}}
+                           "curve": {"x": grid.tolist(), "y": linear(grid).tolist()}}
     if db:
         with np.errstate(all="ignore"):
             rest = y - at(x)
@@ -3439,8 +3443,9 @@ def _inner(s: Dict[str, Any]) -> str:
 def _groups(r: Dict[str, Any], outs: Sequence[Dict[str, Any]]) -> Tuple[str, str]:
     """(a row's label: every outer loop's value, the outer ones' part of it) for a run whose curves are along its last
     axis: a nested sweep's rows named by one loop alone read "noise-limited at -70 dBm, -50 dBm, -50 dBm" (Aisha's
-    IF bandwidth x power sweep)."""
-    said = ["%s = %s" % (a["key"], si(r.get(a["key"]), a.get("unit", ""))) if _number(r.get(a["key"])) else
+    IF bandwidth x power sweep). Each value with every digit it was set to (mw.frequency = 2.8695 GHz, not 2.87 twice),
+    as the reports' plots name it."""
+    said = ["%s = %s" % (a["key"], si(r.get(a["key"]), a.get("unit", ""), None)) if _number(r.get(a["key"])) else
             "%s = %s" % (a["key"], r.get(a["key"])) for a in outs]
     return ", ".join(said), ", ".join(said[:-1])
 
@@ -3728,7 +3733,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             if len(mids) > 1:
                 s["group"], s["within"] = _groups(grows[0], mids)
             elif outer is not None:
-                s["group"] = "%s = %s" % (outer["key"], si(gval, outer.get("unit", ""))) if _number(gval) else str(gval)
+                # a swept value with every digit it was set to (mw.frequency = 2.8695 GHz, not 2.87 twice): the
+                # report's plots name it alike (reports.collect)
+                s["group"] = "%s = %s" % (outer["key"], si(gval, outer.get("unit", ""), None)) if _number(gval) \
+                    else str(gval)
             if m["key"] in period_of and s["kind"] not in ("flat", "steady", "none", "tracking"):
                 _period_part(s, grows, x_axis, period_of[m["key"]], unit, k == 0)
             pairs = [(x, y) for x, y in zip(xs, ys) if _number(x) and _number(y)]   # kept together: one gap shifts none
@@ -4257,9 +4265,12 @@ def _trace_series(rows: List[Dict[str, Any]], m: Dict[str, str], x_axis: Optiona
             s["group"], within = trace_row_label(rows, r, axes or [x_axis])
             if within:
                 s["within"] = within
-        # keep curves light for the browser
+        # keep curves light for the browser, each stretch's lowest and highest kept: every other point stepped over a
+        # narrow resonance's top (Aisha, F035)
         if s.get("fit"):
-            s["fit"]["x"], s["fit"]["y"] = s["fit"]["x"][::2], s["fit"]["y"][::2]
+            from .cards import thin
+            keep = thin(s["fit"]["y"], max(FIT_POINTS, len(s["fit"]["y"]) // 2))
+            s["fit"]["x"], s["fit"]["y"] = [s["fit"]["x"][i] for i in keep], [s["fit"]["y"][i] for i in keep]
         return s
     out = []
     for k in range(len(items)):

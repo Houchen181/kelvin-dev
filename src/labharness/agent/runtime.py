@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List,
 import yaml
 
 from .. import frames, pulses
-from ..cards import ParamSpec, num, plot_points, thin, trace_x
+from ..cards import ParamSpec, limits_text, num, plot_points, thin, trace_x
 from ..engine import RunEngine, RunReport, held_as_ran
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, by_person, plan_text
 from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
@@ -53,6 +53,7 @@ from ..monitor import Monitor, Watch
 from ..notify import Notifier
 from ..plans import Plan, PlanError, load_plan, variables_of, with_names, with_units
 from ..scanlibrary import Library
+from ..units import beside, outside
 from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, given_name, load_named, load_script_item, load_step,
                          parse_item, save_named, saved_queues)
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
@@ -177,7 +178,7 @@ def default_project_info(project_id: Optional[str]) -> Dict[str, Any]:
 
 
 def _limits_text(limits: Dict[str, Tuple[float, float]]) -> str:
-    return ", ".join("%s [%s, %s]" % (p, num(lo), num(hi)) for p, (lo, hi) in sorted(limits.items())) or "none"
+    return ", ".join("%s %s" % (p, limits_text(lim)) for p, lim in sorted(limits.items())) or "none"
 
 
 class _Either:
@@ -239,6 +240,28 @@ def _restorable(value: Any) -> bool:
     if isinstance(value, float) and not math.isfinite(value):
         return False
     return not (isinstance(value, str) and value.startswith("ERROR"))
+
+
+def _then_now(spec: Optional[ParamSpec], was: Any, got: Any) -> List[Optional[str]]:
+    """A setting's or reading's value at a run's start and now, as the portal's Run again table writes them: as Kelvin
+    shows it (ParamSpec.show: a setting's every digit, a reading's four), told apart where they read alike
+    (units.beside); None for one not read, or not a value a line of text says. The page once decided the digits itself,
+    at four: 'then 2.868 GHz' for a run set to 2.86817 GHz (0.3.63's review)."""
+    def shown(v: Any) -> Optional[str]:
+        if v is None or isinstance(v, (dict, list, tuple)):
+            return None
+        try:
+            if spec is not None:
+                return spec.show(v)
+            return num(v, None) if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)
+        except (TypeError, ValueError):   # a value its card can't say: as it is
+            return str(v)
+    a, b = shown(was), shown(got)
+    numbers = all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in (was, got))
+    if a is not None and a == b and numbers and was != got:
+        unit = spec.unit if spec is not None else ""
+        a, b = beside(was, got, unit)[0], beside(got, was, unit)[0]
+    return [a, b]
 
 
 def _same_value(spec: Optional[ParamSpec], a: Any, b: Any) -> bool:
@@ -6724,9 +6747,9 @@ class LabRuntime:
                 inst, pspec = self.lab.resolve(key)
                 lim = inst.limits(pspec.name)
                 beyond = [v for v in values if pspec.numeric and lim and not lim[0] <= v <= lim[1]]
-                if beyond:
-                    errors.append("drives: %s %s is outside the limits [%s, %s]" % (
-                        key, pspec.show(beyond[0]), num(lim[0]), num(lim[1])))
+                if beyond:   # as the gate refuses it (units.outside): never "300 mm is outside [0, 300]"
+                    errors.append("drives: %s %s is outside the limits %s" % ((key,) + outside(beyond[0], lim,
+                                                                                               pspec.unit)))
             return errors
         step, errors = load_step(text), []
         for instr, param, value in step.sets:
@@ -6737,9 +6760,9 @@ class LabRuntime:
                     continue
                 target = spec.coerce(value)
                 lim = inst.limits(param)
-                if spec.numeric and lim and not lim[0] <= target <= lim[1]:
-                    errors.append("%s.%s %s is outside the limits [%s, %s]" % (instr, param, spec.show(target),
-                                                                            num(lim[0]), num(lim[1])))
+                if spec.numeric and lim and not lim[0] <= target <= lim[1]:   # as the gate writes it (units.outside)
+                    errors.append("%s.%s %s is outside the limits %s" % ((instr, param) + outside(target, lim,
+                                                                                                   spec.unit)))
             except (KeyError, ValueError) as e:
                 errors.append(e.args[0] if e.args else str(e))
         if step.stabilize:
@@ -8790,11 +8813,11 @@ class LabRuntime:
 
     def _conditions(self, then: Dict[str, Any], now: Dict[str, Dict[str, Any]], own: Iterable[str] = (),
                     unread: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
-        """A run's start (its snapshot) beside the lab now, one line per setting or reading: {key, then, now, unit,
-        differs, settable, drive, own}, and why, where now is None: why it couldn't be read now (unread, by
-        instrument: lab_now; or the reading failing). Settable: its card sets it (and its instrument is in the lab);
-        own: the plan sets it itself (_own_keys), so it never differs; a reading that failed then, a trace and an
-        acquisition are left out."""
+        """A run's start (its snapshot) beside the lab now, one line per setting or reading: {key, then, now, shown
+        (the two as Kelvin writes them: _then_now), unit, differs, settable, drive, own}, and why, where now is None:
+        why it couldn't be read now (unread, by instrument: lab_now; or the reading failing). Settable: its card sets
+        it (and its instrument is in the lab); own: the plan sets it itself (_own_keys), so it never differs; a
+        reading that failed then, a trace and an acquisition are left out."""
         own, unread = set(own), unread or {}
         out = []
         for name, values in then.items():
@@ -8810,7 +8833,8 @@ class LabRuntime:
                 read = (now.get(name) or {}).get(param)
                 got = read if _restorable(read) else None
                 key = "%s.%s" % (name, param)
-                line = {"key": key, "then": was, "now": got, "unit": spec.unit if spec is not None else "",
+                line = {"key": key, "then": was, "now": got, "shown": _then_now(spec, was, got),
+                        "unit": spec.unit if spec is not None else "",
                         "differs": key not in own and got is not None and not _same_value(spec, was, got),
                         "settable": spec is not None and spec.set_cmd is not None,
                         "drive": spec is not None and spec.is_drive, "own": key in own}
@@ -8842,8 +8866,8 @@ class LabRuntime:
                     if spec.is_drive and spec.distance(target) == 0:   # off below its least (a sine out at 0 V)
                         out[key] = spec.safe
                         continue
-                    notes.append("%s isn't restored: %s is outside its limits now [%s, %s]"
-                                 % (key, spec.show(target), num(lim[0]), num(lim[1])))
+                    notes.append("%s isn't restored: %s is outside its limits now %s" % (
+                        (key,) + outside(target, lim, spec.unit)))
                     continue
             except (KeyError, ValueError) as e:
                 notes.append("%s isn't restored: %s" % (key, e.args[0] if e.args else e))
@@ -9160,6 +9184,7 @@ class LabRuntime:
             from ..chain import derived_readings
             derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), rec.snapshots.get("start"),
                                       measures)   # a reading its chain names (R_xx) is plotted under that name
+            chained = column in {d[1] for d in derive.values()}   # R_xx asked: drawn as R_xx, in Ω
             column = {d[1]: k for k, d in derive.items()}.get(column, column)
             if column and column not in names:
                 return None, "%s measured %s, not %s" % (run_id, ", ".join(names) or "nothing", column)
@@ -9179,8 +9204,14 @@ class LabRuntime:
                 grid = pictures.grid_of(rec.rows, axes[0]["key"], axes[-1]["key"], m["key"]) if m else None
                 if grid and len(grid[0]) > 8:
                     outs, ins, z = grid
-                    args = (m["key"], outs, ins, z, axes[-1]["key"], axes[-1].get("unit", ""), axes[0]["key"],
-                            axes[0].get("unit", ""), m.get("unit", ""))
+                    name, unit = m["key"], m.get("unit", "")
+                    d = derive.get(m["key"]) if chained else None
+                    if d is not None:   # the reading its chain names, as asked: R_xx in Ω, not lockin.X in µV (F232)
+                        from ..chain import resistance   # over each point's own excitation where the map swept it
+                        own = pictures.grid_of(rec.rows, axes[0]["key"], axes[-1]["key"], d.source)
+                        z, name, unit = resistance(z, d, own[2] if own else None), d[1], d[2]
+                    args = (name, outs, ins, z, axes[-1]["key"], axes[-1].get("unit", ""), axes[0]["key"],
+                            axes[0].get("unit", ""), unit)
                     others = [s["key"] for s in scalars if s is not m]
                     return pictures.map_png(*args), "%s. %s%s" % (head, pictures.map_caption(*args), (
                         " Also measured: %s (look_at with column)." % ", ".join(others)) if others else "")
@@ -13951,7 +13982,7 @@ class LabRuntime:
             proposed, kept = "", False   # the rack's limits and rates: for the person's review, never set by Kelvin
             if rack.get("limits") or rack.get("rates"):
                 proposed = ", ".join(
-                    ["%s [%s, %s]" % (p, num(lo), num(hi)) for p, (lo, hi) in sorted(rack["limits"].items())] +
+                    ["%s %s" % (p, limits_text(lim)) for p, lim in sorted(rack["limits"].items())] +
                     ["%s ramped at %s %s/s" % (p, num(r), the_card.params[p].unit or "unit")
                      for p, r in sorted(rack["rates"].items())])
                 try:

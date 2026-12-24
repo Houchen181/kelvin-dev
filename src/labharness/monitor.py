@@ -117,9 +117,10 @@ def rate_per_s(inst: Any, spec: Any, rate: Any = None) -> Optional[float]:
 
 
 def _dur(s: float) -> str:
-    """A duration in words: "40 s", "3 min", "2.5 h"."""
+    """A duration in words: "0.4 s", "40 s", "3 min", "2.5 h" (under 90 s as the gate writes it: seconds_text)."""
+    from .gate import seconds_text
     s = max(0.0, s)
-    return "%.0f s" % s if s < 90 else "%.0f min" % (s / 60) if s < 5400 else "%.1f h" % (s / 3600)
+    return seconds_text(s) if s < 90 else "%.0f min" % (s / 60) if s < 5400 else "%.1f h" % (s / 3600)
 
 
 def _since(t: float) -> str:
@@ -184,12 +185,14 @@ class Watch:
     unread_alarm: Optional[str] = None         # the alarm that says it has gone unread too long
 
     def rule(self, unit: str = "") -> str:
-        u = " " + unit if unit else ""
+        """"lockin.R above 1 µV for 5 s": each threshold in its prefix, as every other value is written ("above
+        1e-06 V" beside "15.25 nV": Jordan, F179)."""
+        from .cards import si
         parts = []
         if self.above is not None:
-            parts.append("above %g%s" % (self.above, u))
+            parts.append("above %s" % si(self.above, unit, None))
         if self.below is not None:
-            parts.append("below %g%s" % (self.below, u))
+            parts.append("below %s" % si(self.below, unit, None))
         return "%s %s%s" % (self.key, " or ".join(parts), " for %gs" % self.for_s if self.for_s else "")
 
     def band(self) -> float:

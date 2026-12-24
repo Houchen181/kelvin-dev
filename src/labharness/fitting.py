@@ -37,6 +37,7 @@ QE = 1.602176634e-19
 PHI0 = 2.067833848e-15
 MAX_POINTS = 200_000          # a fit's points (a long trace is fitted whole up to this)
 CURVE_POINTS = 400            # the model drawn over the data's range
+GRID_DATA = 4000              # the data's own x a fit is drawn at, at most (drawn_grid): a figure draws 3000 a curve
 SIGNIFICANT = 1e-3            # a fit that beats a flat line by less than noise does this often is no finding
 from .rundata import DERIVED_LOCK as _STORE   # noqa: E402 - one writer of a run's derived.h5 at a time
 OHMS = {"Ω": 1.0, "ohm": 1.0, "Ohm": 1.0, "ohms": 1.0, "mΩ": 1e-3, "kΩ": 1e3, "MΩ": 1e6, "GΩ": 1e9,
@@ -1897,9 +1898,63 @@ def _derived(np: Any, model: Model, p: Any, free: List[int], cov: Any, xu: str, 
     return out
 
 
+def drawn_grid(lo: float, hi: float, x_data: Any, at: Optional[Callable[[Any], Any]] = None,
+               points: int = CURVE_POINTS) -> Any:
+    """Where a fitted model is drawn: evenly over [lo, hi], at each of the data's own x in it, and finely around the
+    model's furthest excursion (at: the model at an array of x). A line narrower than the even grid's step was stepped
+    over: Aisha's 750 kHz resonance on a 1 GHz span peaked at -33 dB on its plot for a fit of -15 dB (F035). Every
+    fit Kelvin draws (fit_run's, a kept one, the analysis's) is drawn on it. The data's own x up to GRID_DATA of them;
+    beyond, each stretch's lowest and highest of the model: a 100,000-point series' fit was as long as its data, 3 MB
+    of JSON in run.h5's analysis, the portal and reports (0.3.63's review)."""
+    np = _np()
+    x = np.asarray(x_data, dtype=float).ravel()
+    every = np.unique(x[np.isfinite(x) & (x >= lo) & (x <= hi)])
+    x = every[_extremes(np, every, at)] if every.size > GRID_DATA else every
+    grid = np.union1d(np.linspace(lo, hi, max(2, int(points))), x)
+    if at is None or grid.size < 5:
+        return grid
+    try:
+        with np.errstate(all="ignore"):
+            y = np.broadcast_to(np.asarray(at(grid), dtype=float), grid.shape)
+        ok = np.isfinite(y)
+        if ok.sum() < 5:
+            return grid
+        k = int(np.argmax(np.where(ok, np.abs(y - np.median(y[ok])), -1.0)))
+        a, b = grid[max(0, k - 2)], grid[min(grid.size - 1, k + 2)]
+        if every.size > 4:   # within the data's own neighbours there too, where the grid kept few of them
+            j = int(np.searchsorted(every, grid[k]))
+            a, b = max(a, every[max(0, j - 2)]), min(b, every[min(every.size - 1, j + 2)])
+        return np.union1d(grid, np.linspace(a, b, 41)) if b > a else grid
+    except (TypeError, ValueError):   # a complex model, or one whose shape isn't one value per x: the grid as it is
+        return grid
+
+
+def _extremes(np: Any, x: Any, at: Optional[Callable[[Any], Any]]) -> Any:
+    """Which of more than GRID_DATA sorted x to draw a model at, GRID_DATA at most: the ends, and in each stretch where
+    the model is lowest and highest (cards.thin's rule: a narrow line is never stepped over); evenly where the model
+    can't be had."""
+    n = x.size
+    y = None
+    if at is not None:
+        try:
+            with np.errstate(all="ignore"):
+                y = np.broadcast_to(np.asarray(at(x), dtype=float), x.shape)
+        except (TypeError, ValueError):
+            y = None
+    if y is None or not np.isfinite(y).any():
+        return np.unique(np.linspace(0, n - 1, GRID_DATA).astype(int))
+    keep = [0, n - 1]
+    edges = np.linspace(0, n, (GRID_DATA - 2) // 2 + 1).astype(int)
+    for a, b in zip(edges[:-1], edges[1:]):
+        part = y[a:b]
+        if b > a and np.isfinite(part).any():
+            keep += [a + int(np.nanargmin(part)), a + int(np.nanargmax(part))]
+    return np.unique(keep)
+
+
 def curve(model: Model, result: Dict[str, Any], points: int = CURVE_POINTS) -> Tuple[List[float], List[Any]]:
-    """The fitted model drawn smoothly over the data's x range (only at the data's own x for a model that reads
-    other columns of the run too)."""
+    """The fitted model drawn smoothly over the data's x range, at its own x and around its peak (drawn_grid; only at
+    the data's own x for a model that reads other columns of the run too)."""
     np = _np()
     x = np.asarray(result["x"], dtype=float)
     if model.columns or x.size < 2:
@@ -1907,9 +1962,12 @@ def curve(model: Model, result: Dict[str, Any], points: int = CURVE_POINTS) -> T
     p = {q["name"]: q["value"] for q in result["params"]}
     p.update(_si(model, result.get("x_unit") or "", result.get("y_unit") or ""))
     x0 = result.get("x_start") or 0.0
-    grid = np.linspace(float(x.min()), float(x.max()), points)
+
+    def at(g: Any) -> Any:
+        return model.f(g - x0, p, None) if model.name == "expression" else model.f(g - x0, p)
+    grid = drawn_grid(float(np.nanmin(x)), float(np.nanmax(x)), x, None if model.complex else at, points)
     with np.errstate(all="ignore"):
-        y = model.f(grid - x0, p, None) if model.name == "expression" else model.f(grid - x0, p)
+        y = at(grid)
     y = np.broadcast_to(np.asarray(y), grid.shape)
     return grid.tolist(), _plain(np, y)
 

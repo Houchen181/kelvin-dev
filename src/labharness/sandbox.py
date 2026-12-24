@@ -3,9 +3,9 @@
 What it does:
 - a fresh scratch folder for each call (the data folder's python/<date-time>/): the code's working folder and the only
   place it may write; what it saves there stays for the person;
-- a process of its own, with Kelvin's Python and packages (NumPy, h5py and SciPy, which the app brings and an
-  installation with the agent or web extras has; lmfit and Matplotlib when they are installed) and none of Kelvin's
-  API keys or sign-ins in its environment;
+- a process of its own, with Kelvin's Python and packages (NumPy, h5py, SciPy and Matplotlib, which the app brings
+  and an installation with the agent or web extras has; lmfit when it is installed) and none of Kelvin's API keys or
+  sign-ins in its environment;
 - killed at its time limit, at a person's Stop, or when the MCP client cancels the call;
 - on Windows, inside a job object: at most MEMORY_MB of memory, and no other process can be started from it;
 - inside the process, before the code runs, an audit hook (PEP 578, data/sandbox/kelvin_sandbox.py) that refuses:
@@ -76,11 +76,14 @@ class Outcome:
         have = [("%s %s" % (k, v)).strip() for k, v in self.available.items() if v is not None]
         missing = [k for k, v in self.available.items() if v is None]
         if have or missing:
-            lines.append("in this Python: %s%s%s" % (
+            lines.append("in this Python: %s%s%s%s" % (
                 ", ".join(have) or "nothing extra", "; not installed: %s" % ", ".join(missing) if missing else "",
                 # Priya's curve_fit was a NameError: Kelvin's own fits need neither
                 " (fit_run fits Kelvin's models, or an expression of your own, without them)"
-                if {"scipy", "lmfit"} & set(missing) and self.status == "error" else ""))
+                if {"scipy", "lmfit"} & set(missing) and self.status == "error" else "",
+                # a figure without Matplotlib: Kelvin's own plot(), or plot_runs (journal style, markers, sizes)
+                "" if "matplotlib" not in missing or self.status != "error" else
+                " (plot(...) draws a figure without Matplotlib; plot_runs draws a run's for a paper)"))
         lines += self.notes
         return "\n".join(lines)
 

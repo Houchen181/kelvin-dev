@@ -410,7 +410,7 @@ def test_a_single_change_card_shows_the_drives_interlock_as_it_reads_now(lab, ma
 def test_a_reading_beside_its_conditions_edge_shows_the_digits_that_tell_them_apart(lab):
     from labharness.gate import shown_against
     spec = lab.instruments["tc"].spec("T_sample")
-    assert shown_against(spec, 10.0021763695, 10.0) == "10.00218 K"
+    assert shown_against(spec, 10.0021763695, 10.0) == "10.002 K"   # units.beside: the figures that tell them apart
     assert shown_against(spec, 9.9996, 10.0) == "9.9996 K"
     assert shown_against(spec, 9.5, 10.0) == "9.5 K" and shown_against(spec, 10.0, 10.0) == "10 K"
 

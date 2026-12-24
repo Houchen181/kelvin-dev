@@ -128,17 +128,24 @@ def alarm_up(gate: Any, w: Dict[str, Any], value: Any) -> bool:
 
 
 def watch_text(lab: Any, key: str, value: Any, w: Dict[str, Any]) -> str:
-    """A watch's alarm in words, the monitor's and a run's alike: "tc.T_sample = 25 K is above 20 K for 10s"."""
+    """A watch's alarm in words, the monitor's and a run's alike, the reading to the figures that tell it from the
+    threshold (units.beside): "tc.T_sample = 20.08 K is above 20 K for 10s", never "20 K is above 20 K" (Tomás,
+    F235)."""
+    from .units import beside
     side = edge(w, value) or ("above" if w.get("above") is not None else "below")
     limit = w["above"] if side == "above" else w["below"]
     try:
-        spec = lab.resolve(key)[1]
-        shown, unit = spec.show(value), spec.unit
+        spec: Any = lab.resolve(key)[1]
+        unit = spec.unit
     except Exception:
-        shown, unit = str(value), ""
+        spec, unit = None, ""
+    try:
+        shown, limit_text = beside(float(value), float(limit), unit)
+    except (TypeError, ValueError):   # a reading that is no number (a sensor's fault): as its card shows it
+        shown = spec.show(value) if spec is not None else str(value)
+        limit_text = "%g%s" % (limit, " " + unit if unit else "")
     hold = w.get("for") or 0.0
-    return "%s = %s is %s %g%s%s" % (key, shown, side, limit, " " + unit if unit else "",
-                                     " for %gs" % hold if hold else "")
+    return "%s = %s is %s %s%s" % (key, shown, side, limit_text, " for %gs" % hold if hold else "")
 
 
 class RunStops:

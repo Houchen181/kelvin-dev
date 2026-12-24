@@ -210,7 +210,7 @@ def test_a_drive_the_setup_set_is_held_as_it_was_set():
     measuring = {"smu": {"V": 1.23456, "output": True}, "tc": {"setpoint": 1.23456, "T_sample": 1.6}}
     held = engine.held(plan, measuring, start)
     assert held["smu.V"] == "1.23456 V" and held["smu.output"] == "on", held
-    assert held["tc.setpoint"] == "1.235 K", held   # read back, not the plan's: four figures, as a reading
+    assert held["tc.setpoint"] == "1.23456 K", held   # read back, a setting: every digit it holds (0.3.63, W026)
 
 
 # ------------------------------------------------------------------ F037, F069: what a stopped plan's on_abort asked

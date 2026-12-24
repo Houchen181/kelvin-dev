@@ -286,7 +286,8 @@ def test_a_heat_map_and_a_kept_fit(rt):
     gate = re.search(r"run (\S+) done", rt.run(GATE)).group(1)   # by its id: two runs can start in one second
     datatools.fit_run(rt, gate, "lorentzian", y="lockin.X", name="peak")
     _, text = datatools.plot_runs(rt, [{"run": gate, "y": "lockin.X", "fit": "peak"}])
-    assert "dashed: lockin.X lorentzian fit (peak)" in text   # named after its curve, and by its own name
+    # its model in the legend, its kept name in the caption (0.3.63: Kenji's legend read 'exp_irf fit (decay_irf_avg3)')
+    assert "dashed: lorentzian fit" in text and "dashed lorentzian fit: the fit peak kept with %s" % gate in text
 
 # ------------------------------------------------------------------ run_python
 

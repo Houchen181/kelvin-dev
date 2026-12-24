@@ -503,7 +503,7 @@ def test_a_decays_first_point_is_kept_and_said_and_only_an_empty_one_is_left_out
     a = analyze_run(rows, [{"key": "delay.t", "unit": "s", "kind": "instrument"}],
                     [{"key": "spc.counts", "unit": "counts", "kind": "scalar"}], {"status": "done", "points": 21})
     (s,) = a["series"]
-    assert a["assessment"].startswith("spc.counts drops from 1e+04 counts at delay.t = 0 s to 902.6 counts within one "
+    assert a["assessment"].startswith("spc.counts drops from 10000 counts at delay.t = 0 s to 902.6 counts within one "
                                       "step (1 ns), then relaxes exponentially"), a["assessment"]
     assert s["params"]["τ"][0] == pytest.approx(1e-8, rel=0.05) and "left out" not in a["assessment"]
     assert any("faster than the 1 ns step" in i for i in a["issues"])

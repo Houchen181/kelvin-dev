@@ -30,11 +30,12 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from . import protection, pulses, words
-from .cards import ParamSpec, num, si_parts
+from .cards import ParamSpec, figures, limits_text, num, real
 from .eventlog import EventLog
 from .instrument import Busy, Instrument, unstoppable
 from .labconfig import Allowed, Envelope, Guard
 from .scpi import Template, is_query, split_compound
+from .units import beside, outside
 
 
 @dataclass
@@ -176,9 +177,20 @@ def _steadily(fn: Callable[..., Any]) -> Callable[..., Any]:
 SAFE_ALL_S = 1800.0
 
 
+def seconds_text(seconds: float) -> str:
+    """A duration under 90 s in words, as every duration Kelvin writes says it (the gate's, the monitor's, a report's,
+    a wake-up's): under a second, or a tidy number under ten (a person's 2.5), with its digits ("0.2 s", "2.5 s"); else
+    whole seconds, an estimate's noise (8.06 s) never shown. A plan that measured every 0.5 s said "every 0 s" (Tomás,
+    F226); a watch unread for 0.4 s, or a report of a run under a second, said "0 s" (0.3.63's review)."""
+    if 0 < abs(seconds) < 1 or (0 < abs(seconds) < 10 and figures(seconds) <= 2):
+        return "%s s" % num(seconds, 2)
+    return "%.0f s" % seconds
+
+
 def _dur(seconds: float) -> str:
+    """A duration in words: "0.2 s", "2.5 s", "40 s", "3.5 min", "2.5 h" (seconds_text under 90 s)."""
     if seconds < 90:
-        return "%.0f s" % seconds
+        return seconds_text(seconds)
     if seconds < 5400:
         return "%.1f min" % (seconds / 60)
     return "%.1f h" % (seconds / 3600)
@@ -315,13 +327,33 @@ def interlock_problem(lab: Any, lock: Any, read: Optional[Callable[[str, str], A
 
 def shown_against(spec: ParamSpec, value: Any, edge: Any) -> str:
     """A reading as a condition's edge is read against it: with the digits that tell them apart (a sample at 10.002 K
-    read "10 K" in an interlock's refusal of "T_sample < 10", and 9.993 K "10 K" on the card before it)."""
+    read "10 K" in an interlock's refusal of "T_sample < 10", and 9.993 K "10 K" on the card before it), by the one
+    rule every value held against an edge is written by (units.beside)."""
     shown = spec.show(value)
     numbers = all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (value, edge))
-    if numbers and value != edge and math.isfinite(value) and shown == spec.show(edge):
-        v, _, unit = si_parts(value, spec.unit)
-        shown = "%.7g%s" % (v, " " + unit if unit else "")
+    if numbers and value != edge and math.isfinite(value) and math.isfinite(edge) and shown == spec.show(edge):
+        shown = beside(value, edge, spec.unit)[0]
     return shown
+
+
+def held_at(spec: ParamSpec, reading: Any) -> Any:
+    """Where a set point is held at its reading (a stop, a wait that gave up, a guard's hold): the reading to the four
+    figures a reading is shown with (show_reading), on its side toward safe. The setting then holds the number its
+    message names, and get_value and lab_status show that, never the reading's noise as a setting's digits
+    (tc.setpoint 1.6003976 K after "set back to 1.6 K": 0.3.63's review). Never further from safe than the reading:
+    the reading itself where both four-figure neighbours are (it is within one of safe)."""
+    from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+    v = real(reading)
+    if spec.type != "float" or v is None or not math.isfinite(v) or v == 0:
+        return reading
+    d = Decimal(repr(v))
+    place = Decimal(1).scaleb(d.adjusted() - 3)   # the fourth figure's
+    try:
+        near = min((float(d.quantize(place, rounding=r)) for r in (ROUND_FLOOR, ROUND_CEILING)),
+                   key=lambda c: (spec.distance(c), abs(c - v)))
+        return near if spec.distance(near) <= spec.distance(v) else reading
+    except (TypeError, ValueError, ArithmeticError):   # no numeric safe to tell its side by: as read
+        return reading
 
 
 def feeds_of(inst: Any, spec: ParamSpec) -> List[str]:
@@ -1078,8 +1110,7 @@ class SafetyGate:
             lim = inst.limits(spec.name)
             if lim:
                 src = inst.limits_source(spec.name)   # lab, vendor, or the mounted device's
-                bits.append("[%s, %s] %s" % (num(lim[0]), num(lim[1]),
-                                             {"vendor": "card", "lab": "lab config"}.get(src, src)))
+                bits.append("%s %s" % (limits_text(lim), {"vendor": "card", "lab": "lab config"}.get(src, src)))
             if spec.type == "enum":
                 bits.append("{%s}" % ", ".join(spec.values or {}))
             if spec.is_drive:
@@ -1392,8 +1423,7 @@ class SafetyGate:
             worst = max(worst, abs(v - spec.safe) / span if span > 0 else (0.0 if v == spec.safe else math.inf))
         fraction = self.lab.config.auto_fraction
         src = inst.limits_source(spec.name)
-        whose = "its limit" if src in ("lab", "vendor") else "%s's limit, [%s, %s]%s" % (
-            src, num(lim[0]), num(lim[1]), " " + spec.unit if spec.unit else "")
+        whose = "its limit" if src in ("lab", "vendor") else "%s's limit, %s" % (src, limits_text(lim, spec.unit))
         if worst <= fraction + 1e-9:
             return True, "stays within %.0f%% of the way from safe to %s" % (100 * worst, whose)
         return False, "%s goes %.0f%% of the way from safe to %s (auto mode covers %.0f%%)" % (
@@ -2146,12 +2176,11 @@ class SafetyGate:
             widen = "a person changes them with Limits… in Lab → Set up…"
         why = {"vendor": "the instrument's own range, from its card %s; the lab config sets none tighter" % inst.card.id,
                "lab": widen}.get(src, "the protection a person set for the mounted device")
-        unit = " " + spec.unit if spec.unit else ""
-        shown = spec.show(target)
-        if shown != num(target) + unit:   # in the limits' unit too: "-750 µm is outside [0, 300] mm" read as inside
-            shown += " (%s%s)" % (num(target), unit)
-        return "%s.%s %s is outside %s limits [%s, %s]%s (%s)" % (
-            inst.name, spec.name, shown, inst.limits_where(spec.name), num(lim[0]), num(lim[1]), unit, why)
+        # to the figures that tell it from the limit it passed, the limits with every digit: "300 mm is outside [0,
+        # 300] mm" for 300.0007 mm, or against 299.995 mm, read as false (Kenji, W035); a setting's every digit
+        shown, limits = outside(target, lim, spec.unit, None if spec.set_cmd is not None else 4)
+        return "%s.%s %s is outside %s limits %s (%s)" % (inst.name, spec.name, shown, inst.limits_where(spec.name),
+                                                         limits, why)
 
     def _range_problem(self, inst: Instrument, owner: ParamSpec, spec: ParamSpec, target: Any) -> Optional[str]:
         """A source's range (or its autorange) changes only while the source's level is at safe: a range change
@@ -3191,7 +3220,7 @@ class SafetyGate:
             back = last if last is not None else current if isinstance(current, (int, float)) and not isinstance(
                 current, bool) else spec.safe
             return self._gave_up(inst, spec, back, target, watch, "%s: %s can't be read (%s), so Kelvin stopped waiting"
-                                 % (key, spec.readback, why), since=since,
+                                 % (key, spec.readback, why), since=since, setting=last is None,
                                  where="%s's last reading" % spec.readback if last is not None else "where it was before")
         off = self._switched_off(inst, spec) if not arrived else None
         if off:
@@ -3205,7 +3234,7 @@ class SafetyGate:
             if abs(val - target) > spec.tol and (watch or not _toward_safe(spec, val, target)):
                 return self._gave_up(inst, spec, val, target, watch, "%s: %s is %s, so nothing brings %s (%s) to %s, "
                                      "and Kelvin didn't wait for it" % (key, off[0], off[1], spec.readback,
-                                                                       spec.show(val), spec.show(target)),
+                                                                       spec.show_reading(val), spec.show(target)),
                                      " (switch %s on first, or set both in one plan's setup)" % off[0], alarm=False,
                                      since=since)
         while True:
@@ -3222,36 +3251,39 @@ class SafetyGate:
                     return self._tripped(inst, spec, val, trip)
                 other = self._others_trip(watchers, key)
                 if other is not None:   # that drive went to safe; this set point stops where its reading is
-                    held = self._holding(inst, spec, val, since)
+                    at = held_at(spec, val)   # said as the setting shows it from now on
+                    held = self._holding(inst, spec, at, since)
                     res = Result(False, "tripped", key, value=val, message=other.message + (
-                        "; %s set back to %s, where %s is, not %s" % (key, spec.show(val), spec.readback,
+                        "; %s set back to %s, where %s is, not %s" % (key, spec.show(at), spec.readback,
                                                                       spec.show(target)) if held else ""))
                     res.tripped = other.target   # the drive whose guard tripped (a run's clean-up keeps the rest)
                     return res
             if self._stop_gen != gen:
-                if watch and self._holding(inst, spec, val, since):
+                at = held_at(spec, val)
+                if watch and self._holding(inst, spec, at, since):
                     return Result(False, "stopped", key, value=val,
-                                  message="%s stopped at %s (%s)" % (key, spec.show(val), self.stop_words()))
+                                  message="%s stopped at %s (%s)" % (key, spec.show(at), self.stop_words()))
                 if watch:   # a to-safe sent it toward safe meanwhile (an interlock): it goes on there
                     return Result(False, "stopped", key, value=val, message="%s: stopped at %s (%s); it goes on to "
-                                  "safe, where it was sent meanwhile" % (key, spec.show(val), self.stop_words()))
+                                  "safe, where it was sent meanwhile" % (key, spec.show_reading(val),
+                                                                         self.stop_words()))
                 return Result(False, "stopped", key, value=val, message="%s: stopped waiting at %s (%s); "
-                              "it goes on to %s by itself" % (key, spec.show(val), self.stop_words(),
+                              "it goes on to %s by itself" % (key, spec.show_reading(val), self.stop_words(),
                                                               spec.show(target)))
             if way is not None and way.update(val, clock.now()) >= WAIT_STALL_S:
                 switch = switch_words(inst, spec)
                 return self._gave_up(inst, spec, val, target, watch, "%s: %s has not got closer to %s for %s (it reads "
                                      "%s)%s, so Kelvin stopped waiting" % (
                                          key, spec.readback, spec.show(target), _dur(clock.now() - way.since),
-                                         spec.show(val) + ("; %s" % switch if switch else ""),
+                                         spec.show_reading(val) + ("; %s" % switch if switch else ""),
                                          "" if switch else ": the instrument may be stuck"), since=since)
             if clock.now() - t0 > timeout:
                 if arrived:
                     return Result(False, "error", key, value=val, message=(
                         "%s: its status says the move is over, but %s is %s, not %s: it stopped short or refused the "
-                        "move" % (key, spec.readback, spec.show(val), spec.show(target))))
+                        "move" % (key, spec.readback, spec.show_reading(val), spec.show(target))))
                 return self._gave_up(inst, spec, val, target, watch, "%s: %s is %s after %s (target %s)" % (
-                    key, spec.readback, spec.show(val), _dur(timeout), spec.show(target)), since=since)
+                    key, spec.readback, spec.show_reading(val), _dur(timeout), spec.show(target)), since=since)
             self._pause(poll, gen)   # a stop wakes it at once
 
     def _switched_off(self, inst: Instrument, spec: ParamSpec) -> Optional[Tuple[str, str]]:
@@ -3267,18 +3299,21 @@ class SafetyGate:
         return "%s.%s" % (inst.name, switch.name), switch.show(now)
 
     def _gave_up(self, inst: Instrument, spec: ParamSpec, val: Any, target: Any, away: bool, text: str,
-                 after: str = "", alarm: bool = True, since: Optional[int] = None, where: str = "") -> Result:
+                 after: str = "", alarm: bool = True, since: Optional[int] = None, where: str = "",
+                 setting: bool = False) -> Result:
         """A wait for a set point that ends before its reading got there. A move away from safe is set back to where
-        its reading got to, as a stop leaves it (its guards are watched only while Kelvin waits, so it must not go on
-        by itself unwatched), and the result says so: the set point a person approved was once put back silently.
-        Not one a to-safe has sent toward safe since `since` (_holding): that goes on to safe. alarm: it goes up as
-        one (gate.alarm), before the set point changes, so the watchdog's alarm for it becomes this one. where: what
-        val is, in words, when not where the reading is now (it can't be read)."""
+        its reading got to (held_at), as a stop leaves it (its guards are watched only while Kelvin waits, so it must
+        not go on by itself unwatched), and the result says so: the set point a person approved was once put back
+        silently. Not one a to-safe has sent toward safe since `since` (_holding): that goes on to safe. alarm: it goes
+        up as one (gate.alarm), before the set point changes, so the watchdog's alarm for it becomes this one. where:
+        what val is, in words, when not where the reading is now (it can't be read); setting: val is the setting's own
+        value (where it was before), held as it is."""
         key = "%s.%s" % (inst.name, spec.name)
         since = self._safe_seq if since is None else since
         sent = away and self._sent_safe.get(key, 0) > since
+        at = val if setting else held_at(spec, val)   # said as the setting shows it from now on
         if away and not sent:
-            text += "; %s set back to %s, %s, not %s" % (key, spec.show(val), where or "where %s is" % spec.readback,
+            text += "; %s set back to %s, %s, not %s" % (key, spec.show(at), where or "where %s is" % spec.readback,
                                                          spec.show(target))
         elif sent:
             text += "; it goes on to safe, where it was sent meanwhile"
@@ -3286,7 +3321,7 @@ class SafetyGate:
         if alarm:
             self._raise_alarm("stall", key, text, target=target)
         if away and not sent:
-            self._holding(inst, spec, val, since)
+            self._holding(inst, spec, at, since)
         return Result(False, "timeout", key, value=val, message=text)
 
     @contextmanager
@@ -3321,10 +3356,11 @@ class SafetyGate:
                 self._sent_safe[key] = self._safe_seq
 
     def _holding(self, inst: Instrument, spec: ParamSpec, val: Any, since: int) -> bool:
-        """Set a set point back to where its reading is (a move away from safe that a stop ended, or a wait gave up),
-        unless a to-safe has sent it toward safe since `since`: then it goes on to safe, and False. The check and the
-        write are one step, so a to-safe that comes at the same moment is never undone (an interlock's "to safe" was
-        once overwritten by the stopped wait it woke, and the magnet stayed at field); one step for this drive only."""
+        """Set a set point back to val, where its reading is (held_at; a move away from safe that a stop ended, or a
+        wait gave up), unless a to-safe has sent it toward safe since `since`: then it goes on to safe, and False. The
+        check and the write are one step, so a to-safe that comes at the same moment is never undone (an interlock's
+        "to safe" was once overwritten by the stopped wait it woke, and the magnet stayed at field); one step for this
+        drive only."""
         key = "%s.%s" % (inst.name, spec.name)
         with self._drive_lock(key):
             with self._safe_lock:
@@ -3509,14 +3545,14 @@ class SafetyGate:
         elif not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val):
             detail = "%s reads %r, not a number" % (g.key, val)
         elif clip is not None:
+            shown, edge = beside(abs(val), g.max_abs, gspec.unit)   # to the figures that tell them apart
             detail = ("|%s| = %s, at %s (%s), which is no higher than the guard's %s: the source holds %s there, so "
-                      "the guard can't see past it" % (g.key, gspec.show(abs(val)), clip[0], clip[1].show(clip[2]),
-                                                       gspec.show(g.max_abs), g.key))
-        else:
-            detail = "|%s| = %s > %s" % (g.key, gspec.show(abs(val)), gspec.show(g.max_abs))
+                      "the guard can't see past it" % (g.key, shown, clip[0], clip[1].show(clip[2]), edge, g.key))
+        else:   # the reading to the figures that tell it from its guard: "|smu.I| = 1 µA > 1 µA" (0.3.63's review)
+            detail = "|%s| = %s > %s" % ((g.key,) + beside(abs(val), g.max_abs, gspec.unit))
         if g.on_trip == "hold":
-            if spec.ramp == "instrument" and spec.readback:
-                inst.write(spec.name, inst.read(spec.readback))
+            if spec.ramp == "instrument" and spec.readback:   # where its reading is, as its setting then shows it
+                inst.write(spec.name, held_at(spec, inst.read(spec.readback)))
             end = "holding"
         else:
             end = self._cut(inst, spec, at)[1]
@@ -4275,11 +4311,11 @@ class SafetyGate:
         unit = " " + spec.unit if spec.unit else ""
         if lim is not None and numbers:
             beyond = [n for n in numbers if not lim[0] <= n <= lim[1]]
-            if beyond:
-                return True, "%r carries %s%s, beyond %s's limits [%s, %s]%s" % (
-                    cmd, num(beyond[0]), unit, key, num(lim[0]), num(lim[1]), unit)
-            bits.append("it carries %s%s, within %s's limits [%s, %s]%s (now %s)" % (
-                ", ".join(num(n) for n in numbers), unit, key, num(lim[0]), num(lim[1]), unit,
+            if beyond:   # as every limit refusal writes it (units.outside), in the limits' unit as the command is
+                return True, "%r carries %s%s, beyond %s's limits %s" % (cmd, outside(beyond[0], lim)[0], unit, key,
+                                                                         limits_text(lim, spec.unit))
+            bits.append("it carries %s%s, within %s's limits %s (now %s)" % (
+                ", ".join(num(n, None) for n in numbers), unit, key, limits_text(lim, spec.unit),
                 spec.show(self._current(inst, spec))))
         else:
             bits.append("Kelvin finds no value in it to check against %s's limits" % key)

@@ -5,15 +5,15 @@ peak at frequency = # ± # GHz (the centroid of its upper half; # ± # dB above 
 Lorentzian, pair of Lorentzians or transmission resonator on #^(dB/#) follows its shape: a fitted width would
 be the shape's, not the points'; between its half-power points it is # ± # kHz wide, from the points: Q loaded
 ~ # ± #. From vna.power = -# dBm to -# dBm, the vna.S# peak does not change within the errors. All # points
-recorded; no problems found. vna.S# (last of #) vs frequency -# -# -# -# -# -# -# vna.S# (last of #) (dB) #…
-frequency (GHz) vna.S# vs frequency (peak) center height noise (rms) FWHM of the linear power (half-power
-points) vna.powe r = -# dBm # ± # GHz # ± # dB # dB — vna.powe r = -# dBm # ± # GHz # ± # dB # dB — vna.powe r
-= -# dBm # ± # GHz # ± # dB # dB — vna.powe r = -# dBm # ± # GHz # ± # dB # dB # ± # kHz Conditions Swept
-vna.power: -# dBm to -# dBm, step # dBm Set vna.f_start # GHz; vna.f_stop # GHz; vna.points #; vna.ifbw # kHz;
-vna.averages #; vna.rf on Measured vna.S# vna as found: f_center # GHz, f_span # MHz Approvals and alarms
-<time> Run plan res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI) In the run's folder: run.h#
-(every point, trace and camera frame, every instrument setting at the start and the end, the plan and the fits
-in full (HDF#)).
+recorded; no problems found. vna.S# vs frequency -# -# -# -# -# -#… vna.S# (dB) #… frequency (GHz) vna.power =
+-# dBm vna.power = -# dBm vna.power = -# dBm vna.power = -# dBm center height noise (rms) FWHM of the linear
+power (half-power points) vna.powe r = -# dBm # ± # GHz # ± # dB # dB — vna.powe r = -# dBm # ± # GHz # ± # dB
+# dB — vna.powe r = -# dBm # ± # GHz # ± # dB # dB — vna.powe r = -# dBm # ± # GHz # ± # dB # dB # ± # kHz
+Conditions Swept vna.power: -# dBm to -# dBm, step # dBm Set vna.f_start # GHz; vna.f_stop # GHz; vna.points
+#; vna.ifbw # kHz; vna.averages #; vna.rf on Measured vna.S# vna as found: f_center # GHz, f_span # MHz
+Approvals and alarms <time> Run plan res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI) In the
+run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and the end,
+the plan and the fits in full (HDF#)).
 === scan.pptx, slide 1
 SCAN REPORT res#G_power_sweep General · <day>, <time> (# s) · # points · held T_sample # K, B_actual # T ·
 submitted by Kelvin's AI # ± # Q loaded, vna.S# vna.S# (vna.power = -# dBm) has a peak at frequency = # ± #
@@ -24,13 +24,14 @@ vna.power = -# dBm to -# dBm, the vna.S# peak does not change within the errors.
 instruments) In the run's folder: run.h# (every point, trace and camera frame, every instrument setting at the
 start and the end, the plan and the fits in full (HDF#)).
 === scan.pptx, slide 2
-res#G_power_sweep vna.S# (last of #) vs frequency Measured <day>, <time> (# s) · held T_sample # K, B_actual #
-T Run <run>-res#G_power_sweep · Virtual Lab (simulated instruments) # vna.S# (last of #) (dB) -# -# -# -# -#
--# -#… frequency (GHz) Result vna.S# (vna.power = -# dBm) has a peak at frequency = # ± # GHz (the centroid of
-its upper half; # ± # dB above the sweep's edges, #σ), but no Lorentzian, pair of Lorentzians or transmission
-resonator on #^(dB/#) follows its shape: a fitted width would be the shape's, not the points'; betw… center
-height vna.power = -# dBm # ± # GHz # ± # dB vna.power = -# dBm # ± # GHz # ± # dB vna.power = -# dBm # ± #
-GHz # ± # dB vna.power = -# dBm # ± # GHz # ± # dB
+res#G_power_sweep vna.S# vs frequency Measured <day>, <time> (# s) · held T_sample # K, B_actual # T Run
+<run>-res#G_power_sweep · Virtual Lab (simulated instruments) # vna.S# (dB) vna.power = -# dBm vna.power = -#
+dBm vna.power = -# dBm vna.power = -# dBm -# -# -# -# -# -#… frequency (GHz) Result vna.S# (vna.power = -#
+dBm) has a peak at frequency = # ± # GHz (the centroid of its upper half; # ± # dB above the sweep's edges,
+#σ), but no Lorentzian, pair of Lorentzians or transmission resonator on #^(dB/#) follows its shape: a fitted
+width would be the shape's, not the points'; betw… center height vna.power = -# dBm # ± # GHz # ± # dB
+vna.power = -# dBm # ± # GHz # ± # dB vna.power = -# dBm # ± # GHz # ± # dB vna.power = -# dBm # ± # GHz # ± #
+dB
 === scan.pptx, slide 3
 res#G_power_sweep Conditions; approvals and alarms Run <run>-res#G_power_sweep · Virtual Lab (simulated
 instruments) # Swept vna.power: -# dBm to -# dBm, step # dBm Set vna.f_start # GHz; vna.f_stop # GHz;

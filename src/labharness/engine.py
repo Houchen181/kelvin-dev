@@ -565,12 +565,19 @@ class RunEngine:
                 return self.lab.resolve(key)[1].unit
             except KeyError:
                 return ""
+        def variable_unit(a: Axis) -> str:
+            """A plan variable's unit: its own, else the unit of a setting it is set straight onto (sets: {vna.power:
+            P}: P in dBm; its legends, tables and listings said 'P = -70': Priya, F311)."""
+            if a.unit:
+                return a.unit
+            onto = {unit(c.key) for c in plan.sets if str(c.text).strip() == a.key}
+            return onto.pop() if len(onto) == 1 else ""
         axes = []
         for a in plan.axes:
             key = (self.followed(a) or a.key) if a.kind == "ramp" else a.key
-            axes.append({"key": key, "unit": "s" if a.kind == "time" else "" if a.kind == "repeat" else a.unit
-                         if a.kind == "variable" else techniques.axis_unit(self.lab, a) if a.kind == "technique"
-                         else unit(key), "kind": a.kind})
+            axes.append({"key": key, "unit": "s" if a.kind == "time" else "" if a.kind == "repeat" else
+                         variable_unit(a) if a.kind == "variable" else techniques.axis_unit(self.lab, a)
+                         if a.kind == "technique" else unit(key), "kind": a.kind})
         ramped = {c["key"] for c in axes if c["kind"] == "ramp"}
 
         def measured(instr: str, param: str) -> Dict[str, str]:
@@ -682,7 +689,22 @@ class RunEngine:
                     item.values = numbers   # a million-point sweep was checked value by value
                 else:
                     del errors[before:]
-                    item.values = [check_value(inst, spec, v, where) for v in item.values]
+                    values, first = [], None   # first: the value the one message is about
+                    for v in item.values:
+                        n = len(errors)
+                        values.append(check_value(inst, spec, v, where))
+                        if first is None and len(errors) > n:
+                            first = values[-1]
+                    item.values = values
+                    lim = inst.limits(spec.name) if numbers is not None else None
+                    out = [v for v in numbers if not lim[0] <= v <= lim[1]] if lim else []
+                    # the first value outside, and how far they go (Kenji's 300.0007 mm; 312.3 mm): the values
+                    # outside the limits only, after a refusal of the limits only (a fixed range's refusal of a value
+                    # inside them once named it "the furthest outside them": 0.3.63's review)
+                    if len(out) > 1 and first is not None and not lim[0] <= first <= lim[1]:
+                        far = max(out, key=lambda v: max(lim[0] - v, v - lim[1]))
+                        errors[before] += "; %d of its values are outside them, the furthest %s" % (
+                            len(out), spec.show(far))
                 del errors[before + 1:]
             return spec
 
@@ -2148,7 +2170,8 @@ class RunEngine:
                     if there is None and axis.stall and stuck >= axis.stall:
                         switch = switch_words(inst, spec)   # a heater range too low, not a stuck instrument
                         raise _Abort("%s has not got closer to %s for %s (it reads %s%s)%s" % (
-                            followed, spec.show(leg.to), _dur(stuck), spec.show(value) if _num(value) else repr(value),
+                            followed, spec.show(leg.to), _dur(stuck), spec.show_reading(value) if _num(value) else
+                            repr(value),
                             "; " + switch if switch else "", "" if switch else ": the instrument may be stuck"))
                     due = max(due + axis.every, clock.now())
                     while True:   # a leg toward safe reads the run's other guards meanwhile, as a settle does

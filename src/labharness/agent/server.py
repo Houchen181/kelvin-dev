@@ -1456,7 +1456,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "unless assume_unit: true takes the values in it as they are. where on a trace picks its row. A resonance "
         "recorded in dB is fitted on linear power. A fit that finds nothing a flat line doesn't says 'not "
         "significant'; one that failed (no convergence, parameters the data can't fix) says FAILED and is kept only "
-        "with keep: true, marked failed. name: what to keep it as; keep: false only looks."
+        "with keep: true, marked failed, and its picture says FAILED. name: what to keep it as; keep: false only "
+        "looks. x_label, y_label: the picture's axes in your words (T_{c} lowered)."
         % ", ".join(fitting.MODELS)))
     def fit_run(model: str, run_id: str = "last", x: str = "", y: str = "", where: str = "",
                 sigma: Optional[Union[float, str]] = None, start: Optional[Dict[str, float]] = None,
@@ -1464,11 +1465,12 @@ def build_server(rt: LabRuntime) -> MCPServer:
                 x_range: Optional[List[Optional[float]]] = None, row: Optional[int] = None, phase: str = "",
                 name: str = "", keep: Optional[bool] = None, x_values: Optional[List[float]] = None,
                 y_values: Optional[List[float]] = None, x_unit: str = "", y_unit: str = "",
-                assume_unit: bool = False, average: bool = False, each_row: bool = False) -> List[Any]:
+                assume_unit: bool = False, average: bool = False, each_row: bool = False, x_label: str = "",
+                y_label: str = "") -> List[Any]:
         try:
             png, text = datatools.fit_run(rt, run_id, model, x, y, where, sigma, start, fix, bounds, x_range, row,
                                           phase, name, keep, x_values, y_values, x_unit, y_unit, assume_unit,
-                                          average, each_row)
+                                          average, each_row, x_label, y_label)
         except datatools.ToolError as e:
             return ["not fitted: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1478,27 +1480,37 @@ def build_server(rt: LabRuntime) -> MCPServer:
                   y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
                   x_range: Optional[List[Optional[float]]] = None, y_range: Optional[List[Optional[float]]] = None,
                   heat_map: Optional[Dict[str, Any]] = None, formats: Optional[List[str]] = None,
-                  name: str = "", assume_unit: bool = False, style: str = "",
-                  width: Optional[Union[str, float]] = None) -> List[Any]:
+                  name: str = "", assume_unit: Union[bool, str, List[str]] = False, style: str = "",
+                  width: Optional[Union[str, float]] = None, height: Optional[Union[str, float]] = None,
+                  font_size: Optional[float] = None, grid: Optional[bool] = None, ticks: str = "",
+                  legend: str = "") -> List[Any]:
         """Draw a figure from runs, as asked, and save it (PNG; SVG and PDF too with formats): the picture comes
         back with a caption of its numbers. curves: [{run ('last' or an id), x, y (columns or expressions of them,
         e.g. 'lockin.X / 1e-6'), unit (the unit to show y in: converted from its own, an expression's as its
-        columns give it, (a + b) / 2 of V columns in V), where (on a trace: a curve per row it picks), label, group
-        ('outer' or a column: one curve per value), errors (a column or expression for error bars), row (a trace's
-        point), fit (a kept fit's name, drawn dashed), style (line, points, both), assume_unit, average (the mean at
-        each x with its standard error as error bars: a repeated sweep's repeats; several runs, run a list; several
-        columns, y 'a, b')}]. Several curves
+        columns give it, (a + b) / 2 of V columns in V; counts/s in kcounts/s or kHz), where (on a trace: a curve
+        per row it picks), label, group ('outer' or a column: one curve per value), errors (a column or expression
+        for error bars), row (a trace's point), fit (a kept fit's name, drawn dashed over the points), style (line,
+        points, both), assume_unit (true, or the fields it is for: ['errors']), average (the mean at each x with its
+        standard error as error bars: a repeated sweep's repeats; several runs, run a list; several columns, y 'a,
+        b'), color (blue, red, black... or #hex), marker (o s ^ v d x +), marker_size, open (hollow markers),
+        line_width, fit_label (the fit's legend), fit_params (its values in the legend), fit_color (dark by default;
+        'curve' for its curve's)}]. Several curves
         overlay; x_unit converts x (V to mV, Oe to T as μ0H); a label ending in a unit, 'Delay (ps)', is kept as
-        given and its axis drawn in that unit; x_log, y_log: log axes; x_range, y_range: [low, high]. A unit Kelvin
-        can't tell, or one a values' own can't be shown in (converted by hand), is refused unless assume_unit: true
-        draws the values in it as they are. heat_map: {run, x, y, z, where, unit, log}: a value over two swept axes
-        as color. style (the whole figure's, not a curve's): journal (for a paper: 3.4 in wide, 8 pt black text, no
-        grid, thin lines; PNG at 300 dpi, SVG and PDF), slides (8 x 4.5 in, 16 pt) or default (the screen's);
-        width: single (3.4 in), double (7 in) or inches."""
+        given and its axis drawn in that unit (values in another unit need assume_unit for that axis, else it is
+        refused); labels take T_{c}, m^{2}, μ0 lowered or raised; x_log, y_log: log axes; x_range, y_range: [low,
+        high] (y scales to the points inside x_range). A unit Kelvin can't tell, or one a values' own can't be shown
+        in (converted by hand), is refused unless assume_unit draws the values in it as they are. heat_map: {run, x,
+        y, z, where, unit, log, assume_unit (z is its y)}: a value over two swept axes as color, or a trace (z:
+        vna.S21) against the column it was swept with (y: vna.power), its own frequency across. style (the whole
+        figure's, not a curve's): journal (for a paper: 3.4 in wide, 8 pt black text, no grid, thin lines, y title
+        along its axis; PNG at 300 dpi, SVG and PDF), slides (8 x 4.5 in, 16 pt) or default (the screen's); width and
+        height: single (3.4 in), double (7 in) or a length (8.6 cm, 86 mm, 3.4 in); font_size (pt); grid; ticks (in,
+        out); legend (above, inside, off)."""
         try:
             png, text = datatools.plot_runs(rt, curves, title, x_label, y_label, x_unit, y_unit, x_log, y_log,
                                             x_range, y_range, heat_map, formats, name, assume_unit, style,
-                                            width if width is not None else "")
+                                            width if width is not None else "", height if height is not None else "",
+                                            font_size, grid, ticks, legend)
         except datatools.ToolError as e:
             return ["not drawn: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1536,12 +1548,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return rt.digest(since)
 
     @server.tool(annotations=ACT, structured_output=False)
-    def rebuild_figure(figure: str, style: str = "", width: Optional[Union[str, float]] = None) -> List[Any]:
+    def rebuild_figure(figure: str, style: str = "", width: Optional[Union[str, float]] = None,
+                       height: Optional[Union[str, float]] = None, font_size: Optional[float] = None,
+                       grid: Optional[bool] = None, ticks: str = "", legend: str = "") -> List[Any]:
         """Draw a figure Kelvin saved again from the raw data it was drawn from (its record names each run and its
         seal), after checking every run is still as it was kept. figure: its file name or its record's id. style:
-        journal, slides or default, to draw it again for a paper or a talk (width: single, double or inches)."""
+        journal, slides or default, to draw it again for a paper or a talk; width and height (single, double, or a
+        length: 8.6 cm), font_size, grid, ticks (in, out), legend (above, inside, off) as plot_runs takes them."""
         try:
-            png, text = datatools.rebuild_figure(rt, figure, style, width if width is not None else "")
+            png, text = datatools.rebuild_figure(rt, figure, style, width if width is not None else "",
+                                                 height if height is not None else "", font_size, grid, ticks, legend)
         except datatools.ToolError as e:
             return [str(e)]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1561,9 +1577,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @cancellable
     def run_python(code: str, runs: Optional[List[str]] = None, timeout_s: float = 60) -> List[Any]:
         """Run Python on runs' data when compute, fit_run and plot_runs can't do it. It runs in a process of its own
-        with Kelvin's packages (numpy, h5py and scipy: from scipy.optimize import curve_fit; lmfit and matplotlib
-        only if installed: the answer says), in a
-        fresh folder that is the only place it may write. runs: the run ids it may read ('last' by default); in the
+        with Kelvin's packages (numpy, h5py, scipy: from scipy.optimize import curve_fit, and matplotlib, which
+        the app brings: its figures left open or saved come back as PNG; lmfit only if installed: the answer says),
+        in a fresh folder that is the only place it may write. runs: the run ids it may read ('last' by default); in the
         code, runs[id] (or run, the first) gives data[key] (a column, or a trace as points x samples), units, meta,
         x(key) for a trace's x values and fits; plot((x, y, 'label', yerr), ..., title=..., x_label=..., y_label=...,
         y_log=True) draws a figure without matplotlib (yerr: error bars; name the axes of numbers that aren't a run's

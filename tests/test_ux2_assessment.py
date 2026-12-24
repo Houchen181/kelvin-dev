@@ -395,7 +395,7 @@ def test_an_imported_tables_swept_field_is_its_axis_not_the_clock(rt, tmp_path):
     out = rt.import_data(str(path))
     run_id = re.search(r" as run (\S+): ", out).group(1)
     head = assessment(out)
-    assert re.match(r"r rises as b² from 2\.76 kOhm", head), head   # its columns by their own names (0.3.62)
+    assert re.match(r"r rises as b² from 2\.76 kΩ", head), head   # its columns by their own names (0.3.62), kOhm as kΩ (0.3.63)
     assert "datum" not in head and "/s" not in out, out
     # since 0.3.62 the import makes the field the run's x itself, and says so: the one column that moves one way
     assert "x: b (mT), which moves one way through the file, from -2000 to 2000 mT" in out, out
@@ -427,7 +427,7 @@ def test_an_imported_tables_row_counter_is_never_its_sweep(rt, tmp_path):
     path = tmp_path / "mr_log.csv"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     head = assessment(rt.import_data(str(path)))
-    assert re.match(r"r rises as b² from 2\.76 kOhm", head), head   # its columns by their own names (0.3.62)
+    assert re.match(r"r rises as b² from 2\.76 kΩ", head), head   # its columns by their own names (0.3.62), kOhm as kΩ (0.3.63)
     assert not re.search(r"\bnr\b", head), head
 
 # ------------------------------------------------------------------ a parabola that doesn't follow the curve
