@@ -350,6 +350,21 @@ def test_a_number_matches_a_record_only_in_a_unit_it_could_be(written, held, fou
     assert (numbercheck.check("x %s" % written, [record])["missing"] == []) is found
 
 
+@pytest.mark.parametrize("written", ["fields of 0.5, 1 and 1.5 T", "B = 0.5, 1, 1.5 and 2 T", "0.5, 1, and 1.5 T",
+                                     "between 0.5 and 2 T", "swept magnet.B 0.5→2 T", "magnet.B 0.5 → 2 T"])
+def test_numbers_listed_with_their_unit_once_are_each_in_it(written):
+    """Review of 0.3.64: once a number written without a unit matched only a value held without one, the first numbers
+    of a list sharing its last one's unit, and find_runs' own 'swept magnet.B 0.5→2 T', were read in no unit: 'not
+    found: 0.5' of the run's own set points. Each is in that unit; a list in no unit Kelvin reads stays as it was."""
+    from labharness import numbercheck
+    held = [{"magnet.B": {"values": [{"value": v, "unit": "T"} for v in (0, 0.5, 1, 1.5, 2)]}}]
+    result = numbercheck.check(written, held)
+    assert result["missing"] == [] and all(f.endswith(" T") for f in result["found"]), result
+    assert numbercheck.check(written.replace(" T", " K"), held)["missing"]   # in another unit: not these
+    assert numbercheck.numbers_in("1, 2 and 3 points") == []   # counts, as before
+    assert [f[4] for f in numbercheck.numbers_in("5376.7 and 5564.9 from")] == [None, None]   # the next word
+
+
 def test_haines_exponent_is_no_field_and_his_set_points_keep_their_units(tmp_path):
     """Prof. Haines (F344), as he wrote it: an entry citing his field series with 'exponent 2.000' from a fit he did
     not keep passed on the run's 2 T set point. Now the run's set points, settings and its card's '0 … 2 T' are held in

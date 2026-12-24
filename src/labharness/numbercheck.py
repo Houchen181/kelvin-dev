@@ -5,7 +5,8 @@ A number matches a record's value when it rounds to it as written ("1.5 K" match
 ("50 mV" matches 0.05 V), and in the same unit when the record says its own ("50 mV" never matches 50 V; a record's
 value without a unit matches any, in SI; as written only a number of an expression on named columns: "10 mm" matches a
 fit's "(stage_position_mm - 10) * 6.6713", never a count of 10 points). Both ends of a range ("1.5-9.9 kOhm", "2 mm-4
-mm", "from 3.998 to 4.002 GHz") and an uncertainty ("4.2 ± 0.1 K") are checked; a span ("over 4 MHz") against the
+mm", "from 3.998 to 4.002 GHz"), numbers listed with one unit ("0.5, 1 and 1.5 T", "0.5→2 T"), each in it, and an
+uncertainty ("4.2 ± 0.1 K") are checked; a span ("over 4 MHz") against the
 ends of a sweep the records hold. Units are read as units.py reads them, so Kelvin's own spellings pass ("1.008 TΩ",
 "cm^2/(V s)"); compound units are read whole ("59100 cm²/(V·s)" is
 5.91 m²/(V·s), never 59100 cm), a fit's "units" beside its "values" and "errors", and femto too ("513 fs"); Kelvin's own
@@ -61,6 +62,13 @@ NOT_UNITS = {"and", "or", "from", "to", "at", "of", "on", "for", "with", "the", 
 # Kelvin's own cards write theirs "0 … 1 V" (the first end read alone, in no unit, matched any number written so)
 RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|…|\.\.|\s+to\s+)\s*([-+−]?" + _NUM + r")\s*" +
                    _UNIT)
+# numbers listed with one unit after the last, each in it: "0.5, 1 and 1.5 T", "between 0.5 and 2 T", and Kelvin's own
+# "0.5→2 T" (find_runs' swept line). Read one by one, the first were in no unit, and matched none of the run's set
+# points once a number in no unit matched only a value in none (review of 0.3.64); a comma only with a space after it
+# ("1,500 K" is one number)
+_LISTED_SEP = r"(?:\s*,\s+(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*→\s*)"
+LISTED = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")((?:" + _LISTED_SEP + r"[-+−]?" + _NUM + r")+)\s*" + _UNIT)
+_LISTED_ONE = re.compile(_LISTED_SEP + r"([-+−]?" + _NUM + r")")
 # a span: "over 4 MHz", "across 2 V", "a span of 4 MHz": the difference of a sweep's ends, not either end
 SPAN_WORDS = re.compile(r"\b(?:over|across|spanning|span of|width of|range of)\s+(" + _NUM + r")\s*" + _UNIT, re.I)
 _ENDS = (("from", "to"), ("start", "stop"), ("lo", "hi"), ("min", "max"), ("first", "last"), ("low", "high"))
@@ -216,7 +224,16 @@ def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = No
         add("%s %s" % (a, first), a, None, first)
         add(("%s %s" % (b, unit)).strip(), b, None, unit)
         return " " * len(m.group(0))
+
+    def listed(m: "re.Match[str]") -> str:   # each in the unit after the last, where that is a unit Kelvin reads
+        unit = m.group(3) or ""
+        if not unit or unit.lower() in NOT_UNITS or not unit_of(unit)[0]:   # "1, 2 and 3 points": one by one
+            return m.group(0)
+        for raw in [m.group(1)] + _LISTED_ONE.findall(m.group(2)):
+            add("%s %s" % (raw, unit), raw, None, unit)
+        return " " * len(m.group(0))
     clean = SPAN.sub(spans, clean)
+    clean = LISTED.sub(listed, clean)
     clean = RANGE.sub(ranges, clean)
     for m in NUMBER.finditer(clean):
         raw, exp, pm, err, unit = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5) or ""
