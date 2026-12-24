@@ -55,6 +55,7 @@ from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, given_name, load_na
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
 from ..reports.pdf import unshown
 from ..reports.pptx import every_run
+from ..reports.result import across
 from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES, refused_command
 from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
@@ -269,12 +270,23 @@ def tail_events(path: Path, n: int) -> List[Dict[str, Any]]:
 
 
 DIGEST_RUNS = 5   # a sample's runs the digest cites, its latest; the rest counted
+NUMBERS_ROWS = 2000   # a cited run's points a notebook entry's numbers are checked against, row by row, up to this
 # what the digest says bore on safety and approvals: auto mode, refusals, stops, hands on, Bring to safe, alarms,
 # protection; and a command refused (an interlock, a limit) or declined, which is a "command" like any other
 DIGEST_SAFETY = {"approval_mode", "run_refused", "run_declined", "stop", "hands_on", "hands_off", "bring_to_safe",
                  "alarm", "trip", "protection", "mount", "unmount", "incident", "idle_off", "queue_declined"}
 DIGEST_COMMANDS = ("refused", "declined")
 DIGEST_LINES = 12      # the safety events the digest shows, the latest; the rest counted
+DIGEST_VITAL = 40      # trips, alarms, refusals, stops: the digest shows every one up to this, then the first and last
+# the safety events the digest never cuts for routine ones: what tripped, alarmed or was refused, a stop, hands on or
+# off, auto mode switched, Bring to safe, an incident (Sam's first trip of the day was cut: round 4)
+DIGEST_VITAL_TYPES = {"trip", "alarm", "run_refused", "stop", "hands_on", "hands_off", "approval_mode",
+                      "bring_to_safe", "incident"}
+
+
+def digest_vital(e: Dict[str, Any]) -> bool:
+    """A safety event the digest lists every one of (DIGEST_VITAL_TYPES), a command the gate refused too."""
+    return e.get("type") in DIGEST_VITAL_TYPES or (e.get("type") == "command" and e.get("action") == "refused")
 DIGEST_APPROVALS = 8   # and the approvals beside them, the latest, in a window of their own (an alarm stays shown)
 DIGEST_WIDTH = 220     # characters of each line, cut at a word
 
@@ -3591,8 +3603,11 @@ class LabRuntime:
         if model and model not in MODELS and model not in ("linear", "quadratic"):
             if fitting.ALIASES.get(model, model) in fitting.MODELS:   # fit_run's own (exp_irf...): its kept fit
                 return self._fit_run_result(run_id, fitting.ALIASES.get(model, model), column, accept, by)
-            return "unknown model %r (choose: linear, quadratic, %s; or any of fit_run's: %s)" % (
-                model, ", ".join(MODELS), ", ".join(fitting.MODELS))
+            named = self._kept_fit_named(run_id, model)   # a fit kept with fit_run, by its name or its expression
+            if named is not None:
+                return self._accept_kept(run_id, named, accept, by)
+            return "unknown model %r (choose: linear, quadratic, %s; or any of fit_run's: %s; or a fit kept with the " \
+                   "run, by its name)" % (model, ", ".join(MODELS), ", ".join(fitting.MODELS))
         try:
             rec = rundata.load(self._run_dir(run_id))
             rows, meta = [r for r in rec.rows if not r.get("stabilizing")], rec.meta   # as the run analysed them
@@ -3657,6 +3672,17 @@ class LabRuntime:
                 return None
         lines: List[str] = []
         kept = newest()
+        if kept is None and accept and column:   # never a silent fit of one column for the fit kept on an expression
+            try:                                 # of it (Kenji's scan 1 accepted for his average's fit: round 4)
+                elsewhere = [f for f in fitting.stored(folder) if f.get("model") == model and not f.get("failed")]
+            except Exception:   # no h5py, or its fits can't be read now
+                elsewhere = []
+            if elsewhere:
+                return ("not accepted: no %s fit of %s is kept with %s; kept: %s. To make one of those the run's "
+                        "result: analyze_run with model: its name and accept: true; to fit %s alone, fit_run it first "
+                        "and accept that by its name" % (model, column, run_id, "; ".join(
+                            "“%s” of %s" % (f.get("name"), (f.get("spec") or {}).get("y")) for f in elsewhere[-4:]),
+                            column))
         if kept is None:
             try:
                 # kept unless it failed (keep None, as fit_run's own): a failed fit is kept only when a person asks
@@ -3678,6 +3704,43 @@ class LabRuntime:
         lines.append(self._accept_fit(run_id, rec.analysis or {}, {"series": [series]}, model, by,
                                       accepted_fit={"name": kept.get("name"), "model": model, "y": series["y"]}))
         return "\n".join(lines)
+
+    def _kept_fit_named(self, run_id: str, name: str) -> Optional[Dict[str, Any]]:
+        """The newest fit kept with the run (fit_run) by its name, or by its expression as written (spaces aside): what
+        analyze_run accepts as the run's result. Lucas's 'saturation_poisson' and its 'Isat*x/(x+Psat) + k*x' were an
+        'unknown model' (round 4)."""
+        from .. import fitting
+        try:
+            kept = list(reversed(fitting.stored(self._run_dir(run_id), with_data=True)))
+        except Exception:   # no run, no h5py, or its fits can't be read now: no fit by that name
+            return None
+        bare = re.sub(r"\s+", "", str(name or ""))
+        for f in kept:
+            spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
+            if f.get("failed"):
+                continue
+            if f.get("name") == name or (f.get("model") == "expression" and bare and bare == re.sub(
+                    r"\s+", "", str(f.get("formula") or spec.get("model") or ""))):
+                return f
+        return None
+
+    def _accept_kept(self, run_id: str, kept: Dict[str, Any], accept: bool, by: str) -> str:
+        """analyze_run with a fit kept with the run (_kept_fit_named): with accept, that fit is the run's result, its
+        parameters in the run's analysis and the fit marked accepted, as _fit_run_result makes a fit_run model's."""
+        from .. import fitting
+        head = "%s: the fit kept as “%s” (%s, kept %s)" % (run_id, kept.get("name"), kept.get("model"),
+                                                          str(kept.get("stored") or "")[:16])
+        if not accept:
+            return head + "\nnot kept as the run's result: analyze_run with accept: true makes it so"
+        try:
+            rec = rundata.load(self._run_dir(run_id), with_rows=False)
+        except (KeyError, OSError, ValueError) as e:
+            return "cannot analyse %s: %s" % (run_id, e)
+        series = self._fit_as_series(kept, fitting)
+        model = str(kept.get("model") or "fit")
+        return "\n".join([head, self._accept_fit(run_id, rec.analysis or {}, {"series": [series]}, model, by,
+                                                 accepted_fit={"name": kept.get("name"), "model": model,
+                                                               "y": series["y"]})])
 
     @staticmethod
     def _fit_as_series(f: Dict[str, Any], fitting: Any) -> Dict[str, Any]:
@@ -3786,6 +3849,12 @@ class LabRuntime:
             merged["headline"] = self._accepted_headline(kept, new, fresh)
         if not kept.get("series"):
             merged.update(assessment=new.get("assessment", ""), next=new.get("next", ""))
+        # what the accepted analysis said of the fit, and its next step: the reports' Result and What's next once it
+        # heads (reports.result.of_run); the automatic ones stay as the analysis wrote them (Erik, round 4)
+        merged.pop("accepted_said", None)
+        if new.get("assessment"):
+            merged["accepted_said"] = {"assessment": new.get("assessment"), "next": new.get("next", ""),
+                                       "at": stamp["at"]}
         d = self._run_dir(run_id)
         if rundata.being_recorded(d):   # its record is the run's own until it ends, with the run's analysis last
             return "not kept: the run is still being measured; analyse it again with accept once it has finished"
@@ -4396,6 +4465,16 @@ class LabRuntime:
                 missing.append(r)
                 continue
             recs += [rec.meta, rec.analysis, rec.snapshots, rec.plan_text, rundata.card(d), runnotes.read(d)]
+            points = rec.meta.get("points")
+            if isinstance(points, int) and 0 < points <= NUMBERS_ROWS:   # a small run's own numbers, row by row: a
+                cols = {str(c.get("key")) for part in ("axes", "measures")   # computed table's Q_L 5376.7 (Priya,
+                        for c in (rec.columns or {}).get(part) or []         # round 4); its columns' alone, never a
+                        if isinstance(c, dict) and c.get("kind") not in ("repeat", "time") and c.get("key") != "time"}
+                try:
+                    recs.append([{k: v for k, v in r.items() if k in cols and not isinstance(v, (list, dict))}
+                                 for r in rundata.load(d).rows])
+                except (KeyError, OSError, ValueError):
+                    pass
             try:
                 recs.append([{k: v for k, v in f.items() if k not in ("x", "y", "fit", "residuals", "covariance")}
                              for f in fitting.stored(d)])
@@ -4678,22 +4757,43 @@ class LabRuntime:
         if flagged:
             lines.append("- flagged: " + "; ".join("%s [run:%s]" % (flag, run) for flag, run in flagged[:12]) + (
                 "; %d more" % (len(flagged) - 12) if len(flagged) > 12 else ""))
+        crossed = []
+        for r in reversed(newest):   # oldest first
+            said = next((str(i) for i in (r.get("card") or {}).get("issues") or []
+                         if str(i).startswith("interlock:") or "the lab watch's" in str(i)), "")
+            if said:
+                crossed.append("[run:%s] %s: %s" % (r["run_id"], r.get("plan"), at_word(said, 140)))
+        if crossed:   # a run whose own readings crossed a lab watch or an interlock, flagged by name (Sam, round 4)
+            lines.append("- crossed a lab watch or an interlock: " + "; ".join(crossed[:12]) + (
+                "; %d more" % (len(crossed) - 12) if len(crossed) > 12 else ""))
         events = [e for e in self.seen_events(self.gate.log.events()) if str(e.get("wall", "")) >= start]
         safety = [e for e in events if (e.get("type") in DIGEST_SAFETY or e.get("type") == "command" and
                                         e.get("action") in DIGEST_COMMANDS)
                   and not (e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
         approvals = [e for e in events if digest_approval(e)]
-        if safety or approvals:   # each its own latest lines: a day of approved runs never pushes an alarm out
-            shown = {id(e) for e in safety[-DIGEST_LINES:] + approvals[-DIGEST_APPROVALS:]}
+        if safety or approvals:
+            # trips, alarms, refusals, stops, hands on, auto mode, Bring to safe: every one, the day's first too (the
+            # first trip was cut from the top of Sam's day: round 4); the routine (declines, mounts, protection) and
+            # the approvals fill what room is left, the latest of each, in windows of their own
+            vital = [e for e in safety if digest_vital(e)]
+            routine = [e for e in safety if not digest_vital(e)]
+            half = DIGEST_VITAL // 2
+            kept = vital if len(vital) <= DIGEST_VITAL else vital[:half] + vital[-half:]
+            room = max(DIGEST_LINES - len(kept), 4)
+            shown = {id(e) for e in kept + routine[-room:] + approvals[-DIGEST_APPROVALS:]}
+            between = id(vital[half]) if len(vital) > DIGEST_VITAL else None   # where the vital ones are cut
             lines.append("- safety and approvals:")
-            lines += ["  %s %s" % (str(e.get("wall", ""))[5:10], at_word(self.sample_event_line(e) + allowed_text(e),
-                                                                         DIGEST_WIDTH))
-                      for e in events if id(e) in shown]   # in the record's order
-            left = [len(safety) - DIGEST_LINES, len(approvals) - DIGEST_APPROVALS]
+            for e in events:   # in the record's order
+                if id(e) == between:
+                    lines.append("  … %d safety events between these (activity lists them)" % (len(vital) - len(kept)))
+                if id(e) in shown:
+                    lines.append("  %s %s" % (str(e.get("wall", ""))[5:10], at_word(
+                        self.sample_event_line(e) + allowed_text(e), DIGEST_WIDTH)))
+            left = [len(routine) - room, len(approvals) - DIGEST_APPROVALS]
             if max(left) > 0:
                 lines.append("  … %s before these (activity lists them)" % " and ".join(
                     "%d %s" % (n, word if n == 1 else word + "s") for n, word in
-                    zip(left, ("safety event", "approval")) if n > 0))
+                    zip(left, ("routine event", "approval")) if n > 0))
         checks = [e for e in events if e.get("type") == "procedure_step"]
         for e in checks[-8:]:
             lines.append("- %s v%s, step %s: %s%s [run:%s]" % (
@@ -13837,7 +13937,7 @@ class LabRuntime:
                 shown = path.name
             out.append({"name": shown, "path": str(path), "size": path.stat().st_size, "format": f,
                         "pages" if f == "pdf" else "slides": n, "left_out": list(report.left_out),
-                        "every_run": every_run(len(report.runs))})   # slides that give each run one
+                        "every_run": every_run(len(report.runs), bool(across(report.runs)))})   # each run one slide
             lost = unshown(report) if f == "pdf" else ""
             if lost:   # printed as "?" in the PDF: the answer says so too
                 out[-1]["unshown"] = lost

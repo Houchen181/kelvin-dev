@@ -192,7 +192,7 @@ def digest(run_dir: Path, lab: Any = None) -> Optional[Digest]:
                   operator=actor_text(meta.get("operator")), reason=str(meta.get("reason") or ""),
                   project=meta.get("project"), project_name=str(meta.get("project_name") or "General"),
                   device=meta.get("device"), device_name=str(meta.get("device_name") or ""),
-                  assessment=res.assessment, next=res.next, issues=list(res.issues), results=results, ranges=ranges,
+                  assessment=res.told, next=res.next, issues=list(res.issues), results=results, ranges=ranges,
                   setup=setup, planned=short,
                   units={str(c.get("key")): str(c.get("unit") or "") for c in (rec.columns or {}).get("axes", []) +
                          (rec.columns or {}).get("measures", []) if isinstance(c, dict) and c.get("unit")},
@@ -379,11 +379,13 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
     first = [part.preliminary[:1].upper() + part.preliminary[1:].rstrip(".") + "."] \
         if part.preliminary and not said.startswith("stopped") else []
     result = Section("Result", paras=first + ([part.assessment] if part.assessment else []),
-                     bullets=["Issue: " + i for i in part.issues if i.lower().rstrip(".") not in said],
+                     bullets=["Issue: " + i for i in res.caveats if i.lower().rstrip(".") not in said
+                              and not (part.preliminary and i.startswith("run stopped after"))],   # said above
                      charts=list(part.charts), tables=list(part.results))
     used = {name for name, _ in part.found} | {k.split(".")[0] for k in part.measured}
-    facts = part.swept() + [(k, v) for k, v in (("Set", "; ".join(part.setup)),
-                                                ("Measured", ", ".join(part.measured))) if v]
+    # the sample's temperature and field and what it was held at, first (Mei: only setpoints 'not at safe', round 4)
+    facts = ([("Held", res.conditions)] if res.conditions else []) + part.swept() + [
+        (k, v) for k, v in (("Set", "; ".join(part.setup)), ("Measured", ", ".join(part.measured))) if v]
     facts += [(name, "as found: " + values) for name, values in part.found]
     elsewhere = [a for a in part.away if a.split(".")[0] not in used]
     if elsewhere:   # what else was on while it ran (a field, a temperature, a laser)

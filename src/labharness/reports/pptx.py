@@ -403,9 +403,12 @@ def _height(paras: Sequence[Para], width: float, size: float, space: float) -> f
 
 
 def plot_slide(chart: Chart, title: str, kicker: str, sub: str, footer: str, number: int, summary: str,
-               table: Optional[Table], alert: str = "", more: Sequence[Para] = ()) -> Slide:
+               table: Optional[Table], alert: str = "", more: Sequence[Para] = (),
+               caveats: Sequence[str] = ()) -> Slide:
     """One plot, large, with its result beside it: "Result", the plot's own result in words, its fitted numbers as
-    label and value (a table when there are several groups), then the rest (the next step, how the fit is drawn)."""
+    label and value (a table when there are several groups), then the rest (the next step, how the fit is drawn).
+    caveats: what a reader must know beside its numbers (its run's issues), in red under the alert: a slide never
+    shows a fit without them (Prof. Adeyemi's unsettled temperature, round 4)."""
     s = Slide()
     y = _frame(s, title, sub, number, footer, kicker)
     split = 600.0
@@ -414,6 +417,7 @@ def plot_slide(chart: Chart, title: str, kicker: str, sub: str, footer: str, num
     paras: List[Para] = [[("Result", {"bold": True, "color": ACCENT, "size": 16})]]
     if alert:
         paras.append([(_clip(alert, 200), {"bold": True, "color": "B42318"})])
+    paras += caveat_paras(caveats)
     if summary:
         paras.append(_clip(summary, 320))
     pairs = table is not None and len(table.header) == 2
@@ -430,6 +434,15 @@ def plot_slide(chart: Chart, title: str, kicker: str, sub: str, footer: str, num
     if more:
         s.text(x, ty, w, SLIDE_H - ty - 44, list(more), 12, space=5, shrink=True, name="More")
     return s
+
+
+def caveat_paras(caveats: Sequence[str], most: int = 2) -> List[Para]:
+    """A run's caveats as a slide says them: the first two, each shortened, and how many more its report has."""
+    out: List[Para] = [[("Caveat: ", {"bold": True, "color": "B42318"}), (_clip(c, 150), {"color": "B42318"})]
+                       for c in list(caveats)[:most]]
+    if len(caveats) > most:
+        out.append([("… %d more in its report" % (len(caveats) - most), {"color": "B42318", "size": 11})])
+    return out
 
 
 def _table_widths(t: Table, total: float, size: float) -> List[float]:
@@ -464,9 +477,13 @@ def _by_instrument(drives: List[str]) -> List[str]:
 def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[Slide]:
     """A run's slides: each plot with its result beside it (the run's first plot also says what to do next), more
     plots together, then its conditions. apart: what tells it from the deck's other runs of its plan."""
+    from .result import run_result
+    res = run_result(run)
     slides: List[Slide] = []
     kicker = "  ·  ".join(b for b in (run.plan, apart, run.device, run.badge) if b)
+    # the conditions it held on every one of its slides (T, field, gate): a slide was known only by its plan's name
     sub = "  ·  ".join(b for b in (measured(run.when, run.duration), "%s points" % run.points,
+                                   "held " + res.conditions if res.conditions else "",
                                    run.status if run.status != "done" else "") if b)
     src = "Run %s%s" % (run.run_id, "  ·  " + footer if footer else "")
     alert = "Stopped, preliminary: " + run.reason if run.reason and run.status != "done" else ""
@@ -476,6 +493,7 @@ def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[
         s = Slide()
         y = _frame(s, run.plan, sub, start, src, kicker)
         paras: List[Para] = [[(alert, {"bold": True, "color": "B42318"})]] if alert else []
+        paras += caveat_paras(res.caveats)
         paras.append(_clip(run.assessment, 420) if run.assessment else
                      "No plot: this run recorded %s points." % run.points)
         s.text(M, y + 4, SLIDE_W - 2 * M, SLIDE_H - y - 48, paras + next_step, 15, space=8, shrink=True, name="Result")
@@ -486,7 +504,7 @@ def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[
             more.append([(chart.caption, {"color": MUTED, "size": 11})])
         slides.append(plot_slide(chart, plot_title(chart), kicker, sub, src, start + len(slides),
                                  chart.summary or (run.assessment if k == 0 else ""), matching(chart, tables),
-                                 alert if k == 0 else "", more))
+                                 alert if k == 0 else "", more, res.caveats if k == 0 else ()))
 
     if len(run.charts) > SINGLE:
         s = Slide()
@@ -538,26 +556,30 @@ def write_pptx(report: Report, path: Path, pages: int = 0) -> int:
     slides = _deck(report)
     report.left_out = []
     if pages and len(slides) > pages:
-        titled = pages >= 2 + len(report.runs)   # room for the title slide besides every run's
+        from .pdf import left_out
+        from .result import across
+        told = 1 if across(report.runs) and pages >= 4 else 0   # a story across runs: its one slide, after the summary
+        titled = pages >= 2 + told + len(report.runs)   # room for the title slide besides every run's
         slides = _deck(report, brief=pages, title=titled)[:pages]
-        room = len(slides) - (2 if titled else 1) if pages >= 3 else 0   # the runs' result slides kept
-        report.left_out = [r.plan for r in report.runs[room:]]
+        room = max(0, len(slides) - (2 if titled else 1) - told) if pages >= 3 else 0   # the runs' result slides kept
+        report.left_out = left_out(report.runs, range(room), charted=False)
     save_slides(slides, path, report.title)
     return len(slides)
 
 
-def every_run(runs: int) -> int:
+def every_run(runs: int, told: bool = False) -> int:
     """The fewest slides asked for (write_pptx's pages) that give each of this many runs its result slide: the summary
-    and one each, and never fewer than 3, below which the summary is all (_deck). A one-run deck's answer once
-    suggested 'pages: 2', the very length that had just left its run out (review, 2026-12-22)."""
-    return max(3, runs + 1)
+    and one each (told: and the story across them, result.across), and never fewer than 3, below which the summary is
+    all (_deck). A one-run deck's answer once suggested 'pages: 2', the very length that had just left its run out
+    (review, 2026-12-22)."""
+    return max(3, runs + 1 + (1 if told and runs + 2 >= 4 else 0))
 
 
 def _deck(report: Report, brief: int = 0, title: bool = True) -> List[Slide]:
     slides: List[Slide] = []
-    if brief and brief < 3:   # a slide or two: the summary says it all
+    if brief and brief < 3:   # a slide or two: the summary says it all, under the report's own title
         s = Slide()
-        _summary(s, report, 1, report.title)
+        _summary(s, report, 1, report.title, report.title)
         return [s]
     lab = "%s%s" % (report.lab, " (simulated instruments)" if report.simulated else "")
     if title:
@@ -565,8 +587,8 @@ def _deck(report: Report, brief: int = 0, title: bool = True) -> List[Slide]:
                                   ["Made with Kelvin, %s" % report.created]))
     footer = "%s  ·  %s" % (report.title, lab) if lab else report.title
 
-    s = Slide()
-    _summary(s, report, len(slides) + 1, footer)
+    s = Slide()   # without a title slide, its title heads the summary (Prof. Adeyemi's deck opened on 'Summary')
+    _summary(s, report, len(slides) + 1, footer, "Summary" if title else report.title)
     slides.append(s)
 
     if report.notes and not brief:
@@ -578,7 +600,15 @@ def _deck(report: Report, brief: int = 0, title: bool = True) -> List[Slide]:
                14, bullet=True, space=5, shrink=True, name="Notes")
         slides.append(s)
 
-    from .result import tell_apart
+    from .result import across, tell_apart
+    # the story across runs before them one by one (Tomás's T series, round 4); in brief, its first plot alone, where
+    # four slides or more were asked (write_pptx counts it)
+    stories = across(report.runs) if not brief or brief >= 4 else []
+    for story in stories[:1] if brief else stories:
+        for k, chart in enumerate(story.charts[:1] if brief else story.charts):
+            slides.append(plot_slide(chart, plot_title(chart), "Across runs: " + ", ".join(dict.fromkeys(story.plans)),
+                                     story.span, footer, len(slides) + 1, chart.caption,
+                                     story.table if k == 0 else None))
     apart = tell_apart(report.runs)
     for run in report.runs:
         mine = _run_slides(run, footer, len(slides) + 1, apart.get(run.run_id, ""))
@@ -604,8 +634,8 @@ def _deck(report: Report, brief: int = 0, title: bool = True) -> List[Slide]:
     return slides
 
 
-def _summary(s: Slide, report: Report, number: int, footer: str) -> None:
-    y = _frame(s, "Summary", report.subtitle, number, footer)
+def _summary(s: Slide, report: Report, number: int, footer: str, heading: str = "Summary") -> None:
+    y = _frame(s, heading, report.subtitle, number, footer)
     paras: List[Para] = [p for p in report.summary]
     bullets = report.run_lines[:8]
     if paras:

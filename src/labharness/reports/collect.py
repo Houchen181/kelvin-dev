@@ -15,7 +15,7 @@ from ..gate import answer_said, card_said, follows_reading, place_in
 from ..rundata import planned_of, readings   # a run's planned points as its card and list_runs read them too
 from ..units import range_ends, range_text
 from . import numbers
-from .chart import FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, warned
+from .chart import CAVEAT, FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, warned
 from .model import Drawing, Report, RunPart
 
 MAX_CHARTS = 5
@@ -41,6 +41,17 @@ def _read_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def timing_head(gen: str, seq: Any, at: str = "") -> List[str]:
+    """A played sequence's times and its period, each a line short enough for a slide: "pg: rabi: t_pi 20 ns, t_laser
+    3 µs (at pg.tau = 20 ns, the sweep's first)", "period 5.02 µs, MW duty 0.4%, laser duty 60%"."""
+    from .. import pulses
+    times = ", ".join("%s %s" % (k, pulses.exact(seq.params[k]))
+                      for k in ("t_pi", "tau", "t_laser", "t_gate", "t_wait") if k in seq.params)
+    return ["%s: %s: %s%s" % (gen, seq.protocol, times, at),
+            "period %s, MW duty %.1f%%, laser duty %.0f%%" % (pulses.exact(seq.period), 100 * seq.mw_duty(),
+                                                              100 * seq.duty("laser"))]
 
 
 def drawn_groups(groups: List[Tuple[Any, Any]], most: int = MAX_GROUPS) -> List[Tuple[Any, Any]]:
@@ -165,6 +176,10 @@ def _fit_words(s: Dict[str, Any], x_unit: str = "") -> str:
     acc = s.get("accepted")
     if isinstance(acc, dict):
         bits.append("accepted " + _stamp(acc.get("by"), acc.get("account"), acc.get("at")))
+    elif isinstance(s.get("superseded"), dict):   # never "accepted" beside the run's later accepted result (Kenji)
+        gone = s["superseded"]
+        bits.append("accepted %s, superseded by a later accept" % _stamp(gone.get("by"), gone.get("account"),
+                                                                         gone.get("at")))
     window = fit.get("window")
     if isinstance(window, (list, tuple)) and len(window) == 2:
         bits.append("window %s" % range_text(float(window[0]), float(window[1]), x_unit, " to ")
@@ -275,7 +290,7 @@ class Collector:
         if not d.is_dir():
             raise KeyError("no run %r" % run_id)
         rec = rundata.load(d)
-        meta, analysis, plan_text, rows = rec.meta, rec.analysis or {}, rec.plan_text, rec.rows
+        meta, analysis, plan_text, rows = rec.meta, standing(rec.analysis or {}), rec.plan_text, rec.rows
         if "trip" not in analysis:   # a run analysed before Kelvin kept where its guard stopped it
             from ..analysis import trip_of
             tripped = trip_of(meta)
@@ -317,6 +332,7 @@ class Collector:
         from .result import chart_order, of_run
         res = part.result = of_run(d, self.lab, rec, analysis)
         part.next = res.next
+        part.assessment = res.told   # a fit a person kept or accepted first, where it heads; then the automatic
         own_charts = chart_order(self._charts(rows, cols, plan, analysis, self._derived(meta, plan, start,
                                                                                          rec.columns)), res)
         part.results = results_tables(analysis, rec.columns or {}, bool(meta.get("imported")))
@@ -331,7 +347,8 @@ class Collector:
         part.conditions = self._conditions(start)
         part.away = self._away(start)
         part.found = self._found(start, plan)
-        part.timing, part.drawing = self._timing(plan, start, meta.get("played"))
+        # as played, at a swept time's first and last value: its words, its drawing, the sequences (the ELN draws them)
+        part.timing, part.drawing, part.sequences = self._timing(plan, start, meta.get("played"))
         part.changes = self._changes(start, end)
         part.unread = self._unread_at_end(end)
         # never its key numbers (picks): what it guarded on, and the read-backs of what it set (stage.position_actual,
@@ -417,7 +434,7 @@ class Collector:
         return text + "".join("; %s %s" % (k, v) for k, v in others)
 
     def _reached_lines(self, folder: Path, meta: Dict[str, Any], plan: Dict[str, Any]) -> List[str]:
-        """A stopped run's sweeps as far as they got (reached): "smu.V: -12.05 V (planned -15 V to 15 V)"."""
+        """A stopped run's sweeps as far as they got (reached), beside its plan's lines: "smu.V: -12.05 V"."""
         from .. import rundata
         try:
             got, short = reached(rundata.card(folder), meta, plan)
@@ -427,11 +444,8 @@ class Collector:
         for key in dict.fromkeys(list(short) + list(got)):
             unit = str(getattr(self._spec(key), "unit", "") or "")
             span = got.get(key)
-            text = "none of it" if span is None else si(span[0], unit) if span[0] == span[1] else \
-                range_text(span[0], span[1], unit, " to ")
-            plan_span = short.get(key)
-            out.append("%s: %s%s" % (key, text, " (planned %s)" % range_text(plan_span[0], plan_span[1], unit, " to ")
-                                     if plan_span else ""))
+            out.append("%s: %s" % (key, "none of it" if span is None else si(span[0], unit) if span[0] == span[1]
+                                   else range_text(span[0], span[1], unit, " to ")))
         return out
 
     def _values(self, key: str, vals: List[Any]) -> str:
@@ -668,6 +682,7 @@ class Collector:
         accepted = ((analysis or {}).get("accepted_fit") or {}).get("name") \
             if isinstance((analysis or {}).get("accepted_fit"), dict) else None
         kept.sort(key=lambda f: f.get("name") != accepted)   # the run's result first (stable: the newest after it)
+        gone = set(superseded_fits(analysis or {}))
         charts: List[Chart] = []
         tables: List[Table] = []
         for f in kept[:MAX_KEPT]:
@@ -678,6 +693,9 @@ class Collector:
             if accepted and f.get("name") == accepted:   # its numbers head as the run's own result, not twice
                 table.excluded = "the run's accepted result, among its results"
                 table.title += ", the run's accepted result"
+            elif f.get("name") in gone:   # accepted once, replaced since: never the run's result again (Kenji)
+                table.excluded = SUPERSEDED
+                table.title += ", accepted earlier, superseded by a later accept"
             charts.append(chart)
             tables.append(table)
         if len(kept) > MAX_KEPT:
@@ -827,10 +845,12 @@ class Collector:
         return out
 
     def _timing(self, plan: Dict[str, Any], start: Dict[str, Any],
-                played: Any = None) -> Tuple[List[str], Optional[Drawing]]:
+                played: Any = None) -> Tuple[List[str], Optional[Drawing], List[Tuple[str, Any]]]:
         """The pulse sequence a generator the run played (running) played, from its settings at the start and the
-        plan's: its times, period and duty cycles, every edge, and its drawing, at the last value of a time the plan
-        sweeps (Erik's Rabi report had t_pi and t_laser 'as found', t_wait under Set and no timing: 2026-12-22).
+        plan's: its times, period and duty cycles, every edge, at the first and the last value of a time the plan
+        sweeps, its drawing at the last, and the sequences built (where, sequence) for the ELN to draw (Erik's Rabi
+        report had t_pi and t_laser 'as found', t_wait under Set and no timing: 2026-12-22; its ELN no timing, and its
+        edges only at the sweep's end: round 4).
         played: what the run's record keeps of it (meta, RunEngine.measured_with): its written sequence and its
         delays as they were, never the lab's now (one edited after the run was drawn as the run never played it:
         review). Nothing for a run that played none, one recorded before Kelvin kept that, or one whose sequence
@@ -851,34 +871,45 @@ class Collector:
             mine = dict(found, **{str(k)[len(gen) + 1:]: v for k, v in setup.items() if str(k).startswith(gen + ".")})
             if not mine.get("running") or mine.get("running") in ("off", "false", "0"):
                 continue
-            at = ""
-            for key, spec in sweep.items():   # a swept time: its last value
+            ends: List[Tuple[str, Dict[str, Any]]] = []   # a swept time: the sequence at its first and its last value
+            for key, spec in sweep.items():
                 name = str(key)[len(gen) + 1:] if str(key).startswith(gen + ".") else ""
-                last = None
+                first = last = None
                 if isinstance(spec, dict):
-                    last = spec["values"][-1] if isinstance(spec.get("values"), list) and spec["values"] else \
-                        spec.get("to")
+                    values = spec.get("values") if isinstance(spec.get("values"), list) and spec["values"] else None
+                    first, last = (values[0], values[-1]) if values else (spec.get("from"), spec.get("to"))
                 if name in pulses.TIMES and _numbers(last):
-                    mine[name] = last
-                    at = " (at %s = %s, the sweep's last)" % (key, self._show(str(key), last, True))
+                    ends = [(" (at %s = %s, the sweep's %s)" % (key, self._show(str(key), v, True), which),
+                             dict(mine, **{name: v})) for which, v in (("first", first), ("last", last))
+                            if _numbers(v)]
+            delays = {str(k): float(v) for k, v in (kept.get("delays") or {}).items()}
+            built = []
+            for at, values in ends or [("", mine)]:
+                try:
+                    times = {k: float(values[k]) for k in pulses.TIMES if _numbers(values.get(k))}
+                    built.append((at, pulses.parse(kept["sequence"]).build(times, delays) if kept.get("sequence")
+                                  else pulses.make(str(values.get("protocol") or ""), None, times, delays)))
+                except Exception:   # the words above say what was set; a timing is a convenience
+                    continue
+            if not built:
+                return [], None, []
+            lines: List[str] = []
+            for k, (at, seq) in enumerate(built):
+                # its times, then its period, each a line short enough for a slide, in the edges' units (describe's
+                # first line, a model's, says "3 us" and ran past a slide's 140 characters: review); every edge at
+                # the sweep's last value (the ELN has the first's too)
+                lines += timing_head(gen, seq, at)
+                if k == len(built) - 1:
+                    try:
+                        lines += pulses.describe(seq).split("\n")[1:]   # every edge, and what to look at twice
+                    except Exception:   # its times and period stand
+                        pass
             try:
-                times = {k: float(mine[k]) for k in pulses.TIMES if _numbers(mine.get(k))}
-                delays = {str(k): float(v) for k, v in (kept.get("delays") or {}).items()}
-                seq = pulses.parse(kept["sequence"]).build(times, delays) if kept.get("sequence") else \
-                    pulses.make(str(mine.get("protocol") or ""), None, times, delays)
-                edges = pulses.describe(seq).split("\n")[1:]   # every edge, and what to look at twice
-                w, h, ops, _ = pulses._layout(seq)   # the diagram show_sequence and the run's card draw
-            except Exception:   # the words above say what was set; a timing is a convenience
-                return [], None
-            # its times, then its period, each a line short enough for a slide, in the edges' units (describe's
-            # first line, a model's, says "3 us" and ran past a slide's 140 characters: review)
-            times = ", ".join("%s %s" % (k, pulses.exact(seq.params[k]))
-                              for k in ("t_pi", "tau", "t_laser", "t_gate", "t_wait") if k in seq.params)
-            head = ["%s: %s: %s%s" % (gen, seq.protocol, times, at),
-                    "period %s, MW duty %.1f%%, laser duty %.0f%%" % (pulses.exact(seq.period), 100 * seq.mw_duty(),
-                                                                      100 * seq.duty("laser"))]
-            return head + edges, (float(w), float(h), ops)
-        return [], None
+                w, h, ops, _ = pulses._layout(built[-1][1])   # the diagram show_sequence and the run's card draw
+            except Exception:
+                return lines, None, built
+            return lines, (float(w), float(h), ops), built
+        return [], None, []
 
     # ------------------------------------------------------------------ the whole report
 
@@ -928,9 +959,12 @@ class Collector:
                 # earlier, separate queue start declined came into a queue's report (Alex, 2026-12-22)
                 keep = any((t0 <= wall <= end and e.get("plan") == plan) or (started <= wall <= end)
                            for t0, started, end, plan in windows)
-            elif refused:   # a command refused while a run ran, never another's just before it (a leak-check script's
-                # refusal came into the queue that started a minute later: Alex, round 4)
-                keep = any(started <= wall <= end for _, started, end, _ in windows)
+            elif refused:   # a command refused while a run ran, or a person's just before it (Adeyemi's interlock
+                # refusal), never another run's: a leak-check script's came into the queue that started a minute
+                # later (Alex, round 4)
+                other = str(e.get("by") or "").startswith("script") or (e.get("run") and e.get("run") not in chosen)
+                keep = any((started <= wall <= end) or (t0 <= wall <= end and not other)
+                           for t0, started, end, _ in windows)
             else:
                 keep = any(t0 <= wall <= end for t0, _, end, _ in windows)
             if keep:
@@ -980,7 +1014,8 @@ def kept_chart(f: Dict[str, Any], fitting: Any) -> Chart:
                  "%sDashed: the %s fit “%s”, %s%s.%s" % (
                      "Failed (%s): its numbers are no result. " % failed if failed else "", model, name, who,
                      "; %s %s" % good if good else "",
-                     " The fit warns: %s." % "; ".join(warned(w) for w in warns) if warns else ""), y_key=y_key,
+                     " The fit warns: %s." % "; ".join(dict.fromkeys(warned(w) for w in warns)) if warns else ""),
+                 y_key=y_key,
                  reading=y_key)
 
 
@@ -1071,6 +1106,37 @@ def readings_not_results(lab: Any, meta: Dict[str, Any], plan: Any, measures: Se
     return list(dict.fromkeys(out))
 
 
+SUPERSEDED = "an accepted fit a later accepted one replaced"
+
+
+def standing(analysis: Dict[str, Any]) -> Dict[str, Any]:
+    """A run's analysis with only its latest accept standing as its accepted result: a series accepted earlier (another
+    column's, accepted before) is marked superseded, its stamp kept, and never reads as the run's result again. Kenji's
+    report gave two 'accepted' taus for one run, the scan-1 fit he had replaced by the average's (round 4). Every reader
+    of a run's results comes here: the run's result, its report's tables and plots, the device and master reports."""
+    series = analysis.get("series") if isinstance(analysis, dict) else None
+    stamps = [str(s["accepted"].get("at") or "") for s in series or [] if isinstance(s, dict)
+              and isinstance(s.get("accepted"), dict)]
+    if len(set(stamps)) < 2:
+        return analysis
+    latest = max(stamps)
+    out = []
+    for s in series:
+        acc = s.get("accepted") if isinstance(s, dict) else None
+        if isinstance(acc, dict) and str(acc.get("at") or "") < latest:
+            s = {k: v for k, v in s.items() if k != "accepted"}
+            s["superseded"] = acc
+        out.append(s)
+    return dict(analysis, series=out)
+
+
+def superseded_fits(analysis: Dict[str, Any]) -> List[str]:
+    """The fits kept with the run (fit_run) that an accept made its result and a later accept replaced (standing)."""
+    return [str((s.get("fit") or {}).get("name")) for s in analysis.get("series") or []
+            if isinstance(s, dict) and isinstance(s.get("superseded"), dict) and isinstance(s.get("fit"), dict)
+            and (s.get("fit") or {}).get("name")]
+
+
 Span = Tuple[float, float]
 
 
@@ -1152,14 +1218,23 @@ def results_tables(analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] =
             why = "a %s against the clock" % ("curvature" if s.get("kind") == "quadratic" else "slope") \
                 if s.get("kind") in ("linear", "quadratic") and s.get("x") in clocks else \
                 SPREAD_WHY if spread_column(s["y"], keys) else ""
+            gone = isinstance(s.get("superseded"), dict)   # accepted once, replaced by a later accept (standing)
+            # what the analysis says of this curve goes beside its numbers, in every table that shows them: an
+            # under-resolved line's 'Q loaded 6806 ± 16' stood alone in its table, the caveat only in the prose (Aisha)
+            said = list(dict.fromkeys(str(w) for w in list(s.get("flags") or []) + list(s.get("warnings") or [])
+                                      if w))
             # a fit kept with the run that is its result (analyze_run with accept) warns where its numbers head
-            tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]],
+            tables.append(Table(["Quantity", "Value"], [[r["name"], numbers.result(r)] for r in s["results"]] +
+                                [[CAVEAT, w] for w in said],
                                 ("%s vs %s (%s)" % (y, s.get("x") or "", s.get("kind", "")) if s.get("x") else y)
-                                + (", the accepted fit" if s.get("accepted") else ""),
-                                r2=float(r2) if _numbers(r2) else None, key=s["y"], excluded=why,
+                                + (", the accepted fit" if s.get("accepted") else
+                                   ", accepted earlier, superseded by a later accept" if gone else ""),
+                                r2=float(r2) if _numbers(r2) else None, key=s["y"],
+                                excluded=SUPERSEDED if gone else why,
                                 warnings=[str(w) for w in s.get("warnings") or [] if w],
                                 numbers=[_kept_number(r.get("num"), r.get("err"), str(r.get("unit") or ""), False)
-                                         if r.get("num") is not None else None for r in s["results"]],
+                                         if r.get("num") is not None else None for r in s["results"]] +
+                                [None] * len(said),
                                 x=str(s.get("x") or "")))
             continue
         # a result at the other sign of the same point is one column: Tomás's "change at magnet.B = 2 T" was

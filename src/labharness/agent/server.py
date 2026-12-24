@@ -1421,7 +1421,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         it, R_xx); model: linear, quadratic, lorentzian,
         gaussian, double_lorentzian, exponential or oscillation to force that fit (default: chosen automatically,
         one model for every row of the run), or any of fit_run's models (exp_irf, biexp_irf, graphene...): the
-        run's newest fit of it kept with fit_run, else one fitted with fit_run's defaults. accept: once the person
+        run's newest fit of it kept with fit_run, else one fitted with fit_run's defaults; or a fit kept with fit_run
+        by its name (or its expression): that fit itself. accept: once the person
         agrees this is the right fit, make it the run's result (in run.h5), in place of the automatic one; its
         reports, the catalog and the digest headline it from then on (tau first for an exp_irf)."""
         return rt.analyze(run_id, column, model, accept=accept)

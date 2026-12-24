@@ -430,8 +430,12 @@ def test_a_scan_report_keeps_to_its_page_and_times_only_a_generator_its_plan_ran
     ids = [re.search(r"run (\d{8}-\d{6}-%s)" % name, rt.run(text)).group(1)
            for name, text in (("rabi_short", RABI), ("podmr_scan", PODMR), ("podmr_left", left_on),
                               ("field_scan", FIELD))]
-    texts = [" ".join(pdf_pages(rt._run_dir(i) / "report.pdf")) for i in ids]
-    assert all("page 1 of 1" in t for t in texts), texts
+    pages = [pdf_pages(rt._run_dir(i) / "report.pdf") for i in ids]
+    texts = [" ".join(p) for p in pages]
+    # one page, or (0.3.63, Erik: the timing played was the first thing cut) the one page and, after it, the timing
+    # whole on a page of its own: never the drawing shrunk, never the one-pager's content run onto a second page
+    for p in pages:
+        assert len(p) == 1 or (len(p) == 2 and p[1].startswith("Timing") and "\nTiming\n" not in p[0]), p
     assert "gate: signal 220 ns" in texts[0], texts[0]   # the Rabi's has room for every edge
     assert "Timing" not in texts[3] and "pulsed_odmr" not in texts[3], texts[3]
     # its deck: every line of it, none cut (the Conditions slide's tenth fact ended it at 'mw: 0 → 200 ns')

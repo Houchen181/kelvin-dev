@@ -140,10 +140,11 @@ def test_a_stopped_runs_report_says_its_plan_as_planned_and_what_it_reached(tmp_
     out = rt.run(TRIPPED)
     run = re.search(r"run (\d{8}-\d{6}-[\w.-]+)", out).group(1)
     part = rt._collector().run(run, [])
-    assert part.reached and part.reached[0].startswith("smu.V: -12.05 V (planned -15 to 15 V)"), part.reached
-    assert dict(part.swept())["Swept (planned)"].startswith("smu.V: -15 V to 15 V")
-    scan = pdf_text(rt._run_dir(run) / "report.pdf")
-    assert "Swept (planned)" in scan and "Reached" in scan and "-12.05 V" in scan, scan[-1500:]
+    assert part.reached == ["smu.V: -12.05 V"], part.reached
+    assert dict(part.swept())["Swept (planned)"].startswith("smu.V: -15 V to 15 V, step 500 mV; reached smu.V: "
+                                                            "-12.05 V"), part.swept()
+    scan = flat(pdf_text(rt._run_dir(run) / "report.pdf"))
+    assert "Swept (planned) smu.V: -15 V to 15 V" in scan and "reached smu.V: -12.05 V" in scan, scan[-1500:]
 
 
 def test_f073_a_maps_line_plots_say_the_rows_they_leave_out_and_keep_the_last(tmp_path):
@@ -189,6 +190,627 @@ def test_f165_a_queue_reports_log_never_holds_a_refusal_from_before_its_runs(tmp
     before = {"type": "command", "action": "refused", "method": "raw", "by": "script:leak_check.py",
               "message": "raw 'SENS:CURR:PROT 0.01' -> refused", "wall": (t0 - timedelta(seconds=60)).isoformat()}
     during = dict(before, wall=(t0 + timedelta(seconds=1)).isoformat(), message="raw 'OUTP ON' -> refused")
-    c = Collector(rt.runs, rt.lab, lambda r: None, lambda: [before, during], lambda e: "00:00:00 " + e["message"])
+    mine = dict(before, by="agent", message="set tc.setpoint 15 K -> refused: interlock")   # a person's, just before
+    c = Collector(rt.runs, rt.lab, lambda r: None, lambda: [before, during, mine],
+                  lambda e: "00:00:00 " + e["message"])
     log = [text for _, text in c.report([run]).log]
     assert not any("SENS:CURR:PROT" in t for t in log) and any("OUTP ON" in t for t in log), log
+    assert any("interlock" in t for t in log), log   # Adeyemi's refusal before her run stays (2026-12-22)
+
+
+# ------------------------------------------------------------------ class 5: the headline weighs a kept fit's quality
+
+def kept_fit(name="graphene", y="lockin.X", lead_value=5590.0, warnings=(), failed="", lead="mu"):
+    """A fit kept with a run, as fitting.stored gives it."""
+    return {"name": name, "model": "graphene", "params": ["R0", lead], "values": [1200.0, lead_value],
+            "errors": [10.0, 70.0], "units": ["Ω", "cm²/(V·s)"], "held": [], "derived": [], "warnings": list(warnings),
+            "spec": {"x": "smu.V", "y": y}, "x_unit": "V", "y_unit": "Ω", "n": 41, "by": "agent",
+            "stored": "2026-12-23T10:20:00", "failed": failed, "chi2_red": 1.1}
+
+
+MISSES = "the residuals run in long stretches (runs test z = -6.2): the model misses part of the shape"
+
+
+def peak(center=1.5, err=0.0001, reading="lockin.X"):
+    t = table("%s vs smu.V (peak)" % reading, [["center", "%.4f ± %.4f V" % (center, err)]])
+    t.numbers = [(center, err, "V")]
+    return t
+
+
+def test_a_kept_fit_that_warns_never_heads_over_a_clean_result_but_an_accepted_one_does():
+    """The matrix (accepted fit, kept fit clean or warned, a clean automatic result, each present or not): the
+    headline is the accepted fit's, else a clean kept fit's, else the clean automatic result, else the warned kept
+    fit; wherever a warned number heads, its ± is said to be statistical only."""
+    from labharness.reports.collect import kept_table
+    accepted = table("lockin.X vs smu.V (lorentzian), the accepted fit", [["center", "1.4999 ± 0.0001 V"]],
+                     warnings=[MISSES])
+    accepted.numbers = [(1.4999, 0.0001, "V")]
+    for has_acc, kept, has_auto in itertools.product((0, 1), ("none", "clean", "warned"), (0, 1)):
+        tables = ([accepted] if has_acc else []) + \
+            ([kept_table(kept_fit(warnings=[MISSES] if kept == "warned" else []))] if kept != "none" else []) + \
+            ([peak()] if has_auto else [])
+        res = R.build(tables)
+        want = "accepted" if has_acc else "kept" if kept == "clean" else "auto" if has_auto else \
+            "kept" if kept == "warned" else None
+        got = res.headline.source if res.headline is not None else None
+        assert got == want, (has_acc, kept, has_auto, res.headline)
+        for f in res.heads:
+            if f.warnings and f.error:
+                assert "its ± is statistical only" in f.said, f
+        if res.headline is not None and res.headline.warnings:
+            assert "statistical only" in res.key_result(), res.key_result()
+
+
+def test_the_result_paragraph_leads_with_the_fit_that_heads():
+    """told: an accepted fit's own words where its accept kept them, else its number; a kept fit's number said as
+    the kept fit's; the automatic analysis after it, said as such; the automatic analysis alone where it heads."""
+    from labharness.reports.collect import kept_table
+    auto = "lockin.X rises exponentially toward 347000 ± 5000 counts/s. All 17 points recorded."
+    kept = R.build([kept_table(kept_fit(name="saturation_poisson")), peak()], assessment=auto)
+    assert kept.told.startswith("Kept fit “saturation_poisson”: mu 5590 ± 70 cm²/(V·s).") and \
+        "The automatic analysis said: " + auto in kept.told, kept.told
+    accepted = table("lockin.X vs smu.V (double_lorentzian), the accepted fit", [["center 1", "2.8682 ± 0.0002 GHz"]])
+    accepted.numbers = [(2.8682e9, 2e5, "Hz")]
+    res = R.build([accepted, peak()], assessment=auto)
+    assert res.told.startswith("Accepted as the run's result: center 1 2.8682 ± 0.0002 GHz, lockin.X "
+                               "(double_lorentzian fit).") and "Before it was accepted" in res.told, res.told
+    said = R.build([accepted], assessment=auto, chosen="lockin.X has two dips: 2.8682 and 2.8722 GHz.")
+    assert said.told.startswith("lockin.X has two dips"), said.told
+    assert R.build([peak()], assessment=auto).told == auto
+    back = R.RunResult.from_dict(json.loads(json.dumps(said.to_dict())))
+    assert back.told == said.told
+
+
+def test_only_the_latest_accept_stands_and_another_kept_fit_of_it_never_heads():
+    """collect.standing: two series accepted at different times, the earlier reads superseded, heads nothing and no
+    report calls it accepted; a kept fit beside the accepted result of the same parameter heads nothing."""
+    from labharness.reports.collect import kept_table, results_tables, standing
+    old = {"y": "scan1", "x": "delay", "kind": "exp_irf", "results": [{"name": "tau", "value": "8.76 ± 0.14 ps",
+                                                                      "num": 8.76e-12, "err": 1.4e-13, "unit": "s"}],
+           "accepted": {"by": "agent", "at": "2026-12-23T10:00:00"}, "fit": {"name": "exp_irf result"}}
+    new = dict(old, y="avg", results=[{"name": "tau", "value": "8.49 ± 0.09 ps", "num": 8.49e-12, "err": 9e-14,
+                                       "unit": "s"}], accepted={"by": "agent", "at": "2026-12-23T10:05:00"},
+               fit={"name": "avg_exp_irf"})
+    analysis = standing({"series": [old, new]})
+    assert "accepted" not in analysis["series"][0] and analysis["series"][0]["superseded"]["at"].endswith("10:00:00")
+    tables = results_tables(analysis)
+    assert [t.title.endswith("the accepted fit") for t in tables] == [False, True]
+    assert "superseded" in tables[0].title and tables[0].excluded
+    other = kept_table(dict(kept_fit(name="other", lead="tau"), units=["Ω", "ps"], values=[1.0, 8.9]))
+    res = R.build(tables + [other])
+    taus = [f for f in res.heads if f.name == "tau"]
+    assert len(taus) == 1 and taus[0].text.startswith("8.49"), res.heads
+    assert standing({"series": [new]}) == {"series": [new]}   # one accept: as it was
+
+
+def part(plan, tables, **kw):
+    from labharness.reports.model import RunPart
+    run = RunPart(run_id=kw.pop("run_id", "20261223-1000%02d-%s" % (len(plan), plan)), plan=plan,
+                  status=kw.pop("status", "done"), when="Dec 23 2026, 10:00", duration="9 s", points="21 of 21",
+                  operator="agent", results=list(tables), used=list(kw.pop("used", ["lockin", "smu", "vna"])), **kw)
+    run.at = kw.get("at", "2026-12-23T10:00:00")
+    return run
+
+
+def test_f127_f206_y036_a_noisy_one_row_kept_fit_never_heads_a_multi_run_report():
+    """Priya (F127, F206, Y036): her four-run report headed '5200 ± 400 Q (center/FWHM) (the fit warns: the model misses
+    part of the shape ...)', one row's kept fit, while the -10 dBm result she quotes is 5300 ± 30."""
+    from labharness.reports.collect import kept_table
+    from labharness.reports.pdf import key_numbers
+    noisy = kept_table(dict(kept_fit(name="row_m60", y="vna.S21", lead="Q", lead_value=5200.0,
+                                     warnings=[MISSES, "drawn in dB, the fit has no value there"]),
+                            units=["dB", ""], errors=[0.1, 400.0]))
+    clean = table("vna.S21 vs vna.frequency (dip)", [["Q (center/FWHM)", "5300 ± 30"]])
+    clean.numbers = [(5300.0, 30.0, "")]
+    runs = [part("power_m60", [noisy]), part("power_m10", [clean])]
+    first = key_numbers(runs)[0]
+    assert first[0] == "5300 ± 30", key_numbers(runs)
+    said = dict((v, w) for v, w in key_numbers(runs))
+    assert all("statistical only" in w for v, w in said.items() if "warns" in w), said
+
+
+def test_f115_y008_q022_a_warned_fits_headline_says_its_error_is_statistical_only():
+    """Mei (F115, Y008, Q022): '66200 ± 1000 cm²/(V·s) mobility (the fit warns: the model misses part of the shape)'
+    headed her report; her PI would read ±1.5 % as real. A clean result heads instead; where the warned one heads
+    (nothing better), its ± is said to be statistical only."""
+    from labharness.reports.collect import kept_table
+    warned = kept_table(kept_fit(lead_value=66200.0, warnings=[MISSES]))
+    res = R.build([warned, peak()])
+    assert res.headline.source == "auto" and res.headline.name == "center", res.headline
+    alone = R.build([warned])
+    assert alone.headline.source == "kept" and "its ± is statistical only" in alone.key_result(), alone.key_result()
+
+
+def kenji_run(rt, tmp_path):
+    f = tmp_path / "pp_sampleB.csv"
+    f.write_text("delay_ps,longname_scan1,longname_scan2,longname_scan3\n" + "\n".join(
+        "%g,%g,%g,%g" % (t, 5e-6 * 2.718281828 ** (-t / 20) * (1 + 0.01 * ((k * 7) % 5 - 2)),
+                         5e-6 * 2.718281828 ** (-t / 21) * (1 + 0.01 * ((k * 3) % 5 - 2)),
+                         5e-6 * 2.718281828 ** (-t / 19) * (1 + 0.01 * ((k * 11) % 5 - 2)))
+        for k, t in enumerate(range(0, 150, 2))), encoding="utf-8")
+    out = rt.import_data(str(f), name="pp_sampleB")
+    return re.search(r"as run (\d{8}-\d{6}-[\w.-]+)", out).group(1)
+
+
+AVG = "(longname_scan1 + longname_scan2 + longname_scan3) / 3 * 1000000"
+
+
+def test_f048_f104_f109_q121_one_run_shows_one_accepted_tau_the_later(tmp_path):
+    """Kenji (F048, F104, F109, Q121): after accepting the scan-1 fit and then the average's, his report headed '8.76 ±
+    0.14 ps tau' and '8.49 ± 0.09 ps tau' for one run, its runs table gave the superseded scan-1 tau, and page 2 called
+    both fits accepted."""
+    import time
+    from labharness import datatools
+    rt = lab(tmp_path)
+    run = kenji_run(rt, tmp_path)
+    datatools.fit_run(rt, run, "exponential", x="delay_ps", y="longname_scan1", name="scan1_exp")
+    assert "kept as the run's fit" in rt.analyze(run, model="scan1_exp", accept=True)
+    time.sleep(1.1)   # accepts a second apart, as a person makes them
+    datatools.fit_run(rt, run, "exponential", x="delay_ps", y=AVG, name="avg_exp", assume_unit=True)
+    assert "kept as the run's fit" in rt.analyze(run, model="avg_exp", accept=True)
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    lead = res.headline
+    assert lead.source == "accepted" and lead.reading.startswith("(longname_scan1"), lead
+    same = [f for f in res.heads if R._bare_name(f.name) == R._bare_name(lead.name) and f.weight >= 0]
+    assert same == [lead], res.heads
+    text = pdf_text(report_of(rt, rt.make_report(runs=[run], title="pp", pages=3)))
+    assert "superseded by a later accept" in text, text[:3000]
+    assert text.count("the accepted fit") == 1 and "the run's accepted result" in text, text[:3000]
+    from labharness.reports.pdf import _key_result
+    assert lead.text in _key_result(rt._collector().run(run, []))
+
+
+def test_f105_an_accept_never_refits_one_column_for_a_fit_kept_on_an_expression(tmp_path):
+    """Kenji (F105): 'analyze_run accept' with a plain column silently re-fitted that one column, and made scan 1's fit
+    the run's result, instead of the fit he had kept on the average."""
+    from labharness import datatools
+    rt = lab(tmp_path)
+    run = kenji_run(rt, tmp_path)
+    _, said = datatools.fit_run(rt, run, "stretched_exponential", x="delay_ps", y=AVG, name="avg_str",
+                                assume_unit=True)
+    assert "kept in" in said, said
+    out = rt.analyze(run, column="longname_scan1", model="stretched_exponential", accept=True)
+    assert out.startswith("not accepted") and "“avg_str”" in out and "model: its name" in out, out
+    assert R.of_run(rt._run_dir(run), rt.lab).headline.source != "accepted"
+    assert "kept as the run's fit" in rt.analyze(run, model="avg_str", accept=True)
+
+
+SAT = """plan: saturation_curve
+setup: {laser.emission: on, laser.shutter: open, counter.integration: 0.5}
+sweep:
+  laser.power: {values: [0, 0.1, 0.2, 0.3, 0.5, 0.7, 1, 1.5, 2, 3, 4, 5, 7, 10, 13, 16, 20], settle: 0.5}
+measure: [counter.rate, laser.P_detected]
+after: {laser.power: 0.5, laser.emission: off, laser.shutter: closed}
+"""
+
+
+def test_f052_f111_f192_q193_a_kept_expression_fit_is_accepted_by_its_name_and_the_result_says_it(tmp_path):
+    """Lucas (F052, F111, F192, Q193): analyze_run model=saturation_poisson accept=true (and with its expression) said
+    'unknown model'; his scan report headed the kept fit's 'Isat 401300 ± 1700' over a Result paragraph that said the
+    automatic 'rises exponentially ... toward 347000 ± 5000 counts/s'."""
+    from labharness import datatools
+    rt = lab(tmp_path)
+    run = ran(rt, SAT)
+    datatools.fit_run(rt, run, "Isat*x/(x+Psat) + k*x", x="laser.power", y="counter.rate", name="saturation_poisson",
+                      start={"Isat": 4e5, "Psat": 2, "k": 0})
+    rt.write_scan_report(run, "pdf")
+    result = pdf_text(rt._run_dir(run) / "report.pdf").split("\nResult\n", 1)[1]
+    assert result.startswith("Kept fit “saturation_poisson”: Isat") and "The automatic analysis said:" in result, \
+        result[:400]
+    looked = rt.analyze(run, model="Isat*x/(x + Psat) + k*x")   # by its expression, spaces aside
+    assert "“saturation_poisson”" in looked and "accept: true" in looked, looked
+    assert "kept as the run's fit" in rt.analyze(run, model="saturation_poisson", accept=True)
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    assert res.headline.source == "accepted" and res.headline.name == "Isat", res.headline
+    assert "“saturation_poisson” is the run's result" in res.next, res.next
+    result = pdf_text(rt._run_dir(run) / "report.pdf").split("\nResult\n", 1)[1]
+    assert result.startswith("Accepted as the run's result: Isat") and "rises exponentially" in result.split(
+        "Before it was accepted")[1], result[:400]
+
+
+CW = """plan: cw_odmr_fine
+setup:
+  pg.protocol: cw
+  laser.emission: on
+  laser.power: 10
+  laser.shutter: open
+  mw.power: -10
+  mw.output: on
+  pg.running: on
+  counter.integration: 0.2
+sweep:
+  mw.frequency: {from: 2.860 GHz, to: 2.878 GHz, step: 0.5 MHz}
+settle: 0.05
+measure: [counter.signal, counter.reference, counter.contrast]
+after: {pg.running: off, mw.output: off, laser.shutter: closed, laser.emission: off}
+"""
+
+
+def test_f040_f041_f086_q075_an_accepted_fit_rewrites_the_result_and_whats_next_in_every_report(tmp_path):
+    """Erik (F040, F041, F086, Q075): after analyze_run accept, his scan report's Result kept the automatic single dip
+    ('a dip at 2.86989 ± 0.00017 GHz ... no problems found') under the accepted doublet's headline, and the runs
+    report's What's next still said to set the microwave to the superseded line's centre."""
+    rt = lab(tmp_path)
+    cw = ran(rt, CW)
+    auto = R.of_run(rt._run_dir(cw), rt.lab)
+    out = rt.analyze(cw, column="counter.contrast", model="lorentzian", accept=True)   # another model than its own
+    step = re.search(r"\nnext: (.*)", out).group(1)
+    res = R.of_run(rt._run_dir(cw), rt.lab)
+    assert res.headline.source == "accepted" and res.next == step and res.next != auto.next, (res.next, auto.next)
+    assert res.told.startswith(re.search(r"assessment: (.*?)\. ", out).group(1)), res.told
+    assert "Before it was accepted, the automatic analysis said: " in res.told
+    scan = pdf_text(rt._run_dir(cw) / "report.pdf").split("\nResult\n", 1)[1]
+    assert scan.startswith(res.told[:40]), scan[:300]
+    text = pdf_text(report_of(rt, rt.make_report(runs=[cw], title="NV", pages=2)))
+    assert step[:40] in " ".join(text.split()) and auto.next[:40] not in " ".join(text.split()), text[-1500:]
+
+
+# ------------------------------------------------------------------ class 3: conditions and caveats on every page
+
+MR8 = """plan: MR_AT_8K
+setup: {tc.heater_range: medium, tc.setpoint: 8, smu.output: on, smu.V: 1.5, lockin.amplitude: 0.1, magnet.rate: 0.5}
+sweep: {magnet.B: {from: 0, to: 0.5, step: 0.05}}
+settle: 0.5
+measure: [lockin.X, tc.T_sample, magnet.B_actual]
+after: {magnet.B: 0, smu.V: 0, smu.output: off, lockin.amplitude: 0}
+"""
+
+
+def flat(text):
+    return " ".join(str(text).split())
+
+
+def test_every_slide_and_run_page_states_the_conditions_held_and_carries_the_caveat(tmp_path):
+    """The matrix of writers (the scan report's PDF and slides; a runs report's PDF whole, in two pages and in one;
+    its slides whole and brief): each states the conditions the run held (RunResult.held) and carries its caveat
+    (RunResult.caveats) wherever it shows the run's numbers."""
+    rt = lab(tmp_path)
+    run = ran(rt, MR8)
+    gate = ran(rt, GOOD)
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    assert "smu.V 1.5 V" in res.held and any("setpoint 8 K" in h for h in res.held), res.held
+    assert res.caveats and "had not settled" in res.caveats[0], res.caveats
+    rt.write_scan_report(run, "both")
+    outputs = {"scan.pdf": pdf_text(rt._run_dir(run) / "report.pdf"),
+               "scan.pptx": "\n".join(pptx_slides(rt._run_dir(run) / "report.pptx"))}
+    for pages in (0, 2, 1):
+        outputs["pdf, %d pages" % pages] = pdf_text(report_of(rt, rt.make_report(runs=[run, gate], title="GM",
+                                                                                   pages=pages)))
+    for pages in (0, 3):
+        outputs["pptx, %d slides" % pages] = "\n".join(pptx_slides(report_of(rt, rt.make_report(
+            runs=[run, gate], title="GM", fmt="pptx", pages=pages), "pptx")))
+    for name, text in outputs.items():
+        assert "smu.V 1.5 V" in flat(text) and "8 K" in flat(text), (name, text[:1500])
+        assert re.search(r"[Cc]aveat|Issue", text) and "the read-back" in flat(text), (name, text[:3000])
+
+
+def test_f134_f210_y021_q058_the_mr_slide_keeps_its_unsettled_temperature_and_states_what_it_held(tmp_path):
+    """Prof. Adeyemi (F134, F210, Y021, Q058): slide 4 'MR_AT_8K' showed only the quadratic fit's sentence; the PDF
+    and ELN kept 'tc.T_sample ... had not settled', and no slide said T = 8 K or smu.V = 1.5 V."""
+    rt = lab(tmp_path)
+    run = ran(rt, MR8)
+    slides = pptx_slides(report_of(rt, rt.make_report(runs=[run], title="Group meeting", fmt="pptx", pages=3),
+                                   "pptx"))
+    mine = [s for s in slides if s.startswith("MR_AT_8K")]
+    assert mine and "held tc.setpoint 8 K, smu.V 1.5 V" in mine[0] and "Caveat: tc.T_sample" in mine[0], mine
+
+
+def test_f326_a_deck_without_a_title_slide_opens_on_its_title(tmp_path):
+    """Prof. Adeyemi (F326): slide 1 was headed 'Summary', her title only in its footer."""
+    rt = lab(tmp_path)
+    run = ran(rt, GOOD)
+    slides = pptx_slides(report_of(rt, rt.make_report(runs=[run], title="FA-hBN-07 transport", fmt="pptx",
+                                                      pages=1), "pptx"))
+    assert slides[0].startswith("FA-hBN-07 transport"), slides[0][:200]
+
+
+def test_f297_q035_the_scan_report_states_the_sample_temperature_and_field_it_held(tmp_path):
+    """Mei (F297, Q035): her scan report's Conditions said only 'Also not at safe tc.setpoint 1.6 K; magnet.rate
+    0.2 T/min'; T_sample and B were not stated as conditions."""
+    rt = lab(tmp_path)
+    run = ran(rt, "plan: R_zeroB\nsetup: {lockin.amplitude: 0.1, smu.output: on, smu.V: 1.5}\ntime: {every: 1, for: 5}"
+                  "\nmeasure: [lockin.X, tc.T_sample]\nafter: {smu.V: 0, smu.output: off, lockin.amplitude: 0}\n")
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    held = " ".join(res.held)
+    assert "K" in held and "magnet.B" in held and "smu.V 1.5 V" in held, res.held
+    text = pdf_text(rt._run_dir(run) / "report.pdf")
+    conditions = flat(text.split("\nConditions\n", 1)[1])
+    assert conditions.startswith("Held ") and "smu.V 1.5 V" in conditions[:200], conditions[:300]
+
+
+def test_w065_y008_an_under_resolved_lines_caveat_sits_beside_its_q_in_every_table(tmp_path):
+    """Aisha (W065): 'Q loaded 6806 ± 16' stood in report.pdf's fit table with no caveat beside it; the line was 1.2
+    points wide, and the under-resolution note was only in the prose. The table, the slide's numbers and the run's
+    key result carry it."""
+    from labharness.reports.collect import results_tables
+    flag = "the peak is under-resolved (FWHM 587.7 kHz ≈ 1.2 steps); use a step ≤ 117.5 kHz"
+    analysis = {"series": [{"y": "vna.S21", "x": "frequency", "kind": "peak", "flags": [flag],
+                            "results": [{"name": "Q loaded (center/FWHM of the linear power)", "value": "6806 ± 16",
+                                         "num": 6806.0, "err": 16.0, "unit": ""}]}]}
+    t = results_tables(analysis)[0]
+    assert ["caveat", flag] in t.rows and len(t.numbers) == len(t.rows), t.rows
+    res = R.build([t], issues=["vna.S21: " + flag], used=["vna"])
+    assert res.headline is None and all(f.name != "caveat" for f in res.findings)
+    rt = lab(tmp_path)
+    run = ran(rt, "plan: vna_wide_find\nsetup: {vna.f_start: 3.5e9, vna.f_stop: 4.5e9, vna.points: 2001, vna.ifbw: "
+                  "1000, vna.rf: on}\nmeasure: [vna.S21]\nafter: {vna.rf: off}\n")
+    rt.write_scan_report(run, "both")
+    pdf = flat(pdf_text(rt._run_dir(run) / "report.pdf"))
+    slides = "\n".join(pptx_slides(rt._run_dir(run) / "report.pptx"))
+    found = R.of_run(rt._run_dir(run), rt.lab)
+    if not any("under-resolved" in i for i in found.issues):
+        pytest.skip("the simulated line was resolved this time: %s" % found.issues)
+    table_part = pdf.split("Q loaded", 1)[1][:600]
+    assert "caveat" in table_part and "under-resolved" in table_part, table_part
+    assert "caveat: the peak is under-resolved" in slides or "Caveat: vna.S21: the peak is under-resolved" in slides
+
+
+# ------------------------------------------------------------------ class 4: the story across runs
+
+MR_T = """plan: MR_%dK
+setup: {tc.heater_range: medium, tc.setpoint: %d, smu.output: on, lockin.amplitude: 0.1, magnet.rate: 0.5}
+sweep: {magnet.B: {from: -0.5, to: 0.5, step: 0.25}}
+settle: 0.5
+measure: [lockin.X]
+after: {magnet.B: 0, smu.output: off, lockin.amplitude: 0}
+"""
+
+
+def t_series(rt, temps=(2, 4, 6, 8)):
+    return [ran(rt, MR_T % (t, t)) for t in temps]
+
+
+def test_across_runs_is_decided_once_for_every_measurement_whose_runs_differ_by_a_condition():
+    """A property over hand-made runs: runs of one measurement (whatever their plans are called) that differ by a
+    temperature give one story, its rows the results at least two of them found, by the temperature ascending; a
+    flagged or stopped run's number never enters it; runs that differ by nothing, or measure different things, give
+    none."""
+    from labharness.reports.model import RunPart
+
+    def run(plan, t, curv, err=0.1, status="done", flag="", sweep="magnet.B"):
+        tab = table("lockin.X vs %s (quadratic)" % sweep, [["curvature", "%.2f ± %.2f µV/T²" % (curv, err)]])
+        tab.numbers = [(curv * 1e-6, err * 1e-6, "V/T²")]
+        p = RunPart(run_id="r%s%d" % (plan, t), plan=plan, status=status, when="", duration="", points="5",
+                    operator="agent", results=[tab], used=["lockin", "tc", "magnet"], flag=flag,
+                    plan_text="plan: %s\nsetup: {tc.setpoint: %d}\nsweep: {%s: {from: -1, to: 1, step: 0.5}}\n"
+                              "measure: [lockin.X]\n" % (plan, t, sweep))
+        p.state = {"tc.setpoint": (float(t), "%d K" % t, "K", True, 0.0)}
+        return p
+    parts = [run("MR_%dK" % t, t, c) for t, c in ((8, 12.0), (2, 23.6), (6, 15.0), (4, 19.0))]
+    (story,) = R.across(parts)
+    assert story.condition == "tc.setpoint" and [x for x, _ in story.at] == [2.0, 4.0, 6.0, 8.0]
+    assert [r[0] for r in story.table.rows] == ["2 K", "4 K", "6 K", "8 K"]
+    assert story.table.rows[0][2].startswith("23.6")
+    assert story.charts[0].series[0].ys == pytest.approx([23.6e-6, 19e-6, 15e-6, 12e-6])
+    assert R.tell_apart(parts) == {p.run_id: "setpoint %s" % p.state["tc.setpoint"][1] for p in parts}
+    flagged = [run("MR_%dK" % t, t, c, flag="bad" if t == 4 else "") for t, c in ((2, 23.6), (4, 99.0), (8, 12.0))]
+    (story,) = R.across(flagged)
+    assert "99" not in str(story.table.rows), story.table.rows
+    assert not R.across([run("MR_a", 2, 23.6), run("MR_b", 2, 23.7)])   # nothing differs
+    assert not R.across([run("MR", 2, 23.6), run("GT", 4, 1.0, sweep="smu.V")])   # two measurements
+    keys = R.key_numbers([(p.plan, R.run_result(p)) for p in parts], stories=R.across(parts))
+    assert keys[0][0] == "23.60 ± 0.10 µV/T² → 12.00 ± 0.10 µV/T²" and "over setpoint 2 K to 8 K (4 runs)" in \
+        keys[0][1], keys
+
+
+def test_l04_key_numbers_keep_a_value_runs_agree_on_and_never_leave_a_report_with_none():
+    """0.3.62's follow-up (L04): three gate sweeps whose centres differ by a little gave a report no key numbers at all.
+    Values that agree within their errors are said once; values that differ beyond them, where nothing else is left,
+    as their span."""
+    agree = [(1.5001, 0.0002), (1.4999, 0.0002), (1.5003, 0.0002)]
+    runs = [(p, R.build([peak(c, e)])) for p, (c, e) in zip(("gate_a", "gate_b", "gate_c"), agree)]
+    keys = R.key_numbers(runs)
+    assert len(keys) == 1 and "×3, agreeing within their errors" in keys[0][1], keys
+    apart = [(p, R.build([peak(c, 0.0001)])) for p, c in zip(("gate_a", "gate_b", "gate_c"), (1.2, 1.35, 1.5))]
+    keys = R.key_numbers(apart)
+    assert keys and keys[0][0] == "1.2000 ± 0.0001 V to 1.5000 ± 0.0001 V" and "differing beyond" in keys[0][1], keys
+
+
+def test_y018_f154_f160_q043_q049_q059_a_t_series_report_tells_its_story_against_temperature(tmp_path):
+    """Tomás (Y018, F154, Q043, Q049), Wei (F160) and Prof. Adeyemi (Q059): a T series' report showed each run alone,
+    no curvature(T) or R0(T), no panel saying its temperature, no figure comparing the runs; they wrote run_python
+    for c(T). The report and its slides now carry the results against T (a table and a plot), the runs' curves
+    overlaid by T, every panel labelled by its T, and a key number of how the result moves over T."""
+    rt = lab(tmp_path)
+    runs = t_series(rt)
+    parts = [rt._collector().run(r, []) for r in runs]
+    (story,) = R.across(parts)
+    assert story.condition == "tc.setpoint" and story.overlaid and len(story.table.rows) == 4, story
+    overlay = story.charts[-1]
+    assert [s.name for s in overlay.series if not s.fit] == ["setpoint 2 K", "setpoint 4 K", "setpoint 6 K",
+                                                               "setpoint 8 K"], [s.name for s in overlay.series]
+    for pages in (0, 2):
+        text = flat(pdf_text(report_of(rt, rt.make_report(runs=runs, title="MR vs T", pages=pages))))
+        assert "Across runs" in text and "at each setpoint" in text, (pages, text[:2500])
+        assert "setpoint 2 K" in text and "setpoint 8 K" in text
+    slides = pptx_slides(report_of(rt, rt.make_report(runs=runs, title="MR vs T", fmt="pptx"), "pptx"))
+    told = [s for s in slides if "Across runs" in s.split("\n")[0]]
+    assert told and any("setpoint 2 K" in s for s in told), [s[:200] for s in slides]
+    brief = pptx_slides(report_of(rt, rt.make_report(runs=runs, title="MR vs T", fmt="pptx", pages=6), "pptx"))
+    assert any(s.startswith("Across runs") for s in brief), [s[:80] for s in brief]
+    out = rt.make_report(runs=runs, title="MR vs T", fmt="pptx", pages=6)
+    assert "no slide" not in out, out
+
+
+def test_l05_what_a_shortened_report_left_out_is_named_by_measurement():
+    """0.3.62's follow-up (L05): the answer's 'dirac_sweep (1 of its 3 runs)' grouped runs by their plan's name; runs of
+    one measurement under other names are counted together."""
+    from labharness.reports.chart import Chart, Series
+    from labharness.reports.pdf import left_out
+    plan = "plan: %s\nsweep: {smu.V: {from: -2, to: 5, step: 0.25}}\nmeasure: [lockin.X]\n"
+    runs = []
+    for name in ("dirac_sweep", "dirac_sweep_day2", "dirac_sweep_day3"):
+        p = part(name, [peak()], plan_text=plan % name)
+        p.charts = [Chart("lockin.X", "smu.V", "V", "V", [Series("x", [0, 1], [0, 1])])]
+        runs.append(p)
+    assert left_out(runs, [0]) == ["dirac_sweep_day2, dirac_sweep_day3 (2 of its 3 runs)"]
+    assert left_out(runs, []) == ["dirac_sweep, dirac_sweep_day2, dirac_sweep_day3"]
+
+
+def test_q131_q113_a_key_flagged_runs_plot_is_kept_first_in_a_shortened_report(tmp_path):
+    """Kenji (Q131) and Priya (Q113): a shortened day report kept noise runs' plots before the key run's."""
+    rt = lab(tmp_path)
+    plan = "plan: %s\nsetup: {lockin.amplitude: 0.1, smu.output: on}\nsweep: {smu.V: {from: -2, to: 5, step: 0.5}}\n" \
+           "settle: 0.2\nmeasure: [lockin.X]\nafter: {smu.V: 0, smu.output: off}\n"
+    runs = [ran(rt, plan % ("gate_%d" % k)) for k in range(3)]
+    rt.annotate(runs[0], flag="key", text="the one to quote")
+    from labharness.reports import pdf as P
+    report = rt._collector().report(runs)
+    wanted = P._wanted(report, 4)
+    assert wanted and report.runs[wanted[0][0]].run_id == runs[0], wanted
+
+
+# ------------------------------------------------------------------ class 6: the digest's safety section whole
+
+def test_the_digests_safety_section_keeps_every_trip_refusal_and_stop_and_cuts_routine_first(tmp_path):
+    """The matrix of a day's record (vital events early or late, many routine declines, many approvals): every trip,
+    alarm, refusal, stop, hands on and auto-mode switch is listed, the day's first too; routine declines and
+    approvals are what is cut, and counted."""
+    from labharness.agent.runtime import DIGEST_APPROVALS, DIGEST_VITAL
+    rt = lab(tmp_path)
+    log = rt.gate.log
+    log.write("trip", by="agent", target="smu.V", at=12.05, guard="smu.I", reading=1.001e-8,
+              message="smu.V tripped at 12.05 V: |smu.I| = 10.01 nA > 1 nA; back to 0 V; output off")
+    log.write("command", by="agent", method="set", target="tc.setpoint", action="refused", value=15.0,
+              message="set tc.setpoint 15 K -> refused: interlock: magnet.B needs tc.T_sample < 10")
+    log.write("hands_on", by="human", text="Sam took the lab by hand")
+    for n in range(30):   # a day of routine: declines and approvals
+        log.write("command", by="human", method="set", target="smu.V", action="declined", value=float(n),
+                  message="declined: smu.V stays %d V" % n)
+        log.write("ask", by="agent", answer="approved", note="approved by Sam (portal) at 19:%02d:00" % n,
+                  request="Run plan p%d: 3 points\n  - smu.V: now 0 V, plan uses 0 … 0.5 V" % n)
+    log.write("stop", by="human", text="Sam pressed Stop")
+    said = rt.digest("1d")
+    safety = said.split("- safety and approvals:")[1]
+    for vital in ("tripped at 12.05 V", "interlock: magnet.B needs", "stopped the current"):
+        assert vital in safety, (vital, said)
+    assert safety.count("approved by Sam") == DIGEST_APPROVALS and "routine event" in safety, safety
+    # past DIGEST_VITAL vital events: the first and the last, and how many between
+    for n in range(DIGEST_VITAL + 10):
+        log.write("alarm", by="watch", text="tc.T_sample above 10 K (%d)" % n)
+    safety = rt.digest("1d").split("- safety and approvals:")[1]
+    assert "tripped at 12.05 V" in safety and "(%d)" % (DIGEST_VITAL + 9) in safety, safety
+    assert "safety events between these" in safety
+
+
+def test_f146_y049_q136_sams_first_trip_stays_in_the_days_digest(tmp_path):
+    """Sam (F146, Y049, Q136): digest(since=today) ended '… 23 safety events and 6 approvals before these'; the 19:39
+    breakdown trip and the early refusals were among those cut."""
+    rt = lab(tmp_path)
+    out = rt.run(TRIPPED.replace("from: -15, to: 15", "from: 0, to: 15"))
+    assert "tripped" in out, out
+    for n in range(20):
+        rt.gate.log.write("command", by="human", method="set", target="smu.V", action="declined", value=float(n),
+                          message="declined: smu.V stays %d V" % n)
+    safety = rt.digest("1d").split("- safety and approvals:")[1]
+    assert "tripped at 12.05 V" in safety, safety
+
+
+def test_q147_the_digest_flags_a_run_whose_readings_crossed_a_watch_or_an_interlock(tmp_path):
+    """Sam (Q147): the digest didn't flag runs whose record found a lab watch or an interlock crossed."""
+    from labharness import catalog
+    rt = lab(tmp_path)
+    run = ran(rt, GOOD)
+    cat = rt._fresh_catalog()
+    real = cat.find
+
+    def find(*a, **kw):   # its card as the catalog keeps it, with the breach its record found
+        rows = real(*a, **kw)
+        for r in rows:
+            if r["run_id"] == run:
+                r["card"] = dict(r.get("card") or {}, issues=[
+                    "interlock: magnet.B needs tc.T_sample < 10, but the run recorded tc.T_sample 10.4 K at point 3"])
+        return rows
+    cat.find = find
+    rt._fresh_catalog = lambda: cat
+    said = rt.digest("1d")
+    assert "- crossed a lab watch or an interlock: [run:%s]" % run in said, said
+
+
+# ------------------------------------------------------------------ class 6: the pulse timing kept with the run
+
+RABI = """plan: rabi_short
+setup: {pg.protocol: rabi, pg.t_wait: 1.0e-06, mw.frequency: 2869940000.0, mw.output: true, pg.running: true}
+sweep: {pg.tau: {from: 0, to: 2.0e-07, step: 1.0e-07}}
+measure: [counter.contrast]
+after: {pg.running: false, mw.output: false}
+"""
+
+
+def test_y031_q077_q084_the_played_timing_is_in_the_scan_report_and_the_eln_at_both_ends_of_the_sweep(tmp_path):
+    """Erik (Y031, Q077, Q084): the pulse timing played was drawn only on cards and by show_sequence: the scan
+    report's Timing was the first thing cut, and the ELN export carried none, nor the sweep's first value's edges."""
+    from labharness import eln
+    rt = lab(tmp_path)
+    run = re.search(r"run (\d{8}-\d{6}-rabi_short)", rt.run(RABI)).group(1)
+    part = rt._collector().run(run, [])
+    assert [at for at, _ in part.sequences] == [" (at pg.tau = 0 s, the sweep's first)",
+                                                " (at pg.tau = 200 ns, the sweep's last)"], part.sequences
+    pages = pdf_pages(rt._run_dir(run) / "report.pdf")
+    text = "\n".join(pages)
+    assert "Timing" in text and "the sweep's first" in text and "gate: signal 220 ns" in text, text[-2000:]
+    assert "not to scale" in text or "to scale" in text, "its drawing"
+    out = eln.export(rt, [run])
+    md = Path(out["path"]).read_text(encoding="utf-8")
+    timing = md.split("# Timing", 1)[1].split("\n#", 1)[0]
+    assert "the sweep's first" in timing and "the sweep's last" in timing and "gate: signal 220 ns" in timing, timing
+    drawn = re.findall(r"\]\((figures/[^)]*timing[^)]*\.png)\)", timing)
+    assert len(drawn) == 2 and all((Path(out["folder"]) / f).is_file() for f in drawn), timing
+
+
+# ------------------------------------------------------------------ class 2: names that follow the measurement chain
+
+CHAIN = {"excitation": {"source": "lockin.amplitude", "form": "rms", "series_resistor": 1e7},
+         "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}}
+
+
+def test_w016_w052_a_result_the_chain_makes_r_xx_is_named_r_xx_wherever_it_is_said(tmp_path):
+    """Tomás (W016) and Hana (W052): describe_run said 'lockin.X: mean 7.352876 ± 0.000098 kΩ' and 'lockin.X: minimum
+    287.789 ± 0.020 Ω', a voltage's name with a resistance's unit. The matrix of where a chained result is said (the
+    run's card, its scan report's key numbers, a runs report's key numbers and table, the digest): R_xx with its ohms,
+    never lockin.X beside an ohm."""
+    rt = lab(tmp_path)
+    rt.measurement_chain("setup", CHAIN)
+    run = ran(rt, "plan: R_zeroB\nsetup: {lockin.amplitude: 0.01, smu.output: on}\ntime: {every: 1, for: 6}\n"
+                  "measure: [lockin.X, lockin.Y]\nafter: {lockin.amplitude: 0, smu.output: off}\n")
+    gate = ran(rt, "plan: gate\nsetup: {lockin.amplitude: 0.01, smu.output: on}\nsweep: {smu.V: {from: 0, to: 3, "
+                   "points: 31}}\nsettle: 0.5\nmeasure: [lockin.X]\nafter: {smu.V: 0, lockin.amplitude: 0}\n")
+    said = {"describe_run": rt.describe_run(run) + "\n" + rt.describe_run(gate),
+            "scan report": pdf_text(rt._run_dir(gate) / "report.pdf") + pdf_text(rt._run_dir(run) / "report.pdf"),
+            "runs report": pdf_text(report_of(rt, rt.make_report(runs=[run, gate], title="R"))),
+            "digest": rt.digest("1d")}
+    wrong = re.compile(r"lockin\.X[^\n]{0,40}?\d[\d.]* ?(?:± ?[\d.]+ ?)?[kMm]?(?:Ω|Ohm)")
+    for where, text in said.items():
+        flat_text = flat(text) if where != "describe_run" else text
+        assert not wrong.search(flat_text), (where, wrong.search(flat_text).group(0))
+        assert "R_xx" in text, (where, text[:1500])
+    assert re.search(r"R_xx: (mean|height|center)", said["describe_run"]), said["describe_run"]
+
+
+# ------------------------------------------------------------------ the notebook's number check
+
+def test_f193_f197_f207_the_number_check_reads_ascii_plus_minus_and_never_glues_a_word_to_a_number():
+    """Lucas (F193), Mei (F197), Priya (F207): 'Isat = 401300 +- 1700 counts/s' gave 'not found: 1700 counts/s';
+    'mobility 3433 +- 56 cm2/(V s)' 'not found: 3433'; 'Q_L 5376.7 and 5564.9 from' 'not found: 5376.7 and, 5564.9
+    from'."""
+    from labharness import numbercheck
+    fit = {"values": [401300.0, 2.03e-3], "errors": [1700.0, 1e-5], "units": ["counts/s", "W"]}
+    r = numbercheck.check("Isat = 401300 +- 1700 counts/s, Psat 2.03 mW", [fit])
+    assert r["missing"] == [], r
+    mobility = {"series": [{"results": [{"name": "mobility", "num": 0.3433, "err": 0.0056, "unit": "m²/(V·s)"}]}]}
+    assert numbercheck.check("mobility 3433 +- 56 cm2/(V s)", [mobility])["missing"] == []
+    rows = [{"Q_L": 5376.7, "n": 12.0}, {"Q_L": 5564.9, "n": 1200.0}]
+    r = numbercheck.check("Q_L was 5376.7 and 5564.9 from the two powers, not 6000.1 and more", [rows])
+    assert r["missing"] == ["6000.1"], r
+
+
+def test_f207_a_notebook_entry_is_checked_against_a_cited_small_runs_own_rows(tmp_path):
+    """Priya (F207): Q_L 5376.7 and 5564.9 were in the cited computed run's table, yet 'not found'."""
+    rt = lab(tmp_path)
+    run = ran(rt, GOOD)
+    from labharness import rundata
+    rows = rundata.load(rt._run_dir(run)).rows
+    value = next(r["lockin.X"] for r in rows if isinstance(r.get("lockin.X"), float) and r["lockin.X"] > 0)
+    shown = "%.6g" % value   # a reading of one row, as a person copies it from the table
+    out = rt.write_entry(title="t", body="lockin.X read %s V at one gate value [run:%s]" % (shown, run))
+    assert out.split("Numbers:", 1)[1].strip().startswith("every number"), out

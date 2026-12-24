@@ -40,7 +40,10 @@ _UNIT_BODY = r"%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:(?:[·⋅*]|\s+)%s)*\)|%s(?:[·⋅
 _UNIT = r"((?:%s)?)" % _UNIT_BODY
 _SUP = str.maketrans("⁻¹²³⁴⁰−", "-12340-")
 NUMBER = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")(?:\s*[×x]\s*10\^?([-+−]?\d+))?"
-                    r"(?:\s*(±|\+/-)\s*(" + _NUM + r"))?\s*" + _UNIT)
+                    r"(?:\s*(±|\+/-|\+-)\s*(" + _NUM + r"))?\s*" + _UNIT)   # ASCII "+-" too (Lucas, Mei: round 4)
+# words a sentence goes on with after a number, never its unit: "5376.7 and 5564.9 from" (Priya, round 4)
+NOT_UNITS = {"and", "or", "from", "to", "at", "of", "on", "for", "with", "the", "an", "is", "was", "are", "were",
+             "by", "vs", "than", "as", "when", "where", "which", "after", "before", "while", "but", "so"}
 # a range, its unit after its second end: the number after the hyphen was never looked at, and the first was checked
 # without its unit; in words too: "from 3.998 to 4.002 GHz" (Priya's "not found: 3.998 to")
 RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|\.\.|\s+to\s+)\s*([-+−]?" + _NUM + r")\s*" +
@@ -192,11 +195,14 @@ def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = No
     clean = RANGE.sub(ranges, clean)
     for m in NUMBER.finditer(clean):
         raw, exp, pm, err, unit = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5) or ""
+        whole = m.group(0).strip()
+        if unit.lower() in NOT_UNITS:   # the sentence's next word: the number as written, in no unit
+            whole, unit = whole[:len(whole) - len(unit)].strip(), ""
         if pm and err:
             add(("%s %s" % (m.group(0)[:m.start(3) - m.start(0)].strip(), unit)).strip(), raw, exp, unit, err)
             add(("± %s %s" % (err, unit)).strip(), err, exp, unit)
         else:
-            add(m.group(0).strip(), raw, exp, unit)
+            add(whole, raw, exp, unit)
     return out
 
 

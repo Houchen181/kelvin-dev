@@ -1,15 +1,16 @@
 === scan.pdf
 SCAN REPORT dirac_sweep General · # points · started by Kelvin's AI Virtual Lab <day>, <time> (# s) SIMULATED
-DATA # ± # V x#, kept fit “dirac_peak” Result lockin.X has a peak at smu.V = # ± # V (FWHM # ± # V ;
-lorentzian fit, R² #). All # points recorded; no problems found. Kept fit “dirac_peak” vs smu.V #… lockin.X
-(µV) -#… smu.V (V) lockin.X fit Dashed: the lorentzian fit “dirac_peak”, kept by Kelvin's AI on <day>, <time>;
-residual rms # nV. Kept fit “dirac_peak” vs smu.V: lorentzian fit, kept by Kelvin's AI on <day>, <time> y#… ±
-# µV A # ± # µV x#… ± # V fwhm # ± # V residual rms # nV points # lockin.X vs smu.V #… lockin.X (µV) -#… smu.V
-(V) lockin.X lorentzian fit center # ± # V FWHM # ± # V height # ± # µV background # ± # µV signal / noise #
-lockin.Y vs smu.V #… lockin.Y (µV) -#… smu.V (V) lockin.Y lorentzian fit lockin.Y has a peak at smu.V = # ± #
-V (FWHM # ± # V; lorentzian fit, R² #) center # ± # V FWHM # ± # V height # ± # µV background # ± # nV signal
-/ noise # smu.I vs smu.V -# -#… smu.I (pA) -#… smu.V (V) smu.I linear fit smu.I is linear in smu.V: slope # ±
-# pA/V (R² #); R = # ± # G W slope # ± # pA/V intercept # ± # fA resistance (#/slope) # ± # G W Conditions
+DATA # ± # V x#, kept fit “dirac_peak” Result Kept fit “dirac_peak”: x#… ± # V . The automatic analysis said:
+lockin.X has a peak at smu.V = # ± # V (FWHM # ± # V ; lorentzian fit, R² #). All # points recorded; no
+problems found. Kept fit “dirac_peak” vs smu.V #… lockin.X (µV) -#… smu.V (V) lockin.X fit Dashed: the
+lorentzian fit “dirac_peak”, kept by Kelvin's AI on <day>, <time>; residual rms # nV. Kept fit “dirac_peak” vs
+smu.V: lorentzian fit, kept by Kelvin's AI on <day>, <time> y#… ± # µV A # ± # µV x#… ± # V fwhm # ± # V
+residual rms # nV points # lockin.X vs smu.V #… lockin.X (µV) -#… smu.V (V) lockin.X lorentzian fit center # ±
+# V FWHM # ± # V height # ± # µV background # ± # µV signal / noise # lockin.Y vs smu.V #… lockin.Y (µV) -#…
+smu.V (V) lockin.Y lorentzian fit lockin.Y has a peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #)
+center # ± # V FWHM # ± # V height # ± # µV background # ± # nV signal / noise # smu.I vs smu.V -# -#… smu.I
+(pA) -#… smu.V (V) smu.I linear fit smu.I is linear in smu.V: slope # ± # pA/V (R² #); R = # ± # G W slope # ±
+# pA/V intercept # ± # fA resistance (#/slope) # ± # G W Conditions Held tc.T_sample # K, magnet.B_actual # T
 Swept smu.V: -# V to # V, step # mV Set lockin.amplitude # mV; smu.output on Measured lockin.X, lockin.Y,
 smu.I smu as found: V_range # V, V_autorange on, compliance_I # µA, nplc # PLC lockin as found: frequency #
 Hz, tc # ms, sensitivity # V Also not at safe tc.setpoint # K; magnet.rate # T/min; vna.power -# dBm Approvals
@@ -18,34 +19,37 @@ run.h# (every point, trace and camera frame, every instrument setting at the sta
 the fits in full (HDF#)).
 === scan.pptx, slide 1
 SCAN REPORT dirac_sweep General · <day>, <time> (# s) · # points · started by Kelvin's AI # ± # V x#, kept fit
-“dirac_peak” # ± # V FWHM, lockin.X # ± # µV height, lockin.X lockin.X has a peak at smu.V = # ± # V (FWHM # ±
-# V; lorentzian fit, R² #). All # points recorded; no problems found. Virtual Lab (simulated instruments) In
-the run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and the
-end, the plan and the fits in full (HDF#)).
+“dirac_peak” # ± # V FWHM, lockin.X # ± # µV height, lockin.X Kept fit “dirac_peak”: x#… ± # V. The automatic
+analysis said: lockin.X has a peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #). All # points
+recorded; no problems found. Virtual Lab (simulated instruments) In the run's folder: run.h# (every point,
+trace and camera frame, every instrument setting at the start and the end, the plan and the fits in full
+(HDF#)).
 === scan.pptx, slide 2
-dirac_sweep Kept fit “dirac_peak” vs smu.V Measured <day>, <time> (# s) Run <run>-dirac_sweep · Virtual Lab
-(simulated instruments) # Kept fit “dirac_peak”: lockin.X (µV) lockin.X fit #… -#… smu.V (V) Result lockin.X
-has a peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #). All # points recorded; no problems found.
-y#: # ± # µV A: # ± # µV x#: # ± # V fwhm: # ± # V residual rms: # nV points: # Dashed: the lorentzian fit
-“dirac_peak”, kept by Kelvin's AI on <day>, <time>; residual rms # nV.
+dirac_sweep Kept fit “dirac_peak” vs smu.V Measured <day>, <time> (# s) · held tc.T_sample # K,
+magnet.B_actual # T Run <run>-dirac_sweep · Virtual Lab (simulated instruments) # Kept fit “dirac_peak”:
+lockin.X (µV) lockin.X fit #… -#… smu.V (V) Result Kept fit “dirac_peak”: x#… ± # V. The automatic analysis
+said: lockin.X has a peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #). All # points recorded; no
+problems found. y#: # ± # µV A: # ± # µV x#: # ± # V fwhm: # ± # V residual rms: # nV points: # Dashed: the
+lorentzian fit “dirac_peak”, kept by Kelvin's AI on <day>, <time>; residual rms # nV.
 === scan.pptx, slide 3
-dirac_sweep lockin.X vs smu.V Measured <day>, <time> (# s) Run <run>-dirac_sweep · Virtual Lab (simulated
-instruments) # lockin.X (µV) lockin.X fit #… -#… smu.V (V) Result lockin.X has a peak at smu.V = # ± # V (FWHM
-# ± # V; lorentzian fit, R² #) center: # ± # V FWHM: # ± # V height: # ± # µV background: # ± # µV signal /
-noise: # Dashed: lorentzian fit to lockin.X.
+dirac_sweep lockin.X vs smu.V Measured <day>, <time> (# s) · held tc.T_sample # K, magnet.B_actual # T Run
+<run>-dirac_sweep · Virtual Lab (simulated instruments) # lockin.X (µV) lockin.X fit #… -#… smu.V (V) Result
+lockin.X has a peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #) center: # ± # V FWHM: # ± # V
+height: # ± # µV background: # ± # µV signal / noise: # Dashed: lorentzian fit to lockin.X.
 === scan.pptx, slide 4
-dirac_sweep lockin.Y vs smu.V Measured <day>, <time> (# s) Run <run>-dirac_sweep · Virtual Lab (simulated
-instruments) # lockin.Y (µV) lockin.Y fit #… -#… smu.V (V) Result lockin.Y has a peak at smu.V = # ± # V (FWHM
-# ± # V; lorentzian fit, R² #) center: # ± # V FWHM: # ± # V height: # ± # µV background: # ± # nV signal /
-noise: # Dashed: lorentzian fit to lockin.Y.
+dirac_sweep lockin.Y vs smu.V Measured <day>, <time> (# s) · held tc.T_sample # K, magnet.B_actual # T Run
+<run>-dirac_sweep · Virtual Lab (simulated instruments) # lockin.Y (µV) lockin.Y fit #… -#… smu.V (V) Result
+lockin.Y has a peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #) center: # ± # V FWHM: # ± # V
+height: # ± # µV background: # ± # nV signal / noise: # Dashed: lorentzian fit to lockin.Y.
 === scan.pptx, slide 5
-dirac_sweep smu.I vs smu.V Measured <day>, <time> (# s) Run <run>-dirac_sweep · Virtual Lab (simulated
-instruments) # smu.I (pA) smu.I fit -# -#… -#… smu.V (V) Result smu.I is linear in smu.V: slope # ± # pA/V (R²
-#); R = # ± # GΩ slope: # ± # pA/V intercept: # ± # fA resistance (#/slope): # ± # GΩ Dashed: linear fit to
-smu.I.
+dirac_sweep smu.I vs smu.V Measured <day>, <time> (# s) · held tc.T_sample # K, magnet.B_actual # T Run
+<run>-dirac_sweep · Virtual Lab (simulated instruments) # smu.I (pA) smu.I fit -# -#… -#… smu.V (V) Result
+smu.I is linear in smu.V: slope # ± # pA/V (R² #); R = # ± # GΩ slope: # ± # pA/V intercept: # ± # fA
+resistance (#/slope): # ± # GΩ Dashed: linear fit to smu.I.
 === scan.pptx, slide 6
 dirac_sweep Conditions; approvals and alarms Run <run>-dirac_sweep · Virtual Lab (simulated instruments) #
-Swept smu.V: -# V to # V, step # mV Set lockin.amplitude # mV; smu.output on Measured lockin.X, lockin.Y,
-smu.I smu as found: V_range # V, V_autorange on, compliance_I # µA, nplc # PLC lockin as found: frequency #
-Hz, tc # ms, sensitivity # V Also not at safe tc.setpoint # K; magnet.rate # T/min; vna.power -# dBm <time>
-Run plan dirac_sweep: # points, ~# s: approved (asked by Kelvin's AI)
+Held tc.T_sample # K, magnet.B_actual # T Swept smu.V: -# V to # V, step # mV Set lockin.amplitude # mV;
+smu.output on Measured lockin.X, lockin.Y, smu.I smu as found: V_range # V, V_autorange on, compliance_I # µA,
+nplc # PLC lockin as found: frequency # Hz, tc # ms, sensitivity # V Also not at safe tc.setpoint # K;
+magnet.rate # T/min; vna.power -# dBm <time> Run plan dirac_sweep: # points, ~# s: approved (asked by Kelvin's
+AI)

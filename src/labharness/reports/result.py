@@ -25,8 +25,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import numbers
-from .chart import (GUARDED, Chart, Table, _weighed, key_result, own_results, questioned, quantities, table_key,
-                    table_kind, table_weight, warned)
+from .chart import (GUARDED, Chart, Series, Table, _weighed, key_result, own_results, questioned, quantities,
+                    table_key, table_kind, table_weight, warned)
 
 AUTO, KEPT_FIT, ACCEPTED_FIT = "auto", "kept", "accepted"
 QUESTIONED = 2.0    # what a result its run's issues question loses of its weight where plots are chosen (telling)
@@ -34,6 +34,7 @@ NO_HINT = object()  # the analysis gave no "headline" (older runs, or one withou
 RATIO = re.compile(r"(^|[._])(contrast|ratio)$", re.I)
 NOT_RESULTS = ("guard or read-back", "settling", "read-back", "clock", "monitor", "guard")
 WARNS = " (the fit warns: "
+STATISTICAL = "; its ± is statistical only"   # a warned fit's ±: the covariance's, which a poor model understates
 # the run's issues that say the automatic analysis' own model doesn't follow the curve (analysis.py's flags): they
 # question its numbers, never a fit of another model kept with the run, kept because of them (Ngozi's Fermi-liquid fit
 # where no parabola followed her R(T))
@@ -65,9 +66,12 @@ class Finding:
 
     @property
     def said(self) -> str:
-        """Its name with what its fit warns of after it: "mobility (the fit warns: the model misses part of the
-        shape)"."""
+        """Its name with what its fit warns of after it, and that its ± is then the fit's statistics alone, which a
+        model that misses the shape makes too small: "mobility (the fit warns: the model misses part of the shape; its
+        ± is statistical only)". Mei's PI would read 66200 ± 1000 as 1.5 % (round 4)."""
         warns = "; ".join(dict.fromkeys(warned(w) for w in self.warnings[:2]))
+        if warns and self.error:
+            warns += STATISTICAL
         return self.name + (WARNS + warns + ")" if warns else "")
 
     @property
@@ -94,7 +98,50 @@ class RunResult:
     headline: Optional[Finding] = None
     roles: Dict[str, str] = field(default_factory=dict)
     weight: float = GUARDED - 1     # its most telling curve's weight (telling)
+    chosen: str = ""                # the accepted fit's own analysis in words, where its accept kept them
+    held: List[str] = field(default_factory=list)      # the conditions it held: "T_sample 1.60 K", "smu.V 1.5 V"
     tables: List[Table] = field(default_factory=list, repr=False, compare=False)   # the reports' tables: not kept
+
+    @property
+    def told(self) -> str:
+        """The Result paragraph every report gives (the scan report's, a runs report's, a slide's, the ELN's): where a
+        fit a person kept or accepted heads, that fit's result first, and the automatic analysis after it, said as
+        such; else the automatic analysis. Lucas's scan report headed 'Isat 401300 ± 1700, kept fit' over a Result
+        that said the automatic 'rises exponentially toward 347000 ± 5000'; Erik's kept the single dip his accepted
+        doublet replaced (round 4)."""
+        head = self.headline
+        if head is None or head.source == AUTO:
+            return self.assessment
+        if head.source == ACCEPTED_FIT:
+            lead = self.chosen or "Accepted as the run's result: %s, %s%s." % (
+                head.line, head.label, " (%s fit)" % head.kind if head.kind and head.kind != "kept fit" else "")
+            before = "Before it was accepted, the automatic analysis said: "
+            if self.chosen and _first(self.chosen) == _first(self.assessment):   # the accept chose what it had found
+                return self.chosen
+        else:
+            lead = "%s: %s." % (head.label[:1].upper() + head.label[1:], head.line)
+            before = "The automatic analysis said: "
+        return lead + (" " + before + self.assessment if self.assessment else "")
+
+    @property
+    def caveats(self) -> List[str]:
+        """Its issues as every slide and run page carries them beside its numbers, never only in the run's own report:
+        all but what the analysis says of a ratio's raw parts while the ratio shows the signal, which is about counts
+        that are no result (a Rabi's counter.signal 'deviates from a straight line': its oscillation, no defect;
+        'its counts fall as the period lengthens': Erik, round 4); the run's record keeps them. Prof. Adeyemi's slide
+        showed an unsettled run's fit without its 'had not settled' (round 4)."""
+        out = []
+        for issue in self.issues:
+            about = re.match(r"([\w.]+):", issue)
+            if about and self.roles.get(about.group(1)) == "part":
+                continue
+            out.append(issue)
+        return out
+
+    @property
+    def conditions(self) -> str:
+        """The conditions it held in one line, as a slide's or a run page's head says them."""
+        return ", ".join(self.held)
 
     @property
     def heads(self) -> List[Finding]:
@@ -163,7 +210,8 @@ def build(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequenc
           assessment: str = "", step: str = "", preliminary: str = "", ended: str = "",
           roles: Optional[Dict[str, str]] = None, hint: Any = NO_HINT,
           units: Optional[Dict[str, str]] = None,
-          ratios: Optional[Dict[str, Sequence[str]]] = None) -> RunResult:
+          ratios: Optional[Dict[str, Sequence[str]]] = None, chosen: str = "",
+          held: Sequence[str] = ()) -> RunResult:
     """A run's result from its results tables (collect.results_tables and the fits kept with it: collect.kept_table)
     and what is known of it: guards (its guards and the read-backs of what it set: collect.readings_not_results),
     settling (read-backs of what it held, still settling), its status, a person's flag, its issues and the
@@ -201,6 +249,12 @@ def build(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequenc
     hinted = _named(found, hint)
     for f, t in zip(found, of):
         f.why = _why(f, t, status, flag, issues, used, parts, lit, f is hinted)
+    # the run's accepted result is its value of what it gives: another fit kept beside it gives no second one (Kenji's
+    # two taus for one run, round 4)
+    accepted = {_bare_name(f.name) for f in found if f.source == ACCEPTED_FIT and not f.why}
+    for f in found:
+        if f.source == KEPT_FIT and not f.why and _bare_name(f.name) in accepted:
+            f.why = "another fit of what the run's accepted result gives"
     found = _rabi_first(found)
     found = _hinted(found, hint, hinted, roles, guards, settling, status, flag, issues, used)
     heads = [f for f in found if not f.why]
@@ -213,7 +267,18 @@ def build(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequenc
     return RunResult(run_id=run_id, plan=plan, status=status, flag=flag, ended=ended, preliminary=preliminary,
                      assessment=assessment, issues=list(issues), next=step,
                      findings=heads + [f for f in found if f.why], headline=headline, roles=roles,
-                     weight=max(ws, default=GUARDED if found else GUARDED - 1), tables=tables)
+                     weight=max(ws, default=GUARDED if found else GUARDED - 1), tables=tables,
+                     chosen=chosen if headline is not None and headline.source == ACCEPTED_FIT else "",
+                     held=list(held))
+
+
+def _bare_name(name: str) -> str:
+    return re.sub(r"\s*\(.*\)$", "", name)
+
+
+def _first(text: str) -> str:
+    """A paragraph's first sentence, its numbers' digits aside (an accept re-rounds them)."""
+    return re.sub(r"[\d.]+", "#", (text or "").split(". ")[0]).strip()
 
 
 def _why(f: Finding, t: Table, status: str, flag: str, issues: Sequence[str], used: Sequence[str],
@@ -344,6 +409,12 @@ def _hinted(found: List[Finding], hint: Any, named: Optional[Finding], roles: Di
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return found
     reading, name = str(hint.get("reading") or ""), str(hint["name"])
+    # an accept's headline is that fit's own number, among its results already, or one a later accept superseded:
+    # never a copy of it (Kenji's accepted tau and an automatic copy of his superseded one, round 4)
+    if hint.get("source") == ACCEPTED_FIT or any(
+            f.source != AUTO and reading in (f.reading, f.label) and _bare_name(f.name) == _bare_name(name)
+            for f in found):
+        return found
     err = hint.get("error") if isinstance(hint.get("error"), (int, float)) else None
     unit = str(hint.get("unit") or "")
     g = Finding(name=name, text=numbers.shown(value, err, unit), value=float(value), error=err, unit=unit,
@@ -379,11 +450,12 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
     path (the chat, the record, the digest, every report) gets a run's result through."""
     import yaml
     from .. import rundata
-    from .collect import kept_table, points_text, readings_not_results, results_tables, runnotes_flag
+    from .collect import (SUPERSEDED, kept_table, points_text, readings_not_results, results_tables, runnotes_flag,
+                          standing, superseded_fits)
     folder = Path(folder)
     rec = rec if rec is not None else rundata.load(folder, with_rows=False)
     meta = rec.meta or {}
-    analysis = dict(analysis if analysis is not None else rec.analysis or {})
+    analysis = standing(dict(analysis if analysis is not None else rec.analysis or {}))
     try:
         plan = yaml.safe_load(rec.plan_text or "") or {}
     except yaml.YAMLError:
@@ -399,11 +471,15 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
     accepted = (analysis.get("accepted_fit") or {}).get("name") if isinstance(analysis.get("accepted_fit"), dict) \
         else None
     kept.sort(key=lambda f: f.get("name") != accepted)
+    gone = set(superseded_fits(analysis))
     for f in kept:
         t = kept_table(f)
         if accepted and f.get("name") == accepted:   # its numbers head as the run's own result, not twice
             t.excluded = "the run's accepted result, among its results"
             t.title += ", the run's accepted result"
+        elif f.get("name") in gone:   # accepted once, replaced since (collect.standing)
+            t.excluded = SUPERSEDED
+            t.title += ", accepted earlier, superseded by a later accept"
         tables.append(t)
     measures = columns.get("measures") or []
     status = str(meta.get("status") or "unfinished")
@@ -417,7 +493,10 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
     # none is told by its name (a file's unitless R_ratio made every other column a part)
     ratios = context.get("ratios") if isinstance(context.get("ratios"), dict) else \
         {} if meta.get("imported") else None
-    return build(tables, readings_not_results(lab, meta, plan, measures),
+    # what its accept said of the fit it made the run's result, and what to do next from there (_accept_fit keeps them)
+    said = analysis.get("accepted_said") if isinstance(analysis.get("accepted_said"), dict) else {}
+    step = next_of(folder, analysis, kept)
+    res = build(tables, readings_not_results(lab, meta, plan, measures),
                  list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled"))),
                  status, runnotes_flag(folder), [str(i) for i in analysis.get("issues") or []],
                  sorted(set(re.findall(r"(?<![\w.])([A-Za-z_]\w*)\.\w", rec.plan_text or ""))),
@@ -425,11 +504,45 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
                                               else meta.get("plan") or folder.name.split("-", 2)[-1]),
                  assessment=numbers.prose(str(analysis.get("assessment") or ""),
                                           [r for s in analysis.get("series") or [] for r in s.get("results") or []]),
-                 step=next_of(folder, analysis, kept), preliminary=preliminary,
+                 step=step, preliminary=preliminary,
                  ended=str(meta.get("reason") or ""), roles=context_roles(context),
                  hint=analysis["headline"] if "headline" in analysis else NO_HINT,
                  units={str(c.get("key")): str(c.get("unit") or "") for c in measures if isinstance(c, dict)},
-                 ratios=ratios)
+                 ratios=ratios, chosen=numbers.prose(str(said.get("assessment") or "")),
+                 held=conditions_held(meta.get("held")))
+    head = res.headline
+    if head is not None and head.source == ACCEPTED_FIT and said.get("next"):
+        res.next = str(said["next"])   # the accepted fit's own next step, never the one it superseded (Erik)
+    elif head is not None and head.source != AUTO and kept:   # a fit kept or accepted heads: the automatic model's
+        res.next = next_step("fit_run", kept, accepted)       # step is about a model it replaced (Lucas, round 4)
+    return res
+
+
+def conditions_held(held: Any) -> List[str]:
+    """The conditions a run held, as every slide and run page states them: its temperature, its field and the
+    voltages it held (a gate), from what its record says it held (RunEngine.held); a reading where its set point is
+    there too (tc.T_sample, not tc.setpoint). A drive's own settings (a compliance, a rate, a range, an excitation's
+    amplitude) are no condition of the sample. Prof. Adeyemi's slides never said T = 8 K or smu.V = 1.5 V (round 4)."""
+    if not isinstance(held, dict):
+        return []
+    kinds: Dict[str, List[Tuple[str, str]]] = {"K": [], "T": [], "V": []}
+    for key, shown in held.items():
+        unit = str(shown).rsplit(" ", 1)[-1] if " " in str(shown) else ""
+        base = unit[1:] if len(unit) > 1 and unit[0] in "mµnk" else unit
+        param = str(key).split(".", 1)[-1].lower()
+        if base not in kinds or (base == "V" and re.search(r"amplitude|compliance|limit|range|excitation", param)):
+            continue
+        kinds[base].append((str(key), str(shown)))
+    out = []
+    for base in ("K", "T", "V"):
+        found = kinds[base]
+        for inst in sorted({k.split(".")[0] for k, _ in found}):   # where it is, where its set point is there too
+            mine = [kv for kv in found if kv[0].split(".")[0] == inst]
+            readings = [kv for kv in mine if re.search(r"actual|sample|^t_", kv[0].split(".", 1)[-1], re.I)]
+            if readings and len(mine) > len(readings):
+                found = [kv for kv in found if kv[0].split(".")[0] != inst or kv in readings]
+        out += ["%s %s" % kv for kv in found]
+    return out
 
 
 def context_roles(context: Dict[str, Any]) -> Optional[Dict[str, str]]:
@@ -525,39 +638,74 @@ def kept_result(folder: Path) -> Optional[RunResult]:
 
 # ------------------------------------------------------------------ several runs
 
-def key_numbers(results: Sequence[Tuple[str, RunResult]], n: int = 6) -> List[Tuple[str, str]]:
+def key_numbers(results: Sequence[Tuple[str, RunResult]], n: int = 6,
+                stories: Sequence[Story] = ()) -> List[Tuple[str, str]]:
     """A report's key numbers over several runs (plan, result): each run's headline first, then its others; the most
-    telling first; a guard's or a read-back's only where no run has another; a value its measurement's runs share,
-    once ("center, gate_sweep ×3"); values that differ between runs of one measurement (measurement: whatever their
-    plans are called) are left to the tables."""
-    values: Dict[Tuple[str, str, str, str, int], List[str]] = {}
+    telling first, a run a person flagged key before the rest; a guard's or a read-back's only where no run has
+    another; a value its measurement's runs share, or agree on within their errors, once ("center, gate_sweep ×3");
+    one that moves with the condition the runs differ by (stories: across), its first and last value over it; values
+    that differ beyond their errors otherwise are left to the tables, unless the report would have no key number at
+    all: then the span they cover (a report of three gate sweeps had none: 0.3.62's review)."""
+    found: Dict[Tuple[str, str, str, str, int], List[Finding]] = {}
     plans: Dict[Tuple[str, str, str, str, int], List[str]] = {}
     for plan, res in results:
-        mine: Dict[Tuple[str, str, str, str, int], str] = {}
+        mine: Dict[Tuple[str, str, str, str, int], Finding] = {}
         for f in res.heads:   # each run's first of a name: its headline (an accepted fit's centre, not the automatic)
-            mine.setdefault(measurement(f), f.text)
-        for key, text in mine.items():
-            values.setdefault(key, []).append(text)
+            mine.setdefault(measurement(f), f)
+        for key, f in mine.items():
+            found.setdefault(key, []).append(f)
             plans.setdefault(key, [])
             if plan not in plans[key]:
                 plans[key].append(plan)
     others = any(f.weight >= 0 for _, res in results for f in res.heads)
-    ranked: List[Tuple[Tuple[int, bool, float, int, int], Finding, str]] = []
+    ranked: List[Tuple[Tuple[int, bool, bool, float, int, int], Finding, str]] = []
     for i, (plan, res) in enumerate(results):
         for j, f in enumerate(res.heads):
             if f.weight <= GUARDED and others:   # Mei's dead sweep's leakage
                 continue
-            ranked.append(((min(j, 1), res.status != "done", -f.weight, i, j), f, plan))
+            ranked.append(((min(j, 1), res.flag != "key", res.status != "done", -f.weight, i, j), f, plan))
     out: List[Tuple[str, str]] = []
     seen = set()
+    spread: List[Tuple[str, str]] = []
     for _, f, plan in sorted(ranked, key=lambda e: e[0]):
         key = measurement(f)
-        if key in seen or len(set(values[key])) > 1 or f.text not in values[key]:
+        fs = found[key]
+        if key in seen or not any(g is f for g in fs):
+            continue
+        k = len(fs)
+        if len({g.text for g in fs}) > 1:
+            tile = next((t for t in (s.tile(key) for s in stories) if t is not None), None)
+            if tile is not None:   # it moves with what the runs differ by: its story, first and last
+                seen.add(key)
+                out.append(tile)
+                continue
+            if not _agree(fs):
+                if not spread:
+                    spread = [_span(fs, ", ".join(plans[key]))]
+                continue
+            seen.add(key)
+            out.append((f.text, "%s, %s ×%d, agreeing within their errors" % (f.said, ", ".join(plans[key]), k)))
             continue
         seen.add(key)
-        k = len(values[key])
         out.append((f.text, "%s, %s%s" % (f.said, ", ".join(plans[key]), " ×%d" % k if k > 1 else "")))
-    return out[:n]
+    return (out or spread)[:n]
+
+
+def _agree(fs: Sequence[Finding]) -> bool:
+    """Whether runs' values of one result agree within their errors (each pair within twice their errors combined):
+    one value, said once."""
+    if any(f.value is None or not f.error for f in fs):
+        return False
+    return all(abs(a.value - b.value) <= 2 * math.hypot(a.error, b.error) for a in fs for b in fs)
+
+
+def _span(fs: Sequence[Finding], plans: str) -> Tuple[str, str]:
+    """Runs' values of one result that differ beyond their errors, as the span they cover."""
+    got = sorted((f for f in fs if f.value is not None), key=lambda f: f.value)
+    if len(got) < 2:
+        return fs[0].text, "%s, %s" % (fs[0].said, plans)
+    lo, hi = got[0], got[-1]
+    return ("%s to %s" % (lo.text, hi.text), "%s, %s ×%d, differing beyond their errors" % (lo.said, plans, len(fs)))
 
 
 def measurement(f: Finding) -> Tuple[str, str, str, str, int]:
@@ -621,51 +769,197 @@ def chart_order(charts: Sequence[Chart], res: RunResult) -> List[Chart]:
 
 # ------------------------------------------------------------------ repeated runs
 
-def tell_apart(parts: Sequence[Any]) -> Dict[str, str]:
-    """For runs of one plan in one report, what tells each apart, by what differs between them: the temperature, the
-    field, another setting at the start, else when it ran, else its id ({run_id: "T_sample 1.60 K"}). Alex's report
-    showed two identical 'I vs V gate_leak.py' panels, one at 1.6 K and one at 4 K (round 3). A reading is what a run
-    found, or noise, never what it was at: only a temperature's or a field's tells runs apart, beyond its noise (5 %,
-    and its drive's tolerance); a setting, where its instrument is the plan's (an idle NV counter's rate told three
-    identical transport runs apart: round 4's review)."""
-    out: Dict[str, str] = {}
-    by: Dict[str, List[Any]] = {}
+def measurements(parts: Sequence[Any]) -> List[List[Any]]:
+    """Runs of a report by the measurement they are (run_measurement, whatever their plans are called), in the order
+    of each one's first run: Tomás's MR_2K_Vg0 ... MR_8K_Vg0 are one measurement at four temperatures (round 4)."""
+    by: Dict[Tuple[str, ...], List[Any]] = {}
     for p in parts:
-        by.setdefault(p.plan, []).append(p)
-    for group in by.values():
+        by.setdefault(run_measurement(p), []).append(p)
+    return list(by.values())
+
+
+def differing(group: Sequence[Any]) -> Optional[str]:
+    """What tells runs of one measurement apart, by what differs between them: a temperature, a field, another
+    setting at the start (None: nothing does). A reading is what a run found, or noise, never what it was at: only a
+    temperature's or a field's tells runs apart, beyond its noise (5 %, and its drive's tolerance); a setting, where its
+    instrument is the plan's (an idle NV counter's rate told three identical transport runs apart: round 4's review).
+    A setting every run's own setup made comes before a reading of where the lab was before it (the start's
+    thermometer, read before the setup took it elsewhere)."""
+    import yaml
+    states = [getattr(p, "state", None) or {} for p in group]
+    keys = [k for k in states[0] if all(k in s for s in states[1:])]
+    used = {i for p in group for i in getattr(p, "used", None) or []}
+    setups: List[set] = []
+    for p in group:
+        try:
+            plan = yaml.safe_load(getattr(p, "plan_text", "") or "")
+        except yaml.YAMLError:
+            plan = None
+        setup = plan.get("setup") if isinstance(plan, dict) and isinstance(plan.get("setup"), dict) else {}
+        setups.append({str(k) for k in setup})
+    own = set.intersection(*setups) if setups else set()
+
+    def differs(k: str) -> bool:   # a setting by its value as set; a reading only beyond its noise
+        got = [s[k] for s in states]
+        if len({g[1] for g in got}) < len(group):
+            return False
+        unit, setting = got[0][2], len(got[0]) > 3 and bool(got[0][3])
+        if setting:
+            return unit in CONDITIONS or k.split(".")[0] in used
+        if unit not in CONDITIONS:
+            return False
+        noise = max([float(g[4]) for g in got if len(g) > 4 and isinstance(g[4], (int, float))] + [0.0])
+        ordered = sorted(g[0] for g in got)
+        return all(b - a > max(0.05 * max(abs(a), abs(b)), noise) for a, b in zip(ordered, ordered[1:]))
+    differ = [k for k in keys if differs(k)]
+    # a temperature, then a field, then the rest; what each run's setup set, then a reading of it before its set point
+    # (where it was, not asked), then the other settings
+    differ.sort(key=lambda k: (0 if states[0][k][2] == "K" else 1 if states[0][k][2] == "T" else 2,
+                               0 if k in own else 1 if not (len(states[0][k]) > 3 and states[0][k][3]) else 2, k))
+    return differ[0] if differ else None
+
+
+def tell_apart(parts: Sequence[Any]) -> Dict[str, str]:
+    """For runs of one measurement in one report (measurements, whatever their plans are called), what tells each
+    apart: the condition that differs (differing), else, for runs of one plan, when it ran, else its id ({run_id:
+    "T_sample 1.60 K"}). Alex's report showed two identical 'I vs V gate_leak.py' panels, one at 1.6 K and one at 4 K
+    (round 3); Tomás's MR_2K_Vg0 ... MR_8K_Vg0 panels said no temperature (round 4)."""
+    out: Dict[str, str] = {}
+    for group in measurements(parts):
         if len(group) < 2:
             continue
-        states = [getattr(p, "state", None) or {} for p in group]
-        keys = [k for k in states[0] if all(k in s for s in states[1:])]
-        used = {i for p in group for i in getattr(p, "used", None) or []}
-
-        def differs(k: str) -> bool:   # a setting by its value as set; a reading only beyond its noise
-            got = [s[k] for s in states]
-            if len({g[1] for g in got}) < len(group):
-                return False
-            unit, setting = got[0][2], len(got[0]) > 3 and bool(got[0][3])
-            if setting:
-                return unit in CONDITIONS or k.split(".")[0] in used
-            if unit not in CONDITIONS:
-                return False
-            noise = max([float(g[4]) for g in got if len(g) > 4 and isinstance(g[4], (int, float))] + [0.0])
-            ordered = sorted(g[0] for g in got)
-            return all(b - a > max(0.05 * max(abs(a), abs(b)), noise) for a, b in zip(ordered, ordered[1:]))
-        differ = [k for k in keys if differs(k)]
-        # a temperature, then a field, then the rest; a reading of it before its set point (where it was, not asked)
-        differ.sort(key=lambda k: (0 if states[0][k][2] == "K" else 1 if states[0][k][2] == "T" else 2,
-                                   len(states[0][k]) > 3 and bool(states[0][k][3]), k))
-        if differ:
-            k = differ[0]
-            for p, s in zip(group, states):
-                out[p.run_id] = "%s %s" % (k.split(".", 1)[-1], s[k][1])
+        k = differing(group)
+        if k:
+            for p in group:
+                out[p.run_id] = "%s %s" % (k.split(".", 1)[-1], p.state[k][1])
             continue
-        times = [str(getattr(p, "at", "") or "")[11:16] for p in group]
-        days = [str(getattr(p, "at", "") or "")[:10] for p in group]
-        if all(times) and len(set(zip(days, times))) == len(group):
-            for p, t, d in zip(group, times, days):
-                out[p.run_id] = ("%s %s" % (d, t)) if len(set(days)) > 1 else "at %s" % t
-            continue
-        for p in group:
-            out[p.run_id] = "run %s" % p.run_id
+        by: Dict[str, List[Any]] = {}
+        for p in group:   # nothing differs: runs of one plan by when they ran (other plans' names tell them apart)
+            by.setdefault(p.plan, []).append(p)
+        for same in by.values():
+            if len(same) < 2:
+                continue
+            times = [str(getattr(p, "at", "") or "")[11:16] for p in same]
+            days = [str(getattr(p, "at", "") or "")[:10] for p in same]
+            if all(times) and len(set(zip(days, times))) == len(same):
+                for p, t, d in zip(same, times, days):
+                    out[p.run_id] = ("%s %s" % (d, t)) if len(set(days)) > 1 else "at %s" % t
+                continue
+            for p in same:
+                out[p.run_id] = "run %s" % p.run_id
     return out
+
+
+# ------------------------------------------------------------------ the story across runs
+
+@dataclass
+class Story:
+    """Runs of one measurement that differ by a condition, told against it: each shared result's value at each
+    condition (a table, a plot of the value against the condition) and the runs' curves overlaid, each labelled by
+    its condition. Tomás's T series of MR runs had no curvature(T) or R0(T) anywhere in its report (round 4)."""
+    condition: str                       # tc.T_sample
+    unit: str                            # K
+    runs: List[str]                      # run ids, by the condition
+    plans: List[str]
+    at: List[Tuple[float, str]]          # each run's condition: value, as shown
+    rows: List[Tuple[str, List[Optional[Finding]]]]   # each shared result: its said name, each run's finding
+    table: Optional[Table] = None
+    charts: List[Chart] = field(default_factory=list)   # the values against the condition, then the overlay
+    overlaid: bool = False               # its last chart draws every run's curve
+
+    @property
+    def title(self) -> str:
+        return "%s against %s" % (", ".join(name for name, _ in self.rows[:2]) or "the runs",
+                                  self.condition.split(".", 1)[-1])
+
+    @property
+    def span(self) -> str:
+        """The condition's range as said: "T_sample 2.00 K to 8.00 K"."""
+        return "%s %s to %s" % (self.condition.split(".", 1)[-1], self.at[0][1], self.at[-1][1])
+
+    def tile(self, key: Tuple[str, str, str, str, int]) -> Optional[Tuple[str, str]]:
+        """A key number for a result that moves with the condition: its first and last value, and what it is."""
+        for name, found in self.rows:
+            got = [f for f in found if f is not None]
+            if len(got) >= 2 and measurement(got[0]) == key:
+                first, last = got[0], got[-1]
+                return ("%s → %s" % (first.text, last.text),
+                        "%s, %s, over %s (%d runs)" % (first.said, first.label, self.span, len(got)))
+        return None
+
+
+def across(parts: Sequence[Any], most: int = 3) -> List[Story]:
+    """The stories of a report's runs (Story): each measurement of two runs or more whose runs differ by a condition
+    (differing), its results that at least two of them found (their RunResults' heads: never a stopped, flagged or
+    questioned run's number), the condition ascending. Decided here for the runs report's 'Across runs', its slides and
+    its key numbers."""
+    from .chart import PALETTE
+    out: List[Story] = []
+    for group in measurements(parts):
+        if len(group) < 2:
+            continue
+        k = differing(group)
+        if not k or not all(isinstance(p.state[k][0], (int, float)) for p in group):
+            continue
+        group = sorted(group, key=lambda p: float(p.state[k][0]))
+        results = [run_result(p) for p in group]
+        keys: List[Tuple[str, str, str, str, int]] = []
+        names: Dict[Tuple[str, str, str, str, int], str] = {}
+        for res in results:
+            for f in res.heads:
+                if f.weight < 0 or f.name in numbers.SECONDARY or f.value is None:
+                    continue
+                key = measurement(f)
+                if key not in keys:
+                    keys.append(key)
+                    names[key] = f.name
+        rows = []
+        for key in keys:
+            found = [next((f for f in res.heads if measurement(f) == key and f.weight >= 0), None) for res in results]
+            if sum(f is not None for f in found) >= 2:
+                rows.append((names[key], found))
+        if not rows:
+            continue
+        rows = rows[:most]
+        unit = str(group[0].state[k][2])
+        story = Story(condition=k, unit=unit, runs=[p.run_id for p in group], plans=[p.plan for p in group],
+                      at=[(float(p.state[k][0]), str(p.state[k][1])) for p in group], rows=rows)
+        short = k.split(".", 1)[-1]
+        table_rows = [[shown, p.plan] + [found[i].text if found[i] is not None else "—" for _, found in rows]
+                      for i, ((_, shown), p) in enumerate(zip(story.at, group))]
+        story.table = Table([short, "run"] + [name for name, _ in rows], table_rows,
+                            "%s at each %s" % (", ".join(name for name, _ in rows), short))
+        for name, found in rows[:2]:   # each value against the condition
+            pts = [(x, f) for (x, _), f in zip(story.at, found) if f is not None and f.value is not None]
+            first = pts[0][1]
+            story.charts.append(Chart("%s %s" % (first.label, name), k, unit, first.unit,
+                                      [Series(name, [x for x, _ in pts], [f.value for _, f in pts])],
+                                      "%s of each run against its %s (%d runs)." % (name, short, len(pts)),
+                                      reading=first.reading))
+        overlay = _overlay(group, story, PALETTE)
+        if overlay is not None:
+            story.charts.append(overlay)
+            story.overlaid = True
+        out.append(story)
+    return out
+
+
+def _overlay(group: Sequence[Any], story: Story, palette: Sequence[str]) -> Optional[Chart]:
+    """The runs' first plots on one, each run's curve in its colour and named by its condition, where they share
+    their axes (the same reading against the same setting, in one unit): what a T series is to be read from."""
+    firsts = [p.charts[0] for p in group if getattr(p, "charts", None)]
+    if len(firsts) != len(group) or len({(c.title, c.x_key, c.x_unit, c.y_unit) for c in firsts}) != 1:
+        return None
+    short = story.condition.split(".", 1)[-1]
+    series: List[Series] = []
+    for k, (chart, (_, shown)) in enumerate(zip(firsts, story.at)):
+        color = palette[k % len(palette)]
+        data = [s for s in chart.series if not s.guide]
+        if sum(1 for s in data if not s.fit) != 1:   # a map's rows, or a there-and-back's legs: one curve a run only
+            data = [s for s in data if not s.fit][:1]
+        for s in data:
+            series.append(Series("fit" if s.fit else "%s %s" % (short, shown), s.xs, s.ys, fit=s.fit, color=color))
+    first = firsts[0]
+    return Chart(first.title, first.x_key, first.x_unit, first.y_unit, series,
+                 "Each run's %s, by its %s (%s)." % (first.title, short, ", ".join(s for _, s in story.at)),
+                 y_key=first.y_key, reading=first.reading)

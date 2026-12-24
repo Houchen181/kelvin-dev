@@ -576,7 +576,7 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
     a = rec.analysis or {}
     for series in a.get("series") or []:
         for r in series.get("results") or []:
-            label = series.get("y") or ""
+            label = series.get("name") or series.get("y") or ""   # the chain's R_xx, never lockin.X in kΩ (Tomás)
             if series.get("group"):
                 label += " (%s)" % series["group"]
             results.append("%s: %s %s" % (label, r.get("name"), r.get("value")))

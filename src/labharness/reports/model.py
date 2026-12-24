@@ -41,6 +41,8 @@ class RunPart:
     found: List[Tuple[str, str]] = field(default_factory=list)        # the plan's instruments: settings it left alone
     timing: List[str] = field(default_factory=list)                   # the pulse sequence it played, every edge
     drawing: Optional[Drawing] = None                                 # that sequence drawn, as its card drew it
+    # the sequences it played, built again from its record (where, sequence): at a swept time's first and last value
+    sequences: List[Tuple[str, Any]] = field(default_factory=list, repr=False, compare=False)
     changes: List[str] = field(default_factory=list)                  # drives that ended somewhere else
     unread: List[str] = field(default_factory=list)                   # drives the end couldn't read: where, unknown
     events: List[Tuple[str, str]] = field(default_factory=list)       # time, approvals, trips, alarms
@@ -60,7 +62,7 @@ class RunPart:
             return []
         if not self.reached:
             return [("Swept", "; ".join(self.sweep))]
-        return [("Swept (planned)", "; ".join(self.sweep)), ("Reached", "; ".join(self.reached))]
+        return [("Swept (planned)", "; ".join(self.sweep) + "; reached " + "; ".join(self.reached))]
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also

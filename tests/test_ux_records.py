@@ -270,7 +270,9 @@ def test_a_length_asked_names_the_runs_it_left_without_a_slide_or_plot(rt):
         assert "done" in rt.run(IV.replace("plan: iv", "plan: " + plan))
     ids = rt.pick_runs(last=3)
     deck = rt.make_report(ids, fmt="pptx", pages=3)
-    assert "(3 runs, 3 slides); third has no slide here (pages: 4 gives every run a slide)" in deck, deck
+    # named by measurement (0.3.63, L05): third is one of the three runs of one measurement, whatever their plans
+    assert "(3 runs, 3 slides); third (1 of its 3 runs) has no slide here (pages: 4 gives every run a slide)" in deck, \
+        deck
     deck = rt.make_report(ids, fmt="pptx", pages=4)
     assert "(3 runs, 4 slides)" in deck and "no slide" not in deck, deck
     one = rt.make_report(ids, pages=1)
@@ -314,7 +316,9 @@ def test_a_grouped_table_fills_a_result_at_the_other_sign_and_says_the_rows_it_c
     (table,) = Collector._results(None, {"series": series})
     assert table.header == ["", "minimum", "change at magnet.B = 2 T"], table.header
     assert table.rows[1][2] == "81.0 % (magnet.B = -2 T)" and all(r[2] for r in table.rows[:MAX_GROUPS])
-    assert table.rows[-1][0] == "… 2 more (run.h5 has them)" and len(table.rows) == MAX_GROUPS + 1
+    # the rows it leaves out named, the first and the last row kept (Tomás's last gate value, round 4)
+    assert table.rows[-1][0] == "… 2 more: smu.V = 2 V, smu.V = 7 V (run.h5 has them)", table.rows[-1]
+    assert len(table.rows) == MAX_GROUPS + 1 and table.rows[MAX_GROUPS - 1][0] == "smu.V = %d V" % (MAX_GROUPS + 1)
 
 
 def test_a_runs_report_shows_the_instruments_it_used_and_a_computed_run_says_so_on_itself(rt):
