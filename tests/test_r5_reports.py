@@ -688,6 +688,37 @@ def test_across_runs_is_decided_once_for_every_measurement_whose_runs_differ_by_
         keys[0][1], keys
 
 
+def test_a_series_that_comes_back_to_a_condition_is_still_told_against_it():
+    """Review: differing() needed every run's condition to differ, so Tomás's MR series at 2, 4, 6, 8 K with a repeat
+    at 2 K (a drift check) had no 'Across runs' story, no trend key number and no temperature on any panel, only
+    'at 22:10'. The repeat is told by its temperature and when it ran; another setting (one no run's setup set) that
+    repeats still tells nothing apart."""
+    from labharness.reports.model import RunPart
+
+    def run(t, curv, minute, lockin=None):
+        tab = table("lockin.X vs magnet.B (quadratic)", [["curvature", "%.2f ± 0.10 µV/T²" % curv]])
+        tab.numbers = [(curv * 1e-6, 1e-7, "V/T²")]
+        p = RunPart(run_id="r%d_%d" % (t, minute), plan="MR_%dK" % t, status="done", when="", duration="", points="5",
+                    operator="agent", results=[tab], used=["lockin", "tc", "magnet"],
+                    plan_text="plan: MR_%dK\nsetup: {tc.setpoint: %d}\nsweep: {magnet.B: {from: -1, to: 1, step: 0.5}}"
+                              "\nmeasure: [lockin.X]\n" % (t, t))
+        p.state = {"tc.setpoint": (float(t), "%d K" % t, "K", True, 0.0)}
+        if lockin is not None:
+            p.state["lockin.tc"] = (lockin, "%g s" % lockin, "s", True, 0.0)
+        p.at = "2026-12-23T22:%02d:00" % minute
+        return p
+    parts = [run(2, 23.6, 10), run(4, 19.0, 20), run(6, 15.0, 30), run(8, 12.0, 40), run(2, 23.4, 50)]
+    (story,) = R.across(parts)
+    assert story.condition == "tc.setpoint" and [x for x, _ in story.at] == [2.0, 2.0, 4.0, 6.0, 8.0], story.at
+    apart = R.tell_apart(parts)
+    assert apart["r2_10"] == "setpoint 2 K, at 22:10" and apart["r2_50"] == "setpoint 2 K, at 22:50", apart
+    assert apart["r4_20"] == "setpoint 4 K", apart
+    keys = R.key_numbers([(p.plan, R.run_result(p)) for p in parts], stories=R.across(parts))
+    assert "over setpoint 2 K to 8 K (5 runs)" in keys[0][1], keys
+    same = [run(2, 23.6, 10, lockin=0.1), run(2, 23.5, 20, lockin=0.3), run(2, 23.4, 30, lockin=0.1)]
+    assert not R.across(same) and R.tell_apart(same)["r2_10"] == "at 22:10"   # a lock-in's time constant, once moved
+
+
 def test_l04_key_numbers_keep_a_value_runs_agree_on_and_never_leave_a_report_with_none():
     """0.3.62's follow-up (L04): three gate sweeps whose centres differ by a little gave a report no key numbers at all.
     Values that agree within their errors are said once; values that differ beyond them, where nothing else is left,

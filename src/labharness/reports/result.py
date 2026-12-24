@@ -827,9 +827,13 @@ def differing(group: Sequence[Any]) -> Optional[str]:
 
     def differs(k: str) -> bool:   # a setting by its value as set; a reading only beyond its noise
         got = [s[k] for s in states]
-        if len({g[1] for g in got}) < len(group):
-            return False
+        values = len({g[1] for g in got})
         unit, setting = got[0][2], len(got[0]) > 3 and bool(got[0][3])
+        # a series may come back to a value it was set at (a T series' repeat at 2 K, a drift check: review); any
+        # other setting, and a reading, tells runs apart only where every run's differs
+        again = setting and (unit in CONDITIONS or k in own)
+        if values < 2 or (values < len(group) and not again):
+            return False
         if setting:
             return unit in CONDITIONS or k.split(".")[0] in used
         if unit not in CONDITIONS:
@@ -856,8 +860,7 @@ def tell_apart(parts: Sequence[Any]) -> Dict[str, str]:
             continue
         k = differing(group)
         if k:
-            for p in group:
-                out[p.run_id] = "%s %s" % (k.split(".", 1)[-1], p.state[k][1])
+            out.update(_labels(group, k))
             continue
         by: Dict[str, List[Any]] = {}
         for p in group:   # nothing differs: runs of one plan by when they ran (other plans' names tell them apart)
@@ -873,6 +876,24 @@ def tell_apart(parts: Sequence[Any]) -> Dict[str, str]:
                 continue
             for p in same:
                 out[p.run_id] = "run %s" % p.run_id
+    return out
+
+
+def _labels(group: Sequence[Any], k: str) -> Dict[str, str]:
+    """Each run of a group by the condition that tells them apart ("setpoint 2 K"); a run at a value another of them
+    was at too (a T series' repeat at 2 K) by when it ran besides ("setpoint 2 K, at 22:40"), else by its id."""
+    short = k.split(".", 1)[-1]
+    out: Dict[str, str] = {}
+    for p in group:
+        shown = str(p.state[k][1])
+        same = [q for q in group if str(q.state[k][1]) == shown]
+        label = "%s %s" % (short, shown)
+        if len(same) > 1:
+            at = str(getattr(p, "at", "") or "")
+            days = {str(getattr(q, "at", "") or "")[:10] for q in same}
+            label += ", " + (("%s %s" % (at[:10], at[11:16]) if len(days) > 1 else "at " + at[11:16])
+                             if at[11:16] else "run " + p.run_id)
+        out[p.run_id] = label
     return out
 
 
@@ -965,7 +986,7 @@ def across(parts: Sequence[Any], most: int = 3) -> List[Story]:
                                       [Series(name, [x for x, _ in pts], [f.value for _, f in pts])],
                                       "%s of each run against its %s (%d runs)." % (name, short, len(pts)),
                                       reading=first.reading))
-        overlay = _overlay(group, story, PALETTE)
+        overlay = _overlay(group, story, PALETTE, _labels(group, k))
         if overlay is not None:
             story.charts.append(overlay)
             story.overlaid = True
@@ -973,21 +994,22 @@ def across(parts: Sequence[Any], most: int = 3) -> List[Story]:
     return out
 
 
-def _overlay(group: Sequence[Any], story: Story, palette: Sequence[str]) -> Optional[Chart]:
-    """The runs' first plots on one, each run's curve in its colour and named by its condition, where they share
-    their axes (the same reading against the same setting, in one unit): what a T series is to be read from."""
+def _overlay(group: Sequence[Any], story: Story, palette: Sequence[str], labels: Dict[str, str]) -> Optional[Chart]:
+    """The runs' first plots on one, each run's curve in its colour and named by its condition (labels: _labels),
+    where they share their axes (the same reading against the same setting, in one unit): what a T series is to be
+    read from."""
     firsts = [p.charts[0] for p in group if getattr(p, "charts", None)]
     if len(firsts) != len(group) or len({(c.title, c.x_key, c.x_unit, c.y_unit) for c in firsts}) != 1:
         return None
     short = story.condition.split(".", 1)[-1]
     series: List[Series] = []
-    for k, (chart, (_, shown)) in enumerate(zip(firsts, story.at)):
+    for k, (chart, p) in enumerate(zip(firsts, group)):
         color = palette[k % len(palette)]
         data = [s for s in chart.series if not s.guide]
         if sum(1 for s in data if not s.fit) != 1:   # a map's rows, or a there-and-back's legs: one curve a run only
             data = [s for s in data if not s.fit][:1]
         for s in data:
-            series.append(Series("fit" if s.fit else "%s %s" % (short, shown), s.xs, s.ys, fit=s.fit, color=color))
+            series.append(Series("fit" if s.fit else labels[p.run_id], s.xs, s.ys, fit=s.fit, color=color))
     first = firsts[0]
     return Chart(first.title, first.x_key, first.x_unit, first.y_unit, series,
                  "Each run's %s, by its %s (%s)." % (first.title, short, ", ".join(s for _, s in story.at)),
