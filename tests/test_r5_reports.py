@@ -880,3 +880,37 @@ def test_f105_the_guard_holds_for_a_model_the_automatic_analysis_fits_too(tmp_pa
         assert out.startswith("not accepted") and "“avg_%s”" % model in out, (model, out)
         assert R.of_run(rt._run_dir(run), rt.lab).headline.source != "accepted", model
     assert rt.analyze(run, column="longname_scan1", model="exponential").startswith(run)
+
+
+def test_f041_q075_f192_the_portal_and_the_chat_say_the_result_and_next_step_the_reports_say(tmp_path):
+    """Review: after an accept (Erik's CW line) or with a fit kept (Lucas's saturation_poisson), the portal's Analysis
+    pane and Runs view showed the analysis' own assessment ('has two dips') and its next step (the superseded
+    doublet's lower line; 'see how it changes with a second parameter'), and the chat's describe_run its automatic
+    assessment beside the kept fit's key result. The matrix of a run's state (an accepted fit, a kept fit, the
+    automatic analysis alone) x where it is said (the portal, describe_run): each says RunResult.told and its next."""
+    pytest.importorskip("mcp")
+    pytest.importorskip("starlette")
+    import yaml
+    from starlette.testclient import TestClient
+    from labharness import datatools, rundata
+    from labharness.web.app import create_app
+    from labharness.web.settings import Settings
+    from labharness.web.store import ChatStore
+    rt = lab(tmp_path)
+    cw, sat, auto = ran(rt, CW), ran(rt, SAT), ran(rt, GOOD)
+    rt.analyze(cw, column="counter.contrast", model="lorentzian", accept=True)
+    datatools.fit_run(rt, sat, "Isat*x/(x+Psat) + k*x", x="laser.power", y="counter.rate", name="saturation_poisson",
+                      start={"Isat": 4e5, "Psat": 2, "k": 0})
+    settings = Settings(tmp_path / "settings.json")
+    client = TestClient(create_app(rt, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"]))
+    for run, source in ((cw, "accepted"), (sat, "kept"), (auto, None)):
+        res = R.of_run(rt._run_dir(run), rt.lab)
+        assert (res.headline.source if res.headline else None) == source, (run, res.headline)
+        shown = client.get("/api/runs/" + run, headers={"X-Kelvin-Token": settings.access_key}).json()["analysis"]
+        assert shown["next"] == res.next, (run, shown["next"], res.next)
+        card = yaml.safe_load(rt.describe_run(run).split("\nplan as run:")[0])
+        if source:   # a chosen fit heads: the reports' Result, word for word
+            assert shown["assessment"] == res.told and card["assessment"] == res.told, (run, shown, card)
+        else:
+            assert shown["assessment"] == card["assessment"] == rundata.load(
+                rt._run_dir(run), with_rows=False).analysis["assessment"], (run, shown, card)

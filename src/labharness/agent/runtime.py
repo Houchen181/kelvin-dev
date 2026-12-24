@@ -3581,8 +3581,11 @@ class LabRuntime:
         with two fits kept still said 'fit them (fit_run)': Kenji, round 3), and the run's key result as its record
         gives it (reports.result: the same the reports and the digest give). kept: a is the run's own analysis; else
         a re-analysis not kept with it, whose own numbers are listed but never its key result (Erik's Rabi asked of
-        counter.signal said 'key result: counter.signal varies non-monotonically', not its π time: round 4)."""
-        from ..reports.result import next_of, of_run
+        counter.signal said 'key result: counter.signal varies non-monotonically', not its π time: round 4). Where a fit
+        a person kept or accepted heads the run's own analysis, its assessment is the reports' Result (RunResult.told):
+        the chat, the portal's Analysis pane and its Runs view say it as the reports do (review: the pane said the
+        superseded doublet and 'fit them' beside the accepted line)."""
+        from ..reports.result import AUTO, next_of, of_run
         try:
             d = self._run_dir(run_id) if run_id else None
             res = of_run(d, self.lab, analysis=a if kept else None) if d is not None else None
@@ -3591,7 +3594,17 @@ class LabRuntime:
             res, step = None, ""
         if res is None:
             return a, kept, ""
-        return dict(a, next=step or a.get("next", "")), kept, res.key_result()
+        said = dict(a, next=step or a.get("next", ""))
+        if kept and res.headline is not None and res.headline.source != AUTO:
+            said["assessment"] = res.told
+        return said, kept, res.key_result()
+
+    def run_analysis(self, run_id: str, analysis: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """A run's own analysis as the portal shows it (its Analysis pane, its Runs view): its assessment and next step
+        as the run's result now gives them (_said_result), the fits kept and accepted since included."""
+        if not isinstance(analysis, dict) or not analysis:
+            return analysis
+        return self._said_result(run_id, analysis)[0]
 
     def analyze(self, run_id: str, column: Optional[str] = None, model: Optional[str] = None,
                 accept: bool = False, by: str = "agent") -> str:
@@ -5072,6 +5085,9 @@ class LabRuntime:
             card, plan_text = rundata.dated(rundata.card(d), rec.meta), rec.plan_text   # an older import: its date too
         except (KeyError, OSError, ValueError) as e:
             return "cannot read %s: %s" % (run_id, e.args[0] if e.args else e)
+        if card.get("assessment") and isinstance(rec.analysis, dict) and rec.analysis.get("series"):
+            # a fit a person kept or accepted that heads: the reports' Result, never the automatic words alone
+            card["assessment"] = self.run_analysis(run_id, rec.analysis).get("assessment") or card["assessment"]
         g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
         for a in card.get("swept") or []:   # there and back: 0 → 3 → 0 V, never "from 0 to 0" alone
             path = self._path(a, g)
