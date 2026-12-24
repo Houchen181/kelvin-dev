@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -43,6 +44,28 @@ OHMS = {"Ω": 1.0, "ohm": 1.0, "Ohm": 1.0, "ohms": 1.0, "mΩ": 1e-3, "kΩ": 1e3,
         "mOhm": 1e-3, "kOhm": 1e3, "MOhm": 1e6}
 TESLA = {"T": 1.0, "mT": 1e-3, "µT": 1e-6, "uT": 1e-6, "G": 1e-4, "kG": 0.1, "Oe": 1e-4, "kOe": 0.1}   # Oe: µ0·H
 VOLTS = {"V": 1.0, "mV": 1e-3, "µV": 1e-6, "uV": 1e-6, "kV": 1e3}
+
+
+def _in_si(table: Dict[str, float], unit: str, si: str) -> Optional[float]:
+    """The factor taking a unit to an SI one (a resistance to Ω): the table's, else by units.factor, so any way of
+    writing it counts (mV/A is mΩ: a Hall voltage over a current gave no density, Ngozi); None: not that quantity."""
+    if unit in table:
+        return table[unit]
+    from .units import UnitError, factor
+    try:
+        return factor(unit, si) if unit else None
+    except (UnitError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _ohms(unit: str) -> Optional[float]:
+    return _in_si(OHMS, unit, "Ω")
+
+
+def _tesla(unit: str) -> Optional[float]:
+    return _in_si(TESLA, unit, "T")
+
+
 LOCATIONS = ("x0", "x1", "x2", "fr", "V_D", "t0")   # parameters that say where along x a feature is
 PEAK_MODELS = ("lorentzian", "gaussian", "double_lorentzian")
 
@@ -1189,7 +1212,7 @@ def _hall() -> Model:
 
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
         out: List[Tuple[str, float, str]] = []
-        ohms, tesla = OHMS.get(yu or "Ω"), TESLA.get(xu or "T")
+        ohms, tesla = _ohms(yu or "Ω"), _tesla(xu or "T")
         if v["R_H"] and ohms and tesla:   # R_H in Ω/T whatever the prefixes (y in kΩ, x in mT)
             rh = v["R_H"] * ohms / tesla
             out.append(("carrier density n = 1/(e·|R_H|)", 1e-4 / (QE * abs(rh)), "cm⁻²"))
@@ -1216,7 +1239,7 @@ def _gl_hc2() -> Model:
         return {"Tc": tc, "Bc2_0": float(y.max()) / max(1 - (float(x[int(np.argmax(y))]) / tc) ** 2, 0.05)}
 
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
-        tesla = TESLA.get(yu or "T")   # Bc2_0 is in y's unit (mT, Oe): the coherence length takes it in tesla
+        tesla = _tesla(yu or "T")   # Bc2_0 is in y's unit (mT, Oe): the coherence length takes it in tesla
         if tesla is None:              # not a field: no coherence length (_field_unit says why)
             return []
         return [("GL coherence length xi(0)", math.sqrt(PHI0 / (2 * math.pi * abs(v["Bc2_0"] * tesla))) if v["Bc2_0"]
@@ -1256,7 +1279,7 @@ def _whh_hc2() -> Model:
         return {"Tc": float(tc), "S": float(abs(s)) or 1.0}
 
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
-        tesla = TESLA.get(yu or "T")   # Tc·S is in y's unit (mT, Oe): said in tesla
+        tesla = _tesla(yu or "T")   # Tc·S is in y's unit (mT, Oe): said in tesla
         if tesla is None:              # not a field (_field_unit says why)
             return []
         b0 = 0.693 * v["Tc"] * v["S"] * tesla
@@ -1387,13 +1410,20 @@ def _as_float(v: Any) -> Optional[float]:
 
 def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[str, Any]] = None,
         fix: Optional[Dict[str, Any]] = None, bounds: Optional[Dict[str, Any]] = None,
-        extra: Optional[Dict[str, Any]] = None, x_unit: str = "", y_unit: str = "",
+        extra: Optional[Dict[str, Any]] = None, x_unit: Optional[str] = "", y_unit: Optional[str] = "",
         deadline: Optional[float] = None, power: bool = False) -> Dict[str, Any]:
     """Fit model to the points (x, y), y complex for a complex model; sigma: each point's one-sigma error (or one
     number for all). start: starting values; fix: values held; bounds: {name: [low, high]}. power: y is a line's
     linear power (a trace in dB, 10^(dB/10)), which is never below zero. Returns the result (fit_text writes it out):
-    values, errors, covariance, chi-squared, residuals and what to look out for."""
+    values, errors, covariance, chi-squared, residuals and what to look out for. x_unit or y_unit None: its unit can't
+    be told (an expression of hand-converted numbers), so nothing gets a unit from it, never the model's own: the hall
+    model's "" is ohms, and a y in 10⁴ mV read R_H 1000 times off in Ω/T (Ngozi, W046)."""
     np = _np()
+    untold = [a for a, u in (("x", x_unit), ("y", y_unit)) if u is None]
+    # what the model's units and derived values are worked out with: a stand-in for a unit that can't be told, which
+    # takes no default and gives nothing a unit (_told)
+    ux, uy = ("¤x" if x_unit is None else x_unit), ("¤y" if y_unit is None else y_unit)
+    x_unit, y_unit = x_unit or "", y_unit or ""
     start, fix, bounds = dict(start or {}), dict(fix or {}), dict(bounds or {})
     loose = [k for k in model.knowns if k in start or k in bounds]
     if loose:   # a known value is given, never fitted
@@ -1459,7 +1489,7 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     free_names = [k for k in model.params if k not in held]
     if n < len(free_names) + 1:
         raise FitError("%d points can't fit %d parameters" % (n, len(free_names)))
-    si = _si(model, x_unit, y_unit)
+    si = _si(model, ux, uy)
     guess = model.guess(xs, y) if model.guess else {}
     if model.name == "graphene":   # mobility and puddle density from the curve's tails and peak, given C_g and aspect
         cg, aspect = float(held["C_g"]) * si["_x_si"], float(held["aspect"]) / si["_y_si"]   # per the data's units
@@ -1490,7 +1520,7 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     span_x = float(np.ptp(xs)) or 1.0
     span_y = float(np.ptp(np.abs(y))) or 1.0
     sizes = model.sizes(xs, y) if model.sizes else {}
-    named_units = model.units(x_unit, y_unit) if model.name != "expression" else {}
+    named_units = _told(model.units(ux, uy)) if model.name != "expression" else {}
     places = [j for j, k in enumerate(model.params) if k in LOCATIONS] if model.name != "expression" else []
     scale = []
     for j, (k, v) in enumerate(zip(model.params, p0)):
@@ -1535,11 +1565,18 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     yy = np.abs(y - y.mean()) ** 2 if model.complex else (y - y.mean()) ** 2
     r2 = 1 - float(plain.sum()) / (float(yy.sum()) or 1e-300)
     if model.name != "expression":
-        units = model.units(x_unit, y_unit)
+        units = _told(model.units(ux, uy))
     else:   # where the expression's form fixes them (x0 and w in x's unit): Priya's 'x0 4.00000e9' had none
         from .units import model_units
+        # a parameter held at a number is that number in its form: a*x**n with n held at 2 gives a in %/T² (with n
+        # fitted, a has no one unit: Wei, Q209)
+        formula = model.formula
+        for k, v in held.items():
+            if k in model.params and _as_float(v) is not None:
+                formula = re.sub(r"(?<![\w.])%s(?![\w(])" % re.escape(k), "(%r)" % float(v), formula)
         try:
-            units = model_units(model.formula, model.params, x_unit or None, y_unit or None)
+            units = model_units(formula, [k for k in model.params if k not in held],
+                                None if "x" in untold else x_unit or None, None if "y" in untold else y_unit or None)
         except Exception:   # the fit stands without its units
             units = {}
     out: Dict[str, Any] = {
@@ -1562,8 +1599,9 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     _warnings(np, out, sol, model, free, cov, no_start, res, sig, y)
     _shape(np, out, model, xs)
     if model.derived:
-        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit, dict({
+        out["derived"] = [d for d in _derived(np, model, p, free, cov, ux, uy, dict({
             "_x_start": x0, "_y_first": float(np.real(y[0])), "_noise": math.sqrt(float(plain.mean()))}, **knowns))
+            if "¤" not in str(d["unit"])]   # one in a unit that can't be told: none
     if model.says:
         warn, notes = model.says(dict(zip(model.params, (float(v) for v in p))), knowns, x_unit)
         out["warnings"] += warn
@@ -1571,9 +1609,9 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
             out["notes"] = notes
     _significance(np, out, model, xs, y, sig)
     if model.name == "hall":   # after the significance: the density follows the same test
-        _hall_density(out, x_unit, y_unit)
+        _hall_density(out, x_unit, y_unit, untold)
     if model.name in ("gl_hc2", "whh_hc2"):
-        _field_unit(out, y_unit)
+        _field_unit(out, "" if "y" in untold else y_unit)
     out["failed"] = _failed(out, sol, model, xs)
     if power and model.name in PEAK_MODELS and fitted.size and float(fitted.min()) < 0:
         # a line's power below zero is no line, as analyze_run says: fit_run kept one without a word ("y0 = (-5.81 ±
@@ -1686,17 +1724,28 @@ def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optiona
     return None
 
 
-def _hall_density(out: Dict[str, Any], x_unit: str, y_unit: str) -> None:
+def _told(units: Dict[str, str]) -> Dict[str, str]:
+    """A model's parameters' units, worked out with a stand-in (¤) for a unit that can't be told: those in it, none."""
+    return {k: ("" if "¤" in str(u) else u) for k, u in units.items()}
+
+
+def _hall_density(out: Dict[str, Any], x_unit: str, y_unit: str, unknown: Sequence[str] = ()) -> None:
     """A carrier density and type only from an R_H that is significant by the fit's own test against a flat line
-    (one threshold: a density never beside "not significant"), with y a resistance and x a field."""
+    (one threshold: a density never beside "not significant"), with y a resistance and x a field. unknown: the axes
+    whose unit can't be told: no density, and how to give y its unit."""
     rh = next(p for p in out["params"] if p["name"] == "R_H")
     p = out.get("p_flat")
     if p is None and rh["error"]:   # R0 held: R_H alone against a flat line, the same F test (its t squared)
         p = f_sf((rh["value"] / rh["error"]) ** 2, 1, max(1, out["dof"]))
-    if y_unit and y_unit not in OHMS:
+    if unknown:
+        out["derived"] = [d for d in out["derived"] if not d["name"].startswith(("carrier", "Hall mobility"))]
+        out["warnings"].append("no carrier density: the unit of %s can't be told, so R_H is no number in Ω/T (write a "
+                               "number's unit in the expression, e.g. vxy / unit(100, \"uA\"), or say y_unit with "
+                               "assume_unit: true)" % " and ".join(unknown))
+    elif y_unit and _ohms(y_unit) is None:
         out["warnings"].append("y is in %s, not ohms: R_H gives a carrier density only for a resistance (divide by "
                                "the current, or record the measurement chain)" % y_unit)
-    elif x_unit and x_unit not in TESLA:
+    elif x_unit and _tesla(x_unit) is None:
         out["warnings"].append("x is in %s, not tesla: R_H gives a carrier density only against the field" % x_unit)
     elif not rh["error"] or p is None or p > SIGNIFICANT:
         out["derived"] = [d for d in out["derived"] if not d["name"].startswith(("carrier", "Hall mobility"))]
@@ -1712,7 +1761,11 @@ def _si(model: Model, x_unit: str, y_unit: str) -> Dict[str, float]:
     none given are taken to be those."""
     if model.name != "graphene":
         return {}
-    volts, ohms = VOLTS.get(x_unit or "V"), OHMS.get(y_unit or "Ω")
+    for axis, u, what in (("x", x_unit, "the gate voltage, in V"), ("y", y_unit, "the resistance, in Ω")):
+        if "¤" in u:   # a unit that can't be told is no V or Ω taken as one: mobility would be off by its factor
+            raise FitError("graphene's %s is %s, and its unit can't be told here: give %s_unit (with assume_unit: "
+                           "true where its values are in it as they are)" % (axis, what, axis))
+    volts, ohms = _in_si(VOLTS, x_unit or "V", "V"), _ohms(y_unit or "Ω")
     if volts is None:
         raise FitError("graphene's x is the gate voltage, in V (or mV): not in %s" % x_unit)
     if ohms is None:
@@ -1722,7 +1775,7 @@ def _si(model: Model, x_unit: str, y_unit: str) -> Dict[str, float]:
 
 def _field_unit(out: Dict[str, Any], y_unit: str) -> None:
     """An Hc2 fit's y must be a field for Bc2(0) and the coherence length (in T, or mT, G, Oe: converted)."""
-    if y_unit and y_unit not in TESLA:
+    if y_unit and _tesla(y_unit) is None:
         out["warnings"].append("y is in %s, not a magnetic field: no Bc2(0) in tesla or coherence length follows "
                                "(give Bc2 in T, mT, G or Oe)" % y_unit)
 

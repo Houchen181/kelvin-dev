@@ -204,6 +204,22 @@ def factor(unit_from: str, unit_to: str) -> float:
     return sa / sb
 
 
+# temperatures on scales with another zero: (kelvin per degree, kelvin at its zero)
+_TEMPERATURE = {"K": (1.0, 0.0), "mK": (1e-3, 0.0), "µK": (1e-6, 0.0), "°C": (1.0, 273.15), "degC": (1.0, 273.15),
+                "℃": (1.0, 273.15), "°F": (5.0 / 9.0, 273.15 - 32 * 5.0 / 9.0), "degF": (5.0 / 9.0, 273.15 - 160.0 / 9.0)}
+
+
+def converter(unit_from: str, unit_to: str) -> Tuple[float, float]:
+    """(scale, offset) taking values in unit_from to unit_to (value * scale + offset): factor's, and for temperatures
+    on scales with another zero (K, mK, °C, °F) the offset too, which factor can't give (a file in K paired on another's
+    temperature in °C was refused as units "which don't convert": 0.3.62's follow-up). UnitError as factor."""
+    a, b = _name(str(unit_from or "").strip()), _name(str(unit_to or "").strip())
+    if a in _TEMPERATURE and b in _TEMPERATURE and (_TEMPERATURE[a][1] or _TEMPERATURE[b][1]):
+        (sa, oa), (sb, ob) = _TEMPERATURE[a], _TEMPERATURE[b]
+        return sa / sb, (oa - ob) / sb
+    return factor(unit_from, unit_to), 0.0
+
+
 def spelled(unit: Optional[str]) -> str:
     """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people type them, are Ω, kΩ and µV."""
     return _name(str(unit or ""))
@@ -592,7 +608,50 @@ def unit_and_why(text: str, unit_of: Callable[[str], str]) -> Tuple[Optional[str
     unit = u.text()
     if unit is None:
         return None, _ten_words(u)
-    return unit, _read_words(u, unit)
+    return _plainest(u, unit), _read_words(u, unit)
+
+
+# named units as the SI's base ones (V, A and s stand for kg·m²/(A·s³) and the rest: enough to tell a ratio of units
+# that cancel, J·s/(Ω·C²), or that make a resistance, mV/µA): (factor, atoms)
+_BASE: Dict[str, Tuple[float, Dict[str, int]]] = {
+    "J": (1.0, {"V": 1, "A": 1, "s": 1}), "C": (1.0, {"A": 1, "s": 1}), "Wb": (1.0, {"V": 1, "s": 1}),
+    "T": (1.0, {"V": 1, "s": 1, "m": -2}), "H": (1.0, {"V": 1, "s": 1, "A": -1}), "F": (1.0, {"A": 1, "s": 1, "V": -1}),
+    "Hz": (1.0, {"s": -1}), "N": (1.0, {"V": 1, "A": 1, "s": 1, "m": -1}), "Pa": (1.0, {"V": 1, "A": 1, "s": 1, "m": -3}),
+    "eV": (1.602176634e-19, {"V": 1, "A": 1, "s": 1})}
+
+
+def _base(u: Unit) -> Tuple[float, Dict[str, Fraction]]:
+    """u as a factor times V, A, s, m and the units with no SI form here (counts, K, rad...)."""
+    scale, atoms, _ = _si(u)
+    out: Dict[str, Fraction] = {}
+    for name, e in atoms.items():
+        f, parts = _BASE.get(name, (1.0, {name: 1}))
+        scale *= f ** float(e)
+        for k, v in parts.items():
+            out[k] = out.get(k, Fraction(0)) + e * v
+    return scale, {k: v for k, v in out.items() if v}
+
+
+def _plainest(u: Unit, unit: str) -> str:
+    """A unit of several named ones that the SI says more simply, where it says it exactly: J·s/(Ω·C²) has none (it
+    was shown so for a filling factor: Mei, F195), mV/µA is kΩ and mV/A mΩ (a Hall voltage over a current with its
+    unit: Ngozi). Anything else as it was written."""
+    if len(u.atoms) < 2:
+        return unit
+    try:
+        scale, atoms = _base(u)
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return unit
+    if not atoms:
+        return "" if abs(scale - 1.0) < 1e-12 else unit
+    for name in ("Ω", "S"):
+        s, a = _base(Unit({name: 1}))
+        k = _ten(scale / s) if a == atoms else None
+        if k == 0:
+            return name
+        if k is not None and k in _PREFIX_OF:
+            return _PREFIX_OF[k] + name
+    return unit
 
 
 def _read_words(u: Unit, unit: str) -> str:
@@ -748,6 +807,12 @@ def _call(name: str, nodes: Sequence[Any], unit_of: Callable[[str], str]) -> Any
         if len(nodes) != 1 or not isinstance(nodes[0], ast.Constant) or not isinstance(nodes[0].value, str):
             raise _Unknown("col")
         return _column(nodes[0].value, unit_of)
+    if name == "unit":   # unit(100, "uA"): a number that carries a unit, which the algebra then follows
+        if len(nodes) != 2 or not isinstance(nodes[1], ast.Constant) or not isinstance(nodes[1].value, str):
+            raise _Unknown("unit")
+        value = _walk(nodes[0], unit_of)
+        own = parse(_name(nodes[1].value.strip()))
+        return own if isinstance(value, _Number) else value * own
     args = [_walk(n, unit_of) for n in nodes]
     if not args:
         raise _Unknown("%s() of nothing" % name)

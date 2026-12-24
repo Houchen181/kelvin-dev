@@ -16,7 +16,7 @@ import contextlib
 import functools
 import math
 import operator
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Tuple
 
 MAX_LENGTH = 500      # characters in an expression
 MAX_NODES = 300       # its parts
@@ -108,7 +108,7 @@ def functions(np: Any) -> Dict[str, Callable[..., Any]]:
 HELP = ("functions: abs sqrt log log10 exp sin cos tan arcsin arccos arctan arctan2 hypot sinh cosh tanh deg2rad "
         "rad2deg sign floor ceil round clip(a, lo, hi) where(cond, a, b) deriv(y, x) diff cumsum smooth(y, n) "
         "interp(x0, x, y) at_min(y, x) at_max(y, x) (x where y is smallest or largest) mean std min max sum median "
-        "count; constants: " + " ".join(CONSTANTS))
+        "count unit(x, 'uA') (a number with its unit); constants: " + " ".join(CONSTANTS))
 
 
 class _Point:
@@ -335,6 +335,15 @@ def _build(tree: Any, np: Any, funcs: Dict[str, Callable[..., Any]]) -> Callable
                     raise ExprError('col takes one column name in quotes, e.g. col("smu.V")')
                 key = node.args[0].value
                 return lambda named: named(key)
+            if name == "unit":   # a number with its unit: the value as written, its unit for units.py's algebra
+                if len(node.args) != 2 or not isinstance(node.args[1], ast.Constant) or \
+                        not isinstance(node.args[1].value, str):
+                    raise ExprError('unit takes a number and its unit in quotes, e.g. unit(100, "uA")')
+                from .units import known
+                if not known(node.args[1].value):
+                    raise ExprError("unit: %r is no unit Kelvin knows (V, mA, kOhm, uA, T, ps...)"
+                                    % node.args[1].value)
+                return build(node.args[0])
             if name not in funcs:
                 raise ExprError("unknown function %r (%s)" % (name, HELP))
             fn, args = funcs[name], [build(a) for a in node.args]
@@ -366,7 +375,10 @@ def evaluate(text: str, column: Callable[[str], Any], np: Any) -> Any:
     """text evaluated with column(key) giving a column's values as a numpy array (KeyError if there is none)."""
     text = str(text or "").strip()
     fn = _at_a_point(text) if np is _POINT else _build(_parsed(text), np, functions(np))
+    return _run(fn, column, np)
 
+
+def _run(fn: Callable[[Callable[[str], Any]], Any], column: Callable[[str], Any], np: Any) -> Any:
     def named(key: str) -> Any:
         try:
             return column(key)
@@ -380,3 +392,58 @@ def evaluate(text: str, column: Callable[[str], Any], np: Any) -> Any:
             return fn(named)
         except RecursionError:
             raise ExprError("the expression is nested too deeply")
+
+
+# functions that make one number of whole columns: a reference inside a value per point (R / interp(0, B, R)), or
+# the result itself (max(R))
+REDUCING = ("mean", "std", "min", "max", "sum", "median", "count", "interp", "at_min", "at_max")
+
+
+def _reductions(node: Any) -> List[str]:
+    return [n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+            and n.func.id in REDUCING]
+
+
+def reductions(text: str) -> List[str]:
+    """The functions in text that make one number of whole columns (REDUCING), as written; [] for no expression."""
+    try:
+        return _reductions(_parsed(str(text or "").strip()))
+    except ExprError:
+        return []
+
+
+def shown_at(text: str, column: Callable[[str], Any], np: Any, rows: Any) -> Tuple[Any, List[str], List[str]]:
+    """text worked out on every point, then for the points rows picks (compute's where, a boolean mask): a value per
+    point is the whole column (the caller shows rows of it); a value of one number takes its outer reductions (max,
+    mean, interp... not inside another's argument) over rows alone. A reference anywhere inside uses every point: where
+    picked the points first, so interp(0, B, R) interpolated R(0) between two ±2 T points and an MR of 72 % read 0.05 %
+    (Ngozi, W043). Returns (the value, the reductions taken over rows, the references worked out over every point)."""
+    import copy
+    text = str(text or "").strip()
+    tree = _parsed(text)
+    funcs = functions(np)
+    full = _run(_build(tree, np, funcs), column, np)
+    if np.ndim(full) != 0:
+        return full, [], _reductions(tree)
+    rows = np.asarray(rows, dtype=bool)
+    narrowed: List[str] = []
+    inside: List[str] = []
+
+    def wrap(node: Any) -> None:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in REDUCING:
+            narrowed.append(node.func.id)
+            for a in node.args:
+                inside.extend(_reductions(a))
+            node.args = [ast.Call(func=ast.Name(id="_rows_", ctx=ast.Load()), args=[a], keywords=[])
+                         for a in node.args]
+            return
+        for child in ast.iter_child_nodes(node):
+            wrap(child)
+    narrow = copy.deepcopy(tree)
+    wrap(narrow.body)
+    if not narrowed:
+        return full, [], []
+
+    def picked(a: Any) -> Any:   # a whole column's values at rows; a number as it is
+        return a[rows] if np.ndim(a) == 1 and np.shape(a)[0] == rows.size else a
+    return _run(_build(narrow, np, dict(funcs, _rows_=picked)), column, np), narrowed, inside

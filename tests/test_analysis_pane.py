@@ -150,7 +150,7 @@ def test_the_unit_algebra():
     assert units.scaled("V", 10) is None   # a power of ten no prefix says: a gain or a conversion, not told
     assert units.scaled(None, 1e6) is None and units.per(None, "V") is None
     cols = {"lockin.X": "V", "smu.I": "mA", "tc.T": "K", "R": "Ω"}.__getitem__
-    assert units.of("lockin.X / smu.I", cols) == "V/mA" and units.of("smu.I * R", cols) == "mA·Ω"
+    assert units.of("lockin.X / smu.I", cols) == "kΩ" and units.of("smu.I * R", cols) == "mA·Ω"   # V/mA
     assert units.of("lockin.X + tc.T", cols) is None and units.of("log10(abs(lockin.X))", cols) == ""
     assert units.of("lockin.X / 1e-3 / R", cols) == "mA" and units.of("2*pi*tc.T", cols) == "K"
     assert units.model_units("a*exp(-x/tau) + c", ["a", "tau", "c"], "s", "µV") == {"a": "µV", "tau": "s", "c": "µV"}
