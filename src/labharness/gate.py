@@ -636,6 +636,11 @@ def standing_in(name: str, card: Any, spec: ParamSpec, values: Dict[str, Any]) -
             armed = bool(spec.readback) and spec.applies_when == switch.name and spec.name not in switch.enables
             return Standing(key, spec, NOT_APPLIED, v, "%s.%s %s" % (name, switch.name, switch.show(state)), notes,
                             armed)
+    if _unreachable(spec) and _number(v) and _number(reading) and v <= reading + max(spec.tol, 1e-12):
+        # its heater on, a cryostat's set point at or below the sample's temperature holds it there and warms it no
+        # further: still away (Kelvin can't tell the cryostat's base from a temperature held above it), but said so,
+        # apart from a warm-up (Sam: "tc.setpoint 1.6 K" at base read as a hazard in every stop's "still on", F207)
+        notes.append("at or below %s: it holds the sample there, warming it no further" % spec.readback)
     return Standing(key, spec, AWAY, v, "", notes)
 
 

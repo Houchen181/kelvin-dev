@@ -691,6 +691,9 @@ body:not(.incognito) #empty-sub { display: none; }
 .kv.err .v { color: var(--danger); }
 .tag-armed { font-size: 12px; font-weight: 600; line-height: 1.4; color: var(--muted);
   border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 7px; margin-right: 7px; vertical-align: 1px; }
+/* an instrument at safe, said on its row ("Emission off"), and a reading that is its detector's noise then */
+.inst-headline .tag-safe { font-size: 11px; font-weight: 600; }
+.inst-headline .noise { font-weight: 400; font-style: italic; color: var(--muted); }
 .group.settings .kv .k, .group.settings .kv .v { color: var(--muted); }
 .settings-toggle { justify-self: start; }   /* Settings (n): a disclosure, drawn as a small button ("fit D") */
 .inst-settings { display: grid; margin-top: 4px; }

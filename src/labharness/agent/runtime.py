@@ -1739,6 +1739,10 @@ class LabRuntime:
     def _on_progress(self, event: Dict[str, Any]) -> None:
         """Keep a light copy of the running plan's data (scalars only, latest trace) for live displays."""
         self.last_active = time.monotonic()
+        if event["event"] == "start":
+            holder, scope = self.lock.owner()
+            if holder is not None:   # the instruments the run holds: what a Stop's notice listed on them is the run's
+                self._stop_notice_after(scope)
         with self._live_lock:
             if event["event"] == "start":
                 self.live = {"run_id": event["run_id"], "plan": event["plan"], "total": event["total"], "done": 0,
@@ -10467,12 +10471,42 @@ class LabRuntime:
                     settings.append(item)
             headline = card.headline if card.headline in values else (readings[0]["name"] if readings else None)
             readings.sort(key=lambda r: r["name"] != headline)
+            at_safe = "" if errors or away else self._at_safe_said(card, marks, values)
+            if at_safe and readings and readings[0]["name"] == headline:   # the headline said as what it is
+                readings[0]["note"] = self._reading_note(card.params[headline], values.get(headline), at_safe)
             out.append({"name": name, "model": card.model, "kind": card.kind, "address": inst.config.address,
                         "enabled": True,
                         "state": "error" if errors else "active" if away else "safe", "active": away,
                         "headline": headline, "readings": readings, "drives": drives, "settings": settings,
+                        "at_safe": at_safe,
                         "in_use": self._status_held.get(name)})   # not read now (a run uses it): its latest values
         return out
+
+    @staticmethod
+    def _at_safe_said(card: Any, marks: Dict[str, Any], values: Dict[str, Any]) -> str:
+        """For the Lab panel's row of an instrument that applies something to the sample with every drive at safe,
+        what holds it there, in words: its switches as they read ("Emission off, Shutter closed"), or "At safe". A
+        laser's row led with a detected power of -650 nW, its emission off said only in a tooltip, and read as on
+        (Jordan, W006, F030, Q021). "" for an instrument that applies nothing to the sample (a meter, a cryostat's
+        sensors)."""
+        if not protection.applies_to_sample(card) or not card.drives:
+            return ""
+        switches = [s for s in card.drives if s.type in ("bool", "enum") and s.set_cmd is not None
+                    and (marks.get(s.name) is not None and marks[s.name].state == SAFE) and s.name in values]
+        said = ", ".join("%s %s" % (s.title, s.show(values[s.name])) for s in switches)
+        return said[0].upper() + said[1:] if said else "At safe"
+
+    @staticmethod
+    def _reading_note(spec: Any, value: Any, at_safe: str) -> str:
+        """What the headline reading of an instrument at safe is, said beside it: with its output off, a power
+        reading is its detector's offset or noise, not what it emits, and one below 0 can't be a power at all."""
+        unit = str(spec.unit or "")
+        power = unit.endswith("W") and unit not in ("Wb",)
+        if power and isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0:
+            return "below 0: a power can't be negative, so this is the detector's offset or noise (%s)" % at_safe
+        if power:
+            return "what its detector reads with nothing applied (%s): its offset or noise, not an output" % at_safe
+        return ""
 
     # ------------------------------------------------------------------ an instrument renamed (Lab panel)
 
@@ -16527,6 +16561,22 @@ class LabRuntime:
             except Exception:   # never a reason Bring to safe's account fails
                 continue
         return out
+
+    def _stop_notice_after(self, scope: Any) -> None:
+        """A run starting after a Stop: what the Stop's notice listed on the instruments the run uses (scope: their
+        names; None: every one) is that run's now, said by its own card and report, and leaves the notice; the rest
+        stays, as the Stop left it. The notice listed a queue's own heater and 2 K, set again hours later, as left on
+        by the Stop (Tomás, F069)."""
+        i = self.incident
+        if not i or i.get("kind") != "stop":
+            return
+        kept = [e for e in i["on"] if scope is not None and str(e).split(".", 1)[0] not in scope]
+        if kept == i["on"]:
+            return
+        i["on"] = kept
+        if not kept and not i["safe"]:
+            self.incident = None
+            self.gate.log.write("incident_dismissed", by="kelvin", why="a run after the stop uses what it listed")
 
     def _incident_check(self) -> None:
         """Once after Kelvin starts, when its instruments are connected: what the last stop left behind, on a card

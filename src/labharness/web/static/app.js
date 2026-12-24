@@ -5356,9 +5356,21 @@
     const state = inst.state === "unavailable" ? "not connected" : inst.enabled === false ? "disconnected from Kelvin"
       : inst.state === "error" ? "not responding" : inst.state === "active" ? inst.active + " away from safe" : "safe";
     // the headline says what it is: a laser's row led with "1.455 uW" while its emission was off, its label only in
-    // the tooltip, so it read as the laser's own power (Jordan, F271, Q018)
-    return { hv, hu, hl: head ? head.label : "", tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
+    // the tooltip, so it read as the laser's own power (Jordan, F271, Q018); and with every drive at safe, what holds it
+    // there ("Emission off", runtime._at_safe_said) on the row itself, with what the reading is then (W006, Q021)
+    const safe = inst.state === "safe" && inst.enabled !== false ? inst.at_safe || "" : "";
+    const note = safe && head && head.note ? head.note : "";
+    return { hv, hu, hl: head ? head.label : "", safe, note, noise: /^below 0/.test(note),
+      tip: inst.model + " · " + (safe ? "at safe: " + safe : state) + (head ? " · " + head.label + " " + head.value + (note ? " (" + note + ")" : "") : "") };
   }
+  // the headline cell's parts, as the row is drawn and as each poll writes it in place: the in-place write once kept
+  // only the value and its unit, so the label ("Detected power") went at the first poll after the row was drawn
+  function headKids(inst) {
+    const { hv, hu, hl, safe, noise } = instHead(inst);
+    return [safe ? h("span", { class: "tag-armed tag-safe" }, safe) : null, hl && hv ? h("span", { class: "hl" }, hl + " ") : null,
+      noise ? h("span", { class: "noise" }, hv) : hv, hu ? h("span", { class: "hu" }, hu) : null].filter((k) => k !== null && k !== "");
+  }
+  const kidsText = (kids) => kids.map((k) => (typeof k === "string" ? k : k.textContent)).join("");
   // everything else a row draws: it is drawn again only when this changes, so a press on it is not lost to a redraw
   function rowSig(inst) {
     const open = OPEN.has(inst.name), rn = PANEL.rename && PANEL.rename.name === inst.name ? PANEL.rename : null;
@@ -5369,7 +5381,7 @@
   }
   function instrumentRow(inst) {
     const open = OPEN.has(inst.name);
-    const { hv, hu, hl, tip } = instHead(inst);
+    const { tip } = instHead(inst);
     const off = inst.enabled === false;
     const missing = inst.state === "unavailable";   // could not be connected (its package, the instrument itself)
     const chev = icon("chev"); chev.classList.add("chev");
@@ -5381,7 +5393,7 @@
       h("span", { class: "inst-icon" }, icon(ICONS[inst.kind] ? inst.kind : "instrument")),
       h("span", { class: "inst-id" }, inst.name),
       h("span", { class: "inst-model" }, inst.model),
-      h("span", { class: "inst-headline" }, hl && hv ? h("span", { class: "hl" }, hl + " ") : null, hv, hu ? h("span", { class: "hu" }, hu) : null),
+      h("span", { class: "inst-headline" }, ...headKids(inst)),
       count, chev);
     row.addEventListener("click", () => {
       if (open) OPEN.delete(inst.name); else { OPEN.add(inst.name); FRESH.add(inst.name); pollState(); }
@@ -5556,9 +5568,10 @@
         PANEL.rows.set(inst.name, { el, sig });
         return el;
       }
-      const { hv, hu, tip } = instHead(inst), btn = kept.el.querySelector(".inst-row"), line = btn.querySelector(".inst-headline");
+      const { tip } = instHead(inst), btn = kept.el.querySelector(".inst-row"), line = btn.querySelector(".inst-headline");
       if (btn.title !== tip) btn.title = tip;
-      if (line.textContent !== hv + hu) line.replaceChildren(hv, ...(hu ? [h("span", { class: "hu" }, hu)] : []));
+      const kids = headKids(inst);
+      if (line.textContent !== kidsText(kids)) line.replaceChildren(...kids);
       return kept.el;
     });
     const order = shown.map((i) => i.name).join("\n");
