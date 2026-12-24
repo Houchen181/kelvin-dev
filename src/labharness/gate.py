@@ -173,14 +173,20 @@ def _steadily(fn: Callable[..., Any]) -> Callable[..., Any]:
 SAFE_ALL_S = 1800.0
 
 
-def _dur(seconds: float) -> str:
-    """A duration in words: "0.2 s", "2.5 s", "40 s", "3.5 min", "2.5 h"; under a second, or a tidy number under ten
-    (a person's 2.5), with its digits: a plan that measures every 0.5 s said "every 0 s" (Tomás, F226). An estimate's
-    noise (8.06 s) is whole seconds."""
+def seconds_text(seconds: float) -> str:
+    """A duration under 90 s in words, as every duration Kelvin writes says it (the gate's, the monitor's, a report's,
+    a wake-up's): under a second, or a tidy number under ten (a person's 2.5), with its digits ("0.2 s", "2.5 s"); else
+    whole seconds, an estimate's noise (8.06 s) never shown. A plan that measured every 0.5 s said "every 0 s" (Tomás,
+    F226); a watch unread for 0.4 s, or a report of a run under a second, said "0 s" (0.3.63's review)."""
     if 0 < abs(seconds) < 1 or (0 < abs(seconds) < 10 and figures(seconds) <= 2):
         return "%s s" % num(seconds, 2)
+    return "%.0f s" % seconds
+
+
+def _dur(seconds: float) -> str:
+    """A duration in words: "0.2 s", "2.5 s", "40 s", "3.5 min", "2.5 h" (seconds_text under 90 s)."""
     if seconds < 90:
-        return "%.0f s" % seconds
+        return seconds_text(seconds)
     if seconds < 5400:
         return "%.1f min" % (seconds / 60)
     return "%.1f h" % (seconds / 3600)

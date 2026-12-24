@@ -118,9 +118,10 @@ def rate_per_s(inst: Any, spec: Any, rate: Any = None) -> Optional[float]:
 
 
 def _dur(s: float) -> str:
-    """A duration in words: "40 s", "3 min", "2.5 h"."""
+    """A duration in words: "0.4 s", "40 s", "3 min", "2.5 h" (under 90 s as the gate writes it: seconds_text)."""
+    from .gate import seconds_text
     s = max(0.0, s)
-    return "%.0f s" % s if s < 90 else "%.0f min" % (s / 60) if s < 5400 else "%.1f h" % (s / 3600)
+    return seconds_text(s) if s < 90 else "%.0f min" % (s / 60) if s < 5400 else "%.1f h" % (s / 3600)
 
 
 def _since(t: float) -> str:

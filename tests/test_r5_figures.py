@@ -133,6 +133,16 @@ def test_durations_under_a_second_keep_their_digits():
                                                                     "2.0 min"]
 
 
+def test_every_duration_under_a_second_keeps_its_digits():
+    """0.3.63's review: the monitor's, a report's and a wake-up's durations kept their own '%.0f s', so a watch unread
+    for 0.4 s, or a report of a run under a second, said '0 s'. One rule for them all (gate.seconds_text)."""
+    from labharness import monitor
+    from labharness.reports import collect
+    from labharness.web import wakeups
+    for dur in (monitor._dur, collect._duration, wakeups._dur):
+        assert [dur(s) for s in (0.4, 2.5, 8.0638, 45)] == ["0.4 s", "2.5 s", "8 s", "45 s"], dur
+
+
 @pytest.fixture
 def rt(tmp_path):
     pytest.importorskip("numpy")

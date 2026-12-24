@@ -11,7 +11,7 @@ import yaml
 
 from ..agent.approval import actor_text, asked_by, done_by   # who did it, in words: never the internal "agent"
 from ..cards import ParamSpec, num, si, trace_x
-from ..gate import answer_said, card_said, follows_reading, place_in
+from ..gate import answer_said, card_said, follows_reading, place_in, seconds_text
 from ..rundata import planned_of, readings   # a run's planned points as its card and list_runs read them too
 from ..units import range_ends, range_text
 from . import numbers
@@ -61,8 +61,8 @@ def _when(started: Optional[str], finished: Optional[str]) -> str:
 def _duration(seconds: Any) -> str:
     if not isinstance(seconds, (int, float)):
         return ""
-    if seconds < 90:
-        return "%.0f s" % seconds
+    if seconds < 90:   # a run under a second is never "0 s" (gate.seconds_text)
+        return seconds_text(seconds)
     if seconds < 5400:
         return "%.1f min" % (seconds / 60)
     return "%.1f h" % (seconds / 3600)
