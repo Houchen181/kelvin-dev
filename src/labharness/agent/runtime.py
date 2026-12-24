@@ -3906,9 +3906,9 @@ class LabRuntime:
             if own_unit is None or not word.search(y):
                 return False
             from .. import units
-            try:   # one quantity both ways ("" against counts/s is a ratio, never the column)
-                units.factor(str(f.get("y_unit") or ""), own_unit)
-                units.factor(own_unit, str(f.get("y_unit") or ""))
+            try:   # one quantity both ways ("" against counts/s is a ratio, never the column; °C is K's)
+                units.converter(str(f.get("y_unit") or ""), own_unit)
+                units.converter(own_unit, str(f.get("y_unit") or ""))
                 return True
             except (ValueError, ZeroDivisionError):
                 return False
@@ -4032,8 +4032,9 @@ class LabRuntime:
                               **_numeric(g.get("value"), None, u)})
         lead = kept_lead(f)
         found.sort(key=lambda r: r["name"] != lead)   # stable: the parameter it is for first
-        try:
-            fx, fy = fitting.kept_curve(f)
+        try:   # on the column's own values, as the run's data are drawn beside it (a fit in µW on the mW axis: F280)
+            from ..datatools import on_column
+            fx, fy = on_column(f) or ([], [])
         except Exception:   # its numbers stand without the curve
             fx, fy = [], []
         y, x = str(spec.get("y") or f.get("name") or "y"), str(spec.get("x") or "x")

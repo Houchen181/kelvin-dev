@@ -326,12 +326,13 @@ def label_claims(label: Any) -> Optional[str]:
 
 
 def _takes(unit: Any, named: str) -> bool:
-    """Whether values in unit can be drawn under a label in named: converted, or as they are where they have no unit
-    of their own (or none Kelvin can tell: the label is the person's word) or the label's is arbitrary."""
+    """Whether values in unit can be drawn under a label in named: converted (a temperature in °C under K with its
+    zero), or, where they have no unit of their own or none Kelvin can tell, under the label's word (a tool asks
+    assume_unit for that: datatools.conversion), or the label's is arbitrary."""
     if unit is _ANY or not unit or arbitrary(named):
         return True
     try:
-        factor(str(unit), named)
+        converter(str(unit), named)
     except (UnitError, ValueError, ZeroDivisionError):
         return False
     return True

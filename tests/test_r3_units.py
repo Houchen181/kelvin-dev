@@ -112,7 +112,7 @@ def test_every_tool_gives_an_expression_the_same_unit(rt, family):
 def test_every_tool_converts_an_expression_the_same_way(rt, family, drawn):
     """A unit asked for converts the values the same way in plot_runs and fit_run (through units.factor alone), and
     is refused the same way where it can't be (a level in dBm in mW, counts in V); values with no unit of their own
-    (a ratio) are taken in it as they are, and said."""
+    (a ratio) are refused, and with assume_unit taken in it as they are, and said."""
     run = family_run(rt, family)
     target, factor = FAMILIES[family]
     src = datatools.Source(rt, run)
@@ -126,12 +126,20 @@ def test_every_tool_converts_an_expression_the_same_way(rt, family, drawn):
                     call()
             continue
         k = 1.0 if not own else factor ** 2 if form == "product" else factor
-        _, text_out = datatools.plot_runs(rt, [{"run": run, "x": "sw.x", "y": text, "unit": asked}])
+        # values with no unit of their own (a ratio) are never relabelled: refused, or with assume_unit taken as they
+        # are, said (0.3.64: a column of volts with no unit was called µV, Kenji's F163)
+        kw = {} if own else {"assume_unit": True}
+        if not own:
+            for call in (lambda: datatools.plot_runs(rt, [{"run": run, "x": "sw.x", "y": text, "unit": asked}]),
+                         lambda: datatools.fit_run(rt, run, "linear", x="sw.x", y=text, y_unit=asked, keep=False)):
+                with pytest.raises(datatools.ToolError, match="no unit of its own.*assume_unit: true"):
+                    call()
+        _, text_out = datatools.plot_runs(rt, [{"run": run, "x": "sw.x", "y": text, "unit": asked}], **kw)
         assert np.allclose(drawn[-1].panels[0].curves[0].ys, values * k), (family, form)
         if not own:
             said = "has no unit of its own: its values are taken to be in %s as they are" % units.spelled(asked)
             assert said in text_out, text_out
-        _, fitted = datatools.fit_run(rt, run, "linear", x="sw.x", y=text, y_unit=asked, keep=False)
+        _, fitted = datatools.fit_run(rt, run, "linear", x="sw.x", y=text, y_unit=asked, keep=False, **kw)
         a = np.polyfit(np.arange(N) * 0.1, values, 1)[1] * k   # the intercept, in the unit asked
         m = re.search(r"\n\s*a = \(?(-?[\d.]+)(?: ± [\d.]+\))?(e[-+]?\d+)?(?: ± [\d.]+)?(?: (\S+))?\n", fitted)
         assert m, fitted
