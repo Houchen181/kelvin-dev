@@ -27,6 +27,8 @@ Sweep values can be `{from, to, step}`, `{from, to, points}`, `{from, to, points
 - its own `measure:`, read once each time it takes a value (after it settles, before the loops inside it) and kept on every point inside: a gate's leakage once per gate value, a temperature once per line. Not a setting the sweep moves: each point records that already, as the value it is set to;
 - `first_settle:` the hold after its first value, each time the loop starts again, in place of its settle: the jump back from a line's end often needs longer.
 
+A time series, `time: {every: 0.02, for: 60}` (or `{every, points}`), keeps to its clock: `every` is the period between points, each taken `every` after the one before began, so a point's readings take part of the period and are not added to it. Its `time` column is when each point was read, in seconds from its first, as `t` is. A point whose readings take longer than the period comes as soon as the one before is done: the run then takes longer than `for`, and says how many points came late and how far apart they came (`time_plan` in the run's record keeps the period asked, the median between points and the late ones). Its card's time counts each point as the longer of the period and its readings. A loop outside it starts its clock again at each of its values.
+
 A sweep key without a dot is a variable of the plan's own, and `sets:` works settings out from the variables and the settings swept, at each point, as Special Measure's function channels do:
 
 ```yaml
@@ -100,7 +102,7 @@ measure: [nvm.V]
 after: { isrc.output: off }
 ```
 
-- **Each leg** sets its rate (on the card's rate parameter, in its unit; `describe_instrument` shows it) and its target without waiting. It then measures every `every` seconds until the reading (the card's read-back, or `read:`) is within the card's tolerance (or `within:`), goes on for `hold:` seconds more, and moves to the next leg. A bare number is a leg at the rate the instrument has.
+- **Each leg** sets its rate (on the card's rate parameter, in its unit; `describe_instrument` shows it) and its target without waiting. It then measures every `every` seconds until the reading (the card's read-back, or `read:`) is within the card's tolerance (or `within:`), goes on for `hold:` seconds more, and moves to the next leg. A bare number is a leg at the rate the instrument has. The turnaround is recorded once: a leg that starts the instant the one before took its last point takes that point as its first.
 - **Its guards are read** on a leg away from safe, at every point and between points, as a set point's wait reads them: one past its limit trips (the drive to safe, its switch off) and the run stops. A ramp once heated the sample to 50 K past its guard at 20 K.
 - **The ramp's column is the reading it follows,** so R is recorded and analysed against the temperature reached, not against the set point. The legs are kept with the run (`legs`: when each began, got there and ended).
 - **It is the innermost loop.** Stepped sweeps can go outside it (an R(T) at several fields); `time:` can't go with it.
