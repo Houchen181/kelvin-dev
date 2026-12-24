@@ -460,6 +460,21 @@ def test_subscripts_and_mu0_are_lowered_in_every_format():
     assert b"/F6" in pdf   # the minus from Symbol
 
 
+def test_a_heat_maps_color_scale_ticks_take_a_true_minus():
+    """0.3.63's review: an S21 map in dB against vna.power had axes ticked '−60', '−50' and a color scale ticked
+    '-35', '-30' with hyphens, which the PDF draws as hyphens."""
+    np = pytest.importorskip("numpy")
+    from labharness import plotting
+    xs = np.linspace(3.995e9, 4.005e9, 50)
+    ys = np.array([-60.0, -50.0, -40.0, -30.0])
+    z = -20 - 20 * np.exp(-((xs[None, :] - 4e9) / 1e6) ** 2) + 0 * ys[:, None]
+    heat = plotting.Heat(xs, ys, z, "vna.S21", "dB", False, False)
+    panel = plotting.Panel([], "frequency", "Hz", "vna.power", "dBm", heat=heat)
+    ops, _ = plotting.layout(plotting.Figure([panel], "map", style=plotting.style_of("journal")))
+    texts = [op[3] for op in ops if op[0] == "text"]
+    assert "\u221260" in texts and "\u221235" in texts and not [t for t in texts if re.match(r"-\d", t)], texts
+
+
 def test_y_autoscales_within_x_range():
     """Ngozi (F058, F123): x_range [0, 22] drew y over the 300 K data too (0.7 to 6) under a caption of 0.885 to
     1.31."""

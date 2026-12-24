@@ -246,6 +246,12 @@ _MARKUP = re.compile(r"_\{([^{}]*)\}|\^\{([^{}]*)\}|(?<=[µμ])(0)(?!\d)|([₀�
 SMALL = 0.7   # a lowered or raised run's size, of the text's
 
 
+def minus(labels: Sequence[str]) -> List[str]:
+    """Tick labels with a true minus, never a hyphen (Ngozi): every tick a figure draws, its axes' and its color
+    scale's (an S21 map's scale read -35 beside axes of −60: 0.3.63's review)."""
+    return [MINUS + x[1:] if x.startswith("-") else x for x in labels]
+
+
 def markup(text: str) -> str:
     """A label as its person wrote it, with T_c, V_g, m^2 or Hz^0.5 read as T_{c}, V_{g}, m^{2} and Hz^{0.5}: one
     letter, or a number, after _ or ^ at a word's end (a column's name keeps its underscores: x_scan_1 stays, unless it
@@ -401,8 +407,7 @@ def axis(values: Sequence[float], unit: str, label: str, log: bool,
             if not limits:
                 lo, hi = min(lo, t[0]), max(hi, t[-1])
     factor, shown = told if kept else (1.0, unit) if fixed else scale_of(t or [lo, hi], unit)
-    labels = tick_labels(t, factor) if len(t) > 1 else ["%g" % (x / factor) for x in t]
-    labels = [MINUS + x[1:] if x.startswith("-") else x for x in labels]   # a true minus, never a hyphen (Ngozi)
+    labels = minus(tick_labels(t, factor) if len(t) > 1 else ["%g" % (x / factor) for x in t])
     unit, shown = spelled(unit), spelled(shown)   # kOhm, as a file writes it, is kΩ on the figure (Ngozi)
     said = _titled(label, unit, kept) if shown.startswith("×10") else ""   # its ticks' power of ten
     return Axis(lo, hi, False, t, labels, _titled(label, shown, kept), said,
@@ -727,7 +732,12 @@ def _heat_labels(np: Any, heat: Heat) -> Tuple[str, str, str]:
 
 def _heat_ticks(np: Any, heat: Heat) -> List[Tuple[float, str]]:
     """The color scale's ticks, three to five: (where, from 0 at its bottom to 1 at its top; label, in _heat_labels'
-    unit; decades on a log scale)."""
+    unit; decades on a log scale), each with a true minus (minus)."""
+    marks = _heat_marks(np, heat)
+    return list(zip([at for at, _ in marks], minus([label for _, label in marks])))
+
+
+def _heat_marks(np: Any, heat: Heat) -> List[Tuple[float, str]]:
     _, lo, hi = _heat_range(np, heat)
     span = hi - lo
     if span <= 0:
@@ -741,7 +751,7 @@ def _heat_ticks(np: Any, heat: Heat) -> List[Tuple[float, str]]:
     t = ticks_inside(lo, hi)
     if len(t) < 2:
         return [(0.0, "%.4g" % (lo / factor)), (1.0, "%.4g" % (hi / factor))]
-    return [((v - lo) / span, label) for v, label in zip(t, tick_labels(t, factor))]
+    return list(zip([(v - lo) / span for v in t], tick_labels(t, factor)))
 
 
 def _heat(np: Any, ops: List[Tuple[Any, ...]], heat: Heat, ax: Axis, ay: Axis, box: Tuple[float, ...],
