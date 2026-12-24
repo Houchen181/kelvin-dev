@@ -96,6 +96,7 @@ class Solution:
     message: str
     rank: int
     free: Any
+    seen: Any = None       # each free parameter touched by a direction the covariance keeps (False: left out)
 
 
 def least_squares(fun: Callable[[Any], Any], p0: Sequence[float], free: Optional[Sequence[int]] = None,
@@ -206,7 +207,9 @@ def least_squares(fun: Callable[[Any], Any], p0: Sequence[float], free: Optional
         # (a direction the data don't touch at all, a decay far longer than the window, is left out: the rank says it)
         known = sv > sv[0] * 2.2e-16 * max(js.shape) if sv.size else np.zeros(0, dtype=bool)
         cov = (vt[known].T / sv[known] ** 2) @ vt[known] / np.outer(norms, norms) if js.size else np.zeros((0, 0))
-    return Solution(p, cov, cost, r, it, converged, message, rank, free)
+        # a parameter no kept direction touches has no error at all (its zero variance is no precision)
+        seen = (vt[known] ** 2).sum(axis=0) > 1e-12 if js.size else np.ones(free.size, dtype=bool)
+    return Solution(p, cov, cost, r, it, converged, message, rank, free, seen)
 
 # ------------------------------------------------------------------ special functions NumPy lacks
 
@@ -1573,7 +1576,7 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     errs[free] = np.sqrt(np.clip(np.diag(cov), 0, None)) if len(free) else []
     # a parameter in a direction the data don't touch (rank short) has no error, never "± 0.000000000": the covariance
     # leaves that direction out, which read as exactly known (tau1 = 44.520549869 ± 0.000000000 ks: Kenji, F175)
-    unfixed = {j for j in free if sol.rank < len(free) and not errs[j] > 1e-9 * abs(p[j])}
+    unfixed = {j for i, j in enumerate(free) if sol.seen is not None and i < len(sol.seen) and not sol.seen[i]}
     for j in unfixed:
         errs[j] = np.nan
     fitted = np.asarray(evaluate(p))
