@@ -124,6 +124,7 @@ REHEARSAL = ("REHEARSAL ONLY, on the simulated lab: nothing was sent to the inst
              "(%s without dry_run), made when the person asks for it.")
 # the lab a run made of run_python's output reads (import_data): computed, never measured (_computed)
 COMPUTED = "computed by run_python, not measured"
+FIT_COMPUTED = "computed by fit_run, not measured"   # values given to it (values_run)
 SCRIPTS_NEXT = ("Next, with the person (nothing above was sent to any instrument): add each instrument that is not in "
                 "the lab yet with add_instrument at its address, with the likely card and the connection settings "
                 "above (Kelvin checks who answers there first); one with no card fitting: draft_card, saying which "
@@ -199,6 +200,30 @@ def _when(iso: Any) -> str:
     except (TypeError, ValueError):
         return ""
     return t.strftime("%H:%M" if t.date() == datetime.now().date() else "%Y-%m-%d %H:%M")
+
+
+def _span_words(table: Any) -> str:
+    """How long an imported file's dates span (imports.Table's started to ended), in words: 9 days, 5 h, 40 min."""
+    if table.started is None or table.ended is None:
+        return "no span"
+    s = abs((table.ended - table.started).total_seconds())
+    return ("%.0f days" % (s / 86400) if s >= 2 * 86400 else "%.0f h" % (s / 3600) if s >= 7200 else
+            "%.0f min" % (s / 60) if s >= 120 else "%.0f s" % s)
+
+
+def _moved(iso: Any, start: Optional[datetime], when: datetime, day: bool) -> Any:
+    """A file's date (ISO, or a day alone) moved as redate's measured_at moves the run's start from start to when: by
+    as much, or by whole days when when is a day alone; as it was when there is nothing to move it by."""
+    if not iso or start is None:
+        return iso
+    try:
+        at = datetime.fromisoformat(str(iso))
+        days = timedelta(days=(when.date() - start.date()).days)
+        if re.fullmatch(r"\d{4}-\d\d-\d\d", str(iso)):   # a day alone stays one (EC-Lab's .mpr)
+            return (at.date() + days).isoformat()
+        return (at + (days if day else when - start)).isoformat(timespec="milliseconds")
+    except (ValueError, TypeError, OverflowError):   # (one with its offset beside one without: as it was)
+        return iso
 
 
 def _plain(value: Any) -> str:
@@ -472,6 +497,8 @@ EVENT_WORDS: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "retry": lambda e: "run %s read point %s again (try %s): %s" % (e.get("run"), e.get("point"), e.get("attempt"),
                                                                    e.get("error")),
     "run_imported": lambda e: "imported data as run %s (%s files)" % (e.get("run"), e.get("files")),
+    "run_redated": lambda e: "corrected when run %s was measured: %s, was %s (%s)" % (
+        e.get("run"), e.get("to") or "unknown", e.get("from") or "unknown", e.get("why") or "no reason given"),
     "run_not_kept": lambda e: "could not bring run %s's record up to date: %s" % (e.get("run"), e.get("error")),
     "run_python": lambda e: "ran Python on %s run%s (%s, %s s)" % (
         len(e.get("runs") or []), "" if len(e.get("runs") or []) == 1 else "s", e.get("status"), e.get("seconds")),
@@ -3726,7 +3753,7 @@ class LabRuntime:
     def analyze(self, run_id: str, column: Optional[str] = None, model: Optional[str] = None,
                 accept: bool = False, by: str = "agent") -> str:
         """Re-analyse a recorded run, optionally one column and/or with a chosen fit model. accept: keep these fits
-        as the run's (in run.h5), and its scan report shows them."""
+        as the run's (in derived.h5), and its scan report shows them."""
         from .. import fitting
         from ..analysis import MODELS, analyze_run, card_readbacks, dark, guard_columns, guarding
         from ..chain import derived_readings
@@ -4063,7 +4090,8 @@ class LabRuntime:
         self.gate.log.write("fit_accepted", by=by, run=run_id, model=stamp["model"],
                             columns=sorted({str(s.get("y")) for s in fresh}))
         from ..datatools import _report_again   # its record's result, and its scan report where Kelvin keeps them
-        return "kept as the run's fit (in run.h5)%s" % _report_again(self, run_id)
+        return "kept as the run's fit (in derived.h5 beside run.h5, which never changes)%s" % _report_again(
+            self, run_id)
 
     def _preview(self, plan: Plan, rows: List[Dict[str, Any]]) -> List[str]:
         if not rows:
@@ -5212,7 +5240,7 @@ class LabRuntime:
         about += ["device " + r["device_name"]] if r.get("device_name") else []
         about += ["project " + r["project_name"]] if r.get("project_name") else []
         about += ["simulated"] if r.get("simulated") else []
-        about += [COMPUTED] if r.get("lab") == COMPUTED else []   # run_python's output, imported: never measured
+        about += [r["lab"]] if str(r.get("lab") or "").startswith("computed by") else []   # never measured
         about += ["flagged " + r["flag"]] if r.get("flag") else []
         about += ["#" + t for t in str(r.get("tags") or "").split(",") if t]
         lines = ["%s: %s, %s, %s points (%s)" % (r["run_id"], r.get("plan"), r.get("status"),
@@ -5285,16 +5313,18 @@ class LabRuntime:
         return "\n".join(lines)
 
     def import_data(self, paths: Any, name: str = "", x: str = "", rename: Any = None, analysis: Any = None,
-                    pair_on: str = "", keep_copy: bool = True) -> str:
+                    pair_on: str = "", keep_copy: bool = True, date_order: str = "") -> str:
         """Files Kelvin didn't measure, as a run (imports.py): another program's tables (CSV, TSV, text, Excel),
         makers' files (BioLogic .mpt/.mpr, Gamry .dta, Arbin's exports, LabVIEW .lvm and .tdms, LightField .spe), MATLAB
         .mat files (Special Measure's runs too), NumPy arrays and TIFF images (camera frames); several with the same x
         values side by side in one run, to compare or subtract.
-        A folder stands for its data files. What a person put in the data folder's runs is theirs to import
-        (issue #6: a collaborator pasted data there); Kelvin's own folders and records, runs the chat may not see
-        and files of sign-ins are not (_unreadable). The run goes with this chat's runs, gets the automatic fits,
-        and Kelvin's run tools read it. x, rename, pair_on and analysis ({type, x}): imports.assemble, imports.stated;
-        keep_copy: a copy of each file beside the run (imports.keep_copies)."""
+        A folder stands for its files, a run each, but those whose dates say they started together side by side
+        (_import_each), and every file not imported named with why. What a person put in the data folder's runs is
+        theirs to import (issue #6: a collaborator pasted data there); Kelvin's own folders and records, runs the chat
+        may not see and files of sign-ins are not (_unreadable). The run goes with this chat's runs, gets the
+        automatic fits, and Kelvin's run tools read it. x, rename, pair_on and analysis ({type, x}): imports.assemble,
+        imports.stated; keep_copy: a copy of each file beside the run (imports.keep_copies); date_order: dmy, mdy or
+        ymd, how its dates with the year last are written (imports.dates)."""
         from .. import imports
         given = paths if isinstance(paths, (list, tuple)) else str(paths or "").split(";")
         files = [str(p).strip().strip('"') for p in given if str(p).strip()]
@@ -5302,31 +5332,82 @@ class LabRuntime:
             return "name the files to import: their full paths (';' between several)"
         if len(files) > 20:
             return "at most 20 files at once"
+        try:
+            order = imports.date_order(date_order)
+        except imports.DataError as e:
+            return "not imported: %s" % e
         refused = next((why for why in (self._unreadable(f, importing=True) for f in files) if why), None)
         if refused:
             return "not imported: %s" % refused
+        left: List[str] = []   # a folder's files that are no data (a picture, a document): named, never left unsaid
+        inner: List[str] = []   # the folders in a folder given: named when nothing in it is imported
         try:
-            found = [(f, self._data_files(f)) for f in files]   # a folder: its data files
+            found = [(f, self._data_files(f, left, inner)) for f in files]   # a folder: its files
         except imports.DataError as e:
             return "not imported: %s" % e
         files = [f for _, inside in found for f in inside]
         if len(files) > 20:
             return "at most 20 files at once"
+        # a folder's files are each checked too: one of Kelvin's own, or of sign-ins, and nothing of it is imported
         refused = next((why for why in (self._unreadable(f, importing=True) for f in files) if why), None)
         if refused:
             return "not imported: %s" % refused
+        if any(inside != [f] for f, inside in found) and not pair_on:
+            return self._import_each(files, left, name, x, rename, analysis, keep_copy, order, inner)
         # a folder's files by name, should they not go into one run: to import some of them, or one at a time
         held = "".join("; %s holds %s" % (f, ", ".join(Path(p).name for p in inside))
                        for f, inside in found if inside != [f])
+        # a file a folder stands for that isn't read (a stray .bak) is named, as _import_each names it: one named
+        # alone is the person's own, whose import it refuses
+        lenient = [p for f, inside in found if inside != [f] for p in inside]
         try:
             x, stated, series = imports.stated(x, analysis)
-            table, sources = self._assembled([(p, Path(p).name) for p in files], x, rename, pair_on, series,
-                                             analysis_x=(stated or {}).get("x") or "")
+            with imports.dates(order):
+                table, sources = self._assembled([(p, Path(p).name) for p in files], x, rename, pair_on, series,
+                                                 analysis_x=(stated or {}).get("x") or "", lenient=lenient, left=left)
         except imports.DataError as e:
-            return "not imported: %s%s" % (e, held)
+            return "not imported: %s%s%s" % (e, held, "; the folders in it: %s" % ", ".join(inner[:20])
+                                              if inner else "")
         except OSError as e:
             return "not imported: %s" % (e.strerror or e)
-        made = []   # run_python's own output among them: the run says it was computed, by which code, from which runs
+        files = [p for p in files if any(s.get("path") == p for s in sources)]   # those read
+        made = self._made_by_python(files)
+        said = "" if not left else "\nnot imported: %s" % "; ".join(left)
+        return self._do("importing data", lambda: self._imported(table, files, name, self.gate.operator, made=made,
+                                                                 sources=sources, keep_copy=keep_copy, stated=stated,
+                                                                 order=order)["text"] + said)
+
+    def _sources_known(self) -> Dict[str, List[Tuple[str, str]]]:
+        """The files the runs this chat may see hold, by their SHA-256's first 16 characters (Catalog.sources): what
+        _imported_before looks in, once for a batch of imports. {} when the catalog can't be read now."""
+        try:
+            return self._fresh_catalog().sources(skip=self._hidden_runs())
+        except Exception:   # a convenience: the import goes on without it
+            return {}
+
+    def _imported_before(self, sources: Sequence[Dict[str, Any]],
+                         known: Optional[Dict[str, List[Tuple[str, str]]]] = None) -> List[str]:
+        """The runs that already hold one of these files, by its SHA-256 (as their cards name it), in words: an import
+        again of the same files made new runs with no word of the old ones, and they piled up (Ngozi, F121, Q161).
+        known: _sources_known's, for a batch (Special Measure's runs), looked up once. Never a run this chat may not
+        see. [] when none, or when the catalog can't be read now."""
+        out: List[str] = []
+        known = self._sources_known() if known is None else known
+        for s in sources:
+            sha = str(s.get("sha256") or "")[:16]
+            if len(sha) < 16:
+                continue
+            runs = ["%s (imported %s)" % (run, str(started or "")[:16].replace("T", " "))
+                    for run, started in reversed((known.get(sha) or [])[-5:])]   # the newest first
+            if runs:
+                out.append("already imported: %s is the file of run%s %s, by its SHA-256; this makes another run of "
+                           "it (use that one, unless this import asks for something else: x, rename, date_order)"
+                           % (s.get("file"), "" if len(runs) == 1 else "s", ", ".join(runs)))
+        return out
+
+    def _made_by_python(self, files: Sequence[str]) -> List[Dict[str, Any]]:
+        """run_python's own output among files: the run says it was computed, by which code, from which runs."""
+        made: List[Dict[str, Any]] = []
         for f in files:
             try:
                 m = self._python_made(Path(f).expanduser().resolve())
@@ -5334,19 +5415,98 @@ class LabRuntime:
                 m = None
             if m is not None and not m.get("problem") and all(m["folder"] != k["folder"] for k in made):
                 made.append(m)
-        return self._do("importing data", lambda: self._imported(table, files, name, self.gate.operator, made=made,
-                                                                 sources=sources, keep_copy=keep_copy,
-                                                                 stated=stated)["text"])
+        return made
+
+    def _import_each(self, files: Sequence[str], left: List[str], name: str, x: str, rename: Any, analysis: Any,
+                     keep_copy: bool, order: str, inner: Sequence[str] = ()) -> str:
+        """A folder's files as runs: each one its own, but files whose dates say they started together (and share
+        their x) side by side in one, as one measurement's files; every file that isn't imported named with why, and
+        when none is, the folders in it (inner) to import from. A folder of two films measured three weeks apart
+        became one run paired row by row and dated by one of them, and a .log beside them was left out without a word
+        (Ngozi, Y058, F057)."""
+        from .. import imports
+        refused = list(left)
+        read: List[Tuple[str, Any, Dict[str, Any]]] = []
+        with imports.dates(order):
+            for f in files:
+                why = self._unreadable(f, importing=True)
+                if why:
+                    refused.append("%s (%s)" % (Path(f).name, why))
+                    continue
+                try:
+                    table, source = imports.read_kept(f, Path(f).name)
+                except imports.DataError as e:
+                    refused.append("%s (%s)" % (Path(f).name, e))
+                    continue
+                except OSError as e:
+                    refused.append("%s (%s)" % (Path(f).name, e.strerror or e))
+                    continue
+                read.append((f, table, source))
+        groups: List[List[Tuple[str, Any, Dict[str, Any]]]] = []
+        for item in read:
+            group = next((g for g in groups if imports.together(g[0][1], item[1])), None)
+            if group is None:
+                groups.append([item])
+            else:
+                group.append(item)
+        try:
+            x, stated, series = imports.stated(x, analysis)
+        except imports.DataError as e:
+            return "not imported: %s" % e
+        made_runs: List[Tuple[Any, List[str], List[Dict[str, Any]]]] = []
+        for group in groups:
+            if len(group) > 1:
+                try:
+                    table = imports.assemble([t for _, t, _ in group], x, rename, "", series,
+                                             (stated or {}).get("x") or "")
+                    made_runs.append((table, [f for f, _, _ in group], [dict(s) for _, _, s in group]))
+                    continue
+                except imports.DataError:   # side by side they don't go: each a run of its own
+                    pass
+            for f, t, s in group:
+                try:
+                    table = imports.assemble([t], x, rename, "", series, (stated or {}).get("x") or "")
+                except imports.DataError as e:
+                    refused.append("%s (%s)" % (Path(f).name, e))
+                    continue
+                made_runs.append((table, [f], [dict(s)]))
+        if not made_runs:
+            return "not imported: %s%s" % ("; ".join(refused) if refused else "no file in it was read",
+                                           "; the folders in it: %s" % ", ".join(inner[:20]) if inner else "")
+
+        def run_all() -> str:
+            texts = []
+            known = self._sources_known()   # looked up once for the folder, each run made added
+            for table, these, sources in made_runs:
+                own = name if len(made_runs) == 1 or not name else "%s_%s" % (name, table.name)
+                texts.append(self._imported(table, list(these), own, self.gate.operator,
+                                            made=self._made_by_python(these), sources=sources, keep_copy=keep_copy,
+                                            stated=stated, order=order, known=known)["text"])
+            head = ("%d run%s from %d file%s: each file its own run, files whose dates say they started together side "
+                    "by side (to put others side by side, name them, ';' between, with pair_on)" % (
+                        len(made_runs), "" if len(made_runs) == 1 else "s", len(files), "" if len(files) == 1 else "s"))
+            return "\n\n".join([head] + texts + (["not imported: %s" % "; ".join(refused)] if refused else []))
+        return self._do("importing data", run_all)
 
     @staticmethod
     def _assembled(files: Sequence[Tuple[Any, str]], x: str = "", rename: Any = None, pair_on: str = "",
-                   series: bool = False, attached: bool = False,
-                   analysis_x: str = "") -> Tuple[Any, List[Dict[str, Any]]]:
+                   series: bool = False, attached: bool = False, analysis_x: str = "",
+                   lenient: Sequence[Any] = (), left: Optional[List[str]] = None) -> Tuple[Any, List[Dict[str, Any]]]:
         """Files (path, its name as given or attached) read, and made one table (imports.assemble), with each file's
         record of the bytes it was read from (imports.read_kept: its SHA-256, size and own dates): every import's way
-        in. attached: files attached in a chat, whose records keep no path (imports.source_of)."""
+        in. attached: files attached in a chat, whose records keep no path (imports.source_of). lenient: files (a
+        folder's) that, unread, are named in left with why and left out, never the import's refusal."""
         from .. import imports
-        kept = [imports.read_kept(p, shown, attached=attached) for p, shown in files]
+        kept = []
+        for p, shown in files:
+            try:
+                kept.append(imports.read_kept(p, shown, attached=attached))
+            except (imports.DataError, OSError) as e:
+                if p not in lenient or left is None:
+                    raise
+                left.append("%s (%s)" % (shown, e if isinstance(e, imports.DataError) else e.strerror or e))
+        if not kept:
+            raise imports.DataError("no file in it could be read: %s" % "; ".join(left or []))
         return imports.assemble([t for t, _ in kept], x, rename, pair_on, series, analysis_x), [s for _, s in kept]
 
     def _computed(self, rec: Any, made: List[Dict[str, Any]]) -> str:
@@ -5382,6 +5542,72 @@ class LabRuntime:
         return ("written by Python code (run_python) that read no run: its numbers are what that code wrote, not "
                 "measured by Kelvin; the code is kept beside it (%s)" % where)
 
+    def values_run(self, name: str, xn: str, xu: str, xs: List[float], yn: str, yu: str, ys: List[float],
+                   sigma: Optional[List[float]], from_runs: Sequence[str]) -> Dict[str, Any]:
+        """Numbers given to fit_run (x_values, y_values: a result of each of several runs, as a scaling across
+        slices) kept as a run of their own, for their fit to be kept with (datatools._keep_values): marked computed,
+        never measured (its lab, its record's computed: by fit_run, from the runs named), simulated when any of
+        those runs is, and filed with this chat's runs. The same values under the same name are the run kept before,
+        whose fit of that name a fit replaces: four models tried on one set of values made four runs of it, each
+        reply saying the same name replaced the fit (review of 0.3.63). {run: its id, again: whether it was kept
+        before, others: the runs of that name that hold other values}. KeyError: a run named that isn't here."""
+        folders = {r: self._run_dir(r) for r in from_runs}   # KeyError, saying which: a run named must be one
+        runs = sorted(d.name for d in folders.values())
+        simulated = sorted(d.name for d in folders.values() if self._source_simulated(d))
+        plan_name = re.sub(r"[^\w.-]+", "_", str(name or "values").strip())[:48] or "values"
+        # what the run holds, as a digest: the same digest under the same name is the same run
+        held = hashlib.sha256(json.dumps([xn, xu, xs, yn, yu, ys, sigma, runs]).encode("utf-8")).hexdigest()
+        others: List[str] = []
+        try:
+            named = self._fresh_catalog().find(plan=plan_name, limit=50, skip=self._hidden_runs())
+        except Exception:   # a convenience: a run of its own all the same
+            named = []
+        for r in sorted(named, key=lambda r: str(r.get("started") or "")):
+            if r.get("plan") != plan_name or r.get("lab") != FIT_COMPUTED:
+                continue
+            try:
+                kept = (rundata.meta(self._run_dir(r["run_id"])).get("computed") or {}).get("values_sha256")
+            except (KeyError, OSError, ValueError):
+                continue
+            if kept == held:
+                return {"run": r["run_id"], "again": True, "others": others}
+            others.append(r["run_id"])
+
+        def make() -> str:
+            rec = self.engine.store.create(plan_name, {"plan": plan_name, "values": "given to fit_run"}, "import",
+                                           self.attribution.get("folder"))
+            whose = self._attribute(types.SimpleNamespace(device=None))
+            whose.pop("_apart", None)
+            rec.meta.update(whose)
+            said = ("computed: the values given to fit_run (x_values, y_values)%s, not measured%s" % (
+                " from run%s %s" % ("" if len(runs) == 1 else "s", ", ".join(runs)) if runs else "",
+                "; SIMULATED DATA: %s %s simulated, so these numbers are too" % (
+                    ", ".join(simulated), "was" if len(simulated) == 1 else "were") if simulated else ""))
+            rec.meta.update(lab=FIT_COMPUTED, simulated=bool(simulated), imported=["values given to fit_run"],
+                            computed={"by": "fit_run", "from_runs": runs, "code": [], "simulated_runs": simulated,
+                                      "values_sha256": held})
+            measures = [{"key": yn, "unit": yu, "kind": "scalar"}]
+            if sigma is not None:
+                measures.append({"key": "sigma", "unit": yu, "kind": "scalar"})
+            rec.set_columns({"axes": [{"key": xn, "unit": xu, "kind": "imported"}], "measures": measures})
+            for i, (x, y) in enumerate(zip(xs, ys)):
+                row: Dict[str, Any] = {"i": i, xn: x, yn: y}
+                if sigma is not None:
+                    row["sigma"] = sigma[i]
+                rec.add(row)
+            rec.finish(status="done", reason=None, points=len(xs), planned_points=len(xs), duration_s=None,
+                       warnings=[said], imported_at=rec.meta.get("started"), imported=["values given to fit_run"])
+            self.gate.log.write("run_imported", by="agent" if self._actor_now() else "human", run=rec.run_id,
+                                files=0, uuid=rec.meta.get("uuid"), sha256=getattr(rec, "sha256", None),
+                                computed=runs or None)
+            try:
+                self.catalog.add(rec.path)
+            except Exception:
+                pass   # the catalog finds it at its next look
+            return rec.run_id
+        # touches no instrument: never waits for the lab (a run that holds it may take days)
+        return {"run": make(), "again": False, "others": others}
+
     @staticmethod
     def _source_simulated(folder: Any) -> bool:
         """Whether a run a computed run was made from is simulated, as its own record says (an older record without
@@ -5390,11 +5616,15 @@ class LabRuntime:
             meta = rundata.meta(Path(folder))
         except (OSError, ValueError, KeyError):
             return False
-        return bool(meta.get("simulated", meta.get("lab") not in (None, "imported", COMPUTED))) if meta else False
+        return bool(meta.get("simulated", meta.get("lab") not in (None, "imported", COMPUTED, FIT_COMPUTED))) \
+            if meta else False
 
-    def _data_files(self, path: str) -> List[str]:
-        """What a path given to import_data stands for: a file itself, a folder its data files (by name, at most 20).
-        imports.DataError: a folder with none, naming the folders in it (never a Kelvin run's) to import from."""
+    def _data_files(self, path: str, left: Optional[List[str]] = None, inner: Optional[List[str]] = None) -> List[str]:
+        """What a path given to import_data stands for: a file itself, a folder its files that may be data (by name,
+        at most 20: imports.may_be_data) and those that are not (a picture, a document, another program's binary
+        file) named in left with why. Every file that may be is read and imported, or said why not: a .log that
+        imported alone was left out of its folder's import unsaid (Ngozi, F057). inner: the folders in it (never a
+        Kelvin run's), for a reply that imports nothing to name. imports.DataError: a folder with none, naming them."""
         from .. import folderfiles, imports
         from ..eventlog import RUN_NAME
         folder = Path(path).expanduser()
@@ -5402,15 +5632,20 @@ class LabRuntime:
             return [path]
         try:
             entries = sorted(folder.iterdir(), key=lambda p: p.name.lower())
-            found = [str(p) for p in entries if p.suffix.lower() in imports.DATA_SUFFIXES and p.is_file()
-                     and not p.name.startswith(".")]
-            inner = [p.name for p in entries if not found and p.is_dir() and not p.name.startswith(".")
-                     and not RUN_NAME.match(p.name) and not rundata.is_run(p) and not folderfiles.secret(p)]
+            files = [p for p in entries if p.is_file() and not p.name.startswith(".")]   # (sign-ins: _unreadable)
+            data = {p.name for p in files if imports.may_be_data(p)}
+            found = [str(p) for p in files if p.name in data]
+            if left is not None:
+                left += ["%s (not a data file Kelvin reads)" % p.name for p in files if p.name not in data]
+            folders = [p.name for p in entries if p.is_dir() and not p.name.startswith(".")
+                       and not RUN_NAME.match(p.name) and not rundata.is_run(p) and not folderfiles.secret(p)]
         except OSError as e:
             raise imports.DataError("Kelvin could not look in %s: %s" % (folder, e.strerror or e))
+        if inner is not None:
+            inner += [f for f in folders if f not in inner]
         if not found:
             raise imports.DataError("there are no data files (%s) in the folder %s%s" % (
-                imports.WHAT, path, "; the folders in it: %s" % ", ".join(inner[:20]) if inner else ""))
+                imports.WHAT, path, "; the folders in it: %s" % ", ".join(folders[:20]) if folders else ""))
         if len(found) > 20:
             raise imports.DataError("the folder %s holds %d data files, and Kelvin imports at most 20 at once: name "
                                     "the ones to import" % (path, len(found)))
@@ -5425,10 +5660,136 @@ class LabRuntime:
         with self.attributed(attribution):   # copied from where it was put for the import, which goes with it
             return self._imported(table, [shown], "", by, sources=sources, read_from=[str(path)])
 
+    def redate(self, run_id: str, date_order: str = "", measured_at: str = "", why: str = "", by: str = "") -> str:
+        """Correct when an imported run was measured, with who did and why: date_order (dmy, mdy) reads its files'
+        dates again from the copies kept beside it (or the files where they were, as they were by their SHA-256), and
+        its import's notes of how they were read with them; refused when they move its clock between rows (a row a day,
+        9 days apart read day first, 273 read month first), which is its data: imported again, never a start that
+        disagrees with its own time column. measured_at (2019-04-05T14:10, or a day) moves its start there, its end and
+        each file's dates with it. Kept in its derived.h5 (run.h5 never changes) as `redated`, which every reader takes
+        (rundata.redated): find_runs, the catalog, describe_run, reports, provenance, run_python. A UK file's
+        05/04/2019, read 4 May, stayed 4 May wherever the run was dated, and annotate couldn't change that (Ngozi, F025,
+        W045)."""
+        from .. import imports
+        by = by or ("agent" if self._actor_now() else "human")
+        if not str(why or "").strip():
+            return "not corrected: say why (the file is from a UK lab, written day first...): it is kept with the change"
+        try:
+            d = self._run_dir(run_id)
+            rec = rundata.load(d, with_rows=False)
+        except (KeyError, OSError, ValueError) as e:
+            return "not corrected: %s" % (e.args[0] if e.args else e)
+        meta, run_id = rec.meta, d.name
+        if not meta.get("imported") or isinstance(meta.get("computed"), dict):
+            return "not corrected: run %s is no import of a file; a run Kelvin measured is dated by its own clock" % (
+                run_id)
+        if not (d / rundata.RUN_FILE).exists() or not rundata.have_h5():
+            return "not corrected: run %s has no run.h5 to keep the correction beside" % run_id
+        if bool(str(date_order or "").strip()) == bool(str(measured_at or "").strip()):
+            return "say one: date_order (dmy or mdy: its file's dates read again so) or measured_at (when it started)"
+        old = (meta.get("measured_at"), meta.get("measured_until"))
+        sources = [dict(s) for s in meta.get("sources") or [] if isinstance(s, dict)]
+        order, new_at, new_until = "", None, None
+        notes: List[List[str]] = []   # its import's notes of how its dates were read: [as they say now, as read now]
+        if str(date_order or "").strip():
+            try:
+                order = imports.date_order(date_order)
+                # as its dates read now: as the latest correction read them, else as it was imported
+                was = imports.date_order(next((f.get("date_order") for f in reversed(meta.get("redated") or [])
+                                               if isinstance(f, dict) and f.get("date_order")),
+                                              (meta.get("import") or {}).get("date_order")))
+            except imports.DataError as e:
+                return "not corrected: %s" % e
+            tables = []
+            for s in sources:
+                path = d / s["copy"] if s.get("copy") else None
+                if path is None or not path.is_file():
+                    p = Path(str(s.get("path") or "")).expanduser()
+                    if not s.get("path") or not p.is_file() or imports._sha256(p)[0] != s.get("sha256"):
+                        return ("not corrected: no copy of %s was kept beside the run, and the file isn't where it was "
+                                "as it was: give measured_at instead" % s.get("file"))
+                    path = p
+                try:
+                    with imports.dates(order):
+                        t = imports.read(path)
+                    with imports.dates(was):
+                        then = imports.read(path)
+                except imports.DataError as e:
+                    return "not corrected: %s" % e
+                moved = imports.differs(then, t)
+                if moved:   # its clock between rows, not only its start: the run's data, which never changes
+                    return ("not corrected: read %s first, %s spans %s, not %s as it was imported, so its %s column "
+                            "changes too, and a run's data never changes once kept: import it again with "
+                            "date_order: %s (the new run says this one holds the same file)" % (
+                                {"dmy": "day", "mdy": "month", "ymd": "year"}[order], s.get("file"),
+                                _span_words(t), _span_words(then), moved, order))
+                s.update(imports.measured(t))
+                tables.append(t)
+                # its notes of how its dates were read (a column's, its header's, a start said), as read now: one
+                # reader's notes of one file, in one order, differ only there
+                notes += [[a, b] for a, b in zip(then.notes, t.notes) if a != b and [a, b] not in notes]
+            if not sources:
+                return "not corrected: run %s keeps no record of its files to read again: give measured_at" % run_id
+            starts = [t.started for t in tables if t.started is not None]
+            ends = [t.ended for t in tables if t.ended is not None]
+            if not starts:
+                return "not corrected: its files give no date to read in another order"
+            new_at = min(starts).isoformat(timespec="milliseconds")
+            new_until = max(ends).isoformat(timespec="milliseconds") if ends else None
+        else:
+            text = str(measured_at).strip().replace(" ", "T", 1)
+            try:
+                when = datetime.fromisoformat(text)
+            except ValueError:
+                return "not corrected: measured_at is a date and time as 2019-04-05T14:10:00, or a day, 2019-04-05"
+            day = re.fullmatch(r"\d{4}-\d\d-\d\d", text) is not None
+            new_at = text if day else when.isoformat(timespec="milliseconds")
+            try:   # its end moves with it, as long after the start as it was
+                if old[0] and old[1] and not day:
+                    new_until = (when + (datetime.fromisoformat(str(old[1])) - datetime.fromisoformat(
+                        str(old[0])))).isoformat(timespec="milliseconds")
+            except ValueError:
+                new_until = None
+            # each file's own dates move with it, by as much (a day given: by whole days): a run of two files kept
+            # their old dates above the correction (review of 0.3.63)
+            try:
+                start = datetime.fromisoformat(str(old[0])) if old[0] else None
+            except ValueError:
+                start = None
+            for s in sources:
+                s.update({k: _moved(s.get(k), start, when, day) for k in ("measured_at", "measured_until")})
+        if new_at == old[0] and new_until == old[1] and not notes:
+            return "run %s already reads measured %s%s: nothing changed" % (run_id, new_at, (
+                " (as date_order %s reads its files)" % order) if order else "")
+        fixes = list(meta.get("redated") or [])
+        fixes.append({"from": old[0], "to": new_at, "until": new_until, "date_order": order or None,
+                      "by": by, "account": self.user, "at": datetime.now().isoformat(timespec="seconds"),
+                      "why": str(why).strip()[:300], "notes": notes or None,
+                      "sources": [{k: s.get(k) for k in ("file", "measured_at", "measured_until")} for s in sources]})
+        try:
+            rundata.write_derived(d, {"redated": json.dumps(fixes, ensure_ascii=False)})
+            again = rundata.read_h5(d)   # its card with the new dates: describe_run and find_runs read that
+            rundata.write_derived(d, {"card": json.dumps(rundata._jsonable(rundata.make_card(again)),
+                                                         ensure_ascii=False)})
+        except (OSError, ValueError) as e:
+            return "not corrected: %s" % e
+        self.gate.log.write("run_redated", by=by, account=self.user, run=run_id, to=new_at, until=new_until,
+                            date_order=order or None, why=str(why).strip()[:300], **{"from": old[0]})
+        try:
+            self.catalog.add(d)
+        except Exception:
+            pass   # the catalog finds it at its next look
+        return ("run %s: measured %s%s, was %s%s; kept with who and why (run_provenance shows it), and find_runs, "
+                "the catalog and its reports date it so" % (
+                    run_id, new_at, " to %s" % new_until if new_until else "", old[0] or "unknown",
+                    " (its files' dates read %s first, as date_order says)" % ("day" if order == "dmy" else "month")
+                    if order in ("dmy", "mdy") else ""))
+
     def _imported(self, table: Any, files: List[str], name: str, by: str, when: Optional[float] = None,
                   meta: Optional[Dict[str, Any]] = None, made: Optional[List[Dict[str, Any]]] = None,
                   sources: Optional[List[Dict[str, Any]]] = None, keep_copy: bool = True,
-                  stated: Optional[Dict[str, Any]] = None, read_from: Optional[List[str]] = None) -> Dict[str, Any]:
+                  stated: Optional[Dict[str, Any]] = None, read_from: Optional[List[str]] = None,
+                  order: str = "", known: Optional[Dict[str, List[Tuple[str, str]]]] = None) -> Dict[str, Any]:
         """An imported table (imports.assemble's) kept as a run: its x (and a 2-D scan's slow axis), its columns, and
         camera frames as a run keeps a camera's; no clock of its own (a t of zeros beside the file's own: F075).
         {text: what Kelvin says of it, run: its id, points, frames}. when: the time the data was taken (old runs
@@ -5440,12 +5801,16 @@ class LabRuntime:
         its analysis ({type, x}: imports.stated), kept for the analysis. made: run_python's folders the files came
         from (_python_made): the run is marked computed (its lab, its record's computed: the code and the runs it
         read, its first warning), simulated when any of those runs is, the code that made it is kept beside it, and
-        its card, find_runs and its reports say so: never a run Kelvin measured."""
+        its card, find_runs and its reports say so: never a run Kelvin measured. known: the files runs hold, for a batch
+        (_sources_known), this run's added to it. Its dict's before: the runs that already held its files, in words."""
         from types import SimpleNamespace
         from .. import imports, provenance
         from ..analysis import analyze_run
         plan_name = re.sub(r"[^\w.-]+", "_", (name or "").strip() or "imported_" + table.name)[:48]
+        before = self._imported_before(sources or [], known)   # looked for before this run is one of them
         asked = {"plan": plan_name, "imported": files}
+        if order:
+            asked["date_order"] = order
         asked.update({k: v for k, v in (("x", table.x_key if table.how_x == "asked" else None),
                                         ("rename", table.renamed or None), ("pair_on", table.paired_on if
                                                                             table.paired_on not in ("", "x") else None),
@@ -5465,7 +5830,8 @@ class LabRuntime:
             rec.meta.update(sources=sources, source_sha256=[s["sha256"] for s in sources])
         rec.meta["import"] = {"x": table.x_key, "how": table.how_x or "file", "clock": table.clock or None,
                               "renamed": table.renamed or None,
-                              "paired_on": table.paired_on if table.paired_on not in ("", "x") else None}
+                              "paired_on": table.paired_on if table.paired_on not in ("", "x") else None,
+                              "date_order": order or None}
         if stated:   # as the person said it, x by its name in the run (the analysis reads it: RunContext)
             rec.meta["analysis"] = {"type": stated.get("type") or "", "x": table.x_key if stated.get("x") else ""}
         if made:
@@ -5505,6 +5871,8 @@ class LabRuntime:
             # take it as when it was measured; started stays when Kelvin made the run (imported_at says it too)
             meta.update(measured_at=table.started.isoformat(timespec="milliseconds"),
                         measured_until=table.ended.isoformat(timespec="milliseconds") if table.ended else None)
+        elif getattr(table, "day", None):   # a file that gives its day alone (EC-Lab's .mpr): that day, no clock
+            meta.update(measured_at=table.day)
         analysis = None
         try:
             if table.fits:   # a maker's electrochemistry, a cycler's record or frames: not the sweeps they are for
@@ -5522,6 +5890,10 @@ class LabRuntime:
             self.catalog.add(rec.path)
         except Exception:
             pass   # the catalog finds it at its next look
+        if known is not None:   # the batch's next file of the same bytes names this run
+            for s in sources:
+                if len(str(s.get("sha256") or "")) >= 16:
+                    known.setdefault(str(s["sha256"])[:16], []).append((rec.run_id, str(rec.meta.get("started") or "")))
         names = ", ".join(Path(f).name for f in files)
         if framed:
             lines = ["imported %s as run %s: %d frame%s of a camera's kind (column %s)%s" % (
@@ -5536,9 +5908,10 @@ class LabRuntime:
                 names, rec.run_id, len(rows), table.x_key, table.x_unit or "no unit", ", ".join(table.columns))]
         if made:   # said first: what it is, before what it holds
             lines[0] = lines[0].replace("imported", "kept run_python's", 1) + "; marked " + COMPUTED
-        # how its x was chosen (or which it should be), then where it is and where it came from, as its provenance
-        # says it (one wording: provenance.imported_lines)
-        lines += list(table.lead) + ["saved in %s" % rec.path] + provenance.imported_lines(rec.meta)
+        # how its x was chosen (or which it should be), the same file imported before (said at once, so runs of one
+        # file don't pile up unsaid), then where it is and where it came from, as its provenance says it (one
+        # wording: provenance.imported_lines)
+        lines += list(table.lead) + before + ["saved in %s" % rec.path] + provenance.imported_lines(rec.meta)
         lines += ["note: " + n for n in table.notes]
         if analysis:
             lines += self._analysis_lines(*self._said_result(rec.run_id, analysis))
@@ -5555,7 +5928,8 @@ class LabRuntime:
                          next(iter(table.columns)))
             lines.append("numbers: get_run_data, compute (e.g. %s / max(%s)), look_at; describe_run for its card"
                          % (first, first))
-        return {"text": "\n".join(lines), "run": rec.run_id, "points": len(rows), "frames": bool(framed)}
+        return {"text": "\n".join(lines), "run": rec.run_id, "points": len(rows), "frames": bool(framed),
+                "before": before}
 
     def stop_run(self, by: str = "human") -> bool:
         """Stop the plan that is running (its on_abort steps then run); a queue it is part of stops after it.
@@ -9041,11 +9415,17 @@ class LabRuntime:
             raise expr.ExprError("where needs a condition, e.g. smu.V > 1")
         return [int(i) for i in np.flatnonzero(np.broadcast_to(mask, (table.n,)))]
 
-    def compute(self, run_id: str, expression: str, where: str = "", max_rows: int = 50) -> str:
+    def compute(self, run_id: str, expression: str, where: str = "", max_rows: int = 50,
+                where_first: bool = False) -> str:
         """An expression over a run's columns (expr.py): one number, or a value at each point shown against the
         swept axes, with its minimum and maximum and where they are; in its unit, as fit_run, plot_runs and the
-        Analysis pane work it out (datatools.Source.quantity: an average of V columns is in V)."""
+        Analysis pane work it out (datatools.Source.quantity: an average of V columns is in V). where picks the points
+        shown, and those a result of one number's statistics are taken over (max(R) where B > 0); interp, and the
+        references inside a statistic, use every point unless where_first works the whole expression on those points
+        alone (as a diff, with no value per point, is worked), and the answer names each (expr.shown_at: where once
+        came first, unsaid, and an MR of 72 % read 0.05 %: Ngozi, W043)."""
         import numpy as np
+        from .. import expr
         from ..datatools import Source, ToolError
         try:
             src = Source(self, run_id)
@@ -9057,12 +9437,22 @@ class LabRuntime:
             return "run %s has no data" % run_id
         axes = [a["key"] for a in src.rec.columns.get("axes") or []]
         picked = np.arange(table.n)
+        narrowed: List[str] = []
+        refs: List[str] = []
+        first = ""
         try:
             if where:
                 picked = np.asarray(self._where(table, where), dtype=int)
                 if not picked.size:
                     return "no points of %s meet %s (of %d)" % (run_id, where, table.n)
-            q = src.quantity(expression, rows=picked, per_point=False)
+            if where and not where_first:
+                mask = np.zeros(table.n, dtype=bool)
+                mask[picked] = True
+                q, narrowed, refs, first = src.shown(expression, mask)
+                if not first and np.ndim(q.values) == 1 and q.values.size == table.n:
+                    q = q._replace(values=q.values[picked])
+            else:
+                q = src.quantity(expression, rows=picked, per_point=False)
         except ValueError as e:
             text = str(e)
             prefix = "%s: " % str(expression or "").strip()
@@ -9071,8 +9461,26 @@ class LabRuntime:
         unit = " " + q.unit if q.unit else ""   # the values as they are, in the unit they are in
         said = "" if q.unit is not None else "; its unit can't be told (%s)" % q.why
         scope = "%d points%s" % (picked.size, " where " + where if where else "")
+        how = ""   # which points each reduction took, said wherever where could change what it sees
+
+        def named(fs: List[str]) -> str:
+            return "/".join(dict.fromkeys(f + "()" for f in fs))
+        used = expr.reductions(expression) if where and where_first else []
+        if used:
+            how = "; where_first: the whole expression, its %s too, worked on those %d points alone" % (
+                named(used), picked.size)
+        elif first:
+            how = "; %s gives no value per point, so where picked the points first: the whole expression worked on " \
+                  "those %d points alone" % (first, picked.size)
+        elif where and (narrowed or refs):
+            how = "; " + ", ".join(([("%s taken over those %d points" % (named(narrowed), picked.size))]
+                                    if narrowed else []) +
+                                   ([("%s worked out over all %d points of the run" % (named(refs), table.n))]
+                                    if refs else []))
+            if refs:
+                how += " (where_first: true works the whole expression on those %d alone)" % picked.size
         if value.ndim == 0:   # numbers to 12 significant figures (Columns.cell): where a narrow dip is, to the hertz
-            return "%s = %.12g%s (over %s)%s" % (expression, float(value), unit, scope, said)
+            return "%s = %.12g%s (over %s)%s%s" % (expression, float(value), unit, scope, said, how)
         if value.ndim > 1:
             return "not computed: the result has %d dimensions" % value.ndim
         n = value.size
@@ -9085,7 +9493,7 @@ class LabRuntime:
             p = int(picked[k])
             return ", ".join("%s=%s" % (a, table.cell(a, p)) for a in axes) or "point %d" % p
 
-        lines = ["%s over %s: %d values%s%s" % (expression, scope, n, ", in " + q.unit if q.unit else "", said)]
+        lines = ["%s over %s: %d values%s%s%s" % (expression, scope, n, ", in " + q.unit if q.unit else "", said, how)]
         if np.isfinite(value).any():
             lo, hi = int(np.nanargmin(value)), int(np.nanargmax(value))
             lines.append("min %.12g%s at %s; max %.12g%s at %s; mean %.12g%s" % (
@@ -10993,7 +11401,8 @@ class LabRuntime:
         """Special Measure's run files (NNN_name.mat) in these folders of the lab's Special Measure folder (as the
         survey lists them), each imported as a run of its own (importers/specialmeasure.py): its scan's name and run
         number, its comments, the time the file was written as the run's. One imported before (sm-imports.json, by
-        its path, size and time) is left. At most MAX_SM_IMPORT at a time: {imported, left, failed, more}."""
+        its path, size and time) is left. At most MAX_SM_IMPORT at a time: {imported, left, failed, more, again}; an
+        imported one whose bytes a run held already says which (already), again counts those."""
         from .. import imports, specialmeasure
         from ..importers import specialmeasure as smfiles
         root = Path(folder).expanduser().resolve()
@@ -11026,19 +11435,25 @@ class LabRuntime:
                 continue
             todo.append((p, st.st_mtime, stamp))
         out["more"] = max(0, len(todo) - self.MAX_SM_IMPORT)
+        known = self._sources_known() if todo else {}   # looked up once for the batch, each run made added
         for p, mtime, stamp in todo[:self.MAX_SM_IMPORT]:
             try:
                 table, source = imports.read_kept(p, p.name, smfiles.read_run)
                 m = specialmeasure.RUN_FILE.match(p.name)
                 got = self._imported(imports.assemble([table]), [str(p)], (m.group(2) if m else "") or table.name, by,
-                                     when=mtime, sources=[source],
+                                     when=mtime, sources=[source], known=known,
                                      meta={"source": "specialmeasure", "sm_run": int(m.group(1)) if m else None})
             except Exception as e:
                 out["failed"].append({"file": p.name, "why": str(e).splitlines()[0][:200] if str(e) else
                                       type(e).__name__})
                 continue
             done[str(p)] = {"stamp": stamp, "run": got.get("run")}
-            out["imported"].append({"file": p.name, "run": got.get("run")})
+            # a file whose bytes a run holds already (sm-imports.json lost, the files copied anew) is said, with
+            # those runs, as an import_data of it says it: 500 runs again with no word (review of 0.3.63)
+            held = [r for r, _ in known.get(str(source.get("sha256") or "")[:16]) or [] if r != got.get("run")]
+            out["imported"].append(dict({"file": p.name, "run": got.get("run")},
+                                        **({"already": held[-5:]} if got.get("before") and held else {})))
+        out["again"] = sum(1 for k in out["imported"] if k.get("already"))
         try:
             tmp = index_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(done, indent=1), encoding="utf-8")
@@ -14458,7 +14873,7 @@ class LabRuntime:
 
         metas = [self._run_meta(r) for r in run_ids]
         # a run run_python computed says so on itself, never in the report's lab line (Priya, 2026-12-22)
-        labs = sorted({m["lab"] for m in metas if m.get("lab") and m["lab"] != COMPUTED}) or \
+        labs = sorted({m["lab"] for m in metas if m.get("lab") and not str(m["lab"]).startswith("computed by")}) or \
             sorted({m["lab"] for m in metas if m.get("lab")})
         lab_name = ", ".join(labs) if labs else self.lab.config.name
         simulated = all(m.get("simulated", True) for m in metas) if labs else \

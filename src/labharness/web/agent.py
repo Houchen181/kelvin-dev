@@ -525,6 +525,7 @@ DEFERRED = {
     "packaging runs for a repository or another ELN (RO-Crate)": ["export_crate"],
     "a digest of what the record shows over days": ["digest"],
     "a second copy of the records in another folder (backup)": ["backup_records"],
+    "correcting when an imported run was measured (its date order)": ["redate_import"],
 }
 DEFERRED_NAMES = {n for names in DEFERRED.values() for n in names}
 MAX_FOUND = 10

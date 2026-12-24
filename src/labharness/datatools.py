@@ -149,6 +149,27 @@ class Source:
                 raise ToolError("%s doesn't give one value per point" % text)
         return units.Quantity(v, q.unit, q.why)
 
+    def shown(self, text: str, mask: Any) -> Tuple[units.Quantity, List[str], List[str], str]:
+        """An expression for the points mask picks (compute's where), worked out on every point (expr.shown_at): its
+        references (interp anywhere, a max or mean inside another) use the whole run, and a result of one number takes
+        its outer statistics over mask's points. (its Quantity, the statistics over mask, the reductions over every
+        point, the functions that made where pick the points first, as a diff: its values are mask's points' alone)."""
+        np = _np()
+        text = str(text or "").strip()
+
+        def unit_of(key: str) -> str:
+            if key not in self.table.numbers:
+                raise KeyError(key)
+            return self.units.get(key, "")
+        try:
+            values, narrowed, refs, first = expr.shown_at(text, self.table.number, np, mask)
+            unit, why = units.unit_and_why(text, unit_of)
+        except ValueError as e:
+            raise ToolError("%s: %s" % (text, self._lacks(e)))
+        if text in self.table.numbers:
+            unit, why = units.spelled(self.units.get(text, "")), ""
+        return units.Quantity(np.asarray(values, dtype=float), unit, why), narrowed, refs, first
+
     def values(self, text: str) -> Tuple[Any, Optional[str]]:
         """A column's or an expression's values at every point, and its unit: None where it can't be told, never ""
         (an unknown unit read as none relabelled an average of V columns 10^6 off: Kenji, 0.3.60)."""
@@ -829,14 +850,17 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
             row: Optional[int] = None, phase: str = "", name: str = "", keep: Optional[bool] = None,
             x_values: Optional[Sequence[Any]] = None, y_values: Optional[Sequence[Any]] = None,
             x_unit: str = "", y_unit: str = "", assume_unit: bool = False, average: bool = False,
-            each_row: bool = False, x_label: str = "", y_label: str = "") -> Tuple[Optional[bytes], str]:
+            each_row: bool = False, x_label: str = "", y_label: str = "", from_runs: Any = None
+            ) -> Tuple[Optional[bytes], str]:
     """The fit_run tool: (a picture of the fit and its residuals, the fit in words). keep: None keeps it unless it
     failed; True keeps even a failed fit (marked failed); False only looks. assume_unit: values whose unit can't be
     told, or can't be shown in x_unit or y_unit, are taken to be in them as they are (in_unit). average: the points
     averaged at each x, a repeated sweep's repeats (or several runs, run_id "a, b", or columns, y "a, b": pick), fitted
     with their standard error as sigma. each_row: the model fitted to each row picked (a power sweep's traces), the
     rows' results in a table and, for a resonator, its Qi against its photon number with the tls fit of it. x_label,
-    y_label: the picture's axes as the person names them (numbers given are otherwise x and y: Haines, Q228)."""
+    y_label: the picture's axes as the person names them (numbers given are otherwise named by x and y: Haines, Q228).
+    x_values, y_values: numbers given (named by x and y), kept with their fit as a run of their own, marked computed
+    from from_runs (_keep_values), so reports and the notebook's number check can cite it."""
     from . import plotting
     x_label, y_label = (plotting.markup(str(t)) if t else "" for t in (x_label, y_label))
     from . import fitting
@@ -853,11 +877,23 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
             raise ToolError("average and each_row work on a run's points; x_values and y_values are fitted as given")
         xv, yv = _numbers(x_values, "x_values"), _numbers(y_values, "y_values")
         sig = _numbers(sigma, "sigma") if isinstance(sigma, (list, tuple)) else sigma
-        given = _label_units(x_label, y_label, x_unit, y_unit, "x", "y", ask.assume)
-        pts = _Points(xv, yv, sig, None, "", x_unit, y_unit, 1.0, 1.0, None, None, (), [])
-        m, result, notes = _fit_points(rt, ask, None, None, None, pts, "x", "y")
-        lines = fitting.fit_text(result, "y vs x") + ["note: " + n for n in notes + _taken(given, ("x", "y"))]
-        return _fit_picture(m, result, x_label or "x", y_label or "y", "", lines, given=given), "\n".join(lines)
+        pts = _Points(xv, yv, sig, None, "", units.spelled(x_unit), units.spelled(y_unit), 1.0, 1.0, None, None, (),
+                      [])
+        from .imports import header_key
+        # named as an import's columns are (T in K is temperature), never i or t, each point's number and time
+        xn, yn = (header_key(n, units.spelled(u), d) if str(n or "").strip() else d
+                  for n, u, d in ((x, x_unit, "x"), (y, y_unit, "y")))
+        xn, yn = ("%s_%s" % (d, n) if n in ("i", "t") else n for n, d in ((xn, "x"), (yn, "y")))
+        if yn == xn:
+            yn = yn + "_2"
+        given = _label_units(x_label, y_label, x_unit, y_unit, xn, yn, ask.assume)
+        m, result, notes = _fit_points(rt, ask, None, None, None, pts, xn, yn)
+        lines = fitting.fit_text(result, "%s vs %s" % (yn, xn)) + ["note: " + n for n in notes + _taken(given, (xn,
+                                                                                                             yn))]
+        if rt is not None and keep is not False:   # (no lab: a fit worked out only)
+            why = _not_kept(result, keep)
+            lines.append("not kept: " + why if why else _keep_values(rt, m, result, name, ask, pts, xn, yn, from_runs))
+        return _fit_picture(m, result, x_label or xn, y_label or yn, "", lines, given=given), "\n".join(lines)
     if each_row and row is not None:
         raise ToolError("each_row fits every row: leave row out (where picks some)")
     # the rows and the curve as plot_runs and the Analysis pane pick them (resolve): a run that measured only a trace
@@ -875,10 +911,9 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
     notes = picked.notes + notes
     lines = ["%s:" % src.run_id] + fitting.fit_text(result, "%s vs %s" % (yn, xn)) + [
         "note: " + n for n in notes + _taken(given, (xn, yn))]   # the picture's, not kept with the fit
-    if keep is None and result.get("failed"):
-        lines.append("not kept: the fit failed (keep: true keeps it anyway, marked failed)")
-    elif keep or keep is None:
-        lines.append(_keep_fit(rt, src, m, result, name, _spec(ask, picked, pts, notes)))
+    if keep is not False:   # one rule keeps a fit (_not_kept), the run's, each row's and values given alike
+        why = _not_kept(result, keep)
+        lines.append("not kept: " + why if why else _keep_fit(rt, src, m, result, name, _spec(ask, picked, pts, notes)))
     # an H field in Oe fitted in T is μ0H, named so on its axis as plot_runs names it (Ngozi, F200)
     x_shown = "μ0·%s" % xn if picked.xu and x_unit and units.via_mu0(picked.xu, x_unit) else xn
     return _fit_picture(m, result, x_label or x_shown, y_label or yn, src.run_id, lines, given=given), \
@@ -914,6 +949,54 @@ def _claimed(label: str, unit: Optional[str], axis_: str, what: str, assume: boo
     raise ToolError("%s_label says %s, but %s is in %s, which can't be shown in %s: if its values are in %s as they "
                     "are, say assume_unit: %s; else name the label in %s" % (
                         axis_, other, what, unit, other, other, "true" if whole else "[%s] (or true)" % axis_, unit))
+
+
+def _not_kept(result: Dict[str, Any], keep: Optional[bool]) -> str:
+    """Why fit_run keeps no fit ("" when it keeps it), keep being None (fit_run's default) or True: by default one
+    that failed, or is no better than a flat line, is no result for the run's report (a Lorentzian on one noise spike,
+    'Q = 2.4e5', was kept and shown there: Priya, F061); keep: true keeps any, a failed one marked failed. One rule
+    for a run's fit, each row's and values given: each_row kept every row's that didn't fail (review of 0.3.63)."""
+    from . import fitting
+    if keep:
+        return ""
+    if result.get("failed"):
+        return "the fit failed (keep: true keeps it anyway, marked failed)"
+    if (result.get("p_flat") or 0.0) > fitting.SIGNIFICANT:
+        return "it is not significant (keep: true keeps it anyway)"
+    return ""
+
+
+def _keep_values(rt: Any, m: Any, result: Dict[str, Any], name: str, ask: _Ask, pts: _Points, xn: str, yn: str,
+                 from_runs: Any) -> str:
+    """A fit of numbers given (x_values, y_values) kept: the numbers as a run of their own, marked computed (from the
+    runs named, simulated if any is: LabRuntime.values_run), and the fit in its derived.h5, so its report shows it,
+    find_runs finds it and a notebook entry citing [run:<id>] checks its numbers against it. A scaling fit across
+    slices was kept nowhere, and the notebook's check rejected the thesis numbers (Prof. Haines, Y086, F141). The
+    same values under the same name are the run kept before (values_run), its fit of the name replaced."""
+    runs = [str(r).strip() for r in (from_runs if isinstance(from_runs, (list, tuple)) else
+                                     str(from_runs or "").split(",")) if str(r).strip()]
+    sig = pts.sig if getattr(pts.sig, "ndim", 0) == 1 else None   # one sigma for each point: kept beside them
+    try:
+        made = rt.values_run(name or "%s_vs_%s" % (yn, xn), xn, pts.xu or "", list(map(float, pts.x)), yn,
+                             pts.yu or "", list(map(float, pts.y)), None if sig is None else list(map(float, sig)),
+                             runs)
+    except (KeyError, ValueError, OSError) as e:
+        return "not kept: %s" % (e.args[0] if e.args else e)
+    run_id = made["run"]
+    src = Source(rt, run_id)
+    spec = {"model": ask.model, "x": xn, "y": yn, "sigma": ask.sigma if isinstance(ask.sigma, (int, float)) else
+            ("sigma" if sig is not None else None), "start": ask.start, "fix": ask.fix, "bounds": ask.bounds,
+            "x_range": list(ask.x_range) if ask.x_range else None, "x_unit": ask.x_unit, "y_unit": ask.y_unit,
+            "x_factor": 1.0, "y_factor": 1.0, "values": True, "from_runs": runs or None}
+    # (other values are a run of their own: the same name replaces a fit of these)
+    kept = _keep_fit(rt, src, m, result, name, spec).replace("with the same name replaces it",
+                                                             "with the same name and values replaces it", 1)
+    others = made.get("others") or []
+    return "the values %s run %s (computed%s: cite it as [run:%s]%s); its fit %s" % (
+        "are those of" if made.get("again") else "kept as", run_id,
+        " from %s" % ", ".join(runs) if runs else ", from values given", run_id,
+        "; %s of this name hold%s other values" % (", ".join(others), "s" if len(others) == 1 else "")
+        if others else "", kept)
 
 
 def _spec(ask: _Ask, picked: Picked, pts: _Points, notes: List[str]) -> Dict[str, Any]:
@@ -981,7 +1064,11 @@ def _points(src: Source, picked: Picked, piece: Piece, ask: _Ask) -> _Points:
         raise ToolError("with average, sigma is the standard error of the mean at each x (or give one number)")
     # the factors applied are kept with the fit, so it is drawn on its column again as it was fitted (_own_units)
     kx, xu = in_unit(1.0, picked.xu, ask.x_unit, xn, notes, ask.assume, picked.why_x)
-    ky, yu = in_unit(1.0, yu0, ask.y_unit, yn, notes, ask.assume, picked.why_y)
+    asked_y = ask.y_unit
+    if not asked_y and ask.key == "hall" and yu0 and not units.same(yu0, "Ω"):
+        from .fitting import _ohms   # a Hall resistance in any unit of one (kΩ, mV/µA) is fitted in Ω: R_H in Ω/T
+        asked_y = "Ω" if _ohms(yu0) is not None else ""
+    ky, yu = in_unit(1.0, yu0, asked_y, yn, notes, ask.assume, picked.why_y)
     xv, yv = piece.x * kx, piece.y * ky
     idx = piece.idx
     columns: Sequence[str] = ()
@@ -1100,10 +1187,30 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
             notes.append("the unit of %s (%s) can't be told (%s): its parameters are given without units" % (
                 axis, said, why or "its parts' units don't make one"))
     try:
-        result = fitting.fit(m, xv, yv, sig, ask.start, fix, ask.bounds, extra, xu or "", yu or "",
+        # a unit that can't be told goes as None: no parameter takes the model's own (the hall model's Ω: Ngozi)
+        result = fitting.fit(m, xv, yv, sig, ask.start, fix, ask.bounds, extra, xu, yu,
                              deadline=time.monotonic() + FIT_S, power=power)
     except fitting.FitError as e:
         raise ToolError(str(e))
+    if key in ("lorentzian", "gaussian") and not ask.start and np.size(xv) >= 12:
+        # started again from the line the smoothed points show: from the largest point alone, a single noise spike
+        # was fitted (fwhm 16.7 kHz, 'Q = 2.4e5': Priya, F061, Q098); the better of the two fits is kept
+        order = np.argsort(np.asarray(xv, dtype=float))
+        xs, ys = np.asarray(xv, dtype=float)[order], np.asarray(yv, dtype=float)[order]
+        ok = np.isfinite(xs) & np.isfinite(ys)
+        if ok.sum() >= 12:
+            b, a, c, w, _ = fitting._peak(np, xs[ok], fitting._smooth(np, ys[ok], max(3, int(ok.sum()) // 25)))
+            try:   # (both shapes' parameters: y0, A, x0, fwhm)
+                other = fitting.fit(m, xv, yv, sig, {k: v for k, v in (("y0", b), ("A", a), ("x0", c), ("fwhm", w))
+                                                     if k not in fix}, fix, ask.bounds, extra, xu, yu,
+                                    deadline=time.monotonic() + FIT_S, power=power)
+            except fitting.FitError:
+                other = None
+            if other is not None and not other.get("failed") and (
+                    result.get("failed") or other["chi2"] < 0.999 * result["chi2"]):
+                result = other
+                notes.append("started from the line the smoothed points show (x0 near %s) as well as from the largest "
+                             "point: this fit is the better of the two" % fitting.fmt(c, None, xu or ""))
     if spiky:   # never kept by default, never in each_row's trend: a spike's 25 kHz "line" made an 84 kHz shift
         result["failed"] = spiky
     if src is not None and _run_type(src) in ("cw_odmr", "pulsed_odmr"):
@@ -1273,10 +1380,12 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
     lines += ["note: " + n for n in said]
     if keep is False:
         return picture, "\n".join(lines)
-    kept, failed = [], 0
+    kept: List[str] = []
+    left: Dict[str, int] = {}   # the rows' fits not kept, by why (_not_kept: as a run's fit alone)
     for piece, pts, m, result in done:
-        if result.get("failed") and not keep:
-            failed += 1
+        if _not_kept(result, keep):
+            why = "failed" if result.get("failed") else "not significant"
+            left[why] = left.get(why, 0) + 1
             continue
         label = piece.label or ("row %d" % piece.row if piece.row is not None else "")
         said_one = _keep_fit(rt, src, m, result, "%s @ %s" % (base, label) if label else base,
@@ -1286,14 +1395,22 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
         else:
             lines.append(said_one)
             break
+    unkept = ", ".join("%d %s" % (n, why) for why, n in left.items())
+    if unkept:
+        unkept = "%s, not kept (keep: true keeps them%s)" % (unkept, ", a failed one marked failed"
+                                                              if "failed" in left else "")
     if kept:
         lines.append("kept %d fit%s in %s as /fits/%s @ <row> (one per row)%s" % (
             len(kept), "" if len(kept) == 1 else "s", src.folder / rundata.DERIVED, base,
-            "; %d failed, not kept (keep: true keeps them, marked failed)" % failed if failed else ""))
-    if tls is not None and kept and (keep or not tls.get("failed")):
-        lines.append(_keep_fit(rt, src, fitting.MODELS["tls"](), tls, "%s Qi vs n" % base, {
-            "model": "tls", "x": fitting.PHOTONS, "y": "Qi", "from": "%s @ <row>" % base,
-            "fix": {g["name"]: g["value"] for g in tls.get("given") or []} or None}, report=False))
+            "; " + unkept if unkept else ""))
+    elif unkept:
+        lines.append("no row's fit kept: " + unkept)
+    if tls is not None and kept:
+        why = _not_kept(tls, keep)
+        lines.append("the tls fit of Qi against n not kept: " + why if why else _keep_fit(
+            rt, src, fitting.MODELS["tls"](), tls, "%s Qi vs n" % base, {
+                "model": "tls", "x": fitting.PHOTONS, "y": "Qi", "from": "%s @ <row>" % base,
+                "fix": {g["name"]: g["value"] for g in tls.get("given") or []} or None}, report=False))
     if kept:
         lines.append(_report_again(rt, src.run_id).lstrip("; ") or "")
     return picture, "\n".join(line for line in lines if line)
@@ -1318,10 +1435,11 @@ def _row_trend(src: Source, picked: Picked, ask: _Ask, done: List[Tuple[Piece, _
     """The rows' results against what sets them apart: (x, y, y's errors, x's name, x's unit, y's name) or None, and
     the tls fit of Qi against the photon number (or None), given the rows' resonance (their median fr, in Hz) and what
     tls_known gives (T). A resonator's Qi (else Ql) against its photon number (else the power); another model's first
-    result against the row's swept setting. Failed rows are left out."""
+    result against the row's swept setting. Rows whose fit failed or is no better than a flat line are left out, as
+    they are from what is kept (_not_kept): a row of noise is no point of a trend."""
     from . import fitting
     np = _np()
-    good = [(p, pts, m, r) for p, pts, m, r in done if not r.get("failed")]
+    good = [(p, pts, m, r) for p, pts, m, r in done if not _not_kept(r, None)]
     if len(good) < 2:
         return None, None
 
@@ -2117,7 +2235,8 @@ def _trace_heat(src: Source, spec: Dict[str, Any], key: str, assume_unit: Any, n
 # ------------------------------------------------------------------ export_run
 
 
-def export_run(rt: Any, run_id: str = "last", format: str = "csv") -> str:   # noqa: A002 - the tool's own word
+def export_run(rt: Any, run_id: str = "last", format: str = "csv",   # noqa: A002 - the tool's own word
+               bom: bool = True) -> str:
     from . import export
     rid = run_id_of(rt, run_id)
     try:
@@ -2125,15 +2244,16 @@ def export_run(rt: Any, run_id: str = "last", format: str = "csv") -> str:   # n
     except KeyError as e:
         raise ToolError(e.args[0] if e.args else "no run %r" % run_id)
     try:
-        paths, notes = export.export(folder, format)
+        paths, notes = export.export(folder, format, bom)
     except export.ExportError as e:
         raise ToolError(str(e))
     except ImportError:
         raise ToolError("%s needs NumPy, which this Kelvin does not have (csv and xlsx don't)" % format)
     rt.gate.log.write("export", by="agent", run=rid, files=[p.name for p in paths])
     live = " (a snapshot: the run is still being measured)" if rundata.being_recorded(folder) else ""
+    said = "note: " if paths and paths[0].suffix in (".s1p", ".s2p") else "left out: "   # Touchstone says what it did
     return "\n".join(["%s exported%s:" % (rid, live)] + ["  %s (%s)" % (p, _size(p.stat().st_size)) for p in paths] +
-                     ["left out: " + n for n in notes] +
+                     [said + n for n in notes] +
                      ["The person can also download it from the run's tab in the Runs pane (CSV, Excel, NumPy)."])
 
 

@@ -567,7 +567,8 @@ class RunEngine:
                 return ""
         def variable_unit(a: Axis) -> str:
             """A plan variable's unit: its own, else the unit of a setting it is set straight onto (sets: {vna.power:
-            P}: P in dBm; its legends, tables and listings said 'P = -70': Priya, F311)."""
+            P}: P in dBm; its legends, tables and listings said 'P = -70': Priya, F311, Q100), never one it is worked
+            into (10 + delay/6.67 is no mm)."""
             if a.unit:
                 return a.unit
             onto = {unit(c.key) for c in plan.sets if str(c.text).strip() == a.key}
@@ -1825,7 +1826,10 @@ class RunEngine:
         ramp = plan.ramp
         followed = self.followed(ramp) if ramp is not None else None   # the reading a ramp follows: its column
         logs_waits = any(a.stabilize is not None and a.stabilize.every for a in plan.axes)
-        state: Dict[str, Any] = {"last": {}}
+        # a time series keeps to its clock: `every` is the period between its points, and its column is when each
+        # was read (a 60 s trace "every 0.02" with 0.02 s readings took 120 s, its column said 60 s: Lucas, F004)
+        timed = next((a for a in plan.axes if a.kind == "time"), None)
+        state: Dict[str, Any] = {"last": {}, "time0": None, "read_at": None, "late": 0, "late_s": 0.0}
         tvalues = {t.key: dict(t.values) for t in plan.techniques}   # each technique's values, as its sweep steps them
         gaps: List[Dict[str, Any]] = []      # points a plan's retry took again, and the time lost
         settled: List[Dict[str, Any]] = []   # when each stabilize settled (or didn't)
@@ -1872,7 +1876,8 @@ class RunEngine:
             power-on state), so the setup's levels are read back before the point counts: never measured dark."""
             tries, first, why = 0, None, ""
             while True:
-                row["t"] = round(clock.now() - t0, 6)
+                began_at = clock.now()
+                row["t"] = round(began_at - t0, 6)
                 try:
                     readings(row)
                     break
@@ -1889,6 +1894,11 @@ class RunEngine:
                                    error=str(e).splitlines()[0][:200] if str(e) else type(e).__name__)
                     if not lab.stops.sleep(clock, plan.retry.wait, stops) or gate.stop_generation != gen:
                         raise _Abort(gate.stop_words())
+            if timed is not None and timed.key in row:   # a time series' point: when it was read, as t is, from the
+                if state["time0"] is None:              # series' first reading (its loop starts again: from there)
+                    state["time0"] = began_at
+                row[timed.key] = round(began_at - state["time0"], 6)
+                state["read_at"] = began_at
             if first is None:
                 return 0.0
             wrong = self.readback_problems(plan.setup, swept)
@@ -1928,6 +1938,7 @@ class RunEngine:
                 clock.sleep(pace.point_s())
             if gate.stop_generation != gen:
                 raise _Abort(gate.stop_words())
+            state["took_at"] = clock.now()
             return row
 
         def guard(seen: Optional[Dict[str, Any]] = None) -> None:
@@ -2069,9 +2080,17 @@ class RunEngine:
                 hold = axis.settle_first(k)
                 if not rest(hold if hold is not None else plan.settle):
                     raise _Abort(gate.stop_words())   # a stop ends a settle at once
-            elif axis.kind == "time" and v:
-                if not rest(axis.every):
-                    raise _Abort(gate.stop_words())
+            elif axis.kind == "time" and k == 0:   # its first point starts its clock (time 0 at its reading)
+                state["time0"] = state["read_at"] = None
+            elif axis.kind == "time":   # the next point `every` after the last one's reading began, not after it ended
+                due = (state["read_at"] if state["read_at"] is not None else clock.now()) + axis.every
+                wait = due - clock.now()
+                if wait > 1e-9:
+                    if not rest(wait):
+                        raise _Abort(gate.stop_words())
+                elif -wait > 0.05 * axis.every:   # its readings take longer than the period: at once, and counted
+                    state["late"] += 1
+                    state["late_s"] = max(state["late_s"], -wait)
             elif axis.kind == "technique":   # one of a technique's parameters: its next runs use this value
                 name, _, param = axis.param.partition(".")
                 tvalues["%s.%s" % (axis.instr, name)][param] = v
@@ -2130,7 +2149,7 @@ class RunEngine:
                     where = None
                 raise _Tripped(gate._tripped(inst, spec, where if _num(where) else None, trip).message, axis.key)
 
-            for leg in axis.segments:
+            for li, leg in enumerate(axis.segments):
                 if leg.rate is not None:
                     apply(axis.instr, spec.rate_param, leg.rate)
                 r = aim(axis.instr, axis.param, leg.to)
@@ -2146,8 +2165,16 @@ class RunEngine:
                                         "began_t": round(began - t0, 3)}
                 legs.append(info)
                 due, there = began, None
+                # the leg before took its last point less than a period ago (setting this leg's rate and target took
+                # less): that point is this one's first too, and the next comes a period after it, on the ramp's
+                # clock. Taken again at once, the turnaround was recorded twice and the run had more points than
+                # planned (Tomás, F228); on an instrument whose commands take time too (review of 0.3.63)
+                last = state.get("last") if li > 0 else None
+                again = last is not None and clock.now() - (t0 + float(last.get("t") or 0.0)) < axis.every - 1e-9
+                if again:
+                    due = t0 + float(last.get("t") or 0.0)
                 while True:
-                    row = take(at)
+                    row, again = (state["last"], False) if again else (take(at), False)
                     if watch:
                         guarded(row.get(followed), point=True)
                     now, value = clock.now(), row.get(followed)
@@ -2257,6 +2284,9 @@ class RunEngine:
                             "gap_s): %s" % (len(gaps), "s" if len(gaps) > 1 else "", "were" if len(gaps) > 1 else "was",
                                             _dur(sum(g["lost_s"] for g in gaps)),
                                             "those points" if len(gaps) > 1 else "that point", gaps[0]["error"]))
+        kept_time = self._time_kept(timed, rec.rows, state) if timed is not None else None
+        if kept_time and kept_time.get("said"):
+            warnings.append(kept_time.pop("said"))
         cleanup: List[str] = []
         saved, told = True, False
         try:   # whatever happens on its way out, its end goes out (a record that couldn't be finished left it running)
@@ -2292,8 +2322,8 @@ class RunEngine:
                 meta.update(held={k: v for k, v in held.items() if k not in moved}, drifted=moved)
             # how it went, where a plan asked for more than a fixed grid: a ramp's legs, each stabilize, the readings
             # taken again, and the loops its until: or while: ended early
-            meta.update({k: v for k, v in (("legs", legs), ("stabilized", settled), ("gaps", gaps), ("ended", ended))
-                         if v})
+            meta.update({k: v for k, v in (("legs", legs), ("stabilized", settled), ("gaps", gaps), ("ended", ended),
+                                           ("time_plan", kept_time)) if v})
             analysis = None
             points = [r for r in rec.rows if not r.get("stabilizing")]   # not the ones logged while it waited
             if status == "aborted" and points:   # what of its sweep it covered: a part of it is preliminary
@@ -2408,6 +2438,25 @@ class RunEngine:
                 if instr == name:
                     values[param] = "swept"
             out[name] = settings_of(inst, values)
+        return out
+
+    @staticmethod
+    def _time_kept(axis: Any, rows: List[Dict[str, Any]], state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """How a time series kept its clock, for its record: its period asked, the median between its points as read,
+        how many came late (their readings took longer than the period) and, then, what to say of it (said)."""
+        from .cards import si
+        key = axis.key
+        times = [r.get(key) for r in rows if not r.get("stabilizing") and isinstance(r.get(key), (int, float))]
+        steps = sorted(b - a for a, b in zip(times, times[1:]) if b > a)   # within one series (a loop outside starts
+        if not steps:                                                      # it again from 0)
+            return None
+        median = steps[len(steps) // 2]
+        out: Dict[str, Any] = {"every_s": axis.every, "period_s": round(median, 6), "late": int(state.get("late") or 0)}
+        if out["late"]:
+            out["said"] = ("the time series could not keep its period of every %s: %d of its %d points came late, "
+                           "as a point's readings took longer than that (they came every %s, the median), so %s is "
+                           "when each point was read" % (si(axis.every, "s"), out["late"], len(times), si(median, "s"),
+                                                         key))
         return out
 
     def _long_wait(self, plan: Plan, step: Step, waited: float, warnings: List[str]) -> None:

@@ -180,8 +180,11 @@ def test_errors_match_numpys_own_least_squares():
 def test_numbers_given_instead_of_a_run(rt):
     temps = [1, 2, 3, 4, 5, 6, 7, 8]
     b = [11.8, 11.3, 10.6, 9.6, 8.3, 6.8, 5.0, 2.9]
-    png, text = datatools.fit_run(rt, "", "gl_hc2", x_values=temps, y_values=b, x_unit="K", y_unit="T")
+    png, text = datatools.fit_run(rt, "", "gl_hc2", x_values=temps, y_values=b, x_unit="K", y_unit="T", keep=False)
     assert png and "gl_hc2 fit" in text and "GL coherence length" in text and "kept" not in text
+    # kept (0.3.63): the numbers given become a run of their own, marked computed, holding the fit (Haines, Y086)
+    _, text = datatools.fit_run(rt, "", "gl_hc2", x_values=temps, y_values=b, x_unit="K", y_unit="T")
+    assert "the values kept as run" in text and "kept in" in text, text
 
 # ------------------------------------------------------------------ exports
 
@@ -213,7 +216,7 @@ def test_export_run_writes_csv_excel_and_numpy_in_full(rt):
     with np.load(folder / "data.npz", allow_pickle=False) as z:
         assert np.array_equal(z["lockin.X"], table.numbers["lockin.X"])
         assert json.loads(str(z["meta.json"]))["run_id"] == run_id
-    with pytest.raises(datatools.ToolError, match="csv, xlsx or npz"):
+    with pytest.raises(datatools.ToolError, match="csv, xlsx, npz or touchstone"):
         datatools.export_run(rt, run_id, "mat")
 
 

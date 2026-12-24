@@ -76,9 +76,11 @@ QUERY_SECONDS = 5.0     # a query that runs longer is stopped
 TABLES = ("runs", "columns", "conditions", "results", "notes")
 # a run's marks of whose work it is (LabRuntime._attribute): who may see it (LabRuntime.may_see)
 MARKS = ("chat", "incognito", "unshared", "unpublished", "confidential", "rules")
-# how the catalog reads a run's card: a catalog whose cards were read an earlier way reads every run again, once. 1
-# (0.3.63): results by the measurement chain's names (rundata.relabelled), held at a ramp's legs' rate (held): runs
-# kept before still said "lockin.X: height ... kΩ" and "magnet.rate 0.2 T/min" for a 0.5 T/min ramp in query_runs
+# how the catalog reads a run's card and files its results: a catalog read an earlier way reads every run again, once
+# (its stamp alone never changes). 1 (0.3.63): results by the measurement chain's names (rundata.relabelled), filed
+# under them too, held at a ramp's legs' rate (held): runs kept before still said "lockin.X: height ... kΩ" and
+# "magnet.rate 0.2 T/min" for a 0.5 T/min ramp in query_runs, and a query of R_xx missed results indexed under
+# lockin.X (review of 0.3.63)
 CARDS = 1
 _lock = threading.Lock()
 
@@ -422,6 +424,27 @@ class Catalog:
             r.pop("mtime", None)
             r.pop("marks", None)
         return rows
+
+    def sources(self, skip: Iterable[str] = ()) -> Dict[str, List[Tuple[str, str]]]:
+        """The files the runs hold, by the first 16 characters of each one's SHA-256 as their cards name it: {sha:
+        [(run_id, started)]}, oldest first, in one look: a batch of imports asks once, never a search of every card
+        for each file (Special Measure's 500 at a time). skip: runs left out (unshared work the asker may not see)."""
+        sql = ("SELECT run_id, started, json_extract(card, '$.sources') FROM runs WHERE "
+               "json_extract(card, '$.sources') IS NOT NULL AND run_id NOT IN (SELECT value FROM json_each(?)) "
+               "ORDER BY started")
+
+        def found() -> List[Tuple[str, str, str]]:
+            with _lock:
+                con = self._connect()
+                try:
+                    return list(con.execute(sql, (json.dumps(sorted(skip)),)))
+                finally:
+                    con.close()
+        out: Dict[str, List[Tuple[str, str]]] = {}
+        for run_id, started, held in self._mended(found):
+            for sha in dict.fromkeys(re.findall(r"SHA-256 ([0-9a-f]{16})", str(held or ""))):
+                out.setdefault(sha, []).append((run_id, str(started or "")))
+        return out
 
     def runs_of(self, device: Optional[str], name: Optional[str], skip: Iterable[str] = ()) -> List[Dict[str, Any]]:
         """A sample's runs, oldest first, each with its coldest temperature at the start (kelvin: its conditions in

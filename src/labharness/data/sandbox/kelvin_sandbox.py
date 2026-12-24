@@ -390,7 +390,9 @@ class Run:
         if self._info.get("h5"):
             import h5py
             with h5py.File(self.path, "r") as f:
-                self._meta = json.loads(f.attrs.get("meta_json", "{}"))
+                # as Kelvin reads it (given): with what derived.h5 corrected since, as a redate's measured_at
+                given = self._info.get("meta")
+                self._meta = given if isinstance(given, dict) else json.loads(f.attrs.get("meta_json", "{}"))
                 for k, ds in _columns(f.get("points")):
                     v = ds[()]
                     self._data[k] = np.array([x.decode("utf-8") if isinstance(x, bytes) else str(x) for x in v]) \
@@ -415,6 +417,18 @@ class Run:
                         item = {k: _value(v) for k, v in g.attrs.items()}
                         item.update({k: g[k][()] for k in g})
                         self._fits[name] = item
+            # the readings its measurement chain names (R_xx), in ohms, as every other tool has them
+            for name, c in (self._info.get("chain") or {}).items():
+                raw = self._data.get(c.get("from"))
+                if name in self._data or raw is None or getattr(raw, "ndim", 0) != 1:
+                    continue
+                v = np.asarray(raw, dtype=float) * c["factor"]
+                own = self._data.get(c.get("source") or "")
+                if own is not None and c.get("value") and np.unique(own[np.isfinite(own)]).size > 1:
+                    with np.errstate(divide="ignore", invalid="ignore"):   # the excitation swept: its own current
+                        v = np.where(own != 0, v * c["value"] / own, np.nan)
+                self._data[name] = v
+                self._units[name] = c.get("unit", "")
         else:
             with np.load(self.path, allow_pickle=False) as z:
                 for k in z.files:

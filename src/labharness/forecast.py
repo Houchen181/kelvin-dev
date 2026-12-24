@@ -440,6 +440,7 @@ class Forecast:
         steps. Readings that take their own time are noted, not counted. A part of the plan this walk doesn't know (a
         newer kind of step or condition) never stops the card: it is shown, and its time is unknown."""
         self._asked = {}
+        self._periods: Optional[Tuple[int, float]] = None
         self._name = getattr(plan, "name", "") or "the plan"
         try:
             self._points(plan)
@@ -499,8 +500,9 @@ class Forecast:
             elif axis.kind == "ramp":   # always the innermost loop
                 self._ramp(axis, outer)
             elif axis.kind == "time":
-                if n > 1:   # it waits `every` before each of its points but the first
+                if n > 1:   # a point every `every`, its readings inside that period (_readings takes them out again)
                     self.seconds += outer * (n - 1) * axis.every
+                    self._periods = (outer * (n - 1), float(axis.every))
                 self._ends(axis, "the time series%s ends" % self._in())
             elif axis.kind != "repeat":
                 self._unknown_axis(axis)
@@ -539,7 +541,12 @@ class Forecast:
             if spec.type in ("trace", "image") or spec.acquires or spec.get_before:
                 self.slow_reads.append(key)
         if plan.ramp is None:
-            self.seconds += plan.points * (each + (self.timing.point_s() if self.timing is not None else 0.0))
+            point = each + (self.timing.point_s() if self.timing is not None else 0.0)
+            self.seconds += plan.points * point
+            gaps, every = getattr(self, "_periods", None) or (0, 0.0)
+            if gaps:   # a time series keeps to its clock: a point's readings take part of its period, never added to it
+                self.seconds -= gaps * min(every, point)
+                self._periods = None
 
     def _after_a_stop(self, plan: Any) -> None:
         """The settings a plan's on_abort makes after a stop (its drives are a queue's whole path already): kept apart
