@@ -1633,12 +1633,10 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
             else:
                 mode = None
                 spots = _tuple((args[i], True) for i in _writes[event] if i < _len(args))
-                if event == "sqlite3.connect" and spots and _isinstance(spots[0][0], (_str, _bytes)):
-                    db = spots[0][0]
-                    db = db.decode("utf-8", "surrogateescape") if _isinstance(db, _bytes) else db
-                    file = _sqlite(db)   # a URI filename's own file: sqlite writes there, not at "file:..." (L18)
-                    if file is not None and file != db:   # both readings: the event never says if uri=True
-                        spots = spots + ((file, True),)
+                if event == "sqlite3.connect" and spots:   # str, bytes or a path object, as sqlite3 takes it
+                    file = _sqlite(spots[0][0])   # a URI filename's own file: sqlite writes there, not at "file:..."
+                    if file is not None and file != spots[0][0]:   # (L18); both readings: the event never says if
+                        spots = spots + ((file, True),)               # uri=True
             for path, writing in spots:
                 if path is None or _isinstance(path, _int):
                     continue   # no file, or one opened already (so already checked)

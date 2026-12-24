@@ -554,6 +554,10 @@ def _sandbox_module():
     ("file:x?mode=memory&cache=shared", None),
     ("FILE:up.db", "up.db"),
     ("file://evil.example/x.db", "file://evil.example/x.db"),   # an authority sqlite refuses: checked as written
+    (b"file:my%20data.db?mode=rwc", "my data.db"),              # bytes, as sqlite3.connect takes them too
+    (b"results.db", "results.db"),
+    (b":memory:", None),
+    (__import__("pathlib").PurePosixPath("results.db"), "results.db"),   # a path object
 ])
 def test_the_file_a_sqlite_database_opens_is_what_the_write_check_sees(database, file):
     """The class of L18 (0.3.62's follow-up): sqlite3.connect('file:<path>?mode=rwc', uri=True) got past the fence's
@@ -620,15 +624,17 @@ def test_a_fenced_run_cannot_write_a_sqlite_uri_outside_its_folders(folder, tmp_
     assert not (outside / "sneak.db").exists()
 
 
-def test_run_python_cannot_write_a_sqlite_uri_outside_its_folder(tmp_path):
-    """L18, in run_python's sandbox, which shares the fence's lists: the same URI is refused by its own check."""
+@pytest.mark.parametrize("given", ["'file:%s?mode=rwc'", "b'file:%s?mode=rwc'"])
+def test_run_python_cannot_write_a_sqlite_uri_outside_its_folder(tmp_path, given):
+    """L18, in run_python's sandbox, which shares the fence's lists: the same URI is refused by its own check, given as
+    bytes too (the review of 0.3.63: its hook read only a str's URI, and on Windows only low integrity stopped it)."""
     from labharness import sandbox
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     target = (outside / "sneak.db").as_posix()
-    code = ("import sqlite3\ntry:\n    c = sqlite3.connect('file:%s?mode=rwc', uri=True)\n"
+    code = ("import sqlite3\ntry:\n    c = sqlite3.connect(%s, uri=True)\n"
             "    c.execute('create table t (v real)'); c.commit()\n    print('WROTE')\n"
-            "except Exception as e:\n    print('REFUSED', type(e).__name__, e)\n" % target)
+            "except Exception as e:\n    print('REFUSED', type(e).__name__, e)\n" % (given % target))
     out = sandbox.run(code, {}, tmp_path / "sb", timeout_s=120)
     assert "REFUSED PermissionError" in out.output and "run_python writes only in its own folder" in out.output, \
         out.text()
