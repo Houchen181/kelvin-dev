@@ -165,9 +165,15 @@ def routes(runtime: Any, settings: Any, home: Any, who: Callable[[Request], str]
         """GET ?q=words: what Kelvin's documentation answers, as kelvin_help gives it (guide.lookup): {answer: the
         passage that answers, whole, see_also: a few more, each {where, title, ref}}, leaving out makers and programs
         this lab doesn't have unless the words name them; ?ref=: one of those whole; ?section=doc.md › Heading: that
-        section whole; none: the sections to browse."""
+        section whole; ?anchor=safety.md#lab-roles (a link in the documentation: guide.anchored, ?doc= the document a
+        link without one is in): that section whole; none: the sections to browse."""
         q, section = request.query_params.get("q", ""), request.query_params.get("section", "")
         ref = request.query_params.get("ref", "")
+        anchor = request.query_params.get("anchor", "")
+        if anchor.strip():
+            got = await asyncio.to_thread(guide.anchored, anchor, request.query_params.get("doc", ""), True)
+            return JSONResponse({"answer": got, "see_also": got.pop("see_also")}) if got else _error(
+                404, "no such section")
         if section:
             text = await asyncio.to_thread(guide.section, section)
             return JSONResponse({"section": section, "text": text}) if text else _error(404, "no such section")

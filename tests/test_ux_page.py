@@ -208,9 +208,10 @@ def test_the_quick_starts_are_where_people_and_kelvin_help_look(runtime):
     spec = (DOCS.parent / "packaging" / "kelvin.spec").read_text(encoding="utf-8")
     assert all('"%s"' % name in spec for name in guide.DOCS)                   # the app carries what Help reads
     assert [t["title"] for t in guide.topics() if t["where"].startswith("quickstart.md")] == [
-        "A first gate sweep with a lock-in", "Your own Python scripts", "Setting up a lab as its PI",
-        "Your first week as a trainee"]   # 0.3.63: a trainee's (Jordan, Q003)
-    assert len(quick.splitlines()) < 60                                          # short: the other pages have the rest
+        "A first gate sweep with a lock-in", "A scan from the page", "Your own Python scripts",
+        "Setting up a lab as its PI", "Your first week as a trainee"]   # 0.3.63: a trainee's (Jordan, Q003); 0.3.64:
+    #                                                                     a scan without the chat (Jordan, F023)
+    assert len(quick.splitlines()) < 75                                          # short: the other pages have the rest
     plan = re.search(r"```yaml\n(.*?)```", quick, re.S).group(1)
     assert runtime.validate(plan).startswith("ok: gate_sweep, 201 points")      # the example is a plan that loads
     first = lambda q: re.split(r"\n\n(?=\[)", guide.search(q))[0]               # noqa: E731
@@ -363,7 +364,10 @@ console.log(JSON.stringify({ before, after: $("ed-msg").textContent, bad: $("ed-
 @needs_node
 def test_w4_the_hands_on_toast_names_settings_as_the_lab_panel_does(tmp_path):
     """The toast read "Locked. Smu.compliance_I 100 µA → 1 nA (safe state); …": a raw key, capitalised."""
-    code = _between(JS, "  // Kelvin's lines with each instrument.parameter", "  function openUnlock() {")
+    # 0.3.64: the toast is one line, its account a click away (toastAccount, test_r6_words): the account still says
+    # each setting by its label
+    code = _between(JS, "  const WARNS = ", "  // where a toast stands:") + _between(
+        JS, "  // Kelvin's lines with each instrument.parameter", "  function openUnlock() {")
     out = _node(tmp_path, MORE_DOM + """
 const toasts = [];
 const PANEL = { instruments: [{ name: "smu", drives: [{ name: "V", label: "Voltage" }, { name: "compliance_I", label: "Compliance" }],
@@ -371,19 +375,23 @@ const PANEL = { instruments: [{ name: "smu", drives: [{ name: "V", label: "Volta
 const lines = ["smu.compliance_I 100 µA → 1 nA (safe state)", "vna.power -10 dBm → -90 dBm (safe state)",
                "held where they are, nothing on them moves until you unlock: stage"];
 const api = async () => ({ hands_on: { by: "human (portal)" }, lines });
-""" + _scope(code, {"$": "$", "api": "api", "toast": "(t) => toasts.push(t)", "showHands": "() => {}",
-                    "pollState": "() => {}", "PANEL": "PANEL", "S": "{}", "PROT": "{}"}, ["handsOn", "peopleText"]) + """
+""" + _scope(code, {"$": "$", "api": "api", "toast": "(t, f) => { toasts.push(t); if (f) f(); }",
+                    "showHands": "() => {}", "pollState": "() => {}", "PANEL": "PANEL", "S": "{}", "PROT": "{}"},
+             ["handsOn", "peopleText"]) + """
 await k.handsOn();
-console.log(JSON.stringify({ toast: toasts[0], other: k.peopleText("lockin.X and smu.V 1 V → 0 V, 2 s; e.g. 1.5 V") }));
+console.log(JSON.stringify({ toast: toasts[0], details: toasts[1],
+                             other: k.peopleText("lockin.X and smu.V 1 V → 0 V, 2 s; e.g. 1.5 V") }));
 """)
     # each setting by its label, its key beside it once (words.py's rule, 0.3.62: Jordan, F030); 0.3.63: never "until
     # you unlock", as who unlocks is the server's to say (runtime.unlock_said)
-    assert out["toast"] == ("Locked: nothing moves away from safe; smu Compliance (smu.compliance_I) 100 µA → "
-                            "1 nA (safe state); vna Power (vna.power) -10 dBm → -90 dBm (safe state); held where they "
-                            "are, nothing on them moves until you unlock: stage")
+    assert out["toast"] == "Locked: nothing moves away from safe. Details ›"
+    assert out["details"] == ("smu Compliance (smu.compliance_I) 100 µA → 1 nA (safe state)\nvna Power (vna.power) -10 "
+                              "dBm → -90 dBm (safe state)\nheld where they are, nothing on them moves until you unlock: "
+                              "stage")
     assert out["other"] == "lockin.X and smu Voltage (smu.V) 1 V → 0 V, 2 s; e.g. 1.5 V"   # one the panel doesn't show stays
-    # Bring to safe's and Unlock's too, and every other toast of Kelvin's lines (the restart card's, Set them back's)
-    assert JS.count("peopleText(r.lines.join") == JS.count("r.lines.join") >= 3
+    # Bring to safe's and Unlock's too (toastAccount), and every other toast of Kelvin's lines (Set them back's)
+    assert JS.count("peopleText(r.lines.join") == JS.count("r.lines.join") >= 1
+    assert "const all = (lines || []).map((l) => peopleText(String(l)));" in JS and JS.count("toastAccount(") >= 5
 
 
 def test_w7_the_lab_header_counts_drives_away_from_safe_not_active():

@@ -97,7 +97,8 @@ def test_the_portal_puts_in_the_labels_words_decides_and_nothing_more(tmp_path):
                 + _scope(code, {"S": "S", "PANEL": "PANEL"}, ["peopleText"])
                 + "console.log(JSON.stringify(%s.map((t) => k.peopleText(t))));" % json.dumps(texts))
     assert out == [words.people(t, LABELS) for t in texts]
-    for use in ('toast("Locked: nothing moves away from safe; " + peopleText(r.lines.join("; ")))',
+    for use in ('toastAccount("Locked: nothing moves away from safe.", r.lines);',   # its lines through peopleText
+                "const all = (lines || []).map((l) => peopleText(String(l)));",
                 "h(\"span\", {}, who + peopleText(m[2]))", '$("ed-msg").textContent = peopleText(edPlain(text));',
                 "\n      : peopleText(i, seen)));"):   # every card, in English or the reader's language
         assert use in JS, use
@@ -393,7 +394,7 @@ def test_the_restart_cards_bring_to_safe_is_one_line_and_its_text_is_said_in_lab
     assert lines[0].endswith("a person (portal): Bring the outputs to safe, after the restart: " + "; ".join(steps))
     assert not any("(safe state)" in x for x in lines[1:]) and "incident" not in lines[0], lines
     card = _between(JS, "  function incidentCard(i) {", "  const hhmm = ")
-    assert "toast(peopleText(r.lines.join(\"; \")))" in card and "h(\"span\", {}, peopleText(l, seen))" in card
+    assert 'toastAccount("Done.", r.lines)' in card and "h(\"span\", {}, peopleText(l, seen))" in card
     for said in ('toast(peopleText(r.message || "Stopped."))', "toast(peopleText(r.said))",
                  'toast(peopleText(r.watches.join(" ")))'):
         assert said in JS, said
