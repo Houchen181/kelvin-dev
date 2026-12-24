@@ -529,7 +529,7 @@ def test_okafors_curvature_against_a_files_clock_is_never_a_headline(rt, tmp_pat
     # against the clock is left to keep out of the headline; one that is is kept out
     assert not any(" vs time (" in title and ("(linear)" in title or "(quadratic)" in title) and not t.excluded
                    for title, t in told.items()), told
-    assert any(re.search(r"\.r vs (?!time )\S+ \(", title) for title in told), told
+    assert any(re.search(r"(?:^|\.)r vs (?!time )\S+ \(", title) for title in told), told   # r or file.r
     from labharness.reports.pdf import key_numbers
     head = key_numbers([part])
     assert all("/s²" not in v and "/s" not in v for v, _ in head), head

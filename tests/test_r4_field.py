@@ -518,9 +518,9 @@ def test_several_runs_and_several_columns_are_averaged_as_repeats_in_one_unit(rt
     (tmp_path / "pp.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     out = rt.import_data(str(tmp_path / "pp.csv"))
     run = re.search(r" as run (\S+): ", out).group(1)
-    cols = "pp.x_scan1, pp.x_scan2, pp.x_scan3"
+    cols = "x_scan1, x_scan2, x_scan3"
     _, text = datatools.fit_run(rt, run, "exponential", x="delay", y=cols, average=True, x_range=[1, 60], keep=False)
-    assert "averaged: %s, 3 columns together" % run in text and "pp.x_scan2 of %s converted from µV to V" % run in text
+    assert "averaged: %s, 3 columns together" % run in text and "x_scan2 of %s converted from µV to V" % run in text
     tau = float(re.search(r"tau = ([\d.]+) ± ([\d.]+) ps", text).group(1))
     assert abs(tau - 23.5) < 1.5, text
     first = repeated(rt)

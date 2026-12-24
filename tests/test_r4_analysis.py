@@ -202,10 +202,11 @@ def test_ngozi_an_imported_r_of_t_is_told_against_its_temperature_and_fit_run_de
     a = rundata.load(rt._run_dir(run_id)).analysis
     head = assessment(out)
     assert "relaxes" not in out and "τ" not in head and "/s" not in head, out
-    r = next(s for s in a["series"] if s["y"].endswith(".r"))
-    assert r["x"].endswith(".temperature") and a["recipe"] == "rt", (r["x"], a["recipe"])
+    # a one-file import's columns have short names since 0.3.62 (r, not file.r): either is the file's
+    r = next(s for s in a["series"] if s["y"].split(".")[-1] == "r")
+    assert r["x"].split(".")[-1] == "temperature" and a["recipe"] == "rt", (r["x"], a["recipe"])
     _, text = datatools.fit_run(rt, run_id, "quadratic", keep=False)
-    assert re.search(r"\.r vs \S+\.temperature", text) and "kK" not in text, text
+    assert re.search(r"(?<![\w.])(\S+\.)?r vs (\S+\.)?temperature", text) and "kK" not in text, text
 
 # ------------------------------------------------------------------ Priya: a resonator, its averaging, its trend
 

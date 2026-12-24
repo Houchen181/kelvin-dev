@@ -456,7 +456,7 @@ def test_f105_what_is_next_and_the_scan_report_follow_the_fits_kept_and_a_flag(t
     rt = lab(tmp_path)
     run = imported(rt, tmp_path)
     assert "fit_run" in R.of_run(rt._run_dir(run), rt.lab).next   # an import: fit it
-    datatools.fit_run(rt, run, "exponential", x="delay_ps", y="pp_sampleb.longname_scan1", name="decay")
+    datatools.fit_run(rt, run, "exponential", x="delay_ps", y="longname_scan1", name="decay")
     res = R.of_run(rt._run_dir(run), rt.lab)
     assert "fit_run" not in res.next and "“decay”" in res.next, res.next
     text = "\n".join(pdf_pages(report_of(rt, rt.make_report(runs=[run], title="pp"))))
@@ -482,11 +482,11 @@ def test_f067_a_long_expression_label_never_runs_off_its_plot(tmp_path):
     from labharness import datatools
     rt = lab(tmp_path)
     run = imported(rt, tmp_path)
-    expr = "(pp_sampleb.longname_scan1 + pp_sampleb.longname_scan2 + pp_sampleb.longname_scan3) / 3 * 1000000"
+    expr = "(longname_scan1 + longname_scan2 + longname_scan3) / 3 * 1000000"
     datatools.fit_run(rt, run, "exponential", x="delay_ps", y=expr, name="avg_exp", assume_unit=True)
     pages = pdf_pages(rt._run_dir(run) / "report.pdf")
     text = "\n".join(pages)
-    assert "\ny (" in text and "y: (pp_sampleb.longname_scan1" in text, text[:3000]
+    assert "\ny (" in text and "y: (longname_scan1" in text, text[:3000]
     assert expr not in text.split("\n"), "the expression drawn whole on one axis"
 
 
@@ -545,7 +545,7 @@ def test_f035_a_kept_fit_is_drawn_in_a_colour_its_curves_have_not(tmp_path):
     from labharness.reports.chart import FIT
     rt = lab(tmp_path)
     run = imported(rt, tmp_path)
-    datatools.fit_run(rt, run, "exponential", x="delay_ps", y="pp_sampleb.longname_scan1", name="decay")
+    datatools.fit_run(rt, run, "exponential", x="delay_ps", y="longname_scan1", name="decay")
     drawn = []
     real = plotting.layout
 
@@ -554,9 +554,9 @@ def test_f035_a_kept_fit_is_drawn_in_a_colour_its_curves_have_not(tmp_path):
         return real(fig)
     plotting.layout = spy
     try:
-        datatools.plot_runs(rt, [{"run": run, "x": "delay_ps", "y": "pp_sampleb.longname_scan1", "label": "scan 1",
+        datatools.plot_runs(rt, [{"run": run, "x": "delay_ps", "y": "longname_scan1", "label": "scan 1",
                                   "style": "points", "fit": "decay"},
-                                 {"run": run, "x": "delay_ps", "y": "pp_sampleb.longname_scan2", "label": "scan 2",
+                                 {"run": run, "x": "delay_ps", "y": "longname_scan2", "label": "scan 2",
                                   "style": "points"}])
     finally:
         plotting.layout = real
@@ -956,7 +956,7 @@ def test_review_the_portal_says_whats_next_as_the_run_stands(tmp_path):
     from labharness.web.store import ChatStore
     rt = lab(tmp_path)
     run = imported(rt, tmp_path)
-    datatools.fit_run(rt, run, "exponential", x="delay_ps", y="pp_sampleb.longname_scan1", name="decay")
+    datatools.fit_run(rt, run, "exponential", x="delay_ps", y="longname_scan1", name="decay")
     settings = Settings(tmp_path / "settings.json")
     client = TestClient(create_app(rt, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"]))
     said = client.get("/api/runs/" + run, headers={"X-Kelvin-Token": settings.access_key}).json()["analysis"]["next"]
