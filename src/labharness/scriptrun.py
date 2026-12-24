@@ -1879,7 +1879,9 @@ def _read_experiment(lab: Any, found: Found, source: str, action: str) -> None:
         if values is None:
             # "the script", never "the experiment": that is a kept VI translation (Alex, F245)
             found.open.setdefault(key, "set from values the script works out as it runs")
-            continue
+            values = used.known(key)   # and what its code sets written out, beside them (W047: a literal 6 V)
+            if not values:
+                continue
         found.drives.setdefault(key, [])
         for v in values:
             try:
@@ -1978,11 +1980,17 @@ class Prepared:
             # the range its own settings give (VMAX = 2.0  # top of the sweep, V): the whole limits only when none
             # does. A read that can't tell once asked for -15 … 15 V of a 0 … 2 V sweep, and a hidden 12 V went
             # unasked under it (Alex, 2026-12-23)
+            # the values its code does set, written out, said first: a card said only "1 nA … 100 µA, anywhere within
+            # its limits" of a compliance the script sets to 1 µA (Alex, F038), and "0 … 1 V, by its setting VMAX"
+            # of a script whose own line set 6 V (Alex, W047)
+            known = [v for v in self.found.drives.get(key, []) if spec.numeric and _number(v)
+                     and spec.distance(v) > 0]   # a level, not the way back to safe
+            sets = "its code sets %s; " % ", ".join(spec.show(v) for v in sorted(set(known))[:4]) if known else ""
             told = suggested_range(lab, self, key) if spec.numeric else None
-            if told is not None:
+            if told is not None:   # (its range covers what its code sets: suggested_range takes found.drives)
                 values[key] = told[0]
-                whole[key] = "by its %s, as Kelvin's read of its code can't tell its values; more asks again" \
-                             % told[1]
+                whole[key] = "%sby its %s, as Kelvin's read of its code can't tell its values; more asks again" % (
+                    sets + "the rest " if sets else "", told[1])
                 continue
             every = _all_values(spec, inst)
             if every is None:
@@ -1990,11 +1998,6 @@ class Prepared:
                              % (key, why))
                 continue
             values[key] = every
-            # the values its code does set, said first: a card said only "1 nA … 100 µA, anywhere within its limits"
-            # of a compliance the script sets to 1 µA, and then "set to 1 nA by the run" (Alex, F038)
-            known = [v for v in self.found.drives.get(key, []) if spec.numeric and _number(v)
-                     and spec.distance(v) > 0]   # a level, not the way back to safe
-            sets = "its code sets %s; " % ", ".join(spec.show(v) for v in sorted(set(known))[:4]) if known else ""
             whole[key] = (sets + ("anywhere within its limits besides" if sets else "anywhere within its limits") +
                           ", since it is %s and no setting of the script gives its range (drives narrows it)"
                           if spec.numeric else "since it is %s") % why
