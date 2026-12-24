@@ -881,6 +881,24 @@ def test_a_ramp_rate_refusal_gives_the_fix_this_instrument_has(tmp_path):
     assert "set tc.ramp_rate (K/min) in setup: instead" in said and "no rate setting" not in said
 
 
+def test_a_ramp_rate_refusal_never_says_a_set_point_that_jumps_ramps_at_its_own_pace():
+    """0.3.63's review: a rate on mw.frequency's ramp was refused with "so it ramps at its own pace: leave rate: out,
+    and the run measures at every interval on the way". A microwave source goes straight to each frequency (its
+    card's ramp: none), so that advice measures nothing. Its own pace only for one its card says ramps by itself."""
+    from labharness import load_plan
+    from labharness.engine import RunEngine
+    from labharness.gate import SafetyGate
+    lab = build_virtual_lab(seed=1)
+    assert lab.instruments["mw"].card.params["frequency"].ramp != "instrument"
+    engine = RunEngine(SafetyGate(lab, ScriptedApprover([])))
+    said = " ".join(engine.validate(load_plan(
+        "plan: mw_ramp\nsweep: {mw.frequency: {ramp: [{to: 2.9e9, rate: 1e6}], every: 1}}\nmeasure: [lockin.X]\n")))
+    assert "mw.frequency goes straight to each value it is set to" in said and "step it with {from, to, step}" in said
+    assert "its own pace" not in said and "leave rate: out" not in said
+    said = " ".join(engine.validate(load_plan(RT_RAMP)))
+    assert "so it ramps at its own pace: leave rate: out" in said                # tc's set point does
+
+
 def test_validate_plan_leads_with_its_verdict(tmp_path):
     """Wei (F237): validate_plan began "ok: RT_fields, 57 points, ..." for a plan it then said would be refused."""
     rt = runtime(tmp_path)
