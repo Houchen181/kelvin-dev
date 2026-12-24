@@ -842,12 +842,9 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
             yn = yn + "_2"
         m, result, notes = _fit_points(rt, ask, None, None, None, pts, xn, yn)
         lines = fitting.fit_text(result, "%s vs %s" % (yn, xn)) + ["note: " + n for n in notes]
-        if rt is None or keep is False:   # (no lab: a fit worked out only)
-            pass
-        elif keep is None and result.get("failed"):
-            lines.append("not kept: the fit failed (keep: true keeps it anyway, marked failed)")
-        else:
-            lines.append(_keep_values(rt, m, result, name, ask, pts, xn, yn, from_runs))
+        if rt is not None and keep is not False:   # (no lab: a fit worked out only)
+            why = _not_kept(result, keep)
+            lines.append("not kept: " + why if why else _keep_values(rt, m, result, name, ask, pts, xn, yn, from_runs))
         return _fit_picture(m, result, xn, yn, "", lines), "\n".join(lines)
     if each_row and row is not None:
         raise ToolError("each_row fits every row: leave row out (where picks some)")
@@ -863,15 +860,25 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
     m, result, notes = _fit_points(rt, ask, src, picked, piece, pts, xn, yn)
     notes = picked.notes + notes
     lines = ["%s:" % src.run_id] + fitting.fit_text(result, "%s vs %s" % (yn, xn)) + ["note: " + n for n in notes]
-    if keep is None and result.get("failed"):
-        lines.append("not kept: the fit failed (keep: true keeps it anyway, marked failed)")
-    elif keep is None and (result.get("p_flat") or 0.0) > fitting.SIGNIFICANT:
-        # a fit no better than a flat line is no result for the run's report (a Lorentzian on one noise spike, 'Q =
-        # 2.4e5', was kept and shown there: Priya, F061)
-        lines.append("not kept: it is not significant (keep: true keeps it anyway)")
-    elif keep or keep is None:
-        lines.append(_keep_fit(rt, src, m, result, name, _spec(ask, picked, pts, notes)))
+    if keep is not False:
+        why = _not_kept(result, keep)
+        lines.append("not kept: " + why if why else _keep_fit(rt, src, m, result, name, _spec(ask, picked, pts, notes)))
     return _fit_picture(m, result, xn, yn, src.run_id, lines), "\n".join(lines)
+
+
+def _not_kept(result: Dict[str, Any], keep: Optional[bool]) -> str:
+    """Why fit_run keeps no fit ("" when it keeps it), keep being None (fit_run's default) or True: by default one
+    that failed, or is no better than a flat line, is no result for the run's report (a Lorentzian on one noise spike,
+    'Q = 2.4e5', was kept and shown there: Priya, F061); keep: true keeps any, a failed one marked failed. One rule
+    for a run's fit, each row's and values given: each_row kept every row's that didn't fail (review of 0.3.63)."""
+    from . import fitting
+    if keep:
+        return ""
+    if result.get("failed"):
+        return "the fit failed (keep: true keeps it anyway, marked failed)"
+    if (result.get("p_flat") or 0.0) > fitting.SIGNIFICANT:
+        return "it is not significant (keep: true keeps it anyway)"
+    return ""
 
 
 def _keep_values(rt: Any, m: Any, result: Dict[str, Any], name: str, ask: _Ask, pts: _Points, xn: str, yn: str,
@@ -879,24 +886,32 @@ def _keep_values(rt: Any, m: Any, result: Dict[str, Any], name: str, ask: _Ask, 
     """A fit of numbers given (x_values, y_values) kept: the numbers as a run of their own, marked computed (from the
     runs named, simulated if any is: LabRuntime.values_run), and the fit in its derived.h5, so its report shows it,
     find_runs finds it and a notebook entry citing [run:<id>] checks its numbers against it. A scaling fit across
-    slices was kept nowhere, and the notebook's check rejected the thesis numbers (Prof. Haines, Y086, F141)."""
+    slices was kept nowhere, and the notebook's check rejected the thesis numbers (Prof. Haines, Y086, F141). The
+    same values under the same name are the run kept before (values_run), its fit of the name replaced."""
     runs = [str(r).strip() for r in (from_runs if isinstance(from_runs, (list, tuple)) else
                                      str(from_runs or "").split(",")) if str(r).strip()]
     sig = pts.sig if getattr(pts.sig, "ndim", 0) == 1 else None   # one sigma for each point: kept beside them
     try:
-        run_id = rt.values_run(name or "%s_vs_%s" % (yn, xn), xn, pts.xu or "", list(map(float, pts.x)), yn,
-                               pts.yu or "", list(map(float, pts.y)), None if sig is None else list(map(float, sig)),
-                               runs)
+        made = rt.values_run(name or "%s_vs_%s" % (yn, xn), xn, pts.xu or "", list(map(float, pts.x)), yn,
+                             pts.yu or "", list(map(float, pts.y)), None if sig is None else list(map(float, sig)),
+                             runs)
     except (KeyError, ValueError, OSError) as e:
         return "not kept: %s" % (e.args[0] if e.args else e)
+    run_id = made["run"]
     src = Source(rt, run_id)
     spec = {"model": ask.model, "x": xn, "y": yn, "sigma": ask.sigma if isinstance(ask.sigma, (int, float)) else
             ("sigma" if sig is not None else None), "start": ask.start, "fix": ask.fix, "bounds": ask.bounds,
             "x_range": list(ask.x_range) if ask.x_range else None, "x_unit": ask.x_unit, "y_unit": ask.y_unit,
             "x_factor": 1.0, "y_factor": 1.0, "values": True, "from_runs": runs or None}
-    kept = _keep_fit(rt, src, m, result, name, spec)
-    return "the values kept as run %s (computed%s: cite it as [run:%s]); its fit %s" % (
-        run_id, " from %s" % ", ".join(runs) if runs else ", from values given", run_id, kept)
+    # (other values are a run of their own: the same name replaces a fit of these)
+    kept = _keep_fit(rt, src, m, result, name, spec).replace("with the same name replaces it",
+                                                             "with the same name and values replaces it", 1)
+    others = made.get("others") or []
+    return "the values %s run %s (computed%s: cite it as [run:%s]%s); its fit %s" % (
+        "are those of" if made.get("again") else "kept as", run_id,
+        " from %s" % ", ".join(runs) if runs else ", from values given", run_id,
+        "; %s of this name hold%s other values" % (", ".join(others), "s" if len(others) == 1 else "")
+        if others else "", kept)
 
 
 def _spec(ask: _Ask, picked: Picked, pts: _Points, notes: List[str]) -> Dict[str, Any]:
@@ -1272,10 +1287,12 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
     lines += ["note: " + n for n in said]
     if keep is False:
         return picture, "\n".join(lines)
-    kept, failed = [], 0
+    kept: List[str] = []
+    left: Dict[str, int] = {}   # the rows' fits not kept, by why (_not_kept: as a run's fit alone)
     for piece, pts, m, result in done:
-        if result.get("failed") and not keep:
-            failed += 1
+        if _not_kept(result, keep):
+            why = "failed" if result.get("failed") else "not significant"
+            left[why] = left.get(why, 0) + 1
             continue
         label = piece.label or ("row %d" % piece.row if piece.row is not None else "")
         said_one = _keep_fit(rt, src, m, result, "%s @ %s" % (base, label) if label else base,
@@ -1285,14 +1302,22 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
         else:
             lines.append(said_one)
             break
+    unkept = ", ".join("%d %s" % (n, why) for why, n in left.items())
+    if unkept:
+        unkept = "%s, not kept (keep: true keeps them%s)" % (unkept, ", a failed one marked failed"
+                                                              if "failed" in left else "")
     if kept:
         lines.append("kept %d fit%s in %s as /fits/%s @ <row> (one per row)%s" % (
             len(kept), "" if len(kept) == 1 else "s", src.folder / rundata.DERIVED, base,
-            "; %d failed, not kept (keep: true keeps them, marked failed)" % failed if failed else ""))
-    if tls is not None and kept and (keep or not tls.get("failed")):
-        lines.append(_keep_fit(rt, src, fitting.MODELS["tls"](), tls, "%s Qi vs n" % base, {
-            "model": "tls", "x": fitting.PHOTONS, "y": "Qi", "from": "%s @ <row>" % base,
-            "fix": {g["name"]: g["value"] for g in tls.get("given") or []} or None}, report=False))
+            "; " + unkept if unkept else ""))
+    elif unkept:
+        lines.append("no row's fit kept: " + unkept)
+    if tls is not None and kept:
+        why = _not_kept(tls, keep)
+        lines.append("the tls fit of Qi against n not kept: " + why if why else _keep_fit(
+            rt, src, fitting.MODELS["tls"](), tls, "%s Qi vs n" % base, {
+                "model": "tls", "x": fitting.PHOTONS, "y": "Qi", "from": "%s @ <row>" % base,
+                "fix": {g["name"]: g["value"] for g in tls.get("given") or []} or None}, report=False))
     if kept:
         lines.append(_report_again(rt, src.run_id).lstrip("; ") or "")
     return picture, "\n".join(line for line in lines if line)
@@ -1317,10 +1342,11 @@ def _row_trend(src: Source, picked: Picked, ask: _Ask, done: List[Tuple[Piece, _
     """The rows' results against what sets them apart: (x, y, y's errors, x's name, x's unit, y's name) or None, and
     the tls fit of Qi against the photon number (or None), given the rows' resonance (their median fr, in Hz) and what
     tls_known gives (T). A resonator's Qi (else Ql) against its photon number (else the power); another model's first
-    result against the row's swept setting. Failed rows are left out."""
+    result against the row's swept setting. Rows whose fit failed or is no better than a flat line are left out, as
+    they are from what is kept (_not_kept): a row of noise is no point of a trend."""
     from . import fitting
     np = _np()
-    good = [(p, pts, m, r) for p, pts, m, r in done if not r.get("failed")]
+    good = [(p, pts, m, r) for p, pts, m, r in done if not _not_kept(r, None)]
     if len(good) < 2:
         return None, None
 

@@ -1448,7 +1448,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "fitted with their standard error as sigma; an average of several runs is not kept (a kept fit is one run's). "
         "x_values and y_values: numbers you give instead of a run's (Hc2 against T from several runs), named by x and "
         "y; they are kept with their fit as a run of their own, marked computed from from_runs (the runs they came "
-        "from), which reports and notebook entries cite as [run:<id>]. x_unit, "
+        "from), which reports and notebook entries cite as [run:<id>]; the same values and name again are that run, "
+        "its fit replaced. x_unit, "
         "y_unit: their units; for a run's columns, the units to fit them in (converted: mT asked as T is divided by "
         "1000; an expression has the unit its columns give it, (a + b) / 2 of V columns in V, and a number may carry "
         "its own: vxy / unit(100, 'uA') is in kΩ); a unit Kelvin can't "
@@ -1456,8 +1457,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "unless assume_unit: true takes the values in it as they are; a fit of y whose unit can't be told gives its "
         "parameters no unit. where on a trace picks its row. A resonance "
         "recorded in dB is fitted on linear power. A fit that finds nothing a flat line doesn't says 'not "
-        "significant'; one that failed (no convergence, parameters the data can't fix) says FAILED and is kept only "
-        "with keep: true, marked failed. name: what to keep it as; keep: false only looks."
+        "significant'; one that failed (no convergence, parameters the data can't fix) says FAILED; either is kept "
+        "only with keep: true (a failed one marked failed), each row's alike. name: what to keep it as; keep: false "
+        "only looks."
         % ", ".join(fitting.MODELS)))
     def fit_run(model: str, run_id: str = "last", x: str = "", y: str = "", where: str = "",
                 sigma: Optional[Union[float, str]] = None, start: Optional[Dict[str, float]] = None,

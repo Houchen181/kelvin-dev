@@ -451,6 +451,47 @@ def test_y086_f141_haines_a_scaling_fit_of_values_given_is_kept_and_the_notebook
     assert run in rt.find_runs(text="Rpeak_vs_T")
 
 
+def test_models_tried_on_one_set_of_values_under_one_name_keep_one_run(rt):
+    """The review of 0.3.63: four fits of the same values named Rpeak_vs_T made four runs, each reply saying the same
+    name replaced the fit. The same values under the same name are the run kept before; other values a run of their
+    own, said."""
+    given = dict(x="T", y="R_peak", x_values=[2, 4, 6, 8, 10], y_values=[10.1, 10.3, 10.5, 10.68, 10.9], x_unit="K",
+                 y_unit="kOhm", name="Rpeak_vs_T")
+    made = set()
+    for model in ("linear", "quadratic", "linear", "a + b*x"):
+        _, text = datatools.fit_run(rt, "", model, **given)
+        made.add(re.search(r"cite it as \[run:(\S+)\]", text).group(1))
+        assert "fit_run again with the same name and values replaces it" in text, text
+    assert len(made) == 1, made
+    run = made.pop()
+    assert len(re.findall(r"^\S+-Rpeak_vs_T", rt.find_runs(text="Rpeak_vs_T"), re.M)) == 1
+    _, text = datatools.fit_run(rt, "", "linear", **dict(given, y_values=[10.0, 10.2, 10.4, 10.6, 10.8]))
+    assert "cite it as [run:%s]" % run not in text and "%s of this name holds other values" % run in text, text
+
+
+def test_f061_each_row_and_values_keep_a_fit_by_one_rule(rt, tmp_path):
+    """The review of 0.3.63: F061's rule (a fit no better than a flat line is not kept, nor shown in the report,
+    unless keep: true) held for one run's fit alone: each_row kept a row of noise's 'fit' and drew it in report.pdf,
+    which the same row fitted alone didn't keep."""
+    rng = np.random.default_rng(7)
+    f = np.linspace(3.995e9, 4.005e9, 201)
+    rows = ["P (dBm),f (Hz),S (V)"]
+    for p, depth in ((-70, 0.0), (-50, 0.6), (-30, 0.6)):
+        y = 1.0 - depth / (1 + ((f - 4.0012e9) / 0.6e6) ** 2) + rng.normal(0, 0.03, f.size)
+        rows += ["%g,%.1f,%.6f" % (p, a, b) for a, b in zip(f, y)]
+    (tmp_path / "sweep.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    run, _ = imported(rt, tmp_path / "sweep.csv")
+    _, text = datatools.fit_run(rt, run, "lorentzian", x="f", y="s", each_row=True)
+    assert "p = -70 dBm: not significant" in text, text
+    assert "kept 2 fits in" in text and "1 not significant, not kept (keep: true keeps them)" in text, text
+    assert "-70 dBm;" not in text.split("x0 against p:")[-1].split("\n")[0], text   # nor a point of the trend
+    from labharness import fitting
+    kept = [k["name"] for k in fitting.stored(rt._run_dir(run))]
+    assert len(kept) == 2 and not any("-70" in k for k in kept), kept
+    _, text = datatools.fit_run(rt, "", "linear", x_values=[1, 2, 3, 4], y_values=[5.0, 5.3, 4.8, 5.1])
+    assert "not kept: it is not significant" in text and "kept as run" not in text, text
+
+
 # ------------------------------------------------------------------ Touchstone and CSV (Y083, F077, Q210, F243, Q220)
 
 def test_y083_f077_aisha_s21_with_its_phase_exports_as_touchstone_and_csv_can_go_without_its_mark(rt):

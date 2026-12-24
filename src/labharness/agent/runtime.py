@@ -5184,15 +5184,35 @@ class LabRuntime:
                 "measured by Kelvin; the code is kept beside it (%s)" % where)
 
     def values_run(self, name: str, xn: str, xu: str, xs: List[float], yn: str, yu: str, ys: List[float],
-                   sigma: Optional[List[float]], from_runs: Sequence[str]) -> str:
+                   sigma: Optional[List[float]], from_runs: Sequence[str]) -> Dict[str, Any]:
         """Numbers given to fit_run (x_values, y_values: a result of each of several runs, as a scaling across
         slices) kept as a run of their own, for their fit to be kept with (datatools._keep_values): marked computed,
         never measured (its lab, its record's computed: by fit_run, from the runs named), simulated when any of
-        those runs is, and filed with this chat's runs. Returns its id. KeyError: a run named that isn't here."""
+        those runs is, and filed with this chat's runs. The same values under the same name are the run kept before,
+        whose fit of that name a fit replaces: four models tried on one set of values made four runs of it, each
+        reply saying the same name replaced the fit (review of 0.3.63). {run: its id, again: whether it was kept
+        before, others: the runs of that name that hold other values}. KeyError: a run named that isn't here."""
         folders = {r: self._run_dir(r) for r in from_runs}   # KeyError, saying which: a run named must be one
         runs = sorted(d.name for d in folders.values())
         simulated = sorted(d.name for d in folders.values() if self._source_simulated(d))
         plan_name = re.sub(r"[^\w.-]+", "_", str(name or "values").strip())[:48] or "values"
+        # what the run holds, as a digest: the same digest under the same name is the same run
+        held = hashlib.sha256(json.dumps([xn, xu, xs, yn, yu, ys, sigma, runs]).encode("utf-8")).hexdigest()
+        others: List[str] = []
+        try:
+            named = self._fresh_catalog().find(plan=plan_name, limit=50, skip=self._hidden_runs())
+        except Exception:   # a convenience: a run of its own all the same
+            named = []
+        for r in sorted(named, key=lambda r: str(r.get("started") or "")):
+            if r.get("plan") != plan_name or r.get("lab") != FIT_COMPUTED:
+                continue
+            try:
+                kept = (rundata.meta(self._run_dir(r["run_id"])).get("computed") or {}).get("values_sha256")
+            except (KeyError, OSError, ValueError):
+                continue
+            if kept == held:
+                return {"run": r["run_id"], "again": True, "others": others}
+            others.append(r["run_id"])
 
         def make() -> str:
             rec = self.engine.store.create(plan_name, {"plan": plan_name, "values": "given to fit_run"}, "import",
@@ -5205,7 +5225,8 @@ class LabRuntime:
                 "; SIMULATED DATA: %s %s simulated, so these numbers are too" % (
                     ", ".join(simulated), "was" if len(simulated) == 1 else "were") if simulated else ""))
             rec.meta.update(lab=FIT_COMPUTED, simulated=bool(simulated), imported=["values given to fit_run"],
-                            computed={"by": "fit_run", "from_runs": runs, "code": [], "simulated_runs": simulated})
+                            computed={"by": "fit_run", "from_runs": runs, "code": [], "simulated_runs": simulated,
+                                      "values_sha256": held})
             measures = [{"key": yn, "unit": yu, "kind": "scalar"}]
             if sigma is not None:
                 measures.append({"key": "sigma", "unit": yu, "kind": "scalar"})
@@ -5225,7 +5246,8 @@ class LabRuntime:
             except Exception:
                 pass   # the catalog finds it at its next look
             return rec.run_id
-        return make()   # touches no instrument: never waits for the lab (a run that holds it may take days)
+        # touches no instrument: never waits for the lab (a run that holds it may take days)
+        return {"run": make(), "again": False, "others": others}
 
     @staticmethod
     def _source_simulated(folder: Any) -> bool:
