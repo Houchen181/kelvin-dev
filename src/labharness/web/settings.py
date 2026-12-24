@@ -788,6 +788,8 @@ class Settings:
                        and isinstance(c[2], plain)]
             if changed:
                 kept["changed"] = changed
+            if hands.get("account"):   # who locked it, signed in: they unlock it themselves after a restart too
+                kept["account"] = str(hands["account"])
             self._lab["hands_on"] = kept
         else:
             self._lab.pop("hands_on", None)

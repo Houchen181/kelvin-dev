@@ -78,8 +78,10 @@ def hands_held(hands: Dict[str, Any]) -> str:
     sample (since 10:17)". A refusal read "human (portal) has hands on the sample (since 2026-12-23T10:17:07)" (Jordan,
     F030)."""
     by = hands.get("by")
-    return "%s has hands on the sample (since %s)" % (who(by) if by else "someone",
-                                                      clock(hands.get("since")) if hands.get("since") else "now")
+    said = who(by) if by else "someone"
+    if hands.get("account"):   # signed in: by name, as who may unlock it is (runtime.unlock_said)
+        said = "%s%s" % (hands["account"], said[len("a person"):] if said.startswith("a person") else "")
+    return "%s has hands on the sample (since %s)" % (said, clock(hands.get("since")) if hands.get("since") else "now")
 
 
 def span(values: Sequence[Any], failing: Sequence[int], show: Callable[[Any], str], name: str = "") -> str:

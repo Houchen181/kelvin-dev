@@ -63,7 +63,7 @@ def checklist(runtime: Any, settings: Any, home: Any) -> List[Dict[str, Any]]:
     owner = getattr(runtime, "owner", None)
     pin = bool(owner is not None and owner.is_set)
     item("pin", "Lab owner's PIN", pin,
-         "Set: limits, auto mode and unlocking Hands on the sample need it." if pin else
+         "Set: limits, auto mode and unlocking another person's Hands on the sample need it." if pin else
          "Not set: anyone at this computer can widen limits or switch on auto mode. Settings → Instruments → Lab "
          "owner's PIN.", "pin")
 
