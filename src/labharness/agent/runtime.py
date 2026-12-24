@@ -274,19 +274,24 @@ NUMBERS_ROWS = 2000   # a cited run's points a notebook entry's numbers are chec
 # what the digest says bore on safety and approvals: auto mode, refusals, stops, hands on, Bring to safe, alarms,
 # protection; and a command refused (an interlock, a limit) or declined, which is a "command" like any other
 DIGEST_SAFETY = {"approval_mode", "run_refused", "run_declined", "stop", "hands_on", "hands_off", "bring_to_safe",
-                 "alarm", "trip", "protection", "mount", "unmount", "incident", "idle_off", "queue_declined"}
+                 "alarm", "alarm_again", "trip", "protection", "mount", "unmount", "incident", "incident_safe",
+                 "cut_short", "idle_off", "queue_declined"}
 DIGEST_COMMANDS = ("refused", "declined")
 DIGEST_LINES = 12      # the safety events the digest shows, the latest; the rest counted
 DIGEST_VITAL = 40      # trips, alarms, refusals, stops: the digest shows every one up to this, then the first and last
-# the safety events the digest never cuts for routine ones: what tripped, alarmed or was refused, a stop, hands on or
-# off, auto mode switched, Bring to safe, an incident (Sam's first trip of the day was cut: round 4)
-DIGEST_VITAL_TYPES = {"trip", "alarm", "run_refused", "stop", "hands_on", "hands_off", "approval_mode",
-                      "bring_to_safe", "incident"}
+# the safety events the digest never cuts for routine ones: what tripped, alarmed (again too: a second interlock break
+# within minutes reached nobody away from the lab) or was refused, a stop and what it left on, hands on or off, auto
+# mode switched, Bring to safe (after a restart too), an incident and the runs it cut short (Sam's first trip of the
+# day was cut: round 4)
+DIGEST_VITAL_TYPES = {"trip", "alarm", "alarm_again", "run_refused", "stop", "hands_on", "hands_off", "approval_mode",
+                      "bring_to_safe", "incident", "incident_safe", "cut_short"}
 
 
 def digest_vital(e: Dict[str, Any]) -> bool:
-    """A safety event the digest lists every one of (DIGEST_VITAL_TYPES), a command the gate refused too."""
-    return e.get("type") in DIGEST_VITAL_TYPES or (e.get("type") == "command" and e.get("action") == "refused")
+    """A safety event the digest lists every one of (DIGEST_VITAL_TYPES), a command the gate refused too, and what a
+    Stop left on (a Stop that left nothing on is routine)."""
+    return e.get("type") in DIGEST_VITAL_TYPES or (e.get("type") == "command" and e.get("action") == "refused") or \
+        (e.get("type") == "left_on" and bool(e.get("left")))
 DIGEST_APPROVALS = 8   # and the approvals beside them, the latest, in a window of their own (an alarm stays shown)
 DIGEST_WIDTH = 220     # characters of each line, cut at a word
 
@@ -4801,7 +4806,7 @@ class LabRuntime:
                 "; %d more" % (len(crossed) - 12) if len(crossed) > 12 else ""))
         events = [e for e in self.seen_events(self.gate.log.events()) if str(e.get("wall", "")) >= start]
         safety = [e for e in events if (e.get("type") in DIGEST_SAFETY or e.get("type") == "command" and
-                                        e.get("action") in DIGEST_COMMANDS)
+                                        e.get("action") in DIGEST_COMMANDS or digest_vital(e))
                   and not (e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
         approvals = [e for e in events if digest_approval(e)]
         if safety or approvals:

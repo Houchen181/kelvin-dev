@@ -727,6 +727,29 @@ def test_the_digests_safety_section_keeps_every_trip_refusal_and_stop_and_cuts_r
     assert "safety events between these" in safety
 
 
+def test_the_digest_lists_a_repeated_alarm_what_a_stop_left_on_and_a_restarts_bring_to_safe(tmp_path):
+    """Review: the gate log's other safety events never reached the digest: an alarm again (a second interlock break
+    within minutes), what a Stop left on, Bring to safe after a restart and the runs a restart cut short. Each is
+    listed among the vital ones, never cut for routine declines; a Stop that left nothing on is no safety event."""
+    rt = lab(tmp_path)
+    log = rt.gate.log
+    log.write("alarm", by="monitor", text="interlock: magnet.B needs tc.T_sample < 10")
+    log.write("alarm_again", by="monitor", alarm="a1", count=2, text="interlock: magnet.B needs tc.T_sample < 10")
+    log.write("left_on", by="kelvin", stopped_by="human", left=["laser.emission"])
+    log.write("left_on", by="kelvin", stopped_by="human", left=None)
+    log.write("incident_safe", by="human", steps=["laser.emission → off"])
+    log.write("cut_short", by="kelvin", run="20261223-101010-odmr_long")
+    for n in range(30):   # a day of routine declines after them
+        log.write("command", by="human", method="set", target="smu.V", action="declined", value=float(n),
+                  message="declined: smu.V stays %d V" % n)
+    safety = rt.digest("1d").split("- safety and approvals:")[1]
+    for said in ("ALARM again (2 times)", "after the stop: still on: laser.emission",
+                 "Bring the outputs to safe, after the restart: laser.emission → off",
+                 "after a restart: cut short 20261223-101010-odmr_long"):
+        assert said in safety, (said, safety)
+    assert "nothing left on" not in safety, safety
+
+
 def test_f146_y049_q136_sams_first_trip_stays_in_the_days_digest(tmp_path):
     """Sam (F146, Y049, Q136): digest(since=today) ended '… 23 safety events and 6 approvals before these'; the 19:39
     breakdown trip and the early refusals were among those cut."""
