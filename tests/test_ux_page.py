@@ -423,6 +423,7 @@ console.log(JSON.stringify(out));
                    [False, wait + "Run the queue: 1 scan, ~3 s"], [False, wait + "Run script iv_sweep?"],
                    [False, wait + "Run iv-scan, version 2?"], [True, ""], [True, ""]]   # SSH's and a board's: no scan
     made = (Path(labharness.__file__).parent / "agent" / "runtime.py").read_text(encoding="utf-8")
-    assert 'title = "Run the queue: %s%s"' in made and 'request.title = "Run %s, version %d%s?"' in made   # as made
+    # the queue's title, a foreseen stop at its end (0.3.63's runs: forecast.stop_title), starts as the page reads it
+    assert 'title = "Run the queue: %s%s%s"' in made and 'request.title = "Run %s, version %d%s?"' in made   # as made
     assert "scanWaits(s.pending.filter((p) => PANEL.loose.has(p.id)));" in JS     # the Lab panel's own, each poll
     assert '$("scan-wait-lab").addEventListener("click", () => paneShow("labpanel"));' in JS
