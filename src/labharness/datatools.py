@@ -1344,7 +1344,12 @@ _REPORTS = threading.Lock()   # a run's scan report, written again by one fit at
 def _report_again(rt: Any, run_id: str) -> str:
     """The run's result changed (a fit kept or accepted, its flag set, cleared or corrected): its record keeps the new
     one (derived.h5: result) whatever Kelvin does with reports, and its scan report is written again where Kelvin
-    keeps scan reports up to date. Never fails the fit or the note: they are kept whatever happens to the report."""
+    keeps scan reports up to date. Never fails the fit or the note: they are kept whatever happens to the report.
+    The catalog reads the run again at once: query_runs and find_runs said the result before an accept for 30 s."""
+    try:
+        rt.catalog.add(rt._run_dir(run_id))
+    except Exception:   # the catalog catches up at its next look at the run folders
+        pass
     if "scan" not in getattr(rt, "report_kinds", ()) or getattr(rt, "auto_report", "off") == "off":
         _keep_result(rt, run_id)
         return ""

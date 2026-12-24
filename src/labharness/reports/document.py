@@ -115,11 +115,18 @@ def _section(flow: "P.Flow", s: Section, title: str) -> None:
 
 
 def _compact_flow(doc: Document, tight: int, keep: int = 2) -> "P.Flow":
-    """keep: of the sections it can spare, 2 all of them, 1 without their drawings, 0 none."""
+    """keep: of the sections it can spare, 2 all of them, 1 without their drawings, 0 none, 3 all of them whole on a
+    page of their own after the one-pager."""
     flow = P.Flow(doc.title, _foot(doc), tight)
     _head(flow, doc)
     shown = [s if not s.spare or keep > 1 else replace(s, drawings=[]) for s in doc.sections if keep or not s.spare]
+    if keep == 3:   # the spared sections last, on their own page
+        shown = [s for s in shown if not s.spare] + [s for s in shown if s.spare]
+    paged = False
     for k, s in enumerate([s for s in shown if not s.is_empty]):
+        if keep == 3 and s.spare and not paged:
+            flow.new_page()
+            paged = True
         if k == 0 and (s.paras or s.charts):   # the result: what was found, then each plot with its numbers
             flow.h2(s.title, s.lead, keep=60)
             for j, p in enumerate(s.paras):
@@ -141,15 +148,17 @@ def _compact_flow(doc: Document, tight: int, keep: int = 2) -> "P.Flow":
 
 def _compact_pdf(doc: Document, path: Path) -> int:
     """The scan report: one page, smaller plots and type if it takes that to fit. What it can spare (Section.spare:
-    a pulse sequence's timing) never takes it onto a second page: its drawing only where the page has room for it
-    as it is, its words where smaller plots and type make room, else neither (review: a Rabi's and a pulsed ODMR's
-    ran to two pages, the drawing at 40 %)."""
-    tries = [(2, 0)] + [(keep, tight) for keep in (1, 0) for tight in (0, 1, 2)] \
-        if any(s.spare for s in doc.sections) else [(2, tight) for tight in (0, 1, 2)]
-    for keep, tight in tries:
-        flow = _compact_flow(doc, tight, keep)
-        if len(flow.pages) == 1:
-            break
+    a pulse sequence's timing) is on that page where it has room for it as it is; else the one page holds the rest and
+    the timing, words and drawing whole, has a page of its own after it (review: a Rabi's and a pulsed ODMR's ran to
+    two pages, the drawing at 40 %; Erik, round 4: the timing played was the first thing cut, and kept nowhere)."""
+    spare = any(s.spare for s in doc.sections)
+    flow = _compact_flow(doc, 0, 2)
+    if len(flow.pages) > 1:
+        for tight in (0, 1, 2):
+            rest = _compact_flow(doc, tight, 0)
+            if len(rest.pages) == 1 or tight == 2:
+                flow = _compact_flow(doc, tight, 3) if spare else rest
+                break
     return flow.finish(path, "%s: %s" % (KIND_LABEL.get(doc.kind, "Report"), doc.title))
 
 
@@ -243,7 +252,8 @@ def _compact_pptx(doc: Document, path: Path) -> int:
                                            [lab] + ([doc.note] if doc.note else []))]
     footer = doc.source or "%s  ·  %s" % (label, doc.title)
     kicker = doc.title
-    sub = X.measured(doc.measured)
+    held = next((b for b in doc.byline.split("  ·  ") if b.startswith("held ")), "")   # on every plot's slide
+    sub = "  ·  ".join(b for b in (X.measured(doc.measured), held) if b)
     rest = [sec for sec in sections if sec is not first]
     if len(rest) > 1 and not any(sec.charts or sec.tables or sec.code for sec in rest) and \
             sum(len(sec.facts) + len(sec.bullets) + len(sec.paras) for sec in rest) <= 10:   # one slide for the words
@@ -255,11 +265,12 @@ def _compact_pptx(doc: Document, path: Path) -> int:
             slides += _section_slides(X.Slide(), sec, 0, len(sections), footer, len(slides) + 1, kicker)
             continue
         tables = list(sec.tables)
+        caveats = [b.split(": ", 1)[-1] for b in sec.bullets]   # its issues, on its first plot's slide too
         for k, chart in enumerate(sec.charts):   # each plot with its result beside it (the academic skill's look)
             more = [[(chart.caption, {"color": MUTED, "size": 11})]] if chart.caption else []
             slides.append(X.plot_slide(chart, X.plot_title(chart), kicker, sub, footer, len(slides) + 1,
                                        chart.summary or (sec.paras[0] if k == 0 and sec.paras else ""),
-                                       X.matching(chart, tables), more=more))
+                                       X.matching(chart, tables), more=more, caveats=caveats if k == 0 else ()))
         for t in tables[:3]:
             sl = X.Slide()
             y = X._frame(sl, t.title or sec.title, sub, len(slides) + 1, footer, kicker)

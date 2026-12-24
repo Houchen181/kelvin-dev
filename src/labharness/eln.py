@@ -76,9 +76,10 @@ def _calibration_lines(home: Optional[Path], instruments: Iterable[str], started
 
 
 def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[str, Any], level: int = 2,
-                 calibration: Sequence[str] = ()) -> List[str]:
+                 calibration: Sequence[str] = (), timing: Sequence[Tuple[str, str]] = ()) -> List[str]:
     """One run's section. part: its report part (reports.model.RunPart); figures: (file, title, caption) of its
-    plots, as written; meta: its folder and lab; level: its heading's level."""
+    plots, as written; meta: its folder and lab; level: its heading's level; timing: (file, where) of the drawings of
+    the pulse sequence it played (_timing_figures)."""
     h = "#" * level
     out = ["%s %s, run %s" % (h, part.plan, part.run_id), ""]
     out += _table(["", ""], [r for r in (
@@ -89,10 +90,18 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
         ("Run folder", meta.get("folder") or "")) if r[1]])
     if part.notes:   # how people judged it afterwards: flags, tags, comments (annotate)
         out += ["", "%s# Notes on the run" % h, ""] + ["- %s" % n for n in part.notes]
-    did = [("Set first", part.setup), ("Swept", part.sweep), ("Measured", part.measured)]
+    from .reports.result import run_result   # the conditions it held, as its reports and slides state them
+    held = run_result(part).held
+    did = [("Held", [", ".join(held)] if held else []), ("Set first", part.setup),
+           ("Swept (planned)" if part.reached else "Swept", part.sweep), ("Reached", part.reached),
+           ("Measured", part.measured)]
     if any(v for _, v in did):
         out += ["", "%s# What it did" % h, ""]
         out += ["- %s: %s" % (k, "; ".join(v)) for k, v in did if v]
+    if getattr(part, "sequences", None) or part.timing:   # the pulse sequence it played, every edge, drawn (Erik)
+        out += ["", "%s# Timing" % h, ""] + _timing_lines(part)
+        for file, where in timing:
+            out += ["", "![The sequence as played%s](%s)" % (where.replace("]", ")"), file)]
     if part.conditions:
         out += ["", "%s# Conditions at the start" % h, ""]
         out += _table(["Instrument", "Values"], part.conditions)
@@ -112,8 +121,9 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
             out += [""] + (["**%s**" % t.title, ""] if t.title else []) + _table(t.header, t.rows)
         if part.assessment:
             out += ["", "**Assessment.** %s" % part.assessment]
-        if part.issues:
-            out += ["", "**Issues:**"] + ["- %s" % i for i in part.issues]
+        caveats = run_result(part).caveats   # as its reports carry them: never a ratio's raw parts' (Erik)
+        if caveats:
+            out += ["", "**Issues:**"] + ["- %s" % i for i in caveats]
         if part.next:
             out += ["", "**Next.** %s" % part.next]
     if part.events:
@@ -129,7 +139,7 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
 
 def markdown(report: Any, figures: Dict[str, List[Tuple[str, str, str]]], metas: Dict[str, Dict[str, Any]],
              calibration: Dict[str, List[str]], day_log: Sequence[str] = (), exported_by: str = "",
-             left: int = 0) -> str:
+             left: int = 0, timing: Optional[Dict[str, List[Tuple[str, str]]]] = None) -> str:
     """The record as one Markdown page: a run's, or several runs' (a day's) with that day's lab record. left: the
     runs of unshared work (another project's or chat's) it leaves out."""
     many = len(report.runs) > 1 or bool(day_log)
@@ -150,12 +160,46 @@ def markdown(report: Any, figures: Dict[str, List[Tuple[str, str, str]]], metas:
                         [(r.when, r.run_id, r.plan, r.status, r.points) for r in report.runs]) or ["No runs."]
     for part in report.runs:
         lines += [""] + run_markdown(part, figures.get(part.run_id, []), metas.get(part.run_id, {}),
-                                     3 if many else 2, calibration.get(part.run_id, []))
+                                     3 if many else 2, calibration.get(part.run_id, []),
+                                     (timing or {}).get(part.run_id, []))
     if day_log:
         lines += ["", "## The day's lab record", "", "Approvals, refusals, runs, stops, alarms and changes to the lab, "
                   "as Kelvin's record (events.jsonl) keeps them; every command is there too.", ""]
         lines += ["- %s" % line for line in day_log]
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _timing_lines(part: Any) -> List[str]:
+    """The pulse sequence a run played, at each end of a swept time: its times and period, and every edge."""
+    from . import pulses
+    from .reports.collect import timing_head
+    if not getattr(part, "sequences", None):   # its report's words, where its sequences couldn't be built again
+        return ["    %s" % line for line in part.timing]
+    gen = part.timing[0].split(":", 1)[0] if part.timing else "pulses"
+    out: List[str] = []
+    for at, seq in part.sequences:
+        try:
+            edges = pulses.describe(seq).split("\n")[1:]
+        except Exception:   # its times and period stand
+            edges = []
+        out += ["    %s" % line for line in timing_head(gen, seq, at) + edges] + [""]
+    return out[:-1]
+
+
+def _timing_figures(part: Any, folder: Path) -> List[Tuple[str, str]]:
+    """The drawings of the sequence a run played (pulses.png), at each end of a swept time, as PNG in figures/."""
+    from . import pulses
+    out = []
+    for n, (at, seq) in enumerate(getattr(part, "sequences", None) or [], 1):
+        try:
+            png = pulses.png(seq)
+        except Exception:   # a drawing that can't be made never loses the record: its words stay
+            continue
+        name = "%s-timing-%d.png" % (_safe_name(part.run_id), n)
+        (folder / "figures").mkdir(parents=True, exist_ok=True)
+        (folder / "figures" / name).write_bytes(png)
+        out.append(("figures/" + name, at))
+    return out
 
 
 def _figures(part: Any, folder: Path) -> List[Tuple[str, str, str]]:
@@ -255,20 +299,22 @@ def export(rt: Any, runs: Optional[List[str]] = None, day: str = "", last: int =
     folder.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(folder / "figures", ignore_errors=True)   # this record's figures only, never an earlier one's
     figures = {part.run_id: _figures(part, folder) for part in report.runs}
+    timing = {part.run_id: _timing_figures(part, folder) for part in report.runs}
     home = getattr(rt, "home", None)
     calibration = {}
     for part in report.runs:
         used = [n for n, _ in part.conditions]   # the instruments its start snapshot read
         calibration[part.run_id] = _calibration_lines(home, used, metas.get(part.run_id, {}).get("started", ""))
     log = _day_log(events, day, getattr(rt, "sample_event_line", event_line)) if day else []
-    text = markdown(report, figures, metas, calibration, log, exported_by=getattr(rt, "user", None) or by, left=left)
+    text = markdown(report, figures, metas, calibration, log, exported_by=getattr(rt, "user", None) or by, left=left,
+                    timing=timing)
     path = folder / (name + ".md")
     tmp = path.with_suffix(".md.tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
     rt.gate.log.write("eln_export", by=by, name=name, runs=len(ids), day=day or None)
     return {"path": str(path), "folder": str(folder), "name": name, "runs": len(ids),
-            "figures": sum(len(f) for f in figures.values()), "left": left}
+            "figures": sum(len(f) for f in figures.values()) + sum(len(t) for t in timing.values()), "left": left}
 
 
 def zipped(folder: Any) -> bytes:

@@ -382,7 +382,8 @@ def _kept(warnings=("the residuals run in long stretches above and below zero (r
 def test_a_kept_fits_warning_goes_with_its_numbers_and_it_leads_automatic_results():
     """The class: a kept fit's table carries its warnings right under its numbers (so report.pdf, the slides, the
     device and master reports, the ELN and the digest, which show its table or its headline, show them); its main
-    parameter (the mobility, from its derived values) heads before every automatic result, its warning beside it."""
+    parameter (the mobility, from its derived values) heads before every automatic result, its warning beside it,
+    unless it warns: then a clean automatic result heads first (0.3.63: Mei's and Priya's warned fits headed)."""
     from labharness.reports.collect import kept_table
     t = kept_table(_kept())
     names = [r[0] for r in t.rows]
@@ -390,8 +391,10 @@ def test_a_kept_fits_warning_goes_with_its_numbers_and_it_leads_automatic_result
     assert t.lead == "mobility" and t.kept == "graphene_2T"
     peak = Table(Q, [["center", "1.500 V"]], "R_xx vs smu.V (peak)")
     top = weighed([peak, t])
-    assert top[0][0].startswith("5590 ± 70") and top[0][1] == "mobility (the fit warns: the model misses part of " \
-                                                               "the shape)", top
+    assert top[0][1] == "center" and top[1][0].startswith("5590 ± 70") and \
+        top[1][1] == "mobility (the fit warns: the model misses part of the shape)", top
+    clean = kept_table(_kept(warnings=[]))
+    assert weighed([peak, clean])[0][0].startswith("5590 ± 70")   # one that doesn't warn leads, as before
     assert not_a_headline(kept_table(_kept(failed="the data can't tell mu from n0")))   # a failed fit heads nothing
     assert kept_table(_kept(model="exp_irf", derived=[], params=["y0", "A", "tau", "t0", "irf"], held=[],
                             values=[0, 1, 2.36e-11, 0, 1e-12], errors=[0, 0, 2e-13, 0, 0],
@@ -417,8 +420,10 @@ def test_meis_graphene_fit_warning_is_in_report_pdf_next_to_its_numbers(rt, tmp_
     assert "warning" in rows and rows.index("warning") < rows.index("points"), rows
     from labharness.reports.pdf import key_numbers
     head = key_numbers([part])
-    assert "the fit warns: the model misses part of the shape" in head[0][1], head   # a kept fit leads, warned
-    assert "the fit warns" in rt._cited_result({"run_id": run_id})   # the digest cites it as reports do
+    # a kept fit that warns follows the clean automatic result (0.3.63: Mei's PI would quote its ±), with its warning
+    assert "the fit warns" not in head[0][1] and any(
+        "the fit warns: the model misses part of the shape; its ± is statistical only" in w for _, w in head), head
+    assert rt._cited_result({"run_id": run_id}).split(", ")[0] in head[0][0] + " " + head[0][1]   # the digest alike
     from labharness import eln
     assert "misses part of the shape" in "\n".join(eln.run_markdown(part, [], {}))   # the ELN export's table too
 

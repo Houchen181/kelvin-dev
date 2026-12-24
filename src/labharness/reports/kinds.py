@@ -19,7 +19,7 @@ from ..agent.approval import actor_text
 from ..cards import num
 from . import numbers
 from .chart import Chart, Series, Table
-from .collect import planned_of, points_text
+from .collect import planned_of, points_text, reached, reached_units, setup_reached
 from .document import Document, Section
 from .model import RunPart
 from .result import Finding, RunResult, build, measurement, of_run, run_result
@@ -103,7 +103,8 @@ class Digest:
     next: str
     issues: List[str] = field(default_factory=list)
     results: List[Dict[str, Any]] = field(default_factory=list)       # y, group, name, value, num, err, unit
-    ranges: Dict[str, Tuple[float, float]] = field(default_factory=dict)
+    ranges: Dict[str, Tuple[float, float]] = field(default_factory=dict)   # what its sweeps reached (collect.reached)
+    planned: Dict[str, Tuple[float, float]] = field(default_factory=dict)  # what a stopped run planned, not reached
     setup: Dict[str, Any] = field(default_factory=dict)
     units: Dict[str, str] = field(default_factory=dict)   # its columns' units, as the run recorded them
     queue: Optional[Dict[str, Any]] = None
@@ -167,15 +168,14 @@ def digest(run_dir: Path, lab: Any = None) -> Optional[Digest]:
         plan = yaml.safe_load(rec.plan_text) or {}
     except yaml.YAMLError:
         plan = {}
-    ranges: Dict[str, Tuple[float, float]] = {}
-    try:
-        from ..plans import load_plan
-        for key, values in load_plan(plan).swept_settings():   # with: and sets: settings explored too
-            vals = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
-            if vals:
-                ranges[key] = (min(vals), max(vals))
-    except Exception:
-        pass
+    try:   # what its sweeps took the sample to, never what a stopped run's plan asked (collect.reached)
+        card = rundata.card(run_dir)
+    except Exception:   # a card that can't be read: its plan's, for a finished run alone
+        card = {}
+    ranges, short = reached(card, meta, plan)
+    setup = setup_reached({str(k): v for k, v in (plan.get("setup") or {}).items()}
+                          if isinstance(plan.get("setup"), dict) else {}, meta, ranges)
+    units = {k: u for k, u in reached_units(card, meta).items() if k in ranges or k in short or k in setup}
     results = []
     for s in analysis.get("series") or []:
         for r in s.get("results") or []:
@@ -191,10 +191,11 @@ def digest(run_dir: Path, lab: Any = None) -> Optional[Digest]:
                   operator=actor_text(meta.get("operator")), reason=str(meta.get("reason") or ""),
                   project=meta.get("project"), project_name=str(meta.get("project_name") or "General"),
                   device=meta.get("device"), device_name=str(meta.get("device_name") or ""),
-                  assessment=res.assessment, next=res.next, issues=list(res.issues), results=results, ranges=ranges,
-                  setup={str(k): v for k, v in (plan.get("setup") or {}).items()},
-                  units={str(c.get("key")): str(c.get("unit") or "") for c in (rec.columns or {}).get("axes", []) +
-                         (rec.columns or {}).get("measures", []) if isinstance(c, dict) and c.get("unit")},
+                  assessment=res.told, next=res.next, issues=list(res.issues), results=results, ranges=ranges,
+                  setup=setup, planned=short,
+                  units=dict({k: u for k, u in units.items() if u}, **{
+                      str(c.get("key")): str(c.get("unit") or "") for c in (rec.columns or {}).get("axes", []) +
+                      (rec.columns or {}).get("measures", []) if isinstance(c, dict) and c.get("unit")}),
                   queue=meta.get("queue"),
                   attributed="project" in meta, lab=str(meta.get("lab") or ""),
                   simulated=bool(meta.get("simulated", True)),
@@ -297,10 +298,31 @@ def _scans(ds: Sequence[Digest]) -> str:
     return "%d scan%s (%s)" % (len(ds), "" if len(ds) == 1 else "s", _outcomes(ds)) if ds else "no scans yet"
 
 
+def _not_reached(ds: Sequence[Digest], unit_of: Optional[Callable[[str], str]] = None) -> List[str]:
+    """The scans that planned more than they reached (a sweep its guard stopped), each with what it planned and where
+    it got: said under the ranges, never counted in them (Mei, round 4)."""
+    from ..cards import si
+    from ..units import range_text
+    out = []
+    for d in sorted(ds, key=lambda d: d.started):
+        for key, (lo, hi) in sorted(d.planned.items()):
+            try:
+                unit = d.units.get(key) or (unit_of(key) if unit_of is not None else "") or ""
+            except (KeyError, ValueError):
+                unit = ""
+            got = d.ranges.get(key)
+            where = ("it reached %s" % (range_text(got[0], got[1], unit, " to ") if got[0] != got[1] else
+                                        si(got[0], unit))) if got else "it reached none of it"
+            out.append("%s, %s (%s): planned %s %s; %s." % (_day(d.started), d.plan, d.status, key,
+                                                           range_text(lo, hi, unit, " to "), where))
+    return out[:12]
+
+
 def _ranges(ds: Sequence[Digest], unit_of: Optional[Callable[[str], str]] = None) -> Table:
     """The lowest and highest value of each setting swept or set, each with its unit (Mei's device report read
     'smu.compliance_I 1e-08 1': no unit on either): the run's own record of it, else this lab's (unit_of); to the
-    figures that tell them apart (units.range_ends: never 2.87 GHz beside 2.87 GHz)."""
+    figures that tell them apart (units.range_ends: never 2.87 GHz beside 2.87 GHz). The values its scans reached
+    (Digest.ranges: collect.reached), never a stopped scan's plan (_not_reached says those)."""
     from ..units import range_ends
     seen: Dict[str, List[float]] = {}
     count: Counter = Counter()
@@ -344,24 +366,26 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
     run's folder, named at the end: every point, every instrument setting at the start and the end, the plan, the
     fits in full."""
     done, _, planned = part.points.partition(" of ")
+    res = run_result(part)   # what every writer renders: its headline, chosen once
     bits = [d.project_name or "General", part.when + (" (%s)" % part.duration if part.duration else ""),
             "%s points" % (done if done == planned else part.points)]
+    if res.conditions:   # the sample's temperature, field and what it was held at, under its title (Mei: its report
+        bits.append("held " + res.conditions_short)   # said only setpoints 'not at safe', round 4)
     if part.status != "done":
         bits.append(part.status + (": " + part.reason if part.reason else ""))
     bits.append("started by " + part.operator)
     if d.queue:
         bits.append("queue item %s" % d.queue.get("position", "?"))
-    res = run_result(part)   # what every writer renders: its headline, chosen once
     said = (part.assessment or "").lower()   # an issue its result already says word for word, once (no signal)
     # a run that ended early says so first, where its assessment doesn't (one analysed before Kelvin said it there)
     first = [part.preliminary[:1].upper() + part.preliminary[1:].rstrip(".") + "."] \
         if part.preliminary and not said.startswith("stopped") else []
     result = Section("Result", paras=first + ([part.assessment] if part.assessment else []),
-                     bullets=["Issue: " + i for i in part.issues if i.lower().rstrip(".") not in said],
+                     bullets=["Issue: " + i for i in res.caveats if i.lower().rstrip(".") not in said],
                      charts=list(part.charts), tables=list(part.results))
     used = {name for name, _ in part.found} | {k.split(".")[0] for k in part.measured}
-    facts = [(k, v) for k, v in (("Swept", "; ".join(part.sweep)), ("Set", "; ".join(part.setup)),
-                                ("Measured", ", ".join(part.measured))) if v]
+    facts = part.swept() + [(k, v) for k, v in (("Set", "; ".join(part.setup)),
+                                                ("Measured", ", ".join(part.measured))) if v]
     facts += [(name, "as found: " + values) for name, values in part.found]
     elsewhere = [a for a in part.away if a.split(".")[0] not in used]
     if elsewhere:   # what else was on while it ran (a field, a temperature, a laser)
@@ -421,8 +445,10 @@ def device_document(device: Dict[str, Any], project_name: str, ds: Sequence[Dige
     trends = Section("Trends", "a fitted value followed across repeated scans", bullets=trend_lines,
                      charts=trend_charts, empty="Trends appear once a measurement has been repeated on this device.")
     rng = _ranges(ds, unit_of)
-    ranges = Section("Ranges explored", "the lowest and highest values swept or set in its scans",
-                     tables=[rng] if rng.rows else [], empty="No sweeps recorded yet.")
+    short = _not_reached(ds, unit_of)
+    ranges = Section("Ranges explored", "the lowest and highest values its scans reached",
+                     paras=["Planned but not reached (a scan stopped before its plan's end):"] if short else [],
+                     bullets=short, tables=[rng] if rng.rows else [], empty="No sweeps recorded yet.")
     problems = _problems(ds)
     problems.callout = bool(problems.bullets)
     index = Section("Scan index", "every scan, newest first; each has its own report in its run folder",
@@ -456,7 +482,8 @@ def _protection(device: Dict[str, Any], ds: Sequence[Digest]) -> List[Tuple[str,
 def _problems(ds: Sequence[Digest]) -> Section:
     bullets = ["%s, %s: %s%s" % (_day(d.started), d.plan, d.status, ": " + d.reason if d.reason else "")
                for d in sorted(ds, key=lambda d: d.started, reverse=True) if not d.ok][:12]
-    common = Counter(i.split(":")[0] for d in ds for i in d.issues)
+    # what its result carries as caveats: never a ratio's raw parts' (a Rabi's counter.signal and counter.reference)
+    common = Counter(i.split(":")[0] for d in ds for i in d.outcome().caveats)
     bullets += ["%s (%d scan%s)" % (k, n, "" if n == 1 else "s") for k, n in common.most_common(6)]
     return Section("Problems", "stopped or failed scans, and issues the analysis flagged", bullets=bullets,
                    empty="No problems recorded.")

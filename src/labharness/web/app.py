@@ -4502,12 +4502,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             cols = runtime._columns(rec)
         except (KeyError, OSError, ValueError) as e:
             return error(404, str(e))
-        # its next step as the run stands, the fits kept with it since, as its reports and the chat say it (Kenji's
-        # two fits kept, and the Analysis pane still said 'fit them (fit_run)')
-        analysis = rec.analysis
-        if isinstance(analysis, dict) and analysis.get("next"):
-            from ..reports.result import next_of
-            analysis = dict(analysis, next=await asyncio.to_thread(next_of, runtime._run_dir(run_id), analysis))
+        # its assessment and next step as the run stands, the fits kept and accepted since, as its reports and the chat
+        # say them (Kenji's two fits kept, and the Analysis pane still said 'fit them (fit_run)')
+        analysis = await asyncio.to_thread(runtime.run_analysis, run_id, rec.analysis)
         from ..analysis import real_time   # a time plan's points at the time each was read, as its fit is drawn
         rows = real_time(rows, cols["axes"])[0]
         axes = [{"key": a["key"], "unit": a["unit"]} for a in cols["axes"]]

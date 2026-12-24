@@ -202,9 +202,10 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     setup = plan.get("setup") if isinstance(plan.get("setup"), dict) else {}
     if setup:
         out.append("  set by the plan: " + "; ".join("%s %s" % (k, c._show(k, v, True)) for k, v in setup.items()))
-    sweep = c._sweep_lines(plan)
-    if sweep:
-        out.append("  swept: " + "; ".join(sweep))
+    from .reports.model import swept_said   # a stopped run's sweep as planned, and what it reached, as its reports
+    for label, said in swept_said(c._sweep_lines(plan), c._reached_lines(run_dir, meta, plan) if status != "done"
+                                  else []):
+        out.append("  %s: %s" % (label[:1].lower() + label[1:], said))
     away = c._away(start)
     if away:
         out.append("  drives away from safe at the start: " + "; ".join(away))
