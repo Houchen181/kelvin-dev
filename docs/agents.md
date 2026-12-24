@@ -12,7 +12,7 @@ Kelvin's lab tools are an MCP server, so Claude Code, Codex, Gemini CLI or anoth
 .venv/Scripts/kelvin-mcp
 ```
 
-The server controls the lab set up in `~/Kelvin/lab.yaml` (none yet: a lab with no instruments; set them up in the Kelvin app). It won't start while the Kelvin app is running, since the app holds the instruments: one Kelvin per computer. Event logs and run folders go to `~/Kelvin/agents`, so they land in no one's own folder; `--data-dir` chooses another. `--envelope` names a project envelope (drive increases inside it on instruments with `trust: envelope` run without asking); by default every drive increase asks. The server also opens the **approval page** in your browser; its URL, which includes an access key, is printed on the server's stderr.
+The server controls the lab set up in `~/Kelvin/lab.yaml` (none yet: a lab with no instruments; set them up in the Kelvin app); `--home` (or `KELVIN_HOME`) names Kelvin's folder elsewhere. While the Kelvin app is running, which holds the instruments (one Kelvin per computer), it attaches to the app instead (see [Beside the Kelvin app](#beside-the-kelvin-app)). Event logs and run folders go to `~/Kelvin/agents`, so they land in no one's own folder; `--data-dir` chooses another. `--envelope` names a project envelope (drive increases inside it on instruments with `trust: envelope` run without asking); by default every drive increase asks. The server also opens the **approval page** in your browser; its URL, which includes an access key, is printed on the server's stderr.
 
 On the approval page you can:
 - **Approve or decline** what the agent asks for, with your reason if you give one (kept with your answer in the record and said to the agent). An unanswered request is declined after 120 s (`--approval-timeout`). No MCP tool can answer approvals. Nobody signs in here, so in a lab with roles ([safety.md](safety.md#lab-roles)) each yes takes the lab owner's PIN, and auto mode stays off. A card adding one of the lab's scripts folders (`add_scripts_folder`) takes the PIN wherever one is set, roles or not, and says so up front, naming the owner.
@@ -82,6 +82,10 @@ print(k.tool("query_runs", sql="select run_id, status from runs order by started
 - **Not a wall:** like the approval page's access key, it keeps a script from doing what only a person should, not a program written to get around it: whoever can read this computer's user's files can read the portal's own access key too.
 
 Over MCP (`kelvin-mcp`, with no portal), an agent's own tools are the API: `run_plan`, `queue_add`, `queue_start`, `get_run_data` and the rest above.
+
+## Beside the Kelvin app
+
+`kelvin-mcp` started while the Kelvin app is running attaches to it (through the client API above) instead of refusing to start, so an agent such as Claude Code works the lab with the app open (taken for 0.3.64; reversible). Its tools are then the app's lookups, as `tools()` lists them, each with its own arguments, and the queue's: `run_plan` and `run_script` (a Run of one item, at the front of the queue, returning once it finished, with its run's card), `queue_add`, `queue_start`, `queue_pause`, `queue_show` and `stop_run` (the Stop button). It asks as an agent: the lab's record says the agent did it, never the person. Each card waits in the portal for the person signed in there, who answers it with their own role, as any card in the portal; there is no approval page. It never answers a card, turns auto mode on, gives the owner's PIN or changes a setting, a limit or an instrument: those stay a person's, in the portal. With nobody signed in, or an app too old to have a client key, its calls say so. Close the app to have the whole MCP server, with its approval page.
 
 ## The lab's memory
 

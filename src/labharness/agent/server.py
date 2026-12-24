@@ -1,8 +1,10 @@
 """MCP server: lets Claude, GPT, Gemini or any MCP client drive a lab through the safety gate.
 
     python -m labharness.agent                     # the lab set up in ~/Kelvin (lab.yaml) over stdio, with the
-                                                   # approval page; refused while the Kelvin app runs (one Kelvin
-                                                   # per computer: it holds the instruments)
+                                                   # approval page; while the Kelvin app runs (one Kelvin per
+                                                   # computer: it holds the instruments), attached to it instead
+                                                   # (attached.py: its lookups and queue, cards in the app)
+    python -m labharness.agent --home D:/Kelvin    # Kelvin's folder elsewhere (or KELVIN_HOME)
 """
 from __future__ import annotations
 
@@ -1946,13 +1948,21 @@ def main(argv: Optional[List[str]] = None) -> None:
                          "scripts in them")
     ap.add_argument("--scripts-python", default="",
                     help="the Python that runs them (default: the first found that has what a script imports)")
+    ap.add_argument("--home", default="",
+                    help="Kelvin's folder, with the lab and its settings (default: KELVIN_HOME, else ~/Kelvin)")
     args = ap.parse_args(argv)
 
-    home = Path.home() / "Kelvin"
+    import os
+    home = Path(args.home or os.environ.get("KELVIN_HOME") or Path.home() / "Kelvin").expanduser()
     from ..desktop import _running_copy
-    if _running_copy(home / "app.json"):   # one Kelvin per computer: the app holds the lab's instruments
-        sys.exit("Kelvin: the Kelvin app is running and controls the lab; close it to work the lab over MCP, or "
-                 "ask in the app's chats")
+    if _running_copy(home / "app.json"):   # one Kelvin per computer: the app holds the lab's instruments, so this
+        from ..client import KelvinError     # server works the lab through it (attached.py), cards in the app
+        from .attached import serve
+        try:
+            serve(home, args.transport, args.mcp_port, say=lambda text: print(text, file=sys.stderr, flush=True))
+        except KelvinError as e:
+            sys.exit("Kelvin: the Kelvin app is running and holds the lab, and kelvin-mcp can't reach it: %s" % e)
+        return
     try:   # the instrument collection's cards and experiments, from the copy the app keeps (never fetched here)
         off = json.loads((home / "settings.json").read_text(encoding="utf-8")).get("collection") == "off"
     except (OSError, ValueError, AttributeError):
