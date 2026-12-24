@@ -1306,7 +1306,11 @@
           tab.axes = v.axes; tab.measures = v.measures;
           if (v.trace) tab.trace = v.trace;
           tab.done = v.done; tab.total = v.total;
-          if (v.eta_s !== tab.etaRaw || v.phase !== tab.phase) { tab.etaRaw = v.eta_s; tab.etaAt = Date.now(); }  // count down between updates
+          // the time left on the lab's own clock where that is the one that means it (runtime.lab_time_left: a
+          // simulated lab's, said as the server said it), else the computer's, counted down between updates (L14)
+          const left = v.lab_eta_s != null ? v.lab_eta_s : v.eta_s;
+          tab.labClock = v.lab_eta_s != null;
+          if (left !== tab.etaRaw || v.phase !== tab.phase) { tab.etaRaw = left; tab.etaAt = Date.now(); }
           tab.phase = v.phase;
           tab.inputs = v.inputs || null;
           if (v.status !== "running") { setTabStatus(tab, "finishing"); await loadFinal(tab); continue; }
@@ -1535,7 +1539,7 @@
     v.barBox.classList.toggle("done", !running);
     v.barBox.classList.toggle("warn", !!tab.final && m.status !== "done");
     if (running) {
-      const eta = tab.etaRaw == null ? null : Math.max(0, tab.etaRaw - (Date.now() - tab.etaAt) / 1000);
+      const eta = tab.etaRaw == null ? null : tab.labClock ? tab.etaRaw : Math.max(0, tab.etaRaw - (Date.now() - tab.etaAt) / 1000);
       v.count.textContent = tab.phase === "setup" ? "Setting up" + etaText(eta)
         : tab.phase === "after" ? "All " + done + " points measured · setting the final values" + etaText(eta)
         : tab.phase === "stopping" ? "Stopping · sending the drives it touched back to safe"
@@ -5235,7 +5239,9 @@
     const [hv, hu] = head ? splitValue(head.value) : ["", ""];
     const state = inst.state === "unavailable" ? "not connected" : inst.enabled === false ? "disconnected from Kelvin"
       : inst.state === "error" ? "not responding" : inst.state === "active" ? inst.active + " away from safe" : "safe";
-    return { hv, hu, tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
+    // the headline says what it is: a laser's row led with "1.455 uW" while its emission was off, its label only in
+    // the tooltip, so it read as the laser's own power (Jordan, F271, Q018)
+    return { hv, hu, hl: head ? head.label : "", tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
   }
   // everything else a row draws: it is drawn again only when this changes, so a press on it is not lost to a redraw
   function rowSig(inst) {
@@ -5247,7 +5253,7 @@
   }
   function instrumentRow(inst) {
     const open = OPEN.has(inst.name);
-    const { hv, hu, tip } = instHead(inst);
+    const { hv, hu, hl, tip } = instHead(inst);
     const off = inst.enabled === false;
     const missing = inst.state === "unavailable";   // could not be connected (its package, the instrument itself)
     const chev = icon("chev"); chev.classList.add("chev");
@@ -5259,7 +5265,7 @@
       h("span", { class: "inst-icon" }, icon(ICONS[inst.kind] ? inst.kind : "instrument")),
       h("span", { class: "inst-id" }, inst.name),
       h("span", { class: "inst-model" }, inst.model),
-      h("span", { class: "inst-headline" }, hv, hu ? h("span", { class: "hu" }, hu) : null),
+      h("span", { class: "inst-headline" }, hl && hv ? h("span", { class: "hl" }, hl + " ") : null, hv, hu ? h("span", { class: "hu" }, hu) : null),
       count, chev);
     row.addEventListener("click", () => {
       if (open) OPEN.delete(inst.name); else { OPEN.add(inst.name); FRESH.add(inst.name); pollState(); }
@@ -7215,11 +7221,13 @@
   // person's), its menus as the lab is now
   async function edRenamed(from, to) {
     if (!ED.parts) return;
-    const token = new RegExp("(?<![\\w.:/\\\\-])" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\.(?=[A-Za-z_])", "g");
+    // what goes before the name is matched and put back, not looked behind at: a lookbehind is a syntax error in
+    // Safari before 16.4, here as soon as a rename comes (0.3.62's follow-up, L20)
+    const token = new RegExp("(^|[^\\w.:/\\\\-])" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\.(?=[A-Za-z_])", "g");
     const dirty = edDirty(), was = Array.isArray(ED.parts.loops) ? ED.parts.loops : [];
-    ED.parts = JSON.parse(JSON.stringify(ED.parts).replace(token, to + "."));
+    ED.parts = JSON.parse(JSON.stringify(ED.parts).replace(token, "$1" + to + "."));
     (ED.parts.loops || []).forEach((loop, i) => { if (ED.vars.has(was[i])) ED.vars.add(loop); });   // still a variable
-    ED.base = dirty ? ED.base.replace(token, to + ".") : JSON.stringify(ED.parts);
+    ED.base = dirty ? ED.base.replace(token, "$1" + to + ".") : JSON.stringify(ED.parts);
     edRedraw();   // at once: what is typed from now on goes into the scan as it is now
     try {
       edInstruments((await api("/api/library", { body: { op: "parts", id: null } })).lab || {});
@@ -7252,16 +7260,36 @@
   const edShow = (v) => (v == null ? "" : v === true ? "on" : v === false ? "off" : String(v));
   const edList = (s) => String(s).split(",").map((t) => t.trim()).filter((t) => t !== "").map(edParse);
   const edNum = (v) => typeof v === "number" && isFinite(v);
+  // values typed with their unit or without, in one unit: their numbers and that unit ("1 V" and 0 → [1, 0], "V");
+  // null where one isn't a number or two units differ (plans.py converts those). Step stayed empty once "to" read
+  // "1 V", where a plain 2 gave it (Jordan, F273, Q019)
+  function edQty(...vs) {
+    let unit = "";
+    const nums = vs.map((v) => {
+      if (edNum(v)) return v;
+      const m = typeof v === "string" ? v.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*([^\d\s.+-][^\s]*)$/i) : null;
+      if (!m || (unit && unit !== m[2])) return null;
+      unit = m[2];
+      return Number(m[1]);
+    });
+    return nums.every((x) => x !== null && isFinite(x)) ? { nums, unit } : null;
+  }
   // a range's points as plans.py counts them: from, from ± step, … and `to` itself
   function rangeCount(a, b, step) {
-    if (!edNum(a) || !edNum(b) || !edNum(step) || step === 0) return null;
+    const q = edQty(a, b, step);
+    if (!q || q.nums[2] === 0) return null;
+    [a, b, step] = q.nums;
     const n = Math.floor(Math.abs(b - a) / Math.abs(step) + 1e-9);
     if (n >= 1e6) return null;
     const last = a + (b >= a ? 1 : -1) * Math.abs(step) * n;
     return n + 1 + (Math.abs(last - b) <= Math.max(1e-9 * Math.max(Math.abs(last), Math.abs(b)), 1e-12) ? 0 : 1);
   }
-  const rangeStep = (loop) => (edNum(loop.from) && edNum(loop.to) && Number.isInteger(loop.points) && loop.points > 1
-    ? Number((Math.abs(loop.to - loop.from) / (loop.points - 1)).toPrecision(6)) : null);
+  const rangeStep = (loop) => {   // in the unit "to" or "from" was typed in, where one was
+    const q = edQty(loop.from, loop.to);
+    if (!q || !Number.isInteger(loop.points) || loop.points < 2) return null;
+    const step = Number((Math.abs(q.nums[1] - q.nums[0]) / (loop.points - 1)).toPrecision(6));
+    return q.unit ? step + " " + q.unit : step;
+  };
   function loopCount(loop) {   // points along a loop, there and back counted; a ramp's: the check's estimate
     let n = null;
     if (loop.mode === "range") n = loop.by === "points" ? (Number.isInteger(loop.points) ? loop.points : null) : rangeCount(loop.from, loop.to, loop.step);
@@ -7427,9 +7455,11 @@
       const list = edParams(v, what), i = ED.insts.get(v) || {};
       // what a scan records from it, at first: a camera's frame or a spectrometer's spectrum (its headline is its
       // detector's temperature), else its headline (a lock-in's R), else its first reading; what a loop changes: its
-      // first output
+      // first output that is a level or a set point, not a switch (a cryostat's loop opened on Heater range, not its
+      // Setpoint: Jordan, F273, Q019), else its first output
       const p = list.find((q) => q.param === pname)
         || (what === "read" && /camera|spectrometer/.test(i.kind || "") ? list.find((q) => q.type) : null)
+        || (what === "read" ? null : list.find((q) => q.drive && !q.choices))
         || list.find((q) => (what === "read" ? q.param === i.headline : q.drive))
         || (what === "read" ? list.find((q) => edGroup(q) === "reading") : null) || list[0];
       pick(p ? v + "." + p.param : "", "inst");
