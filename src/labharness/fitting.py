@@ -1775,11 +1775,11 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
             order = np.argsort(x, kind="stable")
             other = _second_frequency(np, np.asarray(x, dtype=float)[order], rest[order], f["value"])
             if other is not None:
-                out["warnings"].append("a second frequency stands out of what the fit leaves, %.4g %s (%.0f times "
-                                       "the spectrum's mean there), so one cosine doesn't tell it (R² %.2f); its "
-                                       "period and π time are no pulse to use" % (
-                                           other[0], "Hz" if out.get("x_unit") == "s" else
-                                           "1/" + (out.get("x_unit") or "x"), other[1], out["r2"]))
+                out["warnings"].append("a second frequency stands out of what the fit leaves, %s (%.0f times the "
+                                       "spectrum's mean there), so one cosine doesn't tell it (R² %.2f); its period "
+                                       "and π time are no pulse to use" % (
+                                           fmt(other[0], None, "Hz" if out.get("x_unit") == "s" else
+                                               "1/" + (out.get("x_unit") or "x")), other[1], out["r2"]))
     x0 = out["x_start"] or 0.0   # a model counted from the window's first x: said in the run's own x
     for name in LOCATIONS:
         prm = values.get(name)

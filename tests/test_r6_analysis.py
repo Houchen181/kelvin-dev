@@ -451,6 +451,23 @@ def test_a_nested_trace_sweep_is_told_row_by_row_and_one_left_out_is_named_by_bo
     assert re.search(r"not at vna\.power = -?\d+ dBm, vna\.ifbw = [\d.]+ k?Hz, vna\.averages = \d+", told), told
 
 
+def test_a_nested_sweeps_noise_limited_row_is_named_by_both_loops_in_the_next_step():
+    """Aisha (W065): 'Average longer at vna.ifbw = 10 kHz, where the noise hides the peak', at no power named."""
+    rng = np.random.default_rng(2)
+    f = np.linspace(3.996e9, 4.004e9, 401)
+    rows = []
+    for p in (-60.0, -20.0):
+        for bw, noise in ((100.0, 0.1), (1000.0, 0.1), (10000.0, 6.0 if p == -60.0 else 0.1)):
+            height = 2.0 if noise > 1 else 25.0   # a line the noise hides at one row only
+            y = -40 + height / (1 + (2 * (f - 4e9) / 2e6) ** 2) + rng.normal(0, noise, f.size)
+            rows.append({"i": len(rows), "vna.power": p, "vna.ifbw": bw, "vna.S21": y.tolist(),
+                         "vna.S21.axis": [3.996e9, 4.004e9]})
+    a = analyze_run(rows, [{"key": "vna.power", "unit": "dBm", "kind": "instrument"},
+                           {"key": "vna.ifbw", "unit": "Hz", "kind": "instrument"}], [S21], DONE)
+    assert "noise-limited at 10 kHz" in " ".join(a["trends"]), a["trends"]
+    assert a["next"].startswith("Average longer at vna.ifbw = 10 kHz (vna.power = -60 dBm)"), a["next"]
+
+
 def test_a_db_trace_whose_x_lost_its_unit_is_still_a_line():
     """Aisha (F312, W064): a script's S21 in dB with its trace's x unit missing was '[quadratic] ... no problems found'."""
     rng = np.random.default_rng(1)
