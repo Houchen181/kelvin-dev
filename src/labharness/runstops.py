@@ -195,9 +195,11 @@ class RunStops:
         """At a point (row: its readings): the first watch whose reading left its range since the run began, for its
         hold, sends what its then: names to safe and stops the run; else the first interlock that stopped holding while
         its drive is away sends that drive to safe and stops it. Either is a stop (gate.request_abort), as the
-        monitor's is, said by what stopped it. Whether one did. Only a failing interlock asks where its drive is."""
+        monitor's is, said by what stopped it, and raises the alarm the monitor's would (gate.run_stop_alarm). Whether
+        one did. Only a failing interlock asks where its drive is."""
         gate, now, row = self.gate, self.lab.clock.now(), dict(row or {})
-        for i, (_, w) in enumerate(self.watches):
+        stopped = "stopped the running plan"   # its alarm's first action, as the monitor's says it
+        for i, (n, w) in enumerate(self.watches):
             key = self._key(w["read"])
             value = row[key] = self._value(key, row)   # (once a point, whichever watches read it)
             if not _number(value):
@@ -208,15 +210,17 @@ class RunStops:
             last = self.inside[i]
             if last is None or now - last < (w.get("for") or 0.0):
                 continue   # its alarm was up as the run began; or not out for its hold yet
-            gate.request_abort("a watch (%s)" % watch_text(self.lab, key, value, w))
-            for instr, param, _ in w.get("then") or []:
-                gate.cut(instr, param, self.by)
+            text = watch_text(self.lab, key, value, w)
+            gate.request_abort("a watch (%s)" % text)
+            then = [(instr, param) for instr, param, _ in w.get("then") or []]
+            done = [r.message for instr, param in then for r in gate.cut(instr, param, self.by)]
+            gate.run_stop_alarm("watch", n, text, ["%s.%s" % t for t in then], [stopped] + done)
             return True
         for i, lock in enumerate(self.locks):
             key = self._key(lock.require.key)
             if key not in row:
                 continue
-            broken = self._fails(lock, row[key])
+            broken, where = self._fails(lock, row[key]), None
             if broken is not None:
                 where = gate._place_of(lock.drive)   # (not known: away, as every check takes it)
                 if where is not None and not where.away():
@@ -227,6 +231,9 @@ class RunStops:
             if not self.held[i]:
                 continue   # failing as the run began: the monitor's alarm is up, and the gate refused moving it
             gate.request_abort("the interlock on %s (it needs %s%s)" % (lock.drive, lock.require.text, broken))
-            gate.abort_to_safe([lock.drive], self.by, hold=False)
+            done = [r.message for r in gate.abort_to_safe([lock.drive], self.by, hold=False)]
+            gate.run_stop_alarm("interlock", i, "Interlock: %s is %s, which needs %s%s" % (
+                lock.drive, where.words() if where is not None else "where Kelvin can't read it", lock.require.text,
+                broken), [lock.drive], [stopped] + done)
             return True
         return False

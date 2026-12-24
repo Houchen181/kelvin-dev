@@ -365,6 +365,7 @@ class Monitor:
             gate.alarm = self.from_gate   # open before anything automatic drives an instrument (open_on)
             gate.open_alarms = self.open_on
             gate.watch_alarm = self.watch_alarm   # a run's check of a lab watch starts from its alarm (runstops)
+            gate.stop_alarm = self.run_stop       # and a run's own stop for one raises its alarm here
         except AttributeError:
             pass
 
@@ -443,6 +444,33 @@ class Monitor:
         such watch here."""
         mine = self._lab_watch(w)
         return None if mine is None else mine.alarm is not None
+
+    def run_stop(self, kind: str, n: int, text: str, acted: List[str], actions: List[str]) -> Optional[Alarm]:
+        """A run's own check stopped it at one of its points for the lab config's watch or interlock number n
+        (runstops.RunStops, gate.run_stop_alarm): the alarm this monitor raises for that watch or interlock, as its own
+        (the watch's alarm keeps what its then: sent to safe off auto mode until Got it: open_on), and told. None while
+        that alarm is up already; once it is, the monitor's own check doesn't raise it again, and clears it as ever."""
+        if kind == "watch":
+            w = self._lab_watch(self.lab.config.watches[n])
+            with self._lock:
+                if w is not None and w.alarm is not None:
+                    return None
+                a = self._new("reading", w.key if w is not None else str(self.lab.config.watches[n].get("read")), text,
+                              source=w.id if w is not None else "run")
+                if w is not None:
+                    w.alarm = a.id
+                a.acted = list(dict.fromkeys(a.acted + list(acted)))
+                a.actions = list(actions)
+            self._tell(a, "; ".join(a.actions), **({"watch": w.id} if w is not None else {}))
+            return a
+        lock = self.lab.config.interlocks[n]
+        with self._lock:
+            if n in self._broken:
+                return None
+            a = self._broken[n] = self._new("interlock", lock.drive, text, source="interlock %d" % n)
+            a.actions = list(actions)
+        self._tell(a, "; ".join(a.actions), interlock=lock.drive)
+        return a
 
     def active(self) -> List[Alarm]:
         return [a for a in self.alarms if a.cleared is None]

@@ -195,6 +195,33 @@ def test_the_preflight_needs_a_scoped_watchs_reading_only_for_a_run_it_stops():
     assert "T_sample" in engine.needs(laser).get("tc", {})   # a run that uses the laser it acts on
 
 
+def test_a_runs_own_stop_for_a_watch_raises_the_watchs_alarm_as_the_monitors_would(tmp_path):
+    """Review of 0.3.63: a run stopped at its point by a lab watch raised no alarm: nothing reached the notice row or
+    the phones, no Got it was needed, and auto mode switched the laser on again at once; with the reading back in range
+    before the monitor's for: had passed, no alarm ever came. The run's stop raises the watch's own alarm (Monitor.
+    run_stop), which keeps what it sent to safe off auto mode until a person says Got it, cleared or not."""
+    rt = runtime(tmp_path)
+    said = rt.run("plan: warm_laser\nsetup: {tc.heater_range: high, laser.emission: on, laser.shutter: open}\n"
+                  "sweep: {tc.setpoint: {values: [5, 12, 26, 30]}}\nsettle: 30\nmeasure: [tc.T_sample]\n")
+    assert "stopped by a watch (tc.T_sample = " in said, said
+    alarm = next(a for a in rt.monitor.alarms if a.kind == "reading")
+    assert alarm.text.startswith("tc.T_sample = ") and "laser.emission" in alarm.acted, alarm
+    assert alarm.actions[0] == "stopped the running plan" and not alarm.acknowledged, alarm.actions
+    laser = rt.lab.instruments["laser"]
+    assert rt.gate.alarm_open(laser) and rt.lab.read("laser", "emission") is False
+    for _ in range(3):   # the sample cools back in range: the alarm clears, and still waits for Got it
+        rt.lab.clock.sleep(11)
+        rt.monitor.tick()
+    assert len([a for a in rt.monitor.alarms if a.kind == "reading"]) == 1   # the monitor didn't raise it again
+    assert rt.gate.alarm_open(laser)
+    rt.acknowledge_alarm(alarm.id, "Sam")
+    assert not rt.gate.alarm_open(laser)
+    lab = build_virtual_lab(seed=1)   # no monitor listening (a bare gate, a rehearsal's twin): the gate keeps it
+    engine, gate, _ = engine_on(lab, [True] * 3)
+    report = engine.run(dict(WARM, setup={"tc.heater_range": "high", "laser.emission": "on"}))
+    assert stop_of(report)[0] == "watch" and gate.alarm_open(lab.instruments["laser"]), report.message
+
+
 def test_a_scoped_watch_leaves_a_run_without_what_it_acts_on_alone(tmp_path):
     """Hana (F019, Q183): the laser's watch stopped every running plan, a transport R(T) with the laser off too. A
     watch with stop_run: uses stops only a run that uses an instrument its then: acts on, in the run, its rehearsal,
@@ -790,3 +817,5 @@ def test_an_interlock_failing_during_a_run_stops_it_and_its_rehearsal(lab, make_
     sim, real = engine.simulate(plan), engine.run(plan)
     assert stop_of(sim) == stop_of(real) and stop_of(real)[0] == "interlock", (sim.message, real.message)
     assert real.points < 12 and lab.read("magnet", "B") == 0   # the interlock's drive to safe, hold or not
+    assert "Interlock: magnet.B is " in (gate.alarm_open(lab.instruments["magnet"]) or "")   # its alarm, as the
+    # monitor's (review of 0.3.63: none went up)

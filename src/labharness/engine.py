@@ -1574,8 +1574,9 @@ class RunEngine:
         # the lab as it starts: its own instruments read, every other one only looked at (Lab.snapshot's needed),
         # so an instrument it doesn't use that hangs never holds it up, and a Stop meanwhile ends it at once
         start = lab.snapshot(needed=plan.requires)
-        # the watches and interlocks that stop it at its points, as they stand as it begins: the same on its rehearsal
-        stoppers = RunStops(gate, plan.requires, "plan:" + plan.name, start)
+        # the watches and interlocks that stop it at its points, as they stand as it begins: the same on its rehearsal.
+        # What they send to safe is the lab's watch's or interlock's doing, recorded as the monitor's would be
+        stoppers = RunStops(gate, plan.requires, "monitor", start)
         # a ramp with no estimate counts one point a leg: its points are unknown ("51 of about 1": Okafor)
         planned = plan.points if plan.ramp is None or plan.ramp.estimate else None
         try:   # its record's first lines: a folder that can't be written (its drive went away, a full disk) starts none

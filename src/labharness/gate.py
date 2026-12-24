@@ -642,6 +642,9 @@ class SafetyGate:
         # watch_alarm(w): whether a lab config watch's alarm is up now (Monitor.watch_alarm), None when not known: a run
         # starts its check of that watch by it (runstops.alarm_up); a rehearsal's gate has the real one's (rehearsing)
         self.watch_alarm: Optional[Callable[[Dict[str, Any]], Optional[bool]]] = None
+        # stop_alarm(kind, n, text, acted, actions): a run's own stop at a point for the lab config's watch or
+        # interlock n raises the alarm the monitor's own would (Monitor.run_stop); None on a twin (run_stop_alarm)
+        self.stop_alarm: Optional[Callable[..., Any]] = None
         self._unheard: Dict[str, Tuple[str, str, float]] = {}
         # each chat's own direct changes (None: a client with no chats), (instr, param, before, after, when), latest
         # last: undo takes back only its own chat's, never a run's steps or another chat's (an undo in one chat once
@@ -3110,6 +3113,24 @@ class SafetyGate:
             self.alarm(kind, key, text, actions, **more)
         except Exception:
             pass
+
+    def run_stop_alarm(self, kind: str, n: int, text: str, acted: List[str], actions: List[str]) -> None:
+        """A run's own check stopped it at a point for the lab config's watch (kind "watch") or interlock
+        ("interlock") number n (runstops.RunStops): the alarm the monitor raises for it, as if it had seen it itself
+        (Monitor.run_stop), so a person hears of it and says Got it, and nothing automatic drives what it acted on
+        until then (alarm_open). A run stopped so once left no alarm at all, its reading falling back before the
+        monitor's for: had passed, and auto mode switched the laser on again (review of 0.3.63). With no monitor
+        listening (a rehearsal's twin, a bare gate), the gate keeps it itself, by drive (_unheard), as a trip's.
+        Never in the run's way."""
+        if self.stop_alarm is not None:
+            try:
+                self.stop_alarm(kind, n, text, acted, actions)
+                return
+            except Exception:
+                pass
+        now = time.time()
+        for key in acted:
+            self._unheard[key] = (kind, text, now)
 
     def _arrive(self, inst: Instrument, spec: ParamSpec, current: Any, target: Any, gen: int) -> Optional[Result]:
         """Follow a move the instrument makes by itself (a stage, a piezo) until its card's status says it is there:
