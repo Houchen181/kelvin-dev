@@ -443,7 +443,8 @@ def test_f190_auto_mode_asks_for_a_set_point_near_an_interlocks_edge_while_its_d
     said = rt.set("tc", "setpoint", 9.99)
     assert "auto-approved" not in said
     card = str(rt.approver.requests[n])
-    assert "within 500 mK of an interlock's edge" in card and "10 mK from the edge of magnet.B's interlock" in card, card
+    assert "within 500 mK of an interlock's edge" in card, card
+    assert "10 mK from the edge of magnet.B's interlock" in card, card
 
 
 def test_f203_a_raw_chain_in_auto_mode_is_all_or_nothing(tmp_path):
@@ -516,8 +517,9 @@ def test_f277_a_procedure_steps_card_names_the_procedure_and_its_deviations(tmp_
     """F277/Q198 (Hana): the card for a procedure's step read "Run plan MR_2K: 3 points", nothing of the SOP or of the
     deviations being approved."""
     rt = runtime(tmp_path)
-    rt.save_procedure("procedure: leak-sop\nsteps:\n  - name: leakage\n    by: kelvin\n    plan: |\n      plan: gate_leak\n"
-                      "      setup: {smu.output: on}\n      sweep: {smu.V: {from: 0, to: 0.2, step: 0.1}}\n"
+    rt.save_procedure("procedure: leak-sop\nsteps:\n  - name: leakage\n    by: kelvin\n    plan: |\n"
+                      "      plan: gate_leak\n      setup: {smu.output: on}\n"
+                      "      sweep: {smu.V: {from: 0, to: 0.2, step: 0.1}}\n"
                       "      measure: [smu.I]\n      after: {smu.V: 0, smu.output: off}\n")
     n = len(rt.approver.requests)
     rt.run_procedure_step("leak-sop", "leakage", {"sweep.smu.V.to": 0.3})
@@ -531,8 +533,9 @@ def test_f072_a_ramp_cards_title_names_its_outer_loop(tmp_path):
     """F072 (Tomas): MR_gate_map's title said only "measures every 3 s while magnet.B ramps to 1 T", nothing of its 5
     smu.V values."""
     rt = runtime(tmp_path)
-    plan = rt._plan("plan: MR_gate_map\nsetup: {smu.output: on, magnet.rate: 0.5}\nsweep:\n  smu.V: {values: [-2, -1, 0, "
-                    "1, 2]}\n  magnet.B: {ramp: [{to: 1}], every: 3}\nmeasure: [lockin.X]\n")
+    plan = rt._plan("plan: MR_gate_map\nsetup: {smu.output: on, magnet.rate: 0.5}\nsweep:\n"
+                    "  smu.V: {values: [-2, -1, 0, 1, 2]}\n  magnet.B: {ramp: [{to: 1}], every: 3}\n"
+                    "measure: [lockin.X]\n")
     assert rt.engine.shape(plan).startswith("at each of smu.V's 5 values (-2 … 2 V), measures every 3 s while magnet.B")
 
 
@@ -569,7 +572,8 @@ def test_f153_q108_a_power_card_says_the_power_at_the_sample(tmp_path):
 
 
 def test_f124_validate_says_foreseen_to_stop_in_its_verdict(tmp_path):
-    """F124 (Erik): validate_plan began "ok: cw_odmr_25K ..." for a plan its guard and the lab watch were sure to stop."""
+    """F124 (Erik): validate_plan began "ok: cw_odmr_25K ..." for a plan its guard and the lab watch were sure to
+    stop."""
     rt = runtime(tmp_path)
     laser_up(rt, 2)
     assert rt.gate.set("tc", "heater_range", "high").ok
