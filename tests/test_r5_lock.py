@@ -311,16 +311,42 @@ def test_lab_status_warns_the_owner_when_no_one_is_an_operator(tmp_path):
 
 
 def test_without_accounts_the_locker_is_the_same_portal_session(tmp_path):
-    """Without accounts: whoever locked it from the portal unlocks it there, in this Kelvin run; a phone or another
-    run needs the PIN."""
+    """Without accounts: whoever locked it from the portal unlocks it there, in the same browser tab (its page) and
+    this Kelvin run; another tab at the same computer, a phone or another run needs the PIN. The owner's decision said
+    "the same portal session": any browser on the Kelvin computer once unlocked a portal lock without the PIN (review
+    of 0.3.63)."""
     from labharness.accounts import OwnerPin
     rt = runtime(tmp_path)
     rt.owner = OwnerPin(tmp_path / "Kelvin")
     rt.owner.set("2468")
-    rt.hands_on("human (portal)")
-    assert rt.may_unlock("human (portal)") and not rt.may_unlock("human (phone Pixel)")
+    rt.hands_on("human (portal)", page="tab-a")
+    assert rt.may_unlock("human (portal)", "tab-a") and not rt.may_unlock("human (phone Pixel)", "tab-a")
+    assert not rt.may_unlock("human (portal)", "tab-b") and not rt.may_unlock("human (portal)")
+    assert "session" not in rt.hands_view() and "page" not in rt.hands_view()
+    assert "from the browser tab of this computer's portal they locked it in" in rt.unlock_said()
     rt.session = "another run"
-    assert not rt.may_unlock("human (portal)")
+    assert not rt.may_unlock("human (portal)", "tab-a")
+
+
+def test_a_lock_from_before_a_restart_says_only_the_pin_unlocks_it(tmp_path):
+    """Review of 0.3.63: without accounts the lock outlives a restart, its session doesn't; lab_status and the refusal
+    still told the person who locked it they could unlock it where they locked it, and the PIN prompt met them."""
+    from labharness.accounts import OwnerPin
+    rt = runtime(tmp_path)
+    rt.owner = OwnerPin(tmp_path / "Kelvin")
+    rt.owner.set("2468")
+    rt.hands_on("human (portal)", page="tab-a")
+    rt.session = "after a restart"   # the lock is kept (keep_hands), the session is the new run's
+    said = rt.unlock_said()
+    assert said.startswith("the lab owner's PIN unlocks it in the Lab panel (ask the lab owner): it was locked "
+                           "before Kelvin restarted") and "whoever locked it" not in said
+    assert "it was locked before Kelvin restarted" in rt.lab_status()
+    with pytest.raises(PermissionError) as e:
+        rt.hands_off("human (portal)", page="tab-a")
+    assert "it was locked before Kelvin restarted, so nobody unlocks it without the PIN" in str(e.value)
+    assert "whoever locked it unlocks it" not in str(e.value)
+    rt.hands_off("human (portal)", pin="2468", page="tab-a")
+    assert rt.hands is None
 
 
 # ------------------------------------------------------------------ the personas' journeys
@@ -467,6 +493,28 @@ def test_a_stop_that_stopped_nothing_leaves_no_after_the_stop_notice(tmp_path):
     status = rt.lab_status()
     assert "AFTER THE STOP" not in status and rt.incident is None
     assert verdict(status).startswith("away from safe now: lockin.amplitude 100 mV")
+
+
+def test_a_stop_for_everything_that_ended_a_chats_answer_says_what_is_still_on(tmp_path):
+    """Review of 0.3.63: the portal's Stop for everything ends every chat's answer first. An AI between two of its
+    calls holds no lab, so that Stop counted as one that stopped nothing: no card said smu was still at 250 mV with
+    its output on, nor offered Bring to safe."""
+    from types import SimpleNamespace
+    rt = runtime(tmp_path)
+    client, h = portal(tmp_path, rt)
+    with client:
+        _output_on(rt)   # set by the chat's AI, which goes on thinking
+        app = client.app
+        while not hasattr(app, "state"):   # inside the portal's guard (its access key and hosts)
+            app = app.app
+        app.state.agent.turns["chat-1"] = SimpleNamespace(stop=False, stream_task=None, lanes=[], cards=[])
+        assert client.post("/api/stop", json={}, headers=h).json()["ok"]
+        end = time.time() + 15
+        while rt.incident is None and time.time() < end:
+            time.sleep(0.1)
+    assert rt.incident is not None and rt.incident.get("kind") == "stop"
+    assert any(x.startswith("still on: smu.V 250 mV") and "smu.output on" in x for x in rt.incident_lines()), \
+        rt.incident_lines()
 
 
 # ------------------------------------------------------------------ the connection switch, watches, the Terminal
@@ -636,3 +684,62 @@ def test_add_to_sequence_says_what_the_lock_would_refuse(tmp_path):
     assert "checked again as it starts" in said
     said = rt.queue_add(plan)
     assert "it would be refused now" in said
+
+
+# ------------------------------------------------------------------ the review of 0.3.63: the siblings of each fix
+
+def test_asking_the_owner_says_whether_anything_reaches_them(tmp_path):
+    """Review of 0.3.63: the PIN prompt's Ask toasted "Asked Prof. Adeyemi, the lab's owner." with no owner's email or
+    webhook set: the notice sat only in this computer's list."""
+    rt = with_roles(tmp_path, runtime(tmp_path), {"Prof. Adeyemi": "owner", "Wei Zhang": "operator"}, "Jordan Lee")
+    said = rt.ask_owner("unlock Hands on the sample", "human (portal)")
+    assert not said.startswith("asked")
+    assert said.startswith("nothing is set up to reach Prof. Adeyemi, the lab's owner, away from this computer"), said
+    sent = []
+    rt.notifier._post = lambda url, data, headers: sent.append(url)
+    rt.notifier.configure_owner("https://ntfy.example.org/owner-topic", None)
+    assert rt.ask_owner("unlock Hands on the sample", "human (portal)") == \
+        "asked Prof. Adeyemi, the lab's owner (by the webhook (ntfy.example.org))"
+    end = time.time() + 5
+    while not sent and time.time() < end:
+        time.sleep(0.05)
+    assert sent == ["https://ntfy.example.org/owner-topic"]
+
+
+def test_every_pin_refusal_names_the_owner_on_every_route(tmp_path):
+    """Review of 0.3.63: the approval page's 403 for a trainee's yes, the owner's notices' wrong PIN and the portal's
+    unlock by someone other than the locker each passed on a refusal that named nobody, or left out who locked it."""
+    rt = with_roles(tmp_path, runtime(tmp_path), {"Prof. Adeyemi": "owner", "Wei Zhang": "operator"}, "Jordan Lee")
+    with pytest.raises(PermissionError, match=r"a trainee's yes needs an operator \(Wei Zhang\) or Prof\. Adeyemi, "
+                                              r"the lab's owner: their name and password"):
+        rt.vouched(None, None)
+    with pytest.raises(PermissionError, match=r"that is not the lab owner's PIN \(Prof\. Adeyemi, the lab's owner, "
+                                              r"has it\)"):
+        rt.vouched(None, "1111")
+    with pytest.raises(PermissionError, match=r"this needs the lab owner's PIN: ask Prof\. Adeyemi, the lab's owner, "
+                                              r"to type it here"):
+        rt.roles.set_notify(None, rt.owner, None, "Prof. Adeyemi")
+    from labharness.accounts import pin_refusal
+    once = pin_refusal("that is not the lab owner's PIN", rt.roles)
+    assert pin_refusal(once, rt.roles) == once   # passed on again, said once
+
+
+def test_the_portals_unlock_from_another_tab_needs_the_pin_and_says_who_locked_it(tmp_path):
+    """Review of 0.3.63: without accounts, any browser on the Kelvin computer unlocked a portal lock without the PIN
+    ("the same portal session" read as the portal in this Kelvin run); and the portal's own early PIN check answered
+    403 without the line that whoever locked it unlocks it without the PIN."""
+    from labharness.agent.approval import WebApprover
+    from labharness.agent.runtime import LabRuntime
+    rt = LabRuntime(build_virtual_lab(seed=1), WebApprover(timeout=5), tmp_path / "data")
+    client, h = portal(tmp_path, rt)
+    with client:
+        assert client.post("/api/owner-pin", json={"pin": "2468"}, headers=h).json() == {"set": True}
+        r = client.post("/api/hands", json={"on": True, "page": "tab-a"}, headers=h)
+        assert r.status_code == 200 and "page" not in r.json()["hands_on"]
+        assert "page" not in client.get("/api/state", headers=h).json()["hands_on"]
+        r = client.post("/api/hands", json={"on": False, "page": "tab-b"}, headers=h)   # another tab, same computer
+        assert r.status_code == 403 and r.json()["pin"] and rt.hands is not None
+        assert "this needs the lab owner's PIN: ask the lab owner to type it here; whoever locked it unlocks it " \
+            "without the PIN from where they locked it (the same browser tab of the portal)" in r.json()["error"]
+        r = client.post("/api/hands", json={"on": False, "page": "tab-a"}, headers=h)   # the tab that locked it
+        assert r.status_code == 200 and rt.hands is None

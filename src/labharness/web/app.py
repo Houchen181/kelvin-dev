@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextvars
+import functools
 import hmac
 import itertools
 import json
@@ -1932,6 +1933,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         body = await request.json()
         k = request.scope.get("kelvin") or {}
         by = "human (phone %s)" % k["device"].get("name") if k.get("device") else "human (portal)"
+        page = str(body.get("page") or "")[:64] or None   # the portal's browser tab: its session, for the unlock
         lines: List[str] = []
         if body.get("restore") is True or body.get("keep") is True:
             # what the last lock set to safe: offered back, never restored by itself. Set them back is a person's own
@@ -1952,14 +1954,13 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                                  name="kelvin-hands-restore").start()
             return JSONResponse({"restoring": offered, "lines": []})
         if body.get("on") is True:   # it only makes the lab safer: never behind other work for a shared thread
-            lines = await own_thread(runtime.hands_on, by)
+            lines = await own_thread(runtime.hands_on, by, page)
         else:
             if role_of(request) == "watch":
                 return error(403, "This phone can lock, not unlock. Unlock on the Kelvin computer.")
-            if not runtime.may_unlock(by) and runtime.owner is not None:   # before anything changes (a mount)
-                why = runtime.owner.check(body.get("pin"))
-                if why:
-                    return pin_refused(runtime.owner_refusal(why))
+            why = runtime.unlock_refusal(by, body.get("pin"), page)   # before anything changes (a mount), as hands_off
+            if why:
+                return pin_refused(why)
             m = runtime.sample_held()   # unlocking with another sample takes a protected one out, as Mount does
             swap = "device" in body and m.get("protection") and body.get("device") not in (m.get("device"),
                                                                                          m.get("device_name"))
@@ -1978,11 +1979,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 except KeyError as e:
                     return error(404, e.args[0])
             try:
-                lines += await own_thread(runtime.hands_off, by, body.get("pin"))
+                lines += await own_thread(runtime.hands_off, by, body.get("pin"), page)
             except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin), the owner named to ask
                 return pin_refused(str(e))
         runtime.save_hands()
-        return JSONResponse({"hands_on": runtime.hands, "lines": lines, "mounted": runtime.mounted_view()})
+        return JSONResponse({"hands_on": runtime.hands_view(), "lines": lines, "mounted": runtime.mounted_view()})
 
     async def summary_view(request: Request) -> Response:
         """PUT {text}: the words that open the project's master report (empty: Kelvin's summary from the data).
@@ -2060,7 +2061,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         choices = [{"project": None, "name": "General", "devices": store.devices(None)}] + \
             [{"project": p["id"], "name": p["name"], "devices": p.get("devices") or []} for p in store.projects()]
         return JSONResponse({"mounted": runtime.mounted_view(), "choices": choices, "caps": caps,
-                             "hands_on": runtime.hands, "watches": ended})
+                             "hands_on": runtime.hands_view(), "watches": ended})
 
     async def reports_tree(request: Request) -> Response:
         return JSONResponse(dict(await asyncio.to_thread(runtime.reports_tree), folder=str(runtime.reports_dir)))
@@ -4207,7 +4208,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         stopped = agent.stop(None) if everything else agent.stop(str(chat_id)) if chat_id else False
         if everything or lab:
             before = queue_now()
-            await own_thread(runtime.stop, person(request))
+            # a chat's answer it ended counts as work it stopped: its card says what is still on (runtime.stop)
+            await own_thread(functools.partial(runtime.stop, person(request), stopped=bool(stopped)))
             stopped = True
             tell_later(person_notices.stop_said(before, runtime.queue_started_by), before.get("items"))
             still = await own_thread(runtime.still_after_stop)

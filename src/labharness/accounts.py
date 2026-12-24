@@ -404,12 +404,13 @@ def operators_named(roles: Any) -> str:
 
 
 def pin_refusal(why: Optional[str], roles: Any) -> Optional[str]:
-    """A refusal of OwnerPin.check, naming the owner and what to do without the PIN: ask them."""
+    """A refusal of OwnerPin.check, naming the owner and what to do without the PIN: ask them. One said so already
+    stays as it is, so whoever passes it on may name the owner again without saying it twice."""
     if not why:
         return why
     if why == NEEDS_PIN:
         return "%s: ask %s to type it here" % (NEEDS_PIN, closed(owner_named(roles)))
-    if why.startswith("that is not the lab owner's PIN"):
+    if why == "that is not the lab owner's PIN":
         return "%s (%s has it)" % (why, closed(owner_named(roles)))
     return why
 
@@ -524,8 +525,8 @@ class LabRoles:
         if owner is None or not owner.is_set:
             raise ValueError("Set the lab owner's PIN first: roles change with it.")
         why = owner.check(pin)
-        if why:
-            raise PermissionError(why)
+        if why:   # naming the owner (pin_refusal), here where it is raised: a route that passed it on named nobody
+            raise PermissionError(pin_refusal(why, self))
         owners = [n for n, r in self.all().items() if r == "owner"]
         if owners and self.role(signed_in) != "owner":
             raise PermissionError("only the lab's owner changes this: %s signs in to do it" % " or ".join(owners))
@@ -584,18 +585,20 @@ class LabRoles:
     def vouch(self, accounts: Optional["Accounts"], owner: Optional[OwnerPin], name: Any = None,
               password: Any = None, pin: Any = None) -> Dict[str, Any]:
         """Who confirms a trainee's yes, checked: {"account", "role"} for an operator or the owner with their
-        account's password here, {"pin": True} for the owner's PIN. PermissionError says why not. Wrong tries lock it
+        account's password here, {"pin": True} for the owner's PIN. PermissionError says why not, naming who can
+        (operators_named, pin_refusal): the approval page's 403 named nobody (review of 0.3.63). Wrong tries lock it
         for a while, as the PIN does."""
+        needs = NEEDS_YES.replace("an operator or the lab owner", operators_named(self), 1)
         if pin:
             if owner is None or not owner.is_set:   # no PIN set: check() would take anything
-                raise PermissionError("there is no lab owner's PIN on this computer; " + NEEDS_YES)
+                raise PermissionError("there is no lab owner's PIN on this computer; " + needs)
             why = owner.check(pin)
             if why:
-                raise PermissionError(why)
+                raise PermissionError(pin_refusal(why, self))
             return {"pin": True}
         name = str(name or "").strip()
         if not name:
-            raise PermissionError(NEEDS_YES)
+            raise PermissionError(needs)
         with self._lock:
             now = time.monotonic()
             self._wrong = [t for t in self._wrong if now - t < self.LOCKED_S]

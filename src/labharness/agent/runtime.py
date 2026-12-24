@@ -3110,17 +3110,21 @@ class LabRuntime:
                                 whose=whose, fix=who.get("fix"))
         return ok
 
-    def stop(self, by: str = "human", note: str = "", report: bool = True) -> int:
+    def stop(self, by: str = "human", note: str = "", report: bool = True, stopped: bool = False) -> int:
         """A person's stop: decline open requests and stop the current ramp or plan. Drives stay where they are
         (a stopped plan still runs its own on_abort steps). The queue stops after the scan it ends, and a call still
         waiting for the lab is not run (_do). Takes no lock, so it never waits. Returns how many requests were
-        declined. report: once the stopped work has finished its safe-stop steps, say what is left on (_after_stop)."""
+        declined. report: once the stopped work has finished its safe-stop steps, say what is left on (_after_stop).
+        stopped: work this Stop ended before it came here (the portal's Stop for everything ends every chat's answer
+        first: an AI between two of its calls holds no lab, yet it may have switched an output on)."""
         # the stop count first, then the cards open now: work asking one meanwhile sees the count (the approver's veto,
         # under the lock decline_all takes), so no card shows after a Stop. The other way round, a card added between
         # the two (behind the queue's lock, a moment on a slow share) stayed open after the Stop, holding the lab.
         # Who stopped is said with what it stopped (stop_said): stop_run's Stop read "a person pressed Stop" (Alex)
-        # whether it stops anything: one that stopped nothing leaves no "AFTER THE STOP" notice (Tomás, F347)
-        worked = self.lock.owner()[0] is not None or self.running_now() is not None or self.gate.going_to_safe()
+        # whether it stops anything: one that stopped nothing leaves no "AFTER THE STOP" notice (Tomás, F347); one that
+        # ended a chat's answer did, whatever held the lab just then (review of 0.3.63: smu at 5 V, no card)
+        worked = stopped or self.lock.owner()[0] is not None or self.running_now() is not None or \
+            self.gate.going_to_safe()
         self._press_stop(by)
         decline_all = getattr(self.approver, "decline_all", None)
         declined = decline_all("stop button") if decline_all else 0
@@ -5628,16 +5632,18 @@ class LabRuntime:
 
     # ------------------------------------------------------------------ hands on the sample
 
-    def hands_on(self, by: str) -> List[str]:
+    def hands_on(self, by: str, page: Any = None) -> List[str]:
         """A person is about to touch the sample (connect it, rewire, flip a breakout box): stop what runs, bring
         everything that applies something to the sample (sources, excitations, light, RF) to safe with its outputs
         off, and hold every drive where it is until a person unlocks (hands_off). Temperature, field and positions
         stay as they are. Measuring still works. Waits HANDS_WAIT_S for a stopped plan to finish its own safe-stop
         steps (a magnet's ramp down can take half an hour); past that it says so, and the rest goes to safe in the
-        background as soon as the stopped work has ended, unless a person has unlocked meanwhile."""
-        # who locked it, for who may unlock it (may_unlock): the account signed in, else this Kelvin run's session
+        background as soon as the stopped work has ended, unless a person has unlocked meanwhile. page: the portal
+        page (its browser tab) it was locked from, which alone unlocks it without the PIN where nobody signs in."""
+        # who locked it, for who may unlock it (may_unlock): the account signed in, else this Kelvin run's session and
+        # the portal page it was locked from
         hands = {"by": by, "since": datetime.now().isoformat(timespec="seconds"), "account": self.user or None,
-                 "session": self.session}
+                 "session": self.session, "page": str(page)[:64] if page else None}
         self.hands = hands
         self.lab.hands_on = self.hands   # at once: nothing moves away from safe from here on, even before the stop lands
         self.stop(by, report=False)
@@ -5749,11 +5755,13 @@ class LabRuntime:
 
     session = ""   # this Kelvin run's own (set as it starts): without accounts, who locked Hands on is this session
 
-    def may_unlock(self, by: str) -> bool:
+    def may_unlock(self, by: str, page: Any = None) -> bool:
         """Whether this person may unlock Hands on the sample without the lab owner's PIN: no PIN is set, or the lab
         config's hands_unlock is locker (its default, the owner's decision 2026-12-23) and this is who locked it: the
-        same signed-in person, or without accounts the same channel (the portal, a phone by its name) in this Kelvin
-        run. A trainee who locked the lab in one click could never undo it (Jordan, Mei, Wei, 2026-12-23)."""
+        same signed-in person, or without accounts the same portal session (the browser tab it was locked from: page;
+        a phone by its name) in this Kelvin run. A trainee who locked the lab in one click could never undo it (Jordan,
+        Mei, Wei, 2026-12-23); anyone at another browser on the Kelvin computer once could, with no PIN (review of
+        0.3.63)."""
         if not self.pin_set():
             return True
         hands = self.hands or {}
@@ -5761,7 +5769,13 @@ class LabRuntime:
             return False
         if hands.get("account") or self.user:
             return bool(self.user) and str(hands.get("account") or "").lower() == str(self.user).lower()
-        return bool(self.session) and hands.get("session") == self.session and hands.get("by") == by
+        return bool(self.session) and hands.get("session") == self.session and hands.get("by") == by and \
+            (not hands.get("page") or hands.get("page") == (str(page)[:64] if page else None))
+
+    def hands_view(self) -> Optional[Dict[str, Any]]:
+        """The lock as people see it (the portal's state, its reply): never its session or its page, which unlock it
+        without the PIN where nobody signs in."""
+        return {k: v for k, v in self.hands.items() if k not in ("session", "page")} if self.hands else self.hands
 
     def unlock_said(self) -> str:
         """Who may unlock Hands on the sample, in one clause, as every refusal, lab_status, Hands on's reply and the
@@ -5780,10 +5794,21 @@ class LabRuntime:
             lead = "whoever locks it unlocks it in the Lab panel"
         elif hands.get("account"):
             lead = "%s, who locked it, unlocks it in the Lab panel" % hands["account"]
-        else:   # no accounts: the same channel, in this Kelvin run (may_unlock)
+        elif self._locked_before_restart():   # nobody's session now: the PIN alone (may_unlock)
+            return "the lab owner's PIN unlocks it in the Lab panel (ask %s): it was locked before Kelvin restarted, " \
+                "so nobody unlocks it without the PIN" % owner
+        else:   # no accounts: the same portal session (its browser tab), in this Kelvin run (may_unlock)
             lead = "whoever locked it (from %s, since Kelvin started) unlocks it in the Lab panel" % (
-                "this computer's portal" if where == "portal" else where)
+                "the browser tab of this computer's portal they locked it in" if where == "portal" and
+                hands.get("page") else "this computer's portal" if where == "portal" else where)
         return "%s; anyone else needs the lab owner's PIN (ask %s)" % (lead, owner)
+
+    def _locked_before_restart(self) -> bool:
+        """Hands on the sample locked without accounts in an earlier run of Kelvin (kept across the restart): its
+        session is gone, so only the PIN unlocks it (may_unlock). The refusal still told the person who locked it
+        they could unlock it where they locked it (review of 0.3.63)."""
+        hands = self.hands or {}
+        return bool(hands) and not hands.get("account") and hands.get("session") != self.session
 
     def widen_said(self) -> str:
         """Who widens the lab's limits, in words naming them, for the gate's limit refusal: "a person" sent an
@@ -5800,7 +5825,9 @@ class LabRuntime:
 
     def ask_owner(self, what: str, by: str) -> str:
         """A person asks the lab owner for what needs them (unlocking Hands on the sample, widening a limit, auto
-        mode): to the owner wherever they hear of safety changes, and the app's list. Changes nothing."""
+        mode): to the owner wherever they hear of safety changes, and the app's list. Changes nothing. Says how it
+        reached them, or that nothing takes it to them away from this computer: "asked Prof. Adeyemi" was toasted
+        with no owner's email or webhook set, the notice only in this computer's list (review of 0.3.63)."""
         who = "%s (%s)" % (self.user, words.who(by)) if self.user else words.who(by)
         text = "%s asks the lab owner: %s" % (who, str(what or "something that needs the owner")[:300])
         self.gate.log.write("ask_owner", by=by, account=self.user, what=str(what or "")[:300])
@@ -5808,24 +5835,45 @@ class LabRuntime:
             self.notifier.tell_owner("%s: %s" % (self.lab.config.name, text[:180]), text)
         except Exception:   # asking never fails the person: the record has it
             pass
-        return "asked %s" % self.owner_said()
+        try:
+            reach = list(self.notifier.owner_reach())
+        except Exception:
+            reach = []
+        if reach:
+            return "asked %s (by %s)" % (self.owner_said(), " and ".join(reach))
+        owner = self.owner_said()
+        return ("nothing is set up to reach %s%s away from this computer (the owner sets that with Where my "
+                "notifications go, in Settings → Instruments), so ask them in person; the request is in this "
+                "computer's notices and the lab's record" % (owner, "," if ", " in owner else ""))
 
-    def hands_off(self, by: str, pin: Any = None) -> List[str]:
+    def unlock_refusal(self, by: str, pin: Any = None, page: Any = None) -> Optional[str]:
+        """Why this person can't unlock Hands on the sample now, with this PIN (None: they may): the owner named, and
+        who else unlocks it without the PIN (the person who locked it). Asked by hands_off and, before anything
+        changes, by the portal's unlock, whose 403 once left out that the person who locked it could (review of
+        0.3.63). page: the portal page asking (may_unlock)."""
+        if self.may_unlock(by, page):
+            return None
+        why = self.owner.check(pin) if self.owner is not None else None
+        if not why:
+            return None
+        hands = self.hands or {}
+        other = "" if getattr(self.lab.config, "hands_unlock", "locker") != "locker" or not hands else (
+            "; %s, who locked it, unlocks it without the PIN when signed in" % hands["account"]
+            if hands.get("account") else "; it was locked before Kelvin restarted, so nobody unlocks it without the "
+            "PIN" if self._locked_before_restart() else "; whoever locked it unlocks it without the PIN from where "
+            "they locked it (the same browser tab of the portal), until Kelvin restarts" if hands.get("page") else
+            "; whoever locked it unlocks it without the PIN from where they locked it, until Kelvin restarts")
+        return "%s%s" % (self.owner_refusal(why), other)
+
+    def hands_off(self, by: str, pin: Any = None, page: Any = None) -> List[str]:
         """The person is done with the sample: drives may move again (each still within limits and approvals).
         The mounted device's caps are written into the instruments again, in case one was replaced or reset. With
         an owner's PIN set, only with it (PermissionError), unless this person locked it and the lab lets them unlock
-        it (may_unlock). Two flags: no lab lock, so it never waits behind a run (the caps wait for Kelvin to be idle,
-        as always)."""
-        if not self.may_unlock(by):
-            try:
-                self.owner_check(pin)
-            except PermissionError as e:   # who else may, said with it: the person who locked it
-                hands = self.hands or {}
-                other = "" if getattr(self.lab.config, "hands_unlock", "locker") != "locker" or not hands else (
-                    "; %s, who locked it, unlocks it without the PIN when signed in" % hands["account"]
-                    if hands.get("account") else "; whoever locked it unlocks it without the PIN from where they "
-                    "locked it, until Kelvin restarts")
-                raise PermissionError("%s%s" % (e, other)) from None
+        it (may_unlock; page: the portal page asking). Two flags: no lab lock, so it never waits behind a run (the
+        caps wait for Kelvin to be idle, as always)."""
+        refused = self.unlock_refusal(by, pin, page)
+        if refused:
+            raise PermissionError(refused)
         changed = (self.hands or {}).get("changed") or []
         self.hands = None
         self.lab.hands_on = None
@@ -15759,9 +15807,8 @@ class LabRuntime:
             "labels": lambda: words.labels(self.lab), "restore_offer": self.restore_offer_view,
             # who may unlock Hands on the sample, said before locking (asked first while a PIN makes it matter)
             "hands_rule": self.unlock_said, "hands_confirm": self.pin_set}
-        hands = {k: v for k, v in self.hands.items() if k != "session"} if self.hands else self.hands
         state: Dict[str, Any] = {"lab": self.lab.config.name, "busy": self.busy, "status": status,
-                                 "hands_on": hands, "approval_mode": "auto" if self.gate.auto else "ask",
+                                 "hands_on": self.hands_view(), "approval_mode": "auto" if self.gate.auto else "ask",
                                  "lab_info": self.lab_info, "setup": self.setup_status, "survey": self.last_survey}
         viewer = _VIEWER.get()   # each viewer's own last parts: one's are never shown to another
         if len(self._ui_last) > 64:

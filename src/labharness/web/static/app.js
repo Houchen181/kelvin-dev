@@ -2408,12 +2408,23 @@
       return before + name + " (" + k + ")";
     }).replace(PEOPLE_ISO, "$1");
   }
+  // this browser tab's portal session: where nobody signs in, the tab that locked Hands on the sample unlocks it
+  // without the PIN, and no other (runtime.may_unlock); kept across a reload of the tab, never shared with another
+  const HANDS_PAGE = (() => {
+    const made = () => Array.from((window.crypto || {}).getRandomValues ? crypto.getRandomValues(new Uint8Array(12))
+      : Array.from({ length: 12 }, () => Math.floor(Math.random() * 256)), (b) => b.toString(16).padStart(2, "0")).join("");
+    try {
+      let id = sessionStorage.getItem("kelvin-hands-page");
+      if (!id) { id = made(); sessionStorage.setItem("kelvin-hands-page", id); }
+      return id;
+    } catch (e) { return made(); }   // no storage: this page alone
+  })();
   async function handsOn() {   // also while Kelvin works: it stops that work
     // with a PIN set, who can unlock it is said first (the owner's decision); without one, anyone can: at once
     if (PROT.confirm && PROT.rule && !(await confirmLock(PROT.rule[0].toUpperCase() + PROT.rule.slice(1) + "."))) return;
     $("hands-on").disabled = true;
     try {
-      const r = await api("/api/hands", { body: { on: true } });
+      const r = await api("/api/hands", { body: { on: true, page: HANDS_PAGE } });
       showHands(r.hands_on);
       toast("Locked: nothing moves away from safe; " + peopleText(r.lines.join("; ")));
     } catch (e) { toast(e.message); }
@@ -2437,7 +2448,7 @@
     pollState();
   }
   async function unlock() {
-    const v = $("hands-device").value, body = { on: false };
+    const v = $("hands-device").value, body = { on: false, page: HANDS_PAGE };
     if (v !== $("mount-select").value) {
       const [project, device] = v ? JSON.parse(v) : [null, ""];
       Object.assign(body, { project, device: device || "" });

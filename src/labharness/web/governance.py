@@ -188,7 +188,7 @@ def routes(runtime: Any, settings: Any, accounts: Any, needs_owner: Callable[...
             given = runtime.roles.set(roles, runtime.owner, body.get("pin"), runtime.user, accounts)
         except PermissionError as e:
             pin = "PIN" in str(e)
-            return error(403, runtime.owner_refusal(str(e)), **({"pin": True} if pin else {}))
+            return error(403, str(e), **({"pin": True} if pin else {}))   # naming the owner (LabRoles._may_change)
         except ValueError as e:
             return error(400, str(e))
         by = person(request)
