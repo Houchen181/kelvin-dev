@@ -399,21 +399,19 @@ class Collector:
                 continue
             if "values" in spec and isinstance(spec["values"], list):
                 out.append("%s: %s" % (key, self._values(key, spec["values"])))
-            elif "ramp" in spec:   # its legs in words, each with the rate it set, never a dict's repr ("ramp [{'to': 2,
-                # 'rate': 0.5}]": Prof. Adeyemi's ELN and provenance, round 4)
-                out.append("%s: %s" % (key, self._ramp_words(str(key), spec)))
+            elif "ramp" in spec:   # in words, each leg with the rate the run takes it at (words.ramp), never Python's
+                # list ([{'to': 2, 'rate': 0.5}]: Prof. Adeyemi's ELN and provenance, F330)
+                spec_of = self._spec(str(key))
+                rate = "%s.%s" % (str(key).split(".", 1)[0], spec_of.rate_param) if spec_of is not None and \
+                    getattr(spec_of, "rate_param", None) else ""
+                out.append("%s: %s" % (key, words.ramp(spec, lambda v, k=str(key): self._show(k, v, True),
+                                                       (lambda v: self._show(rate, v, True)) if rate else str)))
             elif "from" in spec and "to" in spec:
                 step = spec.get("step") or spec.get("points")
                 out.append("%s: %s to %s%s" % (key, self._show(key, spec["from"], True),
                                                 self._show(key, spec["to"], True),
                                                 (", step %s" % self._show(key, spec["step"], True)) if spec.get("step")
                                                 else (", %s points" % step if step else "")))
-            elif "ramp" in spec:   # in words, never Python's list ([{'to': 2, 'rate': 0.5}]: Prof. Adeyemi, F330)
-                spec_of = self._spec(str(key))
-                rate = "%s.%s" % (str(key).split(".", 1)[0], spec_of.rate_param) if spec_of is not None and \
-                    getattr(spec_of, "rate_param", None) else ""
-                out.append("%s: %s" % (key, words.ramp(spec, lambda v, k=str(key): self._show(k, v, True),
-                                                       (lambda v: self._show(rate, v, True)) if rate else str)))
             else:
                 out.append("%s: %s" % (key, ", ".join("%s %s" % kv for kv in spec.items() if kv[0] != "with")))
             for moved, own in (spec["with"].items() if isinstance(spec.get("with"), dict) else ()):
@@ -430,32 +428,6 @@ class Collector:
         if plan.get("repeat"):
             out.append("repeated %s times" % plan["repeat"])
         return out
-
-    def _ramp_words(self, key: str, spec: Dict[str, Any]) -> str:
-        """A ramp sweep as its run's record says it, each leg as the run takes it (its own rate, else the ramp's
-        rate:, in its rate setting's unit): "ramp to 1 T at 0.5 T/min, holding 60 s, then to 0 T, measured every 2 s".
-        The ELN and provenance said "ramp [{'to': 1, 'rate': 0.5}], every 2" (Prof. Adeyemi, round 4)."""
-        drive = self._spec(key)
-        rate_key = "%s.%s" % (key.split(".")[0], drive.rate_param) if drive is not None and drive.rate_param else ""
-        legs = spec["ramp"] if isinstance(spec["ramp"], list) else [spec["ramp"]]
-        said = []
-        for leg in legs:
-            leg = leg if isinstance(leg, dict) else {"to": leg}
-            one = "to %s" % self._show(key, leg.get("to"), True)
-            rate = leg.get("rate", spec.get("rate"))
-            if rate is not None:
-                one += " at %s" % (self._show(rate_key, rate, True) if rate_key else num(rate) if _numbers(rate)
-                                   else rate)
-            if _numbers(leg.get("hold")) and leg["hold"]:
-                one += ", holding %s" % si(float(leg["hold"]), "s")
-            said.append(one)
-        text = "ramp " + ", then ".join(said)
-        if spec.get("every") is not None:
-            every = spec["every"]
-            text += ", measured every %s" % (si(float(every), "s") if _numbers(every) else every)
-        others = [(k, v) for k, v in spec.items() if k not in ("ramp", "every", "rate", "with") and not isinstance(
-            v, (dict, list))]
-        return text + "".join("; %s %s" % (k, v) for k, v in others)
 
     def _reached_lines(self, folder: Path, meta: Dict[str, Any], plan: Dict[str, Any]) -> List[str]:
         """A stopped run's sweeps as far as they got (reached), beside its plan's lines: "smu.V: -12.05 V"."""
