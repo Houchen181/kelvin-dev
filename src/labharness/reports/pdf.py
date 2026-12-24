@@ -22,7 +22,7 @@ from .chart import (FIT, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_name
 from .chart import questioned as _questioned
 from .model import Report, RunPart
 from .result import key_numbers as _key_numbers
-from .result import Story, across, measurements, run_measurement, run_result, tell_apart
+from .result import Story, across, latest_steps, measurements, run_measurement, run_result, tell_apart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
 _HELV = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278] + [556] * 10 + [
@@ -1164,7 +1164,7 @@ def _clip_words(text: str, most: int) -> str:
 def _span(runs: Sequence[RunPart]) -> str:
     """When the runs were measured: Nov 15 2026, 08:06-09:40; over several days, the days, from the earliest to the
     latest (an import's by its file: Okafor's header read "Mar 14 2019 to Mar 9 2018", in the runs' order)."""
-    whens = [r.when for r in sorted(runs, key=lambda r: r.at) if r.when]
+    whens = [r.when for r in sorted(runs, key=lambda r: r.at) if r.when and r.at]   # an import's unknown date: none
     if not whens:
         return ""
     day, _, start = whens[0].partition(", ")
@@ -1355,16 +1355,7 @@ def _next_steps(runs: Sequence[RunPart]) -> List[Tuple[str, str]]:
     """What's next: each measurement's latest run's step (result.run_measurement, whatever its plan was called), by
     its plan's name. Mei's good sweep answered her dead one's "No signal: raise the excitation", which a report still
     gave as next."""
-    latest: Dict[Tuple[str, ...], Tuple[str, str]] = {}
-    for r in runs:
-        key = run_measurement(r)
-        latest.pop(key, None)
-        latest[key] = (r.plan, r.next)
-    nexts: List[Tuple[str, str]] = []
-    for plan, t in latest.values():
-        if t and t not in [s for _, s in nexts]:
-            nexts.append((plan, t))
-    return nexts
+    return latest_steps(runs, across(runs))   # said for people, never the chat's tool calls (Okafor, round 5)
 
 
 def _telling(run: RunPart) -> Tuple[bool, float]:

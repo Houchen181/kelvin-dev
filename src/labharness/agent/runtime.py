@@ -340,6 +340,10 @@ DIGEST_VITAL_TYPES = {"trip", "alarm", "alarm_again", "run_refused", "stop", "ha
                       "bring_to_safe", "incident", "incident_safe", "cut_short"}
 
 
+DIGEST_FIRST = {"trip", "alarm", "alarm_again", "incident", "incident_safe", "cut_short", "hands_on", "hands_off",
+                "bring_to_safe"}   # what the digest lists first, before every refusal and approval (Sam, round 5)
+
+
 def digest_vital(e: Dict[str, Any]) -> bool:
     """A safety event the digest lists every one of (DIGEST_VITAL_TYPES), a command the gate refused too, and what a
     Stop left on (a Stop that left nothing on is routine)."""
@@ -3793,8 +3797,8 @@ class LabRuntime:
         if res is None:
             return a, kept, ""
         said = dict(a, next=step or a.get("next", ""))
-        if kept and res.headline is not None and res.headline.source != AUTO:
-            said["assessment"] = res.told
+        if kept and ((res.headline is not None and res.headline.source != AUTO) or res.chosen):
+            said["assessment"] = res.told   # an accept that stands is said first, a number of it heading or not
         return said, kept, res.key_result()
 
     def run_analysis(self, run_id: str, analysis: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -5055,10 +5059,37 @@ class LabRuntime:
                                         e.get("action") in DIGEST_COMMANDS or digest_vital(e))
                   and not (e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
         approvals = [e for e in events if digest_approval(e)]
+        from .. import provenance   # in the record's order, one line per decision (Hands on's own Stop is its)
+        # what tripped or alarmed, an incident and the runs it cut, hands on and off, Bring to safe: first, in a list
+        # of their own, never cut for refusals (Sam's 03:03 smu trip and its alarm were cut among 45 vital events
+        # while the 02:56 limit refusals stayed: round 5)
+        first = [e for e in safety if e.get("type") in DIGEST_FIRST]
+
+        def own_stop(e: Dict[str, Any]) -> bool:   # the stop Hands on or Bring to safe made as it began: its line
+            return e.get("type") == "stop" and not e.get("declined") and any(
+                f.get("type") in provenance.SUMMED and f.get("steps") and f.get("by") == e.get("by")
+                and provenance._near(e, f) for f in first)
+        safety = [e for e in safety if e.get("type") not in DIGEST_FIRST and not own_stop(e)]
+        if first or safety or approvals:
+            lines.append("- safety and approvals:")
+        if first:
+            lines.append("  trips, alarms, hands on and Bring to safe:")
+            shown_first = first if len(first) <= DIGEST_VITAL else first[:DIGEST_VITAL // 2] + first[-DIGEST_VITAL // 2:]
+            boundary = id(shown_first[DIGEST_VITAL // 2]) if len(first) > DIGEST_VITAL else None
+            for group in provenance.together(shown_first, steps=False):
+                if boundary is not None and any(id(g) == boundary for g in group):
+                    lines.append("  … %d safety events between these (activity lists them)" % (
+                        len(first) - DIGEST_VITAL))
+                    boundary = None
+                e = group[0]
+                lines.append("  %s %s" % (str(e.get("wall", ""))[5:10], at_word(self.sample_event_line(e) +
+                                                                                allowed_text(e), DIGEST_WIDTH)))
+            if safety or approvals:
+                lines.append("  then, in the record's order:")
         if safety or approvals:
-            # trips, alarms, refusals, stops, hands on, auto mode, Bring to safe: every one, the day's first too (the
-            # first trip was cut from the top of Sam's day: round 4); the routine (declines, mounts, protection) and
-            # the approvals fill what room is left, the latest of each, in windows of their own
+            # refusals, stops, auto mode: every one, the day's first too (the first trip was cut from the top of
+            # Sam's day: round 4); the routine (declines, mounts, protection) and the approvals fill what room is
+            # left, the latest of each, in windows of their own
             vital = [e for e in safety if digest_vital(e)]
             routine = [e for e in safety if not digest_vital(e)]
             half = DIGEST_VITAL // 2
@@ -5066,8 +5097,6 @@ class LabRuntime:
             room = max(DIGEST_LINES - len(kept), 4)
             shown = {id(e) for e in kept + routine[-room:] + approvals[-DIGEST_APPROVALS:]}
             between = id(vital[half]) if len(vital) > DIGEST_VITAL else None   # where the vital ones are cut
-            lines.append("- safety and approvals:")
-            from .. import provenance   # in the record's order, one line per decision (Hands on's own Stop is its)
             order = {id(e): k for k, e in enumerate(events)}
             cut = order[between] if between is not None else None
             for group in provenance.together([e for e in events if id(e) in shown], steps=False):
@@ -5122,7 +5151,8 @@ class LabRuntime:
             res = of_run(self._run_dir(r["run_id"]), self.lab)
         except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
             pass
-        said = (res.assessment if res is not None else "") or numbers.prose(str(r.get("assessment") or ""))
+        # what its analysis says now: an accept's words where one stands (RunResult.said: Hana, round 5)
+        said = (res.said if res is not None else "") or numbers.prose(str(r.get("assessment") or ""))
         said = said.split(". ")[0]
         top = res.heads if res is not None else []
         if top and (top[0].weight >= 0 or not said):
@@ -15180,6 +15210,11 @@ class LabRuntime:
         labs = sorted({m["lab"] for m in metas if m.get("lab") and not str(m["lab"]).startswith("computed by")}) or \
             sorted({m["lab"] for m in metas if m.get("lab")})
         lab_name = ", ".join(labs) if labs else self.lab.config.name
+        here = sorted({str(m["lab"]) for m in metas if m.get("lab") and not m.get("imported")
+                       and not str(m["lab"]).startswith("computed by")})
+        imported = sum(1 for m in metas if m.get("imported"))
+        if imported and here:   # the imports counted as such, never the whole selection called imported (Okafor's
+            lab_name = "%s; %d imported run%s" % (", ".join(here), imported, "" if imported == 1 else "s")   # round 5)
         simulated = all(m.get("simulated", True) for m in metas) if labs else \
             all(i.simulated for i in self.lab.instruments.values())
         report = Collector(self.runs, self.lab, columns, self._seen_log, event_line).report(
@@ -15521,6 +15556,21 @@ class LabRuntime:
                 files = [f for f in files if not f.startswith("devices/") and f != "index.csv"]
             lines = ["report: %s/%s" % (folder, f) for f in files]
             lines.append("rewritten in %s; it is kept up to date after every scan" % (self.reports_dir / folder))
+            if kind == "device" and (summary or pages or notes or title):
+                # a device report is written whole on its outline; the summary and length asked are a report of its
+                # runs, made beside it (Hana's two pages and summary for a visitor were dropped silently: round 5)
+                want = " ".join(device.split()).lower()
+                ids = [d.run_id for d in self._digests() if " ".join(d.device_name.split()).lower() == want]
+                try:   # never another project's or chat's unshared runs (picked)
+                    ids = self.picked(ids)[0] if ids else []
+                    made = self.report(ids, title or device, summary, fmt, notes, by, references,
+                                       pages=max(0, int(pages or 0))) if ids else []
+                except (KeyError, ValueError, OSError) as e:
+                    made, lines = [], lines + ["no report of its runs: %s" % e]
+                lines += ["report: %s (its %d run%s, %s; with the summary and length asked)" % (
+                    f["name"], len(ids), "" if len(ids) == 1 else "s", "%d page%s" % (f["pages"], "" if f["pages"] == 1
+                                                                                     else "s") if "pages" in f
+                    else "%d slides" % f["slides"]) for f in made]
             return "\n".join(lines)
         if kind == "scan":
             try:

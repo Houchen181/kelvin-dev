@@ -80,6 +80,32 @@ def _when(started: Optional[str], finished: Optional[str]) -> str:
     return text
 
 
+NOT_KNOWN = "not known"   # when an import's data were measured, where its file says nothing of it
+
+
+def when_measured(meta: Dict[str, Any], x: str = "") -> str:
+    """When a run's data were measured (ISO), decided here for every writer: a run Kelvin measured, its start; an
+    import, the date its file gives (rundata.measured_at, x: the key it runs on), else "" (not known): never the time
+    it was imported. Kenji's runs table said 'Measured Dec 24 2026, 02:56' of data taken on Dec 17, the time of its
+    import, where the import itself had said 'measured: unknown' (round 5)."""
+    from ..rundata import measured_at
+    if meta.get("imported"):
+        return measured_at(meta, x)
+    return str(meta.get("started") or "")
+
+
+def when_said(meta: Dict[str, Any], x: str = "") -> str:
+    """when_measured as records say it ("Dec 17 2026, 14:02-14:40"); an import whose file says no date, "not known
+    (imported Dec 24 2026, 02:56)"."""
+    dated = when_measured(meta, x)
+    if dated:
+        return _when(dated, None if meta.get("imported") else meta.get("finished"))
+    if meta.get("imported"):
+        return "%s (imported %s)" % (NOT_KNOWN, _when(meta.get("started"), None)) if meta.get("started") \
+            else NOT_KNOWN
+    return ""
+
+
 def _duration(seconds: Any) -> str:
     if not isinstance(seconds, (int, float)):
         return ""
@@ -312,9 +338,9 @@ class Collector:
             plan = {}
         status = meta.get("status") or "unfinished"
         axes = (rec.columns or {}).get("axes") or []
-        dated = rundata.measured_at(meta, (axes[-1].get("key") or "") if axes else "")   # an import's, by its file
+        x = (axes[-1].get("key") or "") if axes else ""   # an import's date, by its file's column it runs on
         part = RunPart(run_id=run_id, plan=str(plan.get("plan") or meta.get("plan") or run_id.split("-", 2)[-1]),
-                       status=status, when=_when(dated or meta.get("started"), None if dated else meta.get("finished")),
+                       status=status, when=when_said(meta, x),
                        duration=_duration(meta.get("duration_s")),
                        points=points_text(meta.get("points", len(rows)), planned_of(meta, plan)
                                           if "planned_points" in meta else len(rows)),
@@ -322,7 +348,7 @@ class Collector:
                        plan_text=plan_text)
         part.assessment = numbers.prose(str(analysis.get("assessment") or ""), [   # rounded as reports show
             r for s in analysis.get("series") or [] for r in s.get("results") or []])
-        part.at = str(dated or meta.get("started") or "")
+        part.at = when_measured(meta, x)   # "" where an import's file says no date: never its import's time
         part.next = str(analysis.get("next") or "")
         part.device = str(meta.get("device_name") or "")
         part.project = str(meta.get("project_name") or "")
@@ -710,13 +736,14 @@ class Collector:
             return [], []
         accepted = ((analysis or {}).get("accepted_fit") or {}).get("name") \
             if isinstance((analysis or {}).get("accepted_fit"), dict) else None
-        kept.sort(key=lambda f: f.get("name") != accepted)   # the run's result first (stable: the newest after it)
+        recipe = recipe_of(analysis or {})
+        kept = kept_order(kept, accepted, recipe)   # the run's result first, then the clean and the precise
         gone = set(superseded_fits(analysis or {}))
         charts: List[Chart] = []
         tables: List[Table] = []
         for f in kept[:MAX_KEPT]:
             try:
-                chart, table = self._kept_fit(f, fitting)
+                chart, table = kept_chart(f, fitting), kept_table(f, recipe)
             except Exception:   # a fit that can't be drawn never loses the report
                 continue
             if accepted and f.get("name") == accepted:   # its numbers head as the run's own result, not twice
@@ -759,6 +786,11 @@ class Collector:
             spec = self._spec(str(key))
             if _numbers(v) and spec is not None and getattr(spec, "unit", ""):
                 out[str(key)] = (float(v), self._show(str(key), v, True), str(spec.unit), True, 0.0)
+        # a script's own settings as its queue item gave them (VMAX 2): what a person set it to differ by (Alex's
+        # queue told two iv_quick.py runs apart by the compliance an earlier script had left: round 5)
+        for key, v in (plan.get("params") or {}).items() if isinstance(plan.get("params"), dict) else ():
+            if _numbers(v):
+                out[str(key)] = (float(v), num(v), "", True, 0.0)
         return out
 
     def _tolerance(self, key: str) -> float:
@@ -979,8 +1011,10 @@ class Collector:
         events = self.events()
         runs = [self.run(r, events) for r in run_ids]
         days = sorted({r[:8] for r in run_ids if re.match(r"\d{8}-", r)})   # the lab record's (its log's)
-        # the data's: an import's by its file (Okafor's 2017 to 2026 read "Dec 22 2026", the day of the import)
-        taken = sorted({p.at[:10].replace("-", "") for p in runs if re.match(r"\d{4}-\d\d-\d\d", p.at)}) or days
+        # the data's: an import's by its file (Okafor's 2017 to 2026 read "Dec 22 2026", the day of the import); one
+        # whose file says no date adds none (when_measured: never the day it was imported)
+        taken = sorted({p.at[:10].replace("-", "") for p in runs if re.match(r"\d{4}-\d\d-\d\d", p.at)}) or \
+            ([] if any(not p.at for p in runs) else days)
 
         def day(s: str) -> str:
             return datetime.strptime(s, "%Y%m%d").strftime("%b %d %Y").replace(" 0", " ")
@@ -1050,20 +1084,78 @@ class Collector:
 # ------------------------------------------------------------------ results, as every report and the digest read them
 
 
-def kept_lead(f: Dict[str, Any]) -> str:
+GENERAL = ("", "generic", "imported")   # recipes that say nothing of their own (analysis_recipes)
+
+
+def recipe_of(analysis: Dict[str, Any]) -> str:
+    """The run's experiment as its analysis told it (its recipe's name: cw_odmr, ramsey); "" where it says none."""
+    got = analysis.get("recipe") if isinstance(analysis, dict) else None
+    if not got and isinstance(analysis, dict) and isinstance(analysis.get("context"), dict):
+        got = analysis["context"].get("type")
+    return str(got or "")
+
+
+def kept_lead(f: Dict[str, Any], recipe: str = "") -> str:
     """The parameter a kept fit is for, which heads a report: its first derived value (a graphene fit's mobility, a
-    resonator's Q), else what its model is for (an exp_irf's tau: fitting.Model.must), else its first fitted one."""
+    resonator's Q), else what its model is for (an exp_irf's tau: fitting.Model.must), else its first fitted one.
+    recipe: the run's experiment (the analysis' recipe), whose headline decides where the fit says nothing of its own
+    (an expression's numbers: Prof. Haines's '999.6 ± 0.4 bg' headed a gate sweep whose Dirac point is its x0), and
+    where what it derives is another experiment's (a damped cosine's 'π time for Rabi' headed Erik's Ramsey, whose
+    result is its frequency: round 5)."""
+    return _lead(f, recipe)[0]
+
+
+def _lead(f: Dict[str, Any], recipe: str = "") -> Tuple[str, str]:
+    """kept_lead, and the name the run's recipe gives it where the recipe chose it ("detuning" for a Ramsey's f): a
+    report heads with words, never a bare parameter's name (Erik: 'x1', round 5)."""
     from .. import fitting
-    derived = [d for d in f.get("derived") or [] if isinstance(d, dict) and d.get("name")]
-    # a Rabi's π time, the pulse its next step uses, before its period (Erik's kept fit headed '632 ns period')
-    derived.sort(key=lambda d: not str(d["name"]).startswith("π time"))
-    if derived:
-        return str(derived[0]["name"])
     held = set(f.get("held") or [])
     params = [str(p) for p in f.get("params") or [] if p not in held]
+    derived = [d for d in f.get("derived") or [] if isinstance(d, dict) and d.get("name")]
+    title = ""
+    from ..analysis_recipes import RECIPES
+    if str(recipe or "") not in GENERAL and recipe in RECIPES:
+        title = RECIPES[recipe].title.split()[0]
+    foreign = [d for d in derived if title and re.search(r" for (?!%s\b)[A-Z]" % re.escape(title), str(d["name"]))]
+    derived = [d for d in derived if d not in foreign]
+    # a Rabi's π time, the pulse its next step uses, before its period (Erik's kept fit headed '632 ns period')
+    derived.sort(key=lambda d: not str(d["name"]).startswith("π time"))
     maker = fitting.MODELS.get(str(f.get("model") or ""))
     must = list(maker().must) if maker is not None else []
-    return next((p for p in must if p in params), params[0] if params else "")
+    heads = RECIPES[recipe].headline if title else ()
+
+    def named(hit: str) -> Tuple[str, str]:   # a parameter's symbol by the name the recipe gives it (x0: Dirac point)
+        for prefix, said in heads if re.fullmatch(r"\w+", hit) else ():
+            want = result_name(prefix)
+            if result_name(hit) == want or result_name(hit).startswith(want + " "):
+                return hit, ("" if result_name(hit) == result_name(said) or hit == said else said)
+        return hit, ""
+    if title and (foreign or not (derived or must)):   # the fit's own lead is another experiment's, or none
+        names = [str(d["name"]) for d in derived] + params
+        for prefix, _ in heads:
+            want = result_name(prefix)
+            hit = next((n for n in names if result_name(n) == want or result_name(n).startswith(want + " ")), None)
+            if hit:
+                return named(hit)
+    if derived:
+        return named(str(derived[0]["name"]))
+    return named(next((p for p in must if p in params), params[0] if params else ""))
+
+
+def kept_order(fits: Sequence[Dict[str, Any]], accepted: Optional[str] = None,
+               recipe: str = "") -> List[Dict[str, Any]]:
+    """Fits kept with a run (newest first, as given) in the order reports show them: the accepted one first, then
+    those the fit itself doesn't warn of, then the most precise (its lead's relative error), the newest among equals.
+    Priya's power sweep gave its noisy -80 to -50 dBm rows' fits full tables and named the -40 to -20 dBm ones only
+    (round 5)."""
+    def precision(f: Dict[str, Any]) -> float:
+        lead = kept_lead(f, recipe)
+        for p, v, e, _, _ in kept_numbers(f):
+            if p == lead and _numbers(v) and _numbers(e) and v:
+                return abs(e / v)
+        return float("inf")
+    return sorted(fits, key=lambda f: (f.get("name") != accepted, bool(f.get("failed")),
+                                       bool([w for w in f.get("warnings") or [] if w]), precision(f)))
 
 
 def kept_chart(f: Dict[str, Any], fitting: Any) -> Chart:
@@ -1108,9 +1200,9 @@ def given_rows(f: Dict[str, Any]) -> List[List[str]]:
             for g in f.get("given") or [] if isinstance(g, dict) and g.get("name")]
 
 
-def kept_table(f: Dict[str, Any]) -> Table:
+def kept_table(f: Dict[str, Any], recipe: str = "") -> Table:
     """A kept fit's values with their errors, what it warns of right under them, how good it is and its points (the
-    headline's choosers read its lead and warnings: chart.weighed)."""
+    headline's choosers read its lead and warnings: chart.weighed). recipe: the run's experiment (kept_lead)."""
     spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
     name, model = str(f.get("name") or "fit"), str(f.get("model") or "model")
     x_key = str(spec.get("x") or "x")
@@ -1120,8 +1212,10 @@ def kept_table(f: Dict[str, Any]) -> Table:
     title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
     rows = [["failed", failed]] if failed else []
     kept: List[Optional[Tuple[float, Optional[float], str]]] = [None] * len(rows)
+    lead, said = _lead(f, recipe)   # the recipe's name beside the parameter it chose: "detuning (f)", "Dirac point (x0)"
     for p, v, e, u, held in kept_numbers(f):   # its parameters, then what it derived
-        rows.append([p, _fit_value(v, e, u) + (" (held)" if held else "")])
+        rows.append(["%s (%s)" % (said, p) if said and p == lead else p, _fit_value(v, e, u) + (" (held)" if held
+                                                                                               else "")])
         kept.append(_kept_number(v, e, u))
     rows += given_rows(f)   # what its results rest on (a calibration, an attenuation), as fit_text shows it
     warns = [str(w) for w in f.get("warnings") or [] if w]
@@ -1140,7 +1234,8 @@ def kept_table(f: Dict[str, Any]) -> Table:
     kept += [None] * (len(rows) - len(kept))
     # key: the reading it fitted, which the run's issues may question (its points lag: chart.questioned)
     return Table(["Quantity", "Value"], rows, "%s vs %s: %s fit, %s" % (title, x_key, model, who), kept=name,
-                 lead=kept_lead(f), warnings=warns, key=str(spec.get("y") or ""), numbers=kept, x=x_key)
+                 lead="%s (%s)" % (said, lead) if said else lead, warnings=warns, key=str(spec.get("y") or ""),
+                 numbers=kept, x=x_key)
 
 
 def readings_not_results(lab: Any, meta: Dict[str, Any], plan: Any, measures: Sequence[Dict[str, Any]]) -> List[str]:
@@ -1373,12 +1468,26 @@ def results_tables(analysis: Dict[str, Any], columns: Optional[Dict[str, Any]] =
         # blank for the rows whose fit gave it at -2 T (2026-12-22)
         def column(name: str) -> str:
             return re.sub(r"= -(?=\d)", "= ", name)
+        # each row's own main result first (a parabola's change across the sweep, another model's first), then the
+        # results most rows give: a gate map whose rows had two models showed 'smu.V = 0 V — — — —' under the first
+        # rows' mean, noise and drift (Tomás, round 5)
+        def main(s: Dict[str, Any]) -> str:
+            got = [str(r["name"]) for r in s["results"]]
+            return next((n for n in got if s.get("kind") == "quadratic" and n.startswith("change at ")),
+                        next((n for n in got if n not in numbers.SECONDARY), got[0]))
         names: List[str] = []
         for s in series:
+            if column(main(s)) not in [column(n) for n in names]:
+                names.append(main(s))
+        count: Dict[str, int] = {}
+        first: Dict[str, str] = {}
+        for s in series:
             for r in s["results"]:
-                if column(r["name"]) not in [column(n) for n in names]:
-                    names.append(r["name"])
-        names = names[:4]
+                count[column(r["name"])] = count.get(column(r["name"]), 0) + 1
+                first.setdefault(column(r["name"]), r["name"])
+        names += sorted((first[c] for c in count if c not in [column(n) for n in names]),
+                        key=lambda n: -count[column(n)])   # stable: in the order the rows give them
+        names = names[:max(4, min(6, len({column(main(s)) for s in series})))]
         rows = []
         kept = [s for _, s in drawn_groups(list(enumerate(series)))]   # spread, the first and last row always
         for s in kept:
