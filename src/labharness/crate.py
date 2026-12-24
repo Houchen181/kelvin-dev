@@ -118,7 +118,10 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
     KeyError/ValueError: a run, entry or figure that isn't here."""
     from .derivations import find_figure
     from .procedures import ProcedureBook
+    from .provenance import operator_account, run_cards
     from .samples import SampleBook
+    # the record, as the chat may see it (the ELN's), for each run's card: who approved it is its operator
+    events = getattr(rt, "seen_events", lambda es: es)(rt.gate.log.events())
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     exports = Path(rt.data_dir) / "exports"
     crate = exports / ("crate-%s" % stamp)   # made once what it packages is known and may be seen
@@ -217,7 +220,9 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
         elif meta.get("imported"):
             action["description"] = "imported from another program's files%s" % (
                 "; measured %s" % meta["measured_at"] if meta.get("measured_at") else "")
-        who = person(meta.get("user") or meta.get("operator"))
+        # the person responsible, as the ELN's Operator names them (provenance.operator_of): never Kelvin's AI, which
+        # is the participant (its model), nor a Person named by the record's internal "agent" or "human (portal)"
+        who = person(operator_account(meta, *run_cards(meta, str(meta.get("plan") or ""), events)))
         if who:
             action["agent"] = who
         if objects:

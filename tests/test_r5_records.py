@@ -548,6 +548,41 @@ def test_the_eln_and_reports_name_the_person_as_operator_and_the_ai_as_what_subm
         == ("Ben (phone, P7)", "Kelvin's AI")
 
 
+def test_the_crate_names_the_runs_operator_as_the_eln_does(tmp_path):
+    """Review of 0.3.63: the RO-Crate decided a run's agent on its own (the signed-in person, else the record's raw
+    operator): with nobody signed in, Kelvin's AI's approved run was a schema.org Person named "agent", beside the
+    ELN's Operator; a person's, a Person named "human (portal)"."""
+    import zipfile
+    from labharness import crate
+    from labharness.agent.approval import WebApprover
+    for user in (None, "Prof. Adeyemi"):
+        home = tmp_path / ("signed-in" if user else "nobody")
+        home.mkdir()
+        rt = lab_runtime(home, WebApprover(timeout=20), user=user)
+        try:
+            t, _ = answering(rt, True)
+            run = run_id(rt.run(GATE))
+            t.join(10)
+            with zipfile.ZipFile(crate.build(rt, runs=[run])["path"]) as z:
+                meta = next(n for n in z.namelist() if n.endswith("ro-crate-metadata.json"))
+                graph = json.loads(z.read(meta))["@graph"]
+            action = next(g for g in graph if g.get("@id") == "#run-%s" % run)
+            people = [g.get("name") for g in graph if g.get("@type") == "Person"]
+            assert "agent" not in people and "human (portal)" not in people, people
+            if user:   # who approved its card, by their account, as the ELN's Operator
+                assert action.get("agent") == {"@id": "#person-Prof. Adeyemi"} and user in people, (action, people)
+            else:   # a person approved it, whom nobody signed in names: no Person is made up
+                assert "agent" not in action, action
+        finally:
+            rt.close_instruments(5)
+    from labharness.provenance import operator_account   # the rule's table: the ELN's operator, by account
+    assert operator_account({"operator": "human (portal)"}) is None
+    assert operator_account({"operator": "agent"}) is None
+    assert operator_account({"operator": "agent", "user": "Ada"}) == "Ada"
+    assert operator_account({"operator": "agent"}, {"note": "approved by Ben (phone, P7) at 10:00:00"}) == "Ben"
+    assert operator_account({"operator": "queue (started by human (portal))", "user": "Ada"}) == "Ada"
+
+
 # ------------------------------------------------------------------ the notebook's number check
 
 def test_the_number_check_reads_a_plain_keyboard_plus_minus_as_an_uncertainty():

@@ -325,6 +325,16 @@ def operator_of(meta: Dict[str, Any], own: Optional[Dict[str, Any]] = None,
     return operator, "" if not started or person else actor_text(started, user)
 
 
+def operator_account(meta: Dict[str, Any], own: Optional[Dict[str, Any]] = None,
+                     queue: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """The run's operator (operator_of) by their account, for a record that names people as entities (the RO-Crate's
+    Person); None when nobody can be named, and never Kelvin's AI. The crate named a Person "agent" for the AI's run,
+    and "human (portal)" for a person's (review of 0.3.63)."""
+    from .agent.approval import who_account
+    operator, user = operator_of(meta, own, queue)[0], str(meta.get("user") or "")
+    return user if user and operator == user else who_account(operator)
+
+
 def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> List[str]:
     """The run's own approval (just before it started: a plan's card, or a script's), its queue's (when it was a
     queue item), saying which one covered it (run_cards), and every ask, answer, stop, trip and alarm while it ran,

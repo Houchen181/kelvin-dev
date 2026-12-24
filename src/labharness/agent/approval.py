@@ -175,6 +175,19 @@ def who_text(who: Dict[str, Any]) -> str:
     return text
 
 
+def who_account(words: Any) -> Optional[str]:
+    """The account that words for a person name (who_text's, actor_text's: "Ada (phone Pixel 7) with Ben (operator)"
+    and "queue (started by Ada (portal))" are Ada), for a record that names people as entities (the RO-Crate's
+    Person); None for words that name nobody: "a person (portal)", Kelvin's AI, Kelvin, "not recorded (...)"."""
+    text = " ".join(str(words or "").split())
+    if text.startswith("queue (started by ") and text.endswith(")"):
+        return who_account(text[len("queue (started by "):-1])
+    name = text.split(" (", 1)[0]
+    if not name or name in ("?", "Kelvin") or name.startswith(("a person", AI, "not recorded")):
+        return None
+    return name
+
+
 def _fix_labels(entry: Dict[str, Any]) -> List[str]:
     """A card's fixes as the page offers them: their labels, by number (the page sends the number back; what each sets
     stays with Kelvin). None for unshared work's card, whose names stay with it."""
