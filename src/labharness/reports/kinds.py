@@ -381,8 +381,7 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
     first = [part.preliminary[:1].upper() + part.preliminary[1:].rstrip(".") + "."] \
         if part.preliminary and not said.startswith("stopped") else []
     result = Section("Result", paras=first + ([part.assessment] if part.assessment else []),
-                     bullets=["Issue: " + i for i in res.caveats if i.lower().rstrip(".") not in said
-                              and not (part.preliminary and i.startswith("run stopped after"))],   # said above
+                     bullets=["Issue: " + i for i in res.caveats if i.lower().rstrip(".") not in said],
                      charts=list(part.charts), tables=list(part.results))
     used = {name for name, _ in part.found} | {k.split(".")[0] for k in part.measured}
     facts = part.swept() + [(k, v) for k, v in (("Set", "; ".join(part.setup)),
@@ -483,7 +482,8 @@ def _protection(device: Dict[str, Any], ds: Sequence[Digest]) -> List[Tuple[str,
 def _problems(ds: Sequence[Digest]) -> Section:
     bullets = ["%s, %s: %s%s" % (_day(d.started), d.plan, d.status, ": " + d.reason if d.reason else "")
                for d in sorted(ds, key=lambda d: d.started, reverse=True) if not d.ok][:12]
-    common = Counter(i.split(":")[0] for d in ds for i in d.issues)
+    # what its result carries as caveats: never a ratio's raw parts' (a Rabi's counter.signal and counter.reference)
+    common = Counter(i.split(":")[0] for d in ds for i in d.outcome().caveats)
     bullets += ["%s (%d scan%s)" % (k, n, "" if n == 1 else "s") for k, n in common.most_common(6)]
     return Section("Problems", "stopped or failed scans, and issues the analysis flagged", bullets=bullets,
                    empty="No problems recorded.")

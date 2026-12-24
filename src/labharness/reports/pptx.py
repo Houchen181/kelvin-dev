@@ -533,9 +533,9 @@ def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[
     if run.timing:   # the pulse sequence it played, every line of it (the PDF draws it too): none had it (review)
         left.append([("Timing", {"bold": True, "color": MUTED})])
         left += [_clip(t, 140) for t in run.timing]
-    if run.issues:
+    if res.caveats:   # as its result slide carries them (never a ratio's raw parts', nor the stop said above)
         left.append([("Issues", {"bold": True, "color": "B42318"})])
-        left += [_clip(i, 110) for i in run.issues[:4]]
+        left += [_clip(i, 110) for i in res.caveats[:4]]
     s.text(M, y, 420, SLIDE_H - y - 40, left, 12, space=3, shrink=True, name="Conditions")
     right: List[Para] = [[("At the start", {"bold": True, "color": MUTED})]]
     right += [[(inst + "  ", {"bold": True}), (_clip(vals, 140), {})] for inst, vals in run.conditions

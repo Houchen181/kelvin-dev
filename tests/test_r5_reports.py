@@ -579,6 +579,61 @@ def test_w065_y008_an_under_resolved_lines_caveat_sits_beside_its_q_in_every_tab
     assert "caveat: the peak is under-resolved" in slides or "Caveat: vna.S21: the peak is under-resolved" in slides
 
 
+RABI_LONG = """plan: rabi_long
+setup: {pg.protocol: rabi, pg.t_wait: 1.0e-06, laser.emission: on, laser.power: 10, laser.shutter: open, mw.frequency: 2869940000.0, mw.power: -10, mw.output: true, pg.running: true, counter.integration: 0.2}
+sweep: {pg.tau: {from: 0, to: 4.0e-07, step: 1.0e-08}}
+measure: [counter.signal, counter.reference, counter.contrast]
+after: {pg.running: false, mw.output: false, laser.shutter: closed, laser.emission: off}
+"""
+
+
+def test_f088_a_ratios_raw_parts_issues_are_left_out_wherever_its_caveats_are_carried(tmp_path):
+    """Review (F088's siblings): RunResult.caveats left out what the analysis says of a Rabi's raw counter.signal and
+    counter.reference, but the ELN's Issues, the device report's Problems and the results tables' caveat rows still
+    carried 'its counts fall as the period lengthens'. The matrix of writers: each carries the caveats alone."""
+    from labharness import eln
+    from labharness.reports import kinds
+    rt = lab(tmp_path)
+    rt.mount(None, {"id": "NV1", "name": "NV-1", "material": "diamond"})
+    run = ran(rt, RABI_LONG)
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    parts = [k for k, r in res.roles.items() if r == "part"]
+    raw = [i for i in res.issues if i.split(":")[0] in parts]
+    if not raw:
+        pytest.skip("the simulated parts drew no issue this time: %s" % res.issues)
+    assert not any(i in res.caveats for i in raw), res.caveats
+    md = Path(eln.export(rt, [run])["path"]).read_text(encoding="utf-8")
+    issues = md.split("**Issues:**", 1)[1].split("\n\n", 1)[0]
+    assert not any(p + ":" in issues for p in parts) and all(c in issues for c in res.caveats), issues
+    problems = kinds._problems([kinds.digest(rt._run_dir(run), rt.lab)]).bullets
+    assert not any(b.startswith(p) for b in problems for p in parts), problems
+    for tables in (res.tables, rt._collector().run(run, []).results):
+        for t in tables:
+            if t.key in parts:
+                assert not any(r and r[0] == "caveat" for r in t.rows) and len(t.numbers) == len(t.rows), t.rows
+
+
+def test_a_stopped_runs_stop_is_said_once_never_as_a_caveat_beside_it(tmp_path):
+    """Review: a stopped run's 'run stopped after N of M points: ...' issue was one of its caveats: its slide said the
+    stop twice (the alert and 'Caveat: run stopped after ...') and used one of its two caveat slots on it, and the
+    runs table's cell repeated it after its key result. The result's caveats leave it out, as the preliminary line
+    says it; a real caveat beside it stays."""
+    from labharness.reports.pdf import _key_cell
+    stop = "run stopped after 12 of 61 points: smu.V tripped at -12.05 V: |smu.I| = 10 nA > 1 nA"
+    other = "tc.T_sample: had not settled at its set point (it moved 30 mK while measuring)"
+    res = R.build([peak()], issues=[stop, other], status="aborted", preliminary="stopped after 12 of 61: preliminary")
+    assert res.caveats == [other], res.caveats
+    assert R.build([peak()], issues=[stop, other]).caveats == [stop, other]   # a finished run's own words stay
+    rt = lab(tmp_path)
+    run = re.search(r"run (\d{8}-\d{6}-[\w.-]+)", rt.run(TRIPPED)).group(1)
+    part = rt._collector().run(run, [])
+    assert not any(c.startswith("run stopped after") for c in R.run_result(part).caveats)
+    assert "caveat: run stopped after" not in _key_cell(part), _key_cell(part)
+    slides = pptx_slides(report_of(rt, rt.make_report(runs=[run], title="t", fmt="pptx"), "pptx"))
+    assert not any("Caveat: run stopped after" in s for s in slides), slides
+    assert any("Stopped, preliminary" in s for s in slides), slides
+
+
 # ------------------------------------------------------------------ class 4: the story across runs
 
 MR_T = """plan: MR_%dK

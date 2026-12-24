@@ -24,12 +24,10 @@ counter.contrast #… pg.tau (µs) counter.contrast oscillation fit frequency # 
 period # ± # ns p time (the fit's first turn) # ± # ns p /# time # ± # ns amplitude # ± # offset # ± #
 counter.signal vs pg.tau #… counter.signal (counts) #… pg.tau (µs) counter.signal falls from # counts at
 pg.tau = # s to # counts at # µs (the period lengthens with pg.tau: not a shape of the spins;
-counter.contrast, their ratio, is the measurement) at pg.tau = # s # counts at pg.tau = # µs # counts caveat
-its counts fall as the period lengthens with pg.tau (fewer repetitions in each integration), whatever the
-spins do: counter.contrast, their ratio, is the measurement What's next from the runs' suggestions
-cw_odmr_fine Set the microwave to the lower line's centre (# ± # GHz) and run a Rabi there for its p pulse;
-the upper line is at # ± # GHz (never between them). rabi_lower_line Use the p time as the p pulse (and the p
-/# time for p /#), then run pulsed ODMR or Ramsey with it.
+counter.contrast, their ratio, is the measurement) at pg.tau = # s # counts at pg.tau = # µs # counts What's
+next from the runs' suggestions cw_odmr_fine Set the microwave to the lower line's centre (# ± # GHz) and run
+a Rabi there for its p pulse; the upper line is at # ± # GHz (never between them). rabi_lower_line Use the p
+time as the p pulse (and the p /# time for p /#), then run pulsed ODMR or Ramsey with it.
 === report.pptx, slide 1
 NV characterisation # runs, <day> NV characterisation # cw_odmr_fine (# of # points): counter.contrast has two
 dips, at mw.frequency = # ± # GHz and # ± # GHz (# ± # MHz apart, centred at # ± # GHz; FWHM # MHz and # MHz;

@@ -20,12 +20,12 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import numbers
-from .chart import (GUARDED, Chart, Series, Table, _weighed, key_result, own_results, questioned, quantities,
+from .chart import (CAVEAT, GUARDED, Chart, Series, Table, _weighed, key_result, own_results, questioned, quantities,
                     table_key, table_kind, table_weight, warned)
 
 AUTO, KEPT_FIT, ACCEPTED_FIT = "auto", "kept", "accepted"
@@ -41,6 +41,7 @@ STATISTICAL = "; its ± is statistical only"   # a warned fit's ±: the covarian
 MODEL_ONLY = re.compile(r"doesn't follow its shape|deviates from a straight line|fitted on dB values|"
                         r"before trying every model")
 CONDITIONS = ("K", "T")   # a temperature, a field: where the sample was, whatever instrument the plan drove
+STOPPED = "run stopped after"   # the analysis' issue of a stopped run (analysis.py): the result says it, as preliminary
 
 
 @dataclass
@@ -125,17 +126,34 @@ class RunResult:
 
     @property
     def caveats(self) -> List[str]:
-        """Its issues as every slide and run page carries them beside its numbers, never only in the run's own report:
-        all but what the analysis says of a ratio's raw parts while the ratio shows the signal, which is about counts
-        that are no result (a Rabi's counter.signal 'deviates from a straight line': its oscillation, no defect;
-        'its counts fall as the period lengthens': Erik, round 4); the run's record keeps them. Prof. Adeyemi's slide
-        showed an unsettled run's fit without its 'had not settled' (round 4)."""
+        """Its issues as every slide, run page, notebook record and device report carries them beside its numbers,
+        never only in the run's own report: all but what the analysis says of a ratio's raw parts while the ratio shows
+        the signal, which is about counts that are no result (a Rabi's counter.signal 'deviates from a straight line':
+        its oscillation, no defect; 'its counts fall as the period lengthens': Erik, round 4), and a stopped run's
+        'run stopped after ...', which every writer says once as the result's own (preliminary: a slide said the stop
+        twice, its alert and a caveat, and pushed a real caveat out: review); the run's record keeps them all. Prof.
+        Adeyemi's slide showed an unsettled run's fit without its 'had not settled' (round 4)."""
         out = []
         for issue in self.issues:
             about = re.match(r"([\w.]+):", issue)
             if about and self.roles.get(about.group(1)) == "part":
                 continue
+            if (self.preliminary or self.status != "done") and issue.startswith(STOPPED):
+                continue
             out.append(issue)
+        return out
+
+    def shown(self, tables: Sequence[Table]) -> List[Table]:
+        """Its results tables as reports show them: a ratio's raw parts without the caveat rows of what the analysis
+        says of them, as caveats leaves those out (Erik's 'caveat: its counts fall as the period lengthens' under
+        counter.signal: review); a fit a person kept of one keeps what it warns of."""
+        out = []
+        for t in tables:
+            if not t.kept and self.roles.get(table_key(t)) == "part" and any(r and r[0] == CAVEAT for r in t.rows):
+                keep = [i for i, r in enumerate(t.rows) if not (r and r[0] == CAVEAT)]
+                t = replace(t, rows=[t.rows[i] for i in keep],
+                            numbers=[t.numbers[i] for i in keep if i < len(t.numbers)] if t.numbers else t.numbers)
+            out.append(t)
         return out
 
     @property
@@ -516,6 +534,7 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
                  units={str(c.get("key")): str(c.get("unit") or "") for c in measures if isinstance(c, dict)},
                  ratios=ratios, chosen=numbers.prose(str(said.get("assessment") or "")),
                  held=conditions_held(meta.get("held")))
+    res.tables = res.shown(res.tables)
     head = res.headline
     if head is not None and head.source == ACCEPTED_FIT and said.get("next"):
         res.next = str(said["next"])   # the accepted fit's own next step, never the one it superseded (Erik)

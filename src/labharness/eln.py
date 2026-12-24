@@ -121,8 +121,9 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
             out += [""] + (["**%s**" % t.title, ""] if t.title else []) + _table(t.header, t.rows)
         if part.assessment:
             out += ["", "**Assessment.** %s" % part.assessment]
-        if part.issues:
-            out += ["", "**Issues:**"] + ["- %s" % i for i in part.issues]
+        caveats = run_result(part).caveats   # as its reports carry them: never a ratio's raw parts' (Erik)
+        if caveats:
+            out += ["", "**Issues:**"] + ["- %s" % i for i in caveats]
         if part.next:
             out += ["", "**Next.** %s" % part.next]
     if part.events:
