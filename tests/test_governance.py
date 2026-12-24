@@ -376,9 +376,10 @@ def test_the_approval_page_takes_the_owners_pin_when_the_lab_has_roles(tmp_path)
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
     try:
-        t, entry, result, request = ask_in_background(rt)              # nobody signs in here: a trainee
+        t, entry, result, request = ask_in_background(rt)              # nobody signed in here: a trainee
         status, body = post("/api/answer", {"id": entry["id"], "approve": True})
-        assert status == 403 and body["pin"]
+        # who confirms is asked: an operator's or the owner's password, or the PIN (0.3.64: a sign-in too)
+        assert status == 403 and body["approver"] and body["pin_set"] and body["signin"]
         assert post("/api/answer", {"id": entry["id"], "approve": True, "pin": "2468"})[0] == 200
         t.join(5)
         assert result["yes"] and "with the lab owner's PIN" in request.note

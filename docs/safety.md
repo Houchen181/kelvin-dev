@@ -239,7 +239,7 @@ A lab with an owner's PIN can give people roles: **owner**, **operator** and **t
 - **No operator yet:** then every trainee's yes waits for the owner; `lab_status` and the roles in Settings say so, so the owner can name one before students work alone.
 - **Auto mode** goes back to asking when anyone signs in, and when the owner makes the person signed in a trainee.
 - **The PIN stays while there are roles:** give no one a role first, then remove it. At least one person is an owner, and while one is, only an owner changes the roles; once no owner's account is on the computer any more, the PIN alone does.
-- **Nobody signed in:** Kelvin as an MCP server ([agents.md](agents.md)) has no accounts, so with roles every yes on its approval page takes the owner's PIN, and auto mode stays off there.
+- **The MCP approval page** ([agents.md](agents.md#running-the-server)): a person signs in there (their account's name and password; each browser tab on its own) and answers by their own role, as in the portal: an operator's yes needs no PIN, a trainee's is confirmed at the card, auto mode is an operator's or the owner's with the PIN, and a sign-in sends it back to asking. Nobody signed in there is a trainee. (The owner's decision for 0.3.64, which can be taken back: before it, every yes there took the owner's PIN.)
 - **Not a wall.** The roles are kept in `~/Kelvin/roles.json`. Whoever can edit this computer's files can delete it (the history below still shows what was done); a file Kelvin can't read makes everyone a trainee until the owner gives the roles again.
 
 ### The lab config's history
