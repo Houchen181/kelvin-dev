@@ -5010,10 +5010,11 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
             ", ".join(_short_paths(f, prep) for f in kept[:5]), " and %d more" % (len(kept) - 5) if len(kept) > 5
             else "", "it" if len(kept) == 1 else "them")
     # what its fence refused, in words: Kelvin's own refusal of an address outside the simulated lab first (it ended
-    # the rehearsal), then each its process refused
+    # the rehearsal), then each its process refused; never an import it refused as a module that isn't there (a
+    # library's optional one, Pillow's cffi: the script goes on without it, and reading it ahead judges its imports)
     outside = [m.split(OUTSIDE_SIM, 1)[1].strip() for m in [str(job.failed or "")] if OUTSIDE_SIM in m]
     fenced = [_short_paths(w, prep) for w in ["reaching %s, outside the lab" % o for o in outside] +
-              [fence_words(r) for r in refused]]
+              [fence_words(r) for r in refused if not r.startswith("import ")]]
     return Rehearsal(ended in ("by itself", "on Stop") and not problems, ended, message, lab_seconds, problems,
                      [str(r) for r in gate.approver.requests], commands, report.rows, report.columns, said,
                      list(dict.fromkeys(fenced)))
