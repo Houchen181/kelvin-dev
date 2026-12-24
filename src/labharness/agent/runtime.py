@@ -60,7 +60,7 @@ from ..reports import Collector, pick_runs, write_pdf, write_pptx
 from ..reports.pdf import unshown
 from ..reports.pptx import every_run
 from ..reports.result import across
-from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES, refused_command
+from ..reports.collect import LOG_TYPES, RUN_READS, refused_command
 from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
 from ..timing import Timing
@@ -15327,17 +15327,18 @@ class LabRuntime:
 
     def _seen_log(self) -> List[Dict[str, Any]]:
         """The lab record's events a report or record made in this thread may hold (the kinds reports read): only
-        those the viewer of this thread may see (seen_events), as recent_events shows them; and what a run's people and
-        cards are read by (provenance.READS: where a queue's cards end, who imported it)."""
-        from .. import provenance
+        those the viewer of this thread may see (seen_events), as recent_events shows them; and what a run's part reads
+        (RUN_READS: where its cards end, who imported it)."""
         return self.seen_events(e for e in self.gate.log.events() if e.get("type") in LOG_TYPES or
-                                e.get("type") in provenance.READS or refused_command(e))
+                                e.get("type") in RUN_READS or refused_command(e))
 
     def _own_events(self, d: Path, events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The lab record's events a run's own report may hold (its scan report, its part of its device's and its
         project's reports), whoever's thread writes it: what everyone who may see the run may see. Shared work's and
         the run's own (whose: the same chat, project and marks as the run), never another chat's or project's
-        unshared work, nor what the runs of unshared work the run's viewers may not see did."""
+        unshared work, nor what the runs of unshared work the run's viewers may not see did. What its part reads
+        (RUN_READS), as every report's: with its lines alone, its scan report credited it the card an earlier run
+        started with (review of 0.3.64)."""
         marks = self._run_marks(d)
         cache: Dict[Any, Any] = {}
         unshared = self.unshared_work(marks, cache)
@@ -15345,7 +15346,7 @@ class LabRuntime:
         viewer = Viewer(chat=own["chat"], project=None if own["incognito"] else own["project"],
                         allows=lambda _: True) if unshared else Viewer()   # shared work: what everyone sees
         with self.viewing(viewer):
-            seen = self.seen_events(e for e in events if e.get("type") in RUN_EVENT_TYPES)
+            seen = self.seen_events(e for e in events if e.get("type") in RUN_READS)
 
         def kept(whose: Any) -> bool:   # marks that can't be read are kept apart
             return not whose or isinstance(whose, dict) and (not self.unshared_work(whose, cache) or unshared and

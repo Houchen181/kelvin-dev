@@ -402,6 +402,11 @@ def test_a_card_covers_only_the_run_it_let_start(tmp_path, how, earlier):
         part = rt._collector().run(later, events)
         assert not [line for _, line in part.events if "Run the queue" in line or "Run plan" in line], part.events
         assert "Run the queue" not in eln_text(rt, later)
+        # its own scan report and its device's and project's read the record through _own_events: the same rule
+        # (review of 0.3.64: theirs kept the lines alone, and credited the earlier run's approved card with no bound)
+        own = rt._collector().run(later, rt._own_events(rt._run_dir(later), events))
+        assert not [line for _, line in own.events if "Run the queue" in line or "Run plan" in line], own.events
+        assert own.operator == part.operator, (own.operator, part.operator)
     finally:
         rt.close_instruments(5)
 
