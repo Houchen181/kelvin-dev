@@ -1,7 +1,7 @@
 """The abort invariant: after a stop or a failure every drive the plan touched goes to safe first (or holds where the
 lab says hold), and a plan's own on_abort only adds to that. Nothing in the clean-up waits on a set point the
-instrument ramps itself, a safe value no instrument reaches (0 K) is held instead, and a stop ends every wait, toward
-safe too (field test: Stop didn't end a PPMS cool-down for ten minutes)."""
+instrument ramps itself, a safe value no instrument reaches (0 K) is held instead (set, with its heater off), and a stop
+ends every wait, toward safe too (field test: Stop didn't end a PPMS cool-down for ten minutes)."""
 import threading
 import time
 
@@ -51,8 +51,11 @@ measure: [smu.I]
     assert report.status == "aborted" and "tripped" in report.message
     assert lab.clock.now() - t["stopping"] < 60                     # no 30-minute wait for 0 K
     assert lab.read("tc", "heater_range") == "off"                  # the plan's heater, back to safe first
-    assert lab.read("tc", "setpoint") == 5                          # held: the reading was there already
-    lab.instruments["tc"].backend.state["T_sample"] = 3.0           # a stop while it is still on its way
+    # then its 0 K, set and not waited for: with the heater off it warms nothing, now or when the heater goes on
+    # (0.3.63: held at 5 K, it was set above the sample once the sample cooled)
+    assert lab.read("tc", "setpoint") == 0
+    state = lab.instruments["tc"].backend.state
+    state.update(heater_range="low", setpoint=5.0, T_sample=3.0)    # a stop of the set point alone, its heater on
     held = gate.abort_to_safe(["tc.setpoint"], "test")[0]                  # at the reading, give or take its noise
     assert held.message.startswith("tc.setpoint held at ")
     assert held.message.endswith(" K (its safe 0 K can't be reached)")
@@ -78,4 +81,5 @@ def test_a_stop_ends_a_wait_toward_safe_at_once():
     assert not worker.is_alive() and time.time() - t0 < 2
     report = out["report"]
     assert report.status == "aborted" and "stopped waiting" in report.message and "stop requested" in report.message
-    assert abs(lab.read("tc", "setpoint") - lab.read("tc", "T_sample")) < 0.1   # held, not left chasing 0 K
+    # its heater off: set to its 0 K, which warms nothing, and not waited for (held at the sample's 1.6 K until 0.3.63)
+    assert lab.read("tc", "setpoint") == 0 and lab.read("tc", "heater_range") == "off"

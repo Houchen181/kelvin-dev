@@ -197,12 +197,13 @@ def test_sams_journey_bring_to_safe_then_warm_in_auto_mode():
     gate, approver = bare(lab, [True, True])
     lagging(lab, gate)
     gate.auto = True
-    assert gate.set("tc", "heater_range", "low").ok   # with the set point at 1.6 K: it heats nothing past 10 K
+    before = lab.read("tc", "setpoint")   # its safe 0 K since Bring to safe (0.3.63), the heater off
+    assert gate.set("tc", "heater_range", "low").ok   # with the set point at base: it heats nothing past 10 K
     r = gate.set("tc", "setpoint", 15, wait=False)
     assert not r.ok and r.action == "refused", r.message
     assert "interlock: magnet.B (now 0 T, magnet.B_actual 1.95 T) needs tc.T_sample < 10" in r.message, r.message
     assert "wait until magnet.B_actual is at 0 T" in r.message, r.message
-    assert lab.read("tc", "setpoint") == pytest.approx(1.6)
+    assert lab.read("tc", "setpoint") == pytest.approx(before) and before == 0
 
 
 def test_the_plan_foresight_reads_the_field_not_its_set_point(make_engine, lab):
