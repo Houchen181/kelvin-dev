@@ -499,7 +499,7 @@ DEFERRED = {
                                "inspect_serial", "add_instrument", "change_instrument", "reconnect_instrument",
                                "remove_instrument", "clear_bus", "free_picam_locks",
                                "ask_to_switch_on", "survey_scripts", "survey_labview", "survey_specialmeasure"],
-    "running the lab's own scripts": ["run_script", "check_script", "save_script", "set_live"],
+    "running the lab's own scripts": ["run_script", "check_script", "save_script", "set_live", "add_scripts_folder"],
     "translating LabVIEW into experiments": ["describe_vi", "translate_vi", "save_experiment", "keep_experiment",
                                              "experiments"],
     "writing and trying cards": ["card_guide", "card_text", "draft_card", "check_card", "try_card", "save_card",
@@ -934,6 +934,9 @@ class ChatAgent:
         self.client = await self._exit.enter_async_context(Client(self.mcp_server))
         listed = (await self.client.list_tools()).tools
         self.read_only = {t.name for t in listed if t.annotations is not None and t.annotations.read_only_hint}
+        # those that read the open web, never the lab (the client API leaves them out: web/app.py client_tools)
+        self.open_world = {t.name for t in listed if t.annotations is not None and t.annotations.open_world_hint}
+        self.described = {t.name: {"description": t.description or "", "schema": t.input_schema} for t in listed}
         self.tools = [{"name": t.name, "description": (t.description or "") + (REPORT_SCOPE if t.name == "make_report"
                                                                              else ""), "schema": t.input_schema}
                       for t in listed if t.name not in MCP_ONLY]

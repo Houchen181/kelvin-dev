@@ -105,6 +105,16 @@ HUB_SHARING = True
 WHILE_OPERATING = ("/api/stop", "/api/runs/stop", "/api/safe", "/api/incident", "/api/analysis", "/api/analysis/auto",
                    "/api/analysis/csv", "/api/app/show")
 ACK_WHILE_OPERATING = re.compile(r"^/api/alarms/[^/]+/ack$")
+# the client API (labharness.client): what a person's own Python may ask with the client key, as that person, through
+# the same runtime and gate as the portal's buttons. Never a card's answer, auto mode, the owner's PIN, Hands on the
+# sample, a setting, a limit, an instrument's set-up or the Terminal: those stay a person's in the portal (Q211/Y082)
+CLIENT_PATHS = (("GET", r"^/api/state$"), ("GET", r"^/api/queue$"), ("POST", r"^/api/queue$"),
+                ("GET", r"^/api/runs$"), ("GET", r"^/api/runs/[^/]+$"), ("GET", r"^/api/runs/[^/]+/export$"),
+                ("GET", r"^/api/live$"), ("GET", r"^/api/later/[^/]+$"), ("POST", r"^/api/runs/stop$"),
+                ("POST", r"^/api/stop$"), ("GET", r"^/api/tools$"), ("POST", r"^/api/tools/[^/]+$"))
+# what the client API may do to the queue (POST /api/queue): add, start, Run, pause, keep and load; never an edit of
+# another's item behind the person's back
+CLIENT_QUEUE_OPS = ("add", "start", "run", "pause", "save", "load")
 OPERATING = ("Claude is operating this computer, so everything in Kelvin but Stop, Bring to safe and reading is locked "
              "until it finishes. Press Stop to end it.")
 COLLECTION_EVERY = 12 * 3600   # how often Kelvin looks for a newer instrument collection while it is on
@@ -225,9 +235,11 @@ class Guard:
     def __init__(self, app: Any, token: str, hosts: Iterable[str], remote: Optional[Remote] = None,
                  signed_in: Optional[Callable[[], bool]] = None,
                  paired_with: Optional[Callable[[str], Optional[str]]] = None,
-                 operating: Optional[Callable[[], Optional[str]]] = None):
+                 operating: Optional[Callable[[], Optional[str]]] = None,
+                 client: Optional[Callable[[], str]] = None):
         self.app = app
         self.token = token
+        self.client = client             # the client API's key (Settings.client_key): CLIENT_PATHS only
         self.hosts = set(hosts)
         self.remote = remote
         self.signed_in = signed_in       # with accounts: is someone signed in? (else the API waits for them)
@@ -265,6 +277,9 @@ class Guard:
                     elif not allowed(device["role"], method, path):
                         problem = (403, "A %s device cannot do that. Use the Kelvin computer." % device["role"])
                 scope["kelvin"] = {"role": device["role"] if device else None, "device": device}
+            elif headers.get("x-kelvin-client") and self.client is not None and path.startswith("/api/"):
+                problem = self._client_problem(headers, path, method)   # a person's own Python (labharness.client)
+                scope["kelvin"] = {"role": "client", "device": None}
             else:
                 if headers.get("host") not in self.hosts:
                     problem = (403, "bad host")
@@ -292,20 +307,46 @@ class Guard:
             scope["kelvin"] = {"role": "owner", "device": None}
         await self.app(scope, receive, send)
 
+    def _client_problem(self, headers: Dict[str, str], path: str, method: str) -> Optional[Tuple[Any, ...]]:
+        """A request of the client API (a person's own Python on this computer, labharness.client): on this
+        computer's own address, from a program (no web page's Origin), with the client key, to what CLIENT_PATHS
+        lists (never an approval, auto mode, a PIN, Hands on, a setting, a limit or the Terminal), while someone is
+        signed in. None when it may go ahead."""
+        if headers.get("host") not in self.hosts:
+            return (403, "bad host")
+        if headers.get("origin"):   # a page holding the client key: never a page's to use
+            return (403, "the client key is for a program on this computer, not a web page")
+        if not hmac.compare_digest(headers.get("x-kelvin-client", ""), self.client() or ""):
+            return (401, "wrong client key: labharness.client reads it from Kelvin's settings on this computer")
+        if not any(method == m and re.match(p, path) for m, p in CLIENT_PATHS):
+            return (403, "not part of the client API (%s %s): approvals, auto mode, the owner's PIN, Hands on the "
+                         "sample, settings and limits are a person's, in the portal" % (method, path))
+        if self.signed_in is not None and not self.signed_in():
+            return (401, "Sign in to Kelvin first: the client acts for the person signed in.", {"signin": True})
+        if method not in ("GET", "HEAD") and path not in WHILE_OPERATING and self.operating is not None \
+                and self.operating():
+            return (423, OPERATING)
+        return None
+
 
 def role_of(request: Request) -> str:
     return (request.scope.get("kelvin") or {}).get("role") or "owner"
 
 
 def person(request: Request) -> str:
-    """Who a person's request is from, as the lab's record names them: the Kelvin computer or a phone."""
+    """Who a person's request is from, as the lab's record names them: the Kelvin computer, a phone, or their own
+    Python through the client API."""
     device = (request.scope.get("kelvin") or {}).get("device")
+    if role_of(request) == "client":
+        return "human (python)"
     return "human (phone %s)" % device.get("name") if device else "human (portal)"
 
 
 def channel(request: Request) -> Tuple[str, Optional[str]]:
-    """Where a person's request comes from: ("portal", None) or ("phone", the phone's name)."""
+    """Where a person's request comes from: ("portal", None), ("phone", the phone's name) or ("python", None)."""
     device = (request.scope.get("kelvin") or {}).get("device")
+    if role_of(request) == "client":
+        return ("python", None)
     return ("phone", str(device.get("name") or "")) if device else ("portal", None)
 
 
@@ -489,6 +530,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     team = TeamChat(home)                                 # the lab's team chat, everyone's (teamchat.py)
     runtime.scripts_folders = lambda: settings.lab_scripts or []   # run_script runs only the scripts in them
     runtime.scripts_python = lambda: settings.lab_scripts_python
+    runtime.keep_scripts_folder = settings.add_lab_scripts   # add_scripts_folder, once a person said yes on its card
     from .. import envs
     envs.set_home(home)          # the instrument environments Kelvin installs makers' packages into (envs.py)
     envs.cleanup()               # environments removed while their files were in use
@@ -4566,6 +4608,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         if not isinstance(body, dict):
             return error(400, "send {op, ...}")
         op, by = str(body.get("op") or ""), "human"
+        if role_of(request) == "client":   # a person's own Python (labharness.client): its own ops, said as its own
+            if op not in CLIENT_QUEUE_OPS:
+                return error(403, "the client API changes the queue with %s; the rest is the Sequence's, in the "
+                                  "portal" % ", ".join(CLIENT_QUEUE_OPS))
+            by = person(request)
         item = body.get("item")
         if op == "fields":   # changes nothing, so no one hears of it
             try:   # never on the portal's own loop: the queue's lock may wait on its file (every request with it)
@@ -4628,6 +4675,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             ok = not msg.startswith(("not changed", "unknown"))
         elif op == "start":   # its approval card may wait for a person for hours: never a request held open meanwhile
             return await soon(started())
+        elif op == "run":   # {text}: a person's Run of a plan, step or script item, as the Runs panel's (run_now)
+            text = str(body.get("text") or "")
+            if not text.strip():
+                return error(400, "send {op: run, text}: a plan, a step or a script item")
+            return await run_now(runtime.queue_run_now, [text], False, by)
         elif op == "pause":   # {want}: the state the Sequence's Pause showed, "running" (Pause) or "pausing" (Pausing…,
             # whose second press takes the pause back): a queue no longer in it is left as it is, 409 saying why
             want = body.get("want")
@@ -4644,8 +4696,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 msg, ok = "ok", True
             except ValueError as e:
                 msg, ok = str(e), False
-        elif op == "save":
-            msg = await side_thread(runtime.queue_save, str(body.get("name") or ""))
+        elif op == "save":   # {name, items?}: every item, or those named
+            msg = await side_thread(runtime.queue_save, str(body.get("name") or ""), body.get("items"))
             ok = msg.startswith("saved")
         elif op == "load":
             msg = await side_thread(persons, runtime.queue_load, str(body.get("name") or ""), by)
@@ -4667,6 +4719,43 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         else:
             return error(400, "unknown queue operation %r" % op)
         return await answered(msg, ok)
+
+    def client_tools() -> List[str]:
+        """The lab's tools a person's own Python may call (labharness.client): Kelvin's lookups that change nothing
+        (read-only), read no web page and no text that would steer Kelvin (the lab's files, a script's output), as an
+        agent over MCP calls them. What changes the lab goes through the person's own endpoints (the queue's run, add,
+        start), so it is theirs, with their cards in the portal."""
+        from ..agent.server import STEERING
+        from .agent import MCP_ONLY
+        have = getattr(agent, "read_only", set())
+        return sorted(n for n in have if n not in getattr(agent, "open_world", set()) and n not in STEERING
+                      and n not in MCP_ONLY)
+
+    async def tools_list(request: Request) -> Response:
+        """GET: the tools the client API may call, each {name, description, schema}."""
+        described = getattr(agent, "described", {})
+        return JSONResponse({"tools": [dict({"name": n}, **described.get(n, {})) for n in client_tools()]})
+
+    async def tool_call(request: Request) -> Response:
+        """POST {args}: one of client_tools, as an agent over MCP calls it (the lab's shared work only): {ok, text,
+        images: [base64 PNG]}; 403 for any other tool (one that changes the lab is the queue's run, add or start)."""
+        name = request.path_params["name"]
+        if name not in client_tools():
+            return error(403, "%s isn't one of the client API's tools (GET /api/tools lists them): what changes the "
+                              "lab goes through the queue (run, add, start), with its cards in the portal" % name)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        args = body.get("args") if isinstance(body, dict) else None
+        if args is not None and not isinstance(args, dict):
+            return error(400, "args is a mapping of the tool's arguments")
+        result = await agent._tool(name, args or {}, Viewer())
+        texts = [c.text for c in result.content if getattr(c, "type", "") == "text"]
+        images = [c.data for c in result.content if getattr(c, "type", "") == "image"]
+        failed = bool(result.is_error)
+        return JSONResponse({"ok": not failed, "text": "\n".join(texts), "images": images},
+                            status_code=400 if failed else 200)
 
     ON_THIS_COMPUTER = "Your library and running a run again are on the Kelvin computer."
 
@@ -5224,6 +5313,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         Route("/api/runs/stop", stop_run, methods=["POST"]),
         Route("/api/runs/live", runs_live, methods=["POST"]),
         Route("/api/queue", queue, methods=["GET", "POST"]),
+        Route("/api/tools", tools_list),                                  # the client API's lookups (client.py)
+        Route("/api/tools/{name}", tool_call, methods=["POST"]),
         Route("/api/later/{job}", later_view),
         Route("/api/home", home_view, methods=["GET", "POST"]),
         Route("/api/home/blocks/{block_id}", home_block, methods=["POST", "DELETE"]),
@@ -5278,10 +5369,12 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
 
     relay_app["app"] = app
 
+    settings.client_key   # made now, so a person's own Python finds it in settings.json (labharness.client)
     guard = Guard(app, settings.access_key, hosts, remote,
                   signed_in=None if accounts is None else lambda: session["user"] is not None,
                   paired_with=None if accounts is None else paired_with,
-                  operating=lambda: runtime.operating)
+                  operating=lambda: runtime.operating,
+                  client=lambda: settings.client_key)   # labharness.client: CLIENT_PATHS only
     return guard
 
 

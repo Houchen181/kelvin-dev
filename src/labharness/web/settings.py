@@ -43,9 +43,9 @@ EDITABLE = SECRET | {"local_base_url", "local_models", "default_model", "instruc
                      "thinking",   # how hard the model thinks (Settings -> Models -> Thinking): one of THINKING
                      "wakes_per_day"}    # how often a chat may be continued by itself in 24 hours (wakeups.py)
 # the computer's, shared by everyone who uses it; the rest is each person's own
-LAB = {"access_key", "auto_setup", "manuals", "scan_network", "auto_cards", "phone", "phone_port", "updates",
-       "account_hub", "hub_installation", "instruments_off", "hands_on", "lab_scripts", "collection", "idle_off",
-       "idle_off_all", "approval_wait", "lab_scripts_python"}
+LAB = {"access_key", "client_key", "auto_setup", "manuals", "scan_network", "auto_cards", "phone", "phone_port",
+       "updates", "account_hub", "hub_installation", "instruments_off", "hands_on", "lab_scripts", "collection",
+       "idle_off", "idle_off_all", "approval_wait", "lab_scripts_python"}
 
 ANSWER_WORDS = 200   # the default word budget for answers (brevity.py)
 # How hard the model thinks (providers/base.EFFORT): Standard (medium) answers sooner and costs less, Deep (high, the
@@ -348,6 +348,17 @@ class Settings:
     @property
     def access_key(self) -> str:
         return self._lab["access_key"]
+
+    @property
+    def client_key(self) -> str:
+        """The key a person's own Python on this computer uses with Kelvin's client API (labharness.client), made the
+        first time it is asked for. Unlike the access key it never answers a card, changes a setting or a limit, or
+        opens the Terminal: only what the client API lists (web/app.py CLIENT_PATHS)."""
+        with self._io:
+            if not self._lab.get("client_key"):
+                self._lab["client_key"] = secrets.token_urlsafe(24)
+                self._save()
+            return self._lab["client_key"]
 
     def get(self, name: str) -> Optional[str]:
         value = self._at(name).get(name)

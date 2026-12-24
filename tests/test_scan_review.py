@@ -265,12 +265,14 @@ def test_run_again_while_the_queue_pauses_keeps_the_pause(tmp_path):
     rt.queue.state = "pausing"                                        # finishing its item, then pausing
     out = rt.queue_run_now(["step: now\nwait: 1"])
     now, later = rt.queue.items
-    assert now.name == "now" and now.then_pause and not later.then_pause
-    assert "start it again to run it, and it pauses after it" in out["message"]
+    # a Run's mark (alone), never then_pause, a person's Pause after (W005)
+    assert now.name == "now" and now.alone and not now.then_pause and not later.alone
+    assert "start it again to run it on its own" in out["message"]
     rt.queue.state = "paused"
     rt.queue_start()
     finish(rt)
     assert now.status == "done" and later.status == "waiting" and rt.queue.state == "paused"
+    assert "which you ran with Run" in rt.queue.reason and "as asked" not in rt.queue.reason
 
 
 # ------------------------------------------------------------------ 6: a failed restore holds its run back

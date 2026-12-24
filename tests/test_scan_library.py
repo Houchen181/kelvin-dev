@@ -414,7 +414,8 @@ def test_a_plan_runs_again_with_the_settings_it_started_with(tmp_path):
     finish(rt)
     (item,) = rt.queue.items
     assert item.status == "done", item.message
-    assert item.then_pause and rt.queue.state == "idle"         # nothing else waited: it just ends
+    # a Run's (alone), never then_pause, a person's Pause after (W005); nothing else waited: it just ends
+    assert item.alone and not item.then_pause and rt.queue.state == "idle"
     assert lab.read("lockin", "frequency") == 17.777 and lab.read("smu", "nplc") == 1.0
     again = client.get("/api/runs/%s/again" % item.run_id).json()            # the run made so: nothing to put back
     assert again["differ"] == 0, [c for c in again["conditions"] if c["differs"]]

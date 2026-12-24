@@ -1871,9 +1871,10 @@
   // ---------- Save as…: the sequence kept under a name, to Load again (it appends)
   function openSave() {
     const h = K.h;
-    // the name as a file name may have it: what it can't hold becomes a space ("Gate scan, cold": "Gate scan cold")
-    const fit = (s) => String(s || "").replace(/[^A-Za-z0-9 _.-]+/g, " ").replace(/\s+/g, " ").replace(/^[^A-Za-z0-9]+/, "")
-      .slice(0, 61).trim();
+    // the name as a file name may have it (scanqueue.SAVED_NAME): what it can't hold becomes a space ("RT: cold" is
+    // "RT cold"); + , ( ) stay, as a facility's names use them ("RT + MR (2 K, 8 K)")
+    const fit = (s) => String(s || "").replace(/[^A-Za-z0-9 _.,+()-]+/g, " ").replace(/\s+/g, " ")
+      .replace(/^[^A-Za-z0-9(]+/, "").slice(0, 61).trim();
     const name = h("input", { class: "kfield", type: "text", maxlength: "61", spellcheck: "false", autocomplete: "off",
                               value: fit(SEQ.q && SEQ.q.name) || "sequence", "aria-label": "Name" });
     const save = h("button", { class: "btn primary", type: "submit" }, "Save");

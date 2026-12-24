@@ -59,7 +59,9 @@ KINDS = {"plan": "scan", "step": "step", "script": "script"}   # each kind of it
 MAX_WAIT = 7 * 24 * 3600.0
 MAX_NAME = 80        # a sequence's name, as a person gives it
 MAX_COPIES = 400     # the items one ladder adds at most
-SAVED_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,60}$")   # a saved queue's name (its file's)
+# a saved queue's name (its file's): + , ( ) too, which a facility's names use ("RT + MR (2 K, 8 K)", Hana)
+SAVED_NAME = re.compile(r"^[A-Za-z0-9(][A-Za-z0-9 _.,+()-]{0,60}$")
+SAVED_CHARS = "letters, digits, spaces and . _ - + , ( )"
 # a step named for its wait ("wait 10 min", the Sequence's Wait block): its name follows a new wait (item_with)
 WAIT_NAME = re.compile(r"^\s*wait\s+[\d.]+\s*(s|sec|secs|seconds?|min|mins|minutes?|h|hours?)\s*$", re.I)
 _KEEP = object()     # item_with: a value not given (None takes it out)
@@ -103,10 +105,10 @@ def plain_name(name: Any) -> str:
 
 
 def saved_name(name: str) -> str:
-    """A sequence's name made to fit a saved queue's (SAVED_NAME: letters, digits, spaces, . _ -): "2026-11-02 14:05"
-    is saved as "2026-11-02 14.05"; a name with nothing of that kind, under the minute it is saved."""
-    text = re.sub(r"[^A-Za-z0-9 _.-]+", "-", str(name or "").replace(":", "."))
-    text = re.sub(r"^[^A-Za-z0-9]+", "", " ".join(text.split()))[:61].rstrip()
+    """A sequence's name made to fit a saved queue's (SAVED_NAME: SAVED_CHARS): "2026-11-02 14:05" is saved as
+    "2026-11-02 14.05"; a name with nothing of that kind, under the minute it is saved."""
+    text = re.sub(r"[^A-Za-z0-9 _.,+()-]+", "-", str(name or "").replace(":", "."))
+    text = re.sub(r"^[^A-Za-z0-9(]+", "", " ".join(text.split()))[:61].rstrip()
     return text if SAVED_NAME.match(text) else new_name().replace(":", ".")
 
 
@@ -240,7 +242,11 @@ class Item:
     rules: Optional[Dict[str, Any]] = None   # runs keep them, as a chat's own runs do
     confidential: bool = False
     unpublished: bool = False
-    then_pause: bool = False        # the queue pauses after this item (a person's "run now" from the Runs panel)
+    then_pause: bool = False        # the queue pauses after this item: a person's Pause after, never set by Kelvin
+    # a person's Run (Runs panel, scan editor, Run again): the start that runs it runs it alone, and the items after it
+    # wait for Start. Set by the Run, not then_pause: the queue once said "paused after temperature log, as asked" of a
+    # Run nobody asked to pause after (Jordan, W005)
+    alone: bool = False
     restores: Optional[str] = None  # a step that sets back the settings item <id> ran with: if it doesn't finish,
     #                                 that item is skipped, never run in conditions it didn't run in
     restored_by: Optional[str] = None   # and that item: it starts only once step <id> has finished (else skipped)
@@ -495,14 +501,14 @@ class ScanQueue:
             project: Optional[str] = None, incognito: bool = False, unshared: bool = False,
             folder: Optional[str] = None, chat: Optional[str] = None, rules: Optional[Dict[str, Any]] = None,
             confidential: bool = False, unpublished: bool = False, then_pause: bool = False, legacy: bool = False,
-            library: Optional[str] = None, outside: Optional[str] = None) -> Item:
+            library: Optional[str] = None, outside: Optional[str] = None, alone: bool = False) -> Item:
         kind, name = parse_item(text)
         if kind == "script" and not note.strip():   # a script item's own note: line, kept with its run
             note = load_script_item(text).note
         item = Item(uuid.uuid4().hex[:8], kind, name, text.strip() + "\n", note=note.strip(), by=by, added=time.time(),
                     project=project, incognito=incognito, unshared=unshared, folder=folder, chat=chat, rules=rules,
                     confidential=confidential, unpublished=unpublished, then_pause=bool(then_pause),
-                    legacy=bool(legacy), library=library, outside=outside or None)
+                    legacy=bool(legacy), library=library, outside=outside or None, alone=bool(alone))
         with self.lock:
             self._first_in()
             if position is None or position > len(self.items):
@@ -543,7 +549,7 @@ class ScanQueue:
             for item, own in found:
                 copy = dataclasses.replace(item, id=uuid.uuid4().hex[:8], status="waiting", by=by or item.by,
                                            added=time.time(), started=None, finished=None, run_id=None, message="",
-                                           then_pause=False, restores=None,
+                                           then_pause=False, alone=False, restores=None,
                                            rules=dict(item.rules) if isinstance(item.rules, dict) else item.rules)
                 if own is not None:
                     (copy.kind, copy.name), copy.text = own
@@ -618,10 +624,10 @@ class ScanQueue:
             return item
 
     def set_then_pause(self, ref: Any, on: bool) -> Item:
-        """Whether the queue pauses after this item."""
+        """Whether the queue pauses after this item: a person's own say, which replaces a Run's (alone)."""
         with self.lock:
             item = self.find(ref)
-            item.then_pause = bool(on)
+            item.then_pause, item.alone = bool(on), False
             self.save()
             return item
 
@@ -632,6 +638,7 @@ class ScanQueue:
             if item.status in ("waiting", "running"):
                 return item
             item.status, item.run_id, item.message, item.started, item.finished = "waiting", None, "", None, None
+            item.alone = False   # the Run it was pressed for is over: back in line, it runs with the rest
             self.save()
             return item
 
@@ -697,13 +704,15 @@ class ScanQueue:
                     "changed": self.changed, "last": self.last}
 
     def summarize(self, started: float, alarms: List[Any], points: Callable[[str], Optional[Tuple[int, int]]],
-                  unshared: Callable[[Item], bool] = lambda item: False) -> List[str]:
+                  unshared: Callable[[Item], bool] = lambda item: False, lab_seconds: Optional[float] = None
+                  ) -> List[str]:
         """What happened since the queue started, in lines, for the person who comes in the morning, from the record
         alone: when it ran and how it ended, what was done, what stopped part-way and the data it kept, what stopped
         with none, what didn't run, and every alarm raised meanwhile (cleared or still on). Kept with the queue and
         shown with it until it runs again. alarms: the monitor's (raised, cleared, text); points(run_id): (points
         taken, points planned) of a run; unshared(item): an item of unshared work, which the account then names (it
-        is kept marked so)."""
+        is kept marked so). lab_seconds: how long it ran on the lab's own clock, where that clock is the one that
+        means it (a simulated lab's passes at once: a 19 s run read "19:22 to 19:22 (0 min)", Jordan W005)."""
         end = time.time()
         with self.lock:
             ran = [(n, i) for n, i in enumerate(self.items, 1) if i.started and i.started >= started]
@@ -717,10 +726,11 @@ class ScanQueue:
         # the item it paused at, whose words its own line below says: named here, not said again
         failed = next(((n, i) for n, i in ran + unstarted if _failed_on(reason, i) and _why(i.message) == i.message),
                       None)
+        took = _span(end - started) if lab_seconds is None else "%s on the simulated lab's clock" % _span(lab_seconds)
         lines = ["The queue ran %s to %s (%s) and %s" % (
-            _at(started), _at(end), _span(end - started), "finished" if state == "idle" else
+            _at(started), _at(end), took, "finished" if state == "idle" else
             "paused at #%d %s, below" % (failed[0], failed[1].name) if failed is not None else
-            "paused: %s" % reason_said(reason))]
+            "paused: %s" % reason_said(reason) if not reason.startswith(RAN_ALONE_HEAD) else reason_said(reason))]
         done, partial, empty = [], [], []
         for n, i in ran:
             got = points(i.run_id) if i.run_id else None
@@ -790,7 +800,9 @@ class ScanQueue:
                     n, status, KINDS.get(i.kind, i.kind)))
                 continue
             extra = (" → run %s" % i.run_id if i.run_id else "") + (": %s" % i.message if i.message else "") + (
-                "; the queue pauses after it" if i.then_pause and i.status in ("waiting", "running") else "")
+                "; the queue pauses after it" if i.then_pause and i.status in ("waiting", "running") else
+                "; a Run: it runs on its own, the items after it wait for Start" if i.alone and i.status in (
+                    "waiting", "running") else "")
             lines.append("%d. [%s] %s %s%s%s" % (n, status, i.kind, i.name, " (%s)" % i.note if i.note else "", extra))
         if not self.items:
             lines.append("(empty: add plans, steps or scripts with queue_add)")
@@ -809,7 +821,18 @@ def _at(t: float) -> str:
 
 
 def _span(seconds: float) -> str:
+    """How long the queue ran, in words: seconds under 90 s ("19 s", never "0 min"), minutes, hours."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 90:
+        return "%d s" % max(1, round(seconds)) if seconds >= 0.5 else "under a second"
     return "%.0f min" % (seconds / 60) if seconds < 5400 else "%.1f h" % (seconds / 3600)
+
+
+# why the queue stopped after a person's Run (Item.alone): what it did, never "paused ..., as asked" of a pause nobody
+# asked for (Jordan, W005)
+RAN_ALONE_HEAD = "stopped after "
+RAN_ALONE = RAN_ALONE_HEAD + "%s, which you ran with Run: a Run runs only what it was pressed for, so the items after " \
+                             "it wait for Start"
 
 
 def reason_said(reason: str) -> str:
@@ -841,7 +864,7 @@ def save_named(folder: Path, name: str, items: List[Item]) -> Path:
     """A queue kept for later, as YAML: the items' texts, separated by ---, each with its note and its mark of text
     from outside the lab (Item.outside), which it keeps when it is loaded again."""
     if not SAVED_NAME.match(name or ""):
-        raise ValueError("name it with letters, digits, spaces, . _ -")
+        raise ValueError("name it with %s" % SAVED_CHARS)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (name.strip() + ".yaml")
     body = "\n---\n".join(("# note: %s\n" % i.note if i.note else "") + (
