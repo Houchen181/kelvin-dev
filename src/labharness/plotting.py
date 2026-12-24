@@ -1098,9 +1098,10 @@ def caption(fig: Figure) -> str:
 
 
 def fit_figure(result: Dict[str, Any], curve: Tuple[Sequence[float], Sequence[Any]], x_label: str, y_label: str,
-               title: str = "") -> Figure:
+               title: str = "", x_given: bool = False, y_given: bool = False) -> Figure:
     """A fit drawn over its points, with the residuals under it (for a complex fit: its magnitude, and the
-    residuals' magnitude)."""
+    residuals' magnitude). x_given, y_given: the label is the person's own (fit_run's x_label, y_label), one that
+    names its unit drawn as plot_runs draws it (axis): "R_xx (Ω)" was drawn "R_xx (Ω) (Ω)" (0.3.63's review)."""
     np = _np()
     x = np.asarray(result["x"], dtype=float)
     y = np.asarray(result["y"], dtype=float)
@@ -1119,10 +1120,10 @@ def fit_figure(result: Dict[str, Any], curve: Tuple[Sequence[float], Sequence[An
     # a failed fit is marked on the picture itself, never drawn as a result (Kenji, Erik: F185, Q091)
     model = Curve(cx, cy, "%s (FAILED: not a result)" % named if failed else named, GUIDE if failed else FIT, "fit")
     xu, yu = result.get("x_unit", ""), result.get("y_unit", "")
-    top = Panel([data, model], x_label, xu, y_label, yu, weight=2.6)
+    top = Panel([data, model], x_label, xu, y_label, yu, weight=2.6, x_given=x_given, y_given=y_given)
     # the residuals in their own prefix, with ticks that say their size (one "0" tick in Ω under mΩ residuals: F183)
     bottom = Panel([Curve(x, res, "", PALETTE[1], "points")], x_label, xu, "residuals", yu, weight=1.0,
-                   zero_line=True)
+                   zero_line=True, x_given=x_given)
     title = title or "%s vs %s: %s" % (y_label, x_label, named)
     return Figure([top, bottom], ("FAILED: " + title) if failed else title)
 

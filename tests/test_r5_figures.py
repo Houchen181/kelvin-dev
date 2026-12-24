@@ -549,15 +549,40 @@ def test_f200_ngozi_fit_axis_of_an_oe_field_in_t_is_mu0(rt, tmp_path):
     seen = {}
     real = plotting.fit_figure
 
-    def spy(result, curve, x_label, y_label, title=""):
+    def spy(result, curve, x_label, y_label, title="", **given):
         seen["x"] = x_label
-        return real(result, curve, x_label, y_label, title)
+        return real(result, curve, x_label, y_label, title, **given)
     plotting.fit_figure = spy
     try:
         datatools.fit_run(rt, run, "quadratic", x="field", y="r", x_unit="T", keep=False)
     finally:
         plotting.fit_figure = real
     assert seen["x"] == "μ0·field", seen
+
+
+def test_fit_run_labels_name_their_unit_once_and_convert(rt, monkeypatch):
+    """0.3.63's review: fit_run's x_label and y_label (Haines, Q228) 'Field (T)' and 'R_xx (Ω)' were drawn 'Field (T)
+    (T)' and 'R_xx (Ω) (Ω)'; 'Field (mT)' read 'Field (mT) (T)' with its ticks in T; a label in a unit of another
+    kind was drawn with the values' unit after it."""
+    from labharness import datatools, plotting
+    xs = [0.5 * k for k in range(1, 21)]
+    ys = [2.0 * x + 1.0 + 0.01 * ((k * 7) % 5) for k, x in enumerate(xs)]
+    seen = []
+    real = plotting.fit_figure
+    monkeypatch.setattr(plotting, "fit_figure", lambda *a, **k: seen.append(real(*a, **k)) or seen[-1])
+
+    def caption(**labels):
+        datatools.fit_run(rt, model="linear", x_values=xs, y_values=ys, x_unit="T", y_unit="Ω", **labels)
+        return plotting.caption(seen[-1]).splitlines()
+    top, bottom = caption(x_label="Field (T)", y_label="R_xx (Ω)")
+    assert top.startswith("Plot: R_xx (Ω) vs Field (T); x from 0.5 T to 10 T") and "(Ω) (Ω)" not in top, top
+    assert bottom.startswith("Plot: residuals (mΩ) vs Field (T);"), bottom
+    top, _ = caption(x_label="Field (mT)", y_label="R_xx (Ω)")
+    assert "vs Field (mT); x from 500 mT to 10000 mT" in top, top
+    with pytest.raises(datatools.ToolError, match="x_label says ps, but x is in T"):
+        caption(x_label="Delay (ps)")
+    top, _ = caption(x_label="Delay (ps)", assume_unit=True)
+    assert "vs Delay (ps); x from 0.5 ps to 10 ps" in top, top
 
 
 def test_f232_tomas_look_at_r_xx_map_in_ohms():

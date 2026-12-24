@@ -844,10 +844,11 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
             raise ToolError("average and each_row work on a run's points; x_values and y_values are fitted as given")
         xv, yv = _numbers(x_values, "x_values"), _numbers(y_values, "y_values")
         sig = _numbers(sigma, "sigma") if isinstance(sigma, (list, tuple)) else sigma
+        given = _label_units(x_label, y_label, x_unit, y_unit, "x", "y", ask.assume)
         pts = _Points(xv, yv, sig, None, "", x_unit, y_unit, 1.0, 1.0, None, None, (), [])
         m, result, notes = _fit_points(rt, ask, None, None, None, pts, "x", "y")
-        lines = fitting.fit_text(result, "y vs x") + ["note: " + n for n in notes]
-        return _fit_picture(m, result, x_label or "x", y_label or "y", "", lines), "\n".join(lines)
+        lines = fitting.fit_text(result, "y vs x") + ["note: " + n for n in notes + _taken(given, ("x", "y"))]
+        return _fit_picture(m, result, x_label or "x", y_label or "y", "", lines, given=given), "\n".join(lines)
     if each_row and row is not None:
         raise ToolError("each_row fits every row: leave row out (where picks some)")
     # the rows and the curve as plot_runs and the Analysis pane pick them (resolve): a run that measured only a trace
@@ -858,17 +859,52 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
         return _each_row(rt, ask, picked, name, keep)
     src, piece = picked.src, picked.pieces[0]
     xn, yn = picked.xn, picked.yn
+    # a label checked before the fit is kept: one its values can't be shown in is refused, never drawn after it
+    given = _label_units(x_label, y_label, ask.x_unit or picked.xu, ask.y_unit or picked.yu, xn, yn, ask.assume)
     pts = _points(src, picked, piece, ask)
     m, result, notes = _fit_points(rt, ask, src, picked, piece, pts, xn, yn)
     notes = picked.notes + notes
-    lines = ["%s:" % src.run_id] + fitting.fit_text(result, "%s vs %s" % (yn, xn)) + ["note: " + n for n in notes]
+    lines = ["%s:" % src.run_id] + fitting.fit_text(result, "%s vs %s" % (yn, xn)) + [
+        "note: " + n for n in notes + _taken(given, (xn, yn))]   # the picture's, not kept with the fit
     if keep is None and result.get("failed"):
         lines.append("not kept: the fit failed (keep: true keeps it anyway, marked failed)")
     elif keep or keep is None:
         lines.append(_keep_fit(rt, src, m, result, name, _spec(ask, picked, pts, notes)))
     # an H field in Oe fitted in T is μ0H, named so on its axis as plot_runs names it (Ngozi, F200)
     x_shown = "μ0·%s" % xn if picked.xu and x_unit and units.via_mu0(picked.xu, x_unit) else xn
-    return _fit_picture(m, result, x_label or x_shown, y_label or yn, src.run_id, lines), "\n".join(lines)
+    return _fit_picture(m, result, x_label or x_shown, y_label or yn, src.run_id, lines, given=given), \
+        "\n".join(lines)
+
+
+def _label_units(x_label: str, y_label: str, xu: Optional[str], yu: Optional[str], xn: str, yn: str,
+                 assume: Any) -> Tuple[Optional[str], Optional[str]]:
+    """The units fit_run's labels are drawn in: None where no label is given; "" for the values' own (a label that
+    names a unit they convert to is drawn in it: axis); a label's unit they can't be shown in with assume_unit
+    (_claimed)."""
+    return tuple(None if not label else _claimed(label, u, axis_, what, assumes(assume, axis_), True) or ""
+                 for label, u, axis_, what in ((x_label, xu, "x", xn), (y_label, yu, "y", yn)))
+
+
+def _taken(given: Tuple[Optional[str], Optional[str]], names: Tuple[str, str]) -> List[str]:
+    """What fit_run's picture takes from its labels, said: values drawn as they are in a label's unit."""
+    return ["%s is drawn in %s as it is, as its label says (assume_unit)" % (n, u) for n, u in zip(names, given) if u]
+
+
+def _claimed(label: str, unit: Optional[str], axis_: str, what: str, assume: bool, whole: bool = False
+             ) -> Optional[str]:
+    """The unit a label given names that its values (in unit) can't be shown in ("Pump-probe delay (ps)" over a
+    stage's mm): theirs taken in it as they are with assume_unit; refused without, never drawn with their unit after it
+    ("(ps) (mm)", its caption in mm: Kenji, W034). None for a label naming none, a.u., or a unit they convert to (the
+    axis is drawn in it). whole: assume_unit is true or false (fit_run), not by field. The one rule for plot_runs and
+    fit_run."""
+    other = units.label_claims(label) if label else None
+    if not other or not unit or units.arbitrary(other) or units.label_unit(label, unit) is not None:
+        return None
+    if assume:
+        return other
+    raise ToolError("%s_label says %s, but %s is in %s, which can't be shown in %s: if its values are in %s as they "
+                    "are, say assume_unit: %s; else name the label in %s" % (
+                        axis_, other, what, unit, other, other, "true" if whole else "[%s] (or true)" % axis_, unit))
 
 
 def _spec(ask: _Ask, picked: Picked, pts: _Points, notes: List[str]) -> Dict[str, Any]:
@@ -885,12 +921,15 @@ def _spec(ask: _Ask, picked: Picked, pts: _Points, notes: List[str]) -> Dict[str
 
 
 def _fit_picture(m: Any, result: Dict[str, Any], xn: str, yn: str, run: str, lines: List[str],
-                 log_x: bool = False) -> Optional[bytes]:
-    """The fit drawn over its points with its residuals; the numbers stand without it (said in lines)."""
+                 log_x: bool = False, given: Tuple[Optional[str], Optional[str]] = (None, None)) -> Optional[bytes]:
+    """The fit drawn over its points with its residuals; the numbers stand without it (said in lines). given: the
+    units fit_run's x_label and y_label are drawn in (_label_units), None where the label is no person's own."""
     from . import fitting, plotting
     try:
-        fig = plotting.fit_figure(result, fitting.curve(m, result), xn, yn, "%s%s vs %s: %s" % (
-            (run + ": ") if run else "", plotting.plain(yn), plotting.plain(xn), plotting.fit_name(result)))
+        drawn = dict(result, **{k + "_unit": u for k, u in zip("xy", given) if u})   # a label's taken as it is
+        fig = plotting.fit_figure(drawn, fitting.curve(m, result), xn, yn, "%s%s vs %s: %s" % (
+            (run + ": ") if run else "", plotting.plain(yn), plotting.plain(xn), plotting.fit_name(result)),
+            x_given=given[0] is not None, y_given=given[1] is not None)
         for panel in fig.panels:
             panel.x_log = log_x
         return plotting.to_png(fig)
@@ -1713,17 +1752,9 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         # a title's unit its values can't be shown in ("Pump-probe delay (ps)" over a stage's mm): the values taken
         # in it as they are where assume_unit says so, else refused; never drawn with theirs after it, the caption in
         # theirs ("(ps) (mm)", x from -5.27 mm: Kenji, W034)
-        claims = {"x": units.label_claims(x_label), "y": units.label_claims(y_label)}
-        for axis_, own_u, what in (("x", xu, xn), ("y", yu, yn)):
-            other = claims[axis_]
-            if other and own_u and said[axis_] is None and not (axis_ == "x" and x_unit) and \
-                    not (axis_ == "y" and unit_given) and not units.arbitrary(other):
-                if assumes(assume, axis_):
-                    said[axis_] = other
-                else:
-                    raise ToolError("%s_label says %s, but %s is in %s, which can't be shown in %s: if its values "
-                                    "are in %s as they are, say assume_unit: [%s] (or true); else name the label in "
-                                    "%s" % (axis_, other, what, own_u, other, other, axis_, own_u))
+        for axis_, label_, own_u, what in (("x", x_label, xu, xn), ("y", y_label, yu, yn)):
+            if said[axis_] is None and not (axis_ == "x" and x_unit) and not (axis_ == "y" and unit_given):
+                said[axis_] = _claimed(label_, own_u, axis_, what, assumes(assume, axis_))
         # a label's unit converts values that have one of their own (one they can't take names none: label_unit)
         ask_y = unit_given or (said["y"] if yu and said["y"] and not units.arbitrary(said["y"]) else "")
         ask_x = x_unit or (said["x"] if xu and said["x"] and not units.arbitrary(said["x"]) else "")
