@@ -1455,7 +1455,7 @@ class SafetyGate:
         lines: List[Tuple[bool, str]] = []   # (a person approves it, the line)
         grants: Dict[str, Allowed] = {}
         problems: List[str] = []
-        fixed = dict(fixed or {})
+        fixed = dict(fixed if fixed is not None else getattr(forecast, "fixed", None) or {})   # the walk's (F151)
         later = set(later) | set(fixed)
         alarmed: set = set()   # instruments whose open alarm a line says already
         ends = dict(ends or {})
@@ -1602,9 +1602,11 @@ class SafetyGate:
         if forecast is not None:   # what its set points set off: another drive's guard, a lab watch
             on = [k for k, vs in drive_values.items() if any(self.lab.resolve(k)[1].distance(v) > 0 for v in vs)]
             points = getattr(forecast, "points", {})   # where a watch stops a sweep, in its points
+            users = getattr(forecast, "users", None)
             for key, values in drive_values.items():
-                for t in self.trips(key, values, on, "the run", points.get(key),   # the instruments it uses, as
-                                    plan_uses=getattr(forecast, "uses", None) or list(drive_values))[0]:   # RunStops
+                # a scoped watch by the instruments of the plan that sets it (plan.requires), as its run's check goes
+                for t in self.trips(key, values, on, "the run", points.get(key),
+                                    plan_uses=(users(key) if users is not None else None) or list(drive_values))[0]:
                     if " fails while " in t or t.endswith("stops the run") or " stops the run" in t:
                         stops.append("Foreseen to stop early: %s: %s" % (key, t))
                     else:
@@ -2390,20 +2392,29 @@ class SafetyGate:
         """What would let a drive's interlock hold, for a plan's refusal (it once said only "needs tc.T_sample < 10
         (now 12 K)", and the person cooled by hand: Tomás, F151; Haines, Q224): the set point that drives its
         reading, set in the plan's setup before the drive (checked as it moves), or the reading brought there first.
-        "" when no interlock of the drive fails now."""
+        "" when no interlock of the drive fails now. noun: "plan", or what has no setup ("the script": judged on the
+        lab as it is when it starts, so the fix is the lab's state then; it was told to 'set tc.setpoint in the the
+        script's setup', review of 0.3.63)."""
         out = []
+        script = noun != "plan"
         for lock in self.lab.config.interlocks:
             if lock.drive != key or interlock_problem(self.lab, lock) is None:
                 continue
             drivers = ["%s.%s" % (name, p.name) for name, inst in self.lab.instruments.items()
                        for p in inst.card.drives if "%s.%s" % (name, p.readback) == lock.require.key and p.readback]
-            if drivers:
-                out.append("set %s in the %s's setup where %s holds, before %s (the setup waits for %s, and the "
+            if drivers and script:
+                out.append("set %s where %s holds and let %s get there before %s starts (it is judged on the lab as "
+                           "it is then), or move %s in a plan whose setup sets %s first" % (
+                               drivers[0], lock.require.text, lock.require.key, noun, key, drivers[0]))
+            elif drivers:
+                out.append("set %s in the plan's setup where %s holds, before %s (the setup waits for %s, and the "
                            "interlock is checked again as %s moves), or bring %s there first" % (
-                               drivers[0], noun, lock.require.text, key, lock.require.key, key, lock.require.key))
+                               drivers[0], lock.require.text, key, lock.require.key, key, lock.require.key))
+            elif script:
+                out.append("bring %s where %s holds before %s starts" % (lock.require.key, lock.require.text, noun))
             else:
-                out.append("bring %s where %s holds first, or give the %s preconditions that wait for it" % (
-                    lock.require.key, lock.require.text, noun))
+                out.append("bring %s where %s holds first, or give the plan preconditions that wait for it" % (
+                    lock.require.key, lock.require.text))
         return (": " + "; ".join(out)) if out else ""
 
     def _reach_lines(self, inst: Instrument, spec: ParamSpec, target: Any, skip: Iterable[str] = ()) -> List[str]:

@@ -553,6 +553,70 @@ def test_a_plan_whose_setup_cools_before_the_field_is_judged_on_that_order(lab, 
         "magnet.B" in report.message, report.message
 
 
+COOL_THEN_FIELD_TEXT = ("plan: gate_sweep_at_1T\n"
+                        "setup: {tc.heater_range: low, tc.setpoint: 2, magnet.rate: 0.5, magnet.B: 0.1}\n"
+                        "sweep: {smu.V: {values: [0, 0.5]}}\nmeasure: [smu.I]\nafter: {magnet.B: 0}\n")
+
+
+def test_validate_and_the_queue_judge_a_plans_setup_fix_as_its_run_does(tmp_path):
+    """Review of 0.3.63 (Tomás F151's class): only run_plan judged the interlock against the plan's own setup;
+    validate_plan said it would be refused, advising what the plan already does, and queue_start refused it twice.
+    What the plan's setup fixes is decided once (engine.setup_fixes, carried by the forecast) for every card."""
+    rt = runtime(tmp_path, [False] * 4)
+    rt.lab.instruments["tc"].backend.state.update(T_sample=12.0, setpoint=12.0, heater_range="low")
+    said = rt.validate(COOL_THEN_FIELD_TEXT)
+    assert "will be refused" not in said, said
+    assert "the plan's setup sets tc.setpoint to 2 K first before magnet.B moves" in said, said
+    rt.queue_add(COOL_THEN_FIELD_TEXT)
+    said = rt.queue_start(by="human")
+    assert "would be refused" not in said and said.startswith("declined"), said
+    card = card_text(rt.approver)
+    assert card.startswith("Run the queue") and "gate_sweep_at_1T's setup sets tc.setpoint to 2 K first before " \
+        "magnet.B moves" in card, card
+
+
+def test_a_scripts_interlock_refusal_gives_a_scripts_fix():
+    """Review of 0.3.63: a lab script refused on the interlock was told to 'set tc.setpoint in the the script's
+    setup', a setup scripts don't have: it is judged on the lab as it is when it starts."""
+    lab = build_virtual_lab(seed=1)
+    lab.instruments["tc"].backend.state.update(T_sample=12.0, setpoint=12.0, heater_range="low")
+    gate = SafetyGate(lab, ScriptedApprover([]), EventLog(None, lab.clock))
+    _, _, problems = gate.plan_approval({"magnet.B": [0.1, 0.0]}, noun="the script")
+    said = "; ".join(problems)
+    assert said.startswith("interlock: magnet.B needs tc.T_sample < 10"), said
+    assert "the the" not in said and "script's setup" not in said, said
+    assert "set tc.setpoint where tc.T_sample < 10 holds and let tc.T_sample get there before the script starts" \
+        in said, said
+
+
+WARM_READ_LASER = ("plan: warm_read_laser\nsetup: {tc.heater_range: high}\n"
+                   "sweep: {tc.setpoint: {values: [5, 12, 26, 30]}}\nsettle: 30\n"
+                   "measure: [tc.T_sample, laser.P_detected]\n")
+
+
+def test_a_scoped_watch_is_judged_by_the_instruments_the_plan_uses_on_every_card(tmp_path):
+    """Review of 0.3.63: run_plan's card judged stop_run: uses by the instruments the plan uses (it reads the laser),
+    validate_plan's and the queue's by the keys it sets (none on the laser): the same plan 'stops the run' on one and
+    'raises an alarm' on the others, while its dry run stopped. Each plan's own instruments (Forecast.used) on every
+    card; and the queue card's title says it is foreseen to stop early, as a plan's does."""
+    rt = runtime(tmp_path, [False] * 6)
+    rt.lab.config.watches[0]["stop_run"] = "uses"
+    said = rt.validate(WARM_READ_LASER)
+    assert "Foreseen to stop early: tc.setpoint: at 26 K" in said and "stops the run" in said, said
+    assert "raises an alarm" not in said, said
+    rt.queue_add(WARM_READ_LASER)
+    rt.queue_start(by="human")
+    card = rt.approver.requests[-1]
+    assert card.title.startswith("Run the queue") and card.title.endswith("; foreseen to stop early (its first "
+                                                                          "line)"), card.title
+    assert card.items[0].startswith("Foreseen to stop early: tc.setpoint: at 26 K") and \
+        card.items[0].endswith("stops the run"), card.items
+    from labharness.forecast import Forecast
+    from labharness.plans import load_plan
+    forecast = Forecast(rt.engine, "the queue").plan(load_plan(WARM))
+    assert forecast.users("tc.setpoint") == ["tc"] and isinstance(forecast.settings(every=True), dict)
+
+
 def test_the_queue_names_the_item_whose_move_meets_the_interlock(lab, make_engine):
     """Tomás (F229): queue_start blamed '#9 go to 12 K sets tc.setpoint to 12 K', while the conflict was #10's field
     sweep. The refusal names the moving item first, then what set the condition."""

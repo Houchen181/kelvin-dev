@@ -3319,9 +3319,11 @@ class LabRuntime:
             lines = ["ok: %s, %s%s, instruments %s" % (plan.name, self.engine.shape(plan), forecast.duration(),
                                                       ", ".join(plan.requires))]
             lines += ["will be refused: " + p for p in problems]
+            lines += list(forecast.stops)   # first, as on its card ("Foreseen to stop early: ...")
             lines += ["needs approval: " + i for i in asked] or ["no approval needed (measurement only or inside the envelope)"]
-            if asked:
-                lines += ["also on its card: " + i for i in items[len(forecast.asked):] + forecast.closing()]
+            if asked:   # the card's other lines (its foreseen stops head it, said above)
+                lines += ["also on its card: " + i for i in items if i not in forecast.asked and i not in
+                          forecast.stops] + ["also on its card: " + i for i in forecast.closing()]
             try:   # what would leave its readings empty or lagging: said before it runs, as its card says it
                 notes = engine.unexcited(plan, self._attribute(plan).get("chain")) + engine.lags(plan)
             except Exception:
@@ -6837,8 +6839,10 @@ class LabRuntime:
 
     def _queue_later(self, items: List[Item]) -> List[str]:
         """The drives whose interlock condition an item before the first that moves them works on (it sets something on
-        the condition's instrument: a cool-down step before a field sweep). Their interlock is checked when they move,
-        not at the start: a queue that cools first could not start while the sample was still warm."""
+        the condition's instrument: a cool-down step before a field sweep), or that item's own setup makes hold before
+        they move (engine.setup_fixes, as its run judges it: the queue refused, twice, the plan run_plan approved).
+        Their interlock is checked when they move, not at the start: a queue that cools first could not start while
+        the sample was still warm."""
         touched: set = set()   # instruments an item so far sets something on
         used: set = set()      # drives an item so far moves
         later = []
@@ -6847,6 +6851,7 @@ class LabRuntime:
                 plan = self._plan(item.text)
                 keys = {s.key for s in plan.setup + plan.after} | {k for k, _ in plan.swept_settings()} \
                     | ({plan.ramp.key} if plan.ramp else set())
+                later += [d for d in self.engine.setup_fixes(plan) if d not in used and d not in later]
             elif item.kind == "step":
                 keys = set(load_step(item.text).keys)
             else:
@@ -7133,7 +7138,8 @@ class LabRuntime:
                 self._queue_thread.start()
             self.gate.log.write("queue_start", by=by, items=len(items),
                                 expected_s=round(got["duration"]) if got["duration"] else None)
-            return "queue started: %s\n%s\n%s%s" % (got["title"][len("Run the queue: "):], self._queue_text(),
+            return "queue started: %s\n%s\n%s%s" % (got["title"][len("Run the queue: "):].replace(
+                " (its first line)", " (its card said where)"), self._queue_text(),
                                                     "".join(line + "\n" for line in later), self.alarms_reach())
         return self._do("starting the queue", prepare, stoppable=True,
                         uses=self._uses("\n".join(item.text for item in items)))   # the rest stay readable
@@ -7178,7 +7184,8 @@ class LabRuntime:
         if refusals:
             return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8]))}
         duration = forecast.seconds or None
-        title = "Run the queue: %s%s" % (self._queue_counts(items), forecast.duration())
+        # its title says a foreseen stop as a plan's does: a phone's notice shows the title (safety.md)
+        title = "Run the queue: %s%s%s" % (self._queue_counts(items), forecast.duration(), forecast.stop_title())
         # the lab's scripts a person approves here for this queue run, each by its files' sha256 and its ranges over
         # the night (the owner's decision, 2026-12-23): an overnight queue stopped at its first script, which asked
         # a person as it started, nobody there to answer (Alex, round 3)

@@ -950,11 +950,13 @@ class RunEngine:
             if action_of(self.lab, s.instr, s.param) is None])
         return problems
 
-    def setup_fixes(self, plan: Plan) -> Dict[str, str]:
+    def setup_fixes(self, plan: Plan, who: str = "the plan") -> Dict[str, str]:
         """The interlocked drives the plan moves whose condition fails now, but which its own setup makes hold before
         they move (a cool-down set before the field: tc.setpoint 2 K, then magnet.B 1 T), each with what does it in
-        words. The gate checks their interlock as they move instead of refusing the plan on the reading now (Tomás,
-        F151; Haines, F331); one that still fails then stops the run there (gate._set)."""
+        words (who: whose setup it is, "the plan" or a queue item's name). The gate checks their interlock as they
+        move instead of refusing the plan on the reading now (Tomás, F151; Haines, F331); one that still fails then
+        stops the run there (gate._set). Every card that judges the plan takes it from its forecast (Forecast.fixed):
+        validate_plan and the queue once refused what run_plan approved."""
         from .gate import interlock_problem
         out: Dict[str, str] = {}
         drives = self.drive_values(plan)
@@ -973,7 +975,7 @@ class RunEngine:
                     continue
                 if canonical(self.lab, lock.require.key) in feeds_of(inst, spec):
                     holds = lock.require.check(lambda _i, _p: v)[0]
-                    fix = "the plan's setup sets %s to %s first" % (s.key, spec.show(v)) if holds else None
+                    fix = "%s's setup sets %s to %s first" % (who, s.key, spec.show(v)) if holds else None
             try:   # (asked only of a plan whose setup works on it)
                 if fix and interlock_problem(self.lab, lock) is not None:
                     out[lock.drive] = fix
@@ -1392,8 +1394,9 @@ class RunEngine:
         if why:   # the plan, its instruments (what it needs of them) or a precondition: said before anything is asked
             return self._refuse(plan.name, why)
         drives = self.drive_values(plan)
-        forecast = Forecast(self).plan(plan)   # what the run changes, how fast, how long, and what it leaves on
-        forecast.uses = list(plan.requires)   # the instruments its watches' scope goes by (runstops), as the run's
+        # what the run changes, how fast, how long, what it leaves on; the instruments a scoped watch goes by and what
+        # its own setup fixes, as every card that judges it has them
+        forecast = Forecast(self).plan(plan)
         techniques.account(forecast, self.lab, plan)   # its techniques' time, which the walk doesn't count
         # a technique that drives the sample runs at every point on the instrument's own clock: on this card, a
         # person's to approve (a queue's card that showed it covers it)
@@ -1404,7 +1407,7 @@ class RunEngine:
         # that showed it covers it
         starting = [k for k in forecast.driving_actions() if not self.gate.action_covered(k)]
         items, grants, problems = self.gate.plan_approval(
-            drives, forecast=forecast, asking=bool(firing or starting or running), fixed=self.setup_fixes(plan),
+            drives, forecast=forecast, asking=bool(firing or starting or running),
             ends={s.key: s.value for s in plan.after if action_of(self.lab, s.instr, s.param) is None})
         problems += self.interlock_problems(plan)   # a step that would break an interlock: refused now, not hours in
         if problems:
@@ -1442,8 +1445,8 @@ class RunEngine:
                 title += ", ~%s" % _dur(sim.duration_s)
             else:   # no dry run: the forecast's ramps, settling and waits
                 title += forecast.duration()
-            if getattr(forecast, "stops", None):   # a guard or a watch it is foreseen to meet: in its title, its first
-                title += "; foreseen to stop early (its first line)"   # line says where (Erik, Q087)
+            title += forecast.stop_title()   # a guard or a watch it is foreseen to meet: its first line says where (Erik,
+            # Q087)
             request = ApprovalRequest(title, items, fixes=forecast.fixes())
             pulses.illustrate_plan(request, self.lab, plan)   # a generator it plays: its timing, drawn and exact
             auto, why = self.gate.auto_plan(grants, sim)
