@@ -60,7 +60,9 @@ def test_the_duration_counts_ramps_settles_and_waits(lab, make_engine):
     # each point's readings: smu.I integrates for 1 NPLC (1/60 s on its twin)
     assert abs(f.seconds - (13.0 + 5 / 60)) < 0.01, f.seconds
     f = Forecast(engine).plan(load_plan("plan: t\ntime: {every: 2, points: 31}\nmeasure: [smu.I]\nrepeat: 2\n"))
-    assert abs(f.seconds - (2 * 30 * 2 + 62 / 60)) < 0.01   # a time series waits between its points, in every repeat
+    # a time series keeps to its clock, in every repeat: a point every 2 s, its reading inside that period, and the last
+    # point's reading after it (0.3.63's data: engine and forecast alike, as its dry run takes it)
+    assert abs(f.seconds - (2 * 30 * 2 + 2 / 60)) < 0.01, f.seconds
 
 
 def test_a_card_says_when_an_output_the_plan_drives_stays_off(lab, make_engine):
