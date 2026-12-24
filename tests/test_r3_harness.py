@@ -217,7 +217,8 @@ WHO_STOPPED = re.compile(r"pressed stop|stopped by a person|a person stopped", r
 # the one sentence for who stopped (approval.stop_said, the gate's own word for a stop with no why) and what keeps
 # it; the internal Rehearsal.ended key (never shown); the gate's note on a card a stop declined as it was asked
 # (gate.py, safety's: a stop with no why is a person's by its contract); a chat's own Stop, always a person's
-STOP_WORDS_ALLOWED = {("approval.py", '"a person pressed Stop"'), ("runtime.py", '"%s pressed Stop"'),
+# (runtime.py's is LabRuntime._press_stop's, with the person's reason when they give one: Q060)
+STOP_WORDS_ALLOWED = {("approval.py", '"a person pressed Stop"'), ("runtime.py", '"%s pressed Stop%s"'),
                       ("scriptrun.py", '"stopped by a person"'), ("vicheck.py", '"stopped by a person"'),
                       ("runtime.py", '"stopped by a person"'), ("gate.py", '"a person pressed Stop"'),
                       ("agent.py", '"stopped: the person pressed stop while this was still running. Kelvin ends it '
