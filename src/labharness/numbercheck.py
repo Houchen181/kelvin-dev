@@ -8,7 +8,10 @@ fit's "(stage_position_mm - 10) * 6.6713", never a count of 10 points). Both end
 mm", "from 3.998 to 4.002 GHz") and an uncertainty ("4.2 ± 0.1 K") are checked; a span ("over 4 MHz") against the
 ends of a sweep the records hold. Units are read as units.py reads them, so Kelvin's own spellings pass ("1.008 TΩ",
 "cm^2/(V s)"); compound units are read whole ("59100 cm²/(V·s)" is
-5.91 m²/(V·s), never 59100 cm), a fit's "units" beside its "values" and "errors", and femto too ("513 fs"). A value
+5.91 m²/(V·s), never 59100 cm), a fit's "units" beside its "values" and "errors", and femto too ("513 fs"); Kelvin's own
+"(3.411 ± 0.048)e11 cm⁻²" is one value at its power of ten, in its unit. A number written without a unit matches only a
+record's value without one, and a run's settings and set points are held in their units (with_units): "exponent
+2.000" never passes on a 2 T field. A value
 matches by its rounding alone, with no floor: 0.004 ps once matched any 0 the records held (Kenji and Mei, 2026-12-22).
 A whole number's trailing zeros are its rounding after three figures (59100 is 591 hundreds) and in an uncertainty
 (± 900), and a value written with an uncertainty rounds where it does (1500 ± 300 K matches 1523 K), as reports write
@@ -39,16 +42,24 @@ _FACTOR = _SYM + _POW + "?"
 _UNIT_BODY = r"%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:(?:[·⋅*]|\s+)%s)*\)|%s(?:[·⋅*]%s)*))?" % ((_FACTOR,) * 6)
 _UNIT = r"((?:%s)?)" % _UNIT_BODY
 _SUP = str.maketrans("⁻¹²³⁴⁰−", "-12340-")
+_SUPERS = str.maketrans("⁻¹²³⁴⁵⁶⁷⁸⁹⁰−", "-1234567890-")
 # an uncertainty after ±, +/- or the plain-keyboard +- (Lucas's "401300 +- 1700 counts/s" read 1700 as a value of its
 # own, not found: 2026-12-23)
 NUMBER = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")(?:\s*[×x]\s*10\^?([-+−]?\d+))?"
                     r"(?:\s*(±|\+/-|\+-)\s*(" + _NUM + r"))?\s*" + _UNIT)   # ASCII "+-" too (Lucas, Mei: round 4)
+# Kelvin's own way of writing a value far from 1 with its uncertainty: "(3.411 ± 0.048)e11 cm⁻²", "(1.57 ± 0.24)e5",
+# "(9.95 +- 0.38) × 10^-13 A/V": its power of ten and its unit after the bracket, read with both numbers. Mei's n0,
+# copied from fit_run's own line, read as 3.411 and ± 0.048 alone, not found (round 5, F034)
+_SUPER_POW = "⁻¹²³⁴⁵⁶⁷⁸⁹⁰"
+BRACKETED = re.compile(r"(?<![\w.:/\-\[])\(\s*([-+−]?" + _NUM + r")\s*(±|\+/-|\+-)\s*(" + _NUM + r")\s*\)"
+                       r"(?:[eE]([-+−]?\d+)|\s*[×x·]\s*10(?:\^\s*([-+−]?\d+)|([" + _SUPER_POW + r"]+)))?\s*" + _UNIT)
 # words a sentence goes on with after a number, never its unit: "5376.7 and 5564.9 from" (Priya, round 4)
 NOT_UNITS = {"and", "or", "from", "to", "at", "of", "on", "for", "with", "the", "an", "is", "was", "are", "were",
              "by", "vs", "than", "as", "when", "where", "which", "after", "before", "while", "but", "so"}
 # a range, its unit after its second end: the number after the hyphen was never looked at, and the first was checked
 # without its unit; in words too: "from 3.998 to 4.002 GHz" (Priya's "not found: 3.998 to")
-RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|\.\.|\s+to\s+)\s*([-+−]?" + _NUM + r")\s*" +
+# Kelvin's own cards write theirs "0 … 1 V" (the first end read alone, in no unit, matched any number written so)
+RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|…|\.\.|\s+to\s+)\s*([-+−]?" + _NUM + r")\s*" +
                    _UNIT)
 # a span: "over 4 MHz", "across 2 V", "a span of 4 MHz": the difference of a sweep's ends, not either end
 SPAN_WORDS = re.compile(r"\b(?:over|across|spanning|span of|width of|range of)\s+(" + _NUM + r")\s*" + _UNIT, re.I)
@@ -67,7 +78,8 @@ SKIP = re.compile(r"\[[^\]]*\]|\b\d{8}-\d{6}[\w.-]*|\b\d{4}-\d{2}-\d{2}(?:[T ]\d
                   r"\b\d{1,2}:\d{2}(?::\d{2})?\b|^\s*\d+[.)]\s|"
                   r"\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b|\b(?=\d*[a-fA-F])[0-9a-fA-F]{16,}\b", re.M)
 # a record's own bookkeeping, never a measurement: an event's line numbers, times, links and whose it is
-BOOKKEEPING = ("seq", "own_seq", "prev", "t", "wall", "user", "whose", "ai", "sha256", "uuid")
+BOOKKEEPING = ("seq", "own_seq", "prev", "t", "wall", "user", "whose", "ai", "sha256", "uuid",
+               "version", "position")   # an entry's or a procedure's version, a queue item's place (Haines's "2.000")
 
 Found = Tuple[str, float, float, float, Optional[str]]   # as written, value, its SI scale, its rounding, its unit
 
@@ -179,6 +191,17 @@ def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = No
             return
         out.append((written, v, scale, step, base))
 
+    def bracketed(m: "re.Match[str]") -> str:   # (a ± b)eN unit: both numbers at that power, in that unit
+        raw, err, unit = m.group(1), m.group(3), m.group(7) or ""
+        exp = m.group(4) or m.group(5) or (m.group(6) or "").translate(_SUPERS) or None
+        written = m.group(0).strip()
+        if unit.lower() in NOT_UNITS:   # the sentence's next word: the number as written, in no unit
+            written, unit = written[:len(written) - len(unit)].strip(), ""
+        add(written, raw, exp, unit, err)
+        add(("± %s%s %s" % (err, "e%s" % exp if exp else "", unit)).strip(), err, exp, unit)
+        return " " * len(m.group(0))
+    clean = BRACKETED.sub(bracketed, clean)
+
     def ranges(m: "re.Match[str]") -> str:
         a, b, unit = m.group(1), m.group(2), m.group(3) or ""
         add(("%s %s" % (a, unit)).strip(), a, None, unit)
@@ -206,6 +229,57 @@ def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = No
         else:
             add(whole, raw, exp, unit)
     return out
+
+
+# a set point's own fields, in its key's unit: a sweep's ends and step, its values, a ramp's legs' ends ("to"); a
+# ramp's rate, a wait's within, every and points keep theirs (none said)
+IN_KEYS_UNIT = ("from", "to", "step", "values", "value", "start", "stop", "center", "span", "ramp", "before")
+
+
+def with_units(record: Any, unit_for: Any) -> Any:
+    """A record with its instruments' numbers in their units, as {"value": x, "unit": u}: a snapshot's {instrument:
+    {parameter: value}}, a plan's set points under their keys (tc.setpoint: 2, magnet.B: {values: [0, 2]}), a command's
+    value and before beside its target, a {key, value} (a run's stabilized set points) without a unit of its own.
+    unit_for(key): the unit of instrument.parameter, or None (unknown, or none). A 2 K set point held as a bare 2
+    matched any number written without a unit (Prof. Haines, round 5, F344)."""
+    def wrap(x: Any, unit: str) -> Any:
+        if isinstance(x, (int, float)) and not isinstance(x, bool):
+            return {"value": x, "unit": unit}
+        if isinstance(x, list):
+            return [wrap(i, unit) for i in x]
+        if isinstance(x, dict):
+            return {k: wrap(v, unit) if str(k) in IN_KEYS_UNIT else walk(v, None) for k, v in x.items()}
+        return x
+
+    def unit_of_key(key: str) -> Optional[str]:
+        try:
+            u = unit_for(key)
+        except Exception:   # a key no instrument of this lab has: its numbers as they are
+            return None
+        return str(u) if u else None
+
+    def walk(v: Any, inst: Optional[str]) -> Any:
+        if isinstance(v, dict):
+            out: Dict[Any, Any] = {}
+            named = v.get("target") if isinstance(v.get("target"), str) else v.get("key") if not v.get("unit") else None
+            target = unit_of_key(named) if isinstance(named, str) and "." in named else None
+            for k, x in v.items():
+                key = str(k)
+                unit = target if target and key in ("value", "before") else \
+                    unit_of_key(key) if "." in key else unit_of_key("%s.%s" % (inst, key)) if inst else None
+                out[k] = wrap(x, unit) if unit else walk(x, key if "." not in key else None)
+            return out
+        if isinstance(v, list):
+            return [walk(x, inst) for x in v]
+        return v
+    if isinstance(record, str):   # a plan's text: read as the plan it is, else left as text
+        import yaml
+        try:
+            parsed = yaml.safe_load(record)
+        except yaml.YAMLError:
+            return record
+        return walk(parsed, None) if isinstance(parsed, dict) else record
+    return walk(record, None)
 
 
 def without_bookkeeping(record: Any) -> Any:
@@ -352,8 +426,12 @@ def span_values(record: Any) -> List[Tuple[float, Optional[str]]]:
 def _fits(base: Optional[str], held: Set[Optional[str]]) -> bool:
     """Whether a number written in `base` (None: no unit) matches a record's value said in these units (None: no unit
     said): one in no unit, or in this one; a percentage only one the record says in %, on every path a number is
-    checked by (Wei's "5 %, 20 % and 80 %" passed on a step of 5 and 20 points; "over 20 %" still did as a span)."""
-    return base in held if base == "%" else base is None or None in held or base in held
+    checked by (Wei's "5 %, 20 % and 80 %" passed on a step of 5 and 20 points; "over 20 %" still did as a span). A
+    number written without a unit only one the record holds without one: Prof. Haines's "exponent 2.000" passed on
+    his 2 T field (round 5, F344), so "every number is in the records" was said of one that was in none (Wei, Y086)."""
+    if base == "%":
+        return base in held
+    return None in held if base is None else None in held or base in held
 
 
 def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:

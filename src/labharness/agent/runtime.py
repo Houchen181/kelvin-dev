@@ -4735,9 +4735,13 @@ class LabRuntime:
         """What an entry's numbers are checked against: its runs (meta, card, analysis, settings, plan, kept fits),
         its samples and the day's record; and the runs it names that can't be read here."""
         from .. import fitting
+        from ..numbercheck import with_units
         from ..samples import SampleBook
         recs: List[Any] = []
         missing: List[str] = []
+
+        def unit_for(key: str) -> Optional[str]:   # a setting's unit in this lab (none for one it doesn't have)
+            return getattr(self.lab.resolve(key)[1], "unit", None)
         for r in runs:
             try:
                 d = self._run_dir(r)
@@ -4745,7 +4749,9 @@ class LabRuntime:
             except (KeyError, OSError, ValueError):
                 missing.append(r)
                 continue
-            recs += [rec.meta, rec.analysis, rec.snapshots, rec.plan_text, rundata.card(d), runnotes.read(d)]
+            # its settings and set points in their units: a 2 T field is no bare 2 (Prof. Haines, F344)
+            recs += [with_units(rec.meta, unit_for), rec.analysis, with_units(rec.snapshots, unit_for),
+                     with_units(rec.plan_text, unit_for), rundata.card(d), runnotes.read(d)]
             points = rec.meta.get("points")
             # a small run's own numbers, row by row: a computed table's Q_L 5376.7 (Priya, round 4); its columns'
             # alone (no repeat count, no clock), each in its column's unit: an smu.I reading of -3.47 pA is no
@@ -4754,6 +4760,11 @@ class LabRuntime:
                 units = {str(c.get("key")): str(c.get("unit") or "") for part in ("axes", "measures")
                          for c in (rec.columns or {}).get(part) or []
                          if isinstance(c, dict) and c.get("kind") not in ("repeat", "time") and c.get("key") != "time"}
+                for k in [k for k, u in units.items() if not u]:   # a setting's column kept without its unit
+                    try:
+                        units[k] = str(unit_for(k) or "")
+                    except (KeyError, ValueError, AttributeError):
+                        pass
                 try:
                     recs.append([{k: {"value": v, "unit": units[k]} for k, v in r.items()
                                   if k in units and not isinstance(v, (list, dict))} for r in rundata.load(d).rows])
@@ -4770,7 +4781,7 @@ class LabRuntime:
             if found:
                 recs.append(found)
         from ..numbercheck import without_bookkeeping   # an event's line number is no measurement (audit 0.3.52, D5)
-        recs += [without_bookkeeping(e) for e in self.seen_events(self.gate.log.events())
+        recs += [with_units(without_bookkeeping(e), unit_for) for e in self.seen_events(self.gate.log.events())
                  if str(e.get("wall", "")).startswith(day) or str(e.get("at", "")).startswith(day)]
         return recs, missing
 
