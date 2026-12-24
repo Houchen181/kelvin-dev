@@ -496,20 +496,23 @@ def _registry_fit(name: str, xs: Any, ys: Any, x_unit: str, y_unit: str, db: boo
     si_ = fitting._si(model, x_unit, "" if db else y_unit)
     x0 = r.get("x_start") or 0.0
 
+    def linear(u: Any) -> Any:   # the model as fitted (linear power for a line in dB), as the curve is kept
+        return np.asarray(model.f(np.asarray(u, dtype=float) - x0, dict(every, **si_)), dtype=float)
+
     def at(u: Any) -> Any:   # the model at these x, on the values as recorded (dB for a line on power)
-        v = np.asarray(model.f(np.asarray(u, dtype=float) - x0, dict(every, **si_)), dtype=float)
         if not db:
-            return v
+            return linear(u)
         with np.errstate(all="ignore"):
-            return 10 * np.log10(v)
-    grid = np.linspace(float(x.min()), float(x.max()), FIT_POINTS)
+            return 10 * np.log10(linear(u))
+    # at the data's own x and around the peak, as every fit Kelvin draws (fitting.drawn_grid): a resonator a recipe
+    # names, drawn on 200 points 5 MHz apart, missed its 750 kHz line's top (Aisha, F035; 0.3.63's review)
+    grid = fitting.drawn_grid(float(x.min()), float(x.max()), x, linear, FIT_POINTS)
     out: Dict[str, Any] = {"model": name, "registry": True, "names": [p["name"] for p in free],
                            "values": [float(p["value"]) for p in free], "errors": [float(p["error"]) for p in free],
                            "units": [p.get("unit") or "" for p in free], "r2": float(r["r2"]),
                            "rms": math.sqrt(float(np.mean(np.asarray(r["residuals"], dtype=float) ** 2))),
                            "on_power": db, "physical": not (db and r.get("failed")), "_at": at, "_result": r,
-                           "curve": {"x": grid.tolist(),
-                                     "y": np.asarray(model.f(grid - x0, dict(every, **si_)), dtype=float).tolist()}}
+                           "curve": {"x": grid.tolist(), "y": linear(grid).tolist()}}
     if db:
         with np.errstate(all="ignore"):
             rest = y - at(x)

@@ -563,6 +563,38 @@ def test_f035_aisha_fit_curve_keeps_a_narrow_peak():
     assert set(np.round(x, 3)) <= set(np.round(grid, 3))   # at every point's own x
 
 
+def test_a_long_series_fit_stays_light_and_keeps_its_line():
+    """0.3.63's review: drawn_grid took every data x, so a 100,000-point series' fit was as long as its data (3.1 MB
+    of JSON per fitted series in run.h5's analysis, the portal and reports, where 0.3.62 kept 200 points). The data's
+    own x up to GRID_DATA; beyond, a narrow line on a long trace is still drawn at its top."""
+    np = pytest.importorskip("numpy")
+    from labharness import analysis, fitting
+    xs = [i * 0.1 for i in range(20000)]
+    ys = [5.0 + 3.0 * math.exp(-x / 400.0) + 0.001 * math.sin(i * 1.7) for i, x in enumerate(xs)]
+    s = analysis.analyze_curve(xs, ys, "t", "tc.T_sample", "s", "K", None, None, None, None)
+    assert s.get("fit") and len(s["fit"]["x"]) <= 4500, len((s.get("fit") or {}).get("x") or [])   # GRID_DATA, more
+    x = np.linspace(3.5e9, 4.5e9, 40001)
+    f0, w = 4.0000193e9, 1.5e5
+
+    def at(g):
+        return -40 + 25 / (1 + ((g - f0) / (w / 2)) ** 2)
+    grid = fitting.drawn_grid(float(x.min()), float(x.max()), x, at, 200)
+    assert grid.size <= 4500 and float(np.max(at(grid))) > -15.1, (grid.size, np.max(at(grid)))
+
+
+def test_f035_a_registry_model_the_analysis_weighs_is_drawn_at_its_peak():
+    """0.3.63's review: the analysis drew a registry model a recipe names (the resonator's, the pump-probe's exp_irf)
+    on 200 even points, so a line narrower than their step lost its top again (Aisha, F035)."""
+    np = pytest.importorskip("numpy")
+    from labharness import analysis
+    x = np.linspace(3.5e9, 4.5e9, 2001)
+    f0, w = 4.0000193e9, 1.5e6
+    y = 1e-3 + 1e-2 / (1 + ((x - f0) / (w / 2)) ** 2) + 1e-5 * np.random.default_rng(1).standard_normal(x.size)
+    r = analysis._registry_fit("lorentzian", x, y, "Hz", "W", False, None)
+    b, a = r["values"][:2]
+    assert float(np.max(r["curve"]["y"])) > b + 0.98 * a, (np.max(r["curve"]["y"]), b, a)
+
+
 def test_f286_mei_report_points_marked_over_their_fit():
     """Mei, Adeyemi (F286, F327, Q068, Q023): in report PDFs the measured R_xx was hidden under the dashed fit."""
     from labharness.reports.chart import Chart, Series, layout
