@@ -191,6 +191,34 @@ def test_a_run_in_ask_mode_says_so_and_a_card_from_before_auto_mode_reads_as_it_
         "a dry run of this plan at 2026-12-24 10:03:00 did not go through: smu.I tripped"]
 
 
+def test_every_report_of_a_run_says_its_approval_mode_and_its_dry_run(tmp_path):
+    """Review of 0.3.64 (Q061: the approval mode and the dry run 'in run_provenance and reports'): only
+    run_provenance and the ELN said them; the run's scan report, a runs report's PDF and its slides carried its card
+    alone. Each lists them first under its approvals (RunPart.approvals), from the one reading (mode_lines)."""
+    pytest.importorskip("numpy")
+    pytest.importorskip("h5py")
+    from test_r5_reports import flat, pdf_text, pptx_slides, report_of
+    rt = lab_runtime(tmp_path, user="Prof. Adeyemi")
+    try:
+        assert rt.run(GATE, dry_run=True).startswith("REHEARSAL")
+        run = run_id(rt.run(GATE))
+        said = re.escape("ask (a person approves every drive increase; auto mode was off); a dry run of this plan "
+                         "at ") + r"20\S+ \S+ went through"
+        part = rt._collector().run(run, rt._seen_log())
+        assert part.approvals()[0][0] == "Approval mode" and re.fullmatch(said, part.approvals()[0][1]), \
+            part.approvals()
+        rt.write_scan_report(run, "both")
+        outputs = {"scan.pdf": pdf_text(rt._run_dir(run) / "report.pdf"),
+                   "scan.pptx": "\n".join(pptx_slides(rt._run_dir(run) / "report.pptx")),
+                   "runs.pdf": pdf_text(report_of(rt, rt.make_report(runs=[run], title="Gate"))),
+                   "runs.pptx": "\n".join(pptx_slides(report_of(rt, rt.make_report(runs=[run], title="Gate",
+                                                                                      fmt="pptx"), "pptx")))}
+        for name, text in outputs.items():
+            assert re.search("Approval mode ?" + said, flat(text)), (name, flat(text)[-2500:])
+    finally:
+        rt.close_instruments(5)
+
+
 def test_a_scripts_and_a_queues_dry_run_are_kept_with_the_runs_they_rehearsed(tmp_path):
     """Review of 0.3.64 (F090, Q061: 'whether a dry run preceded it'): only a plan's own dry run reached its run's
     record. run_script's dry_run was never kept for its run, and a queue's, keyed on all its items at once, was found

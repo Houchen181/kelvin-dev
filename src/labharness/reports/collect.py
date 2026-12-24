@@ -380,7 +380,7 @@ class Collector:
                                                                          plan_text)
                          or any(c.startswith(name + ".") for c in part.changes)]
         t0, t1 = meta.get("started"), meta.get("finished")
-        from ..provenance import importer_of, operator_of, run_cards   # its cards, as its provenance credits them
+        from ..provenance import importer_of, mode_lines, operator_of, run_cards   # as its provenance says them
         own, queue = run_cards(meta, part.plan, events)
         if t0:
             part.events = [self._line(e) for e in events if e.get("type") in RUN_EVENT_TYPES
@@ -392,7 +392,8 @@ class Collector:
         # the person responsible, and what submitted it (Kelvin's AI): as the ELN and run_provenance name them
         part.operator, part.submitted = operator_of(meta, own, queue)
         part.importer = importer_of(meta, events)   # an import's: who brought it in, never its operator
-        return part
+        part.mode = mode_lines(meta)   # auto mode or asking as it began, and a dry run first: a run that asked no card
+        return part                    # said neither in any report (review of 0.3.64)
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:
         """What the plan stepped: each loop's own values, then the settings that moved with it (with:) and those

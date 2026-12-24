@@ -399,7 +399,7 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
     # the pulse sequence it played, every edge, drawn as its card drew it: where the page has room for it
     timing = Section("Timing", "the pulse sequence it played", facts=[("", line) for line in part.timing],
                      drawings=[part.drawing] if part.drawing else [], spare=True)
-    events = Section("Approvals and alarms", facts=list(part.events))
+    events = Section("Approvals and alarms", facts=part.approvals())   # its approval mode first
     files = set(files)
     names = [n for n in FILE_NOTES if n in files]
     note = ("In the run's folder: " + "; ".join("%s (%s)" % (n, FILE_NOTES[n]) for n in names) + ".") if names else ""

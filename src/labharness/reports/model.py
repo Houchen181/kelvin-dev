@@ -59,6 +59,9 @@ class RunPart:
     changes: List[str] = field(default_factory=list)                  # drives that ended somewhere else
     unread: List[str] = field(default_factory=list)                   # drives the end couldn't read: where, unknown
     events: List[Tuple[str, str]] = field(default_factory=list)       # time, approvals, trips, alarms
+    # how it was approved as it began (provenance.mode_lines): the approval mode, who turned auto mode on, a dry run
+    # first. Every writer says it beside its approvals, as run_provenance and the ELN do (F090, Q061)
+    mode: List[str] = field(default_factory=list)
     guards: List[str] = field(default_factory=list)   # its guards (a leakage), read-backs of its settings: no results
     settling: List[str] = field(default_factory=list)   # read-backs of what it held, still settling: never its result
     preliminary: str = ""   # a run that ended before its plan did, where and why (analysis.cut_short): heads nothing
@@ -71,6 +74,12 @@ class RunPart:
     def swept(self) -> List[Tuple[str, str]]:
         """What it swept, as every writer says it (swept_said)."""
         return swept_said(self.sweep, self.reached)
+
+    def approvals(self) -> List[Tuple[str, str]]:
+        """What every report lists under its approvals and alarms, each (when or what, its line): how it was approved
+        as it began first ("Approval mode": mode), then its cards, trips and alarms (events). A run auto mode let go
+        ahead inside its ranges, or one after a dry run, said neither in its reports (review of 0.3.64, Q061)."""
+        return ([("Approval mode", "; ".join(self.mode))] if self.mode else []) + list(self.events)
 
     def people(self) -> str:
         """Who a page's header names (provenance.operator_of's operator and submitter), short: "operator Ada (portal)

@@ -540,9 +540,10 @@ def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[
     right: List[Para] = [[("At the start", {"bold": True, "color": MUTED})]]
     right += [[(inst + "  ", {"bold": True}), (_clip(vals, 140), {})] for inst, vals in run.conditions
               if not run.used or inst in run.used][:9]   # the instruments it used or left changed
-    if run.events:
+    if run.approvals():   # its approval mode first, as every report lists them: whole, its dry run's time at its end
         right.append([("Approvals and alarms", {"bold": True, "color": MUTED})])
-        right += [[(t + "  ", {"color": MUTED}), (_clip(text, 110), {})] for t, text in run.events[:6]]
+        right += [[(t + "  ", {"color": MUTED}), (_clip(text, 110 if k or not run.mode else 180), {})]
+                  for k, (t, text) in enumerate(run.approvals()[:6])]
     s.text(490, y, SLIDE_W - M - 490, SLIDE_H - y - 40, right, 11, space=3, shrink=True, name="Instruments")
     slides.append(s)
     return slides

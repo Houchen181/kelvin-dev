@@ -89,7 +89,7 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
         ("Submitted by", getattr(part, "submitted", "")),
         # an import's importer, never its operator (provenance.importer_of: Ngozi's read "Operator | import", W042)
         ("Kept by" if part.operator.startswith("none") else "Imported by", getattr(part, "importer", "")),
-        ("Approval mode", "; ".join(meta.get("mode") or [])),   # auto mode or asking, and a dry run (mode_lines)
+        ("Approval mode", "; ".join(part.mode)),   # auto mode or asking, and a dry run (mode_lines), as its reports
         ("Project", part.project), ("Device", part.device), ("Device protection", "; ".join(part.protection)),
         ("Lab", meta.get("lab") or ""), ("Instruments", "simulated" if meta.get("simulated") else ""),
         ("Run folder", meta.get("folder") or "")) if r[1]])
@@ -294,10 +294,9 @@ def export(rt: Any, runs: Optional[List[str]] = None, day: str = "", last: int =
             folder = str(rt._run_dir(r))
         except KeyError:
             folder = ""
-        from .provenance import imported_lines, mode_lines   # as run_provenance says them
+        from .provenance import imported_lines   # as run_provenance says it
         metas[r] = {"lab": meta.get("lab") or "", "simulated": meta.get("simulated"), "folder": folder,
-                    "started": meta.get("started") or "", "came_from": imported_lines(meta, full=True),
-                    "mode": mode_lines(meta)}
+                    "started": meta.get("started") or "", "came_from": imported_lines(meta, full=True)}
     report.simulated = bool(ids) and all(m.get("simulated") for m in metas.values())
     when = datetime.date.fromisoformat(day).strftime("%b %d %Y").replace(" 0", " ") if day else ""
     if day:
