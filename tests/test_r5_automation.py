@@ -627,7 +627,8 @@ def test_an_agent_adds_the_labs_scripts_folder_on_one_card_and_runs_its_script(t
     card = _waiting(rt)
     assert card["title"] == "Let run_script run the scripts in %s?" % scripts.resolve(), card
     assert "In it: 1 Python file: simple.py" in card["items"], card["items"]
-    assert any(i.startswith("Nothing runs now: each run of one of its scripts still asks a person") for i in card["items"])
+    assert any(i.startswith("Nothing runs now: each run of one of its scripts still asks a person")
+               for i in card["items"]), card["items"]
     assert rt.answer(card["id"], True, "human (portal)", "portal")
     t.join(30)
     assert box["said"].startswith("added %s to the lab's scripts folders" % scripts.resolve()), box

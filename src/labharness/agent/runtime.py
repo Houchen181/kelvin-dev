@@ -422,6 +422,8 @@ EVENT_WORDS: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "retry": lambda e: "run %s read point %s again (try %s): %s" % (e.get("run"), e.get("point"), e.get("attempt"),
                                                                    e.get("error")),
     "run_imported": lambda e: "imported data as run %s (%s files)" % (e.get("run"), e.get("files")),
+    # by name only: the folder's path may say whose it is (add_scripts_folder)
+    "scripts_folder": lambda e: "added the scripts folder %s to the lab's" % Path(str(e.get("folder") or "?")).name,
     "run_not_kept": lambda e: "could not bring run %s's record up to date: %s" % (e.get("run"), e.get("error")),
     "run_python": lambda e: "ran Python on %s run%s (%s, %s s)" % (
         len(e.get("runs") or []), "" if len(e.get("runs") or []) == 1 else "s", e.get("status"), e.get("seconds")),
