@@ -116,6 +116,22 @@ def test_f228_tomas_a_ramps_turnaround_is_recorded_once(rt):
     assert len(t) == len(set(t)), "no two points at one time"
 
 
+def test_f228_a_ramps_turnaround_is_recorded_once_when_its_commands_take_time(rt):
+    """The review of 0.3.63: the turnaround's point was taken again unless setting the next leg's rate and target
+    took no time, which only the simulated lab's do; a real magnet's take some, and the run had a point too many each
+    turnaround. Points of a ramp come a period apart, at a turnaround too."""
+    clock, gate_set = rt.engine.lab.clock, rt.gate._set
+
+    def slow(*args, **kwargs):   # a command over GPIB: 50 ms
+        clock.sleep(0.05)
+        return gate_set(*args, **kwargs)
+    rt.gate._set = slow
+    run, _ = ran(rt, "plan: mr\nsetup: {magnet.rate: 0.5}\nsweep:\n  magnet.B: {ramp: [{to: 0.5, rate: 0.5}, "
+                     "{to: 0, rate: 0.5}], every: 6}\nmeasure: [magnet.B_actual, lockin.X]")
+    t = np.array([r["t"] for r in rows_of(rt, run)])
+    assert np.diff(t).min() > 6 * 0.9, np.diff(t)
+
+
 # ------------------------------------------------------------------ class: dates on import (F025, W045, Q151, Q163)
 
 def _dated_file(path, sep, stamps, order="dmy"):

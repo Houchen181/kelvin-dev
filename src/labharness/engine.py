@@ -1965,9 +1965,14 @@ class RunEngine:
                                         "began_t": round(began - t0, 3)}
                 legs.append(info)
                 due, there = began, None
-                # the leg before took its last point this very instant: that point is this one's first too (the
-                # turnaround was recorded twice, at one time, and the run had more points than planned: Tomás, F228)
-                again = li > 0 and state.get("took_at") is not None and clock.now() - state["took_at"] < 1e-9
+                # the leg before took its last point less than a period ago (setting this leg's rate and target took
+                # less): that point is this one's first too, and the next comes a period after it, on the ramp's
+                # clock. Taken again at once, the turnaround was recorded twice and the run had more points than
+                # planned (Tomás, F228); on an instrument whose commands take time too (review of 0.3.63)
+                last = state.get("last") if li > 0 else None
+                again = last is not None and clock.now() - (t0 + float(last.get("t") or 0.0)) < axis.every - 1e-9
+                if again:
+                    due = t0 + float(last.get("t") or 0.0)
                 while True:
                     row, again = (state["last"], False) if again else (take(at), False)
                     if watch:
