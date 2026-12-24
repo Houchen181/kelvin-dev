@@ -216,8 +216,13 @@ def test_auto_mode_still_approves_a_plan_whose_on_abort_stays_in_its_auto_range(
 # ------------------------------------------------------------------- S7. the notice after a Stop says what is on now
 
 def stop_notice(rt):
-    """A person's Stop, and its notice of what it left on (_after_stop, waited for)."""
-    rt.stop("human (portal)")
+    """A person's Stop of work that has the lab, and its notice of what it left on (_after_stop, waited for). A Stop
+    that stopped nothing leaves no notice (0.3.63, Tomás F347): the work here is the lab held as a run holds it."""
+    assert rt.lock.acquire(timeout=5)
+    try:
+        rt.stop("human (portal)")
+    finally:
+        rt.lock.release()
     assert wait_until(lambda: (rt.incident or {}).get("kind") == "stop", 10)
 
 

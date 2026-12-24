@@ -63,10 +63,13 @@ def test_the_stars_are_explained_above_the_values_and_settings_that_act_on_nothi
     line = away_line(status)
     assert line.startswith("nothing is away from safe now: no output reaches the sample")
     assert lines.index(line) == 1                                           # the verdict first (Mei, F110)
-    stars = next(x for x in lines if x.startswith("a * below marks each setting away from its safe value, also one "
-                                                   "that acts on nothing now"))   # a line of its own, as one is starred
+    stars = next(x for x in lines if x.startswith("a * below marks what is away from safe, as the first line counts "
+                                                   "it"))   # a line of its own, as one is marked
     assert lines.index(stars) < lines.index(next(x for x in lines if x.startswith("smu: ")))   # above the values
-    assert "compliance_I 100 µA*" in status and "setpoint 1.6 K*" in status and "rate 0.2 T/min*" in status
+    # 0.3.63, one meaning of "at safe": the * marks what the verdict counts; what acts on nothing now (a current limit,
+    # a rate, a cryostat at base with its heater off) is never starred, and a level whose switch is off says so
+    assert "compliance_I 100 µA," in status and "setpoint 1.6 K," in status and "rate 0.2 T/min," in status
+    assert "power -30 dBm (not applied)" in status
     assert not lines[-1].startswith("* = ")                                  # no longer only at the bottom
     assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 0.3).ok
     assert rt.gate.set("tc", "heater_range", "low").ok
@@ -199,7 +202,8 @@ def test_a_plans_refusal_under_hands_on_says_its_reason_once_for_every_drive(tmp
                   "sweep: {smu.V: {from: 0, to: 1, step: 0.5}}\nmeasure: [smu.I]\n")
     assert said.count("has hands on the sample") == 1, said
     assert re.search(r"refused: smu.output, lockin.amplitude, smu.V: Folake Adeyemi has hands on the sample \(since "
-                     r"[^)]+\), so every drive stays at safe until a person unlocks it in the Lab panel", said), said
+                     r"[^)]+\), so nothing moves away from safe until anyone unlocks it in the Lab panel \(no lab "
+                     r"owner's PIN is set\)", said), said   # 0.3.63: who unlocks, said (F034, F343)
     assert rt.lab.read("smu", "output") is False and rt.lab.read("lockin", "amplitude") == 0
 
 

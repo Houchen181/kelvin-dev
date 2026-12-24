@@ -53,7 +53,7 @@ from . import scripts as lab_scripts
 from .adapters import long_calls, resource_name, stoppable, timed_out
 from .units import range_text
 from .eventlog import RunStore
-from .gate import ApprovalRequest, Approver, SafetyGate, _dur
+from .gate import PACE, SAFE, ApprovalRequest, Approver, SafetyGate, _dur
 from .labconfig import Allowed
 from .scpi import is_query, split_compound
 
@@ -4346,11 +4346,14 @@ class ScriptRun:
         from safe, those the lab holds where they are (safe_actions: hold), and those that couldn't be read, each
         named. A drive Kelvin couldn't read is never called safe ("ended at safe: " once said so of a held smu.V at
         1 V whose instrument had stopped answering). Where each is goes by its place (gate.Place): a field the
-        script's own finally set to 0 T, still at 1.95 T, ended away, never "at safe" (review of 0.3.61)."""
+        script's own finally set to 0 T, still at 1.95 T, ended away, never "at safe" (review of 0.3.61). One away by
+        its place that no view of the lab calls away (gate.drive_standing: a rate, a current limit, a level whose
+        output is off) is said apart, never under "away from safe" (review of 0.3.63)."""
         safe: List[str] = []
         away: List[str] = []
         held: List[str] = []
         unread: List[str] = []
+        apart: List[str] = []   # set away from safe, but not away as the lab's views say it: how, or not applied
         for key in self.touched:
             try:
                 inst, spec = self.lab.resolve(key)
@@ -4361,6 +4364,10 @@ class ScriptRun:
                 unread.append(key + (" (held, as the lab says)" if self.lab.config.safe_actions.get(key) == "hold"
                                      else ""))
                 continue
+            try:
+                stands = self.gate.drive_standing(inst, spec, where) if where.away() else None
+            except Exception:
+                stands = None
             if not where.away():
                 safe.append(where.said())
             elif where.lagging() and not where.known:   # set to safe, its reading can't be had: not known
@@ -4368,10 +4375,17 @@ class ScriptRun:
             elif self.lab.config.safe_actions.get(key) == "hold" and not where.lagging():   # (one on its way to safe
                 # isn't held: the script's own clean-up sent it there)
                 held.append("%s held at %s" % (key, where.said()[len(key) + 1:]))
+            elif stands is not None and not stands.told:
+                (safe if stands.state == SAFE else apart).append(stands.said() + (
+                    " (how a drive is applied)" if stands.state == PACE else ""))
             else:
                 away.append(where.said())
         if not (away or held or unread):
-            return "its drives ended at safe: " + ", ".join(safe) if safe else ""
+            parts = ["its drives ended at safe: " + ", ".join(safe)] if safe else []
+            if apart:
+                parts.append(("not away from safe either: " if parts else "none of its drives ended away from safe: ")
+                             + ", ".join(apart))
+            return "; ".join(parts)
         parts = ["its drives ended away from safe: " + ", ".join(away)] if away else []
         if held:
             parts.append(", ".join(held) + ", as the lab says (safe_actions: hold)")
@@ -4380,6 +4394,8 @@ class ScriptRun:
                 " and ".join(unread), "it" if len(unread) == 1 else "they"))
         if safe:
             parts.append("at safe: " + ", ".join(safe))
+        if apart:
+            parts.append("not away from safe: " + ", ".join(apart))
         return "; ".join(parts)
 
     def _keyed(self) -> List[Dict[str, Any]]:
@@ -4393,12 +4409,15 @@ class ScriptRun:
 
     def _left_on(self) -> List[str]:
         """The drives it touched that are away from safe as it ends, by their place (gate.Place): a field its last
-        line set to 0 T, still ramping down, is left on too."""
+        line set to 0 T, still ramping down, is left on too. Said as every view of the lab says it (gate.stands_away):
+        never a rate or a current limit, nor a level whose output is off; "left away from safe: magnet.rate 500
+        mT/min, smu.V 500 mV" stood beside lab_status's "nothing is away from safe now" (review of 0.3.63)."""
         out = []
         for key in self.touched:
             try:
-                where = self.gate.place(*self.lab.resolve(key))
-                if where.set is not None and where.away():
+                inst, spec = self.lab.resolve(key)
+                where = self.gate.place(inst, spec)
+                if where.set is not None and where.away() and self.gate.stands_away(inst, spec, where):
                     out.append(where.said())
             except Exception:
                 continue

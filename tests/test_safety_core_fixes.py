@@ -283,18 +283,28 @@ def test_a_late_modbus_tcp_reply_is_never_taken_for_the_next(pause):
 
 def test_bring_to_safe_holds_a_set_point_whose_safe_value_is_0_k(lab, make_gate):
     """to_safe (the agent's tool, and a reset's first step) waited for tc.setpoint to reach 0 K: 13 minutes, then
-    "timeout" and a latched "may be stuck" alarm. As after a stop, a set point no instrument reaches is held where its
-    reading is, and nothing waits."""
+    "timeout" and a latched "may be stuck" alarm. As after a stop, nothing waits for a set point no instrument
+    reaches: with its heater on it is held where its reading is; with its heater off (to_safe switches it off first)
+    it goes to its 0 K, which warms nothing then or when the heater goes on (0.3.63: held at 12 K, it was set above
+    the sample once the sample cooled)."""
     gate, _ = make_gate([])
     alarms = []
     gate.alarm = lambda kind, key, text, actions=None, **more: alarms.append(kind)
     lab.instruments["tc"].backend.state.update(heater_range="medium", setpoint=20.0, T_sample=12.0)
     t0 = lab.clock.now()
     results = gate.to_safe("tc")
-    assert [(r.action, r.ok) for r in results] == [("set", True), ("held", True)]
-    assert results[1].message.startswith("tc.setpoint held at 12") and results[1].message.endswith(
-        "(its safe 0 K can't be reached)")
+    assert [(r.action, r.ok) for r in results] == [("set", True), ("set", True)]
+    assert results[1].message.startswith("tc.setpoint 20 K → 0 K (safe state: tc.heater_range is off, so it heats "
+                                         "nothing now nor when that goes on"), results[1].message
     assert lab.clock.now() - t0 < 1 and not alarms and lab.read("tc", "heater_range") == "off"
+    assert lab.read("tc", "setpoint") == 0
+    assert gate.to_safe("tc") == []   # at safe now: nothing more to do
+    # its heater on (a stop of the set point alone): held where its reading is
+    lab.instruments["tc"].backend.state.update(heater_range="medium", setpoint=20.0, T_sample=12.0)
+    [held] = gate.abort_to_safe(["tc.setpoint"], "test")
+    assert held.message.startswith("tc.setpoint held at 12") and held.message.endswith(
+        "(its safe 0 K can't be reached)")
+    assert lab.clock.now() - t0 < 1 and not alarms
 
 
 # ------------------------------------------------------------------ 9. a twin of the lab

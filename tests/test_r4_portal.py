@@ -97,7 +97,7 @@ def test_the_portal_puts_in_the_labels_words_decides_and_nothing_more(tmp_path):
                 + _scope(code, {"S": "S", "PANEL": "PANEL"}, ["peopleText"])
                 + "console.log(JSON.stringify(%s.map((t) => k.peopleText(t))));" % json.dumps(texts))
     assert out == [words.people(t, LABELS) for t in texts]
-    for use in ('toast("Locked: drives stay at safe until you unlock; " + peopleText(r.lines.join("; ")))',
+    for use in ('toast("Locked: nothing moves away from safe; " + peopleText(r.lines.join("; ")))',
                 "h(\"span\", {}, who + peopleText(m[2]))", '$("ed-msg").textContent = peopleText(edPlain(text));',
                 ": plain ? i : peopleText(i, seen)));"):
         assert use in JS, use
@@ -509,8 +509,10 @@ def test_lab_status_leads_with_its_verdict_and_says_only_what_applies(tmp_path):
     lines = rt.lab_status().splitlines()
     assert lines[1].startswith("nothing is away from safe now"), lines[:3]
     assert "a * below marks" not in lines[1]
-    starred = [x for x in lines if re.search(r"\*(,|$| \()", x)]
-    assert starred and any(x.startswith("a * below marks") for x in lines)  # starred here: explained
+    # marked here (0.3.63: a fresh lab stars nothing, as nothing is away; vna.power -30 dBm is "(not applied)"): explained
+    starred = [x for x in lines if (re.search(r"\*(,|$| \()", x) or " (not applied)" in x)
+               and not x.startswith("a * below marks")]
+    assert starred and any(x.startswith("a * below marks") for x in lines)
     assert lines.index(next(x for x in lines if x.startswith("a * below marks"))) < lines.index(starred[0])
     # a program on this computer no instrument uses: only with detail, never in the lab's state
     import sys

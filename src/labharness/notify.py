@@ -213,6 +213,16 @@ class Notifier:
             raise ValueError("the owner's webhook must be an http(s) URL")
         self.owner_webhook, self.owner_email = url or None, email
 
+    def owner_reach(self) -> List[str]:
+        """What takes a notice to the lab owner away from this computer (tell_owner), in words: their email, their
+        webhook by its host; empty when nothing does, and it sits in this computer's list alone. Never the addresses
+        themselves."""
+        out = ["email"] if self.owner_email is not None else []
+        if self.owner_webhook:
+            host = self.owner_webhook.split("/")[2].rsplit("@", 1)[-1] if "://" in self.owner_webhook else ""
+            out.append("the webhook" + (" (%s)" % host if host else ""))
+        return out
+
     def tell_owner(self, title: str, text: str = "") -> Dict[str, Any]:
         """A safety change: in the in-app list, to the owner's webhook and email (always, when the owner set them),
         and to the signed-in person's own when they ticked safety changes (never twice to the same place)."""

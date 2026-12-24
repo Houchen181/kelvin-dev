@@ -314,7 +314,7 @@ class OwnerPin:
             if len(self._wrong) >= self.TRIES:
                 return "too many wrong PINs: try again in %d minutes" % max(1, round((self.LOCKED_S - (now - self._wrong[0])) / 60))
             if not pin:
-                return "this needs the lab owner's PIN"
+                return NEEDS_PIN
             given = _hash(str(pin), bytes.fromhex(data["salt"]), int(data.get("iterations") or ITERATIONS))
             if hmac.compare_digest(given, data["hash"]):
                 self._wrong.clear()
@@ -361,10 +361,58 @@ NO_PIN_AUTO = ("auto mode needs the lab owner's PIN, and none is set here: set o
                "owner's PIN, then turn auto mode on with it")
 
 
-def trainee_refusal(what: str) -> str:
-    """Why a trainee can't do what widens Kelvin's reach, in words for the person."""
-    return ("%s is not for a trainee in this lab: an operator or the lab owner signs in to do it (Settings, "
-            "Instruments, Lab roles)" % what)
+def trainee_refusal(what: str, roles: Any = None) -> str:
+    """Why a trainee can't do what widens Kelvin's reach, in words for the person, naming who can (roles)."""
+    return ("%s is not for a trainee in this lab: %s signs in to do it (Settings, Instruments, Lab roles)"
+            % (what, closed(operators_named(roles))))
+
+
+def closed(words: str) -> str:
+    """Words naming someone, before a verb: "Prof. Adeyemi, the lab's owner," closes its apposition."""
+    return words + "," if re.search(r", the lab's owners?$", words) else words
+
+
+NEEDS_PIN = "this needs the lab owner's PIN"
+
+
+def owners_of(roles: Any) -> List[str]:
+    """The lab's owners by name, where its roles name them; [] without roles."""
+    try:
+        return sorted(n for n, r in roles.all().items() if r == "owner") if roles is not None and roles.on else []
+    except Exception:   # roles that can't be read never stand in the way of a refusal
+        return []
+
+
+def owner_named(roles: Any) -> str:
+    """The lab owner as every refusal that needs them names them (the owner's decision, 2026-12-23): "Prof. Adeyemi,
+    the lab owner" where the lab's roles name one, else "the lab owner". "this needs the lab owner's PIN" never said
+    whom to ask, though Kelvin knew (Jordan, Mei, Kenji, Lucas, 2026-12-23)."""
+    owners = owners_of(roles)
+    if not owners:
+        return "the lab owner"
+    return "%s, the lab's %s" % (" or ".join(owners), "owner" if len(owners) == 1 else "owners")
+
+
+def operators_named(roles: Any) -> str:
+    """Who confirms a trainee's yes or does what a trainee can't, by name: "an operator (Wei Zhang) or Prof. Adeyemi,
+    the lab's owner"."""
+    try:
+        ops = sorted(n for n, r in roles.all().items() if r == "operator") if roles is not None and roles.on else []
+    except Exception:
+        ops = []
+    return "%s or %s" % ("an operator (%s)" % ", ".join(ops) if ops else "an operator", owner_named(roles))
+
+
+def pin_refusal(why: Optional[str], roles: Any) -> Optional[str]:
+    """A refusal of OwnerPin.check, naming the owner and what to do without the PIN: ask them. One said so already
+    stays as it is, so whoever passes it on may name the owner again without saying it twice."""
+    if not why:
+        return why
+    if why == NEEDS_PIN:
+        return "%s: ask %s to type it here" % (NEEDS_PIN, closed(owner_named(roles)))
+    if why == "that is not the lab owner's PIN":
+        return "%s (%s has it)" % (why, closed(owner_named(roles)))
+    return why
 
 
 class LabRoles:
@@ -477,8 +525,8 @@ class LabRoles:
         if owner is None or not owner.is_set:
             raise ValueError("Set the lab owner's PIN first: roles change with it.")
         why = owner.check(pin)
-        if why:
-            raise PermissionError(why)
+        if why:   # naming the owner (pin_refusal), here where it is raised: a route that passed it on named nobody
+            raise PermissionError(pin_refusal(why, self))
         owners = [n for n, r in self.all().items() if r == "owner"]
         if owners and self.role(signed_in) != "owner":
             raise PermissionError("only the lab's owner changes this: %s signs in to do it" % " or ".join(owners))
@@ -537,18 +585,20 @@ class LabRoles:
     def vouch(self, accounts: Optional["Accounts"], owner: Optional[OwnerPin], name: Any = None,
               password: Any = None, pin: Any = None) -> Dict[str, Any]:
         """Who confirms a trainee's yes, checked: {"account", "role"} for an operator or the owner with their
-        account's password here, {"pin": True} for the owner's PIN. PermissionError says why not. Wrong tries lock it
+        account's password here, {"pin": True} for the owner's PIN. PermissionError says why not, naming who can
+        (operators_named, pin_refusal): the approval page's 403 named nobody (review of 0.3.63). Wrong tries lock it
         for a while, as the PIN does."""
+        needs = NEEDS_YES.replace("an operator or the lab owner", operators_named(self), 1)
         if pin:
             if owner is None or not owner.is_set:   # no PIN set: check() would take anything
-                raise PermissionError("there is no lab owner's PIN on this computer; " + NEEDS_YES)
+                raise PermissionError("there is no lab owner's PIN on this computer; " + needs)
             why = owner.check(pin)
             if why:
-                raise PermissionError(why)
+                raise PermissionError(pin_refusal(why, self))
             return {"pin": True}
         name = str(name or "").strip()
         if not name:
-            raise PermissionError(NEEDS_YES)
+            raise PermissionError(needs)
         with self._lock:
             now = time.monotonic()
             self._wrong = [t for t in self._wrong if now - t < self.LOCKED_S]

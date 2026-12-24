@@ -16,10 +16,11 @@ def test_instruments_are_grouped_and_labelled(tmp_path):
     assert smu["headline"] == "I" and smu["readings"][0]["label"] == "Current"
     assert [d["label"] for d in smu["drives"]] == ["Voltage", "Compliance", "Output"]
     assert [s["label"] for s in smu["settings"]] == ["Source range", "Source autorange", "Integration (NPLC)"]
-    # it powers up with 100 µA compliance (above safe) but the output is off: armed, not active
+    # it powers up with 100 µA compliance (above safe): a current limit is how the source is applied, never away from
+    # safe, as lab_status, Bring to safe and the reports say it (0.3.63, gate.standing_in)
     assert smu["state"] == "safe" and smu["active"] == 0
     compliance = next(d for d in smu["drives"] if d["name"] == "compliance_I")
-    assert compliance["armed"] and not compliance["away"] and compliance["switch"] == "Output"
+    assert compliance["pace"] and not compliance["armed"] and not compliance["away"] and compliance["switch"] == "Output"
     assert compliance["value"] == "100 µA" and compliance["safe"] == "1 nA"
     assert all(i["state"] == "safe" for i in panel(rt).values())   # a fresh lab drives nothing
     laser = panel(rt)["laser"]
@@ -32,7 +33,7 @@ def test_switching_an_output_on_makes_the_instrument_active(tmp_path):
     rt.set("smu", "output", True)
     rt.set("smu", "V", 2)
     smu = panel(rt)["smu"]
-    assert smu["state"] == "active" and smu["active"] == 3   # voltage, compliance and the output itself
+    assert smu["state"] == "active" and smu["active"] == 2   # voltage and the output itself (a compliance: never)
     assert next(d for d in smu["drives"] if d["name"] == "V")["away"]
 
 

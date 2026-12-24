@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextvars
+import functools
 import hmac
 import itertools
 import json
@@ -742,7 +743,23 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         if not owner:
             return None
         why = runtime.owner.check(body.get("pin") if isinstance(body, dict) else None) if runtime.owner else None
-        return JSONResponse({"error": why, "pin": True}, status_code=403) if why else None
+        return pin_refused(runtime.owner_refusal(why)) if why else None
+
+    def pin_refused(why: str) -> JSONResponse:
+        """403 for want of the lab owner's PIN: the portal asks for it, naming the owner, and offers to ask them
+        (POST /api/owner/ask). "this needs the lab owner's PIN" named nobody (Jordan, F095)."""
+        return JSONResponse({"error": why, "pin": True, "owner": runtime.owner_said()}, status_code=403)
+
+    async def ask_owner(request: Request) -> Response:
+        """POST {what}: a person asks the lab owner for what needs them (the PIN prompt's Ask button): to the owner
+        wherever they hear of safety changes, and the record. Changes nothing."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        what = str((body or {}).get("what") or "") if isinstance(body, dict) else ""
+        said = await asyncio.to_thread(runtime.ask_owner, what, person(request))
+        return JSONResponse({"ok": True, "message": said})
 
     async def owner_pin(request: Request) -> Response:
         """GET: whether the lab owner's PIN is set. POST {pin, old}: set it, change it, or remove it (pin empty);
@@ -1642,7 +1659,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         now (only while it is switched on: switched off, Kelvin does not go to the network for it)."""
         if request.method == "POST":
             if collection_on() is None:
-                return error(409, "The instrument collection is switched off in Settings.")
+                return error(409, "The instrument collection is switched off in Settings: anyone at this computer "
+                                  "switches it on there (Settings, Instruments; no PIN needed).")
             if str((await request.json()).get("op") or "") != "sync":
                 return error(400, "unknown collection operation")
             await asyncio.to_thread(sync_collection)
@@ -1915,6 +1933,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         body = await request.json()
         k = request.scope.get("kelvin") or {}
         by = "human (phone %s)" % k["device"].get("name") if k.get("device") else "human (portal)"
+        page = str(body.get("page") or "")[:64] or None   # the portal's browser tab: its session, for the unlock
         lines: List[str] = []
         if body.get("restore") is True or body.get("keep") is True:
             # what the last lock set to safe: offered back, never restored by itself. Set them back is a person's own
@@ -1935,14 +1954,18 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                                  name="kelvin-hands-restore").start()
             return JSONResponse({"restoring": offered, "lines": []})
         if body.get("on") is True:   # it only makes the lab safer: never behind other work for a shared thread
-            lines = await own_thread(runtime.hands_on, by)
+            lines = await own_thread(runtime.hands_on, by, page)
         else:
             if role_of(request) == "watch":
                 return error(403, "This phone can lock, not unlock. Unlock on the Kelvin computer.")
+            why = runtime.unlock_refusal(by, body.get("pin"), page)   # before anything changes (a mount), as hands_off
+            if why:
+                return pin_refused(why)
             m = runtime.sample_held()   # unlocking with another sample takes a protected one out, as Mount does
             swap = "device" in body and m.get("protection") and body.get("device") not in (m.get("device"),
                                                                                          m.get("device_name"))
-            refused = needs_owner(body, "Taking out a protected device" if swap else None)   # before anything changes
+            # before anything changes; the unlock's own PIN was asked above (may_unlock: not of whoever locked it)
+            refused = needs_owner(body, "Taking out a protected device") if swap else None
             if refused:
                 return refused
             if "device" in body and role_of(request) == "owner":
@@ -1956,11 +1979,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 except KeyError as e:
                     return error(404, e.args[0])
             try:
-                lines += await own_thread(runtime.hands_off, by, body.get("pin"))
-            except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin)
-                return JSONResponse({"error": str(e), "pin": True}, status_code=403)
+                lines += await own_thread(runtime.hands_off, by, body.get("pin"), page)
+            except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin), the owner named to ask
+                return pin_refused(str(e))
         runtime.save_hands()
-        return JSONResponse({"hands_on": runtime.hands, "lines": lines, "mounted": runtime.mounted_view()})
+        return JSONResponse({"hands_on": runtime.hands_view(), "lines": lines, "mounted": runtime.mounted_view()})
 
     async def summary_view(request: Request) -> Response:
         """PUT {text}: the words that open the project's master report (empty: Kelvin's summary from the data).
@@ -2038,7 +2061,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         choices = [{"project": None, "name": "General", "devices": store.devices(None)}] + \
             [{"project": p["id"], "name": p["name"], "devices": p.get("devices") or []} for p in store.projects()]
         return JSONResponse({"mounted": runtime.mounted_view(), "choices": choices, "caps": caps,
-                             "hands_on": runtime.hands, "watches": ended})
+                             "hands_on": runtime.hands_view(), "watches": ended})
 
     async def reports_tree(request: Request) -> Response:
         return JSONResponse(dict(await asyncio.to_thread(runtime.reports_tree), folder=str(runtime.reports_dir)))
@@ -2785,9 +2808,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         if request.method == "POST":
             body = await request.json()
 
-            def num(name: str) -> Optional[float]:
+            def num(name: str) -> Any:   # a number, or one with its unit ("10 mV"): add_watch reads it in its unit
                 v = body.get(name)
-                return None if v in (None, "") else float(v)
+                return None if v in (None, "") else v if isinstance(v, str) else float(v)
             try:   # it writes the watches and the record: never on the portal's own loop (a data folder may stall)
                 view = await asyncio.to_thread(lambda: runtime.add_watch(
                     str(body.get("key") or ""), num("above"), num("below"), num("for_s") or 0.0,
@@ -3436,6 +3459,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         try:
             if runtime.operating:
                 raise ShellRefused(OPERATING)
+            refused = runtime.terminal_refusal()   # the lab's roles: not a trainee's, unless the lab config says so
+            if refused:
+                raise ShellRefused(refused)
             folder = await asyncio.to_thread(shell_folder)
             shell = await asyncio.to_thread(shells.open, owner, person(ws), folder,
                                             *size(ws.query_params.get("cols"), ws.query_params.get("rows")),
@@ -3550,7 +3576,13 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         """POST {on}: a person switches an instrument on or off for this lab. Off, Kelvin sends it nothing at all:
         no command, no reading, no health check, no going safe, until a person switches it on again."""
         name = request.path_params["name"]
-        on = (await request.json()).get("on") is True
+        body = await request.json()
+        on = body.get("on") is True
+        if not on and body.get("confirm") is not True and name in runtime.lab.instruments and \
+                name not in runtime.lab.switched_off:
+            # asked first (the owner's decision, 2026-12-23): it disconnects Kelvin, not the instrument's power, and a
+            # lab watch whose action needs it can't act meanwhile (one click took the laser from a watch: Jordan)
+            return JSONResponse({"error": runtime.switch_off_said(name), "confirm": True}, status_code=409)
         try:
             await asyncio.to_thread(runtime.switch_instrument, name, on, "human (portal)")
         except KeyError as e:
@@ -4176,7 +4208,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         stopped = agent.stop(None) if everything else agent.stop(str(chat_id)) if chat_id else False
         if everything or lab:
             before = queue_now()
-            await own_thread(runtime.stop, person(request))
+            # a chat's answer it ended counts as work it stopped: its card says what is still on (runtime.stop)
+            await own_thread(functools.partial(runtime.stop, person(request), stopped=bool(stopped)))
             stopped = True
             tell_later(person_notices.stop_said(before, runtime.queue_started_by), before.get("items"))
             still = await own_thread(runtime.still_after_stop)
@@ -4412,8 +4445,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 return JSONResponse({"error": str(e), "role": "trainee"}, status_code=403)
             except NoOwnerPin as e:   # none set: said, never a PIN asked for that nothing could match
                 return JSONResponse({"error": str(e), "no_pin": True}, status_code=403)
-            except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin)
-                return JSONResponse({"error": str(e), "pin": True}, status_code=403)
+            except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin), the owner named
+                return pin_refused(str(e))
             except ValueError as e:
                 return error(400, str(e))
         return JSONResponse(runtime.approval_mode())
@@ -5144,6 +5177,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         Route("/api/mount", mount_view, methods=["GET", "POST"]),
         Route("/api/protection", protection_view),
         Route("/api/hands", hands_view, methods=["POST"]),
+        Route("/api/owner/ask", ask_owner, methods=["POST"]),
         Route("/api/memory", memory_view),
         Route("/api/memory/notes/{note_id}", memory_note, methods=["DELETE"]),
         Route("/api/know", know_view),

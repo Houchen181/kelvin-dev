@@ -242,7 +242,11 @@ def test_bring_to_safe_sets_every_declared_safe_value_from_the_card_after_a_stop
     assert rt.gate.set("tc", "heater_range", "low").ok
     lab.instruments["magnet"].backend.state.update(B=1.5, B_actual=1.5, rate=0.2)
     lab.instruments["stage"].backend.state.update(position=12.0, position_actual=12.0)
-    rt.stop("human (portal)")
+    assert rt.lock.acquire(timeout=5)   # work that has the lab: a Stop that stops nothing leaves no card (0.3.63, F347)
+    try:
+        rt.stop("human (portal)")
+    finally:
+        rt.lock.release()
     deadline = time.time() + 10
     while (rt.incident or {}).get("kind") != "stop" and time.time() < deadline:
         time.sleep(0.05)
@@ -285,7 +289,7 @@ def test_hands_on_the_sample_holds_the_motion_stage(tmp_path):
     rt = runtime(tmp_path, [])
     rt.hands_on("human (portal)")
     r = rt.gate.set("stage", "position", 30)
-    assert r.action == "refused" and "nothing on stage moves until a person unlocks it" in r.message
+    assert r.action == "refused" and "nothing on stage moves until anyone unlocks it in the Lab panel" in r.message
     assert rt.gate.raw("stage", "MOVE:ABSolute 30").action == "refused"
     assert rt.gate.raw("stage", "*RST").action == "refused"
     assert rt.gate.get("stage", "position_actual").ok                            # reading still works

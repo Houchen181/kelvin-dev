@@ -197,12 +197,13 @@ def test_sams_journey_bring_to_safe_then_warm_in_auto_mode():
     gate, approver = bare(lab, [True, True])
     lagging(lab, gate)
     gate.auto = True
-    assert gate.set("tc", "heater_range", "low").ok   # with the set point at 1.6 K: it heats nothing past 10 K
+    before = lab.read("tc", "setpoint")   # its safe 0 K since Bring to safe (0.3.63), the heater off
+    assert gate.set("tc", "heater_range", "low").ok   # with the set point at base: it heats nothing past 10 K
     r = gate.set("tc", "setpoint", 15, wait=False)
     assert not r.ok and r.action == "refused", r.message
     assert "interlock: magnet.B (now 0 T, magnet.B_actual 1.95 T) needs tc.T_sample < 10" in r.message, r.message
     assert "wait until magnet.B_actual is at 0 T" in r.message, r.message
-    assert lab.read("tc", "setpoint") == pytest.approx(1.6)
+    assert lab.read("tc", "setpoint") == pytest.approx(before) and before == 0
 
 
 def test_the_plan_foresight_reads_the_field_not_its_set_point(make_engine, lab):
@@ -232,7 +233,8 @@ def test_lab_status_the_monitor_and_the_portal_agree_with_the_gate(tmp_path):
     magnet = next(i for i in state["instruments"] if i["name"] == "magnet")
     drives = {d["name"]: d for d in magnet["drives"]}
     assert magnet["state"] == "active" and magnet["active"] == 1 and drives["B"]["away"], magnet
-    assert any(line.startswith("magnet.B 0 T (B_actual 1.95 T") for line in rt.left_on()), rt.left_on()
+    # still coming down: lab_status now reads what the lab clock says is old (0.3.63, F071), which takes lab time
+    assert any(re.match(r"magnet\.B 0 T \(B_actual 1\.9\d* T", line) for line in rt.left_on()), rt.left_on()
 
 
 def test_the_monitor_takes_a_field_on_its_way_down_for_up(tmp_path):

@@ -142,11 +142,37 @@ def own_chain(lab: Any, measured: Iterable[str], chain: Any = None) -> Any:
     return chain
 
 
+def driven_by(lab: Any, keys: Iterable[str], actions: Iterable[Tuple[str, str]] = ()) -> Dict[str, str]:
+    """The instruments work drives, each with one thing it drives there ({instr: "instr.param"}): those whose drives
+    it sets (keys), and those whose card's action it does that drives the sample (actions: (instr, action)). What a
+    lab watch scoped to the runs that drive its own instruments goes by (labconfig.watch_stops, RunEngine.driven)."""
+    out: Dict[str, str] = {}
+    for raw in keys:
+        try:
+            inst, spec = lab.resolve(raw)
+        except KeyError:
+            continue
+        if spec.is_drive:
+            out.setdefault(inst.name, "%s.%s" % (inst.name, spec.name))
+    for instr, name in actions:
+        try:
+            action = lab.instruments[instr].card.actions[name]
+        except KeyError:
+            continue
+        if action.drives:
+            out.setdefault(instr, "%s.%s" % (instr, name))
+    return out
+
+
 def rehearse_watches(engine: "RunEngine") -> None:
     """The lab config's watches that stop runs, on a rehearsal (a plan's dry run, a queue's): no monitor runs on
     the simulated lab, so a dry run went on to 25 K past the 20 K where its own card said the lab watch stops the run
     (Ngozi, 2026-12-23). At each of the rehearsal's points, a watch whose reading is out of its range, for its hold
-    since the point before, stops it as the monitor stops the run, saying so, and sends its drives to safe."""
+    since the point before, stops it as the monitor stops the run, saying so, and sends its drives to safe. One scoped
+    to the runs that drive some instruments (labconfig.watch_stops) goes by what the plan rehearsed now drives
+    (RunEngine.driving, as the monitor does on the real run): a queue's rehearsal once stopped each of its plans with
+    it, whatever they drove (review of 0.3.63)."""
+    from .labconfig import watch_stops
     lab, gate = engine.lab, engine.gate
     watches = [w for w in lab.config.watches if w.get("stop_run")]
     if not watches:
@@ -160,6 +186,9 @@ def rehearse_watches(engine: "RunEngine") -> None:
             return
         now = lab.clock.now()
         for i, w in enumerate(watches):
+            if not watch_stops(w, engine.driving):
+                since.pop(i, None)
+                continue
             try:
                 value = lab.read(*w["read"].split(".", 1))
             except Exception:
@@ -267,6 +296,9 @@ class RunEngine:
         # what the run says while it only writes files (its record finished, its timings kept): it uses no instrument
         # then (LabLock.aside, given by the runtime), so Bring to safe never waits on a data folder that stalled
         self.files_only: Callable[[], Any] = _nothing
+        # the instruments the plan running now drives (driven), while it runs; None between runs: what a lab watch
+        # scoped to the runs that drive its own goes by, the monitor's on the real run and a rehearsal's
+        self.driving: Optional[Set[str]] = None
 
     def _emit(self, **event: Any) -> None:
         if self.progress is not None:
@@ -1066,6 +1098,16 @@ class RunEngine:
         for rule in plan.rules():
             for k in rule.keys:
                 read(k, "its %r reads it" % rule.text)
+        settings, actions, driving = self._work_of(plan)
+        for instr, readings in self.drive_needs(settings, actions, driving, self.driven(plan)).items():
+            for reading, why in readings.items():
+                out.setdefault(instr, {}).setdefault(reading, why)
+        return out
+
+    def _work_of(self, plan: Plan) -> Tuple[List[str], List[Tuple[str, str]], bool]:
+        """What a plan changes: (the settings it sets, the cards' actions it does, whether a technique of it drives
+        the sample on the instrument's own clock)."""
+        lab = self.lab
         steps = plan.all_steps()
         settings = [s.key for s in steps if action_of(lab, s.instr, s.param) is None] \
             + [k for k, _ in plan.swept_settings()]
@@ -1076,13 +1118,22 @@ class RunEngine:
             driving = False
         actions = [(s.instr, s.param) for s in steps if action_of(lab, s.instr, s.param) is not None] \
             + list(plan.trigger)
-        for instr, readings in self.drive_needs(settings, actions, driving).items():
-            for reading, why in readings.items():
-                out.setdefault(instr, {}).setdefault(reading, why)
-        return out
+        return settings, actions, driving
+
+    def driven(self, plan: Plan) -> set:
+        """The instruments a plan drives (driven_by), for a lab watch scoped to the runs that drive its own
+        (labconfig.watch_stops): the one set its card, its dry run, a queue's rehearsal of it, its preflight and the
+        monitor (driving, while it runs) go by. The monitor once stopped a run that only read the laser, which its card
+        and dry run said the laser's watch wouldn't stop (review of 0.3.63)."""
+        settings, actions, _ = self._work_of(plan)
+        try:   # a technique that drives the sample on its instrument's own clock drives that instrument
+            clocked = {k.split(".")[0] for k in techniques.driving(self.lab, plan)}
+        except (KeyError, ValueError):
+            clocked = set()
+        return set(driven_by(self.lab, settings, actions)) | clocked
 
     def drive_needs(self, keys: Iterable[str], actions: Iterable[Tuple[str, str]] = (),
-                    driving: bool = False) -> Dict[str, Dict[str, str]]:
+                    driving: bool = False, scope: Optional[Iterable[str]] = None) -> Dict[str, Dict[str, str]]:
         """What changing these settings reads, by instrument ({instr: {reading: what for}}): each one itself (read
         before it moves and back after); what its card ties to it (the reading a set point takes there, the switch it
         acts through, its rate, its range and current limit, the levels a switch applies); the guards, interlocks and
@@ -1090,19 +1141,19 @@ class RunEngine:
         are up). actions: the cards' actions the work does (instr, action): the switch one drives the sample under.
         A lab watch that sends a drive of an instrument it drives to safe (then:) is needed too, whether or not it
         stops runs: it protects what the work drives there. Once anything drives the sample (a drive among keys, an
-        action that drives, or driving), the lab watches that stop runs are needed too: they are what stops it."""
+        action that drives, or driving), the lab watches that stop runs are needed too: they are what stops it (a
+        watch scoped to some instruments, those of them it drives: scope, the plan's driven, else driven_by)."""
         lab, out = self.lab, {}   # type: Any, Dict[str, Dict[str, str]]
         interlocks, watches = lab.config.interlocks, lab.config.watches
-        driven: Dict[str, str] = {}   # the instruments it drives, each with a drive it sets there
-        for raw in dict.fromkeys(keys):
+        keys, actions = list(dict.fromkeys(keys)), list(actions)
+        driven = driven_by(lab, keys, actions)   # the instruments it drives, each with a drive it sets there
+        driving = driving or bool(driven)
+        for raw in keys:
             try:
                 inst, spec = lab.resolve(raw)
             except KeyError:
                 continue   # a plan validate refuses: said there
             key = "%s.%s" % (inst.name, spec.name)
-            driving = driving or spec.is_drive
-            if spec.is_drive:
-                driven.setdefault(inst.name, key)
             mine = inst.name + "."
             if spec.get_cmd is not None:
                 need(lab, out, key, "it sets it, and Kelvin reads it before it moves and back after")
@@ -1138,9 +1189,6 @@ class RunEngine:
                 action = lab.instruments[instr].card.actions[name]
             except KeyError:
                 continue
-            driving = driving or action.drives
-            if action.drives:
-                driven.setdefault(instr, "%s.%s" % (instr, name))
             if action.drives and action.drives_when:
                 need(lab, out, "%s.%s" % (instr, action.drives_when),
                      "its action %s.%s drives the sample only while it is on" % (instr, name))
@@ -1151,8 +1199,9 @@ class RunEngine:
                 need(lab, out, w["read"], "the lab watch on it brings %s to safe, on %s, which it drives (%s)" % (
                     there, there.split(".")[0], driven[there.split(".")[0]]))
         if driving:
-            for w in watches:
-                if w["stop_run"]:
+            from .labconfig import watch_stops
+            for w in watches:   # one scoped to other instruments' runs doesn't stop this one
+                if watch_stops(w, driven if scope is None else scope):
                     need(lab, out, w["read"], "the lab watch on it stops the run (%s)" % watch_edge(lab, w))
         return out
 
@@ -1356,8 +1405,12 @@ class RunEngine:
         # set-up that drives the sample (a waveform started) is on this card, not a card of its own; a queue's card
         # that showed it covers it
         starting = [k for k in forecast.driving_actions() if not self.gate.action_covered(k)]
+        try:   # what a lab watch scoped to the runs that drive its own goes by, as on the run (driving)
+            driven: Optional[Set[str]] = self.driven(plan)
+        except Exception:
+            driven = None
         items, grants, problems = self.gate.plan_approval(drives, forecast=forecast,
-                                                          asking=bool(firing or starting or running))
+                                                          asking=bool(firing or starting or running), driven=driven)
         problems += self.interlock_problems(plan)   # a step that would break an interlock: refused now, not hours in
         if problems:
             return self._refuse(plan.name, "; ".join(problems))
@@ -1427,8 +1480,12 @@ class RunEngine:
                 return self._refuse(plan.name, late + ", since its card was answered")
         # the time left counts from the dry run's duration, else the card's estimate (timing.py), not points alone
         expected = sim.duration_s if sim is not None and sim.ok else forecast.seconds or None
-        with self.gate.log.holding():   # the record's files stay open while it measures (EventLog.holding)
-            report = self._execute(plan, grants, expected, meta, folder, since, told)
+        self.driving = driven   # for the monitor and a rehearsal's watches; None (not known): such a watch stops it
+        try:
+            with self.gate.log.holding():   # the record's files stay open while it measures (EventLog.holding)
+                report = self._execute(plan, grants, expected, meta, folder, since, told)
+        finally:
+            self.driving = None
         report.dry_run = sim
         if report.status != "done":   # something went wrong on them: check them again before the next run
             for name in plan.requires:

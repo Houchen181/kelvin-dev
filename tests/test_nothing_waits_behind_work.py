@@ -189,7 +189,7 @@ def test_hands_on_runs_on_a_thread_of_its_own(tmp_path):
     """It only makes the lab safer, as Stop does: never behind other work for one of the server's shared threads."""
     rt, client, h = portal(tmp_path)
     seen = []
-    rt.hands_on = lambda by: seen.append(threading.current_thread().name) or []
+    rt.hands_on = lambda by, page=None: seen.append(threading.current_thread().name) or []   # page: its browser tab
     assert client.post("/api/hands", headers=h, json={"on": True}).status_code == 200
     assert seen == ["kelvin-safe"]
 
@@ -199,7 +199,7 @@ def test_the_lab_panel_switch_answers_409_saying_what_has_the_lab(tmp_path, monk
     rt, client, h = portal(tmp_path)
     with Holding(rt, run=False, busy="setting magnet.B"):
         t0 = time.monotonic()
-        r = client.post("/api/instruments/smu/switch", headers=h, json={"on": False})
+        r = client.post("/api/instruments/smu/switch", headers=h, json={"on": False, "confirm": True})   # asked first
         assert time.monotonic() - t0 < 5.0
     assert r.status_code == 409 and r.json()["error"].startswith("Kelvin is busy with setting magnet.B"), r.text
 
