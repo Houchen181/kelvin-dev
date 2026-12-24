@@ -167,7 +167,8 @@ class Watch:
     for_s: float = 0.0                         # the condition must hold this long before it alarms
     every: float = 10.0                        # lab seconds between reads
     then: List[Tuple[str, str, Any]] = field(default_factory=list)   # drives to send to safe on alarm
-    stop_run: bool = False                     # also stop the running plan (lab-config watches with actions)
+    stop_run: Any = False                      # also stop the running plan (lab-config watches with actions); "uses":
+    # only work that has an instrument its then: acts on (runstops)
     source: str = "person"                     # lab | person | agent
     note: str = ""
     id: str = field(default_factory=lambda: "w%d" % next(_ids))
@@ -762,11 +763,8 @@ class Monitor:
         self.notify("alarm", "Alarm: " + a.text, detail)
 
     def _raise_reading(self, w: Watch, value: Any) -> None:
-        which = "above %g" % w.above if w.above is not None and value > w.above else "below %g" % w.below
-        unit = self.lab.resolve(w.key)[1].unit
-        text = "%s = %s is %s%s%s" % (w.key, self._show(w.key, value), which, " " + unit if unit else "",
-                                     " for %gs" % w.for_s if w.for_s else "")
-        self._raise(w, text)
+        from .runstops import watch_text   # the run's own stop says it in the same words
+        self._raise(w, watch_text(self.lab, w.key, value, {"above": w.above, "below": w.below, "for": w.for_s}))
 
     def _raise(self, w: Watch, text: str) -> None:
         """The watch's alarm and its actions: for a reading out of range, or one that can't be had (a sensor fault),
@@ -777,7 +775,7 @@ class Monitor:
         # switched laser.emission off at 30 K, and auto mode switched it on again at once, the alarm still up
         a.acted = list(dict.fromkeys(a.acted + ["%s.%s" % (instr, param) for instr, param, _ in w.then]))
         actions = []
-        if w.stop_run:   # the run says what stopped it, not "stop requested", as if a person had
+        if w.stop_run and self._stops_work(w):   # the run says what stopped it, not "stop requested", as if a person had
             stopped = self._stopped_words()
             self.gate.request_abort("a watch (%s)" % text)
             actions.append(stopped)
@@ -786,6 +784,19 @@ class Monitor:
                    for instr, param, safe in w.then]
         self._actions(a, actions, started, keep=a.count > 1)
         self._tell(a, "; ".join(a.actions) or (w.note or "Kelvin is watching it."), watch=w.id)
+
+    def _stops_work(self, w: Watch) -> bool:
+        """Whether a watch's alarm stops the work under way, as a run decides it at its points (runstops.watch_stops):
+        a watch with stop_run: uses only work that has an instrument its then: acts on; any work when Kelvin can't
+        tell what it has."""
+        from .runstops import watch_stops
+        if w.stop_run != "uses" or self.in_use is None:
+            return True
+        try:
+            used = [name for name in list(self.lab.instruments) if self.in_use(name)]
+        except Exception:
+            return True
+        return watch_stops({"stop_run": w.stop_run, "then": w.then}, used)
 
     def _stopped_words(self) -> str:
         """What a watch's or an interlock's stop ends, in words, asked before it goes out: "stopped the running plan"

@@ -35,9 +35,11 @@ NOT_NAMES = {"i", "t", "time", "repeat", "stabilizing", "gap_s", "on", "off", "t
 TOP_KEYS = ("lab", "instruments", "interlocks", "safe_actions", "watch", "auto_fraction", "auto_after_trip",
             "observe_only", "names")
 # after a guard's trip, an interlock or a wait that gave up, auto mode (and the envelope, a queue's approval) covers that
-# instrument's drives again: once a person says Got it to its alarm (the default, decided by the lab's owner
-# 2026-12-23), or never while the same sample is in (a trip of its own drive on it)
-AUTO_AFTER_TRIP = ("acknowledged", "never")
+# instrument's drives again: once a person says Got it to its alarm and, for a drive whose own move tripped its guard
+# (breakdown, a leak), that the device was checked (checked, the default the lab's owner chose, 2026-12-23: Got it means
+# "I saw it", not "the device is fine", Sam F145); once Got it is said (acknowledged); or never while the same sample is
+# in (a trip of its own drive on it)
+AUTO_AFTER_TRIP = ("checked", "acknowledged", "never")
 ENTRY_KEYS = ("card", "address", "trust", "limits", "rates", "guards", "auto", "connection", "vars", "added_by")
 INTERLOCK_KEYS = ("drive", "require")
 WATCH_KEYS = ("read", "above", "below", "for", "every", "then", "stop_run", "note")
@@ -403,9 +405,17 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
                 continue
             instr, _, param = str(key).partition(".")
             then.append((instr, param, v))
+        # stop_run: true (every run; the default for a watch with then:), false, or uses: only a run that uses an
+        # instrument its then: acts on (a laser's watch left a transport run with the laser off alone: Hana, F019)
+        stop = w.get("stop_run", bool(then))
+        if isinstance(stop, str) and stop.strip().lower() == "uses":
+            stop = "uses"
+        elif not isinstance(stop, bool):
+            err(path + ".stop_run", "must be true, false or uses")
+            stop = True
         watches.append({"read": str(w["read"]), "above": nums.get("above"), "below": nums.get("below"),
                         "for": nums.get("for", 0.0), "every": nums.get("every", 10.0), "then": then,
-                        "stop_run": bool(w.get("stop_run", bool(then))), "note": str(w.get("note") or "")})
+                        "stop_run": stop, "note": str(w.get("note") or "")})
 
     fraction = data.get("auto_fraction", AUTO_FRACTION)
     if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not 0 <= fraction <= 1:

@@ -544,11 +544,13 @@ def lab_changes(old_text: Optional[str], new_text: Optional[str], unit_of: UnitO
     if fa != fb and fa is not None and fb is not None:
         out.append(_change("auto mode covers %.0f%% → %.0f%% of the way from safe to each limit" % (100 * fa, 100 * fb),
                            fb > fa))
-    ta, tb = str(old.get("auto_after_trip") or "acknowledged"), str(new.get("auto_after_trip") or "acknowledged")
+    ta, tb = str(old.get("auto_after_trip") or "checked"), str(new.get("auto_after_trip") or "checked")
     if ta != tb:   # labconfig.AUTO_AFTER_TRIP: "never" keeps auto mode off a tripped drive for the sample's stay
+        said = {"never": "never (until another sample)", "acknowledged": "once a person says Got it",
+                "checked": "once a person says the device was checked"}
+        strict = ("acknowledged", "checked", "never")   # each keeps auto mode off longer than the one before
         out.append(_change("after a guard's trip, auto mode covers the drive again %s → %s" % (
-            "never (until another sample)" if ta == "never" else "once a person says Got it",
-            "never (until another sample)" if tb == "never" else "once a person says Got it"), ta == "never"))
+            said.get(ta, ta), said.get(tb, tb)), ta in strict and tb in strict and strict.index(tb) < strict.index(ta)))
     if old.get("observe_only") is True and not observe:
         out.append(_change("observe_only taken out: the instruments Kelvin set up count as reviewed", True))
     elif observe and old.get("observe_only") is not True:
