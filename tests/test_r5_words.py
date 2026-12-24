@@ -754,8 +754,8 @@ HELP = {"help: laser limit": JOURNEYS["Lucas, laser limit (F053, Y077)"][0],
 
 def normal(text):
     """A text as its snapshot keeps it: its words, each number as #, a run's id, a folder and a clock time left out
-    (they differ from run to run)."""
-    text = re.sub(r"[A-Za-z]:\\\S+|/tmp/\S+", "<folder>", str(text))
+    (they differ from run to run, and between Windows and Linux)."""
+    text = re.sub(r"[A-Za-z]:\\[^\s:,;)]*|(?<![\w.~<>])/(?:[^\s/:,;)<>]+/)+[^\s/:,;)<>]*", "<folder>", str(text))
     text = re.sub(r"\b\d{8}-\d{6}-", "<run>-", text)
     text = re.sub(r"\[(?:starting|waiting|running|done)\]", "[its state]", text)   # a queue item's, as it goes
     return re.sub(r"(?<![A-Za-z_])[-+−]?\d+(?:[.,]\d+)?(?:e[-+]?\d+)?", "#", text).rstrip() + "\n"

@@ -4,5 +4,5 @@ next: smu Current, the reading that guards smu Voltage, is linear over this rang
 key result: smu Current is linear in smu Voltage: slope # ± # pA/V (R² #); R = # ± # GΩ
 smu Current [linear]: slope (# ± #)e-# A/V; intercept # ± # fA; resistance (#/slope) # ± # GΩ
 lockin X (lockin.X) [steady]: mean # ± # µV; noise (rms, point to point) # µV; drift (slope) (# ± #)e-# V/V
-saved in <folder> run.h5 (every point, trace, setting and fit) and report.pdf and report.pptx (made automatically; use make_report only for another selection or wording)
+saved in <folder>: run.h5 (every point, trace, setting and fit) and report.pdf and report.pptx (made automatically; use make_report only for another selection or wording)
 rows: get_run_data(run_id='<run>-gate_sweep')
