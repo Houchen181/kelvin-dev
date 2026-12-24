@@ -2392,7 +2392,7 @@
     $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + who + ". Nothing moves away from safe." + rule;
   }
   // before locking, who can unlock it (the owner's decision, 2026-12-23), when a PIN makes that matter: a dialog of
-  // the page's own (a browser may suppress confirm()), Lock focused so Enter locks at once. true: lock
+  // the page's own (a browser may suppress its own confirm dialog), Lock focused so Enter locks at once. true: lock
   function confirmLock(text) {
     return confirmDialog(["Hands on the sample stops what runs and brings sources, excitations, light and RF to safe; "
       + "nothing moves away from safe until it is unlocked.", text], "Lock");
