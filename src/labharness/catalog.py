@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS columns (
 CREATE TABLE IF NOT EXISTS conditions (
   run_id TEXT, key TEXT, value REAL, text TEXT, unit TEXT, PRIMARY KEY (run_id, key));
 CREATE TABLE IF NOT EXISTS results (
-  run_id TEXT, reading TEXT, grp TEXT, name TEXT, value REAL, error REAL, unit TEXT, text TEXT);
+  run_id TEXT, reading TEXT, grp TEXT, name TEXT, value REAL, error REAL, unit TEXT, text TEXT, source TEXT,
+  fitted TEXT);
 CREATE TABLE IF NOT EXISTS notes (
   run_id TEXT, id TEXT, at TEXT, by TEXT, account TEXT, flag TEXT, tags TEXT, text TEXT, corrects TEXT,
   standing INTEGER);
@@ -49,7 +50,8 @@ SCHEMA_TEXT = """runs: one row per finished run. run_id, plan (its name), status
   like with like: datetime(started) >= datetime('now', 'localtime', '-1 hour'), or started >= date('now',
   'localtime') for whole days; never a bare 'now', which is UTC), duration_s, points, planned_points,
   project and project_name, device and device_name (the sample), lab, simulated (1 for a lab of simulated instruments),
-  operator, user, swept and measured (comma-separated column keys), assessment (the automatic analysis' verdict),
+  operator, user, swept and measured (comma-separated column keys), assessment (the run's result in words: the
+  automatic analysis' verdict, after the fit a person kept or accepted where one heads the run, as its reports say it),
   reason (why it stopped early), card (the run's card as JSON: json_extract(card, '$.held') and so on), marks
   (whose work it is, as JSON: the chat that started it, and incognito, unshared, rules, confidential), uuid (the
   run's own id, kept in its file wherever the file goes), sha256 (run.h5's seal: its SHA-256 as it was kept; empty for
@@ -65,13 +67,21 @@ columns: one row per column of each run. run_id, key (instrument.parameter, or i
 conditions: every instrument setting and reading each run measured with (as at its start, with the plan's setup
   applied). run_id, key (instrument.parameter), value (when a number; on/off as 1/0), text (otherwise, or on/off),
   unit.
-results: the automatic fits. run_id, reading (the fitted column), grp (the group, when a run has several curves),
-  name, value, error, unit, text (as shown)."""
+results: the run's fitted results. run_id, reading (what it is of, by the name the measurement chain gives it: R_xx
+  in its ohms, else the column), grp (the group, when a run has several curves), name, value, error, unit, text (as
+  shown), source (auto: the automatic analysis; accepted: the run's accepted result; superseded: accepted once, then
+  replaced by a later accept of the same result, so no result of the run now), fitted (the column fitted: lockin.X)."""
 MAX_ROWS = 200          # rows a query answers with at most
 QUERY_SECONDS = 5.0     # a query that runs longer is stopped
 TABLES = ("runs", "columns", "conditions", "results", "notes")
 # a run's marks of whose work it is (LabRuntime._attribute): who may see it (LabRuntime.may_see)
 MARKS = ("chat", "incognito", "unshared", "unpublished", "confidential", "rules")
+# how the catalog reads a run's card and files its results: a catalog read an earlier way reads every run again, once
+# (its stamp alone never changes). 1 (0.3.63): results by the measurement chain's names (rundata.relabelled), filed
+# under them too, held at a ramp's legs' rate (held): runs kept before still said "lockin.X: height ... kΩ" and
+# "magnet.rate 0.2 T/min" for a 0.5 T/min ramp in query_runs, and a query of R_xx missed results indexed under
+# lockin.X (review of 0.3.63)
+CARDS = 1
 _lock = threading.Lock()
 
 
@@ -96,6 +106,22 @@ def _num(v: Any) -> Optional[float]:
     if isinstance(v, (int, float)) and math.isfinite(float(v)):
         return float(v)
     return None
+
+
+def _told(folder: Path, rec: Any, analysis: Dict[str, Any]) -> Optional[str]:
+    """A run's assessment as the catalog keeps it: its automatic analysis' verdict, and where a fit a person kept or
+    accepted heads the run, its reports' Result (RunResult.told), so find_runs says what the reports say. Worked out
+    only for a run with an accept or a later analysis (derived.h5): every other run's is its analysis' own."""
+    said = analysis.get("assessment")
+    accepted = any(isinstance(s, dict) and isinstance(s.get("accepted"), dict) for s in analysis.get("series") or [])
+    if not accepted and not (Path(folder) / rundata.DERIVED).exists():
+        return said
+    try:
+        from .reports.result import AUTO, of_run
+        res = of_run(folder, None, rec, analysis)
+    except Exception:   # a run whose result can't be worked out now: its analysis' own words
+        return said
+    return res.told if res.headline is not None and res.headline.source != AUTO else said
 
 
 def _time(text: str, end: bool) -> str:
@@ -130,8 +156,11 @@ def _damaged(e: BaseException) -> bool:
 
 
 class Catalog:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, held: Optional[Callable[[Dict[str, Any], str], Dict[str, Any]]] = None):
+        """held(held, plan text): a run's held conditions as it ran, by the lab's cards (engine.held_as_ran, which
+        the runtime gives): the catalog has no lab of its own."""
         self.path = Path(path)
+        self.held = held
         self.synced = 0.0     # time.monotonic() of the last sync
         self._runs: Any = None   # the run folders it was last brought up to date with (sync), to build it again
 
@@ -190,8 +219,14 @@ class Catalog:
         added = [c for c in ("marks", "uuid", "sha256", "flag", "tags", "measured_at") if c not in have]
         for c in added:   # each run is read again at the next look
             con.execute("ALTER TABLE runs ADD COLUMN %s TEXT" % c)
-        if added:
+        have = [r[1] for r in con.execute("PRAGMA table_info(results)")]
+        fitted = [c for c in ("source", "fitted") if c not in have]   # from before results said which stood
+        for c in fitted:
+            con.execute("ALTER TABLE results ADD COLUMN %s TEXT" % c)
+        added += fitted
+        if added or con.execute("PRAGMA user_version").fetchone()[0] < CARDS:   # or its cards were read before
             con.execute("UPDATE runs SET mtime = NULL")
+            con.execute("PRAGMA user_version = %d" % CARDS)
             con.commit()
             self.synced = 0.0
         return con
@@ -271,18 +306,25 @@ class Catalog:
         stats = _h5_stats(folder) if h5 else rundata.column_stats(rec.rows)
         # an import kept before runs kept measured_at: dated by its note, as the catalog reads every run once more
         card = rundata.dated(rundata.card(folder), meta) if h5 else rundata.make_card(rec, stats)
+        if self.held is not None and card.get("held"):   # a ramp's rate as its legs set it, an older run's too
+            try:
+                card["held"] = self.held(card["held"], rec.plan_text)
+            except Exception:   # as the run kept it
+                pass
         info = rundata.column_info(rec.columns)
         swept = [a["key"] for a in rec.columns.get("axes") or []]
         measured = [m["key"] for m in rec.columns.get("measures") or []]
         self._drop(con, run_id)
         marks = {k: meta[k] for k in MARKS if meta.get(k)}
         notes = runnotes.read(folder)
+        from .reports.collect import standing
+        analysis = standing(rec.analysis or {})   # only the latest accept of a result is the run's (Kenji's 2 taus)
         con.execute("INSERT INTO runs VALUES (%s)" % ",".join("?" * 28), (
             run_id, meta.get("plan"), meta.get("status"), meta.get("started"), meta.get("finished"),
             _num(meta.get("duration_s")), meta.get("points"), meta.get("planned_points"), meta.get("project"),
             meta.get("project_name"), meta.get("device"), meta.get("device_name"), meta.get("lab"),
             1 if meta.get("simulated") else 0, meta.get("operator"), meta.get("user"), ",".join(swept),
-            ",".join(measured), (rec.analysis or {}).get("assessment"), meta.get("reason"),
+            ",".join(measured), _told(folder, rec, analysis), meta.get("reason"),
             json.dumps(card, ensure_ascii=False), stamp, json.dumps(marks, ensure_ascii=False) if marks else None,
             meta.get("uuid"), rundata.sealed(folder), runnotes.flag_of(notes) or None,
             ",".join(runnotes.tags_of(notes)) or None, rundata.measured_at(meta, swept[-1] if swept else "") or None))
@@ -309,12 +351,17 @@ class Catalog:
             con.execute("INSERT OR REPLACE INTO conditions VALUES (?,?,?,?,?)",
                         (run_id, key, _num(v), text, units.get(key)))
         from .reports.kinds import result_number
-        for series in (rec.analysis or {}).get("series") or []:
+        for series in analysis.get("series") or []:
+            source = "accepted" if isinstance(series.get("accepted"), dict) else \
+                "superseded" if isinstance(series.get("superseded"), dict) else "auto"
             for r in series.get("results") or []:
                 value, err, unit = result_number(r)
-                con.execute("INSERT INTO results VALUES (?,?,?,?,?,?,?,?)", (
-                    run_id, series.get("y"), series.get("group"), r.get("name"), value, err, unit,
-                    None if r.get("value") is None else str(r.get("value"))))
+                # by the name its chain gives it, with the chain's unit: never 'lockin.X' beside kΩ (Tomás, Hana)
+                con.execute("INSERT INTO results (run_id, reading, grp, name, value, error, unit, text, source, "
+                            "fitted) VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                                run_id, series.get("name") or series.get("y"), series.get("group"), r.get("name"),
+                                value, err, unit, None if r.get("value") is None else str(r.get("value")), source,
+                                series.get("y")))
         return 1
 
     # ------------------------------------------------------------------ asking it
@@ -377,6 +424,27 @@ class Catalog:
             r.pop("mtime", None)
             r.pop("marks", None)
         return rows
+
+    def sources(self, skip: Iterable[str] = ()) -> Dict[str, List[Tuple[str, str]]]:
+        """The files the runs hold, by the first 16 characters of each one's SHA-256 as their cards name it: {sha:
+        [(run_id, started)]}, oldest first, in one look: a batch of imports asks once, never a search of every card
+        for each file (Special Measure's 500 at a time). skip: runs left out (unshared work the asker may not see)."""
+        sql = ("SELECT run_id, started, json_extract(card, '$.sources') FROM runs WHERE "
+               "json_extract(card, '$.sources') IS NOT NULL AND run_id NOT IN (SELECT value FROM json_each(?)) "
+               "ORDER BY started")
+
+        def found() -> List[Tuple[str, str, str]]:
+            with _lock:
+                con = self._connect()
+                try:
+                    return list(con.execute(sql, (json.dumps(sorted(skip)),)))
+                finally:
+                    con.close()
+        out: Dict[str, List[Tuple[str, str]]] = {}
+        for run_id, started, held in self._mended(found):
+            for sha in dict.fromkeys(re.findall(r"SHA-256 ([0-9a-f]{16})", str(held or ""))):
+                out.setdefault(sha, []).append((run_id, str(started or "")))
+        return out
 
     def runs_of(self, device: Optional[str], name: Optional[str], skip: Iterable[str] = ()) -> List[Dict[str, Any]]:
         """A sample's runs, oldest first, each with its coldest temperature at the start (kelvin: its conditions in

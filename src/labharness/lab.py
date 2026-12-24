@@ -983,6 +983,14 @@ class Lab:
                 continue
             twin.instruments[name].backend.load_state(self._state_of(inst))
             twin.instruments[name]._last = dict(inst._last)
+            # the mounted device's protection too: its gate ramps at the device's rate on the rehearsal as on the run
+            # (a dry run timed a gate at the lab's 0.5 V/s, the run took twice as long at the device's 0.1 V/s:
+            # Adeyemi, W017), and its limits and leakage guards hold there as here
+            mine = twin.instruments[name]
+            mine.device_name = getattr(inst, "device_name", None)
+            for part in ("device_limits", "device_rates", "device_guards"):
+                setattr(mine, part, {k: (list(v) if isinstance(v, list) else v)
+                                     for k, v in (getattr(inst, part, None) or {}).items()})
         return twin
 
     def _let_go_aside(self) -> List[Tuple[str, Any]]:

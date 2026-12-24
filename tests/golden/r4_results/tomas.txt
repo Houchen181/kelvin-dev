@@ -1,51 +1,51 @@
 === scan.pdf
-SCAN REPORT MR_gate_map_#K General · # points · started by Kelvin's AI Virtual Lab <day>, <time> (# min)
-SIMULATED DATA # % magnetoresistance, lockin.X Result lockin.X (smu.V = # V ) rises as magnet.B² from # µV at
-magnet.B = #: +#% at magnet.B = # T (quadratic fit, R² #). From smu.V = -# V to # V , the lockin.X quadratic
-curvature rises by # ± # µV/T² (+#%) and minimum rises by # ± # µV (+#%). All # points recorded; no problems
-found. lockin.X vs magnet.B #… lockin.X (µV) -# -#… magnet.B (T) smu.V = -# V smu.V = # V smu.V = # V fits
-minimum at magnet. B curvature change at magnet.B = -# T smu.V = -# V # ± # µV # ± # µT # ± # µV/T² # % smu.V
-= # V # ± # µV # ± # µT # ± # µV/T² # % smu.V = # V # ± # µV -# ± # µT # ± # µV/T² # % (magnet.B = # T) smu.I
-vs magnet.B -# -# -#… smu.I (pA) -# -#… magnet.B (T) smu.V = -# V smu.V = # V smu.V = # V linear fit slope
-intercept mean noise (rms, point to point) smu.V = -# V -# ± # fA/T -# ± # pA — — smu.V = # V — — -# ± # fA #
-fA smu.V = # V — — # ± # pA # fA magnet.B_actual vs magnet.B -# -#… magnet.B_actual (T) -# -#… magnet.B (T)
-smu.V = -# V smu.V = # V smu.V = # V magnet.B_actual is the read-back of magnet.B: largest difference # T at
-magnet.B = -# T, mean # T largest difference from the set value # T mean difference # T Conditions Swept
-smu.V: -# V, # V, # V (# values); magnet.B: -# T to # T, step # mT Set smu.output on; lockin.amplitude # mV;
-magnet.rate # T/min Measured lockin.X, smu.I, magnet.B_actual smu as found: V_range # V, V_autorange on,
-compliance_I # µA, nplc # PLC lockin as found: frequency # Hz, tc # ms, sensitivity # V Also not at safe
-tc.setpoint # K; vna.power -# dBm Left changed magnet.rate # T/min -> # T/min Approvals and alarms <time> Run
-plan MR_gate_map_#K: # points, ~# min: approved (asked by Kelvin's AI) In the run's folder: run.h# (every
-point, trace and camera frame, every instrument setting at the start and the end, the plan and the fits in
-full (HDF#)).
+SCAN REPORT MR_gate_map_#K General · # points · held T_sample # K · submitted by Kelvin's AI Virtual Lab
+<day>, <time> (# min) SIMULATED DATA # % magnetoresistance, lockin.X Result lockin.X (smu.V = # V ) rises as
+magnet.B² from # µV at magnet.B = #: +#% at magnet.B = # T (quadratic fit, R² #). From smu.V = -# V to # V ,
+the lockin.X quadratic curvature rises by # ± # µV/T² (+#%) and minimum rises by # ± # µV (+#%). All # points
+recorded; no problems found. lockin.X vs magnet.B #… lockin.X (µV) -# -#… magnet.B (T) smu.V = -# V smu.V = #
+V smu.V = # V fits minimum at magnet. B curvature change at magnet.B = -# T smu.V = -# V # ± # µV # ± # mT # ±
+# µV/T² # % smu.V = # V # ± # µV # ± # µT # ± # µV/T² # % smu.V = # V # ± # µV -# ± # µT # ± # µV/T² # %
+(magnet.B = # T) smu.I vs magnet.B -# -#… smu.I (pA) -# -#… magnet.B (T) smu.V = -# V smu.V = # V smu.V = # V
+mean noise (rms, point to point) drift (slope) smu.V = -# V -# ± # pA # fA # ± # fA/T smu.V = # V -# ± # fA #
+fA # ± # fA/T smu.V = # V # ± # pA # fA -# ± # fA/T magnet.B_actual vs magnet.B -# -#… magnet.B_actual (T) -#
+-#… magnet.B (T) smu.V = -# V smu.V = # V smu.V = # V magnet.B_actual is the read-back of magnet.B and follows
+it exactly (their differences are below a billionth of its range: rounding) largest difference from the set
+value # T Conditions Swept smu.V: -# V, # V, # V (# values); magnet.B: -# T to # T, step # mT Set smu.output
+on; lockin.amplitude # mV; magnet.rate # T/min Measured lockin.X, smu.I, magnet.B_actual smu as found: V_range
+# V, V_autorange on, compliance_I # µA, nplc # PLC lockin as found: frequency # Hz, tc # ms, sensitivity # V
+Approvals and alarms <time> Run plan MR_gate_map_#K: # points, ~# min: approved (asked by Kelvin's AI) In the
+run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and the end,
+the plan and the fits in full (HDF#)).
 === scan.pptx, slide 1
-SCAN REPORT MR_gate_map_#K General · <day>, <time> (# min) · # points · started by Kelvin's AI # %
-magnetoresistance, lockin.X lockin.X (smu.V = # V) rises as magnet.B² from # µV at magnet.B = #: +#% at
-magnet.B = # T (quadratic fit, R² #). From smu.V = -# V to # V, the lockin.X quadratic curvature rises by # ±
-# µV/T² (+#%) and minimum rises by # ± # µV (+#%). All # points recorded; no problems found. Virtual Lab
-(simulated instruments) In the run's folder: run.h# (every point, trace and camera frame, every instrument
-setting at the start and the end, the plan and the fits in full (HDF#)).
+SCAN REPORT MR_gate_map_#K General · <day>, <time> (# min) · # points · held T_sample # K · submitted by
+Kelvin's AI # % magnetoresistance, lockin.X lockin.X (smu.V = # V) rises as magnet.B² from # µV at magnet.B =
+#: +#% at magnet.B = # T (quadratic fit, R² #). From smu.V = -# V to # V, the lockin.X quadratic curvature
+rises by # ± # µV/T² (+#%) and minimum rises by # ± # µV (+#%). All # points recorded; no problems found.
+Virtual Lab (simulated instruments) In the run's folder: run.h# (every point, trace and camera frame, every
+instrument setting at the start and the end, the plan and the fits in full (HDF#)).
 === scan.pptx, slide 2
-MR_gate_map_#K lockin.X vs magnet.B Measured <day>, <time> (# min) Run <run>-MR_gate_map_#K · Virtual Lab
-(simulated instruments) # lockin.X (µV) smu.V = -# V smu.V = # V smu.V = # V fits #… -# -#… magnet.B (T)
-Result lockin.X (smu.V = # V) rises as magnet.B² from # µV at magnet.B = #: +#% at magnet.B = # T (quadratic
-fit, R² #). From smu.V = -# V to # V, the lockin.X quadratic curvature rises by # ± # µV/T² (+#%) and minimum
-rises by # ± # µV (+#%). All # points recorded; no problems found. minimum at magnet.B smu.V = -# V # ± # µV #
-± # µT smu.V = # V # ± # µV # ± # µT smu.V = # V # ± # µV -# ± # µT Dashed: quadratic fits to lockin.X.
+MR_gate_map_#K lockin.X vs magnet.B Measured <day>, <time> (# min) · held T_sample # K Run
+<run>-MR_gate_map_#K · Virtual Lab (simulated instruments) # lockin.X (µV) smu.V = -# V smu.V = # V smu.V = #
+V fits #… -# -#… magnet.B (T) Result lockin.X (smu.V = # V) rises as magnet.B² from # µV at magnet.B = #: +#%
+at magnet.B = # T (quadratic fit, R² #). From smu.V = -# V to # V, the lockin.X quadratic curvature rises by #
+± # µV/T² (+#%) and minimum rises by # ± # µV (+#%). All # points recorded; no problems found. minimum at
+magnet.B smu.V = -# V # ± # µV # ± # mT smu.V = # V # ± # µV # ± # µT smu.V = # V # ± # µV -# ± # µT Dashed:
+quadratic fits to lockin.X.
 === scan.pptx, slide 3
-MR_gate_map_#K smu.I vs magnet.B Measured <day>, <time> (# min) Run <run>-MR_gate_map_#K · Virtual Lab
-(simulated instruments) # smu.I (pA) smu.V = -# V smu.V = # V smu.V = # V fit -# -# -#… -# -#… magnet.B (T)
-Result slope intercept smu.V = -# V -# ± # fA/T -# ± # pA smu.V = # V — — smu.V = # V — — Dashed: linear fits
-to smu.I.
+MR_gate_map_#K smu.I vs magnet.B Measured <day>, <time> (# min) · held T_sample # K Run <run>-MR_gate_map_#K ·
+Virtual Lab (simulated instruments) # smu.I (pA) smu.V = -# V smu.V = # V smu.V = # V -# -#… -# -#… magnet.B
+(T) Result mean noise (rms, point to point) smu.V = -# V -# ± # pA # fA smu.V = # V -# ± # fA # fA smu.V = # V
+# ± # pA # fA
 === scan.pptx, slide 4
-MR_gate_map_#K magnet.B_actual vs magnet.B Measured <day>, <time> (# min) Run <run>-MR_gate_map_#K · Virtual
-Lab (simulated instruments) # magnet.B_actual (T) smu.V = -# V smu.V = # V smu.V = # V -# -#… -# -#… magnet.B
-(T) Result magnet.B_actual is the read-back of magnet.B: largest difference # T at magnet.B = -# T, mean # T
-largest difference from the set value: # T mean difference: # T
+MR_gate_map_#K magnet.B_actual vs magnet.B Measured <day>, <time> (# min) · held T_sample # K Run
+<run>-MR_gate_map_#K · Virtual Lab (simulated instruments) # magnet.B_actual (T) smu.V = -# V smu.V = # V
+smu.V = # V -# -#… -# -#… magnet.B (T) Result magnet.B_actual is the read-back of magnet.B and follows it
+exactly (their differences are below a billionth of its range: rounding) largest difference from the set
+value: # T
 === scan.pptx, slide 5
 MR_gate_map_#K Conditions; approvals and alarms Run <run>-MR_gate_map_#K · Virtual Lab (simulated instruments)
 # Swept smu.V: -# V, # V, # V (# values); magnet.B: -# T to # T, step # mT Set smu.output on; lockin.amplitude
 # mV; magnet.rate # T/min Measured lockin.X, smu.I, magnet.B_actual smu as found: V_range # V, V_autorange on,
-compliance_I # µA, nplc # PLC lockin as found: frequency # Hz, tc # ms, sensitivity # V Also not at safe
-tc.setpoint # K; vna.power -# dBm Left changed magnet.rate # T/min → # T/min <time> Run plan MR_gate_map_#K: #
-points, ~# min: approved (asked by Kelvin's AI)
+compliance_I # µA, nplc # PLC lockin as found: frequency # Hz, tc # ms, sensitivity # V <time> Run plan
+MR_gate_map_#K: # points, ~# min: approved (asked by Kelvin's AI)

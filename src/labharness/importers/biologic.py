@@ -260,7 +260,10 @@ def read_mpr(p: Path) -> Table:
     when = _date(module["date"])
     table.notes.insert(0, "%s: BioLogic EC-Lab binary (.mpr), %d points%s" % (
         p.name, points, ", recorded on %s" % when if when else ""))
-    return _finish(table, p.name)
+    table = _finish(table, p.name)
+    if table.started is None and when:   # a day alone, no start: kept as the day it was measured (no clock)
+        table.day = when
+    return table
 
 
 def _date(raw: bytes) -> Optional[str]:

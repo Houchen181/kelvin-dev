@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -37,12 +38,35 @@ QE = 1.602176634e-19
 PHI0 = 2.067833848e-15
 MAX_POINTS = 200_000          # a fit's points (a long trace is fitted whole up to this)
 CURVE_POINTS = 400            # the model drawn over the data's range
+GRID_DATA = 4000              # the data's own x a fit is drawn at, at most (drawn_grid): a figure draws 3000 a curve
 SIGNIFICANT = 1e-3            # a fit that beats a flat line by less than noise does this often is no finding
 from .rundata import DERIVED_LOCK as _STORE   # noqa: E402 - one writer of a run's derived.h5 at a time
 OHMS = {"Ω": 1.0, "ohm": 1.0, "Ohm": 1.0, "ohms": 1.0, "mΩ": 1e-3, "kΩ": 1e3, "MΩ": 1e6, "GΩ": 1e9,
         "mOhm": 1e-3, "kOhm": 1e3, "MOhm": 1e6}
 TESLA = {"T": 1.0, "mT": 1e-3, "µT": 1e-6, "uT": 1e-6, "G": 1e-4, "kG": 0.1, "Oe": 1e-4, "kOe": 0.1}   # Oe: µ0·H
 VOLTS = {"V": 1.0, "mV": 1e-3, "µV": 1e-6, "uV": 1e-6, "kV": 1e3}
+
+
+def _in_si(table: Dict[str, float], unit: str, si: str) -> Optional[float]:
+    """The factor taking a unit to an SI one (a resistance to Ω): the table's, else by units.factor, so any way of
+    writing it counts (mV/A is mΩ: a Hall voltage over a current gave no density, Ngozi); None: not that quantity."""
+    if unit in table:
+        return table[unit]
+    from .units import UnitError, factor
+    try:
+        return factor(unit, si) if unit else None
+    except (UnitError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _ohms(unit: str) -> Optional[float]:
+    return _in_si(OHMS, unit, "Ω")
+
+
+def _tesla(unit: str) -> Optional[float]:
+    return _in_si(TESLA, unit, "T")
+
+
 LOCATIONS = ("x0", "x1", "x2", "fr", "V_D", "t0")   # parameters that say where along x a feature is
 PEAK_MODELS = ("lorentzian", "gaussian", "double_lorentzian")
 
@@ -323,12 +347,21 @@ def local_step(np: Any, x: Any, center: float, width: float) -> float:
 
 
 def _peak(np: Any, x: Any, y: Any) -> Tuple[float, float, float, float, int]:
-    """(background, amplitude, center, FWHM, index) of the largest excursion from the edges' level."""
+    """(background, amplitude, center, FWHM, index) of the largest excursion from the edges' level. On a curve whose
+    largest excursion is within ten times its point-to-point noise, of the curve smoothed: a noise spike is no start
+    (a Lorentzian started at one on a 5 dB trace "fwhm = 16.7 kHz, Q = 2.4e5" beside its 768 kHz line, Priya)."""
     n = y.size
     edge = max(2, n // 7)
     base = _median(np, np.concatenate([y[:edge], y[-edge:]]))
     k = int(np.argmax(np.abs(y - base)))
     amp = float(y[k] - base)
+    if n >= 30:
+        d2 = y[2:] - 2 * y[1:-1] + y[:-2]
+        noise = 1.4826 * float(np.median(np.abs(d2 - np.median(d2)))) / math.sqrt(6)
+        if abs(amp) < 10 * noise:
+            y = _smooth(np, y, max(3, n // 25))
+            k = int(np.argmax(np.abs(y - base)))
+            amp = float(y[k] - base)
     inside = (y - (base + amp / 2)) * np.sign(amp or 1.0) > 0
     left = k
     out = np.flatnonzero(~inside[:k])
@@ -1189,7 +1222,7 @@ def _hall() -> Model:
 
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
         out: List[Tuple[str, float, str]] = []
-        ohms, tesla = OHMS.get(yu or "Ω"), TESLA.get(xu or "T")
+        ohms, tesla = _ohms(yu or "Ω"), _tesla(xu or "T")
         if v["R_H"] and ohms and tesla:   # R_H in Ω/T whatever the prefixes (y in kΩ, x in mT)
             rh = v["R_H"] * ohms / tesla
             out.append(("carrier density n = 1/(e·|R_H|)", 1e-4 / (QE * abs(rh)), "cm⁻²"))
@@ -1216,7 +1249,7 @@ def _gl_hc2() -> Model:
         return {"Tc": tc, "Bc2_0": float(y.max()) / max(1 - (float(x[int(np.argmax(y))]) / tc) ** 2, 0.05)}
 
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
-        tesla = TESLA.get(yu or "T")   # Bc2_0 is in y's unit (mT, Oe): the coherence length takes it in tesla
+        tesla = _tesla(yu or "T")   # Bc2_0 is in y's unit (mT, Oe): the coherence length takes it in tesla
         if tesla is None:              # not a field: no coherence length (_field_unit says why)
             return []
         return [("GL coherence length xi(0)", math.sqrt(PHI0 / (2 * math.pi * abs(v["Bc2_0"] * tesla))) if v["Bc2_0"]
@@ -1256,7 +1289,7 @@ def _whh_hc2() -> Model:
         return {"Tc": float(tc), "S": float(abs(s)) or 1.0}
 
     def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
-        tesla = TESLA.get(yu or "T")   # Tc·S is in y's unit (mT, Oe): said in tesla
+        tesla = _tesla(yu or "T")   # Tc·S is in y's unit (mT, Oe): said in tesla
         if tesla is None:              # not a field (_field_unit says why)
             return []
         b0 = 0.693 * v["Tc"] * v["S"] * tesla
@@ -1387,13 +1420,20 @@ def _as_float(v: Any) -> Optional[float]:
 
 def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[str, Any]] = None,
         fix: Optional[Dict[str, Any]] = None, bounds: Optional[Dict[str, Any]] = None,
-        extra: Optional[Dict[str, Any]] = None, x_unit: str = "", y_unit: str = "",
+        extra: Optional[Dict[str, Any]] = None, x_unit: Optional[str] = "", y_unit: Optional[str] = "",
         deadline: Optional[float] = None, power: bool = False) -> Dict[str, Any]:
     """Fit model to the points (x, y), y complex for a complex model; sigma: each point's one-sigma error (or one
     number for all). start: starting values; fix: values held; bounds: {name: [low, high]}. power: y is a line's
     linear power (a trace in dB, 10^(dB/10)), which is never below zero. Returns the result (fit_text writes it out):
-    values, errors, covariance, chi-squared, residuals and what to look out for."""
+    values, errors, covariance, chi-squared, residuals and what to look out for. x_unit or y_unit None: its unit can't
+    be told (an expression of hand-converted numbers), so nothing gets a unit from it, never the model's own: the hall
+    model's "" is ohms, and a y in 10⁴ mV read R_H 1000 times off in Ω/T (Ngozi, W046)."""
     np = _np()
+    untold = [a for a, u in (("x", x_unit), ("y", y_unit)) if u is None]
+    # what the model's units and derived values are worked out with: a stand-in for a unit that can't be told, which
+    # takes no default and gives nothing a unit (_told)
+    ux, uy = ("¤x" if x_unit is None else x_unit), ("¤y" if y_unit is None else y_unit)
+    x_unit, y_unit = x_unit or "", y_unit or ""
     start, fix, bounds = dict(start or {}), dict(fix or {}), dict(bounds or {})
     loose = [k for k in model.knowns if k in start or k in bounds]
     if loose:   # a known value is given, never fitted
@@ -1459,7 +1499,7 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     free_names = [k for k in model.params if k not in held]
     if n < len(free_names) + 1:
         raise FitError("%d points can't fit %d parameters" % (n, len(free_names)))
-    si = _si(model, x_unit, y_unit)
+    si = _si(model, ux, uy)
     guess = model.guess(xs, y) if model.guess else {}
     if model.name == "graphene":   # mobility and puddle density from the curve's tails and peak, given C_g and aspect
         cg, aspect = float(held["C_g"]) * si["_x_si"], float(held["aspect"]) / si["_y_si"]   # per the data's units
@@ -1490,7 +1530,7 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     span_x = float(np.ptp(xs)) or 1.0
     span_y = float(np.ptp(np.abs(y))) or 1.0
     sizes = model.sizes(xs, y) if model.sizes else {}
-    named_units = model.units(x_unit, y_unit) if model.name != "expression" else {}
+    named_units = _told(model.units(ux, uy)) if model.name != "expression" else {}
     places = [j for j, k in enumerate(model.params) if k in LOCATIONS] if model.name != "expression" else []
     scale = []
     for j, (k, v) in enumerate(zip(model.params, p0)):
@@ -1535,11 +1575,20 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     yy = np.abs(y - y.mean()) ** 2 if model.complex else (y - y.mean()) ** 2
     r2 = 1 - float(plain.sum()) / (float(yy.sum()) or 1e-300)
     if model.name != "expression":
-        units = model.units(x_unit, y_unit)
+        units = _told(model.units(ux, uy))
     else:   # where the expression's form fixes them (x0 and w in x's unit): Priya's 'x0 4.00000e9' had none
         from .units import model_units
-        try:
-            units = model_units(model.formula, model.params, x_unit or None, y_unit or None)
+        # a parameter held at a number is that number in its form: a*x**n with n held at 2 gives a in %/T² (with n
+        # fitted, a has no one unit: Wei, Q209)
+        formula = model.formula
+        for k, v in held.items():
+            if k in model.params and _as_float(v) is not None:
+                formula = re.sub(r"(?<![\w.])%s(?![\w(])" % re.escape(k), "(%r)" % float(v), formula)
+        xs_unit, ys_unit = None if "x" in untold else x_unit or None, None if "y" in untold else y_unit or None
+        try:   # each parameter's unit as the whole form fixes it (a held one's too), then the free ones' with the held
+            units = model_units(model.formula, model.params, xs_unit, ys_unit)   # put in as their numbers
+            if formula != model.formula:
+                units.update(model_units(formula, [k for k in model.params if k not in held], xs_unit, ys_unit))
         except Exception:   # the fit stands without its units
             units = {}
     out: Dict[str, Any] = {
@@ -1562,8 +1611,9 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     _warnings(np, out, sol, model, free, cov, no_start, res, sig, y)
     _shape(np, out, model, xs)
     if model.derived:
-        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit, dict({
+        out["derived"] = [d for d in _derived(np, model, p, free, cov, ux, uy, dict({
             "_x_start": x0, "_y_first": float(np.real(y[0])), "_noise": math.sqrt(float(plain.mean()))}, **knowns))
+            if "¤" not in str(d["unit"])]   # one in a unit that can't be told: none
     if model.says:
         warn, notes = model.says(dict(zip(model.params, (float(v) for v in p))), knowns, x_unit)
         out["warnings"] += warn
@@ -1571,9 +1621,9 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
             out["notes"] = notes
     _significance(np, out, model, xs, y, sig)
     if model.name == "hall":   # after the significance: the density follows the same test
-        _hall_density(out, x_unit, y_unit)
+        _hall_density(out, x_unit, y_unit, untold)
     if model.name in ("gl_hc2", "whh_hc2"):
-        _field_unit(out, y_unit)
+        _field_unit(out, "" if "y" in untold else y_unit)
     out["failed"] = _failed(out, sol, model, xs)
     if power and model.name in PEAK_MODELS and fitted.size and float(fitted.min()) < 0:
         # a line's power below zero is no line, as analyze_run says: fit_run kept one without a word ("y0 = (-5.81 ±
@@ -1620,8 +1670,62 @@ def _significance(np: Any, out: Dict[str, Any], model: Model, x: Any, y: Any, si
         trials = max(1.0, out["n"] / 2.0)
     out["p_flat"] = p = min(1.0, f_sf(f, k - k0, m - k) * trials)
     if p > SIGNIFICANT:
-        out["warnings"].insert(0, "not significant: a flat line fits these points about as well (p = %.2g, above "
-                                  "Kelvin's 1-in-1000 threshold): the parameters describe noise" % p)
+        why = "" if model.complex else systematic_misfit(np, x, y, np.asarray(out["residuals"], dtype=float), sig,
+                                                         out.get("y_unit") or "")
+        if why:   # the test took the model's misfit for noise: the points vary, the model doesn't follow them
+            out["misfit"] = why
+            out["warnings"].insert(0, "this model doesn't describe these points: %s; a flat line's F test (p = %.2g) "
+                                      "takes that misfit for noise, so it can't tell whether there is a signal" % (
+                                          why, p))
+        else:
+            out["warnings"].insert(0, "not significant: a flat line fits these points about as well (p = %.2g, above "
+                                      "Kelvin's 1-in-1000 threshold): the parameters describe noise" % p)
+
+
+def systematic_misfit(np: Any, x: Any, y: Any, res: Any, sig: Any = None, unit: str = "") -> str:
+    """Why points a model can't tell from a flat line by the F test are still no flat line, in words ("" when they
+    could be one): the one rule for fit_run's significance and the automatic analysis' forced models. A straight line
+    beats a flat one by far more than noise would let it (an F test on the points themselves, weighted by sig where
+    given), or the points move one way, every step, by far more than the model leaves (four times its rms), or what the
+    model leaves is systematic (its residuals run in long stretches, or follow one another: lag-1 correlation above
+    0.5). The F test scales by what the model leaves, so a model that misses a clear trend leaves a large "noise" and
+    looks insignificant: five points falling 25 % with 1-2 Ω errors, a power law leaving 221 Ω of curvature, were "not
+    significant ... the parameters describe noise" (Prof. Haines)."""
+    xs, ys, rs = (np.asarray(a, dtype=float).ravel() for a in (x, y, res))
+    if xs.size != ys.size or xs.size != rs.size or xs.size < 4 or not (np.all(np.isfinite(ys)) and
+                                                                    np.all(np.isfinite(rs))):
+        return ""
+    order = np.argsort(xs, kind="stable")
+    xs, ys, rs = xs[order], ys[order], rs[order]
+    n = xs.size
+    w = np.ones(n)
+    if sig is not None:
+        s = np.asarray(sig, dtype=float).ravel()
+        if s.size == n and np.all(s > 0):
+            w = 1.0 / s[order] ** 2
+    said: List[str] = []
+    # a straight line against a flat one, on the points alone
+    a = np.column_stack([np.ones(n), xs - xs.mean()])
+    coef = np.linalg.lstsq(a * np.sqrt(w)[:, None], ys * np.sqrt(w), rcond=None)[0]
+    level = float((ys * w).sum() / w.sum())
+    flat = float((w * (ys - level) ** 2).sum())
+    line = float((w * (ys - a @ coef) ** 2).sum())
+    if line > 0 and flat > line:
+        p_line = f_sf((flat - line) / (line / (n - 2)), 1, n - 2)
+        if p_line <= SIGNIFICANT:
+            said.append("a straight line beats a flat one (p = %.2g)" % p_line)
+    steps = np.diff(ys)
+    rms = math.sqrt(float(np.mean(rs * rs)))
+    change = float(ys[-1] - ys[0])
+    if (np.all(steps > 0) or np.all(steps < 0)) and rms > 0 and abs(change) > 4 * rms:
+        said.append("the points %s monotonically by %s, %.0f times what the model leaves (rms)" % (
+            "rise" if change > 0 else "fall", fmt(abs(change), None, unit), abs(change) / rms))
+    z = _runs_z(np, rs)
+    r1 = float(np.corrcoef(rs[:-1], rs[1:])[0, 1]) if n >= 6 and float(np.std(rs)) > 0 else 0.0
+    if (z is not None and z < -2) or r1 > 0.5:
+        said.append("what it leaves is systematic (%s)" % ("runs test z = %.1f" % z if z is not None and z < -2 else
+                                                            "neighbouring residuals correlate, r = %.2f" % r1))
+    return "; ".join(said)
 
 
 def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
@@ -1642,6 +1746,11 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
             continue   # (narrower than one step: the fit failed, _failed)
         out["warnings"].append("%s is only %.1f steps between points: under-resolved, use a finer step"
                                % (name, abs(prm["value"]) / here))
+    for name in ("tau", "T1", "T2", "t1", "t2"):   # a decay time far past the points: none is measured
+        prm = values.get(name)
+        if prm and not prm["held"] and hi > lo and abs(prm["value"]) > 100 * (hi - lo):
+            out["warnings"].append("%s is over 100 times the points' span: no decay is measured, and its value is "
+                                   "not determined by them (a 2 µs Rabi's tau read 2.891e+06 Gs, Erik)" % name)
     f = values.get("f")
     if model.name == "damped_cosine" and f and f["value"] > 0:
         if f["value"] * step > 0.25:
@@ -1686,17 +1795,28 @@ def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optiona
     return None
 
 
-def _hall_density(out: Dict[str, Any], x_unit: str, y_unit: str) -> None:
+def _told(units: Dict[str, str]) -> Dict[str, str]:
+    """A model's parameters' units, worked out with a stand-in (¤) for a unit that can't be told: those in it, none."""
+    return {k: ("" if "¤" in str(u) else u) for k, u in units.items()}
+
+
+def _hall_density(out: Dict[str, Any], x_unit: str, y_unit: str, unknown: Sequence[str] = ()) -> None:
     """A carrier density and type only from an R_H that is significant by the fit's own test against a flat line
-    (one threshold: a density never beside "not significant"), with y a resistance and x a field."""
+    (one threshold: a density never beside "not significant"), with y a resistance and x a field. unknown: the axes
+    whose unit can't be told: no density, and how to give y its unit."""
     rh = next(p for p in out["params"] if p["name"] == "R_H")
     p = out.get("p_flat")
     if p is None and rh["error"]:   # R0 held: R_H alone against a flat line, the same F test (its t squared)
         p = f_sf((rh["value"] / rh["error"]) ** 2, 1, max(1, out["dof"]))
-    if y_unit and y_unit not in OHMS:
+    if unknown:
+        out["derived"] = [d for d in out["derived"] if not d["name"].startswith(("carrier", "Hall mobility"))]
+        out["warnings"].append("no carrier density: the unit of %s can't be told, so R_H is no number in Ω/T (write a "
+                               "number's unit in the expression, e.g. vxy / unit(100, \"uA\"), or say y_unit with "
+                               "assume_unit: true)" % " and ".join(unknown))
+    elif y_unit and _ohms(y_unit) is None:
         out["warnings"].append("y is in %s, not ohms: R_H gives a carrier density only for a resistance (divide by "
                                "the current, or record the measurement chain)" % y_unit)
-    elif x_unit and x_unit not in TESLA:
+    elif x_unit and _tesla(x_unit) is None:
         out["warnings"].append("x is in %s, not tesla: R_H gives a carrier density only against the field" % x_unit)
     elif not rh["error"] or p is None or p > SIGNIFICANT:
         out["derived"] = [d for d in out["derived"] if not d["name"].startswith(("carrier", "Hall mobility"))]
@@ -1712,7 +1832,11 @@ def _si(model: Model, x_unit: str, y_unit: str) -> Dict[str, float]:
     none given are taken to be those."""
     if model.name != "graphene":
         return {}
-    volts, ohms = VOLTS.get(x_unit or "V"), OHMS.get(y_unit or "Ω")
+    for axis, u, what in (("x", x_unit, "the gate voltage, in V"), ("y", y_unit, "the resistance, in Ω")):
+        if "¤" in u:   # a unit that can't be told is no V or Ω taken as one: mobility would be off by its factor
+            raise FitError("graphene's %s is %s, and its unit can't be told here: give %s_unit (with assume_unit: "
+                           "true where its values are in it as they are)" % (axis, what, axis))
+    volts, ohms = _in_si(VOLTS, x_unit or "V", "V"), _ohms(y_unit or "Ω")
     if volts is None:
         raise FitError("graphene's x is the gate voltage, in V (or mV): not in %s" % x_unit)
     if ohms is None:
@@ -1722,7 +1846,7 @@ def _si(model: Model, x_unit: str, y_unit: str) -> Dict[str, float]:
 
 def _field_unit(out: Dict[str, Any], y_unit: str) -> None:
     """An Hc2 fit's y must be a field for Bc2(0) and the coherence length (in T, or mT, G, Oe: converted)."""
-    if y_unit and y_unit not in TESLA:
+    if y_unit and _tesla(y_unit) is None:
         out["warnings"].append("y is in %s, not a magnetic field: no Bc2(0) in tesla or coherence length follows "
                                "(give Bc2 in T, mT, G or Oe)" % y_unit)
 
@@ -1829,9 +1953,63 @@ def _derived(np: Any, model: Model, p: Any, free: List[int], cov: Any, xu: str, 
     return out
 
 
+def drawn_grid(lo: float, hi: float, x_data: Any, at: Optional[Callable[[Any], Any]] = None,
+               points: int = CURVE_POINTS) -> Any:
+    """Where a fitted model is drawn: evenly over [lo, hi], at each of the data's own x in it, and finely around the
+    model's furthest excursion (at: the model at an array of x). A line narrower than the even grid's step was stepped
+    over: Aisha's 750 kHz resonance on a 1 GHz span peaked at -33 dB on its plot for a fit of -15 dB (F035). Every
+    fit Kelvin draws (fit_run's, a kept one, the analysis's) is drawn on it. The data's own x up to GRID_DATA of them;
+    beyond, each stretch's lowest and highest of the model: a 100,000-point series' fit was as long as its data, 3 MB
+    of JSON in run.h5's analysis, the portal and reports (0.3.63's review)."""
+    np = _np()
+    x = np.asarray(x_data, dtype=float).ravel()
+    every = np.unique(x[np.isfinite(x) & (x >= lo) & (x <= hi)])
+    x = every[_extremes(np, every, at)] if every.size > GRID_DATA else every
+    grid = np.union1d(np.linspace(lo, hi, max(2, int(points))), x)
+    if at is None or grid.size < 5:
+        return grid
+    try:
+        with np.errstate(all="ignore"):
+            y = np.broadcast_to(np.asarray(at(grid), dtype=float), grid.shape)
+        ok = np.isfinite(y)
+        if ok.sum() < 5:
+            return grid
+        k = int(np.argmax(np.where(ok, np.abs(y - np.median(y[ok])), -1.0)))
+        a, b = grid[max(0, k - 2)], grid[min(grid.size - 1, k + 2)]
+        if every.size > 4:   # within the data's own neighbours there too, where the grid kept few of them
+            j = int(np.searchsorted(every, grid[k]))
+            a, b = max(a, every[max(0, j - 2)]), min(b, every[min(every.size - 1, j + 2)])
+        return np.union1d(grid, np.linspace(a, b, 41)) if b > a else grid
+    except (TypeError, ValueError):   # a complex model, or one whose shape isn't one value per x: the grid as it is
+        return grid
+
+
+def _extremes(np: Any, x: Any, at: Optional[Callable[[Any], Any]]) -> Any:
+    """Which of more than GRID_DATA sorted x to draw a model at, GRID_DATA at most: the ends, and in each stretch where
+    the model is lowest and highest (cards.thin's rule: a narrow line is never stepped over); evenly where the model
+    can't be had."""
+    n = x.size
+    y = None
+    if at is not None:
+        try:
+            with np.errstate(all="ignore"):
+                y = np.broadcast_to(np.asarray(at(x), dtype=float), x.shape)
+        except (TypeError, ValueError):
+            y = None
+    if y is None or not np.isfinite(y).any():
+        return np.unique(np.linspace(0, n - 1, GRID_DATA).astype(int))
+    keep = [0, n - 1]
+    edges = np.linspace(0, n, (GRID_DATA - 2) // 2 + 1).astype(int)
+    for a, b in zip(edges[:-1], edges[1:]):
+        part = y[a:b]
+        if b > a and np.isfinite(part).any():
+            keep += [a + int(np.nanargmin(part)), a + int(np.nanargmax(part))]
+    return np.unique(keep)
+
+
 def curve(model: Model, result: Dict[str, Any], points: int = CURVE_POINTS) -> Tuple[List[float], List[Any]]:
-    """The fitted model drawn smoothly over the data's x range (only at the data's own x for a model that reads
-    other columns of the run too)."""
+    """The fitted model drawn smoothly over the data's x range, at its own x and around its peak (drawn_grid; only at
+    the data's own x for a model that reads other columns of the run too)."""
     np = _np()
     x = np.asarray(result["x"], dtype=float)
     if model.columns or x.size < 2:
@@ -1839,9 +2017,12 @@ def curve(model: Model, result: Dict[str, Any], points: int = CURVE_POINTS) -> T
     p = {q["name"]: q["value"] for q in result["params"]}
     p.update(_si(model, result.get("x_unit") or "", result.get("y_unit") or ""))
     x0 = result.get("x_start") or 0.0
-    grid = np.linspace(float(x.min()), float(x.max()), points)
+
+    def at(g: Any) -> Any:
+        return model.f(g - x0, p, None) if model.name == "expression" else model.f(g - x0, p)
+    grid = drawn_grid(float(np.nanmin(x)), float(np.nanmax(x)), x, None if model.complex else at, points)
     with np.errstate(all="ignore"):
-        y = model.f(grid - x0, p, None) if model.name == "expression" else model.f(grid - x0, p)
+        y = at(grid)
     y = np.broadcast_to(np.asarray(y), grid.shape)
     return grid.tolist(), _plain(np, y)
 

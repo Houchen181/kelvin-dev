@@ -8,7 +8,9 @@ What it checks, only reading:
   A record's end is also kept outside it (eventlog.keep_end), so one cut short is found too.
 - each kept run: run.h5 against its seal (run.h5.sha256, written when the run was kept: rundata.seal), and that seal
   against the one the record kept with the run's end (run_end, run_sealed), so a run.h5 changed together with its
-  seal file is found too; a run whose seal file is gone is compared with the record's seal; its notes.jsonl's chain.
+  seal file is found too; a run whose seal file is gone is compared with the record's seal; its notes.jsonl's chain;
+  a script run's own records beside run.h5 (commands.jsonl, script.py, output.txt) against the SHA-256 the record
+  kept with its end (rundata.seal_files).
 - each run the record sealed: that its folder is there (Verify started from the folders it found, so a run deleted
   whole was never missed: audit 0.3.52, D6).
 
@@ -61,14 +63,26 @@ def seals_said_again(events: Iterable[Dict[str, Any]]) -> List[Tuple[str, str, s
     return out
 
 
+def recorded_files(events: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+    """run id -> its own records beside run.h5 (commands.jsonl, script.py, output.txt) with the SHA-256 each had as
+    the run ended, as the record's run_end kept them (rundata.seal_files): the first said, as for a run's seal."""
+    out: Dict[str, Dict[str, str]] = {}
+    for e in events:
+        if e.get("type") == "run_end" and e.get("run") and isinstance(e.get("files"), dict):
+            out.setdefault(folder_name(e["run"]), {str(k): str(v) for k, v in e["files"].items()})
+    return out
+
+
 def check_runs(folders: Sequence[Path], recorded: Dict[str, str], deadline_s: float = DEADLINE_S,
-               clock: Callable[[], float] = time.monotonic) -> Dict[str, List[Any]]:
+               clock: Callable[[], float] = time.monotonic,
+               files: Optional[Dict[str, Dict[str, str]]] = None) -> Dict[str, List[Any]]:
     """Each run folder's state: intact, changed (run.h5 isn't what its seal says), reseal (the seal file isn't what
     the record kept), seal_gone (no seal file, though the record kept a seal: run.h5 compared with that one),
-    unsealed, unreadable, gone (a seal without its run.h5), unchecked (time ran out); and notes: each break in a
-    run's notes.jsonl's chain."""
+    unsealed, unreadable, gone (a seal without its run.h5), unchecked (time ran out); notes: each break in a run's
+    notes.jsonl's chain; and side: each of a run's own records beside run.h5 (its commands.jsonl, script.py,
+    output.txt) not as the record kept it as the run ended (files: recorded_files), (run, name, changed or gone)."""
     out: Dict[str, List[Any]] = {k: [] for k in ("intact", "changed", "reseal", "seal_gone", "unsealed", "unreadable",
-                                                 "gone", "unchecked", "notes")}
+                                                 "gone", "unchecked", "notes", "side")}
     end = clock() + deadline_s
     for d in folders:
         if clock() > end:
@@ -91,6 +105,9 @@ def check_runs(folders: Sequence[Path], recorded: Dict[str, str], deadline_s: fl
         notes = d / runnotes.FILE
         if notes.exists():   # a note changed or taken out afterwards (the docs said Verify checks them; it didn't: D4)
             out["notes"] += [(d.name, b) for b in verify_chain(notes)["breaks"]]
+        kept_files = (files or {}).get(folder_name(d.name))
+        if kept_files:   # a script's command log rewritten afterwards (Alex, 2026-12-23)
+            out["side"] += [(d.name, name, how) for name, how in rundata.check_files(d, kept_files)]
     return out
 
 
@@ -133,8 +150,8 @@ def report(logs: Dict[str, Dict[str, Any]], runs: Optional[Dict[str, List[Any]]]
         if len(r["breaks"]) > 5:
             problems.append("%s: %d more breaks" % (name, len(r["breaks"]) - 5))
     lines = ["Record: %s." % ("; ".join(parts) if parts else "nothing written yet")]
-    if runs is not None:
-        n_ok = len(runs["intact"])
+    if runs is not None:   # a run whose command log changed is no run "sealed and unchanged"
+        n_ok = len(set(runs["intact"]) - {run for run, _, _ in runs.get("side", [])})
         said = ["%d run%s sealed and unchanged" % (n_ok, "" if n_ok == 1 else "s")]
         if runs["unsealed"]:
             said.append("%d not sealed yet (Kelvin seals older runs when it tidies, saying it sealed them late)"
@@ -159,6 +176,9 @@ def report(logs: Dict[str, Dict[str, Any]], runs: Optional[Dict[str, List[Any]]]
             problems.append("run %s: sealed, but its run.h5 is gone" % run)
         for run, b in runs.get("notes", []):
             problems.append("run %s's notes (notes.jsonl), line %s: %s" % (run, b["line"], b["why"]))
+        for run, name, how in runs.get("side", []):
+            problems.append("run %s: its %s %s since the run ended (the record kept its SHA-256 then)" % (
+                run, name, "changed" if how == "changed" else "is gone"))
     for run in gone:
         problems.append("run %s: the record kept its seal, but its folder is gone (deleted, or on a drive that is "
                         "away)" % run)

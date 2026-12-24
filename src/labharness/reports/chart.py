@@ -288,6 +288,9 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
         return top + ph - (v - yt[0]) / (yt[-1] - yt[0]) * ph
 
     lines, markers = [], []
+    # a fit over the data: the data's points marked above it, so a misfit shows (Mei's R_xx under a dashed fit that
+    # missed by 190 Ω rms, Adeyemi's line under its fit: F286, F327); a dense curve's every few
+    fitted = any(s.fit and not s.guide for s in chart.series)
     for (s, pts), color in zip(data, colors):
         segments: List[List[Point]] = []
         current: List[Point] = []
@@ -307,6 +310,9 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             lines.append((color, s.fit or s.guide, segments))
         if (not s.fit and not s.guide and n <= MARKERS_UP_TO) or (s.guide and n == 1):
             markers.append((color, [p for seg in segments for p in seg]))
+        elif fitted and not s.fit and not s.guide:
+            every = max(1, -(-n // 150))
+            markers.append((color, [p for seg in segments for p in seg][::every]))
     return Geometry(title=title, box=(left, top, pw, ph),
                     x_ticks=[(round(sx(v), 2), lab) for v, lab in zip(xt, x_labels)],
                     y_ticks=[(round(sy(v), 2), lab) for v, lab in zip(yt, y_labels)],
@@ -353,11 +359,27 @@ LEADS = {"peak": 3, "dip": 3, "oscillation": 3, "step": 3, "spot": 3, "spots": 3
          "quadratic": 2, "linear": 1, "structured map": 1}
 ACCEPTED = 4    # an accepted fit's weight: above every kind's (LEADS)
 KEPT = 3.5      # a fit someone kept with the run: above every automatic result (the brief of 0.3.61)
+# one the fit itself warns of (the model misses the shape, start values of the wrong size): below a line's centre or a
+# time constant the automatic analysis found cleanly, above a slope (a person chose it; a clean result is quoted first)
+KEPT_WARNED = 1.5
 POOR = 0.5      # a fit's R² below which its values lead nothing, as a steady level doesn't: a line through noise
 GUARDED = -1.0  # the weight of a guard's or a read-back's result, where the run has nothing else (weighed)
 _TITLE = re.compile(r"^(?P<y>.+?) vs .*\((?P<kind>[\w ]+)\)(?P<accepted>, the accepted fit)?$")
 KEPT_ROWS = ("failed", "points", "warning", "residual rms", "reduced chi-squared")   # a kept fit's rows of no value
+CAVEAT = "caveat"   # a results table's row of what the analysis says of its curve (under-resolved), beside its numbers
 SPREAD_WHY = "an uncertainty or noise column"
+# the automatic analysis' names of a result fit_run names otherwise: a decay's 1/e scale is its tau, a peak's centre
+# its x0 (an automatic accept of scan 1's "1/e over" and a later accept of the average's tau were two results)
+SAME_RESULT = {"1/e over": "tau", "time constant τ": "tau", "time constant": "tau", "τ": "tau", "x0": "center",
+               "centre": "center"}
+
+
+def result_name(name: str) -> str:
+    """What a result is, decided here for every reader that asks whether two results are one (an accept that replaces
+    another, a kept fit beside the accepted one): its name without what follows in brackets ('time constant τ (T1)'),
+    by the name fit_run gives it (SAME_RESULT)."""
+    bare = re.sub(r"\s*\(.*\)$", "", str(name)).strip()
+    return SAME_RESULT.get(bare, bare)
 
 
 def warned(text: str) -> str:
@@ -479,12 +501,12 @@ def table_kind(t: Table) -> Tuple[str, str, bool]:
 
 def table_weight(t: Table) -> float:
     """How telling a results table's values are: ACCEPTED for an accepted fit's, KEPT for a fit someone kept with the
-    run, its kind's LEADS (3 a line's centre, 2 a time constant, 1 a slope), 0 for a steady level, -0.5 for a poor
-    fit's (R² below POOR)."""
+    run (KEPT_WARNED where the fit itself warns), its kind's LEADS (3 a line's centre, 2 a time constant, 1 a slope), 0
+    for a steady level, -0.5 for a poor fit's (R² below POOR)."""
     if t.accepted or table_kind(t)[2]:
         return ACCEPTED
-    if t.kept:
-        return KEPT
+    if t.kept:   # one its own fit warns of weighs below a clean automatic result (Priya's noisy one-row fit, Mei's
+        return KEPT_WARNED if t.warnings else KEPT   # graphene fit that misses the shape headed: round 4)
     return -0.5 if t.r2 is not None and t.r2 < POOR else LEADS.get(table_kind(t)[1], 0)
 
 
@@ -538,7 +560,7 @@ def _weighed(tables: Sequence[Table], guards: Sequence[str] = (),
         quantity = t.title.split(" vs ")[0].split(" (")[0].strip()
         if table_kind(t)[1] == "quadratic":
             rows.sort(key=lambda r: not str(r[0]).startswith("change at "))
-        main = [r for r in rows if r[0] not in SECONDARY and r[0] != "warning"] or \
+        main = [r for r in rows if r[0] not in SECONDARY and r[0] not in ("warning", CAVEAT)] or \
             [r for r in rows if r[0] == "mean"]
         if main:
             firsts.append((main[0][1], main[0][0] + warns, quantity, w, t))

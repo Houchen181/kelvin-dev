@@ -192,7 +192,9 @@ def test_human_approves_through_the_page(runtime, page):
     assert "(approved)" in result["r"]
     state = json.loads(http(page, "/api/state")[1])
     v = [p for p in state["status"]["smu"] if p["name"] == "V"][0]
-    assert v == {"name": "V", "value": "2 V", "away": True}
+    # 2 V with smu.output off reaches nothing: not applied, armed, by the one standing every view of the lab goes by
+    # (0.3.63's lock: gate.standing_in), with its unit for the watch form
+    assert v == {"name": "V", "value": "2 V", "away": False, "armed": True, "unit": "V"}, v
 
 
 def test_stop_declines_waiting_requests_and_leaves_drives_alone(runtime, page):
@@ -205,7 +207,8 @@ def test_stop_declines_waiting_requests_and_leaves_drives_alone(runtime, page):
     status, body = http(page, "/api/stop", {})
     t.join(5)
     assert status == 200 and json.loads(body) == {"ok": True, "declined": 1}
-    assert result["r"] == "declined: smu.V stays 0 V (declined by stop button)"
+    # whose Stop, never "stop button" (0.3.63: Sam's decline was credited to the button)
+    assert result["r"] == "declined: smu.V stays 0 V (declined by the Stop a person (approval page) pressed)"
     assert runtime.lab.read("smu", "output") is True          # nothing is sent to safe
     assert http(page, "/api/safe_state", {})[0] == 404
     assert any("stopped the current ramp or plan; declined 1 open request(s)" in e

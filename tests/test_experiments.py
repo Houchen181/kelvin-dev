@@ -109,7 +109,7 @@ def test_read_ahead_gives_an_experiments_instruments_drives_and_values_worked_ou
     assert found.drives["smu.V"] == [0.0, 0.25, 0.5, 0.75, 1.0] and found.drives["smu.output"] == [True]
     assert "smu.V" not in found.open and "laser.power" not in found.drives
     assert scriptrun.read_ahead(lab, path, path.read_text(), "").open["smu.V"] == \
-        "set from values the experiment works out as it runs"
+        "set from values the script works out as it runs"   # a script, never an experiment (Alex, F245)
 
 
 # ------------------------------------------------------------------ kelvin.lab, through the gate (Task 2)

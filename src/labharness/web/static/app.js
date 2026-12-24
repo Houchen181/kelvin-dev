@@ -126,7 +126,7 @@
         try { data = await res.json(); msg = data.error || msg; } catch (e) { /* not JSON */ }
         if (res.status === 401 && data && data.signin) setTimeout(() => location.reload(), 300);   // signed out elsewhere
         if (res.status === 403 && data && data.pin && opts.body && !opts.noPin) {   // the lab owner's PIN: ask, try again
-          const pin = await askPin(msg);
+          const pin = await askPin(msg, undefined, data.owner);
           if (pin) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, { pin }) }));
         }
         if (res.status === 403 && data && data.approver && opts.body) {   // a trainee's yes: an operator confirms it
@@ -163,14 +163,22 @@
     }
   }
   // the lab owner's PIN (accounts.py OwnerPin), for what widens Kelvin's reach: limits, the lab config, auto mode,
-  // unlocking Hands on the sample. "" when the person cancels.
-  function askPin(why, label) {
+  // unlocking Hands on the sample. "" when the person cancels. owner: the lab owner as the server names them ("Prof.
+  // Adeyemi, the lab's owner"): an Ask button tells them, for a person without the PIN (Jordan, F095)
+  function askPin(why, label, owner) {
     return new Promise((resolve) => {
       const input = h("input", { type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12",
                                  "aria-label": label || "Lab owner's PIN" });
       const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
+      const ask = owner ? h("button", { class: "btn", type: "button", title: "Tell the owner you need them for this, "
+        + "where they hear of safety changes" }, "Ask " + String(owner).split(",")[0]) : null;
+      if (ask) ask.addEventListener("click", async () => {
+        ask.disabled = true;
+        try { const r = await api("/api/owner/ask", { body: { what: why } }); toast(r.message ? r.message[0].toUpperCase() + r.message.slice(1) + "." : "Asked."); }
+        catch (e) { toast(e.message); ask.disabled = false; }
+      });
       const form = h("form", { class: "pin-form" }, h("p", {}, why), input,
-        h("div", { class: "pin-actions" }, cancel, h("button", { class: "btn primary", type: "submit" }, "OK")));
+        h("div", { class: "pin-actions" }, ask, cancel, h("button", { class: "btn primary", type: "submit" }, "OK")));
       const dlg = h("dialog", { class: "pin-dialog" }, form);
       document.body.append(dlg);
       const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
@@ -214,7 +222,7 @@
     try {
       const r = await api("/api/owner-pin");
       $("owner-pin-state").textContent = r.set
-        ? "Set: changing limits or the lab config, turning on auto mode and unlocking Hands on the sample ask for it."
+        ? "Set: changing limits or the lab config, turning on auto mode and unlocking Hands on the sample ask for it (but for whoever locked it)."
         : "Not set: anyone at this computer can change limits, turn on auto mode and unlock Hands on the sample.";
       $("owner-pin-set").textContent = r.set ? "Change…" : "Set a PIN…";
       $("owner-pin-remove").hidden = !r.set;
@@ -243,7 +251,8 @@
     ROLESUI.data = r;
     $("roles-box").hidden = !r.accounts;   // roles are people's: they need accounts
     $("roles-state").textContent = (r.on ? "On" + (r.my_role ? ": you are " + AN[r.my_role] : "") + "."
-      : "Off: everyone at this computer is equal.") + (r.pin ? "" : " Roles need the lab owner's PIN.");
+      : "Off: everyone at this computer is equal.") + (r.pin ? "" : " Roles need the lab owner's PIN.")
+      + (r.note ? " " + r.note : "");   // no operator: every trainee's yes waits for the owner, said before it does
     if (!$("roles-list").children.length) rolesFill();
     $("roles-list").disabled = !r.pin;   // greyed without a PIN, the reason its tip
     $("roles-list").title = r.pin ? "" : "Roles need the lab owner's PIN";
@@ -837,6 +846,30 @@
     const n = Number((v / f).toPrecision(4));
     return n.toString() + (unit ? " " + p + unit : "");
   }
+  // the significant figures a number holds, as cards.figures decides them: the fewest that give it back to a
+  // single-precision register's precision (2.86817e9: 6; a float32's 1.600000024: 2)
+  function figures(x) {
+    if (typeof x !== "number" || !isFinite(x) || x === 0) return 1;
+    for (let n = 1; n < 10; n++) if (Math.abs(Number(x.toPrecision(n)) - x) <= Math.pow(2, -24) * Math.abs(x)) return n;
+    return 10;
+  }
+  // a swept setting's values as the curves they name are labelled, as units.axis_texts (own) writes them: in the
+  // prefix of the largest, each with every digit it was set to and to the figures that tell it from its neighbours
+  // (2.86951 and 2.86953 GHz, never "2.87 GHz" twice); a value that isn't a number as it is
+  function axisTexts(values, unit) {
+    const nums = values.filter((v) => typeof v === "number" && isFinite(v));
+    const [f, p] = prefixFor(nums.reduce((m, v) => Math.max(m, Math.abs(v)), 0), unit);
+    const ordered = [...new Set(nums)].sort((a, b) => a - b);
+    let k = 4;
+    for (let i = 1; i < ordered.length; i++) {
+      const a = ordered[i - 1] / f, b = ordered[i] / f;
+      let n = 4;
+      while (n < 12 && a !== b && a.toPrecision(n) === b.toPrecision(n)) n++;
+      k = Math.max(k, n);
+    }
+    return values.map((v) => typeof v === "number" && isFinite(v)
+      ? String(Number((v / f).toPrecision(Math.max(k, figures(v))))) + (unit ? " " + p + unit : "") : String(v));
+  }
   function niceTicks(lo, hi, count) {
     // a range within rounding of its values (0.1 + 0.2 beside 0.3) is one value: its step would be under half a unit
     // in the last place, which a sum never moves past. A few units in the last place, no more: 100 Hz at 429 THz (an
@@ -1020,7 +1053,8 @@
             if (!groups.has(key)) groups.set(key, []);
             groups.get(key).push({ x: r[xa.key], y: r[sc.key] });
           }
-          series = [...groups.entries()].slice(0, SERIES).map(([k, pts]) => ({ name: outer.key + " = " + fmt(k, outer.unit), points: pts }));
+          const named = axisTexts([...groups.keys()], outer.unit);   // neighbouring values never read alike
+          series = [...groups.entries()].slice(0, SERIES).map(([k, pts], i) => ({ name: outer.key + " = " + named[i], points: pts }));
         } else {
           series = [{ name: sc.key, points: data.rows.map((r) => ({ x: r[xa.key], y: r[sc.key] })) }];
         }
@@ -1077,8 +1111,11 @@
       if (!s.results.length) continue;
       const fitText = s.fit ? s.fit.model + " fit, R² " + Number(s.fit.r2).toFixed(3) : "";
       const what = s.fit && s.fit.model === s.kind ? fitText : (KIND_LABEL[s.kind] || s.kind) + (fitText ? " (" + fitText + ")" : "");
-      const title = s.y + (s.group ? " · " + s.group : "") + " — " + what;
+      // a chain's reading by its name (R_xx, its results in ohms), as describe_run and the catalog title it
+      const title = (s.name || s.y) + (s.group ? " · " + s.group : "") + " — " + what;
       rows.push(h("tr", { class: "res-head" }, h("th", { colspan: "2" }, title)));
+      // a row a chosen model doesn't describe says why beside it, as the chat's reply does (a bare "no fit" said nothing)
+      if (s.why) rows.push(h("tr", { class: "res-why" }, h("td", { colspan: "2" }, s.why)));
       for (const r of s.results) rows.push(h("tr", {}, h("td", {}, r.name), h("td", {}, r.value)));
     }
     const table = rows.length ? h("div", { class: "results" }, h("table", {}, h("tbody", {}, ...rows))) : null;
@@ -1306,7 +1343,11 @@
           tab.axes = v.axes; tab.measures = v.measures;
           if (v.trace) tab.trace = v.trace;
           tab.done = v.done; tab.total = v.total;
-          if (v.eta_s !== tab.etaRaw || v.phase !== tab.phase) { tab.etaRaw = v.eta_s; tab.etaAt = Date.now(); }  // count down between updates
+          // the time left on the lab's own clock where that is the one that means it (runtime.lab_time_left: a
+          // simulated lab's, said as the server said it), else the computer's, counted down between updates (L14)
+          const left = v.lab_eta_s != null ? v.lab_eta_s : v.eta_s;
+          tab.labClock = v.lab_eta_s != null;
+          if (left !== tab.etaRaw || v.phase !== tab.phase) { tab.etaRaw = left; tab.etaAt = Date.now(); }
           tab.phase = v.phase;
           tab.inputs = v.inputs || null;
           if (v.status !== "running") { setTabStatus(tab, "finishing"); await loadFinal(tab); continue; }
@@ -1473,12 +1514,13 @@
     parts.push(h("div", { class: "ra-actions" }, run, later), msg);
     return parts;
   }
-  // a setting's start and present values, in its unit; told apart even when they round alike
+  // a setting's start and present values as Kelvin writes them (the server's shown: a setting's every digit, told
+  // apart where they read alike), never the page's own four figures ("then 2.868 GHz" for 2.86817 GHz)
   function condValues(c) {
-    const one = (v, digits) => v == null ? "—" : typeof v === "number" ? (digits ? Number(v.toPrecision(digits)) + (c.unit ? " " + c.unit : "") : fmt(v, c.unit))
+    const shown = c.shown || [];
+    const one = (v, i) => v == null ? "—" : typeof shown[i] === "string" ? shown[i]
       : typeof v === "object" ? JSON.stringify(v) : String(v);
-    const a = one(c.then), b = one(c.now);
-    return a === b && typeof c.then === "number" && typeof c.now === "number" ? [one(c.then, 10), one(c.now, 10)] : [a, b];
+    return [one(c.then, 0), one(c.now, 1)];
   }
   function paramText(params, args) {   // V_MAX = 3 · N = 61 · args: --fast
     const out = Object.entries(params || {}).map(([k, v]) => k + " = " + (typeof v === "string" ? v : JSON.stringify(v)));
@@ -1535,7 +1577,7 @@
     v.barBox.classList.toggle("done", !running);
     v.barBox.classList.toggle("warn", !!tab.final && m.status !== "done");
     if (running) {
-      const eta = tab.etaRaw == null ? null : Math.max(0, tab.etaRaw - (Date.now() - tab.etaAt) / 1000);
+      const eta = tab.etaRaw == null ? null : tab.labClock ? tab.etaRaw : Math.max(0, tab.etaRaw - (Date.now() - tab.etaAt) / 1000);
       v.count.textContent = tab.phase === "setup" ? "Setting up" + etaText(eta)
         : tab.phase === "after" ? "All " + done + " points measured · setting the final values" + etaText(eta)
         : tab.phase === "stopping" ? "Stopping · sending the drives it touched back to safe"
@@ -2340,9 +2382,37 @@
     $("hands-on").hidden = !!hands;
     if (!hands) return;
     const at = String(hands.since || "").slice(11, 16);
-    const who = String(hands.by || "").replace(/^human \((.*)\)$/, "$1");
-    $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + (who && who !== "portal" ? " from " + who : "")
-      + ". Drives stay at safe until you unlock.";
+    // whose hands, in the server's words (words.who: "Jordan Patel (portal)", "a person (portal)" with nobody signed in)
+    const said = String(hands.by_said || "");
+    const who = said && !said.startsWith("a person") ? " by " + said
+      : String(hands.by || "").replace(/^human \((.*)\)$/, "$1").replace(/^(.+)$/, (w) => w !== "portal" ? " from " + w : "");
+    // who may unlock, named (runtime.unlock_said): "until you unlock" read as anyone, and only the owner's PIN did
+    // (Jordan, Wei, Mei, 2026-12-23)
+    const rule = PROT.rule ? " " + PROT.rule[0].toUpperCase() + PROT.rule.slice(1) + "." : "";
+    $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + who + ". Nothing moves away from safe." + rule;
+  }
+  // before locking, who can unlock it (the owner's decision, 2026-12-23), when a PIN makes that matter: a dialog of
+  // the page's own (a browser may suppress its own confirm dialog), Lock focused so Enter locks at once. true: lock
+  function confirmLock(text) {
+    return confirmDialog(["Hands on the sample stops what runs and brings sources, excitations, light and RF to safe; "
+      + "nothing moves away from safe until it is unlocked.", text], "Lock");
+  }
+  // a question of the page's own, its paragraphs and the button that goes ahead (focused); true: go ahead
+  function confirmDialog(paragraphs, okLabel) {
+    return new Promise((resolve) => {
+      const lock = h("button", { class: "btn primary", type: "submit" }, okLabel);
+      const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
+      const form = h("form", { class: "pin-form" }, ...paragraphs.map((p) => h("p", {}, p)),
+        h("div", { class: "pin-actions" }, cancel, lock));
+      const dlg = h("dialog", { class: "pin-dialog" }, form);
+      document.body.append(dlg);
+      const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
+      form.addEventListener("submit", (e) => { e.preventDefault(); done(true); });
+      cancel.addEventListener("click", () => done(false));
+      dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(false); });
+      dlg.showModal();
+      lock.focus();
+    });
   }
   // Kelvin's lines with each instrument.parameter as people read them (words.py decides the rule and the labels;
   // this only puts them in): each
@@ -2363,22 +2433,43 @@
     }
     return names;
   }
+  // Kelvin's own terms in people's words, before the labels (words.PLAIN, sent with them: "held where it is on a stop
+  // (safe_actions)" read as config, Wei F156); a key inside parentheses goes in brackets, never one ( inside another
+  const peoplePlain = () => (S.last && Array.isArray(S.last.plain) ? S.last.plain : []);
   function peopleText(text, seen) {
     const names = peopleNames(), said = seen || new Set();
-    return String(text == null ? "" : text).replace(PEOPLE_KEY, (m, before, k) => {
+    let t = String(text == null ? "" : text);
+    for (const [p, r] of peoplePlain()) { try { t = t.replace(new RegExp(p, "g"), r); } catch (e) { /* as written */ } }
+    return t.replace(PEOPLE_KEY, (m, before, k, at, whole) => {
       const name = Object.prototype.hasOwnProperty.call(names, k) ? names[k] : "";
       if (!name) return m;
       if (said.has(k)) return before + name;
       said.add(k);
-      return before + name + " (" + k + ")";
+      const ahead = whole.slice(0, at + before.length);   // a translated card's （ ） count too (words.depth)
+      const inside = (ahead.match(/[(（]/g) || []).length > (ahead.match(/[)）]/g) || []).length;
+      return before + name + (inside ? " [" + k + "]" : " (" + k + ")");
     }).replace(PEOPLE_ISO, "$1");
   }
-  async function handsOn() {   // at once, also while Kelvin works: it stops that work (no dialog on the stop path)
+  // this browser tab's portal session: where nobody signs in, the tab that locked Hands on the sample unlocks it
+  // without the PIN, and no other (runtime.may_unlock); kept across a reload of the tab, never shared with another
+  const HANDS_PAGE = (() => {
+    const rng = globalThis.crypto && globalThis.crypto.getRandomValues ? globalThis.crypto : null;   // none: a page test
+    const made = () => Array.from(rng ? rng.getRandomValues(new Uint8Array(12))
+      : Array.from({ length: 12 }, () => Math.floor(Math.random() * 256)), (b) => b.toString(16).padStart(2, "0")).join("");
+    try {
+      let id = sessionStorage.getItem("kelvin-hands-page");
+      if (!id) { id = made(); sessionStorage.setItem("kelvin-hands-page", id); }
+      return id;
+    } catch (e) { return made(); }   // no storage: this page alone
+  })();
+  async function handsOn() {   // also while Kelvin works: it stops that work
+    // with a PIN set, who can unlock it is said first (the owner's decision); without one, anyone can: at once
+    if (PROT.confirm && PROT.rule && !(await confirmLock(PROT.rule[0].toUpperCase() + PROT.rule.slice(1) + "."))) return;
     $("hands-on").disabled = true;
     try {
-      const r = await api("/api/hands", { body: { on: true } });
+      const r = await api("/api/hands", { body: { on: true, page: HANDS_PAGE } });
       showHands(r.hands_on);
-      toast("Locked: drives stay at safe until you unlock; " + peopleText(r.lines.join("; ")));
+      toast("Locked: nothing moves away from safe; " + peopleText(r.lines.join("; ")));
     } catch (e) { toast(e.message); }
     finally { $("hands-on").disabled = false; }
     pollState();
@@ -2400,7 +2491,7 @@
     pollState();
   }
   async function unlock() {
-    const v = $("hands-device").value, body = { on: false };
+    const v = $("hands-device").value, body = { on: false, page: HANDS_PAGE };
     if (v !== $("mount-select").value) {
       const [project, device] = v ? JSON.parse(v) : [null, ""];
       Object.assign(body, { project, device: device || "" });
@@ -2702,13 +2793,16 @@
 
   // ------------------------------------------------------------------ approvals
   // a request's points as people read them (peopleText: each setting by its label, its key beside it once per card;
-  // the record and what is approved stay as Kelvin wrote them); one of several lines (code to run or save) as it is
-  // written, scrolling when long. plain: as given (a card in another language keeps its own words)
-  const approvalItems = (items, plain) => {
-    const seen = new Set();
+  // the record and what is approved stay as Kelvin wrote them), in English or in the reader's language (cardlang
+  // keeps keys, and English where it has no translation: Wei read "（safe_actions）" there); one of several lines
+  // (code to run or save) as it is written, scrolling when long. seen: the keys its title said in full. As words.card
+  // has it, title and all (approvalTitle)
+  const approvalItems = (items, seen) => {
+    seen = seen || new Set();
     return (items || []).map((i) => h("li", {}, String(i).includes("\n") ? h("pre", { class: "approval-code" }, i)
-      : plain ? i : peopleText(i, seen)));
+      : peopleText(i, seen)));
   };
+  const approvalTitle = (title, seen) => peopleText(title, seen);   // "while magnet.B ramps": a key in full, first
   // a request's pictures (a pulse generator's timing): an SVG shown as an image, which can't run anything; its lines
   // above say the same numbers
   const approvalFigures = (figs) => (figs || []).map((f) => h("figure", { class: "approval-figure" },
@@ -2716,7 +2810,7 @@
     f.caption ? h("figcaption", { class: "muted small" }, f.caption) : null));
   // auto mode approved this without asking: show what ran and why, like an answered request
   function autoApproval(ev) {
-    const text = h("span", {}, ev.title), list = h("ul", {}, ...approvalItems(ev.items));
+    const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("check"), text);
     const el = h("div", { class: "approval done auto", role: "group", "aria-label": ev.title }, title, list,
       ...approvalFigures(ev.figures),
@@ -2743,8 +2837,9 @@
     }
     const english = { title: ev.title, items: ev.items, where: ev.where };
     const put = (c) => {
-      parts.title.textContent = c.title;
-      parts.list.replaceChildren(...approvalItems(c.items, c !== english));
+      const seen = new Set();
+      parts.title.textContent = approvalTitle(c.title, seen);
+      parts.list.replaceChildren(...approvalItems(c.items, seen));
       if (parts.where && c.where) parts.where.textContent = c.where;
     };
     const words = cardWords() || {};
@@ -2804,7 +2899,11 @@
     const count = h("span", { class: "muted small" });
     const yes = h("button", { class: "btn primary", type: "button" }, cardSay("Approve"));
     const no = h("button", { class: "btn", type: "button" }, cardSay("Decline"));
-    const actions = h("div", { class: "approval-actions" }, yes, no, count);
+    // the person's reason, if they give one: kept with their answer in the lab's record, the ELN and the run's
+    // provenance, and said to whoever asked (Hana's and Prof. Adeyemi's reasons were kept nowhere: 2026-12-23)
+    const why = h("input", { type: "text", class: "approval-reason", maxlength: "500",
+      placeholder: cardSay("Reason (optional)"), "aria-label": "Your reason (optional), kept with your answer" });
+    const actions = h("div", { class: "approval-actions" }, why, yes, no, count);
     // Fix it: what the card found that a person can fix from it ("Switch on smu Output first"). The card is declined,
     // saying so, and the fix is the person's own set through the gate (a card of its own where it drives harder);
     // then the run is asked for again, with the lab as it is then (runtime.answer_with_fix). Jordan declined, found
@@ -2815,7 +2914,8 @@
       return b;
     });
     const fixRow = fixes.length ? h("div", { class: "approval-fixes" }, h("span", { class: "muted small" }, "Fix it:"), ...fixes) : null;
-    const text = h("span", {}, ev.title), where = whereTag(ev.where), list = h("ul", {}, ...approvalItems(ev.items));
+    const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), where = whereTag(ev.where);
+    const list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("hand"), text, where);
     const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, list,
       ...approvalFigures(ev.figures), lessonsOf(ev), fixRow, actions);
@@ -2853,8 +2953,10 @@
       card.choice = false;
       yes.disabled = no.disabled = true;
       for (const b of fixes) b.disabled = true;
+      // a decline too: the reason in the card's box goes with it, as with Decline (it was dropped: review of 0.3.63)
+      const reason = why.value.trim();
       try {
-        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: { fix: i } });
+        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: reason ? { fix: i, reason } : { fix: i } });
         card.close("Declined to fix it first", false);
         answeredHere(ev.id);
         toast(peopleText(label) + ": asked now, as its own change (a card if it needs your yes). Then run it again.");
@@ -2869,8 +2971,9 @@
     async function answer(approve) {
       card.choice = approve;  // the server's "closed" notice can arrive before this request returns
       yes.disabled = no.disabled = true;
+      const reason = why.value.trim();
       try {
-        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: { approve } });
+        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: reason ? { approve, reason } : { approve } });
         card.close(approve ? "Approved" : "Declined", approve);
         answeredHere(ev.id);
       } catch (e) {
@@ -5223,10 +5326,13 @@
   }
   function kv(item) {
     let title = item.safe !== undefined ? "Safe value: " + item.safe : null;
-    if (item.armed) title = "Set, but not reaching the sample while " + item.switch + " is off. Safe value: " + item.safe;
+    // the drive's standing as lab_status, Bring to safe and the reports say it (gate.standing_in): "not applied" in
+    // words, where "armed" was read as on (Jordan, 2026-12-23); a rate or a current limit is never away from safe
+    if (item.armed) title = "Set away from safe, but not applied: it doesn't reach the sample while " + item.switch + " is off. Safe value: " + item.safe;
+    else if (item.pace) title = "How the drive is applied (its rate, range or current limit), not where it is: never counted away from safe";
     return h("div", { class: "kv" + (item.away ? " away" : "") + (item.armed ? " armed" : "") + (item.error ? " err" : ""), title },
       h("span", { class: "k" }, item.label),
-      h("span", { class: "v" }, item.armed ? h("span", { class: "tag-armed" }, "armed") : null, item.value));
+      h("span", { class: "v" }, item.armed ? h("span", { class: "tag-armed" }, "not applied") : null, item.value));
   }
   // an instrument's headline reading (its value and unit) and its row's tip, which repeats it: the part of a row that
   // moves at every poll, written in place (renderInstruments)
@@ -5235,7 +5341,9 @@
     const [hv, hu] = head ? splitValue(head.value) : ["", ""];
     const state = inst.state === "unavailable" ? "not connected" : inst.enabled === false ? "disconnected from Kelvin"
       : inst.state === "error" ? "not responding" : inst.state === "active" ? inst.active + " away from safe" : "safe";
-    return { hv, hu, tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
+    // the headline says what it is: a laser's row led with "1.455 uW" while its emission was off, its label only in
+    // the tooltip, so it read as the laser's own power (Jordan, F271, Q018)
+    return { hv, hu, hl: head ? head.label : "", tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
   }
   // everything else a row draws: it is drawn again only when this changes, so a press on it is not lost to a redraw
   function rowSig(inst) {
@@ -5247,7 +5355,7 @@
   }
   function instrumentRow(inst) {
     const open = OPEN.has(inst.name);
-    const { hv, hu, tip } = instHead(inst);
+    const { hv, hu, hl, tip } = instHead(inst);
     const off = inst.enabled === false;
     const missing = inst.state === "unavailable";   // could not be connected (its package, the instrument itself)
     const chev = icon("chev"); chev.classList.add("chev");
@@ -5259,7 +5367,7 @@
       h("span", { class: "inst-icon" }, icon(ICONS[inst.kind] ? inst.kind : "instrument")),
       h("span", { class: "inst-id" }, inst.name),
       h("span", { class: "inst-model" }, inst.model),
-      h("span", { class: "inst-headline" }, hv, hu ? h("span", { class: "hu" }, hu) : null),
+      h("span", { class: "inst-headline" }, hl && hv ? h("span", { class: "hl" }, hl + " ") : null, hv, hu ? h("span", { class: "hu" }, hu) : null),
       count, chev);
     row.addEventListener("click", () => {
       if (open) OPEN.delete(inst.name); else { OPEN.add(inst.name); FRESH.add(inst.name); pollState(); }
@@ -5378,7 +5486,14 @@
     sw.setAttribute("aria-checked", String(on));
     sw.setAttribute("aria-busy", "true");
     try {
-      const r = await api("/api/instruments/" + encodeURIComponent(name) + "/switch", { body: { on } });
+      const path = "/api/instruments/" + encodeURIComponent(name) + "/switch";
+      let r;
+      try { r = await api(path, { body: { on } }); }
+      catch (e) {   // off asks first: it disconnects Kelvin, not the power, and a lab watch may act on it (Jordan, F021)
+        if (!(e.data && e.data.confirm)) throw e;
+        if (!(await confirmDialog([e.message], "Disconnect"))) { PANEL.switching.delete(name); renderInstruments(); return; }
+        r = await api(path, { body: { on, confirm: true } });
+      }
       PANEL.instruments = r.instruments;
       PANEL.switchedAt.set(name, Date.now());
     } catch (e) {
@@ -5659,7 +5774,11 @@
     });
     part("the queue", () => { queueFromState(s.queue); });
     part("the mounted device", () => { showMounted(s.mounted); });
-    part("hands on the sample", () => { showHands(s.hands_on); showRestore(s.restore_offer); });
+    part("hands on the sample", () => {
+      PROT.rule = s.hands_rule || "";   // who may unlock (runtime.unlock_said), said before locking and while locked
+      PROT.confirm = !!s.hands_confirm;
+      showHands(s.hands_on); showRestore(s.restore_offer);
+    });
     PROT.busy = s.busy;
     S.last = s;
     part("the panes", () => { emit("state", s); });
@@ -5690,11 +5809,14 @@
     return (a.count > 1 ? a.count + " times, last " + hhmm(a.last) : hhmm(a.raised))
       + (a.cleared ? " · cleared " + hhmm(a.cleared) + (a.cleared_text ? ": " + a.cleared_text : "") : "");
   }
-  function gotIt(a) {   // an alarm's Got it: a person has seen it (it ends when it clears)
-    const ok = h("button", { class: "btn small", type: "button", "data-k": "ok" }, "Got it");
+  function gotIt(a, checked) {   // an alarm's Got it: a person has seen it (it ends when it clears); checked: a guard's
+    // trip whose device they checked too, which auto mode waits for (auto_after_trip: checked)
+    const ok = checked ? h("button", { class: "btn small", type: "button", "data-k": "checked",
+      title: "Got it, and the device was checked: auto mode may drive it again" }, "Device checked")
+      : h("button", { class: "btn small", type: "button", "data-k": "ok" }, "Got it");
     ok.addEventListener("click", async () => {
       ok.disabled = true;   // one Got it per click: a double click once sent three
-      try { await api("/api/alarms/" + a.id + "/ack", { body: {} }); }
+      try { await api("/api/alarms/" + a.id + "/ack", { body: checked ? { checked: true } : {} }); }
       catch (e) {   // not taken (no connection, Kelvin busy): said, and pressed again; it stayed disabled for good, as its
         // row is drawn again only when the alarms change. One already gone (404) goes with the next poll
         if (e.status !== 404) {
@@ -5741,7 +5863,8 @@
     S.alertsShown = sig;
     const rows = first ? [h("div", { class: "alert" + (first.cleared ? " cleared" : "") }, icon("warn"), h("div", { class: "alert-body" },
       h("b", {}, first.text), first.actions.length ? h("span", {}, "Kelvin " + first.actions.join("; ")) : null,
-      h("span", { class: "alert-when" }, alarmWhen(first))), first.bus && !first.cleared ? clearBus(first) : null, gotIt(first))] : [];
+      h("span", { class: "alert-when" }, alarmWhen(first))), first.bus && !first.cleared ? clearBus(first) : null, gotIt(first),
+      first.check ? gotIt(first, true) : null)] : [];   // a trip nobody has said the device was checked after: Device checked
     if (more > 0) {
       const b = h("button", { class: "alert alert-more", type: "button", "data-k": "more", title: "Lab → Watches lists every alarm" }, icon("warn"),
         h("span", { class: "alert-body" }, h("b", {}, more + (more === 1 ? " more alarm" : " more alarms"))), icon("chev"));
@@ -5767,7 +5890,7 @@
     keepPlace($("alarm-history-list"), () => $("alarm-history-list").replaceChildren(...alarms.map((a) => h("li", {},
       h("div", {}, h("b", {}, a.text), h("span", {}, alarmWhen(a) + " · " + (a.acknowledged ? "Got it: " + (a.acknowledged_by || "a person")
         + (a.acknowledged_at ? " " + hhmm(a.acknowledged_at) : "") : "nobody has said Got it yet"))),
-      a.acknowledged ? null : gotIt(a)))));
+      a.acknowledged ? null : gotIt(a), a.check ? gotIt(a, true) : null))));
   }
   function notifySystem(notices) {
     if (!notices || !notices.length) return;
@@ -5776,8 +5899,8 @@
     for (const n of notices) {
       if (n.id <= S.noticeSeen) continue;
       const wanted = n.kind === "alarm" || document.hidden;
-      if (wanted && "Notification" in window && Notification.permission === "granted") {
-        try { new Notification(n.title, { body: n.text, tag: "kelvin-" + n.id }); } catch (e) { /* not supported here */ }
+      if (wanted && "Notification" in window && Notification.permission === "granted") {   // in people's words
+        try { new Notification(peopleText(n.title), { body: peopleText(n.text), tag: "kelvin-" + n.id }); } catch (e) { /* not supported here */ }
       }
     }
     S.noticeSeen = newest;
@@ -5807,7 +5930,16 @@
         sel.replaceChildren(...keys.map((k) => new Option(k, k)));
         if (keys.includes(keep)) sel.value = keep;
       }
+      watchUnit(status);
     }
+  }
+  // the thresholds' unit beside them, as the chosen reading has it: "1" went in as 1 V on a lock-in (Jordan, F266)
+  function watchUnit(status) {
+    const [inst, name] = String($("watch-key").value || "").split(".");
+    const row = ((status || (S.last && S.last.status) || {})[inst] || []).find((p) => p.name === name);
+    const unit = row && row.unit ? row.unit : "";
+    $("watch-above").placeholder = "above" + (unit ? " (" + unit + ")" : "");
+    $("watch-below").placeholder = "below" + (unit ? " (" + unit + ")" : "");
   }
   function watchRows(watches) {
     return (watches.length ? watches.map((w) => {
@@ -5816,7 +5948,10 @@
       return h("li", { class: "watch" + (w.alarm ? " alarm" : ""), title: w.paused ? "Paused: its instrument is disconnected from Kelvin, so nothing is read" : null },
         h("span", { class: "dot" + (w.alarm ? " bad" : w.paused ? "" : " on") }),
         h("span", { class: "watch-rule" }, w.rule, w.paused ? h("span", { class: "watch-then" }, " (paused: instrument off)")
-          : w.then.length ? h("span", { class: "watch-then" }, " → " + w.then.join(", ")) : null),
+          : w.then.length ? h("span", { class: "watch-then" }, " → " + w.then.join(", ")) : null,
+          // its action's instrument disconnected from Kelvin: it can't act, said rather than shown as active
+          (w.cannot_act || []).length ? h("span", { class: "watch-then bad" }, " (can't act: " + w.cannot_act.join(", ")
+            + " disconnected from Kelvin)") : null),
         h("span", { class: "watch-src" }, w.source === "agent" ? "Kelvin" : ""), remove);
     }) : [h("li", { class: "inst-empty" }, "None")]);
   }
@@ -5825,10 +5960,10 @@
     const body = { key: $("watch-key").value, above: $("watch-above").value, below: $("watch-below").value, for_s: $("watch-for").value,
       lab_wide: !$("watch-sample").checked };
     try {
-      await api("/api/watches", { body });
+      const r = await api("/api/watches", { body });
       $("watch-form").reset();
       partForm("watch-form", false);
-      toast("Watching " + body.key + ".");
+      toast(r.said || "Watching " + body.key + ".");   // its rule with its unit, the reading now, and a doubt
       pollState();
     } catch (err) { toast(err.message); }
   }
@@ -6290,7 +6425,8 @@
     const st = Q_ACTIVE.has(i.status) ? h("span", { class: "spinner" }) : i.status === "done" ? icon("check")
       : ["failed", "stopped"].includes(i.status) ? icon("warn") : h("span", { class: "muted" }, "·");
     const sub = [h("span", { class: "q-status" }, Q_STATUS[i.status] || i.status)];
-    if (i.then_pause && i.status === "waiting") sub.push(h("span", { title: "The queue pauses after this item" }, "then pauses "));
+    if (i.stops_after && i.status === "waiting")   // a Run's stop too (scanqueue.stop_mark), not only a Pause after
+      sub.push(h("span", { title: i.stops_after }, i.then_pause ? "then pauses " : "runs on its own "));
     if (i.note) sub.push(h("span", {}, i.note + " "));
     if (i.message) sub.push(h("span", {}, "— " + i.message));
     const on = QUEUE.sel === i.id;
@@ -7215,11 +7351,13 @@
   // person's), its menus as the lab is now
   async function edRenamed(from, to) {
     if (!ED.parts) return;
-    const token = new RegExp("(?<![\\w.:/\\\\-])" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\.(?=[A-Za-z_])", "g");
+    // what goes before the name is matched and put back, not looked behind at: a lookbehind is a syntax error in
+    // Safari before 16.4, here as soon as a rename comes (0.3.62's follow-up, L20)
+    const token = new RegExp("(^|[^\\w.:/\\\\-])" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\.(?=[A-Za-z_])", "g");
     const dirty = edDirty(), was = Array.isArray(ED.parts.loops) ? ED.parts.loops : [];
-    ED.parts = JSON.parse(JSON.stringify(ED.parts).replace(token, to + "."));
+    ED.parts = JSON.parse(JSON.stringify(ED.parts).replace(token, "$1" + to + "."));
     (ED.parts.loops || []).forEach((loop, i) => { if (ED.vars.has(was[i])) ED.vars.add(loop); });   // still a variable
-    ED.base = dirty ? ED.base.replace(token, to + ".") : JSON.stringify(ED.parts);
+    ED.base = dirty ? ED.base.replace(token, "$1" + to + ".") : JSON.stringify(ED.parts);
     edRedraw();   // at once: what is typed from now on goes into the scan as it is now
     try {
       edInstruments((await api("/api/library", { body: { op: "parts", id: null } })).lab || {});
@@ -7252,16 +7390,36 @@
   const edShow = (v) => (v == null ? "" : v === true ? "on" : v === false ? "off" : String(v));
   const edList = (s) => String(s).split(",").map((t) => t.trim()).filter((t) => t !== "").map(edParse);
   const edNum = (v) => typeof v === "number" && isFinite(v);
+  // values typed with their unit or without, in one unit: their numbers and that unit ("1 V" and 0 → [1, 0], "V");
+  // null where one isn't a number or two units differ (plans.py converts those). Step stayed empty once "to" read
+  // "1 V", where a plain 2 gave it (Jordan, F273, Q019)
+  function edQty(...vs) {
+    let unit = "";
+    const nums = vs.map((v) => {
+      if (edNum(v)) return v;
+      const m = typeof v === "string" ? v.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*([^\d\s.+-][^\s]*)$/i) : null;
+      if (!m || (unit && unit !== m[2])) return null;
+      unit = m[2];
+      return Number(m[1]);
+    });
+    return nums.every((x) => x !== null && isFinite(x)) ? { nums, unit } : null;
+  }
   // a range's points as plans.py counts them: from, from ± step, … and `to` itself
   function rangeCount(a, b, step) {
-    if (!edNum(a) || !edNum(b) || !edNum(step) || step === 0) return null;
+    const q = edQty(a, b, step);
+    if (!q || q.nums[2] === 0) return null;
+    [a, b, step] = q.nums;
     const n = Math.floor(Math.abs(b - a) / Math.abs(step) + 1e-9);
     if (n >= 1e6) return null;
     const last = a + (b >= a ? 1 : -1) * Math.abs(step) * n;
     return n + 1 + (Math.abs(last - b) <= Math.max(1e-9 * Math.max(Math.abs(last), Math.abs(b)), 1e-12) ? 0 : 1);
   }
-  const rangeStep = (loop) => (edNum(loop.from) && edNum(loop.to) && Number.isInteger(loop.points) && loop.points > 1
-    ? Number((Math.abs(loop.to - loop.from) / (loop.points - 1)).toPrecision(6)) : null);
+  const rangeStep = (loop) => {   // in the unit "to" or "from" was typed in, where one was
+    const q = edQty(loop.from, loop.to);
+    if (!q || !Number.isInteger(loop.points) || loop.points < 2) return null;
+    const step = Number((Math.abs(q.nums[1] - q.nums[0]) / (loop.points - 1)).toPrecision(6));
+    return q.unit ? step + " " + q.unit : step;
+  };
   function loopCount(loop) {   // points along a loop, there and back counted; a ramp's: the check's estimate
     let n = null;
     if (loop.mode === "range") n = loop.by === "points" ? (Number.isInteger(loop.points) ? loop.points : null) : rangeCount(loop.from, loop.to, loop.step);
@@ -7427,9 +7585,11 @@
       const list = edParams(v, what), i = ED.insts.get(v) || {};
       // what a scan records from it, at first: a camera's frame or a spectrometer's spectrum (its headline is its
       // detector's temperature), else its headline (a lock-in's R), else its first reading; what a loop changes: its
-      // first output
+      // first output that is a level or a set point, not a switch (a cryostat's loop opened on Heater range, not its
+      // Setpoint: Jordan, F273, Q019), else its first output
       const p = list.find((q) => q.param === pname)
         || (what === "read" && /camera|spectrometer/.test(i.kind || "") ? list.find((q) => q.type) : null)
+        || (what === "read" ? null : list.find((q) => q.drive && !q.choices))
         || list.find((q) => (what === "read" ? q.param === i.headline : q.drive))
         || (what === "read" ? list.find((q) => edGroup(q) === "reading") : null) || list[0];
       pick(p ? v + "." + p.param : "", "inst");
@@ -8649,7 +8809,10 @@
     said.textContent = "Importing…";
     try {
       const k = await api("/api/instruments/specialmeasure/runs", { body: { folder: LAB.scripts.folder, runs: [folder] } });
+      // a file a run held already (by its bytes) is said, as an import of it in a chat says it
+      const again = k.imported.filter((f) => f.already);
       said.textContent = [k.imported.length ? k.imported.length + " imported" : "", k.left ? k.left + " already" : "",
+        again.length ? again.length + " of them imported before (" + again.slice(0, 2).map((f) => f.file + ": run " + f.already.join(", ")).join("; ") + ")" : "",
         k.failed.length ? k.failed.length + " not (" + k.failed.slice(0, 2).map((f) => f.file + ": " + f.why).join("; ") + ")" : "",
         k.more ? k.more + " more: Import again" : ""].filter(Boolean).join(" · ") || "nothing new";
     } catch (e) { said.textContent = e.message; }
@@ -9257,6 +9420,8 @@
     pin: () => { openSettings(); settingsPage("instruments"); },
     phone: () => { openSettings(); settingsPage("phone"); },
     data: () => { openSettings(); settingsPage("data"); },
+    sample: () => paneShow("labpanel"),   // a trainee's device: the Lab panel's Sample
+    help: () => openHelp("Your first week as a trainee"),
   };
   function renderChecklist(box, r, onStart) {
     const head = h("div", { class: "check-head" }, h("b", {}, "Getting started: " + r.done + " of " + r.total + " done"));
@@ -9280,6 +9445,7 @@
     const box = $("checklist-box");
     let r;
     try { r = await api("/api/checklist"); } catch (e) { box.hidden = true; return; }
+    if (r.role === "trainee") renderSuggestions(r.role);
     box.hidden = r.hidden || r.done === r.total;
     if (!box.hidden) renderChecklist(box, r, true);
   }
@@ -9312,10 +9478,15 @@
       const r = await api("/api/help?" + query);
       const a = r.answer || (r.text ? { where, text: r.text } : null);
       if (!a) { box.replaceChildren(h("p", { class: "muted small" }, "Nothing in the help about that. Ask Kelvin in a chat.")); return; }
-      const shown = [h("div", { class: "help-passage" }, h("div", { class: "muted small" }, a.where), h("div", { class: "md", html: md(a.text) }))];
-      if (a.short) shown.push(h("p", { class: "muted small" }, "Items of a list or rows of a table marked … are by their first sentence: search an item's words for the whole of it."));
-      const rest = a.rest || [];
-      if (rest.length) shown.push(h("p", { class: "muted small" }, "Cut here. Also in this passage: " + rest.slice(0, 8).join("; ") + (rest.length > 8 ? "; …" : "") + ". Search their words for them."));
+      // a long passage's line that answers first (guide._line), then the passage; a two-part question's other half
+      const shown = a.line ? [h("div", { class: "help-line md", html: md(a.line) })] : [];
+      for (const [k, one] of [a, ...(a.also || [])].entries()) {
+        if (k) shown.push(h("p", { class: "muted small" }, "And the other side of the question:"));
+        shown.push(h("div", { class: "help-passage" }, h("div", { class: "muted small" }, one.where), h("div", { class: "md", html: md(one.text) })));
+        if (one.short) shown.push(h("p", { class: "muted small" }, "Items of a list or rows of a table marked … are by their first sentence: search an item's words for the whole of it."));
+        const rest = one.rest || [];
+        if (rest.length) shown.push(h("p", { class: "muted small" }, "Cut here. Also in this passage: " + rest.slice(0, 8).join("; ") + (rest.length > 8 ? "; …" : "") + ". Search their words for them."));
+      }
       const more = r.see_also || [];
       if (more.length) shown.push(h("div", { class: "help-more" }, h("span", { class: "muted small" }, "See also"), ...more.map((p) => {
         const b = h("button", { class: "link soft", type: "button", title: p.where }, p.title);
@@ -10763,12 +10934,25 @@
     $("an-again").addEventListener("click", () => { if (ANA.run) analyzeRun(ANA.run, true); });
   }
 
+  // the start screen's starters: each a message for Kelvin, and where the portal answers it itself while no model is
+  // set ("Check the lab" with no model opened Settings → Models, not the Lab panel: Jordan, F269). A trainee's are a
+  // trainee's: setting up the instruments is the owner's (the role comes with the checklist: labops.checklist)
   const SUGGESTIONS = [
-    ["Check the lab", "What is on, and is anything away from safe?"],
-    ["Set up my instruments", "Find the instruments connected to this computer and set them up."],
+    ["Check the lab", "What is on, and is anything away from safe?", () => paneShow("labpanel")],
+    ["Set up my instruments", "Find the instruments connected to this computer and set them up.", () => openLabSetup()],
     ["Plan an experiment", "Help me plan an experiment: ask me what I want to find out, then propose a plan."],
-    ["Look at my data", "Plot my latest run and tell me what you see."],
+    ["Look at my data", "Plot my latest run and tell me what you see.", () => paneShow("runpane")],
   ];
+  const TRAINEE_SUGGESTIONS = [SUGGESTIONS[0],
+    ["What may I do here?", "I am a trainee in this lab: what may I do on my own, and who confirms my yes?",
+      () => openHelp("Your first week as a trainee")], SUGGESTIONS[2], SUGGESTIONS[3]];
+  function renderSuggestions(role) {
+    $("suggestions").replaceChildren(...(role === "trainee" ? TRAINEE_SUGGESTIONS : SUGGESTIONS).map(([title, text, here]) => {
+      const b = h("button", { class: "suggestion", type: "button", title: text }, h("b", {}, title));
+      b.addEventListener("click", () => (here && !$("model").value ? here() : sendMessage(text)));
+      return b;
+    }));
+  }
 
   // ------------------------------------------------------------------ start
   // ------------------------------------------------------------------ Chat | Home, and the parts kept apart
@@ -11011,7 +11195,7 @@
   }
   // what the parts kept apart may use: the page's helpers, its state, and the panels and dialogs they open
   window.Kelvin = {
-    $, h, api, icon, md, toast, fmt, store, S, MARK,
+    $, h, api, icon, md, toast, fmt, store, S, MARK, peopleText,
     setMode, ask, sendMessage, newChat, openChat, pollState,
     toggleSeq, toggleRuns, toggleLab, toggleAnalysis, openRun, openRunList, showView, showScan, fitLayout, exitFull, thumb,
     openEditor, openVersions, openLabSetup, openSettings, settingsPage, openCards, refreshModels,
@@ -11074,11 +11258,7 @@
     window.addEventListener("pagehide", () => {   // closing the page also forgets an incognito chat
       if (S.incognito && S.chatId) fetch("/api/chats/" + S.chatId, { method: "DELETE", keepalive: true, headers: { "X-Kelvin-Token": token } });
     });
-    $("suggestions").replaceChildren(...SUGGESTIONS.map(([title, text]) => {
-      const b = h("button", { class: "suggestion", type: "button", title: text }, h("b", {}, title));
-      b.addEventListener("click", () => sendMessage(text));
-      return b;
-    }));
+    renderSuggestions();
     applyModels(boot.models.groups, boot.default_model, boot.auto_model, boot.models.hub);
     initPanes();
     initMode();
@@ -11242,6 +11422,7 @@
     $("make-report").addEventListener("click", makeReport);
     $("watch-add-toggle").addEventListener("click", () => partForm("watch-form", $("watch-form").hidden));
     $("watch-form").addEventListener("submit", addWatch);
+    $("watch-key").addEventListener("change", () => watchUnit());
     $("alarm-history-btn").addEventListener("click", (e) => {   // a disclosure: a second press closes it
       const box = $("alarm-history");
       foldOpen(box, e.currentTarget, $("alarm-history-fold"), !box.classList.contains("open"), e);

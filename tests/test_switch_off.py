@@ -155,7 +155,10 @@ def test_the_lab_panel_switch(tmp_path):
     runtime = LabRuntime(lab, WebApprover(timeout=5), tmp_path / "data", demo_envelope(lab))
     client = TestClient(create_app(runtime, settings, ChatStore(tmp_path / "chats"), hosts=["testserver"]))
     h = {"X-Kelvin-Token": settings.access_key}
-    r = client.post("/api/instruments/smu/switch", headers=h, json={"on": False})
+    r = client.post("/api/instruments/smu/switch", headers=h, json={"on": False})   # asked first (0.3.63, F021)
+    assert r.status_code == 409 and r.json()["confirm"] and "not the instrument's power" in r.json()["error"]
+    assert runtime.lab.instruments["smu"].enabled
+    r = client.post("/api/instruments/smu/switch", headers=h, json={"on": False, "confirm": True})
     assert r.status_code == 200 and next(i for i in r.json()["instruments"] if i["name"] == "smu")["state"] == "off"
     assert settings.switched_off("Virtual Lab") == ["smu"] and settings.switched_off("Another lab") == []
     r = runtime.gate.get("smu", "V")   # nothing goes to it, whoever asks

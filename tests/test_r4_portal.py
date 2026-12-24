@@ -97,9 +97,9 @@ def test_the_portal_puts_in_the_labels_words_decides_and_nothing_more(tmp_path):
                 + _scope(code, {"S": "S", "PANEL": "PANEL"}, ["peopleText"])
                 + "console.log(JSON.stringify(%s.map((t) => k.peopleText(t))));" % json.dumps(texts))
     assert out == [words.people(t, LABELS) for t in texts]
-    for use in ('toast("Locked: drives stay at safe until you unlock; " + peopleText(r.lines.join("; ")))',
+    for use in ('toast("Locked: nothing moves away from safe; " + peopleText(r.lines.join("; ")))',
                 "h(\"span\", {}, who + peopleText(m[2]))", '$("ed-msg").textContent = peopleText(edPlain(text));',
-                ": plain ? i : peopleText(i, seen)));"):
+                "\n      : peopleText(i, seen)));"):   # every card, in English or the reader's language
         assert use in JS, use
     assert "asInPanel" not in JS
 
@@ -308,7 +308,9 @@ def test_the_fix_comes_from_the_same_facts_as_the_card_line(tmp_path):
     queue_card = rt.gate.approver.requests[-1]
     assert queue_card.title.startswith("Run the queue") and [f["key"] for f in queue_card.fixes] == ["smu.output"]
     js = _between(JS, "  function makeApproval(ev) {", "  // a card answered in this window")
-    assert '{ body: { fix: i } }' in js and 'card.close("Declined to fix it first", false);' in js
+    # with the card's reason box when it holds one (0.3.63: a Fix it dropped it)
+    assert '{ body: reason ? { fix: i, reason } : { fix: i } }' in js and \
+        'card.close("Declined to fix it first", false);' in js
     assert ".approval-fixes {" in CSS
 
 
@@ -509,8 +511,10 @@ def test_lab_status_leads_with_its_verdict_and_says_only_what_applies(tmp_path):
     lines = rt.lab_status().splitlines()
     assert lines[1].startswith("nothing is away from safe now"), lines[:3]
     assert "a * below marks" not in lines[1]
-    starred = [x for x in lines if re.search(r"\*(,|$| \()", x)]
-    assert starred and any(x.startswith("a * below marks") for x in lines)  # starred here: explained
+    # marked here (0.3.63: a fresh lab stars nothing, as nothing is away; vna.power -30 dBm is "(not applied)"): explained
+    starred = [x for x in lines if (re.search(r"\*(,|$| \()", x) or " (not applied)" in x)
+               and not x.startswith("a * below marks")]
+    assert starred and any(x.startswith("a * below marks") for x in lines)
     assert lines.index(next(x for x in lines if x.startswith("a * below marks"))) < lines.index(starred[0])
     # a program on this computer no instrument uses: only with detail, never in the lab's state
     import sys
@@ -595,7 +599,9 @@ def test_a_computed_settings_refusal_names_the_loop_values_that_caused_it(tmp_pa
     rt = runtime(tmp_path)
     said = rt.run("plan: pp_delay_scan\nsweep:\n  delay: {from: -10 ps, to: 200 ps, step: 2 ps}\nsets:\n"
                   "  stage.position: \"1 + delay/6.67\"\nsettle: 0.3\nmeasure: [lockin.X, lockin.Y]\n")
-    assert said.startswith("refused") and "stage.position -499.3 µm" in said
+    # the value the plan would set, with every digit it holds (0.3.63, W035), and how far its values go
+    assert said.startswith("refused") and "stage.position -499.2504 µm (-0.4992504 mm)" in said, said
+    assert "2 of its values are outside them, the furthest -499.2504 µm" in said, said
     assert "stage.position = 1 + delay/6.67 at delay = -10 ps to -8 ps (2 of the 106 values, every one up to -8 ps); " \
            "delay = -6 ps to 200 ps (104 of the 106 values, every one from -6 ps on) keeps it within its limits" in \
         said, said

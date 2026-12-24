@@ -260,6 +260,7 @@ class _Turn:
     def __init__(self, info: Dict[str, Any]):
         self.info = info
         self.stop = False
+        self.stopped_by = ""   # whose Stop ended it, in words for a card it declines (ChatAgent.stop: stop_by)
         self.stream_task: Optional[asyncio.Future] = None
         self.lanes: List[asyncio.Future] = []
         self.cards: Set[str] = set()   # the approval requests its chat shows now, still open (_Cards)
@@ -270,12 +271,15 @@ class _Turn:
 _TURN: "contextvars.ContextVar[Optional[_Turn]]" = contextvars.ContextVar("kelvin_turn", default=None)   # this task's
 
 
+ENDED = "the chat, which ended"   # who declined a chat's card when no one's Stop ended it (sign-out, quit, its end)
+
+
 def _stopped_turn() -> Optional[str]:
     """The approver's veto (WebApprover.vetoes): a card asked from a chat's turn after a person stopped it is
-    declined before anyone sees it, as nobody is left to act on a yes. The threads a turn's calls run in take its turn
-    with their context (the in-process MCP server runs a chat's call in the chat's own task)."""
+    declined before anyone sees it, as nobody is left to act on a yes, saying whose Stop. The threads a turn's calls
+    run in take its turn with their context (the in-process MCP server runs a chat's call in the chat's own task)."""
     turn = _TURN.get()
-    return "stop button" if turn is not None and turn.stop else None
+    return (turn.stopped_by or ENDED) if turn is not None and turn.stop else None
 
 
 async def _answer(task: "asyncio.Future[TurnResult]", heard: List[float], say: Emit) -> TurnResult:
@@ -499,7 +503,7 @@ DEFERRED = {
                                "inspect_serial", "add_instrument", "change_instrument", "reconnect_instrument",
                                "remove_instrument", "clear_bus", "free_picam_locks",
                                "ask_to_switch_on", "survey_scripts", "survey_labview", "survey_specialmeasure"],
-    "running the lab's own scripts": ["run_script", "check_script", "save_script", "set_live"],
+    "running the lab's own scripts": ["run_script", "check_script", "save_script", "set_live", "add_scripts_folder"],
     "translating LabVIEW into experiments": ["describe_vi", "translate_vi", "save_experiment", "keep_experiment",
                                              "experiments"],
     "writing and trying cards": ["card_guide", "card_text", "draft_card", "check_card", "try_card", "save_card",
@@ -521,6 +525,7 @@ DEFERRED = {
     "packaging runs for a repository or another ELN (RO-Crate)": ["export_crate"],
     "a digest of what the record shows over days": ["digest"],
     "a second copy of the records in another folder (backup)": ["backup_records"],
+    "correcting when an imported run was measured (its date order)": ["redate_import"],
 }
 DEFERRED_NAMES = {n for names in DEFERRED.values() for n in names}
 MAX_FOUND = 10
@@ -872,8 +877,8 @@ class ChatAgent:
         # its complete analyses, by (run, model, chat): (the run as it was then, what the pane was told), latest last
         self._analyzed: Dict[Tuple[str, str, str], Tuple[Any, List[Dict[str, Any]]]] = {}
         vetoes = getattr(runtime.approver, "vetoes", None)
-        if isinstance(vetoes, list) and _stopped_turn not in vetoes:   # a stopped chat asks nobody
-            vetoes.append(_stopped_turn)
+        if isinstance(vetoes, list) and _stopped_turn not in vetoes:   # a stopped chat asks nobody, and its card says
+            vetoes.insert(0, _stopped_turn)   # whose Stop first (its call's cancel would say "the client, which ...")
 
     # ------------------------------------------------------------------ the chats answering now
     # Each chat's turn runs in its own task; _TURN holds that chat's turn there (and in the tasks it starts), so the
@@ -934,6 +939,9 @@ class ChatAgent:
         self.client = await self._exit.enter_async_context(Client(self.mcp_server))
         listed = (await self.client.list_tools()).tools
         self.read_only = {t.name for t in listed if t.annotations is not None and t.annotations.read_only_hint}
+        # those that read the open web, never the lab (the client API leaves them out: web/app.py client_tools)
+        self.open_world = {t.name for t in listed if t.annotations is not None and t.annotations.open_world_hint}
+        self.described = {t.name: {"description": t.description or "", "schema": t.input_schema} for t in listed}
         self.tools = [{"name": t.name, "description": (t.description or "") + (REPORT_SCOPE if t.name == "make_report"
                                                                              else ""), "schema": t.input_schema}
                       for t in listed if t.name not in MCP_ONLY]
@@ -1869,7 +1877,7 @@ class ChatAgent:
         self.turns[chat_id] = _Turn({"chat_id": chat_id, "model": model_key})
         return provider
 
-    def stop(self, chat_id: Optional[str] = None) -> bool:
+    def stop(self, chat_id: Optional[str] = None, by: Optional[str] = None) -> bool:
         """Stop this chat's answer (None: every chat's).
 
         A chat's own Stop: the approval cards it shows are declined at once, as nobody is left to act on a yes (a card
@@ -1879,13 +1887,23 @@ class ChatAgent:
         someone else's (another client's scan, the queue) and goes on: a Stop in a chat that waited for the lab once
         aborted whoever had it. The chat's own readings under way end too (an acquisition, a sweep it waits for:
         LabRuntime.stop_readings), also one that outlived its turn; the other chats' go on. Every chat (None): every
-        open card is declined and the lab's work stops, every reading with it."""
+        open card is declined and the lab's work stops, every reading with it. by: whose Stop, as the record names a
+        person ("human (portal)"), which every card it declines says (LabRuntime.stop_by: "declined by stop button"
+        named nobody, Sam 2026-12-23); None: no one's (a sign-out, Kelvin closing)."""
+        return self.stop_counted(chat_id, by)[0]
+
+    def stop_counted(self, chat_id: Optional[str] = None, by: Optional[str] = None) -> Tuple[bool, int]:
+        """stop, and how many open cards it declined: the portal's Stop hands both on to LabRuntime.stop, whose record
+        counts them (it read "Stop, with nothing going to stop" for a Stop that declined a chat's card)."""
         stop_readings = getattr(self.runtime, "stop_readings", None) if chat_id else None
         ended = stop_readings(chat_id) if stop_readings is not None else 0   # readings are no call a cancel reaches
         turns = [self.turns[chat_id]] if chat_id in self.turns else [] if chat_id else list(self.turns.values())
         if not turns:
-            return bool(ended)
+            return bool(ended), 0
+        stop_by = getattr(self.runtime, "stop_by", None)
+        said = stop_by(by) if by and stop_by is not None else ENDED
         for turn in turns:
+            turn.stopped_by = said   # before its stop shows: a card its call asks next says whose
             turn.stop = True
             if turn.stream_task is not None:
                 turn.stream_task.cancel()
@@ -1894,17 +1912,15 @@ class ChatAgent:
         if chat_id is None:   # the stop count first, then the cards (LabRuntime.stop): none shows after it
             abort = getattr(self.runtime, "abort", None)   # said as what it was (stop_said), never an earlier Stop
             if abort is not None:
-                abort("%s stopped every chat" % (getattr(self.runtime, "user", None) or "a person"))
+                abort("%s stopped every chat" % (getattr(self.runtime, "user", None) or "a person"), declined_by=said)
             else:
                 self.runtime.gate.request_abort()
             decline_all = getattr(self.runtime.approver, "decline_all", None)
-            if decline_all:
-                decline_all("stop button")
-            return True
+            return True, int(decline_all(said) or 0) if decline_all else 0
         decline = getattr(self.runtime.approver, "decline_ids", None)
         if decline is not None and turns[0].cards:
-            decline(list(turns[0].cards), "stop button")
-        return True
+            return True, int(decline(list(turns[0].cards), said) or 0)
+        return True, 0
 
     def _open_requests(self) -> Optional[Set[str]]:
         """The approval requests that still wait for a person, by id (None: an approver that keeps no list)."""
@@ -2758,7 +2774,7 @@ class ChatAgent:
                 asked.append(requests.get_nowait()["id"])
             decline = getattr(self.runtime.approver, "decline_ids", None)
             if decline is not None and asked:
-                decline(asked, "stop button" if self._stop else "the chat, which ended")
+                decline(asked, _stopped_turn() or ENDED)   # whose Stop, when one ended it
             raise
         finally:
             if getter is not None and not getter.done():

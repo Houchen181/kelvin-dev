@@ -135,7 +135,9 @@ def test_hands_on_the_sample_holds_every_drive_at_safe(tmp_path):
     assert smu.read("V") == 0 and smu.read("output") is False
     assert ("kept as they are (the sample's surroundings and meters: Hands on the sample changes no temperature or "
             "field): tc, magnet, counter") in lines
-    assert "held where they are, nothing on them moves until you unlock: stage" in lines   # it may carry the sample
+    # it may carry the sample; who unlocks it, said (0.3.63: "until you unlock" read as anyone, F034)
+    assert "held where they are, nothing on them moves until anyone unlocks it in the Lab panel (no lab owner's PIN " \
+        "is set): stage" in lines
     assert tc.read("setpoint") == setpoint
     r = rt.gate.set("smu", "V", 1)
     assert not r.ok and "hands on the sample" in r.message

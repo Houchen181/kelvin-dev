@@ -177,6 +177,17 @@ def _np() -> Any:
     return numpy
 
 
+def _follows(rows: List[Dict[str, Any]], setting: str, reading: str) -> bool:
+    """A read-back that followed its set point across the sweep (to a fifth of the sweep's range at every point), so
+    its values are where the points were taken: one that never got there is the set point's tracking's to tell."""
+    from .analysis import _number
+    pairs = [(float(r[setting]), float(r[reading])) for r in rows if _number(r.get(setting)) and _number(r.get(reading))]
+    if len(pairs) < 3:
+        return False
+    span = max(p[0] for p in pairs) - min(p[0] for p in pairs)
+    return span > 0 and all(abs(a - b) <= 0.2 * span for a, b in pairs)
+
+
 def _played_sequence(meta: Dict[str, Any], swept: Sequence[Dict[str, Any]]) -> Tuple[str, bool]:
     """(the written sequence the run played, whether its steps use a time the run swept): a sequence whose waits are
     worked out from tau changes its period as tau is swept, so a window's counts follow the period (Erik's xy4: a
@@ -283,6 +294,10 @@ def _infer(ctx: RunContext, measures: List[Dict[str, Any]], meta: Dict[str, Any]
         return "generic", "%s is a time no protocol or sequence says more of" % xk
     if xq == "position" and any("delay" in str(c.get("key", "")).lower() for c in meta.get("_moved") or []):
         return "pump_probe", "%s moves a delay line" % xk
+    rates = [m for m in signals if str(m.get("unit") or "").replace(" ", "") in ("counts/s", "cps", "Hz/s") or
+             (str(m.get("unit") or "").endswith("/s") and "count" in str(m.get("unit") or ""))]
+    if xq == "power" and xu not in ("dBm", "dB") and rates:
+        return "saturation", "%s is a light's power and %s a count rate" % (xk, rates[0]["key"])
     # transport: the sample read as a voltage, a current or a resistance (a photoluminescence against temperature is
     # no R(T), and a photodiode against a piezo's voltage no gate sweep)
     transport = [m for m in signals if quantity(m.get("unit")) in ("voltage", "current", "resistance")]
@@ -344,6 +359,15 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
     if want and x is not None and _match(want, [x["key"]]) is not None:
         want = ""   # its own x, stated (a file's clock among them: a time series)
     notes: List[str] = []
+    measured = readbacks.get(x["key"]) if x is not None and not told.get("x") and not meta.get("imported") else None
+    if measured and quantity(x.get("unit")) == "temperature" and ctx.outer is None and \
+            any(m["key"] == measured and m.get("kind", "scalar") == "scalar" for m in measures) and \
+            _follows(rows, x["key"], measured):
+        # a temperature set point's sweep is told against the temperature the sample reached, which the run measured
+        # (R(T) is R against T, never against what was asked for: Wei's "R_xx is linear in tc.setpoint"), as a plan's
+        # analysis: {x: tc.T_sample} says
+        want = measured
+        notes.append("told against %s, the temperature %s reached" % (measured, x["key"]))
     if ctx.imported and ctx.outer is None and x is not None and clock(x["key"], x.get("unit")):
         # a file's clock is no sweep: the column it swept (or the one it states) is its x, unless the file says it is
         # a time series (or states its clock as its x)
@@ -467,9 +491,21 @@ def previous_run(runs_dir: Any, run_id: str, axes: Sequence[Dict[str, Any]], mea
     meta = meta or {}
     try:   # (a convenience: never in an analysis' way)
         folder = Path(runs_dir)
-        names = sorted((d.name for d in folder.iterdir() if d.is_dir() and d.name < run_id), reverse=True)
+        names = sorted((d.name for d in folder.iterdir() if d.is_dir() and d.name != run_id and
+                        d.name[:15] <= run_id[:15]), reverse=True)
     except (OSError, TypeError, ValueError):
         return None
+    # runs started in one second are told apart by when each started, never by their plans' names (0.3.62's L02)
+    mine = str(meta.get("started") or "")
+    same = [n for n in names if n[:15] == run_id[:15]]
+    if same:
+        def started(name: str) -> str:
+            try:
+                return str(rundata.load(folder / name, with_rows=False).meta.get("started") or "")
+            except Exception:   # a folder that can't be read now: it is no run before this one
+                return "~"
+        late = {n for n in same if not mine or not started(n) < mine}
+        names = [n for n in names if n not in late]
     want_axes = [a.get("key") for a in axes if a.get("key") != "repeat"]
     want = sorted(m.get("key") for m in measures)
     sweep = _sweep_of(plan_text)

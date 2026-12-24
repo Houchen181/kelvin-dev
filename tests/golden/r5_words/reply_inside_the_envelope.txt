@@ -1,0 +1,1 @@
+lockin Excitation (lockin.amplitude) # V → # mV (inside the project envelope: the ranges this project lets go ahead without asking)

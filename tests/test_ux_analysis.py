@@ -350,16 +350,22 @@ def narrow_vna_sweep(noises, seed=0):
 def test_a_power_sweeps_noisy_rows_are_noise_limited_and_the_next_step_says_average(seed):
     """Priya's res_power_sweep: -40 dBm 'structured: maximum -11.53 dB at 4 GHz; minimum -38.07 dB at 4.002 GHz' (the
     noise's own extremes), the trend over -30…-20 dBm only, and 'next: Nothing changes with vna.power over this range:
-    widen it, or try another parameter.' The low powers are noise-limited: average there. The -40 dBm row's 25 dB
-    line on 1.5 dB of noise is no noise-limited row, though (UX test 2026-12-22, F031): a peak, whose shape no line
-    tried follows or the noise hides, with no width."""
+    widen it, or try another parameter.' The -40 dBm row's 25 dB line on 1.5 dB of noise is no noise-limited row,
+    though (UX test 2026-12-22, F031): a peak, whose shape no line tried follows or the noise hides, with no width.
+    Nor, since 0.3.63, are the 5 dB rows: their 25 dB line stands 20σ out of the trace smoothed, found without a model
+    (a fit on 10^(dB/10) follows the noise's spikes), its centre in the trend with the others' (Priya, round 4)."""
     rows = narrow_vna_sweep([(-80, 5.0), (-60, 5.0), (-40, 1.5), (-30, 0.5), (-20, 0.15)], seed=seed)
     a = analyze_run(rows, POWER, [S21], {"status": "done", "points": 5})
     by = {s["group"].split(" = ")[1]: s for s in a["series"]}
     assert by["-40 dBm"]["kind"] == "peak" and "its shape" in by["-40 dBm"]["summary"], by["-40 dBm"]["summary"]
     assert not any(s["kind"] == "structured" for s in a["series"]), [s["kind"] for s in a["series"]]
+    for p in ("-80 dBm", "-60 dBm"):   # the line is there at 5 dB of noise: found, placed, with no width
+        s = by[p]
+        assert s["kind"] == "peak" and "hides its shape" in s["summary"], s["summary"]
+        c, e, _ = s["params"]["center"]
+        assert abs(c - 4e9) < max(4 * e, 20e3) and not any(r["name"].startswith(("FWHM", "Q")) for r in s["results"])
     (trend,) = a["trends"]
-    assert "noise-limited at -80 dBm, -60 dBm: average more" in trend, trend
+    assert "from vna.power = -80 dBm to -20 dBm" in trend and "noise-limited" not in trend, trend
     assert "widen" not in a["next"] and "Nothing changes" not in a["next"], a["next"]
 
 

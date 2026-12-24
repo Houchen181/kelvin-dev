@@ -734,7 +734,7 @@
     }
   }
   function cardSig(it, i, look) {
-    return JSON.stringify([i, it.status, it.name, it.summary, it.note, it.message, it.then_pause, it.text, it.params,
+    return JSON.stringify([i, it.status, it.name, it.summary, it.note, it.message, it.stops_after, it.text, it.params,
       it.settable, it.notes, it.started, it.wait, it.set, it.problem, look.name, look.kind, look.color, look.entry && look.entry.settable,
       look.entry && look.entry.id, SEQ.edit.has(it.id), SEQ.confirm.has(it.id)]);
   }
@@ -845,13 +845,17 @@
       h("span", { class: "seq-grip", "aria-hidden": "true" }, ico("grip", true)),
       h("span", { class: "seq-num" }, String(i + 1)),
       h("span", { class: "seq-title", title: look.name }, look.name),
-      it.then_pause && !FINISHED.has(it.status)
-        ? h("span", { class: "seq-flag", title: "Pause after", "aria-label": "Pause after" }, ico("hold")) : null,
+      // where a start stops: a person's Pause after, or a Run's (the server's words, scanqueue.stop_mark): a Run's
+      // block once showed no mark, and Start then stopped after it
+      it.stops_after && !FINISHED.has(it.status)
+        ? h("span", { class: "seq-flag", title: it.stops_after, "aria-label": it.then_pause ? "Pause after" : it.stops_after }, ico("hold")) : null,
       chip ? h("span", { class: "chip " + chip[1] }, chip[0]) : null);
-    // the second line: what it runs; a failed block's reason, or a script whose file is gone, in its place
+    // the second line: what it runs; a failed block's reason, or a script whose file is gone, in its place, in
+    // people's words as the page says Kelvin's (peopleText: "(safe_actions: hold)" showed here as written)
     const sub = summaryOf(it, look), what = [sub, it.note].filter(Boolean).join(" · ");
-    const why = it.status === "failed" && it.message ? it.message
-      : it.kind === "script" && it.problem && !FINISHED.has(it.status) ? it.problem : "";
+    const said = (t) => (K && typeof K.peopleText === "function" ? K.peopleText(t) : t);
+    const why = it.status === "failed" && it.message ? said(it.message)
+      : it.kind === "script" && it.problem && !FINISHED.has(it.status) ? said(it.problem) : "";
     const line = why
       ? h("span", { class: "seq-sub seq-err", title: why + (what ? "\n" + what : "") }, firstLine(why))
       : h("span", { class: "seq-sub", title: what || null }, sub, it.note ? h("span", { class: "seq-note" }, (sub ? " · " : "") + it.note) : null);
@@ -934,20 +938,24 @@
   }
 
   // ---------- the running block's progress, in place on every tick: its tint (--seq-p) and how far, in words
-  function etaNow(id, eta) {   // the time left the server last said, counted down since
+  // the time left the server last said, counted down since on the computer's clock; on the lab's own (lab: a simulated
+  // lab's, runtime.lab_time_left), as said: that clock passes as the lab works, and the computer's read "26/122 · 0:00
+  // left" (0.3.62's follow-up, L14)
+  function etaNow(id, eta, lab) {
     if (eta == null || !isFinite(eta)) return null;
+    if (lab) return eta;
     const s = SEQ.seen.get(id);
     if (!s || s.eta !== eta) { SEQ.seen.set(id, { eta, at: Date.now() }); return eta; }
     return Math.max(0, eta - (Date.now() - s.at) / 1000);
   }
   function progressOf(it) {
     const now = Date.now() / 1000, p = it.progress || null, d = parsed(it);
-    let done = p ? p.done : null, total = p ? p.total : null, eta = p ? p.eta_s : null;
+    let done = p ? p.done : null, total = p ? p.total : null, eta = p ? p.eta_s : null, lab = p ? p.lab_eta_s : null;
     if (!p && it.kind === "plan" && SEQ.live && SEQ.live.status === "running") {
-      done = SEQ.live.done; total = SEQ.live.total; eta = SEQ.live.eta_s;
+      done = SEQ.live.done; total = SEQ.live.total; eta = SEQ.live.eta_s; lab = SEQ.live.lab_eta_s;
     }
     if (total) {
-      const left = etaNow(it.id, eta);
+      const left = lab != null ? etaNow(it.id, lab, true) : etaNow(it.id, eta);
       return { frac: (done || 0) / total, text: (done || 0) + "/" + total + (left != null ? " · " + clock(left) + " left" : "") };
     }
     if (it.kind === "step") {
@@ -1052,8 +1060,9 @@
     // Pause after: the one switch (app.css .switch). It turns at once, busy while the server answers. Refused, its why
     // is kept for the block (SEQ.refused) and op draws every block again from the server's state, this switch with it
     // and the why under it; the turn back here is for a block not drawn again yet (the Sequence out of sight, a drag,
-    // a field in it being typed in), which shows the why when it is drawn. A press takes the last why away
-    const sw = h("button", { class: "switch", type: "button", role: "switch", "aria-checked": String(!!it.then_pause),
+    // a field in it being typed in), which shows the why when it is drawn. A press takes the last why away. On while
+    // a start stops after it, a Run's stop too (stops_after): off, the next Start goes on past it
+    const sw = h("button", { class: "switch", type: "button", role: "switch", "aria-checked": String(!!it.stops_after),
                              "aria-label": "Pause after", "data-k": "then-pause" }, h("span", { "aria-hidden": "true" }));
     sw.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1871,9 +1880,10 @@
   // ---------- Save as…: the sequence kept under a name, to Load again (it appends)
   function openSave() {
     const h = K.h;
-    // the name as a file name may have it: what it can't hold becomes a space ("Gate scan, cold": "Gate scan cold")
-    const fit = (s) => String(s || "").replace(/[^A-Za-z0-9 _.-]+/g, " ").replace(/\s+/g, " ").replace(/^[^A-Za-z0-9]+/, "")
-      .slice(0, 61).trim();
+    // the name as a file name may have it (scanqueue.SAVED_NAME): what it can't hold becomes a space ("RT: cold" is
+    // "RT cold"); + , ( ) stay, as a facility's names use them ("RT + MR (2 K, 8 K)")
+    const fit = (s) => String(s || "").replace(/[^A-Za-z0-9 _.,+()-]+/g, " ").replace(/\s+/g, " ")
+      .replace(/^[^A-Za-z0-9(]+/, "").slice(0, 61).trim();
     const name = h("input", { class: "kfield", type: "text", maxlength: "61", spellcheck: "false", autocomplete: "off",
                               value: fit(SEQ.q && SEQ.q.name) || "sequence", "aria-label": "Name" });
     const save = h("button", { class: "btn primary", type: "submit" }, "Save");

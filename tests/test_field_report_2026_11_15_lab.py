@@ -279,7 +279,8 @@ def test_lab_status_says_when_and_by_whom_an_instrument_was_taken_out(tmp_path, 
     rt.lab.remove("qick")
     status = rt.lab_status()
     line = next(l for l in status.split("\n") if l.startswith("qick: "))
-    assert "taken out of the lab config on 20" in line and "by human (portal) (why: tightened the smu)" in line, line
+    # who, by the actor rule (0.3.63): nobody is signed in here, so a person
+    assert "taken out of the lab config on 20" in line and "by a person (portal) (why: tightened the smu)" in line, line
 
 
 def test_validate_plan_answers_beside_a_run_and_sends_nothing(tmp_path):

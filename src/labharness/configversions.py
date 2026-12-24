@@ -420,8 +420,18 @@ def _watch_rule(w: Dict[str, Any]) -> str:
     then = _map(w.get("then"))
     if then:
         parts.append("then " + ", ".join("%s → %s" % (k, v) for k, v in sorted(then.items())))
+    from .runstops import DRIVES, SCOPED, scope
     if w.get("stop_run") is False and then:
         parts.append("without stopping the run")
+    elif then and w.get("stop_run") is not None and scope(w) == SCOPED:   # as the run and its card read it (runstops):
+        # narrowing a watch to the runs that use what it acts on read as an unchanged rule (review of 0.3.63)
+        parts.append("stopping only a run that uses %s" % " or ".join(dict.fromkeys(
+            str(k).split(".")[0] for k in sorted(then))))
+    elif scope(w) == DRIVES:   # drives, or instruments by name (runstops.drives_scope)
+        named = w["stop_run"]
+        named = named if isinstance(named, (list, tuple)) else [named]
+        parts.append("stopping only a run that drives %s" % (
+            "what it switches off" if str(named[0]).strip().lower() == DRIVES else " or ".join(map(str, named))))
     return " ".join(parts)
 
 
@@ -544,15 +554,27 @@ def lab_changes(old_text: Optional[str], new_text: Optional[str], unit_of: UnitO
     if fa != fb and fa is not None and fb is not None:
         out.append(_change("auto mode covers %.0f%% → %.0f%% of the way from safe to each limit" % (100 * fa, 100 * fb),
                            fb > fa))
-    ta, tb = str(old.get("auto_after_trip") or "acknowledged"), str(new.get("auto_after_trip") or "acknowledged")
+    ta, tb = str(old.get("auto_after_trip") or "checked"), str(new.get("auto_after_trip") or "checked")
     if ta != tb:   # labconfig.AUTO_AFTER_TRIP: "never" keeps auto mode off a tripped drive for the sample's stay
+        said = {"never": "never (until another sample)", "acknowledged": "once a person says Got it",
+                "checked": "once a person says the device was checked"}
+        strict = ("acknowledged", "checked", "never")   # each keeps auto mode off longer than the one before
         out.append(_change("after a guard's trip, auto mode covers the drive again %s → %s" % (
-            "never (until another sample)" if ta == "never" else "once a person says Got it",
-            "never (until another sample)" if tb == "never" else "once a person says Got it"), ta == "never"))
+            said.get(ta, ta), said.get(tb, tb)), ta in strict and tb in strict and strict.index(tb) < strict.index(ta)))
     if old.get("observe_only") is True and not observe:
         out.append(_change("observe_only taken out: the instruments Kelvin set up count as reviewed", True))
     elif observe and old.get("observe_only") is not True:
         out.append(_change("observe_only: every instrument counts as added by Kelvin (each output change asks)"))
+    # who may lift Hands on the sample and who may open the Terminal (labconfig.HANDS_UNLOCK, TERMINAL)
+    ha, hb = str(old.get("hands_unlock") or "locker"), str(new.get("hands_unlock") or "locker")
+    if ha != hb:
+        out.append(_change("Hands on the sample unlocks %s" % ("by whoever locked it, or with the owner's PIN"
+                                                               if hb == "locker" else "only with the owner's PIN"),
+                           hb == "locker"))
+    xa, xb = str(old.get("terminal") or "operators"), str(new.get("terminal") or "operators")
+    if xa != xb:
+        out.append(_change("the portal's Terminal is %s" % ("everyone's, trainees too" if xb == "everyone" else
+                                                            "for operators and the owner"), xb == "everyone"))
     if not out and old_text is not None and old_text != new_text:
         out.append(_change("only comments or layout changed"))
     return out

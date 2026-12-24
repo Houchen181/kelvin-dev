@@ -49,6 +49,18 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="milliseconds")
 
 
+# a person in a record's by, as Kelvin writes it: "human", "human (portal)", "human (phone Pixel 7)", "queue (started by
+# human (portal))"; never a plan's or a script's own name
+_PERSON = re.compile(r"(?<![\w.:/-])human(?![\w.:/-])")
+
+
+def by_person(by: Any) -> bool:
+    """Whether a record's by names a person's act (agent/approval.actor_text says it in words): what the record keeps
+    with the signed-in person's account (EventLog.write)."""
+    text = str(by or "")
+    return not text.startswith(("plan:", "script:", "abort:")) and _PERSON.search(text) is not None
+
+
 def plan_text(plan: Dict[str, Any]) -> str:
     """A run's plan as its record keeps it (run.h5 /plan): the same plan always gives the same text."""
     return yaml.safe_dump(plan, sort_keys=False, allow_unicode=True)
@@ -377,13 +389,15 @@ class EventLog:
     def __init__(self, path: Any = None, clock: Any = None, shared: Any = None, user: Optional[str] = None,
                  whose: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
                  actor: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
-                 ends: Optional[Callable[[], Optional[Path]]] = None):
+                 ends: Optional[Callable[[], Optional[Path]]] = None,
+                 person: Optional[Callable[[], Optional[str]]] = None):
         self.path = Path(path) if path else None
         self.clock = clock
         self.shared = Path(shared) if shared else None
         self.user = user
         self.whose = whose
         self.actor = actor
+        self.person = person   # the person signed in now (LabRuntime.user), whose acts the record names; None: user
         self.ends = ends   # where the record's end is kept outside it (keep_end), or None: nowhere
         self._memory: List[Dict[str, Any]] = []
         self._seq = 0
@@ -460,6 +474,10 @@ class EventLog:
         except Exception:   # the record never loses an event to its marks
             whose = None
         ai = self.ai_now() if "ai" not in fields else None
+        try:
+            signed = self.person() if self.person is not None else self.user
+        except Exception:   # the record never loses an event to its marks
+            signed = self.user
         with self._lock:
             self._seq += 1
             event: Dict[str, Any] = {"seq": self._seq, "wall": _now(), "type": type_}
@@ -468,6 +486,10 @@ class EventLog:
             for k, v in fields.items():
                 if v is not None:
                     event[k] = _jsonable(v)
+            # a person's act is the signed-in person's, by name: every view says who (Adeyemi's auto mode, mount and
+            # unlock read "a person (portal)" while she was signed in, 2026-12-23)
+            if signed and "account" not in event and by_person(event.get("by")):
+                event["account"] = signed
             if whose and "whose" not in event:
                 event["whose"] = _jsonable(whose)
             if ai:

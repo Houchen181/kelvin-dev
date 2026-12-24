@@ -104,6 +104,7 @@ def test_auto_mode_leaves_a_move_back_past_a_trip_point_to_a_person(lab, make_ga
     gate, approver = make_gate([True, True, True])
     at_20_02 = datetime.now().replace(hour=20, minute=2).timestamp()
     gate._trip_points["smu.V"] = (3.05, "|smu.I| = 10.01 nA > 1 nA", at_20_02)
+    gate.device_checked()   # a person said the device was checked since (auto_after_trip: checked, 0.3.63)
     assert gate.set("smu", "output", True).ok and gate.set("smu", "V", 2).ok
     assert "tripped its guard" not in str(approver.requests[1])
     gate.auto = True
@@ -266,6 +267,8 @@ def test_a_guard_whose_drive_is_dark_does_not_stop_a_run(lab, make_engine):
     plan = dict(PL_VS_T, setup={"tc.heater_range": "high"}, sweep={"tc.setpoint": {"values": [5, 25]}},
                 measure=["tc.T_sample"], after={"tc.setpoint": 2, "tc.heater_range": "off"})
     lab.instrument("laser").write("power", 20)   # set, but its emission stays off
+    # the lab's laser watch scoped to runs that use the laser (0.3.63: the run checks its stop-the-run watches itself)
+    lab.config.watches[0]["stop_run"] = "uses"
     report = engine.run(plan)
     assert report.status == "done", report.message
 
@@ -352,8 +355,10 @@ def test_a_cards_guard_line_names_the_first_point_that_fails_it(lab, make_engine
     engine, gate, approver = make_engine([False])
     assert engine.run(PL_VS_T).status == "declined"
     line = next(i for i in approver.requests[0].items if "laser.power's guard" in i)
-    assert line.startswith("tc.setpoint: at 22.5 K (point 8 of 11, so 7 come before it), laser.power's guard "
-                           "(|tc.T_sample| ≤ 20 K) fails"), line
+    # first on the card (0.3.63), and the 20 K step, at the edge, may set it off already (Sam, W037)
+    assert line.startswith("Foreseen to stop early: tc.setpoint: at 20 K (point 7 of 11, so 6 come before it), where "
+                           "tc.T_sample reads within 50 mK of the edge, or else at 22.5 K (point 8 of 11, so 7 come "
+                           "before it), laser.power's guard (|tc.T_sample| ≤ 20 K) fails"), line
 
 
 # ------------------------------------------------------------------- F094: an on_abort step on a held drive
@@ -388,7 +393,9 @@ def test_a_card_that_opens_a_shutter_says_the_laser_already_on_behind_it(lab, ma
     assert gate.set("laser", "emission", True).ok and gate.set("laser", "power", 2).ok
     assert engine.run(LOOK).status == "declined"
     line = next(i for i in approver.requests[2].items if i.startswith("laser.shutter:"))
-    assert line.endswith("; laser.emission is on, so laser.power 2 mW reaches the sample"), line
+    # with the guard of what passes through it (Sam, F142, 0.3.63)
+    assert "; laser.emission is on, so laser.power 2 mW reaches the sample; laser.power: stops if |tc.T_sample| > " \
+           "20 K" in line, line
 
 
 def test_a_cards_end_says_what_stays_on_as_before_the_run(lab, make_engine):

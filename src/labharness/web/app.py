@@ -105,6 +105,16 @@ HUB_SHARING = True
 WHILE_OPERATING = ("/api/stop", "/api/runs/stop", "/api/safe", "/api/incident", "/api/analysis", "/api/analysis/auto",
                    "/api/analysis/csv", "/api/app/show")
 ACK_WHILE_OPERATING = re.compile(r"^/api/alarms/[^/]+/ack$")
+# the client API (labharness.client): what a person's own Python may ask with the client key, as that person, through
+# the same runtime and gate as the portal's buttons. Never a card's answer, auto mode, the owner's PIN, Hands on the
+# sample, a setting, a limit, an instrument's set-up or the Terminal: those stay a person's in the portal (Q211/Y082)
+CLIENT_PATHS = (("GET", r"^/api/state$"), ("GET", r"^/api/queue$"), ("POST", r"^/api/queue$"),
+                ("GET", r"^/api/runs$"), ("GET", r"^/api/runs/[^/]+$"), ("GET", r"^/api/runs/[^/]+/export$"),
+                ("GET", r"^/api/live$"), ("GET", r"^/api/later/[^/]+$"), ("POST", r"^/api/runs/stop$"),
+                ("POST", r"^/api/stop$"), ("GET", r"^/api/tools$"), ("POST", r"^/api/tools/[^/]+$"))
+# what the client API may do to the queue (POST /api/queue): add, start, Run, pause, keep and load; never an edit of
+# another's item behind the person's back
+CLIENT_QUEUE_OPS = ("add", "start", "run", "pause", "save", "load")
 OPERATING = ("Claude is operating this computer, so everything in Kelvin but Stop, Bring to safe and reading is locked "
              "until it finishes. Press Stop to end it.")
 COLLECTION_EVERY = 12 * 3600   # how often Kelvin looks for a newer instrument collection while it is on
@@ -225,9 +235,11 @@ class Guard:
     def __init__(self, app: Any, token: str, hosts: Iterable[str], remote: Optional[Remote] = None,
                  signed_in: Optional[Callable[[], bool]] = None,
                  paired_with: Optional[Callable[[str], Optional[str]]] = None,
-                 operating: Optional[Callable[[], Optional[str]]] = None):
+                 operating: Optional[Callable[[], Optional[str]]] = None,
+                 client: Optional[Callable[[], str]] = None):
         self.app = app
         self.token = token
+        self.client = client             # the client API's key (Settings.client_key): CLIENT_PATHS only
         self.hosts = set(hosts)
         self.remote = remote
         self.signed_in = signed_in       # with accounts: is someone signed in? (else the API waits for them)
@@ -265,6 +277,9 @@ class Guard:
                     elif not allowed(device["role"], method, path):
                         problem = (403, "A %s device cannot do that. Use the Kelvin computer." % device["role"])
                 scope["kelvin"] = {"role": device["role"] if device else None, "device": device}
+            elif headers.get("x-kelvin-client") and self.client is not None and path.startswith("/api/"):
+                problem = self._client_problem(headers, path, method)   # a person's own Python (labharness.client)
+                scope["kelvin"] = {"role": "client", "device": None}
             else:
                 if headers.get("host") not in self.hosts:
                     problem = (403, "bad host")
@@ -292,20 +307,46 @@ class Guard:
             scope["kelvin"] = {"role": "owner", "device": None}
         await self.app(scope, receive, send)
 
+    def _client_problem(self, headers: Dict[str, str], path: str, method: str) -> Optional[Tuple[Any, ...]]:
+        """A request of the client API (a person's own Python on this computer, labharness.client): on this
+        computer's own address, from a program (no web page's Origin), with the client key, to what CLIENT_PATHS
+        lists (never an approval, auto mode, a PIN, Hands on, a setting, a limit or the Terminal), while someone is
+        signed in. None when it may go ahead."""
+        if headers.get("host") not in self.hosts:
+            return (403, "bad host")
+        if headers.get("origin"):   # a page holding the client key: never a page's to use
+            return (403, "the client key is for a program on this computer, not a web page")
+        if not hmac.compare_digest(headers.get("x-kelvin-client", ""), self.client() or ""):
+            return (401, "wrong client key: labharness.client reads it from Kelvin's settings on this computer")
+        if not any(method == m and re.match(p, path) for m, p in CLIENT_PATHS):
+            return (403, "not part of the client API (%s %s): approvals, auto mode, the owner's PIN, Hands on the "
+                         "sample, settings and limits are a person's, in the portal" % (method, path))
+        if self.signed_in is not None and not self.signed_in():
+            return (401, "Sign in to Kelvin first: the client acts for the person signed in.", {"signin": True})
+        if method not in ("GET", "HEAD") and path not in WHILE_OPERATING and self.operating is not None \
+                and self.operating():
+            return (423, OPERATING)
+        return None
+
 
 def role_of(request: Request) -> str:
     return (request.scope.get("kelvin") or {}).get("role") or "owner"
 
 
 def person(request: Request) -> str:
-    """Who a person's request is from, as the lab's record names them: the Kelvin computer or a phone."""
+    """Who a person's request is from, as the lab's record names them: the Kelvin computer, a phone, or their own
+    Python through the client API."""
     device = (request.scope.get("kelvin") or {}).get("device")
+    if role_of(request) == "client":
+        return "human (python)"
     return "human (phone %s)" % device.get("name") if device else "human (portal)"
 
 
 def channel(request: Request) -> Tuple[str, Optional[str]]:
-    """Where a person's request comes from: ("portal", None) or ("phone", the phone's name)."""
+    """Where a person's request comes from: ("portal", None), ("phone", the phone's name) or ("python", None)."""
     device = (request.scope.get("kelvin") or {}).get("device")
+    if role_of(request) == "client":
+        return ("python", None)
     return ("phone", str(device.get("name") or "")) if device else ("portal", None)
 
 
@@ -489,6 +530,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     team = TeamChat(home)                                 # the lab's team chat, everyone's (teamchat.py)
     runtime.scripts_folders = lambda: settings.lab_scripts or []   # run_script runs only the scripts in them
     runtime.scripts_python = lambda: settings.lab_scripts_python
+    # add_scripts_folder, once a person said yes on its card; each way in checks by one rule, with Kelvin's own folders
+    runtime.keep_scripts_folder = lambda folder: settings.add_lab_scripts(folder, own=runtime.kelvin_folders())
     from .. import envs
     envs.set_home(home)          # the instrument environments Kelvin installs makers' packages into (envs.py)
     envs.cleanup()               # environments removed while their files were in use
@@ -742,7 +785,23 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         if not owner:
             return None
         why = runtime.owner.check(body.get("pin") if isinstance(body, dict) else None) if runtime.owner else None
-        return JSONResponse({"error": why, "pin": True}, status_code=403) if why else None
+        return pin_refused(runtime.owner_refusal(why)) if why else None
+
+    def pin_refused(why: str) -> JSONResponse:
+        """403 for want of the lab owner's PIN: the portal asks for it, naming the owner, and offers to ask them
+        (POST /api/owner/ask). "this needs the lab owner's PIN" named nobody (Jordan, F095)."""
+        return JSONResponse({"error": why, "pin": True, "owner": runtime.owner_said()}, status_code=403)
+
+    async def ask_owner(request: Request) -> Response:
+        """POST {what}: a person asks the lab owner for what needs them (the PIN prompt's Ask button): to the owner
+        wherever they hear of safety changes, and the record. Changes nothing."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        what = str((body or {}).get("what") or "") if isinstance(body, dict) else ""
+        said = await asyncio.to_thread(runtime.ask_owner, what, person(request))
+        return JSONResponse({"ok": True, "message": said})
 
     async def owner_pin(request: Request) -> Response:
         """GET: whether the lab owner's PIN is set. POST {pin, old}: set it, change it, or remove it (pin empty);
@@ -1642,7 +1701,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         now (only while it is switched on: switched off, Kelvin does not go to the network for it)."""
         if request.method == "POST":
             if collection_on() is None:
-                return error(409, "The instrument collection is switched off in Settings.")
+                return error(409, "The instrument collection is switched off in Settings: anyone at this computer "
+                                  "switches it on there (Settings, Instruments; no PIN needed).")
             if str((await request.json()).get("op") or "") != "sync":
                 return error(400, "unknown collection operation")
             await asyncio.to_thread(sync_collection)
@@ -1915,6 +1975,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         body = await request.json()
         k = request.scope.get("kelvin") or {}
         by = "human (phone %s)" % k["device"].get("name") if k.get("device") else "human (portal)"
+        page = str(body.get("page") or "")[:64] or None   # the portal's browser tab: its session, for the unlock
         lines: List[str] = []
         if body.get("restore") is True or body.get("keep") is True:
             # what the last lock set to safe: offered back, never restored by itself. Set them back is a person's own
@@ -1935,14 +1996,18 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                                  name="kelvin-hands-restore").start()
             return JSONResponse({"restoring": offered, "lines": []})
         if body.get("on") is True:   # it only makes the lab safer: never behind other work for a shared thread
-            lines = await own_thread(runtime.hands_on, by)
+            lines = await own_thread(runtime.hands_on, by, page)
         else:
             if role_of(request) == "watch":
                 return error(403, "This phone can lock, not unlock. Unlock on the Kelvin computer.")
+            why = runtime.unlock_refusal(by, body.get("pin"), page)   # before anything changes (a mount), as hands_off
+            if why:
+                return pin_refused(why)
             m = runtime.sample_held()   # unlocking with another sample takes a protected one out, as Mount does
             swap = "device" in body and m.get("protection") and body.get("device") not in (m.get("device"),
                                                                                          m.get("device_name"))
-            refused = needs_owner(body, "Taking out a protected device" if swap else None)   # before anything changes
+            # before anything changes; the unlock's own PIN was asked above (may_unlock: not of whoever locked it)
+            refused = needs_owner(body, "Taking out a protected device") if swap else None
             if refused:
                 return refused
             if "device" in body and role_of(request) == "owner":
@@ -1956,11 +2021,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 except KeyError as e:
                     return error(404, e.args[0])
             try:
-                lines += await own_thread(runtime.hands_off, by, body.get("pin"))
-            except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin)
-                return JSONResponse({"error": str(e), "pin": True}, status_code=403)
+                lines += await own_thread(runtime.hands_off, by, body.get("pin"), page)
+            except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin), the owner named to ask
+                return pin_refused(str(e))
         runtime.save_hands()
-        return JSONResponse({"hands_on": runtime.hands, "lines": lines, "mounted": runtime.mounted_view()})
+        return JSONResponse({"hands_on": runtime.hands_view(), "lines": lines, "mounted": runtime.mounted_view()})
 
     async def summary_view(request: Request) -> Response:
         """PUT {text}: the words that open the project's master report (empty: Kelvin's summary from the data).
@@ -2038,7 +2103,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         choices = [{"project": None, "name": "General", "devices": store.devices(None)}] + \
             [{"project": p["id"], "name": p["name"], "devices": p.get("devices") or []} for p in store.projects()]
         return JSONResponse({"mounted": runtime.mounted_view(), "choices": choices, "caps": caps,
-                             "hands_on": runtime.hands, "watches": ended})
+                             "hands_on": runtime.hands_view(), "watches": ended})
 
     async def reports_tree(request: Request) -> Response:
         return JSONResponse(dict(await asyncio.to_thread(runtime.reports_tree), folder=str(runtime.reports_dir)))
@@ -2785,9 +2850,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         if request.method == "POST":
             body = await request.json()
 
-            def num(name: str) -> Optional[float]:
+            def num(name: str) -> Any:   # a number, or one with its unit ("10 mV"): add_watch reads it in its unit
                 v = body.get(name)
-                return None if v in (None, "") else float(v)
+                return None if v in (None, "") else v if isinstance(v, str) else float(v)
             try:   # it writes the watches and the record: never on the portal's own loop (a data folder may stall)
                 view = await asyncio.to_thread(lambda: runtime.add_watch(
                     str(body.get("key") or ""), num("above"), num("below"), num("for_s") or 0.0,
@@ -2809,9 +2874,15 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         return JSONResponse({"ok": True})
 
     async def alarm_ack(request: Request) -> Response:
-        """A person's Got it, from the portal or a phone: kept with the alarm and in the record, with who and where."""
+        """A person's Got it, from the portal or a phone: kept with the alarm and in the record, with who and where.
+        {"checked": true}: they say the device was checked after a guard's trip, too (auto_after_trip: checked)."""
+        try:
+            body = await request.json()
+        except Exception:   # a Got it with no body, as phones send it
+            body = {}
+        checked = bool(body.get("checked")) if isinstance(body, dict) else False
         ok = await own_thread(runtime.acknowledge_alarm, request.path_params["alarm_id"], person(request),
-                              *channel(request))   # on a thread of its own: never behind the shared threads' polls
+                              *channel(request), checked)   # on a thread of its own: never behind the shared polls
         return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
 
     def lab_memory_now(said: str = "") -> Dict[str, Any]:
@@ -3436,6 +3507,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         try:
             if runtime.operating:
                 raise ShellRefused(OPERATING)
+            refused = runtime.terminal_refusal()   # the lab's roles: not a trainee's, unless the lab config says so
+            if refused:
+                raise ShellRefused(refused)
             folder = await asyncio.to_thread(shell_folder)
             shell = await asyncio.to_thread(shells.open, owner, person(ws), folder,
                                             *size(ws.query_params.get("cols"), ws.query_params.get("rows")),
@@ -3550,7 +3624,13 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         """POST {on}: a person switches an instrument on or off for this lab. Off, Kelvin sends it nothing at all:
         no command, no reading, no health check, no going safe, until a person switches it on again."""
         name = request.path_params["name"]
-        on = (await request.json()).get("on") is True
+        body = await request.json()
+        on = body.get("on") is True
+        if not on and body.get("confirm") is not True and name in runtime.lab.instruments and \
+                name not in runtime.lab.switched_off:
+            # asked first (the owner's decision, 2026-12-23): it disconnects Kelvin, not the instrument's power, and a
+            # lab watch whose action needs it can't act meanwhile (one click took the laser from a watch: Jordan)
+            return JSONResponse({"error": runtime.switch_off_said(name), "confirm": True}, status_code=409)
         try:
             await asyncio.to_thread(runtime.switch_instrument, name, on, "human (portal)")
         except KeyError as e:
@@ -3779,13 +3859,14 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         folders = None
         if Path(folder).expanduser().is_dir():
             try:
-                folders, _ = settings.lab_scripts_with((settings.lab_scripts or []) + [folder])
+                folders, _ = settings.lab_scripts_with((settings.lab_scripts or []) + [folder],
+                                                       own=runtime.kelvin_folders())
             except ValueError as e:
                 return error(400, str(e))
         try:
             found = await asyncio.to_thread(runtime.scripts_found, folders or folder)
             if folders:   # a person's choice, among the folders as they are now (one taken off meanwhile stays off):
-                settings.add_lab_scripts(folder)   # run_script runs the scripts in them from now on
+                settings.add_lab_scripts(folder, own=runtime.kelvin_folders())   # run_script runs them from now on
         except (OSError, ValueError) as e:
             return error(400, str(e))
         return JSONResponse(found)
@@ -3935,8 +4016,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
 
     async def hard_stop(chat_id: str, request: Request) -> None:
         """A typed STOP: this chat's answer and the lab's work, whoever started it, as the Stop for everything."""
-        agent.stop(chat_id)
-        await own_thread(runtime.stop, person(request)[:-1] + ", typed STOP)")
+        by = person(request)[:-1] + ", typed STOP)"
+        stopped, declined = agent.stop_counted(chat_id, by)
+        await own_thread(lambda: runtime.stop(by, ended=stopped, declined_before=declined))
 
     async def turn(request: Request) -> Response:
         chat_id = request.path_params["chat_id"]
@@ -4173,10 +4255,15 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         body = body if isinstance(body, dict) else {}
         chat_id, lab = body.get("chat_id"), bool(body.get("lab"))
         everything = "chat_id" not in body and not lab
-        stopped = agent.stop(None) if everything else agent.stop(str(chat_id)) if chat_id else False
+        by = person(request)   # whose Stop: every card it declines says so (runtime.stop_by)
+        stopped, declined = agent.stop_counted(None, by) if everything else \
+            agent.stop_counted(str(chat_id), by) if chat_id else (False, 0)
         if everything or lab:
             before = queue_now()
-            await own_thread(runtime.stop, person(request))
+            # one Stop, one record: what the chats' part of it ended and declined is counted there too (a Stop that
+            # declined a chat's card was recorded "with nothing going to stop"); a chat's answer it ended counts as work
+            # it stopped, so its card says what is still on (runtime.stop)
+            await own_thread(lambda: runtime.stop(by, ended=bool(stopped), declined_before=declined))
             stopped = True
             tell_later(person_notices.stop_said(before, runtime.queue_started_by), before.get("items"))
             still = await own_thread(runtime.still_after_stop)
@@ -4212,25 +4299,28 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         return error(400, "action is safe or dismiss")
 
     async def approval(request: Request) -> Response:
-        """POST {approve, approver: {name, password}, pin}: a person's answer. With the lab's roles, a trainee's yes
-        takes an operator's or the owner's password, or the owner's PIN (403 {approver: true} asks for them)."""
+        """POST {approve, reason?, approver: {name, password}, pin}: a person's answer, with their reason if they gave
+        one. With the lab's roles, a trainee's yes takes an operator's or the owner's password, or the owner's PIN (403
+        {approver: true} asks for them)."""
         body = await request.json()
         if body.get("approve") and role_of(request) == "watch":
             return error(403, "This phone can watch and decline, not approve. Approve on the Kelvin computer.")
         if body.get("fix") is not None:   # Fix it: the card declined, then the fix as the person's own gated set
             if role_of(request) == "watch":
                 return error(403, "This phone can watch and decline, not change settings. Use the Kelvin computer.")
-            try:
+            try:   # with the reason in the card's box, as a Decline keeps it
                 said = await own_thread(runtime.answer_with_fix, request.path_params["request_id"], body.get("fix"),
-                                        person(request), *channel(request))
+                                        person(request), *channel(request), str(body.get("reason") or ""))
             except ValueError as e:
                 return error(400, str(e))
             return JSONResponse(said, status_code=200 if said.get("ok") else 409)
         try:
             # on a thread of its own (own_thread): a decline only makes the lab safer, and never waits for one of
             # the server's shared threads (every one of them was once held by polls on a stalled data folder)
+            # reason: the person's own why from the card's box, kept with the answer and said to whoever asked
             ok = await own_thread(runtime.answer, request.path_params["request_id"], bool(body.get("approve")),
-                                  person(request), *channel(request), body.get("approver"), body.get("pin"))
+                                  person(request), *channel(request), body.get("approver"), body.get("pin"), "",
+                                  str(body.get("reason") or ""))
         except PermissionError as e:   # a trainee's yes, not confirmed (accounts.LabRoles.vouch)
             return JSONResponse({"error": str(e), "approver": True, "approvers": runtime.roles.approvers(),
                                  "pin_set": bool(runtime.owner and runtime.owner.is_set)}, status_code=403)
@@ -4377,7 +4467,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 return error(400, e.args[0])
         if "add" in body:
             try:
-                folders, said = settings.add_lab_scripts(body["add"])
+                folders, said = settings.add_lab_scripts(body["add"], own=runtime.kelvin_folders())
             except ValueError as e:
                 return error(400, str(e))
             return JSONResponse({"ok": True, "folders": folders, "folded": said})
@@ -4385,7 +4475,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             if not isinstance(body["folders"], list):
                 return error(400, "folders is a list of folders")
             try:
-                folders, said = settings.set_lab_scripts(body["folders"])
+                folders, said = settings.set_lab_scripts(body["folders"], own=runtime.kelvin_folders())
             except ValueError as e:
                 return error(400, str(e))
             return JSONResponse({"ok": True, "folders": folders, "folded": said})
@@ -4394,9 +4484,10 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             settings.set_lab_scripts([])
             return JSONResponse({"ok": True, "now": False, "folders": [], "folded": []})
         try:
-            folders, _ = settings.lab_scripts_with((settings.lab_scripts or []) + [folder])   # refused before a read
+            own = runtime.kelvin_folders()
+            folders, _ = settings.lab_scripts_with((settings.lab_scripts or []) + [folder], own)   # refused before a read
             answer = await asyncio.to_thread(setup.use_scripts, folders)
-            folders, said = settings.add_lab_scripts(folder)
+            folders, said = settings.add_lab_scripts(folder, own)
         except (OSError, ValueError) as e:
             return error(400, str(e))
         return JSONResponse(dict(answer, ok=True, folder=folder, folders=folders, folded=said))
@@ -4412,8 +4503,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 return JSONResponse({"error": str(e), "role": "trainee"}, status_code=403)
             except NoOwnerPin as e:   # none set: said, never a PIN asked for that nothing could match
                 return JSONResponse({"error": str(e), "no_pin": True}, status_code=403)
-            except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin)
-                return JSONResponse({"error": str(e), "pin": True}, status_code=403)
+            except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin), the owner named
+                return pin_refused(str(e))
             except ValueError as e:
                 return error(400, str(e))
         return JSONResponse(runtime.approval_mode())
@@ -4463,12 +4554,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             cols = runtime._columns(rec)
         except (KeyError, OSError, ValueError) as e:
             return error(404, str(e))
-        # its next step as the run stands, the fits kept with it since, as its reports and the chat say it (Kenji's
-        # two fits kept, and the Analysis pane still said 'fit them (fit_run)')
-        analysis = rec.analysis
-        if isinstance(analysis, dict) and analysis.get("next"):
-            from ..reports.result import next_of
-            analysis = dict(analysis, next=await asyncio.to_thread(next_of, runtime._run_dir(run_id), analysis))
+        # its assessment and next step as the run stands, the fits kept and accepted since, as its reports and the chat
+        # say them (Kenji's two fits kept, and the Analysis pane still said 'fit them (fit_run)')
+        analysis = await asyncio.to_thread(runtime.run_analysis, run_id, rec.analysis)
+        from ..analysis import real_time   # a time plan's points at the time each was read, as its fit is drawn
+        rows = real_time(rows, cols["axes"])[0]
         axes = [{"key": a["key"], "unit": a["unit"]} for a in cols["axes"]]
         scalars = [{"key": m["key"], "unit": m["unit"]} for m in cols["measures"] if m["kind"] == "scalar"]
         traces = []
@@ -4566,6 +4656,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         if not isinstance(body, dict):
             return error(400, "send {op, ...}")
         op, by = str(body.get("op") or ""), "human"
+        if role_of(request) == "client":   # a person's own Python (labharness.client): its own ops, said as its own
+            if op not in CLIENT_QUEUE_OPS:
+                return error(403, "the client API changes the queue with %s; the rest is the Sequence's, in the "
+                                  "portal" % ", ".join(CLIENT_QUEUE_OPS))
+            by = person(request)
         item = body.get("item")
         if op == "fields":   # changes nothing, so no one hears of it
             try:   # never on the portal's own loop: the queue's lock may wait on its file (every request with it)
@@ -4628,6 +4723,11 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             ok = not msg.startswith(("not changed", "unknown"))
         elif op == "start":   # its approval card may wait for a person for hours: never a request held open meanwhile
             return await soon(started())
+        elif op == "run":   # {text}: a person's Run of a plan, step or script item, as the Runs panel's (run_now)
+            text = str(body.get("text") or "")
+            if not text.strip():
+                return error(400, "send {op: run, text}: a plan, a step or a script item")
+            return await run_now(runtime.queue_run_now, [text], False, by)
         elif op == "pause":   # {want}: the state the Sequence's Pause showed, "running" (Pause) or "pausing" (Pausing…,
             # whose second press takes the pause back): a queue no longer in it is left as it is, 409 saying why
             want = body.get("want")
@@ -4644,8 +4744,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                 msg, ok = "ok", True
             except ValueError as e:
                 msg, ok = str(e), False
-        elif op == "save":
-            msg = await side_thread(runtime.queue_save, str(body.get("name") or ""))
+        elif op == "save":   # {name, items?}: every item, or those named
+            msg = await side_thread(runtime.queue_save, str(body.get("name") or ""), body.get("items"))
             ok = msg.startswith("saved")
         elif op == "load":
             msg = await side_thread(persons, runtime.queue_load, str(body.get("name") or ""), by)
@@ -4667,6 +4767,43 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         else:
             return error(400, "unknown queue operation %r" % op)
         return await answered(msg, ok)
+
+    def client_tools() -> List[str]:
+        """The lab's tools a person's own Python may call (labharness.client): Kelvin's lookups that change nothing
+        (read-only), read no web page and no text that would steer Kelvin (the lab's files, a script's output), as an
+        agent over MCP calls them. What changes the lab goes through the person's own endpoints (the queue's run, add,
+        start), so it is theirs, with their cards in the portal."""
+        from ..agent.server import STEERING
+        from .agent import MCP_ONLY
+        have = getattr(agent, "read_only", set())
+        return sorted(n for n in have if n not in getattr(agent, "open_world", set()) and n not in STEERING
+                      and n not in MCP_ONLY)
+
+    async def tools_list(request: Request) -> Response:
+        """GET: the tools the client API may call, each {name, description, schema}."""
+        described = getattr(agent, "described", {})
+        return JSONResponse({"tools": [dict({"name": n}, **described.get(n, {})) for n in client_tools()]})
+
+    async def tool_call(request: Request) -> Response:
+        """POST {args}: one of client_tools, as an agent over MCP calls it (the lab's shared work only): {ok, text,
+        images: [base64 PNG]}; 403 for any other tool (one that changes the lab is the queue's run, add or start)."""
+        name = request.path_params["name"]
+        if name not in client_tools():
+            return error(403, "%s isn't one of the client API's tools (GET /api/tools lists them): what changes the "
+                              "lab goes through the queue (run, add, start), with its cards in the portal" % name)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        args = body.get("args") if isinstance(body, dict) else None
+        if args is not None and not isinstance(args, dict):
+            return error(400, "args is a mapping of the tool's arguments")
+        result = await agent._tool(name, args or {}, Viewer())
+        texts = [c.text for c in result.content if getattr(c, "type", "") == "text"]
+        images = [c.data for c in result.content if getattr(c, "type", "") == "image"]
+        failed = bool(result.is_error)
+        return JSONResponse({"ok": not failed, "text": "\n".join(texts), "images": images},
+                            status_code=400 if failed else 200)
 
     ON_THIS_COMPUTER = "Your library and running a run again are on the Kelvin computer."
 
@@ -5144,6 +5281,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         Route("/api/mount", mount_view, methods=["GET", "POST"]),
         Route("/api/protection", protection_view),
         Route("/api/hands", hands_view, methods=["POST"]),
+        Route("/api/owner/ask", ask_owner, methods=["POST"]),
         Route("/api/memory", memory_view),
         Route("/api/memory/notes/{note_id}", memory_note, methods=["DELETE"]),
         Route("/api/know", know_view),
@@ -5224,6 +5362,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         Route("/api/runs/stop", stop_run, methods=["POST"]),
         Route("/api/runs/live", runs_live, methods=["POST"]),
         Route("/api/queue", queue, methods=["GET", "POST"]),
+        Route("/api/tools", tools_list),                                  # the client API's lookups (client.py)
+        Route("/api/tools/{name}", tool_call, methods=["POST"]),
         Route("/api/later/{job}", later_view),
         Route("/api/home", home_view, methods=["GET", "POST"]),
         Route("/api/home/blocks/{block_id}", home_block, methods=["POST", "DELETE"]),
@@ -5278,10 +5418,12 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
 
     relay_app["app"] = app
 
+    settings.client_key   # made now, so a person's own Python finds it in settings.json (labharness.client)
     guard = Guard(app, settings.access_key, hosts, remote,
                   signed_in=None if accounts is None else lambda: session["user"] is not None,
                   paired_with=None if accounts is None else paired_with,
-                  operating=lambda: runtime.operating)
+                  operating=lambda: runtime.operating,
+                  client=lambda: settings.client_key)   # labharness.client: CLIENT_PATHS only
     return guard
 
 

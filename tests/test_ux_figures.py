@@ -130,9 +130,10 @@ def test_repeats_are_a_curve_each_and_a_there_and_back_sweep_its_way_up_and_down
 
 def test_the_runs_one_fit_over_its_repeats_is_dark_in_the_pdf_and_every_repeat_keeps_its_line(rt):
     """Review: in the scan report's PDF the run's one fit, after its last repeat (or its way down), was drawn in that
-    curve's color, that curve lost its line, and the legend said 'fits' for one fit."""
+    curve's color, that curve lost its line, and the legend said 'fits' for one fit. (The way there and back is the
+    same Lorentzian line at 1.5 V as the repeats: its noise taken along each way, 0.3.63, it is no parabola.)"""
     for plan, names, model in ((REPEAT, ["repeat 1", "repeat 2", "repeat 3"], "lorentzian"),
-                               (BACK, ["up", "down"], "quadratic")):
+                               (BACK, ["up", "down"], "lorentzian")):
         (ch,) = [c for c in rt._collector().run(ran(rt, plan), []).charts if c.title == "lockin.X"]
         assert [s.name for s in ch.series if not s.fit] == names
         assert [s.fit for s in ch.series] == [False] * len(names) + [True]
@@ -272,8 +273,9 @@ def test_each_kept_fit_takes_its_curves_color_and_name_and_the_legend_its_style(
     datatools.plot_runs(rt, [{"run": a, "y": "lockin.X", "label": "first", "style": "points", "fit": "peak"},
                              {"run": b, "y": "lockin.X", "label": "second", "style": "points", "fit": "peak"}])
     curves = drawn[-1].panels[0].curves
-    assert [(c.label, c.style) for c in curves] == [("first", "points"), ("first lorentzian fit (peak)", "fit"),
-                                                     ("second", "points"), ("second lorentzian fit (peak)", "fit")]
+    # the kept fit's own name is the caption's, never the legend's (Kenji's 'exp_irf fit (decay_irf_avg3)', F108)
+    assert [(c.label, c.style) for c in curves] == [("first", "points"), ("first lorentzian fit", "fit"),
+                                                     ("second", "points"), ("second lorentzian fit", "fit")]
     # each fit dark, a colour none of the curves has, over its curve: in its curve's colour it vanished into that
     # curve's points and error bars (Kenji, round 3; 0.3.62)
     from labharness.reports.chart import FIT
@@ -283,7 +285,7 @@ def test_each_kept_fit_takes_its_curves_color_and_name_and_the_legend_its_style(
     at = {op[3]: i for i, op in enumerate(ops) if op[0] == "text"}
     # one dark dashed "fits" in the legend says them all (Ngozi, 2026-12-22, second round)
     assert ops[at["first"] - 1][0] == "dots" and ops[at["fits"] - 1][0] == "line"
-    assert ops[at["fits"] - 1][4] is True and ops[at["fits"] - 1][2] == FIT and "first lorentzian fit (peak)" not in at
+    assert ops[at["fits"] - 1][4] is True and ops[at["fits"] - 1][2] == FIT and "first lorentzian fit" not in at
 
 # ------------------------------------------------------------------ F7, F8: a trace per row; the range asked for
 
@@ -337,7 +339,10 @@ def test_the_caption_names_an_axis_without_its_power_of_ten_beside_the_values_as
     assert (ax.title, ax.said) == ("N (×10⁵ counts)", "N (counts)")
     assert plotting.axis([0, 2e-6], "V", "X", False).said == ""   # an SI prefix: as before
     _, text = datatools.plot_runs(rt, [{"run": ran(rt, GATE), "y": "lockin.X * 1e-7"}])
-    assert "Plot: lockin.X * 1e-7 vs smu.V (V); x from 0 V to 3 V, y from 1.45" in text and "×10" not in text
+    # y in its own numbers, never beside the axis's power of ten; its ends are the data's, whose last digits are the
+    # simulated noise (0.3.63's runs reads a lab watch at each point, which moves its draws)
+    assert re.search(r"Plot: lockin\.X \* 1e-7 vs smu\.V \(V\); x from 0 V to 3 V, y from 1\.4\d+e-12 to 4\.8\d+e-12",
+                     text) and "×10" not in text, text
 
 # ------------------------------------------------------------------ F10: the color scale; report overlays
 

@@ -33,7 +33,8 @@ def routes(runtime: Any, settings: Any, accounts: Any, needs_owner: Callable[...
         out = {k: v for k, v in e.items() if k != "sha"}
         if e.get("type") == "version":
             out["gone"] = not e.get("sha")
-        out["by_said"] = actor_text(e.get("by"))   # what a row shows: "Kelvin's AI", never the kept "Kelvin (agent)"
+        # what a row shows: "Kelvin's AI", never the kept "Kelvin (agent)"; a person by the account it kept
+        out["by_said"] = actor_text(e.get("by"), e.get("account"))
         return out
 
     async def history(request: Request) -> Response:
@@ -168,7 +169,10 @@ def routes(runtime: Any, settings: Any, accounts: Any, needs_owner: Callable[...
                             runtime.roles.on else None, "given": p in roles} for p in people],
                 "accounts": accounts is not None, "pin": bool(runtime.owner is not None and runtime.owner.is_set),
                 "me": runtime.user, "my_role": runtime.role(), "owner_notify": where,
-                "roles_list": list(LAB_ROLES)}
+                "roles_list": list(LAB_ROLES),
+                # said to the owner before trainees work unsupervised: with no operator, every yes waits for them
+                "note": "No one is an operator: every trainee's yes waits for the owner." if roles and
+                "operator" not in roles.values() else ""}
 
     async def roles_view(request: Request) -> Response:
         """GET: the lab's roles: each account on this computer with its role (an account the owner gave none is a
@@ -185,7 +189,7 @@ def routes(runtime: Any, settings: Any, accounts: Any, needs_owner: Callable[...
             given = runtime.roles.set(roles, runtime.owner, body.get("pin"), runtime.user, accounts)
         except PermissionError as e:
             pin = "PIN" in str(e)
-            return error(403, str(e), **({"pin": True} if pin else {}))
+            return error(403, str(e), **({"pin": True} if pin else {}))   # naming the owner (LabRoles._may_change)
         except ValueError as e:
             return error(400, str(e))
         by = person(request)

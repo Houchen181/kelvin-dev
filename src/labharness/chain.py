@@ -185,6 +185,20 @@ class Derived(tuple):
         return self
 
 
+def resistance(values: Any, d: Derived, own: Any = None) -> Any:
+    """A reading's values (an array) as the sample's resistance d names: times its factor, and each over its own
+    excitation where the run swept that (own: the excitation's value at each point, shaped as values; NaN where it is
+    0). The one rule for a run's columns (datatools.chain_columns) and look_at's map (Tomás, F232)."""
+    import numpy as np
+    v = np.asarray(values, dtype=float)
+    if own is not None and d.value:
+        own = np.asarray(own, dtype=float)
+        if np.unique(own[np.isfinite(own)]).size > 1:   # the excitation swept: each point's own current
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return np.where(own != 0, v * d[0] * d.value / own, np.nan)
+    return v * d[0]
+
+
 def derived_readings(chain: Any, setup: Any, start: Any, measures: Any) -> Dict[str, Tuple[float, str, str, str]]:
     """The readings a run's measurement chain turns into the sample's resistance: {key: Derived (factor, name, unit,
     how)}, from the chain stamped into the run, the excitation it measured with (its plan's setup, else the setting at

@@ -1,0 +1,1 @@
+refused: smu Voltage (smu.V): a person (portal) has hands on the sample (since #:#), so nothing moves away from safe until anyone unlocks it in the Lab panel (no lab owner's PIN is set)

@@ -434,6 +434,9 @@ body:not(.incognito) #empty-sub { display: none; }
 .approval-code { margin: 2px 0; max-height: 340px; overflow: auto; white-space: pre; padding: 8px 10px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--raised); font: 12.5px/1.45 ui-monospace, Consolas, monospace; }
 .approval-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* the reason a person may give with their answer: a line of its own above the buttons on a narrow card */
+.approval-actions .approval-reason { flex: 1 1 100%; min-width: 0; font: inherit; font-size: 13px; padding: 5px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: inherit; }
 /* a long card keeps Approve and Decline in sight: they stay at the foot of what scrolls while its lines pass under
    them (at 1280×800 they fell below the Lab panel's fold: Jordan, F103) */
 .approval:not(.done) > .approval-actions { position: sticky; bottom: 0; z-index: 1; background: var(--warn-bg);
@@ -668,6 +671,7 @@ body:not(.incognito) #empty-sub { display: none; }
 .inst-model { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .inst-headline { font-size: 13px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .inst-headline .hu { font-weight: 400; font-size: 12px; color: var(--muted); margin-left: 3px; }
+.inst-headline .hl { font-weight: 400; font-size: 11.5px; color: var(--muted); }   /* what the headline is: "Detected power" */
 .inst-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: grid; place-items: center;
   font-size: 12px; font-weight: 700; background: var(--warn); color: var(--panel); }
 .inst-count.err { background: var(--danger); color: var(--danger-ink); }
@@ -1427,6 +1431,7 @@ body.resizing .plot-svg { pointer-events: none; }
 .help-results { display: grid; gap: 10px; max-height: calc(46 * var(--vh)); overflow: auto; margin-bottom: 10px; }
 .help-passage { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: var(--panel); }
 .help-passage .md { font-size: 13.5px; }
+.help-line { font-size: 14px; font-weight: 550; margin: 0 2px; }   /* the line that answers, before its passage */
 .help-results > p { margin: 0 2px; }
 /* a search's "See also": one line each to more passages, after the one that answers (guide.answer) */
 .help-more { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0 2px; font-size: 13px; }

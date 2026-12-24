@@ -166,6 +166,11 @@ def caps(lab: Any, protection: Dict[str, Any]) -> List[Tuple[Any, str, Any, str]
         except KeyError:
             continue
         if spec.range_param and spec.range_steps:
+            # the tighter of the device's limits and the lab's: a gate held to ±85.5 V by its oxide in a lab that
+            # allows ±15 V keeps the 20 V range and its resolution, not the 200 V one (Mei, F194)
+            lab_lim = inst.config.limits.get(spec.name) or spec.limits
+            if lab_lim:
+                lo, hi = max(lo, float(lab_lim[0])), min(hi, float(lab_lim[1]))
             step = range_for(spec, max(abs(lo), abs(hi)))
             if step is not None:
                 if spec.autorange_param:

@@ -39,8 +39,13 @@ _FACTOR = _SYM + _POW + "?"
 _UNIT_BODY = r"%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:(?:[·⋅*]|\s+)%s)*\)|%s(?:[·⋅*]%s)*))?" % ((_FACTOR,) * 6)
 _UNIT = r"((?:%s)?)" % _UNIT_BODY
 _SUP = str.maketrans("⁻¹²³⁴⁰−", "-12340-")
+# an uncertainty after ±, +/- or the plain-keyboard +- (Lucas's "401300 +- 1700 counts/s" read 1700 as a value of its
+# own, not found: 2026-12-23)
 NUMBER = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")(?:\s*[×x]\s*10\^?([-+−]?\d+))?"
-                    r"(?:\s*(±|\+/-)\s*(" + _NUM + r"))?\s*" + _UNIT)
+                    r"(?:\s*(±|\+/-|\+-)\s*(" + _NUM + r"))?\s*" + _UNIT)   # ASCII "+-" too (Lucas, Mei: round 4)
+# words a sentence goes on with after a number, never its unit: "5376.7 and 5564.9 from" (Priya, round 4)
+NOT_UNITS = {"and", "or", "from", "to", "at", "of", "on", "for", "with", "the", "an", "is", "was", "are", "were",
+             "by", "vs", "than", "as", "when", "where", "which", "after", "before", "while", "but", "so"}
 # a range, its unit after its second end: the number after the hyphen was never looked at, and the first was checked
 # without its unit; in words too: "from 3.998 to 4.002 GHz" (Priya's "not found: 3.998 to")
 RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|\.\.|\s+to\s+)\s*([-+−]?" + _NUM + r")\s*" +
@@ -192,11 +197,14 @@ def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = No
     clean = RANGE.sub(ranges, clean)
     for m in NUMBER.finditer(clean):
         raw, exp, pm, err, unit = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5) or ""
+        whole = m.group(0).strip()
+        if unit.lower() in NOT_UNITS:   # the sentence's next word: the number as written, in no unit
+            whole, unit = whole[:len(whole) - len(unit)].strip(), ""
         if pm and err:
             add(("%s %s" % (m.group(0)[:m.start(3) - m.start(0)].strip(), unit)).strip(), raw, exp, unit, err)
             add(("± %s %s" % (err, unit)).strip(), err, exp, unit)
         else:
-            add(m.group(0).strip(), raw, exp, unit)
+            add(whole, raw, exp, unit)
     return out
 
 
@@ -341,6 +349,13 @@ def span_values(record: Any) -> List[Tuple[float, Optional[str]]]:
     return out
 
 
+def _fits(base: Optional[str], held: Set[Optional[str]]) -> bool:
+    """Whether a number written in `base` (None: no unit) matches a record's value said in these units (None: no unit
+    said): one in no unit, or in this one; a percentage only one the record says in %, on every path a number is
+    checked by (Wei's "5 %, 20 % and 80 %" passed on a step of 5 and 20 points; "over 20 %" still did as a span)."""
+    return base in held if base == "%" else base is None or None in held or base in held
+
+
 def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     """{"checked": how many numbers, "found": [as written], "missing": [as written: no cited record holds it]}."""
     records = list(records)
@@ -356,19 +371,16 @@ def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     widths = span_values(records)
     for written, v, scale, step, base in spans:   # "over 4 MHz": a sweep's span, or a value the records hold
         target, tol = v * scale, abs(step * scale) * (1 + 1e-9)
-        ok = any(abs(w - target) <= tol and (base is None or u is None or u == base) for w, u in widths) or any(
-            abs(abs(x) - target) <= tol and (base is None or None in units[x] or base in units[x])
+        ok = any(abs(w - target) <= tol and _fits(base, {u}) for w, u in widths) or any(
+            abs(abs(x) - target) <= tol and _fits(base, units[x])
             for x in _near(values, target, tol) + _near(values, -target, tol))
         (found if ok else missing).append(written)
     for written, v, scale, step, base in numbers:
         target = v * scale
         tol = abs(step * scale) * (1 + 1e-9)   # its rounding alone: a floor let 0.004 ps match any 0
 
-        def fits(x: float) -> bool:   # a value the record holds in no unit, or in this one
-            return base is None or None in units[x] or base in units[x]
-
         def near(xs: List[float], at: float, within: float) -> bool:   # a sign in words too
-            return any(abs(abs(x) - abs(at)) <= within and fits(x) for x in _near(xs, at, within) +
+            return any(abs(abs(x) - abs(at)) <= within and _fits(base, units[x]) for x in _near(xs, at, within) +
                        _near(xs, -at, within))
         within = abs(step) * (1 + 1e-9)   # as written: an expression's number, in its columns' unsaid units
         ok = near(values, target, tol) or (scale != 1.0 and any(

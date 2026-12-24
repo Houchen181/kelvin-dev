@@ -472,7 +472,7 @@ def test_kelvin_finds_experiments_over_mcp(tmp_path):
     assert "check: lockin has no time_constant" in one and "- Sweep a small window first, there and back." in one
     assert "no experiment 'transport/nothing'" in unknown
     rt.collection = None
-    assert "not switched on" in call(rt, ("experiment_guide", {}))[0]
+    assert "collection is off" in call(rt, ("experiment_guide", {}))[0]   # and who switches it on: test_r5_words
 
 
 # ------------------------------------------------------------------ the Settings switch

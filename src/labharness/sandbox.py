@@ -3,9 +3,9 @@
 What it does:
 - a fresh scratch folder for each call (the data folder's python/<date-time>/): the code's working folder and the only
   place it may write; what it saves there stays for the person;
-- a process of its own, with Kelvin's Python and packages (NumPy, h5py and SciPy, which the app brings and an
-  installation with the agent or web extras has; lmfit and Matplotlib when they are installed) and none of Kelvin's
-  API keys or sign-ins in its environment;
+- a process of its own, with Kelvin's Python and packages (NumPy, h5py, SciPy and Matplotlib, which the app brings
+  and an installation with the agent or web extras has; lmfit when it is installed) and none of Kelvin's API keys or
+  sign-ins in its environment;
 - killed at its time limit, at a person's Stop, or when the MCP client cancels the call;
 - on Windows, inside a job object: at most MEMORY_MB of memory, and no other process can be started from it;
 - inside the process, before the code runs, an audit hook (PEP 578, data/sandbox/kelvin_sandbox.py) that refuses:
@@ -76,11 +76,14 @@ class Outcome:
         have = [("%s %s" % (k, v)).strip() for k, v in self.available.items() if v is not None]
         missing = [k for k, v in self.available.items() if v is None]
         if have or missing:
-            lines.append("in this Python: %s%s%s" % (
+            lines.append("in this Python: %s%s%s%s" % (
                 ", ".join(have) or "nothing extra", "; not installed: %s" % ", ".join(missing) if missing else "",
                 # Priya's curve_fit was a NameError: Kelvin's own fits need neither
                 " (fit_run fits Kelvin's models, or an expression of your own, without them)"
-                if {"scipy", "lmfit"} & set(missing) and self.status == "error" else ""))
+                if {"scipy", "lmfit"} & set(missing) and self.status == "error" else "",
+                # a figure without Matplotlib: Kelvin's own plot(), or plot_runs (journal style, markers, sizes)
+                "" if "matplotlib" not in missing or self.status != "error" else
+                " (plot(...) draws a figure without Matplotlib; plot_runs draws a run's for a paper)"))
         lines += self.notes
         return "\n".join(lines)
 
@@ -263,6 +266,28 @@ def _label_low(folder: Path) -> Optional[str]:
         return "%s: %s" % (type(e).__name__, e)
 
 
+def _as_read(run_dir: Path) -> Tuple[Dict[str, Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """What every other tool reads of a run beside its run.h5, for the code's run: the readings its measurement chain
+    names (R_xx = lockin.X / gain / I, as datatools.chain_columns has them: {name: {from, factor, unit, source,
+    value}}; run_python had none, and the division was redone by hand: Ngozi, F300), and its meta as rundata reads it,
+    with what derived.h5 corrected since (redate's measured_at: run.meta kept the date the correction replaced). None:
+    run.h5's own meta, read there."""
+    from . import rundata
+    from .chain import derived_readings
+    try:
+        rec = rundata.load(run_dir, with_rows=False)
+    except Exception:   # a convenience: the run's own columns and meta are there without them
+        return {}, None
+    meta = rec.meta if isinstance(rec.meta, dict) else None   # (read from run.h5's JSON: JSON as it is)
+    try:
+        derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), (rec.snapshots or {}).get("start"),
+                                  rec.columns.get("measures"))
+    except Exception:
+        return {}, meta
+    return {d[1]: {"from": key, "factor": float(d[0]), "unit": d[2], "source": getattr(d, "source", "") or "",
+                   "value": float(getattr(d, "value", 0.0) or 0.0)} for key, d in derive.items()}, meta
+
+
 def run(code: str, runs: Dict[str, Path], base: Path, timeout_s: float = TIME_LIMIT,
         stopped: Optional[Callable[[], bool]] = None, memory_mb: int = MEMORY_MB) -> Outcome:
     """Run code with runs' data readable (run id -> its folder); its files go to a new folder in base."""
@@ -286,6 +311,9 @@ def run(code: str, runs: Dict[str, Path], base: Path, timeout_s: float = TIME_LI
             item["h5"] = str(h5)
             if (run_dir / rundata.DERIVED).exists():   # the fits kept since (run.h5 never changes once kept)
                 item["derived"] = str(run_dir / rundata.DERIVED)
+            item["chain"], meta = _as_read(run_dir)   # (a snapshot's .npz has them already: export.Table)
+            if meta is not None:
+                item["meta"] = meta
         else:   # still being measured (or no h5py): a snapshot of its points, in the scratch folder
             from .export import write_npz
             (folder / "runs").mkdir(exist_ok=True)

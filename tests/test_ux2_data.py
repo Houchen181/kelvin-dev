@@ -379,7 +379,8 @@ def test_a_figures_units_are_spelled_and_its_fits_share_one_legend_entry(rt, dra
                                   y_label="Signal")
     words = [op[3] for op in plotting.layout(drawn[-1])[0] if op[0] == "text"]
     assert "first" in words and "second" in words and "fits" in words, words
-    assert not any("lorentzian fit (peak)" in w for w in words) and "first lorentzian fit (peak)" in text
+    assert not any("lorentzian fit" in w for w in words) and "first lorentzian fit" in text
+    assert "the fit peak kept with %s" % a in text, text   # the caption names each kept fit (0.3.63: not the legend)
     _, text = datatools.plot_runs(rt, [{"run": a, "y": "smu.V / smu.I", "unit": "kOhm", "where": "smu.V > 0"}])
     assert "(kΩ)" in text and "kOhm" not in text, text
 

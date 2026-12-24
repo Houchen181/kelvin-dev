@@ -15,14 +15,14 @@ import zlib
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from .chart import (FIT, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_names, clipped, flybacks, matching,
                     plot_title, scale_of, tick_labels, ticks)
 from .chart import questioned as _questioned
 from .model import Report, RunPart
 from .result import key_numbers as _key_numbers
-from .result import run_measurement, run_result, tell_apart
+from .result import Story, across, measurements, run_measurement, run_result, tell_apart
 
 # Advance widths (1/1000 em) of characters 32-126 in Helvetica and Helvetica-Bold (the plots Kelvin exports).
 _HELV = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278] + [556] * 10 + [
@@ -1132,7 +1132,7 @@ def key_numbers(runs: Sequence[RunPart], n: int = 6) -> List[Tuple[str, str]]:
     (result.key_numbers, over the runs' RunResults). Never a stopped run's, a flagged one's, nor one its run's issues
     question, nor a no-signal mean, an uncertainty column or a curvature against a file's clock: Erik's failed
     survey's mean count rate and Mei's dead sweep's gate leakage headed reports above the lines they found."""
-    return _key_numbers([(r.plan, run_result(r)) for r in runs], n)
+    return _key_numbers([(r.plan, run_result(r)) for r in runs], n, across(runs))
 
 
 def _key_result(run: RunPart) -> str:
@@ -1140,6 +1140,25 @@ def _key_result(run: RunPart) -> str:
     give it (RunResult.key_result): its headline, or what its analysis says (a stopped run's says where it stopped),
     after a person's flag."""
     return run_result(run).key_result()
+
+
+def _key_cell(run: RunPart) -> str:
+    """Its runs table's Key result: the key result, and its first caveat beside it, which a report shortened to its
+    table of runs still carries (Prof. Adeyemi, round 4)."""
+    res = run_result(run)
+    caveats = res.caveats
+    return res.key_result() + ("; caveat: %s" % _clip_words(caveats[0], 90) + (" (+%d more)" % (len(caveats) - 1)
+                                                                              if len(caveats) > 1 else "")
+                               if caveats else "")
+
+
+def _clip_words(text: str, most: int) -> str:
+    """text cut at a word to at most `most` characters, with "…"."""
+    text = str(text)
+    if len(text) <= most:
+        return text
+    cut = text[:most - 1].rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:") + "…"
 
 
 def _span(runs: Sequence[RunPart]) -> str:
@@ -1170,8 +1189,11 @@ def _run(flow: Flow, run: RunPart, number: int, detail: int, more: Sequence[int]
     """A run's results: what it found, each plot with its numbers, its issues. detail: as _layout's; more: its plots
     (by index) shown besides, the room the pages asked for has for them (_fill), each with its numbers. apart: what
     tells it from the report's other runs of its plan (result.tell_apart), in its title and its plots'."""
+    res = run_result(run)
+    # the conditions it held under its title, on every page that shows it (Prof. Adeyemi, round 4)
     sub = "  ·  ".join(b for b in (run.device, run.badge, run.when + (" (%s)" % run.duration if run.duration
-                                                                      else ""), "%s points" % run.points) if b)
+                                                                      else ""), "%s points" % run.points,
+                                   "held " + res.conditions if res.conditions else "") if b)
     flow.h2("%d. %s%s" % (number, run.plan, ", " + apart if apart else ""), sub, keep=160)
     if run.reason and run.status != "done":   # what it shows is part of what was planned (its assessment says where)
         flow.callout("Stopped: preliminary.", [run.reason])
@@ -1189,17 +1211,17 @@ def _run(flow: Flow, run: RunPart, number: int, detail: int, more: Sequence[int]
     flow.cards([card_for(chart, tables, said, sub=apart) for chart in charts])
     for t in tables:
         flow.table(t)
-    if run.issues and detail < 3:
-        flow.callout("Issues.", run.issues)
+    caveats = res.caveats
+    if caveats:   # beside its numbers at every length: in brief, the first two, shortened
+        flow.callout("Issues.", caveats if detail < 3 else [_clip_words(c, 160) for c in caveats[:2]] + (
+            ["… %d more in its own report" % (len(caveats) - 2)] if len(caveats) > 2 else []))
 
 
 def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
     """A run's record: what it set, swept and measured, the instruments at its start, approvals and alarms, the
     plan."""
     flow.h3("%d. %s" % (number, run.plan), "  ·  ".join(b for b in (run.device, run.when, "run " + run.run_id) if b))
-    rows = []
-    if run.sweep:
-        rows.append(("Swept", "; ".join(run.sweep)))
+    rows = list(run.swept())   # a stopped run's plan as planned, and what it reached
     if run.measured:
         rows.append(("Measured", ", ".join(run.measured)))
     if run.setup:
@@ -1214,7 +1236,9 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
         rows.append(("Device protection", "; ".join(run.protection)))
     if run.timing:   # the pulse sequence it played
         rows += [("Timing", run.timing[0])] + [("", line) for line in run.timing[1:]]
-    rows.append(("Started by", run.operator))
+    # the person responsible; Kelvin's AI only as what submitted it (one row: a page's length stays as it was)
+    rows.append(("Operator", run.operator + ("; submitted by %s" % run.submitted if getattr(run, "submitted", "")
+                                             else "")))
     flow.kv(rows)
     if run.drawing and detail < 2:
         flow.drawing(*run.drawing)
@@ -1261,16 +1285,26 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
         flow.lead(p if detail < 6 else _sentences(p, 3), last=k == len(summary) - 1)
     apart = tell_apart(report.runs)   # runs of one plan told apart by what differs: Alex's 1.6 K and 4 K gate_leak.py
     if len(report.runs) > 1 and detail != 4 or detail >= 5:
-        rows = [[str(i), r.plan + (" (%s)" % apart[r.run_id] if r.run_id in apart else ""), r.device or "-", r.when,
-                 r.points, _key_result(r)] for i, r in enumerate(report.runs, 1)]
+        # the conditions each held, where the runs' own sections (which state them) are left out
+        rows = [[str(i), r.plan + (" (%s)" % apart[r.run_id] if r.run_id in apart else "") + (
+            "; held %s" % run_result(r).conditions if run_result(r).conditions and detail >= 5 else ""),
+                 r.device or "-", r.when, r.points, _key_cell(r)] for i, r in enumerate(report.runs, 1)]
         if detail == DETAILS - 1 and len(rows) > 30:
             rows = rows[:30] + [["", "... and %d more runs" % (len(rows) - 30), "", "", "", ""]]
         flow.h2("Runs", report.subtitle, keep=60)
         flow.table(Table(["#", "Run", "Device", "Measured", "Points", "Key result"], rows), title=False)
+    if detail < 6:
+        _across(flow, across(report.runs), detail)
     if detail == 4:   # the brief: the plots there is room for, each with its result and numbers
-        flow.cards([card_for(r.charts[k], list(r.results), "", sub=", ".join(b for b in (r.plan, apart.get(r.run_id),
-                                                                                         r.device) if b))
-                    for r, k in ((report.runs[i], k) for i, k in sorted(more))])
+        flow.cards([card_for(r.charts[k], list(r.results), "", sub=", ".join(b for b in (
+            r.plan, apart.get(r.run_id), r.device, "held " + run_result(r).conditions if run_result(r).conditions
+            else "") if b)) for r, k in ((report.runs[i], k) for i, k in sorted(more))])
+        caveats = ["%s: %s" % (r.plan + (" (%s)" % apart[r.run_id] if r.run_id in apart else ""),
+                               _clip_words(run_result(r).caveats[0], 140))
+                   for r in report.runs if run_result(r).caveats]
+        if caveats:   # the brief carries each run's caveat too, never its numbers alone
+            flow.callout("Caveats.", caveats[:6] + (["… %d more runs with one" % (len(caveats) - 6)]
+                                                    if len(caveats) > 6 else []))
     elif detail < 4:
         for i, run in enumerate(report.runs, 1):
             _run(flow, run, i, detail, [k for j, k in more if j == i - 1], apart.get(run.run_id, ""))
@@ -1303,6 +1337,20 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
     return flow
 
 
+def _across(flow: Flow, stories: Sequence[Story], detail: int) -> None:
+    """Across runs: each measurement whose runs differ by a condition (result.across), its results against that
+    condition, as a table and, at a length that shows plots, a plot of each and the runs' curves overlaid, labelled
+    by their condition. Before the runs one by one: the story a T series is measured for, kept at every length that
+    keeps plots (Tomás and Wei wrote their own code for curvature(T), round 4)."""
+    for k, story in enumerate(stories):
+        flow.h2("Across runs" if k == 0 else story.title, "%s: %s, over %s" % (
+            story.title, ", ".join(dict.fromkeys(story.plans)), story.span) if k == 0 else story.span, keep=120)
+        if story.table is not None:
+            flow.table(story.table)
+        if detail <= 4 and story.charts:
+            flow.cards([Card(c, plot_title(c)) for c in story.charts])
+
+
 def _next_steps(runs: Sequence[RunPart]) -> List[Tuple[str, str]]:
     """What's next: each measurement's latest run's step (result.run_measurement, whatever its plan was called), by
     its plan's name. Mei's good sweep answered her dead one's "No signal: raise the excitation", which a report still
@@ -1333,19 +1381,22 @@ def _wanted(report: Report, detail: int) -> List[Tuple[int, int]]:
     shown = _plotted(detail)
     if shown is None or detail > 4:
         return []
-    best: Dict[Tuple[str, ...], int] = {}   # its measurement's most telling run, the latest of equals
-    of = [run_measurement(r) for r in report.runs]
+    best: Dict[Tuple[str, ...], int] = {}   # its measurement's run a person flagged key, else its most telling
+    of = [run_measurement(r) for r in report.runs]   # (the latest of equals)
+
+    def keyed(r: RunPart) -> Tuple[bool, Tuple[bool, float]]:
+        return r.flag == "key", _telling(r)
     for i, r in enumerate(report.runs):
-        if r.charts and (of[i] not in best or _telling(r) >= _telling(report.runs[best[of[i]]])):
+        if r.charts and (of[i] not in best or keyed(r) >= keyed(report.runs[best[of[i]]])):
             best[of[i]] = i
 
-    def rank(ik: Tuple[int, int]) -> Tuple[int, Tuple[bool, float], int, int]:
+    def rank(ik: Tuple[int, int]) -> Tuple[int, Tuple[bool, bool, float], int, int]:
         i, k = ik
         r = report.runs[i]
-        if k == 0 and best.get(of[i]) == i:
+        if k == 0 and best.get(of[i]) == i:   # a key run's plot first (Priya's and Kenji's key runs went unplotted)
             done, w = _telling(r)
-            return 0, (not done, -w), i, k
-        return (1 if r.charts[k].title.startswith("Kept fit") else 2 if k == 0 else 3), (False, 0.0), i, k
+            return 0, (r.flag != "key", not done, -w), i, k
+        return (1 if r.charts[k].title.startswith("Kept fit") else 2 if k == 0 else 3), (False, False, 0.0), i, k
     return sorted(((i, k) for i, r in enumerate(report.runs) for k in range(shown, len(r.charts))), key=rank)
 
 
@@ -1380,11 +1431,25 @@ def write_pdf(report: Report, path: Path, pages: int = 0) -> int:
                 flow = _layout(report, detail + 1, pages)
                 detail += 1
     plotted = {i for i, _ in more} if detail == 4 else set(range(len(report.runs))) if detail < 4 else set()
-    runs: Dict[str, List[bool]] = {}   # each measurement's runs with a plot: whether it is here
-    for i, r in enumerate(report.runs):
-        if r.charts:
-            runs.setdefault(r.plan, []).append(i in plotted)
-    # a measurement with a plot here names the runs of it without one (Mei's 'dirac_sweep has no plot' beside it)
-    report.left_out = [plan if not any(here) else "%s (%d of its %d runs)" % (plan, here.count(False), len(here))
-                       for plan, here in runs.items() if not all(here)]
+    if detail <= 4:   # a run whose curve the Across runs overlay draws has its plot here
+        drawn = {r for s in across(report.runs) if s.overlaid for r in s.runs}
+        plotted |= {i for i, r in enumerate(report.runs) if r.run_id in drawn}
+    report.left_out = left_out(report.runs, plotted)
     return flow.finish(path, report.subtitle)
+
+
+def left_out(runs: Sequence[RunPart], plotted: Iterable[int], charted: bool = True) -> List[str]:
+    """The runs with a plot left without one (charted: False, any run left without its slide), named by measurement
+    (result.measurements, whatever their plans are called): 'dirac_sweep' where none of a measurement's runs is here,
+    'MR_2K_Vg0, MR_4K_Vg0 (2 of its 4 runs)' where some are (0.3.62's 'dirac_sweep (1 of its 3 runs)' counted runs by
+    their plan's name)."""
+    plotted = set(plotted)
+    index = {id(r): i for i, r in enumerate(runs)}
+    out = []
+    for group in measurements([r for r in runs if r.charts or not charted]):
+        here = [index[id(r)] in plotted for r in group]
+        if all(here):
+            continue
+        names = ", ".join(dict.fromkeys(r.plan for r, h in zip(group, here) if not h))
+        out.append(names if not any(here) else "%s (%d of its %d runs)" % (names, here.count(False), len(here)))
+    return out

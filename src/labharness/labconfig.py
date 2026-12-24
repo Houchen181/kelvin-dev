@@ -19,8 +19,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
-from .cards import CONNECTION_KEYS, Card, CardError, CardRegistry, ParamSpec, num
+from .cards import CONNECTION_KEYS, Card, CardError, CardRegistry, ParamSpec, limits_text, num
 from .conditions import Condition, parse_condition, typed
+from .runstops import watch_stops  # noqa: F401  (a lab watch's scope: one rule, in runstops)
 from .yamlio import load_yaml
 
 TRUST = ("ask", "envelope")
@@ -35,9 +36,17 @@ NOT_NAMES = {"i", "t", "time", "repeat", "stabilizing", "gap_s", "on", "off", "t
 TOP_KEYS = ("lab", "instruments", "interlocks", "safe_actions", "watch", "auto_fraction", "auto_after_trip",
             "observe_only", "names")
 # after a guard's trip, an interlock or a wait that gave up, auto mode (and the envelope, a queue's approval) covers that
-# instrument's drives again: once a person says Got it to its alarm (the default, decided by the lab's owner
-# 2026-12-23), or never while the same sample is in (a trip of its own drive on it)
-AUTO_AFTER_TRIP = ("acknowledged", "never")
+# instrument's drives again: once a person says Got it to its alarm and, for a drive whose own move tripped its guard
+# (breakdown, a leak), that the device was checked (checked, the default the lab's owner chose, 2026-12-23: Got it means
+# "I saw it", not "the device is fine", Sam F145); once Got it is said (acknowledged); or never while the same sample is
+# in (a trip of its own drive on it)
+AUTO_AFTER_TRIP = ("checked", "acknowledged", "never")
+# who may unlock Hands on the sample without the lab owner's PIN (decided by the lab's owner, 2026-12-23): the person
+# who locked it (locker, the default), or nobody (owner: the PIN always); and who may open the portal's Terminal, whose
+# shell runs past the gate and the roles: operators and the owner (the default), or everyone, trainees too
+HANDS_UNLOCK = ("locker", "owner")
+TERMINAL = ("operators", "everyone")
+TOP_KEYS = TOP_KEYS + ("hands_unlock", "terminal")
 ENTRY_KEYS = ("card", "address", "trust", "limits", "rates", "guards", "auto", "connection", "vars", "added_by")
 INTERLOCK_KEYS = ("drive", "require")
 WATCH_KEYS = ("read", "above", "below", "for", "every", "then", "stop_run", "note")
@@ -144,6 +153,8 @@ class LabConfig:
     observe_only: bool = False   # older auto-setup labs: every instrument counts as added by Kelvin (see added_by)
     names: Dict[str, str] = field(default_factory=dict)   # the lab's own names for settings and readings (names:)
     auto_after_trip: str = AUTO_AFTER_TRIP[0]   # AUTO_AFTER_TRIP
+    hands_unlock: str = HANDS_UNLOCK[0]   # HANDS_UNLOCK: who unlocks Hands on the sample without the PIN
+    terminal: str = TERMINAL[0]           # TERMINAL: who may open the portal's Terminal
 
     def unreviewed(self) -> List[str]:
         """Real instruments whose limits no person has reviewed: Kelvin added them (or set up the whole lab)."""
@@ -223,9 +234,9 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
             elif not _pair(lim):
                 err(path + ".limits." + str(p), "must be [low, high]")
             elif spec.limits and (lim[0] < spec.limits[0] or lim[1] > spec.limits[1]):
-                err(path + ".limits." + str(p), "[%s, %s] exceeds vendor limits [%s, %s]; for a wider range, make "
-                    "this lab's version of the card %s with the instrument's own limits (Lab, Cards…, Make your "
-                    "version)" % (num(lim[0]), num(lim[1]), num(spec.limits[0]), num(spec.limits[1]), card.id))
+                err(path + ".limits." + str(p), "%s exceeds vendor limits %s; for a wider range, make this lab's "
+                    "version of the card %s with the instrument's own limits (Lab, Cards…, Make your version)" % (
+                        limits_text(lim), limits_text(spec.limits), card.id))
             else:
                 limits[p] = (float(lim[0]), float(lim[1]))
         rates: Dict[str, float] = {}
@@ -255,7 +266,7 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
                     if not _pair(rule):
                         err(apath, "must be never or [low, high]")
                     elif lim and (rule[0] < lim[0] or rule[1] > lim[1]):
-                        err(apath, "[%s, %s] exceeds limits [%s, %s]" % (num(rule[0]), num(rule[1]), num(lim[0]), num(lim[1])))
+                        err(apath, "%s exceeds limits %s" % (limits_text(rule), limits_text(lim)))
                     else:
                         auto[str(p)] = Allowed(lo=float(rule[0]), hi=float(rule[1]))
                 else:
@@ -403,9 +414,32 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
                 continue
             instr, _, param = str(key).partition(".")
             then.append((instr, param, v))
+        # stop_run: true (every run; the default for a watch with then:), false, or a scope: uses (only a run that uses
+        # an instrument its then: acts on: a laser's watch left a transport run with the laser off alone, Hana F019),
+        # drives (only a run that drives one of them: one that only reads the laser goes on, Hana Y070) or instruments
+        # by name, whose runs alone it stops (kept as their names). runstops.watch_stops decides by it
+        stop: Any = w.get("stop_run", bool(then))
+        if isinstance(stop, str) and stop.strip().lower() == "uses":
+            stop = "uses"
+            if not then:
+                err(path + ".stop_run", "uses stops the runs that use what its then: switches off; it has no then:")
+        elif isinstance(stop, str) and stop.strip().lower() == "drives":
+            stop = sorted({i for i, _, _ in then})
+            if not stop:
+                err(path + ".stop_run", "drives stops the runs that drive what its then: switches off; it has no then:")
+        elif isinstance(stop, (str, list)):
+            names = [stop] if isinstance(stop, str) else stop
+            stray = [str(n) for n in names if str(n) not in cards]
+            if stray or not names:
+                err(path + ".stop_run", "true, false, uses, drives, or instruments of this lab (%s isn't one)"
+                    % ", ".join(stray) if stray else "a scope names one instrument at least")
+            stop = sorted({str(n) for n in names})
+        elif not isinstance(stop, bool):
+            err(path + ".stop_run", "true, false, uses, drives, or instruments of this lab")
+            stop = True
         watches.append({"read": str(w["read"]), "above": nums.get("above"), "below": nums.get("below"),
                         "for": nums.get("for", 0.0), "every": nums.get("every", 10.0), "then": then,
-                        "stop_run": bool(w.get("stop_run", bool(then))), "note": str(w.get("note") or "")})
+                        "stop_run": stop, "note": str(w.get("note") or "")})
 
     fraction = data.get("auto_fraction", AUTO_FRACTION)
     if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not 0 <= fraction <= 1:
@@ -444,10 +478,20 @@ def load_lab_config(source: Any, registry: CardRegistry) -> LabConfig:
         else:
             names[alias] = key
 
+    people = {}   # who may lift Hands on the sample, and open the Terminal (HANDS_UNLOCK, TERMINAL)
+    for key, allowed in (("hands_unlock", HANDS_UNLOCK), ("terminal", TERMINAL)):
+        value = str(data.get(key) or allowed[0]).strip().lower()
+        if value not in allowed:
+            err(key, "must be %s" % " or ".join(allowed))
+            value = allowed[-1] if key == "hands_unlock" else allowed[0]   # the narrower, while it is wrong
+        people[key] = value
+
     if errors:
         raise ConfigError(src, errors)
-    return LabConfig(str(data.get("lab", "Lab")), instruments, interlocks, safe_actions, src, float(fraction), watches,
-                     observe, names, after_trip)
+    cfg = LabConfig(str(data.get("lab", "Lab")), instruments, interlocks, safe_actions, src, float(fraction), watches,
+                    observe, names, after_trip)
+    cfg.hands_unlock, cfg.terminal = people["hands_unlock"], people["terminal"]
+    return cfg
 
 
 def same_setup(a: LabConfig, b: LabConfig) -> bool:
@@ -498,8 +542,7 @@ def load_envelope(source: Any, config: LabConfig, registry: CardRegistry) -> Env
             if not _pair(spec_range):
                 errors.append("%s: must be [low, high]" % key)
             elif spec_range[0] < lim[0] or spec_range[1] > lim[1]:
-                errors.append("%s: [%s, %s] exceeds limits [%s, %s]"
-                              % (key, num(spec_range[0]), num(spec_range[1]), num(lim[0]), num(lim[1])))
+                errors.append("%s: %s exceeds limits %s" % (key, limits_text(spec_range), limits_text(lim)))
             else:
                 ranges[key] = Allowed(lo=float(spec_range[0]), hi=float(spec_range[1]))
         else:

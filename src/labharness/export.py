@@ -32,7 +32,7 @@ from . import rundata
 from .cards import trace_x
 
 FORMATS = {"csv": "text/csv", "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-           "npz": "application/octet-stream", "zip": "application/zip"}
+           "npz": "application/octet-stream", "zip": "application/zip", "s1p": "text/plain", "s2p": "text/plain"}
 XLSX_ROWS = 1_048_576          # Excel's limit, the header included
 _BAD_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 
@@ -50,7 +50,9 @@ def _number(v: Any) -> Optional[float]:
 
 
 def _text(v: Any) -> str:
-    """A cell: a number in full, an integer as one, nothing for a missing value."""
+    """A cell: a number to 15 significant figures (as a spreadsheet keeps it: every digit a measurement has, never a
+    binary float's last noise, 4991.568707519999: Ngozi, F303; run.h5 keeps every bit), an integer as one, nothing for
+    a missing value."""
     if v is None:
         return ""
     if isinstance(v, bool):
@@ -60,7 +62,7 @@ def _text(v: Any) -> str:
     if isinstance(v, float):
         if not math.isfinite(v):
             return ""
-        return str(int(v)) if v.is_integer() and abs(v) < 1e15 else repr(v)
+        return str(int(v)) if v.is_integer() and abs(v) < 1e15 else "%.15g" % v
     return str(v)
 
 
@@ -182,26 +184,115 @@ def _write(path: Path, data: bytes) -> Path:
     return path
 
 
-def _csv(header: Sequence[str], rows: Iterator[Sequence[Any]]) -> bytes:
+def _csv(header: Sequence[str], rows: Iterator[Sequence[Any]], bom: bool = True) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(header)
     for r in rows:
         w.writerow([_text(v) for v in r])
-    return buf.getvalue().encode("utf-8-sig")   # with its mark, so Excel reads µ and Ω
+    # with its mark, so Excel reads µ and Ω; without (bom false) for readers that take it for the first header's
+    # (Python's csv read '\ufeffi': Aisha, F243)
+    return buf.getvalue().encode("utf-8-sig" if bom else "utf-8")
 
 
 def trace_file(key: str) -> str:
     return re.sub(r"[^\w.-]+", "_", key) + ".csv"
 
 
-def write_csv(folder: Path, table: Optional[Table] = None) -> List[Path]:
+def write_csv(folder: Path, table: Optional[Table] = None, bom: bool = True) -> List[Path]:
     """data.csv and one CSV per trace column, in the run's folder."""
     t = table or Table(folder)
-    out = [_write(Path(folder) / "data.csv", _csv([t.head(k) for k in t.scalars], t.cells()))]
+    out = [_write(Path(folder) / "data.csv", _csv([t.head(k) for k in t.scalars], t.cells(), bom))]
     for key in t.traces:
-        out.append(_write(Path(folder) / trace_file(key), _csv(t.trace_head(key), t.trace_cells(key))))
+        out.append(_write(Path(folder) / trace_file(key), _csv(t.trace_head(key), t.trace_cells(key), bom)))
     return out
+
+# ------------------------------------------------------------------ Touchstone (.s1p, .s2p), for RF tools
+
+
+_SPARAM = re.compile(r"^(.+)\.S([12])([12])$", re.I)   # vna.S21: an S-parameter's magnitude trace
+_FREQ = {"hz": "HZ", "khz": "KHZ", "mhz": "MHZ", "ghz": "GHZ"}
+
+
+def write_touchstone(folder: Path, table: Optional[Table] = None) -> Tuple[List[Path], List[str]]:
+    """Each S-parameter trace with its phase (vna.S21 in dB or linear, vna.S21_phase in degrees or radians) as a
+    Touchstone file scikit-rf and resonator fitters read: an analyzer's S11 alone as .s1p, else .s2p, the parameters
+    it didn't measure written 0 and said so in the file and the answer; one file per point when the run has several
+    (a power sweep's traces), named by the point. A trace without its phase is left out, said: Touchstone holds
+    complex values, and a phase of 0 would be one nobody measured (Aisha's export: 'format must be csv...', Y083)."""
+    t = table or Table(folder)
+    out: List[Path] = []
+    notes: List[str] = []
+    by_instr: Dict[str, Dict[str, str]] = {}
+    for key in t.traces:
+        m = _SPARAM.match(key)
+        if m:
+            by_instr.setdefault(m.group(1), {})["S%s%s" % (m.group(2), m.group(3))] = key
+    if not by_instr:
+        raise ExportError("Touchstone holds S-parameters: this run has no S-parameter trace (vna.S21 and its phase)")
+    for instr, mags in sorted(by_instr.items()):
+        with_phase: Dict[str, Tuple[str, str]] = {}
+        for name, key in sorted(mags.items()):
+            phase = next((k for k in t.traces if k.lower() == (key + "_phase").lower()), None)
+            if phase is None:
+                notes.append("%s: no phase measured beside it (%s_phase): Touchstone holds complex values" % (key, key))
+                continue
+            with_phase[name] = (key, phase)
+        if not with_phase:
+            continue
+        ports = 1 if set(with_phase) == {"S11"} else 2
+        order = ["S11"] if ports == 1 else ["S11", "S21", "S12", "S22"]
+        missing = [n for n in order if n not in with_phase]
+        unit = _FREQ.get(str((t.info.get(next(iter(with_phase.values()))[0]) or {}).get("x_unit") or "").lower())
+        if unit is None:
+            notes.append("%s: its traces' x is no frequency in Hz, kHz, MHz or GHz" % instr)
+            continue
+        rows = [n for n, r in enumerate(t.rows) if all(isinstance(r.get(k), list) for k, _ in with_phase.values())]
+        for n in rows:
+            r = t.rows[n]
+            label = ", ".join("%s = %s %s" % (a, _text(r.get(a)), t.unit(a)) for a in t.axes if a in r)
+            lines = ["! Kelvin run %s, point i=%s%s" % (t.folder.name, r.get("i", n), " (%s)" % label if label else ""),
+                     "! %s as measured: %s, each with its phase" % (instr, ", ".join(sorted(with_phase)))]
+            if missing:
+                lines.append("! not measured, written as 0: %s" % ", ".join(missing))
+            lines.append("! reference impedance 50 Ohm, as analyzers use it (the run doesn't record one)")
+            columns = {}
+            length = None
+            for name, (key, phase) in with_phase.items():
+                mag, ang = r[key], r[phase]
+                info, pinfo = t.info.get(key) or {}, t.info.get(phase) or {}
+                db = str(info.get("unit") or "").startswith("dB")
+                rad = str(pinfo.get("unit") or "").lower() in ("rad", "radian", "radians")
+                xs = trace_x(r, key, len(mag))
+                length = len(mag) if length is None else min(length, len(mag))
+                columns[name] = [(None if v is None else (10 ** (float(v) / 20.0) if db else float(v)),
+                                  None if a is None else (math.degrees(float(a)) if rad else float(a)))
+                                 for v, a in zip(mag, ang)]
+                freqs = xs
+            body = []
+            for k in range(length or 0):
+                vals = []
+                for name in order:
+                    if name not in columns:
+                        vals += [0.0, 0.0]
+                        continue
+                    amp, deg = columns[name][k]
+                    if amp is None or deg is None:
+                        vals = None
+                        break
+                    rad_ = math.radians(deg)
+                    vals += [amp * math.cos(rad_), amp * math.sin(rad_)]
+                if vals is not None:
+                    body.append(" ".join(_text(float(v)) for v in [freqs[k]] + vals))
+            text = "\n".join(lines + ["# %s S RI R 50" % unit] + body) + "\n"
+            name = "%s%s.s%dp" % (re.sub(r"[^\w.-]+", "_", instr), "_point%s" % r.get("i", n) if len(rows) > 1 else "",
+                                  ports)
+            out.append(_write(Path(folder) / name, text.encode("ascii", "replace")))
+        if missing and rows:
+            notes.append("%s: %s not measured, written as 0 in its .s2p" % (instr, ", ".join(missing)))
+    if not out:
+        raise ExportError("no Touchstone file: %s" % "; ".join(notes))
+    return out, notes
 
 # ------------------------------------------------------------------ Excel, written as its XML (no package needed)
 
@@ -369,20 +460,25 @@ def write_npz(folder: Path, table: Optional[Table] = None, path: Optional[Path] 
     return _write(Path(path) if path else Path(folder) / "data.npz", buf.getvalue())
 
 
-def export(folder: Path, fmt: str) -> Tuple[List[Path], List[str]]:
-    """Write the run's data as fmt (csv, xlsx or npz) into its folder: (the files, what was left out)."""
+def export(folder: Path, fmt: str, bom: bool = True) -> Tuple[List[Path], List[str]]:
+    """Write the run's data as fmt (csv, xlsx, npz or touchstone) into its folder: (the files, what was left out).
+    bom: a CSV's UTF-8 mark (for Excel)."""
     fmt = (fmt or "csv").lower().lstrip(".")
     if fmt in ("excel", "xls"):
         fmt = "xlsx"
     if fmt in ("numpy", "npy"):
         fmt = "npz"
-    if fmt not in ("csv", "xlsx", "npz"):
-        raise ExportError("format must be csv, xlsx or npz, not %r" % fmt)
+    if fmt in ("s1p", "s2p", "snp", "ts"):
+        fmt = "touchstone"
+    if fmt not in ("csv", "xlsx", "npz", "touchstone"):
+        raise ExportError("format must be csv, xlsx, npz or touchstone (.s1p/.s2p), not %r" % fmt)
     t = Table(folder)
     if not t.rows:
         raise ExportError("the run has no points to export")
+    if fmt == "touchstone":
+        return write_touchstone(folder, t)
     if fmt == "csv":
-        return write_csv(folder, t), []
+        return write_csv(folder, t, bom), []
     if fmt == "xlsx":
         path, notes = write_xlsx(folder, t)
         return [path], notes

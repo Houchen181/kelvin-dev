@@ -242,7 +242,11 @@ def test_bring_to_safe_sets_every_declared_safe_value_from_the_card_after_a_stop
     assert rt.gate.set("tc", "heater_range", "low").ok
     lab.instruments["magnet"].backend.state.update(B=1.5, B_actual=1.5, rate=0.2)
     lab.instruments["stage"].backend.state.update(position=12.0, position_actual=12.0)
-    rt.stop("human (portal)")
+    assert rt.lock.acquire(timeout=5)   # work that has the lab: a Stop that stops nothing leaves no card (0.3.63, F347)
+    try:
+        rt.stop("human (portal)")
+    finally:
+        rt.lock.release()
     deadline = time.time() + 10
     while (rt.incident or {}).get("kind") != "stop" and time.time() < deadline:
         time.sleep(0.05)
@@ -285,7 +289,7 @@ def test_hands_on_the_sample_holds_the_motion_stage(tmp_path):
     rt = runtime(tmp_path, [])
     rt.hands_on("human (portal)")
     r = rt.gate.set("stage", "position", 30)
-    assert r.action == "refused" and "nothing on stage moves until a person unlocks it" in r.message
+    assert r.action == "refused" and "nothing on stage moves until anyone unlocks it in the Lab panel" in r.message
     assert rt.gate.raw("stage", "MOVE:ABSolute 30").action == "refused"
     assert rt.gate.raw("stage", "*RST").action == "refused"
     assert rt.gate.get("stage", "position_actual").ok                            # reading still works
@@ -306,10 +310,12 @@ def test_a_card_shows_a_guards_reading_now_and_a_drive_whose_output_is_off(lab, 
     r = gate.set("laser", "power", 5)                                            # it would trip at its first step
     assert r.action == "refused" and r.message == ("refused: laser.power: its guard needs |tc.T_sample| ≤ 20 K, and "
                                                    "it reads 25 K now, so it would trip at once")
-    engine, _, approver = make_engine([False])
-    engine.run("plan: light\nsetup: { laser.emission: on, laser.power: 2 }\ntime: { every: 1, points: 2 }\n"
-               "measure: [laser.P_detected]\n")
-    assert "stops if |tc.T_sample| > 20 K (the lab's guard, now 25 K, past it)" in str(approver.requests[-1])
+    engine, _, approver = make_engine([])
+    report = engine.run("plan: light\nsetup: { laser.emission: on, laser.power: 2 }\ntime: { every: 1, points: 2 }\n"
+                        "measure: [laser.P_detected]\n")
+    # a plan is refused as the single change is, before anything moves (Sam, F069; the owner's decision, 0.3.63)
+    assert report.status == "refused" and "laser.power: its guard needs |tc.T_sample| ≤ 20 K, and it reads 25 K now, " \
+        "so it would trip at once" in report.message and not approver.requests, report.message
 
 
 def test_the_queue_card_says_its_dry_run_just_failed(tmp_path):

@@ -133,7 +133,8 @@ def nested_rows(height_per_tesla):
 
 def test_run_assessment_reports_how_the_feature_changes_with_the_outer_loop():
     a = analyze_run(nested_rows(0.3), AXES, MEASURES, {"status": "done", "points": 123})
-    assert [s["group"] for s in a["series"]] == ["magnet.B = 0 T", "magnet.B = 500 mT", "magnet.B = 1 T"]
+    # a sweep's values in one prefix, its largest's, as every label of them says them (analysis.axis_labels)
+    assert [s["group"] for s in a["series"]] == ["magnet.B = 0 T", "magnet.B = 0.5 T", "magnet.B = 1 T"]
     assert a["trends"] and "height rises" in a["trends"][0] and "center stays put" in a["trends"][0]
     assert "peak" in a["assessment"] and "height rises" in a["assessment"]
     assert a["next"].startswith("Add more magnet.B values")

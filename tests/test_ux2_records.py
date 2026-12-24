@@ -210,7 +210,7 @@ def test_a_drive_the_setup_set_is_held_as_it_was_set():
     measuring = {"smu": {"V": 1.23456, "output": True}, "tc": {"setpoint": 1.23456, "T_sample": 1.6}}
     held = engine.held(plan, measuring, start)
     assert held["smu.V"] == "1.23456 V" and held["smu.output"] == "on", held
-    assert held["tc.setpoint"] == "1.235 K", held   # read back, not the plan's: four figures, as a reading
+    assert held["tc.setpoint"] == "1.23456 K", held   # read back, a setting: every digit it holds (0.3.63, W026)
 
 
 # ------------------------------------------------------------------ F037, F069: what a stopped plan's on_abort asked
@@ -229,16 +229,18 @@ def test_an_on_abort_card_is_recorded_with_what_it_asked(rt):
     assert "aborted" in said, said
     run = run_id(said)
     text = rt.run_provenance(run)
+    # one card for its whole sequence (Sam, F144, 0.3.63), each step said by its move
     lines = [line for line in text.splitlines() if "its on_abort asks" in line]
-    assert len(lines) == 2 and any("change smu? smu.V 0 V → 13 V: approved; asked by Kelvin's AI" in line
-                                   for line in lines) and any("change smu? smu.output off → on: approved" in line for line in lines), text
+    assert len(lines) == 1 and "run its whole sequence? 1. smu.output off → on, then 2. smu.V 0 V → 13 V: approved; " \
+        "asked by Kelvin's AI" in lines[0], text
     part = rt._collector().run(run, rt.gate.log.events())
     asked = [t for _, t in part.events if "on_abort asks" in t]
-    assert "After plan push_the_gate_again stopped, its on_abort asks: change smu? smu.V 0 V → 13 V: approved (asked " \
-           "by Kelvin's AI)" in asked and not any("asks for:" in t for t in asked), asked
+    assert "After plan push_the_gate_again stopped, its on_abort asks: run its whole sequence? 1. smu.output off → on, " \
+           "then 2. smu.V 0 V → 13 V: approved (asked by Kelvin's AI)" in asked, asked
+    assert not any("asks for" in t for t in asked), asked
     logged = [event_line(e) for e in rt.gate.log.events()
               if e.get("type") == "ask" and "its on_abort asks" in e["request"]]
-    assert len(logged) == 2 and all("asks for:" not in line and ("→ 13 V" in line or "off → on" in line)
+    assert len(logged) == 1 and all("asks for" not in line and "→ 13 V" in line and "off → on" in line
                                     for line in logged), logged
     assert card_said("Send raw command?\n  - smu: OUTP ON") == ("Send raw command?", "smu: OUTP ON")
 
@@ -377,9 +379,10 @@ def test_activity_keeps_a_sweeps_steps_one_line_unless_settings_alone_are_asked(
     sweep's steps ('plan:gate_sweep_D7: smu.V 50 mV → 100 mV, 1 s (plan approval)'), around who approved what."""
     assert "done" in rt.run("plan: gate\nsweep: {smu.V: {from: 0, to: 0.5, step: 0.1}}\nmeasure: [smu.I]\n")
     mixed = rt.activity(since="today", kinds="approvals,stops,lab,people,settings")
-    steps = [line for line in mixed.splitlines() if "smu.V" in line and "→" in line and "plan:gate" in line]
+    # whose steps, as the Lab panel says them: "plan gate", never the record's "plan:gate" (0.3.63)
+    steps = [line for line in mixed.splitlines() if "smu.V" in line and "→" in line and "plan gate:" in line]
     assert len(steps) == 1 and "smu.V 0 V → 500 mV in 5 steps" in steps[0], mixed
     assert any("Run plan gate:" in line and "approved; asked by Kelvin's AI" in line
                for line in mixed.splitlines()), mixed
     every = rt.activity(since="today", kinds="settings")
-    assert len([line for line in every.splitlines() if "plan:gate: smu.V" in line and "→" in line]) == 5, every
+    assert len([line for line in every.splitlines() if "plan gate: smu.V" in line and "→" in line]) == 5, every

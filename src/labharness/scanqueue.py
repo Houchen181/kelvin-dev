@@ -47,7 +47,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
-from .eventlog import RUN_NAME
+from .eventlog import RUN_NAME, by_person   # whose act a record's by names: the one rule (eventlog)
 from .labconfig import read_yaml
 from .plans import PlanError, Stabilize, _split, _stabilize, load_plan
 from .yamlio import _Dumper as _YamlDumper
@@ -59,7 +59,9 @@ KINDS = {"plan": "scan", "step": "step", "script": "script"}   # each kind of it
 MAX_WAIT = 7 * 24 * 3600.0
 MAX_NAME = 80        # a sequence's name, as a person gives it
 MAX_COPIES = 400     # the items one ladder adds at most
-SAVED_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,60}$")   # a saved queue's name (its file's)
+# a saved queue's name (its file's): + , ( ) too, which a facility's names use ("RT + MR (2 K, 8 K)", Hana)
+SAVED_NAME = re.compile(r"^[A-Za-z0-9(][A-Za-z0-9 _.,+()-]{0,60}$")
+SAVED_CHARS = "letters, digits, spaces and . _ - + , ( )"
 # a step named for its wait ("wait 10 min", the Sequence's Wait block): its name follows a new wait (item_with)
 WAIT_NAME = re.compile(r"^\s*wait\s+[\d.]+\s*(s|sec|secs|seconds?|min|mins|minutes?|h|hours?)\s*$", re.I)
 _KEEP = object()     # item_with: a value not given (None takes it out)
@@ -103,10 +105,10 @@ def plain_name(name: Any) -> str:
 
 
 def saved_name(name: str) -> str:
-    """A sequence's name made to fit a saved queue's (SAVED_NAME: letters, digits, spaces, . _ -): "2026-11-02 14:05"
-    is saved as "2026-11-02 14.05"; a name with nothing of that kind, under the minute it is saved."""
-    text = re.sub(r"[^A-Za-z0-9 _.-]+", "-", str(name or "").replace(":", "."))
-    text = re.sub(r"^[^A-Za-z0-9]+", "", " ".join(text.split()))[:61].rstrip()
+    """A sequence's name made to fit a saved queue's (SAVED_NAME: SAVED_CHARS): "2026-11-02 14:05" is saved as
+    "2026-11-02 14.05"; a name with nothing of that kind, under the minute it is saved."""
+    text = re.sub(r"[^A-Za-z0-9 _.,+()-]+", "-", str(name or "").replace(":", "."))
+    text = re.sub(r"^[^A-Za-z0-9(]+", "", " ".join(text.split()))[:61].rstrip()
     return text if SAVED_NAME.match(text) else new_name().replace(":", ".")
 
 
@@ -240,7 +242,11 @@ class Item:
     rules: Optional[Dict[str, Any]] = None   # runs keep them, as a chat's own runs do
     confidential: bool = False
     unpublished: bool = False
-    then_pause: bool = False        # the queue pauses after this item (a person's "run now" from the Runs panel)
+    then_pause: bool = False        # the queue pauses after this item: a person's Pause after, never set by Kelvin
+    # a person's Run (Runs panel, scan editor, Run again): the start that runs it runs it alone, and the items after it
+    # wait for Start. Set by the Run, not then_pause: the queue once said "paused after temperature log, as asked" of a
+    # Run nobody asked to pause after (Jordan, W005)
+    alone: bool = False
     restores: Optional[str] = None  # a step that sets back the settings item <id> ran with: if it doesn't finish,
     #                                 that item is skipped, never run in conditions it didn't run in
     restored_by: Optional[str] = None   # and that item: it starts only once step <id> has finished (else skipped)
@@ -250,6 +256,11 @@ class Item:
 
     def view(self) -> Dict[str, Any]:
         return asdict(self)
+
+    def stops_after(self) -> bool:
+        """Whether a start of the queue ends after this item: a person's Pause after, or a run on its own (stop_mark
+        says why, in words)."""
+        return self.then_pause or self.alone
 
     def whose(self) -> Dict[str, Any]:
         """Whose work it is, as its runs are filed (LabRuntime.attribution)."""
@@ -412,6 +423,9 @@ class ScanQueue:
         self.path = path
         self.state = "idle"          # idle | running | pausing | paused
         self.reason = ""             # why it paused or stopped
+        # who was signed in when a pause was asked for ("paused by human (portal)", which the take-back keys on): the
+        # pause is said by their account (reason_said)
+        self.reason_account: Optional[str] = None
         self.on_error = "pause"      # pause | continue
         self.changed = time.time()
         self.cut_short: List[Item] = []   # the items that were running when Kelvin last closed
@@ -495,14 +509,14 @@ class ScanQueue:
             project: Optional[str] = None, incognito: bool = False, unshared: bool = False,
             folder: Optional[str] = None, chat: Optional[str] = None, rules: Optional[Dict[str, Any]] = None,
             confidential: bool = False, unpublished: bool = False, then_pause: bool = False, legacy: bool = False,
-            library: Optional[str] = None, outside: Optional[str] = None) -> Item:
+            library: Optional[str] = None, outside: Optional[str] = None, alone: bool = False) -> Item:
         kind, name = parse_item(text)
         if kind == "script" and not note.strip():   # a script item's own note: line, kept with its run
             note = load_script_item(text).note
         item = Item(uuid.uuid4().hex[:8], kind, name, text.strip() + "\n", note=note.strip(), by=by, added=time.time(),
                     project=project, incognito=incognito, unshared=unshared, folder=folder, chat=chat, rules=rules,
                     confidential=confidential, unpublished=unpublished, then_pause=bool(then_pause),
-                    legacy=bool(legacy), library=library, outside=outside or None)
+                    legacy=bool(legacy), library=library, outside=outside or None, alone=bool(alone))
         with self.lock:
             self._first_in()
             if position is None or position > len(self.items):
@@ -543,7 +557,7 @@ class ScanQueue:
             for item, own in found:
                 copy = dataclasses.replace(item, id=uuid.uuid4().hex[:8], status="waiting", by=by or item.by,
                                            added=time.time(), started=None, finished=None, run_id=None, message="",
-                                           then_pause=False, restores=None,
+                                           then_pause=False, alone=False, restores=None,
                                            rules=dict(item.rules) if isinstance(item.rules, dict) else item.rules)
                 if own is not None:
                     (copy.kind, copy.name), copy.text = own
@@ -618,10 +632,10 @@ class ScanQueue:
             return item
 
     def set_then_pause(self, ref: Any, on: bool) -> Item:
-        """Whether the queue pauses after this item."""
+        """Whether the queue pauses after this item: a person's own say, which replaces a Run's (alone)."""
         with self.lock:
             item = self.find(ref)
-            item.then_pause = bool(on)
+            item.then_pause, item.alone = bool(on), False
             self.save()
             return item
 
@@ -632,6 +646,7 @@ class ScanQueue:
             if item.status in ("waiting", "running"):
                 return item
             item.status, item.run_id, item.message, item.started, item.finished = "waiting", None, "", None, None
+            item.alone = False   # the Run it was pressed for is over: back in line, it runs with the rest
             self.save()
             return item
 
@@ -689,21 +704,26 @@ class ScanQueue:
         with self.lock:
             running = next((i for i in self.items if i.status == "running"), None)
             starting = next((i for i in self.items if i.id == self.starting and i.status == "waiting"), None)
-            return {"state": self.state, "reason": self.reason, "reason_said": reason_said(self.reason),
+            return {"state": self.state, "reason": self.reason,
+                    "reason_said": reason_said(self.reason, self.reason_account),
                     "on_error": self.on_error, "name": self.name,
-                    "items": [dict(i.view(), status="starting") if i is starting else i.view() for i in self.items],
+                    # each with why a start ends after it (stop_mark), which the portal's marks and switch read
+                    "items": [dict(i.view(), stops_after=stop_mark(i), **({"status": "starting"} if i is starting
+                                                                            else {})) for i in self.items],
                     "running": running.id if running else None, "starting": starting.id if starting else None,
                     "waiting": sum(1 for i in self.items if i.status == "waiting" and i is not starting),
                     "changed": self.changed, "last": self.last}
 
     def summarize(self, started: float, alarms: List[Any], points: Callable[[str], Optional[Tuple[int, int]]],
-                  unshared: Callable[[Item], bool] = lambda item: False) -> List[str]:
+                  unshared: Callable[[Item], bool] = lambda item: False, lab_seconds: Optional[float] = None
+                  ) -> List[str]:
         """What happened since the queue started, in lines, for the person who comes in the morning, from the record
         alone: when it ran and how it ended, what was done, what stopped part-way and the data it kept, what stopped
         with none, what didn't run, and every alarm raised meanwhile (cleared or still on). Kept with the queue and
         shown with it until it runs again. alarms: the monitor's (raised, cleared, text); points(run_id): (points
         taken, points planned) of a run; unshared(item): an item of unshared work, which the account then names (it
-        is kept marked so)."""
+        is kept marked so). lab_seconds: how long it ran on the lab's own clock, where that clock is the one that
+        means it (a simulated lab's passes at once: a 19 s run read "19:22 to 19:22 (0 min)", Jordan W005)."""
         end = time.time()
         with self.lock:
             ran = [(n, i) for n, i in enumerate(self.items, 1) if i.started and i.started >= started]
@@ -713,14 +733,16 @@ class ScanQueue:
             waiting = [(n, i) for n, i in enumerate(self.items, 1) if i.status == "waiting"]
             skipped = [(n, i) for n, i in enumerate(self.items, 1) if i.status == "skipped" and not i.started
                        and (i.finished or 0) >= started]   # held back meanwhile (a restore before it didn't finish)
-            state, reason = self.state, self.reason
+            state, reason, account = self.state, self.reason, self.reason_account
         # the item it paused at, whose words its own line below says: named here, not said again
         failed = next(((n, i) for n, i in ran + unstarted if _failed_on(reason, i) and _why(i.message) == i.message),
                       None)
+        took = _span(end - started) if lab_seconds is None else "%s on the simulated lab's clock" % _span(lab_seconds)
         lines = ["The queue ran %s to %s (%s) and %s" % (
-            _at(started), _at(end), _span(end - started), "finished" if state == "idle" else
+            _at(started), _at(end), took, "finished" if state == "idle" else
             "paused at #%d %s, below" % (failed[0], failed[1].name) if failed is not None else
-            "paused: %s" % reason_said(reason))]
+            "paused: %s" % reason_said(reason, account) if not reason.startswith(RAN_ALONE_HEAD)
+            else reason_said(reason, account))]
         done, partial, empty = [], [], []
         for n, i in ran:
             got = points(i.run_id) if i.run_id else None
@@ -779,7 +801,7 @@ class ScanQueue:
             failed = max(found, key=lambda f: (f[1].finished or 0, f[0])) if found else None
             if failed is not None:
                 reason = "at #%d %s: its line says why" % (failed[0], failed[1].name)
-        reason = reason_said(reason)
+        reason = reason_said(reason, self.reason_account)
         lines = ["queue: %s%s" % (v["state"], " (%s)" % reason if reason else "")]
         if self.name and not out:   # a person's own words, which may name unshared work: only when all is seen
             lines.append("name: %s" % self.name)
@@ -790,7 +812,9 @@ class ScanQueue:
                     n, status, KINDS.get(i.kind, i.kind)))
                 continue
             extra = (" → run %s" % i.run_id if i.run_id else "") + (": %s" % i.message if i.message else "") + (
-                "; the queue pauses after it" if i.then_pause and i.status in ("waiting", "running") else "")
+                "; the queue pauses after it" if i.then_pause and i.status in ("waiting", "running") else
+                "; %s: it runs on its own, the items after it wait for Start" % alone_tag(i) if i.alone and i.status
+                in ("waiting", "running") else "")
             lines.append("%d. [%s] %s %s%s%s" % (n, status, i.kind, i.name, " (%s)" % i.note if i.note else "", extra))
         if not self.items:
             lines.append("(empty: add plans, steps or scripts with queue_add)")
@@ -809,16 +833,63 @@ def _at(t: float) -> str:
 
 
 def _span(seconds: float) -> str:
+    """How long the queue ran, in words: seconds under 90 s ("19 s", never "0 min"), minutes, hours."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 90:
+        return "%d s" % max(1, round(seconds)) if seconds >= 0.5 else "under a second"
     return "%.0f min" % (seconds / 60) if seconds < 5400 else "%.1f h" % (seconds / 3600)
 
 
-def reason_said(reason: str) -> str:
+# why the queue stopped after a person's Run (Item.alone): what it did, never "paused ..., as asked" of a pause nobody
+# asked for (Jordan, W005)
+RAN_ALONE_HEAD = "stopped after "
+RAN_ALONE = RAN_ALONE_HEAD + "%s, which you ran with Run: a Run runs only what it was pressed for, so the items after " \
+                             "it wait for Start"
+
+
+def alone_tag(item: Item) -> str:
+    """Who ran an item on its own (Item.alone), for its marks and cards: "a Run", a person's, or Kelvin's AI's
+    run_script in the background, which runs on its own as a Run does (queue_run_now): the queue once said "which you
+    ran with Run" and "A Run: only this runs" of the AI's, nobody having pressed Run (review of 0.3.63)."""
+    if by_person(item.by):
+        return "a Run"
+    from .agent.approval import actor_text
+    return "a run on its own by %s (run_script)" % actor_text(item.by)
+
+
+def ran_alone(name: str, item: Item) -> str:
+    """The queue's reason once it stopped after an item run on its own (alone_tag): RAN_ALONE for a person's Run."""
+    if by_person(item.by):
+        return RAN_ALONE % name
+    from .agent.approval import actor_text
+    return RAN_ALONE_HEAD + "%s, which %s ran on its own (run_script): it runs only what it was started for, so the " \
+                            "items after it wait for Start" % (name, actor_text(item.by))
+
+
+def stop_mark(item: Item) -> str:
+    """Why a start of the queue ends after this item, in words; "" when it goes on. A person's Pause after
+    (then_pause), else a run on its own (alone): the one fact a start's window (LabRuntime._queue_window) keeps to and
+    the portal's mark and Pause after switch show. They read then_pause alone: a Run's item waiting next in line was
+    shown unmarked, its switch off, and Start then stopped after it (review of 0.3.63)."""
+    if not item.stops_after():
+        return ""
+    if item.then_pause:
+        return "The queue pauses after this item"
+    if item.alone:
+        tag = alone_tag(item)
+        return "%s%s: the queue stops after it, the items after it waiting for Start" % (tag[0].upper(), tag[1:])
+    return ""
+
+
+def reason_said(reason: str, account: Optional[str] = None) -> str:
     """The queue's reason as people read it. A pause asked for is kept as "paused by <by>", which the portal's Pausing
-    and the take-back key on (LabRuntime._own_pause): said "paused by Kelvin's AI", "paused by a person (portal)"
-    (the queue once read "paused (paused by agent)": 2026-12-23)."""
+    and the take-back key on (LabRuntime._own_pause): said by the actor rule with the account signed in when it was
+    asked (ScanQueue.reason_account), "paused by Kelvin's AI", "paused by Ada (portal)", "a person (portal)" only with
+    nobody signed in (the queue once read "paused (paused by agent)", then "paused by a person (portal)" with Ada
+    signed in: 2026-12-23)."""
     if reason.startswith("paused by "):
         from .agent.approval import actor_text
-        return "paused by " + actor_text(reason[len("paused by "):])
+        return "paused by " + actor_text(reason[len("paused by "):], account)
     return reason
 
 
@@ -841,7 +912,7 @@ def save_named(folder: Path, name: str, items: List[Item]) -> Path:
     """A queue kept for later, as YAML: the items' texts, separated by ---, each with its note and its mark of text
     from outside the lab (Item.outside), which it keeps when it is loaded again."""
     if not SAVED_NAME.match(name or ""):
-        raise ValueError("name it with letters, digits, spaces, . _ -")
+        raise ValueError("name it with %s" % SAVED_CHARS)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (name.strip() + ".yaml")
     body = "\n---\n".join(("# note: %s\n" % i.note if i.note else "") + (

@@ -208,15 +208,19 @@ def test_the_quick_starts_are_where_people_and_kelvin_help_look(runtime):
     spec = (DOCS.parent / "packaging" / "kelvin.spec").read_text(encoding="utf-8")
     assert all('"%s"' % name in spec for name in guide.DOCS)                   # the app carries what Help reads
     assert [t["title"] for t in guide.topics() if t["where"].startswith("quickstart.md")] == [
-        "A first gate sweep with a lock-in", "Your own Python scripts", "Setting up a lab as its PI"]
+        "A first gate sweep with a lock-in", "Your own Python scripts", "Setting up a lab as its PI",
+        "Your first week as a trainee"]   # 0.3.63: a trainee's (Jordan, Q003)
     assert len(quick.splitlines()) < 60                                          # short: the other pages have the rest
     plan = re.search(r"```yaml\n(.*?)```", quick, re.S).group(1)
     assert runtime.validate(plan).startswith("ok: gate_sweep, 201 points")      # the example is a plan that loads
     first = lambda q: re.split(r"\n\n(?=\[)", guide.search(q))[0]               # noqa: E731
     assert first("how do I measure a graphene device with a lock-in and a gate").startswith(
         "[quickstart.md › Quick starts › A first gate sweep with a lock-in]")
+    # 0.3.63: the passage on a script queued overnight leads, the quick start among its pointers (Alex, F083)
+    overnight = guide.search("how do I make my script queue-safe overnight")
+    assert overnight.startswith("[data.md › Plans, data and reports › The queue] A script item is approved")
     assert "[quickstart.md › Quick starts › Your own Python scripts]" in guide.search(
-        "how do I make my script queue-safe overnight", 2)
+        "how do I run my own Python scripts, and queue one overnight")
     assert "[quickstart.md › Quick starts › Setting up a lab as its PI]" in guide.search("what should a PI set up first")
 
 
@@ -368,12 +372,13 @@ const lines = ["smu.compliance_I 100 µA → 1 nA (safe state)", "vna.power -10 
                "held where they are, nothing on them moves until you unlock: stage"];
 const api = async () => ({ hands_on: { by: "human (portal)" }, lines });
 """ + _scope(code, {"$": "$", "api": "api", "toast": "(t) => toasts.push(t)", "showHands": "() => {}",
-                    "pollState": "() => {}", "PANEL": "PANEL", "S": "{}"}, ["handsOn", "peopleText"]) + """
+                    "pollState": "() => {}", "PANEL": "PANEL", "S": "{}", "PROT": "{}"}, ["handsOn", "peopleText"]) + """
 await k.handsOn();
 console.log(JSON.stringify({ toast: toasts[0], other: k.peopleText("lockin.X and smu.V 1 V → 0 V, 2 s; e.g. 1.5 V") }));
 """)
-    # each setting by its label, its key beside it once (words.py's rule, 0.3.62: Jordan, F030)
-    assert out["toast"] == ("Locked: drives stay at safe until you unlock; smu Compliance (smu.compliance_I) 100 µA → "
+    # each setting by its label, its key beside it once (words.py's rule, 0.3.62: Jordan, F030); 0.3.63: never "until
+    # you unlock", as who unlocks is the server's to say (runtime.unlock_said)
+    assert out["toast"] == ("Locked: nothing moves away from safe; smu Compliance (smu.compliance_I) 100 µA → "
                             "1 nA (safe state); vna Power (vna.power) -10 dBm → -90 dBm (safe state); held where they "
                             "are, nothing on them moves until you unlock: stage")
     assert out["other"] == "lockin.X and smu Voltage (smu.V) 1 V → 0 V, 2 s; e.g. 1.5 V"   # one the panel doesn't show stays
@@ -418,6 +423,7 @@ console.log(JSON.stringify(out));
                    [False, wait + "Run the queue: 1 scan, ~3 s"], [False, wait + "Run script iv_sweep?"],
                    [False, wait + "Run iv-scan, version 2?"], [True, ""], [True, ""]]   # SSH's and a board's: no scan
     made = (Path(labharness.__file__).parent / "agent" / "runtime.py").read_text(encoding="utf-8")
-    assert 'title = "Run the queue: %s%s"' in made and 'request.title = "Run %s, version %d%s?"' in made   # as made
+    # the queue's title, a foreseen stop at its end (0.3.63's runs: forecast.stop_title), starts as the page reads it
+    assert 'title = "Run the queue: %s%s%s"' in made and 'request.title = "Run %s, version %d%s?"' in made   # as made
     assert "scanWaits(s.pending.filter((p) => PANEL.loose.has(p.id)));" in JS     # the Lab panel's own, each poll
     assert '$("scan-wait-lab").addEventListener("click", () => paneShow("labpanel"));' in JS

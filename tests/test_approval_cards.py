@@ -60,7 +60,9 @@ def test_the_duration_counts_ramps_settles_and_waits(lab, make_engine):
     # each point's readings: smu.I integrates for 1 NPLC (1/60 s on its twin)
     assert abs(f.seconds - (13.0 + 5 / 60)) < 0.01, f.seconds
     f = Forecast(engine).plan(load_plan("plan: t\ntime: {every: 2, points: 31}\nmeasure: [smu.I]\nrepeat: 2\n"))
-    assert abs(f.seconds - (2 * 30 * 2 + 62 / 60)) < 0.01   # a time series waits between its points, in every repeat
+    # a time series keeps to its clock, in every repeat: a point every 2 s, its reading inside that period, and the last
+    # point's reading after it (0.3.63's data: engine and forecast alike, as its dry run takes it)
+    assert abs(f.seconds - (2 * 30 * 2 + 2 / 60)) < 0.01, f.seconds
 
 
 def test_a_card_says_when_an_output_the_plan_drives_stays_off(lab, make_engine):
@@ -76,14 +78,15 @@ def test_an_instrument_ramp_shows_the_rate_read_from_the_instrument(lab, make_en
     engine.run("plan: field\nsweep: { magnet.B: {values: [0.5, 1]} }\nmeasure: [lockin.X]\nafter: { magnet.B: 0 }\n")
     text = card(approver)
     # 0 → 0.5 → 1 T and back to 0 at 0.25 T/min: 8 minutes; the interlock it needs, with its condition now
-    assert re.search(r"magnet\.B: now 0 T, plan uses 0 … 1 T; at 0\.25 T/min \(magnet\.rate, read now\), ~8\.0 min; "
+    assert re.search(r"magnet\.B: now 0 T, plan uses 0\.5 … 1 T, 0 T at the end; at 0\.25 T/min \(magnet\.rate, read now\), ~8\.0 min; "
                      r"interlock: needs tc\.T_sample < 10 \(now 1\.[56]\d* K\)", text), text
     assert approver.requests[0].title == "Run plan field: 2 points, ~8.0 min"
     assert "At the end everything it changed is back at safe: magnet.B 0 T" in text
     engine.run("plan: field\nsetup: { magnet.rate: 0.1 }\nsweep: { magnet.B: {values: [0.5, 1]} }\n"
                "measure: [lockin.X]\nafter: { magnet.B: 0 }\n")
     text = card(approver, 1)
-    assert "magnet.B: now 0 T, plan uses 0 … 1 T; at 0.1 T/min (the plan sets magnet.rate), ~20.0 min" in text, text
+    assert "magnet.B: now 0 T, plan uses 0.5 … 1 T, 0 T at the end; at 0.1 T/min (the plan sets magnet.rate), " \
+           "~20.0 min" in text, text
     assert "magnet.rate: now 0.25 T/min, plan uses 0.1 T/min, toward its safe value" in text
     assert approver.requests[1].title.endswith("~20.0 min")
     r = gate.set("magnet", "B", 1)                          # a person's own change: the same rate, read now
@@ -396,7 +399,7 @@ def test_a_ramp_leg_takes_its_distance_over_its_rate_and_its_hold(lab, make_engi
     # rate the last leg left (48 s)
     assert title == "Run plan field_ramp: measures every 5 s while magnet.B ramps to 1 T at 0.5 T/min, then 200 mT " \
                     "at 0.25 T/min (~70 points), ~6.5 min", title
-    assert "magnet.B: now 0 T, plan uses 0 … 1 T; at 0.5 T/min, then 0.25 T/min (the plan sets magnet.rate), ~6.0 min;" \
+    assert "magnet.B: now 0 T, plan uses 0.2 … 1 T, 0 T at the end; at 0.5 T/min, then 0.25 T/min (the plan sets magnet.rate), ~6.0 min;" \
            " interlock: needs tc.T_sample < 10" in text, text
     assert "Not in" not in text and "sweep" not in text, text
     report = engine.run(FIELD_RAMP)
@@ -410,11 +413,12 @@ def test_a_ramp_leg_without_a_rate_goes_at_the_rate_the_instrument_is_set_to(lab
     title, text = approver.requests[0].title, card(approver)
     # 0.9 T in all at the 0.2 T/min the supply reads now (4.5 min), a 20 s hold, and back to 0 (30 s)
     assert title.endswith("ramps to 500 mT, then 100 mT (~60 points), ~5.3 min"), title
-    assert "magnet.B: now 0 T, plan uses 0 … 500 mT; at 0.2 T/min (magnet.rate, read now), ~5.0 min" in text, text
+    assert "magnet.B: now 0 T, plan uses 100 … 500 mT, 0 T at the end; at 0.2 T/min (magnet.rate, read now), ~5.0 min" in text, text
     engine.run(plan.replace("sweep:", "setup: {magnet.rate: 0.4}\nsweep:"))   # its setup sets the rate first
     title, text = approver.requests[1].title, card(approver, 1)
     assert title.endswith("ramps to 500 mT, then 100 mT (~33 points), ~2.8 min"), title
-    assert "magnet.B: now 0 T, plan uses 0 … 500 mT; at 0.4 T/min (the plan sets magnet.rate), ~2.5 min" in text, text
+    assert "magnet.B: now 0 T, plan uses 100 … 500 mT, 0 T at the end; at 0.4 T/min (the plan sets magnet.rate), " \
+           "~2.5 min" in text, text
 
 
 def test_a_ramp_whose_rate_nobody_can_read_says_so(lab, make_engine):

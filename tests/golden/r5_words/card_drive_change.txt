@@ -1,0 +1,2 @@
+Approve drive change on smu?
+smu Voltage (smu.V) # V → # V; ramp # V/s (~# s); stops if |smu Current (smu.I)| > # nA (the lab's guard, now # fA); smu Output (smu.output) is off, so smu Voltage won't reach the sample

@@ -9,6 +9,17 @@ from .chart import Chart, Table
 Drawing = Tuple[float, float, List[Any]]   # a drawing as pulses lays one out: width, height, its operations
 
 
+def swept_said(sweep: List[str], reached: List[str]) -> List[Tuple[str, str]]:
+    """What a run swept, as every writer says it (its reports, slides, ELN and provenance): a stopped run's plan said
+    as planned, then what it reached (Collector._reached_lines). Mei's device record gave a stopped sweep's ±15 V as
+    explored, and its provenance said 'swept: smu.V: -15 V to 15 V' of a gate that stopped at -12.05 V (round 4)."""
+    if not sweep:
+        return []
+    if not reached:
+        return [("Swept", "; ".join(sweep))]
+    return [("Swept (planned)", "; ".join(sweep) + "; reached " + "; ".join(reached))]
+
+
 @dataclass
 class RunPart:
     run_id: str
@@ -17,8 +28,9 @@ class RunPart:
     when: str                         # "Oct 17 2026, 22:17-22:22"
     duration: str
     points: str                       # "63 of 63"
-    operator: str
+    operator: str                     # the person responsible (provenance.operator_of): never Kelvin's AI
     reason: str = ""
+    submitted: str = ""               # what submitted it, when not the operator: "Kelvin's AI"
     at: str = ""                      # when its data was taken (ISO): an import's by its file, as when says
     device: str = ""                  # the sample measured, if one was mounted
     project: str = ""                 # its project ("General" outside every project)
@@ -28,6 +40,7 @@ class RunPart:
     used: List[str] = field(default_factory=list)         # the instruments its plan names or it left changed
     plan_text: str = ""
     sweep: List[str] = field(default_factory=list)       # "smu.V: 0 ... 4 V, step 0.2 V"
+    reached: List[str] = field(default_factory=list)     # a stopped run's: "smu.V: -12.05 V (planned -15 V to 15 V)"
     setup: List[str] = field(default_factory=list)       # "lockin.amplitude 50 mV"
     measured: List[str] = field(default_factory=list)
     charts: List[Chart] = field(default_factory=list)
@@ -40,6 +53,8 @@ class RunPart:
     found: List[Tuple[str, str]] = field(default_factory=list)        # the plan's instruments: settings it left alone
     timing: List[str] = field(default_factory=list)                   # the pulse sequence it played, every edge
     drawing: Optional[Drawing] = None                                 # that sequence drawn, as its card drew it
+    # the sequences it played, built again from its record (where, sequence): at a swept time's first and last value
+    sequences: List[Tuple[str, Any]] = field(default_factory=list, repr=False, compare=False)
     changes: List[str] = field(default_factory=list)                  # drives that ended somewhere else
     unread: List[str] = field(default_factory=list)                   # drives the end couldn't read: where, unknown
     events: List[Tuple[str, str]] = field(default_factory=list)       # time, approvals, trips, alarms
@@ -51,6 +66,17 @@ class RunPart:
     # its settings and readings at the start that have a unit: {key: (value, as shown, unit, a setting[, a reading's
     # noise])}, to tell repeated runs of one plan apart (result.tell_apart)
     state: Dict[str, Tuple[Any, ...]] = field(default_factory=dict)
+
+    def swept(self) -> List[Tuple[str, str]]:
+        """What it swept, as every writer says it (swept_said)."""
+        return swept_said(self.sweep, self.reached)
+
+    def people(self) -> str:
+        """Who a page's header names (provenance.operator_of's operator and submitter), short: "operator Ada (portal)
+        via Kelvin's AI"; "submitted by Kelvin's AI" where nobody can be named; "" for neither."""
+        if self.operator and not self.operator.startswith("not recorded"):
+            return "operator %s%s" % (self.operator, " via %s" % self.submitted if self.submitted else "")
+        return "submitted by %s" % self.submitted if self.submitted else ""
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also

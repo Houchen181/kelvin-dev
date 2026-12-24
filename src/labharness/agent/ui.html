@@ -202,14 +202,20 @@ async function api(path, body) {
   return res.json();
 }
 
-async function answer(id, approve, buttons) {
+async function answer(id, approve, buttons, why) {
   buttons.forEach((b) => (b.disabled = true));
-  try { await api("/api/answer", { id, approve }); say(""); } catch (e) {
+  // the person's reason, if they gave one: kept with the answer in the record, and said to whoever asked
+  const reason = why ? why.value.trim() : "";
+  try { await api("/api/answer", reason ? { id, approve, reason } : { id, approve }); say(""); } catch (e) {
     buttons.forEach((b) => (b.disabled = false));   // to try again; 409: already answered, or declined by itself
     if (!e.cancelled) say(e.status === 409 ? "" : "Your answer didn't reach Kelvin (" + e.message + "): try again.");
   }
   refresh();
 }
+
+// a card's title and lines as people read them (runtime.ui_state's said: words.card, labels and people's words), as
+// the portal shows them; as Kelvin wrote them from a Kelvin that doesn't send them
+const saidOf = (r) => (r.said && Array.isArray(r.said.items) ? r.said : { title: r.title, items: r.items || [] });
 
 function renderPending(list) {
   const box = $("pending"), now = new Set(list.map((r) => r.id));
@@ -221,17 +227,19 @@ function renderPending(list) {
     if (!card) {
       const ok = el("button", { class: "primary" }, "Approve");
       const no = el("button", {}, "Decline");
-      ok.addEventListener("click", () => answer(r.id, true, [ok, no]));
-      no.addEventListener("click", () => answer(r.id, false, [ok, no]));
+      const why = el("input", { type: "text", maxlength: "500", placeholder: "Reason (optional)",
+        "aria-label": "Your reason (optional): kept with your answer" });
+      ok.addEventListener("click", () => answer(r.id, true, [ok, no], why));
+      no.addEventListener("click", () => answer(r.id, false, [ok, no], why));
       const left = el("span", { class: "muted" });
       card = { left, node: el("div", { class: "request" },
-        el("h3", {}, (r.where ? "[" + r.where + "] " : "") + r.title),
-        el("ul", {}, ...r.items.map((i) => el("li", {}, i))),
+        el("h3", {}, (r.where ? "[" + r.where + "] " : "") + saidOf(r).title),
+        el("ul", {}, ...saidOf(r).items.map((i) => el("li", {}, i))),
         // a pulse generator's timing: an SVG shown as an image, which can't run anything
         ...(r.figures || []).map((f) => el("img", { class: "figure", alt: f.caption || "",
           src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(String(f.svg || "")) })),
         ...((r.lessons || []).length ? [el("p", { class: "lessons" }, "From the lab's memory: " + r.lessons.join(" · "))] : []),
-        el("div", { class: "actions" }, ok, no, left)) };
+        el("div", { class: "actions" }, why, ok, no, left)) };
       CARDS.set(r.id, card);
       box.append(card.node);   // the server lists them oldest first: a new one comes last
     }
@@ -239,7 +247,7 @@ function renderPending(list) {
     if (!seen.has(r.id)) {
       seen.add(r.id);
       if (!firstLoad && "Notification" in window && Notification.permission === "granted") {
-        new Notification("Kelvin: approval needed", { body: r.title + "\n" + (r.items[0] || "") });
+        new Notification("Kelvin: approval needed", { body: saidOf(r).title + "\n" + (saidOf(r).items[0] || "") });
       }
     }
   }
@@ -259,7 +267,7 @@ function render(s) {
   renderPending(s.pending);
   document.title = (s.pending.length ? "(" + s.pending.length + ") Approve? · " : "") + "Kelvin";
   fill("history", s.history.slice(0, 5), (list) => list.map((h) =>
-    el("li", {}, h.at + " " + h.answer + (h.by && h.by !== "human" ? " (" + h.by + ")" : "") + ": " + (h.items[0] || h.title))));
+    el("li", {}, h.at + " " + h.answer + (h.by && h.by !== "human" ? " (" + h.by + ")" : "") + ": " + (saidOf(h).items[0] || saidOf(h).title))));
   fill("status", s.status, (status) => Object.entries(status).map(([name, params]) =>
     el("tr", {}, el("td", { class: "name" }, name),
       el("td", {}, ...params.map((p) => el("span", { class: "chip" + (p.away ? " away" : "") }, p.name + " " + p.value))))));

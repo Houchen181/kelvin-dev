@@ -103,7 +103,8 @@ def test_a_date_column_beside_a_time_column_is_one_time_axis(tmp_path):
     t = imports.read(p)
     assert (t.x_key, t.x_unit, t.x) == ("time", "s", [0.0, 30.0, 60.0, 90.0])   # named for its clock (2026-12-22)
     assert list(t.columns) == ["log.temperature"]
-    assert "log.csv: date and time, as seconds from 2026-03-01 23:59:00" in t.notes
+    assert any(n.startswith("log.csv: date and time, as seconds from 2026-03-01 23:59:00; read day first")
+               for n in t.notes), t.notes   # and how its dates were read (0.3.63)
     blue = tmp_path / "CH6 T 26-03-15.log"   # Bluefors: no header, the date day first with a two-digit year
     blue.write_text("".join(" 15-03-26,00:0%d:05,%g\n" % (i, 0.012 - 1e-5 * i) for i in range(4)))
     t = imports.read(blue)
@@ -258,8 +259,8 @@ def test_a_us_log_of_one_row_a_month_stays_month_first(tmp_path):
     p.write_text("Date,He level (%)\n01/01/26,80\n02/01/26,71\n03/01/26,62\n04/01/26,55\n")
     t = imports.read(p)
     assert t.x == [0.0, 31 * DAY, 59 * DAY, 90 * DAY]
-    assert "he.csv: date, as seconds from 2026-01-01 00:00:00; read month first, a guess: nothing in the file " \
-           "tells day from month" in t.notes, t.notes
+    assert any(n.startswith("he.csv: date, as seconds from 2026-01-01 00:00:00; read month first (MM/DD), a guess: "
+                            "nothing in the file tells day from month") for n in t.notes), t.notes
     assert imports.seconds_of(["01/01/26 09:00", "02/01/26 09:00"])[0] == [0.0, 31 * DAY]   # a day apart: no word
     clocked = tmp_path / "clocked.csv"   # its clock says: a minute on, day first
     clocked.write_text("Date,T (K)\n01-03-26 23:59:00,4.2\n02-03-26 00:00:00,4.3\n")

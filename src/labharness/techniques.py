@@ -174,8 +174,9 @@ class Technique:
                 problems.append("%s.%s" % (self.name, e))
                 continue
             if p.limits is not None and not p.limits[0] <= value <= p.limits[1]:
-                problems.append("%s.%s %s is outside its limits [%s, %s] (the card's)" % (
-                    self.name, name, p.show(value), p.show(p.limits[0]), p.show(p.limits[1])))
+                from .units import outside   # as every limit refusal writes it: never "1 V outside [0, 1 V]"
+                problems.append("%s.%s %s is outside its limits %s (the card's)" % (
+                    (self.name, name) + outside(value, p.limits, p.unit)))
                 continue
             out[name] = value
         return out, problems

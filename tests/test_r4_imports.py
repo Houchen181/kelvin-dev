@@ -819,8 +819,10 @@ def test_a_style_is_kept_with_the_figure_and_rebuild_figure_draws_it_in_another(
     assert struct.unpack(">II", png[16:24]) == (1600, 900) and "style: slides" in slides
     with pytest.raises(datatools.ToolError, match="style is default, journal, slides"):
         datatools.plot_runs(rt, [{"run": run, "y": "r"}], style="nature")
-    with pytest.raises(datatools.ToolError, match="width goes with style journal or slides"):
-        datatools.plot_runs(rt, [{"run": run, "y": "r"}], width="single")
+    with pytest.raises(datatools.ToolError, match="width and height go with style journal or slides"):
+        datatools.plot_runs(rt, [{"run": run, "y": "r"}], style="default", width="single")
+    _, alone = datatools.plot_runs(rt, [{"run": run, "y": "r"}], width="8.6 cm")   # a size alone is for print (0.3.63)
+    assert "style: journal" in alone, alone
 
 
 @full

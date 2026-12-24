@@ -225,11 +225,22 @@ class Forecast:
         # stops the run is counted in those points (gate.trips): an R(T) card counted its setup's and after's values
         # with them ("value 3 of 23" for its 2nd point of 21), and a queue's every item's
         self.points: Dict[str, Optional[Tuple[str, List[Any], List[Any]]]] = {}
+        # each drive the walk sets: the instruments of the plans (and steps) that set it, which a lab watch with
+        # stop_run: uses goes by (runstops.watch_stops), as the run's own check does (plan.requires). run_plan's card
+        # once judged it by those, validate_plan's and the queue's by the keys set, so one plan "stops the run" on
+        # one card and "raises an alarm" on the others (review of 0.3.63)
+        self.used: Dict[str, Set[str]] = {}
+        # the drives whose interlock fails now but a plan's own setup makes hold before they move, each with what does
+        # it (engine.setup_fixes): every card judges a plan on its own sequence, not run_plan's alone (Tomás, F151)
+        self.fixed: Dict[str, str] = {}
+        self.stops: List[str] = []              # what its foresight says ends it early (gate.plan_approval sets them)
         self._rates: Dict[str, List[Tuple[str, str]]] = {}   # each instrument-ramped key's rates: (shown, from where)
         self._name = "the plan"                 # the plan being walked
         # how long readings and steps take in this lab (timing.py): a twin's lab is paced at the real lab's
         self.timing = getattr(self.lab, "timing", None) or getattr(self.lab, "pace", None)
         self._step_times: Dict[Tuple[str, bool], float] = {}   # timing's, read once a walk: a sweep has many steps
+        # (when, lab seconds, whether it ended by itself) of a dry run of this very work, which times it instead (by_dry)
+        self.dry: Optional[Tuple[str, float, bool]] = None
 
     # ------------------------------------------------------------------ the walk
 
@@ -431,10 +442,21 @@ class Forecast:
         steps. Readings that take their own time are noted, not counted. A part of the plan this walk doesn't know (a
         newer kind of step or condition) never stops the card: it is shown, and its time is unknown."""
         self._asked = {}
+        self._periods: Optional[Tuple[int, float]] = None
         self._name = getattr(plan, "name", "") or "the plan"
         try:
             self._points(plan)
         except Exception:   # a count the card goes without
+            pass
+        moved = set(self.uses)   # what the plans and steps before it set
+        try:   # its own sequence: a drive no earlier part moves, whose interlock its setup makes hold first
+            for drive, words in self.engine.setup_fixes(plan, "the plan" if self.who == "the plan"
+                                                        else self._name).items():
+                if drive not in moved:
+                    self.fixed.setdefault(drive, words)
+            for key in self.engine.drive_values(plan):
+                self.used.setdefault(key, set()).update(getattr(plan, "requires", None) or [])
+        except Exception:   # a plan validate refuses: said there
             pass
         try:
             self._walk(plan)
@@ -480,8 +502,9 @@ class Forecast:
             elif axis.kind == "ramp":   # always the innermost loop
                 self._ramp(axis, outer)
             elif axis.kind == "time":
-                if n > 1:   # it waits `every` before each of its points but the first
+                if n > 1:   # a point every `every`, its readings inside that period (_readings takes them out again)
                     self.seconds += outer * (n - 1) * axis.every
+                    self._periods = (outer * (n - 1), float(axis.every))
                 self._ends(axis, "the time series%s ends" % self._in())
             elif axis.kind != "repeat":
                 self._unknown_axis(axis)
@@ -520,7 +543,12 @@ class Forecast:
             if spec.type in ("trace", "image") or spec.acquires or spec.get_before:
                 self.slow_reads.append(key)
         if plan.ramp is None:
-            self.seconds += plan.points * (each + (self.timing.point_s() if self.timing is not None else 0.0))
+            point = each + (self.timing.point_s() if self.timing is not None else 0.0)
+            self.seconds += plan.points * point
+            gaps, every = getattr(self, "_periods", None) or (0, 0.0)
+            if gaps:   # a time series keeps to its clock: a point's readings take part of its period, never added to it
+                self.seconds -= gaps * min(every, point)
+                self._periods = None
 
     def _after_a_stop(self, plan: Any) -> None:
         """The settings a plan's on_abort makes after a stop (its drives are a queue's whole path already): kept apart
@@ -735,6 +763,7 @@ class Forecast:
         for instr, param, _ in sets:
             self._note("%s.%s" % (instr, param))
             self.points.setdefault("%s.%s" % (instr, param), None)   # set before a later scan's points
+            self.used.setdefault("%s.%s" % (instr, param), set()).update(i for i, _, _ in sets)
         for instr, param, value in sets:
             self._step(instr, param, value, "setup")
         if stabilize is not None:
@@ -760,6 +789,16 @@ class Forecast:
     def drives(self) -> Dict[str, Change]:
         """The drives the run changes, in the order its text names them."""
         return self._kind(True)
+
+    def users(self, key: str) -> Optional[List[str]]:
+        """The instruments of the plans (or steps) that set this drive, for a scoped watch (self.used); None when
+        the walk didn't set it."""
+        return sorted(self.used[key]) if key in self.used else None
+
+    def stop_title(self) -> str:
+        """What a card's title says when its foresight sees the run ended early, its first line saying where: a plan's
+        and a queue's alike (a phone's notice shows the title)."""
+        return "; foreseen to stop early (its first line)" if self.stops else ""
 
     def settings(self, every: bool = False) -> Dict[str, Change]:
         """The settings (not drives) the run changes: on a draft card each asks, so the run's card covers them.
@@ -1010,8 +1049,9 @@ class Forecast:
             who = "it" if plan else name
             if away:
                 line = "If %s fails or a guard trips, its on_abort sets %s, away from safe (%s; never after a Stop)%s" \
-                    % (who, _and(away), "a change of its own then: this approval doesn't cover it" if plan else
-                       "this approval covers it", "; " + keep if keep else "")
+                    % (who, _and(away), "asked then on one card for its whole sequence, which a decline cancels: "
+                       "this approval doesn't cover it" if plan else "this approval covers it",
+                       "; " + keep if keep else "")
             else:
                 line = "If %s fails or a guard trips, its on_abort sets nothing away from safe: %s" % (who, keep)
             counts[line] = counts.get(line, 0) + 1
@@ -1031,7 +1071,17 @@ class Forecast:
             missing.append("the time reading %s takes" % _and(self.slow_reads))
         return missing + self.retries + self.unknown
 
+    def by_dry(self, when: str, seconds: float, whole: bool) -> None:
+        """Timed by a dry run of this very work, made just now (the queue's dry_run: its scripts rehearsed, its waits
+        and settles passed on the simulated lab): the card says that time (duration), and nothing it leaves out of a
+        walk's time is said left out of it (_uncounted). A card titled "~2.2 min by its dry run" said "Not in the ~2.0
+        min: #3 simple.py", a script that dry run timed (review of 0.3.63). whole: every part ended by itself in it,
+        else its time is "at least"."""
+        self.dry = (str(when), float(seconds), bool(whole))
+
     def _uncounted(self) -> List[str]:
+        if self.dry is not None:   # the dry run ran each part, these too: its time leaves none of them out
+            return []
         counts: Dict[str, int] = {}   # each once, counted: a queue's card once listed one stabilize six times
         for m in self.not_counted():
             counts[m] = counts.get(m, 0) + 1
@@ -1046,7 +1096,11 @@ class Forecast:
     def duration(self) -> str:
         """For a card's title: ", ~13 min"; ", at least ~13 min" when something isn't counted (not_counted); ", at
         most ~13 min" when an until: or while: may end it sooner; both: ", ~13 min (it may end sooner or wait
-        longer)"; ", time not known" when nothing is counted; "" for a run that takes no time Kelvin knows of."""
+        longer)"; ", time not known" when nothing is counted; "" for a run that takes no time Kelvin knows of; timed by
+        a dry run (by_dry): ", ~13 min by its dry run at 21:40"."""
+        if self.dry is not None:
+            when, seconds, whole = self.dry
+            return ", %s~%s by its dry run at %s" % ("" if whole else "at least ", _dur(seconds), when)
         try:
             missing = bool(self.not_counted())
         except Exception:

@@ -361,8 +361,9 @@ def _fitted(np: Any, x: Any, y: Any, xu: Optional[str], yu: Optional[str], f: Di
         y, yu, db = 10 ** (y / 10), "", True
         notes.append("fitted on linear power, 10^(dB/10): its widths are linewidths")
     try:
-        result = fitting.fit(m, x, y, None, f.get("start") or None, f.get("fix") or None, None, None, xu or "",
-                             yu or "", deadline=min(time.monotonic() + FIT_S, deadline or math.inf), power=db)
+        # a unit that can't be told goes as None: the model's own is never taken for it (fit_run alike)
+        result = fitting.fit(m, x, y, None, f.get("start") or None, f.get("fix") or None, None, None, xu, yu,
+                             deadline=min(time.monotonic() + FIT_S, deadline or math.inf), power=db)
     except (fitting.FitError, ValueError, TypeError, ArithmeticError) as e:   # ExprError is a ValueError
         raise AnalysisError(str(e) or e.__class__.__name__)
     if not key:   # the person's own model: its parameters' units, where its form fixes them

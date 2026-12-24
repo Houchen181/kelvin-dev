@@ -543,13 +543,14 @@ def test_review_a_figure_kept_by_0360_with_keys_it_took_no_notice_of_is_drawn_ag
     path = Path(rt.data_dir) / "figures" / (record + ".json")
     saved = json.loads(path.read_text(encoding="utf-8"))
     curves = saved["spec"]["curves"]
+    saved["spec"].pop("looks", None)                          # a record from before a curve's look was drawn (0.3.63)
     curves[0].update(color="red", marker="o", row=2)          # as 0.3.60 kept them, drawing without them
     curves[1].update(x="vna.power")
     path.write_text(json.dumps(saved), encoding="utf-8")
     _, text = datatools.rebuild_figure(rt, record)
     assert "left out color, marker" in text and "left out row 2" in text and "left out x vna.power" in text, text
-    with pytest.raises(datatools.ToolError, match="a curve takes .*; not color, marker"):
-        datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": "lockin.X", "color": "red", "marker": "o"}])
+    with pytest.raises(datatools.ToolError, match="a curve takes .*; not colour"):   # a key no curve takes
+        datatools.plot_runs(rt, [{"run": run, "x": "smu.V", "y": "lockin.X", "colour": "red"}])
 
 
 def test_review_counts_after_span_words_are_counts():

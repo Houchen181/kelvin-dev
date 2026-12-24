@@ -1,0 +1,1 @@
+refused: interlock: magnet Field target (magnet.B) (now # mT) needs tc Sample temperature (tc.T_sample) < #; setting tc Setpoint (tc.setpoint) to # K (it takes tc Sample temperature there) would break it, so bring magnet Field target to safe first

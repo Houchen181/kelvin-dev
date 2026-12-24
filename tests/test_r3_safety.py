@@ -197,12 +197,13 @@ def test_sams_journey_bring_to_safe_then_warm_in_auto_mode():
     gate, approver = bare(lab, [True, True])
     lagging(lab, gate)
     gate.auto = True
-    assert gate.set("tc", "heater_range", "low").ok   # with the set point at 1.6 K: it heats nothing past 10 K
+    before = lab.read("tc", "setpoint")   # its safe 0 K since Bring to safe (0.3.63), the heater off
+    assert gate.set("tc", "heater_range", "low").ok   # with the set point at base: it heats nothing past 10 K
     r = gate.set("tc", "setpoint", 15, wait=False)
     assert not r.ok and r.action == "refused", r.message
     assert "interlock: magnet.B (now 0 T, magnet.B_actual 1.95 T) needs tc.T_sample < 10" in r.message, r.message
     assert "wait until magnet.B_actual is at 0 T" in r.message, r.message
-    assert lab.read("tc", "setpoint") == pytest.approx(1.6)
+    assert lab.read("tc", "setpoint") == pytest.approx(before) and before == 0
 
 
 def test_the_plan_foresight_reads_the_field_not_its_set_point(make_engine, lab):
@@ -232,7 +233,8 @@ def test_lab_status_the_monitor_and_the_portal_agree_with_the_gate(tmp_path):
     magnet = next(i for i in state["instruments"] if i["name"] == "magnet")
     drives = {d["name"]: d for d in magnet["drives"]}
     assert magnet["state"] == "active" and magnet["active"] == 1 and drives["B"]["away"], magnet
-    assert any(line.startswith("magnet.B 0 T (B_actual 1.95 T") for line in rt.left_on()), rt.left_on()
+    # still coming down: lab_status now reads what the lab clock says is old (0.3.63, F071), which takes lab time
+    assert any(re.match(r"magnet\.B 0 T \(B_actual 1\.9\d* T", line) for line in rt.left_on()), rt.left_on()
 
 
 def test_the_monitor_takes_a_field_on_its_way_down_for_up(tmp_path):
@@ -393,19 +395,20 @@ def auto_path(path, rt):
     return len(rt.approver.informed) > informed, said
 
 
-@pytest.mark.parametrize("alarm", ["none", "open trip", "acknowledged"])
+@pytest.mark.parametrize("alarm", ["none", "open trip", "got it", "checked"])
 @pytest.mark.parametrize("path", ["set_value", "raw", "raw chain", "plan", "queue", "script"])
 def test_an_open_alarm_keeps_auto_mode_off_its_instrument_on_every_path(tmp_path, folder, path, alarm):
     """The class of F048 (Sam): after a trip at 12.05 V nobody had said Got it to, a plan and a 3 V step on the same
     gate went auto-approved. Whatever the path, an open alarm leaves the change to a person, on a card that names the
-    alarm; once someone says Got it, auto mode covers it again (the owner's decision, 2026-12-23)."""
+    alarm; after a drive's own trip, Got it alone isn't enough: auto mode covers it again once someone says the device
+    was checked (auto_after_trip: checked, the owner's decision; Sam F145, 0.3.63)."""
     rt = runtime(tmp_path, Recorder(True), scripts=folder)
     if alarm != "none":
         trip(rt.gate)
         found = [a for a in rt.monitor.alarms if a.kind == "trip" and a.key == "smu.V"]
         assert found and not found[0].acknowledged
-        if alarm == "acknowledged":
-            assert rt.acknowledge_alarm(found[0].id, "Sam")
+        if alarm in ("got it", "checked"):
+            assert rt.acknowledge_alarm(found[0].id, "Sam", checked=alarm == "checked")
     rt.set_approval_mode("auto", "human", pin="2468")
     asked = len(rt.approver.requests)
     auto, said = auto_path(path, rt)
@@ -414,6 +417,10 @@ def test_an_open_alarm_keeps_auto_mode_off_its_instrument_on_every_path(tmp_path
         assert not auto and cards, (path, said)
         assert any("smu has an alarm nobody has said Got it to yet: smu.V tripped at 12.05 V" in str(c)
                    for c in cards), [str(c) for c in cards]
+    elif alarm == "got it":
+        assert not auto and cards, (path, said)
+        assert any("smu.V tripped its guard at 12.05 V" in str(c) and "nobody has said the device was checked" in
+                   str(c) for c in cards), [str(c) for c in cards]
     else:
         assert auto and not cards, (path, alarm, said, [str(c) for c in cards])
 
@@ -431,7 +438,7 @@ def test_sams_trip_then_auto_journey(tmp_path):
     card = str(rt.approver.requests[-1])
     assert "Auto mode does not cover this: smu has an alarm nobody has said Got it to yet (said above)" in card, card
     alarm = next(a for a in rt.monitor.alarms if a.kind == "trip")
-    rt.acknowledge_alarm(alarm.id, "Sam")
+    rt.acknowledge_alarm(alarm.id, "Sam", checked=True)   # Got it, and the device checked (auto_after_trip: checked)
     assert "(auto-approved)" in rt.set("smu", "output", "on")
 
 
@@ -440,7 +447,7 @@ def test_auto_after_trip_never_keeps_auto_mode_off_until_another_sample(tmp_path
     it too, until another sample is mounted (the trip points go with the sample)."""
     from labharness.labconfig import load_lab_config
     lab = build_virtual_lab(seed=1)
-    assert lab.config.auto_after_trip == "acknowledged"
+    assert lab.config.auto_after_trip == "checked"   # the default since 0.3.63 (Sam, F145)
     lab.config.auto_after_trip = "never"
     gate, approver = bare(lab, [True, True, True, True])
     trip(gate)
@@ -482,6 +489,9 @@ def test_a_queues_approved_action_asks_on_an_instrument_with_an_open_alarm(lab, 
     card = str(approver.requests[-1])
     assert "smu.arm" in card and "smu has an alarm nobody has said Got it to yet: smu.V tripped" in card, card
     gate.got_it()
+    with gate.standing({}):   # Got it alone: the device not said to be checked (auto_after_trip: checked, 0.3.63)
+        assert not gate.action_covered("smu.arm")
+    gate.device_checked()
     with gate.standing({}):
         assert gate.action_covered("smu.arm")
 
@@ -542,7 +552,8 @@ def test_auto_mode_needs_the_owners_pin_and_lab_status_says_so(tmp_path):
     with pytest.raises(PermissionError):
         rt2.set_approval_mode("auto", "human")
     assert rt2.set_approval_mode("auto", "human", pin="2468")["mode"] == "auto"
-    assert "owner's PIN" not in rt2.lab_status()
+    status = rt2.lab_status()   # no missing-PIN warning; the auto-mode line says it took the PIN (0.3.63)
+    assert "no lab owner's PIN is set" not in status and "with the lab owner's PIN)" in status, status
 
 
 def test_removing_the_owners_pin_turns_auto_mode_off(tmp_path):

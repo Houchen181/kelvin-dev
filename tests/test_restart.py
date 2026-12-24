@@ -56,14 +56,14 @@ def test_after_an_unattended_crash_the_card_lists_what_was_left_and_the_outputs_
          "status": "running"}]}), encoding="utf-8")
 
     rt = kelvin(lab, data)                                        # Kelvin starts again on the same instruments
-    assert [w["rule"] for w in rt.monitor.list() if w["source"] != "lab"] == ["smu.I above 1e-06 A"]   # the watch is back
+    assert [w["rule"] for w in rt.monitor.list() if w["source"] != "lab"] == ["smu.I above 1 µA"]   # the watch is back
     rt._incident_check()
     i = rt.incident
     assert i["outputs"] == ["smu"] and i["runs"] == [run_id] and i["queue"] == ["rt_sweep"] and i["unattended"]
     assert "magnet.B 500 mT" in i["away"] and "smu.V 1 V" in i["on"]
     assert i["safe"] and rt.lab.read("smu", "output") is False and rt.lab.read("smu", "V") == 0
     assert rt.lab.read("magnet", "B") == 0.5                      # field, temperature and positions stay
-    assert i["watches"]["back"] == ["smu.I above 1e-06 A"]
+    assert i["watches"]["back"] == ["smu.I above 1 µA"]
     status = rt.lab_status()
     assert "AFTER KELVIN RESTARTED" in status and "runs it cut short" in status and run_id in status
     assert rt.ui_state()["incident"]["lines"]
@@ -110,7 +110,7 @@ def test_watches_and_the_alarm_history_outlast_a_restart(tmp_path):
 
     rt = kelvin(lab, data)
     assert sorted((v["rule"], v["source"]) for v in rt.monitor.list() if v["source"] != "lab") == [
-        ("lockin.X below -1 V", "person"), ("smu.V above 0.5 V", "agent")]
+        ("lockin.X below -1 V", "person"), ("smu.V above 500 mV", "agent")]
     old = rt.monitor.alarms[0]
     assert old.cleared and "on when Kelvin stopped" in old.text and rt.monitor.active() == []
     assert [a["text"] for a in rt.alarms_before] == ["smu.V = 1 V is above 0.5 V"]
@@ -127,7 +127,7 @@ def test_a_watch_whose_reading_the_lab_no_longer_has_is_dropped_and_said(tmp_pat
         {"read": "oldtc.T_A", "below": 2.0, "source": "person"}, {"read": "smu.I", "above": 1e-6}]}}),
         encoding="utf-8")
     rt = kelvin(lab, data)
-    assert [v["rule"] for v in rt.monitor.list() if v["source"] != "lab"] == ["smu.I above 1e-06 A"]
+    assert [v["rule"] for v in rt.monitor.list() if v["source"] != "lab"] == ["smu.I above 1 µA"]
     assert rt.restored["dropped"] and rt.restored["dropped"][0].startswith("oldtc.T_A")
     rt._incident_check()
     assert "watches not back" in " ".join(rt.incident_lines())

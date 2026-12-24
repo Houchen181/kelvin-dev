@@ -1,0 +1,2 @@
+lab_status says what is on and away from safe now, and each alarm nobody has said Got it to; sample_history says what the mounted device went through (its protection, trips and runs; none mounted: mount it and protect it in the Lab panel's Sample first). Kelvin's documentation, below, says what a trip or an alarm does.
+[safety.md › Safety › In short] After an alarm, a person looks first

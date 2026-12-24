@@ -389,6 +389,7 @@ def test_a_plan_runs_again_with_the_settings_it_started_with(tmp_path):
     assert view["text"].startswith("plan: gate_sweep") and "script" not in view
     by_key = {c["key"]: c for c in view["conditions"]}
     assert by_key["lockin.frequency"] == {"key": "lockin.frequency", "then": 17.777, "now": 77.7, "unit": "Hz",
+                                          "shown": ["17.777 Hz", "77.7 Hz"],   # as Kelvin writes them (_then_now)
                                           "differs": True, "settable": True, "drive": False, "own": False}
     assert by_key["smu.nplc"]["differs"] and by_key["smu.output"]["drive"]
     assert by_key["smu.output"]["own"] and not by_key["smu.output"]["differs"]      # the plan sets it itself
@@ -414,7 +415,8 @@ def test_a_plan_runs_again_with_the_settings_it_started_with(tmp_path):
     finish(rt)
     (item,) = rt.queue.items
     assert item.status == "done", item.message
-    assert item.then_pause and rt.queue.state == "idle"         # nothing else waited: it just ends
+    # a Run's (alone), never then_pause, a person's Pause after (W005); nothing else waited: it just ends
+    assert item.alone and not item.then_pause and rt.queue.state == "idle"
     assert lab.read("lockin", "frequency") == 17.777 and lab.read("smu", "nplc") == 1.0
     again = client.get("/api/runs/%s/again" % item.run_id).json()            # the run made so: nothing to put back
     assert again["differ"] == 0, [c for c in again["conditions"] if c["differs"]]

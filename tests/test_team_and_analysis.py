@@ -191,7 +191,8 @@ def test_a_run_worked_out_with_a_fit_and_its_columns(rt):
 def test_a_map_is_a_curve_per_outer_value_and_a_trace_its_own_x(rt):
     rt.run(MAP)
     out = compute(rt, {"runs": [last(rt)], "x": "smu.V", "y": "lockin.X", "group": "magnet.B"})
-    assert len(out["curves"]) == 3 and out["curves"][1]["label"].endswith("magnet.B = 500 mT")
+    # a sweep's values in one prefix, its largest's (units.axis_texts, 0.3.63's figures), as the analysis names them
+    assert len(out["curves"]) == 3 and out["curves"][1]["label"].endswith("magnet.B = 0.5 T")
     rt.run(VNA)
     out = compute(rt, {"runs": [last(rt)], "y": "vna.S21", "fit": {"model": "lorentzian"}})
     (c,) = out["curves"]
@@ -465,4 +466,4 @@ def test_a_repeated_run_is_refused_and_a_long_fit_name_keeps_its_curve(rt, tmp_p
     keep(rt, spec, curve=1)
     names = [f["name"] for f in fitting.stored(rt._run_dir(run))]
     assert len(names) == 2 and all(len(n) <= 80 for n in names)
-    assert sorted(n.rsplit(" @ ", 1)[1] for n in names) == ["magnet.B = 0 T", "magnet.B = 500 mT"]
+    assert sorted(n.rsplit(" @ ", 1)[1] for n in names) == ["magnet.B = 0 T", "magnet.B = 0.5 T"]   # (axis_texts)

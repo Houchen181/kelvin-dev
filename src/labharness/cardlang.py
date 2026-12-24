@@ -114,6 +114,10 @@ _ZH_PARTS = _rules([
      "{1} 为 {2}，所以没有什么能把 {3}（{4}）带到 {5}：Kelvin 会立即把 {6} 设回 {7} 现在的值（先打开 {8}，或在同一个计划的"
      "准备步骤中同时设置两者）"),
     (_K + r": (at .+)", "{1}：{t2}"),
+    (_K + r": (stops if .+)", "{1}：{t2}"),   # the guard of a level a switch lets reach the sample (gate._reach_lines)
+    (r"Foreseen to stop early: " + _K + r": (.+)", "预计会提前停止：{1}：{t2}"),
+    (_K + r" is held where it is on a stop \(safe_actions\), not ramped back to safe",
+     "{1} 在停止时保持原位（safe_actions），不会斜坡回到安全值"),
     (r"at ([^(]+?) \(([^()]+)\), " + _K + r"'s guard \((.+)\) fails while " + _K + r" is (.+)",
      "在 {1}（{t2}）时，{3} 的保护（{4}）不再满足，而 {5} 为 {t6}"),
     (r"at (.+?), " + _K + r"'s guard \((.+)\) fails while " + _K + r" is (.+)",
@@ -161,7 +165,8 @@ _ZH_PARTS = _rules([
     (r"this change", "这次变更"),
     (r"Undo of this chat's change at (\S+): " + _K + r" (.+?) → (.+)", "撤销本对话在 {1} 的变更：{2} {3} → {4}"),
     (r"interlock: needs (.+) \(now (.+)\)", "联锁：需要 {1}（当前 {2}）"),
-    (r"held where it is on a stop \(safe_actions\)", "停止时保持原位（safe_actions）"),
+    # Kelvin's own terms in people's words here too (words.PLAIN): "（safe_actions）" reached Wei's cards
+    (r"held where it is on a stop \(safe_actions\)", "停止时保持原位，按实验室配置"),
     (r"its interlock needs (.+), which doesn't hold now(.*): an item before it works on that, and it is checked "
      r"again before (\S+) moves \(if it still doesn't hold, the queue pauses there\)",
      "它的联锁需要 {1}，目前不满足{2}：前面的条目会处理这一点，{3} 变化前会再检查一次（若仍不满足，队列会在那里暂停）"),
@@ -172,7 +177,14 @@ _ZH_PARTS = _rules([
     (r"(\S+) at (.+) \(its safe value, set first\)", "{1} 为 {2}（其安全值，先设好）"),
     (_K + r" is (.+?), so (.+) reach(?:es)? the sample", "{1} 为 {2}，所以 {l3} 会作用到样品上"),
     (r"(\S+) at (.+) \(as it is now\)", "{1} 为 {2}（保持现在的值）"),
-    # who may approve, and why Kelvin asks
+    # who may approve, and why Kelvin asks; the project envelope by its name, never "project demo" (Mei, F294)
+    (r"switching " + _K + r" (.+?) applies (.+), outside the project envelope \((.+), project ([^()]+)\)"
+     r"(, so a person approves it)?", "把 {1} 切换为 {2} 会施加 {3}，超出项目“{5}”无需询问即可进行的范围（{4}）{t6}"),
+    (r"outside the project envelope \((.+), project ([^()]+)\)(, so a person approves it)?",
+     "超出项目“{2}”无需询问即可进行的范围（{1}）{t3}"),
+    (r"the project envelope \(([^()]+)\) doesn't cover " + _K + r"(, so a person approves it)?",
+     "项目“{1}”无需询问即可进行的范围不包括 {2}{t3}"),
+    (r", so a person approves it", "，所以须由人批准"),
     (r"Kelvin isn't sure about (\S+): (.+), so even a change toward its safe value \((.+)\) asks",
      "Kelvin 对 {1} 没有把握：{t2}，所以即使朝其安全值（{3}）的变更也要询问"),
     (r"Kelvin isn't sure about (\S+): (.+)", "Kelvin 对 {1} 没有把握：{t2}"),

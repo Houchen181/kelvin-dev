@@ -54,7 +54,7 @@ def test_a_library_a_scripts_run_loads_on_the_way_is_let_through_with_the_run(tm
     own = [e for e in asked(rt) if e["answer"] == "auto-approved"]
     assert [e["request"].splitlines()[0] for e in own] == ["Let sweep.py use usb?", "Let sweep.py use nidaqmx?"]
     assert all("approved with the script's run" in e["note"] for e in own)
-    assert "past the gate, let through with the run: usb, nidaqmx" in said   # said in its answer, and its record
+    assert "Past the gate, let through with the run: usb, nidaqmx" in said   # said in its answer, as a sentence
 
 
 def test_a_library_a_stopping_script_loads_is_still_refused(tmp_path, scripts):  # noqa: F811

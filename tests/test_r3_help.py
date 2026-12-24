@@ -99,9 +99,10 @@ def reply(said):
     more = next((k for k, p in enumerate(parts) if p.startswith(guide.MORE)), len(parts))
     notes = [p for p in parts[first + 1:more] if p.startswith("(") and p.endswith(")") and (
         p.startswith("(Cut here.") or p == guide.SHORT)]
-    body = "\n\n".join(p for p in parts[first:more] if p not in notes)
+    lines = [p for p in parts[first + 1:more] if p.startswith(guide.LINE % "")]   # 0.3.63: the line that answers
+    body = "\n\n".join(p for p in parts[first:more] if p not in notes and p not in lines)
     return {"before": parts[:first], "ref": body.split("\n", 1)[0], "text": body.split("\n", 1)[1], "notes": notes,
-            "see_also": parts[more].split("\n")[1:] if more < len(parts) else []}
+            "line": lines, "see_also": parts[more].split("\n")[1:] if more < len(parts) else []}
 
 
 # ------------------------------------------------------------------ the journeys: the researchers' own questions
@@ -445,8 +446,10 @@ def test_a_help_button_in_the_sidebar_names_itself_and_opens_help():
     foot = HTML[HTML.index('<div class="side-bottom">'):HTML.index("</aside>")]
     assert foot.index('id="open-help"') < foot.index('id="open-settings"')
     assert '$("open-help").addEventListener("click", () => openHelp());' in JS
-    # its definition and every way in: the button, and runCommand (/help typed, sent or picked in the / menu)
-    assert len(re.findall(r"\bopenHelp\(", JS)) == 3 and 'if (it.name === "help") openHelp(words);' in JS
+    # its definition and every way in: the button, and runCommand (/help typed, sent or picked in the / menu); since
+    # 0.3.63 a trainee's checklist item and starter open it on their first week (test_r5_words)
+    assert len(re.findall(r"\bopenHelp\(", JS)) == 5 and 'if (it.name === "help") openHelp(words);' in JS
+    assert JS.count('openHelp("Your first week as a trainee")') == 2
 
 
 def slash():

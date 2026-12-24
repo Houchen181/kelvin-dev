@@ -253,7 +253,7 @@ def test_a_samples_watches_end_when_it_is_taken_out_and_kelvin_says_so(tmp_path)
     assert rt.notifier.notices[-1]["title"] == "Watches ended with D1"
     assert any(e["type"] == "watch" and e.get("change") == "ended" for e in rt.gate.log.events())
     d2 = rt.add_watch("smu.I", above=1e-9)
-    assert rt.unmount("human") == ["1 watch made for D2 ended with it: smu.I above 1e-09 A"]
+    assert rt.unmount("human") == ["1 watch made for D2 ended with it: smu.I above 1 nA"]
     assert d2["id"] not in [v["id"] for v in rt.monitor.list()]
 
 
@@ -263,7 +263,7 @@ def test_a_watch_kept_for_a_sample_that_is_no_longer_mounted_does_not_come_back(
     (data / "watches.json").write_text(json.dumps({"labs": {lab.config.name: [
         {"read": "tc.T_sample", "above": 5, "device": "D1"}, {"read": "smu.I", "above": 1e-6}]}}), encoding="utf-8")
     rt = runtime(tmp_path, lab=lab)
-    assert [v["rule"] for v in rt.monitor.list() if v["source"] != "lab"] == ["smu.I above 1e-06 A"]
+    assert [v["rule"] for v in rt.monitor.list() if v["source"] != "lab"] == ["smu.I above 1 µA"]
     assert rt.restored["dropped"] == ["tc.T_sample (made for D1, which is no longer mounted)"]
 
 
@@ -289,7 +289,7 @@ def test_a_wait_that_gives_up_raises_the_alarm_the_prompt_promised(lab, tmp_path
     r = gate.set("tc", "setpoint", 25)
     assert not r.ok and "has not got closer to 25 K for 10.0 min" in r.message
     assert "tc.heater_range is only low: a higher range may be needed" in r.message
-    assert "tc.setpoint set back to 10 K, where T_sample is, not 25 K" in r.message
+    assert "tc.setpoint set back to 10 K, where T_sample is, not 25 K" in r.message   # a reading's four figures
     [alarm] = monitor.alarms
     assert alarm.kind == "stall" and alarm.latched and alarm.text == r.message
     assert notices == [("alarm", "Alarm: " + r.message, "It stays on until a person says Got it.")]

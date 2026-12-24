@@ -41,7 +41,11 @@ def test_fit_run_fits_a_runs_peak_and_keeps_it_in_run_h5(rt):
     run_id = last(rt)
     png, text = datatools.fit_run(rt, "last", "lorentzian", y="lockin.X")
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
-    assert "lorentzian fit" in text and "x0 = 1.5" in text and "reduced" in text
+    # x0 by its number, within its error of the simulated 1.5 V: its last digits are the simulated noise, whose draws
+    # move with every reading the lab takes (0.3.63's runs reads a lab watch's reading at each point)
+    x0 = re.search(r"x0 = ([\d.]+) ± ([\d.]+) V", text)
+    assert "lorentzian fit" in text and x0 and "reduced" in text, text
+    assert float(x0.group(1)) == pytest.approx(1.5, abs=max(4 * float(x0.group(2)), 1e-4)), x0.group(0)
     assert "kept in" in text and "/fits/lockin.X lorentzian" in text
     (kept,) = fitting.stored(rt._run_dir(run_id), with_data=True)
     assert kept["name"] == "lockin.X lorentzian" and kept["model"] == "lorentzian"
@@ -180,8 +184,11 @@ def test_errors_match_numpys_own_least_squares():
 def test_numbers_given_instead_of_a_run(rt):
     temps = [1, 2, 3, 4, 5, 6, 7, 8]
     b = [11.8, 11.3, 10.6, 9.6, 8.3, 6.8, 5.0, 2.9]
-    png, text = datatools.fit_run(rt, "", "gl_hc2", x_values=temps, y_values=b, x_unit="K", y_unit="T")
+    png, text = datatools.fit_run(rt, "", "gl_hc2", x_values=temps, y_values=b, x_unit="K", y_unit="T", keep=False)
     assert png and "gl_hc2 fit" in text and "GL coherence length" in text and "kept" not in text
+    # kept (0.3.63): the numbers given become a run of their own, marked computed, holding the fit (Haines, Y086)
+    _, text = datatools.fit_run(rt, "", "gl_hc2", x_values=temps, y_values=b, x_unit="K", y_unit="T")
+    assert "the values kept as run" in text and "kept in" in text, text
 
 # ------------------------------------------------------------------ exports
 
@@ -213,7 +220,7 @@ def test_export_run_writes_csv_excel_and_numpy_in_full(rt):
     with np.load(folder / "data.npz", allow_pickle=False) as z:
         assert np.array_equal(z["lockin.X"], table.numbers["lockin.X"])
         assert json.loads(str(z["meta.json"]))["run_id"] == run_id
-    with pytest.raises(datatools.ToolError, match="csv, xlsx or npz"):
+    with pytest.raises(datatools.ToolError, match="csv, xlsx, npz or touchstone"):
         datatools.export_run(rt, run_id, "mat")
 
 
@@ -286,7 +293,8 @@ def test_a_heat_map_and_a_kept_fit(rt):
     gate = re.search(r"run (\S+) done", rt.run(GATE)).group(1)   # by its id: two runs can start in one second
     datatools.fit_run(rt, gate, "lorentzian", y="lockin.X", name="peak")
     _, text = datatools.plot_runs(rt, [{"run": gate, "y": "lockin.X", "fit": "peak"}])
-    assert "dashed: lockin.X lorentzian fit (peak)" in text   # named after its curve, and by its own name
+    # its model in the legend, its kept name in the caption (0.3.63: Kenji's legend read 'exp_irf fit (decay_irf_avg3)')
+    assert "dashed: lorentzian fit" in text and "dashed lorentzian fit: the fit peak kept with %s" % gate in text
 
 # ------------------------------------------------------------------ run_python
 

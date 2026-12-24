@@ -90,6 +90,10 @@ RECIPES: Dict[str, Recipe] = {r.name: r for r in (
     Recipe("pump_probe", "pump-probe transient",
            candidates=("exponential", "exp_irf", "biexp_irf", "lorentzian", "gaussian", "step", "damped_cosine"),
            headline=(("time constant τ", "decay time"), ("1/e over", "1/e delay"), ("tau", "decay time"))),
+    # a count rate against a laser's power saturates as P/(P + P_sat), never an exponential toward a 13 % low "final
+    # value" (Lucas's NV saturation curve); a line or a parabola stand where it hasn't begun to saturate
+    Recipe("saturation", "saturation curve", candidates=("saturation", "linear", "quadratic", "exponential"),
+           headline=(("I_sat", "saturation count rate"), ("P_sat", "saturation power"), ("slope", "slope"))),
     Recipe("imported", "imported table", general=True),
     # a reading in time is looked at for every general shape: a lock-in's pick-up oscillation, a transient, a scope's
     # ringdown were "stable ... no problems found" while a line, a decay and a step were all it tried

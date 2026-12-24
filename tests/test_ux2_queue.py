@@ -41,7 +41,8 @@ def test_a_scripts_commands_are_filed_under_the_script_and_its_run(lab, folder, 
     (raw,) = [e for e in during if e.get("command") == "SOUR:VOLT 9"]
     assert raw["action"] == "declined" and raw["message"].startswith("raw 'SOUR:VOLT 9' → declined: smu.V stays"), raw
     said = provenance.activity(events, since="1h")
-    assert "script:beyond.py: raw 'SOUR:VOLT 9' → declined: smu.V stays" in said, said
+    # whose, as the Lab panel says it: "script beyond.py", never the record's "script:beyond.py" (0.3.63)
+    assert "script beyond.py: raw 'SOUR:VOLT 9' → declined: smu.V stays" in said, said
     assert "agent: declined" not in said, said
 
 
@@ -90,7 +91,7 @@ def test_a_scripts_ramp_sent_as_raw_commands_keeps_each_command_in_the_activity_
     assert "in 4 steps" not in said, said
     for cmd, before, after in (("0.1", "0 V", "100 mV"), ("0.2", "100 mV", "200 mV"), ("0.3", "200 mV", "300 mV"),
                                ("0.4", "300 mV", "400 mV")):
-        assert "script:rawsweep.py: raw 'SOUR:VOLT %s' → smu.V %s → %s" % (cmd, before, after) in said, said
+        assert "script rawsweep.py: raw 'SOUR:VOLT %s' → smu.V %s → %s" % (cmd, before, after) in said, said
 
 
 # ------------------------------------------------------------------ F097: a refusal's lines, numbered as queue_show

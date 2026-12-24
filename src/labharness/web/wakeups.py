@@ -387,9 +387,10 @@ class Waker:
 
 
 def _dur(seconds: float) -> str:
+    from ..gate import seconds_text   # under 90 s as every duration Kelvin writes: never "0 s" for 0.4 s
     seconds = max(0.0, seconds)
     if seconds < 90:
-        return "%d s" % seconds
+        return seconds_text(seconds)
     if seconds < 5400:
         return "%d min" % round(seconds / 60)
     return "%.1f h" % (seconds / 3600)

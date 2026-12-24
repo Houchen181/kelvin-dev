@@ -98,16 +98,21 @@ def test_a_resonance_far_above_the_noise_is_never_noise_limited(rt):
     """Priya's res_zoom_m30dBm (F013, F030): 'vna.S21 is noise-limited (0.5104 dB rms): no line clear enough of it to
     fit ... a possible peak ... (240.8σ, but it holds only 81% of the curve's variation)', next 'Average longer'. The
     test lab's line is a Lorentzian in dB, which no line on linear power follows: it is said where it is, with no width
-    or Q, and the next step fits a model of its own shape."""
+    or Q from a shape, and the next step fits a model of its own shape. Since 0.3.63 its loaded Q comes from its
+    half-power points, which need no shape (Priya's −3 dB Q_L, round 4): the test lab's is 4 GHz / 0.74 MHz."""
     out, a = ran(rt, "plan: res_zoom\n" + VNA_SETUP % (1601, ", vna.power: -30 dBm") + "measure: [vna.S21]\n")
     head, nxt = assessment(out), next_step(out)
     assert re.match(r"vna\.S21 has a peak at frequency = 4\.0000|vna\.S21 has a peak at frequency = 3\.9999", head), head
     # (a resonator is never a Gaussian since 0.3.62: the shapes tried are a resonator's, each said in words)
     assert "but no Lorentzian, pair of Lorentzians or transmission resonator on 10^(dB/10) follows its shape" in head, head
     assert "noise-limited" not in out and "possible" not in out and "verage longer" not in nxt, out
-    assert nxt.startswith("Fit the peak with a model that follows its shape (fit_run) for its FWHM and Q"), nxt
+    assert nxt.startswith("Its loaded Q comes from its half-power points; fit a model that follows its shape"), nxt
     (s,) = a["series"]
-    assert s["kind"] == "peak" and set(s["params"]) == {"center"} and not s.get("fit"), s
+    assert s["kind"] == "peak" and set(s["params"]) <= {"center", "FWHM of the linear power", "Q"} and \
+        not s.get("fit"), s
+    if "Q" in s["params"]:
+        q, eq, _ = s["params"]["Q"]
+        assert q == pytest.approx(4e9 / (0.37 * 2e6), abs=4 * eq + 0.03 * q), s["params"]
 
 
 def test_a_power_sweeps_clear_rows_are_peaks_and_its_noise_is_the_noise(rt):
@@ -123,9 +128,13 @@ def test_a_power_sweeps_clear_rows_are_peaks_and_its_noise_is_the_noise(rt):
     by = {s["group"].split(" = ")[1]: s for s in a["series"]}
     for p in ("-40 dBm", "-30 dBm", "-20 dBm"):   # 25 dB lines on 1.1 dB of noise or less
         s = by[p]
-        assert s["kind"] == "peak" and "follows its shape" in s["summary"] and "Q" not in s.get("params", {}), \
-            (p, s["summary"])
-        assert not any(r["name"].startswith(("Q", "background")) for r in s["results"]), s["results"]
+        assert s["kind"] == "peak" and "follows its shape" in s["summary"], (p, s["summary"])
+        # no shape's Q nor background; a loaded Q from the half-power points only (0.3.63), near the test lab's
+        assert not any(r["name"].startswith(("Q", "background")) and "half-power" not in r["name"]
+                       for r in s["results"]), s["results"]
+        if "Q" in s.get("params", {}):
+            q, eq, _ = s["params"]["Q"]
+            assert q == pytest.approx(4e9 / (0.37 * 2e6), abs=4 * eq + 0.05 * q), (p, s["params"])
     for s in a["series"]:
         noise = next((r["num"] for r in s["results"] if r["name"] == "noise (rms)"), None)
         assert noise is None or noise < 6, (s["group"], s["results"])   # at most the 5 dB the VNA adds
@@ -327,7 +336,9 @@ def test_a_gate_maps_headline_is_its_strongest_slice_and_names_it():
     assert lead["group"] == "smu.V = 0 V", lead["group"]
     assert [s["group"] for s in a["series"]][:2] == ["smu.V = -8 V", "smu.V = -4 V"]   # the rows keep their order
     by = {s["group"]: s for s in a["series"]}
-    assert by["smu.V = 0 V"]["scatter"] > 2 * by["smu.V = 4 V"]["scatter"]   # (the estimate this is about)
+    # each slice's noise is taken along each way of its ramp, never across the two (0.3.63: Mei's "signal / noise 110"
+    # of a 15000 line), so the steepest slice's is the simulated 3 nV, no longer six times it
+    assert all(1.5e-9 < s["scatter"] < 6e-9 for s in by.values()), {g: s["scatter"] for g, s in by.items()}
 
 # ------------------------------------------------------------------ the next step follows the protocol that ran
 
@@ -384,7 +395,7 @@ def test_an_imported_tables_swept_field_is_its_axis_not_the_clock(rt, tmp_path):
     out = rt.import_data(str(path))
     run_id = re.search(r" as run (\S+): ", out).group(1)
     head = assessment(out)
-    assert re.match(r"r rises as b² from 2\.76 kOhm", head), head   # its columns by their own names (0.3.62)
+    assert re.match(r"r rises as b² from 2\.76 kΩ", head), head   # its columns by their own names (0.3.62), kOhm as kΩ (0.3.63)
     assert "datum" not in head and "/s" not in out, out
     # since 0.3.62 the import makes the field the run's x itself, and says so: the one column that moves one way
     assert "x: b (mT), which moves one way through the file, from -2000 to 2000 mT" in out, out
@@ -416,7 +427,7 @@ def test_an_imported_tables_row_counter_is_never_its_sweep(rt, tmp_path):
     path = tmp_path / "mr_log.csv"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     head = assessment(rt.import_data(str(path)))
-    assert re.match(r"r rises as b² from 2\.76 kOhm", head), head   # its columns by their own names (0.3.62)
+    assert re.match(r"r rises as b² from 2\.76 kΩ", head), head   # its columns by their own names (0.3.62), kOhm as kΩ (0.3.63)
     assert not re.search(r"\bnr\b", head), head
 
 # ------------------------------------------------------------------ a parabola that doesn't follow the curve

@@ -4,8 +4,9 @@ Python on runs' data, in a scratch folder.
 argv: this file, then the job (JSON): code (the code's file), scratch (its folder), runs ({run id: {folder, h5 or npz}}),
 path (Kelvin's import path), result (where to say how it went).
 
-Before the code runs, this loads what it may use (NumPy, h5py, SciPy and its fitting, signal and statistics parts:
-loaded here, so code imports them under the hook; lmfit and Matplotlib if installed; Kelvin's own plotting), makes
+Before the code runs, this loads what it may use (NumPy, h5py, SciPy and its fitting, signal and statistics parts,
+and Matplotlib with its Agg backend, which the app brings: loaded here, so code imports them under the hook; lmfit if
+installed; Kelvin's own plotting), makes
 h5py open files outside the scratch folder read-only, and adds an audit hook (PEP 578) that refuses
 writing outside the scratch folder, reading outside it, the runs and Python's own files, the network, programs,
 native libraries, the registry and instrument packages. sandbox.py says what that does and doesn't stop.
@@ -43,6 +44,115 @@ LISTS = {"os.listdir": (0,), "os.scandir": (0,), "os.listdrives": (), "os.listvo
 # only read was gone (a fenced script run, labharness/data/scriptshim/kelvin_shim.py, shares this and the lists above)
 WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC | getattr(os, "O_EXCL", 0) | \
     getattr(os, "O_TEMPORARY", 0) | getattr(os, "O_SHORT_LIVED", 0)
+
+
+def sqlite_file(database, _isinstance=isinstance, _str=str, _bytes=bytes, _fspath=os.fspath, _any=any,
+                _all=all, _len=len, _int=int, _bytearray=bytearray, _nt=os.name == "nt"):
+    """The file sqlite3.connect(database) opens, for a write check: a plain path as it is; a URI filename ("file:...",
+    which sqlite reads as one with uri=True) its path, percent-decoded (file:///C:/x.db is C:/x.db); None for a
+    database in memory (":memory:", mode=memory, an empty path: sqlite's own temporary one). The audit event gives the
+    database as written, never whether uri=True, so both readings are checked: a URI's file once got past the fence,
+    read as a name inside the run's folder (0.3.62's follow-up, L18). As sqlite3.connect takes it: str, bytes or a
+    path object (bytes went unread in run_python's check: review of 0.3.63); anything else as it is. Bound into the
+    hooks as they are made, and what it uses bound here (default arguments), as theirs is."""
+    if not _isinstance(database, (_str, _bytes)):
+        try:
+            database = _fspath(database)
+        except TypeError:
+            return database
+    if _isinstance(database, _bytes):
+        database = database.decode("utf-8", "surrogateescape")
+    if database in ("", ":memory:"):
+        return None
+    if database[:5].lower() != "file:":
+        return database
+    path, _, query = database[5:].partition("?")
+    path = path.partition("#")[0]
+    if _any(p.split("=", 1)[0].lower() == "mode" and p.split("=", 1)[-1].lower() == "memory"
+            for p in query.partition("#")[0].split("&")):
+        return None
+    if path.startswith("//"):   # an authority: sqlite takes only none or localhost; any other is checked as written
+        authority, slash, rest = path[2:].partition("/")
+        if authority.lower() not in ("", "localhost"):
+            return database
+        path = slash + rest
+    out, k = _bytearray(), 0
+    raw = path.encode("utf-8", "surrogateescape")
+    while k < _len(raw):   # %XX, as sqlite decodes it (no urllib: the hook binds nothing that may be patched)
+        hexes = raw[k + 1:k + 3]
+        if raw[k:k + 1] == b"%" and _len(hexes) == 2 and _all(c in b"0123456789abcdefABCDEF" for c in hexes):
+            out.append(_int(hexes, 16))
+            k += 3
+        else:
+            out.append(raw[k])
+            k += 1
+    path = out.decode("utf-8", "surrogateescape")
+    if _nt and _len(path) > 2 and path[0] in "/\\" and path[2] == ":":   # /C:/x.db is C:/x.db
+        path = path[1:]
+    if path in ("", ":memory:"):
+        return None
+    return path
+
+
+# sqlite's codes for what a statement does (sqlite3.SQLITE_ATTACH, SQLITE_PRAGMA) and an authorizer's answers, as
+# numbers: nothing here loads sqlite3
+_SQLITE_ATTACH, _SQLITE_PRAGMA, _SQLITE_OK, _SQLITE_DENY = 24, 19, 0, 1
+# the pragmas naming a folder sqlite writes files in: its temporary files', and on Windows its databases'
+_SQLITE_DIRS = ("temp_store_directory", "data_store_directory")
+SQLITE_UNNAMED = ("attaching a database whose file is named only as the statement runs (ATTACH ?), which can't be "
+                  "checked: name the file in the statement's own text")
+
+
+def sqlite_authorizer(write, refuse, said=None, _sqlite=sqlite_file, _isinstance=isinstance, _str=str,
+                      _Exception=Exception, _attach=_SQLITE_ATTACH, _pragma=_SQLITE_PRAGMA, _ok=_SQLITE_OK,
+                      _deny=_SQLITE_DENY, _dirs=_SQLITE_DIRS, _unnamed=SQLITE_UNNAMED):
+    """An authorizer for a sqlite3 connection (Connection.set_authorizer) that puts each file a statement itself makes
+    SQLite write to the write check, as sqlite3.connect's own file is: an ATTACH's (VACUUM INTO attaches its file so
+    too), both readings of its name (sqlite_file), and the folder a pragma sends its files to. write(path) raises when
+    the check refuses it; an ATTACH whose file is named only as it runs (a bound parameter, an expression) can't be
+    checked, as sqlite then gives no name, and is refused (refuse(what)). Either way the statement is denied ("not
+    authorized"), and said(error) hears why. An ATTACH of a file outside a fenced run's folders was written unseen
+    (review of 0.3.63)."""
+    def authorizer(action, arg1, arg2, dbname, source):
+        try:
+            if action == _attach:
+                if arg1 is None:
+                    refuse(_unnamed)
+                    return _deny
+                if arg1 not in ("", ":memory:"):   # sqlite's own temporary database, or one in memory: no file
+                    write(arg1)
+                    file = _sqlite(arg1)
+                    if file is not None and file != arg1:   # a URI's own file too: whether it is one, only the
+                        write(file)                          # connection knows
+            elif action == _pragma and _isinstance(arg1, _str) and arg1.lower() in _dirs and arg2:
+                write(arg2)
+        except _Exception as e:   # refused: the statement isn't run
+            if said is not None:
+                try:
+                    said(e)
+                except _Exception:
+                    pass
+            return _deny
+        return _ok
+    return authorizer
+
+
+def _watch_connect(watch):
+    """Each connection sqlite3.connect makes, given to watch as it is made (its authorizer set: sqlite_authorizer). The
+    sqlite3.connect/handle audit event comes before a connection can take one ("Base Connection.__init__ not called"),
+    so a connection made past connect, sqlite3.Connection(...) itself, isn't watched."""
+    try:
+        import sqlite3
+        import sqlite3.dbapi2 as dbapi
+    except Exception:   # no sqlite3 in this Python: nothing to watch
+        return
+    real = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        conn = real(*args, **kwargs)
+        watch(conn)
+        return conn
+    sqlite3.connect = dbapi.connect = connect
 
 
 def _low_integrity():
@@ -198,10 +308,20 @@ def _install_hook(scratch, reads):
     readable = _roots(list(reads) + [scratch], full, fold)
     write_flags = WRITE_FLAGS   # O_TEMPORARY too: a file opened to be deleted when it is closed is a write
 
+    def write(path, _audit=sys.audit):   # a file sqlite writes, put to this hook's write check as an open's
+        _audit("open", path, "w", 0)
+
+    def refuse(what, _PE=PermissionError):
+        raise _PE("run_python can't do this here: %s" % what)
+
+    def said(e, _sys=sys):   # sqlite says only "not authorized": the reason, where the code's output goes
+        _sys.stderr.write("sqlite refused: %s\n" % e)
+    auth = sqlite_authorizer(write, refuse, said)   # each connection's statements: what they make sqlite write
+
     def hook(event, args, _sw=str.startswith, _fspath=os.fspath, _isinstance=isinstance, _str=str, _bytes=bytes,
              _int=int, _decode=bytes.decode, _full=full, _fold=fold, _sep=sep, _w=writable, _r=readable,
              _denied=DENIED_EVENTS, _imports=DENIED_IMPORTS, _writes=WRITES, _lists=LISTS, _flags=write_flags,
-             _PE=PermissionError, _len=len, _range=range, _scratch=scratch):
+             _PE=PermissionError, _len=len, _range=range, _scratch=scratch, _sqlite=sqlite_file):
         if event == "import":
             name = args[0] if args else ""
             if _isinstance(name, _str):
@@ -219,6 +339,10 @@ def _install_hook(scratch, reads):
                 spots = ((path, writing),)
             elif event in _writes:
                 spots = tuple((args[i], True) for i in _writes[event] if i < _len(args))
+                if event == "sqlite3.connect" and spots:   # str, bytes or a path object, as sqlite3 takes it
+                    file = _sqlite(spots[0][0])   # a URI filename's own file, checked too (sqlite_file)
+                    if file is not None and file != spots[0][0]:
+                        spots = spots + ((file, True),)
             else:
                 if not _lists[event]:   # the computer's drives
                     raise _PE("run_python sees only its own folder and the runs it was given")
@@ -256,6 +380,7 @@ def _install_hook(scratch, reads):
             if _sw(event, d):
                 raise _PE("run_python can't do this here (%s): no network, programs, native libraries or system "
                           "settings, only computing on the runs' data" % event)
+    _watch_connect(lambda conn, _auth=auth: conn.set_authorizer(_auth))
     sys.addaudithook(hook)
 
 
@@ -389,7 +514,9 @@ class Run:
         if self._info.get("h5"):
             import h5py
             with h5py.File(self.path, "r") as f:
-                self._meta = json.loads(f.attrs.get("meta_json", "{}"))
+                # as Kelvin reads it (given): with what derived.h5 corrected since, as a redate's measured_at
+                given = self._info.get("meta")
+                self._meta = given if isinstance(given, dict) else json.loads(f.attrs.get("meta_json", "{}"))
                 for k, ds in _columns(f.get("points")):
                     v = ds[()]
                     self._data[k] = np.array([x.decode("utf-8") if isinstance(x, bytes) else str(x) for x in v]) \
@@ -414,6 +541,18 @@ class Run:
                         item = {k: _value(v) for k, v in g.attrs.items()}
                         item.update({k: g[k][()] for k in g})
                         self._fits[name] = item
+            # the readings its measurement chain names (R_xx), in ohms, as every other tool has them
+            for name, c in (self._info.get("chain") or {}).items():
+                raw = self._data.get(c.get("from"))
+                if name in self._data or raw is None or getattr(raw, "ndim", 0) != 1:
+                    continue
+                v = np.asarray(raw, dtype=float) * c["factor"]
+                own = self._data.get(c.get("source") or "")
+                if own is not None and c.get("value") and np.unique(own[np.isfinite(own)]).size > 1:
+                    with np.errstate(divide="ignore", invalid="ignore"):   # the excitation swept: its own current
+                        v = np.where(own != 0, v * c["value"] / own, np.nan)
+                self._data[name] = v
+                self._units[name] = c.get("unit", "")
         else:
             with np.load(self.path, allow_pickle=False) as z:
                 for k in z.files:
