@@ -14,6 +14,8 @@ import pytest
 
 from labharness import ScriptedApprover
 from simlab import DATA, build_virtual_lab
+from test_script_runs import folder  # noqa: F401 (its fixture: a lab scripts folder, the fake pyvisa beside)
+from test_script_runs import run as script_run, write as script_write
 
 
 def runtime(tmp_path, lab=None, answers=None):
@@ -85,6 +87,23 @@ def _output_on(rt):
     assert rt.gate.set("smu", "output", True).ok and rt.gate.set("smu", "V", 0.25).ok
 
 
+def _dry(rt, **state):
+    """The attoDRY's own values, as at its touch screen (its twin keeps a reading still while its control is off)."""
+    rt.lab.instruments["dry"].backend.state.update(state)
+    rt.lab.clock.sleep(30)   # lab_status's look is of the lab before: one look later (LAB_STATUS_S), it reads again
+
+
+def _field_up_control_off(rt):
+    """A field set to 0 T, still at 1.5 T, its field control off: the field acts on the sample at 1.5 T."""
+    _dry(rt, B_set=0.0, field_control=False, B=1.5)
+
+
+def _warm_control_off(rt):
+    """An attoDRY warm (300 K) with its temperature control off and its set point there: away by its reading, never
+    'not applied, armed: switched on, it takes the sample there' of a sample there already."""
+    _dry(rt, T_set=300.0, temperature_control=False, T=300.0)
+
+
 STATES = {   # state: (what is away, what is set away but not applied and armed)
     "heater off, set point above the sample": (_heater_off_armed, set(), {"tc.setpoint"}),
     "heater off at base": (_at_base, set(), set()),
@@ -92,16 +111,29 @@ STATES = {   # state: (what is away, what is set away but not applied and armed)
     "rate only": (_rate_only, set(), set()),
     "level with its output off": (_level_output_off, set(), set()),
     "output on": (_output_on, {"smu.V", "smu.output"}, set()),
+    # a set point that follows its reading, its switch off: the reading is where it acts on the sample (review)
+    "field up, its control off": (_field_up_control_off, {"dry.B_set"}, set()),
+    "warm, its control off": (_warm_control_off, {"dry.T_set"}, set()),
 }
+
+
+def matrix_runtime(tmp_path):
+    """The simulated lab with an attoDRY (no twin of its own: GenericTwin), whose set points follow their readings
+    and have switches of their own (field_control enables B_set; T_set applies when temperature_control is on)."""
+    return runtime(tmp_path, lab=lab_from(tmp_path, lambda t: t.replace(
+        "  counter:\n", "  dry:\n    card: attocube/attodry\n  counter:\n", 1)))
 
 
 @pytest.mark.parametrize("state", sorted(STATES))
 def test_every_view_of_the_lab_says_the_same_of_what_is_away_from_safe(tmp_path, state):
     """The class (Jordan W003, W006, F047, F177; Sam W041, F068, F148): lab_status's verdict and its marks, the Lab
-    panel's cards and list, a stop's "still on" and a run report's "Also not at safe" each had a meaning of their own.
-    In every state they now name the same drives as away, and the same set point as set but not applied."""
+    panel's cards and list, a stop's "still on", the card after a restart and a run report's "Also not at safe", its
+    stars and "Left changed" each had a meaning of their own. In every state they now name the same drives as away,
+    and the same set point as set but not applied."""
+    from labharness import protection
     from labharness.reports.collect import Collector
-    rt = runtime(tmp_path)
+    rt = matrix_runtime(tmp_path)
+    start = rt.lab.snapshot()
     setup, away, armed = STATES[state]
     setup(rt)
     status = rt.lab_status()
@@ -124,19 +156,29 @@ def test_every_view_of_the_lab_says_the_same_of_what_is_away_from_safe(tmp_path,
     panel_armed = {"%s.%s" % (i["name"], d["name"]) for i in rt.instruments() for d in i.get("drives", [])
                    if d["armed"]}
     assert armed <= panel_armed
-    # what a stop's look says is still on
-    assert {k for k in keys_in(", ".join(rt.left_on()))} & set(STATES[state][1]) == away
-    # a report's "Also not at safe"
+    # what a stop's look says is still on: exactly these, never a rate, a current limit or a level whose output is off
+    assert keys_in(", ".join(rt.left_on())) == away
+    # the card after a restart: its "left on" (what reaches the sample) and "as they were" (the rest), as the verdict
+    with rt.lock:
+        on = sum(rt._outputs_on().values(), [])
+        were = [w for i in rt.lab.instruments.values() if i.enabled and not protection.applies_to_sample(i.card)
+                for w in rt._away(i, i.card.drives, said=True)]
+    assert keys_in(", ".join(on)) | keys_in(", ".join(were)) == away | armed, (on, were)
+    # a report's "Also not at safe", its stars (where lab_status puts them: a lagging field's reading, never its 0 T)
+    # and what the run left changed (never a rate, as "nothing away from safe" is its empty form)
     col = Collector(tmp_path / "runs", rt.lab, lambda run_id: None, lambda: [], lambda e: "")
-    reported = keys_in(", ".join(col._away(rt.lab.snapshot())))
-    assert reported == away
+    end = rt.lab.snapshot()
+    assert keys_in(", ".join(col._away(end))) == away
+    assert {"%s.%s" % (inst, p) for inst, text in col._conditions(end)
+            for p in re.findall(r"(\w+) [^,]*?\*", text)} == starred
+    assert keys_in(", ".join(col._changes(start, end))) == away
 
 
 @pytest.mark.parametrize("state", sorted(STATES))
 def test_bring_to_safe_says_everything_was_at_safe_only_when_every_view_agrees(tmp_path, state):
     """Jordan W003: Bring to safe said "everything was at safe already" while the panel's list had magnet.rate and
     tc.setpoint away; Sam F225, Hana W053: what it left (a set point its 0 K can't reach) went unsaid."""
-    rt = runtime(tmp_path)
+    rt = matrix_runtime(tmp_path)
     setup, away, armed = STATES[state]
     setup(rt)
     before = verdict(rt.lab_status())
@@ -146,9 +188,9 @@ def test_bring_to_safe_says_everything_was_at_safe_only_when_every_view_agrees(t
         assert before.startswith("nothing is away from safe now") and "not applied" not in before
     for key in away:   # each drive every view called away is in its account: changed, or still on
         assert key in text, said
-    if armed:   # a heater's set point above the sample: held where the sample is, said once
-        assert re.search(r"tc\.setpoint held at 1\.[56]\d* K \(its safe 0 K can't be reached\)", text) and \
-            text.count("tc.setpoint") == 1, said
+    if armed:   # a heater's set point above the sample, its heater off: to its safe 0 K, which warms nothing, said once
+        assert re.search(r"tc\.setpoint 30 K → 0 K \(safe state: tc\.heater_range is off, so it heats nothing now nor "
+                         r"when that goes on", text) and text.count("tc.setpoint") == 1, said
     after = verdict(rt.lab_status())
     still = next((x for x in said if x.startswith("still on: ")), "")
     assert keys_in(still.partition(": ")[2]) == keys_in(after.partition("away from safe now: ")[2].split("; ")[0]) \
@@ -325,25 +367,25 @@ def test_jordan_locks_and_unlocks_hands_on_the_sample_himself(tmp_path):
 def test_sam_30_k_with_the_heater_off(tmp_path):
     """Sam W041, Y054, F148, F225, F343: after the final Bring to safe the verdict said no set point was away while its
     own body starred tc.setpoint 30 K and an alarm was on that reading; a second Bring to safe said nothing of the
-    set point it left at 30 K."""
+    set point it left at 30 K. Review of 0.3.63: one left at 30 K beside the sample was at safe only until the sample
+    cooled, then set away for the heater to warm it back, and a second Bring to safe was needed: with its heater off,
+    it goes to its safe 0 K, which warms nothing, then or later, and nothing waits for it."""
     rt = runtime(tmp_path)
     assert rt.gate.set("tc", "heater_range", "high").ok and rt.gate.set("tc", "setpoint", 30).ok
     rt.lab.instruments["tc"].backend.state.update(T_sample=30.0)   # Sam's: the sample at 30 K
     said = rt.bring_to_safe("Sam Okoro (portal)")
     assert "tc.heater_range high → off (safe state)" in said
-    # what became of the set point, said either way: left at 30 K beside the sample, or (the sample cooling meanwhile,
-    # as the simulated clock runs on while vna.power ramps down beside it) held where the sample is
-    assert re.search(r"tc\.setpoint (stays at 30 K: with tc\.heater_range off it doesn't act on the sample "
-                     r"\(tc\.T_sample [\d.]+ K\); its safe 0 K can't be reached|held at [\d.]+ K \(its safe 0 K can't "
-                     r"be reached\))", " ".join(said)), said
-    assert not verdict(rt.lab_status()).startswith("away from safe now")   # nothing acts on the sample
-    rt.lab.clock.sleep(300)   # the sample cools; switched on, the heater would warm it again: said, not starred
+    assert "tc.setpoint 30 K → 0 K (safe state: tc.heater_range is off, so it heats nothing now nor when that goes " \
+        "on; nothing waits for it to get there)" in said, said
+    assert rt.lab.instruments["tc"].read("setpoint") == 0
+    assert verdict(rt.lab_status()).startswith("nothing is away from safe now")   # nothing acts on the sample
+    rt.lab.clock.sleep(300)   # the sample cools: nothing is left for the heater to warm it back to
     status = rt.lab_status()
-    assert re.search(r"tc\.setpoint [\d.]+ K \(not applied: tc\.heater_range off; T_sample 1\.[56]", verdict(status))
-    assert re.search(r"setpoint [\d.]+ K \(not applied\)", status) and not re.search(r"setpoint [\d.]+ K\*", status)
-    said = " ".join(rt.bring_to_safe("Sam Okoro (portal)"))   # held where the sample is: it would warm nothing
-    assert "tc.setpoint held at 1.6" in said and "(its safe 0 K can't be reached)" in said
-    assert verdict(rt.lab_status()).startswith("nothing is away from safe now")
+    assert verdict(status) == "nothing is away from safe now: no output reaches the sample, and no set point, field " \
+        "or position that acts on it is away from its safe value", verdict(status)
+    assert "not applied" not in verdict(status) and not re.search(r"setpoint [\d.]+ K\*", status)
+    said = rt.bring_to_safe("Sam Okoro (portal)")   # once is enough
+    assert not any("tc.setpoint" in x for x in said), said
 
 
 def test_alex_script_holds_the_gate_and_lab_status_says_it_is_biased(tmp_path):
@@ -352,13 +394,54 @@ def test_alex_script_holds_the_gate_and_lab_status_says_it_is_biased(tmp_path):
     test_a_held_instrument_is_judged_by_its_latest_values_never_said_at_safe(tmp_path)
 
 
-def test_hana_and_lucas_bring_to_safe_leaves_a_cryostat_set_point_as_it_was(tmp_path):
+LEFT_SCRIPT = """
+from kelvin import lab
+
+lab.set("magnet.rate", 0.5)
+lab.set("smu.compliance_I", 1e-6)
+lab.set("smu.V", 0.5)
+lab.set("smu.output", False)
+lab.set("magnet.B", 0.2, wait=False)
+"""
+
+
+def test_a_scripts_account_of_what_it_left_goes_by_the_one_standing(folder, tmp_path):
+    """Review of 0.3.63 (Alex's class, on a script's own account): a finished lab script's "left away from safe, as
+    the script left them" named a rate, a current limit and a level whose output was off (by Place alone), beside
+    lab_status's verdict, which names none of them."""
+    lab = build_virtual_lab(seed=1)
+    script_write(folder, "left.py", LEFT_SCRIPT)
+    gate, request, report = script_run(lab, folder, tmp_path, "left.py")
+    assert report.status == "done", report.message
+    assert keys_in(", ".join(report.left)) == {"magnet.B"}, report.left
+
+
+def test_a_stopped_scripts_end_says_a_rate_apart_from_what_is_away(folder, tmp_path):
+    """Review of 0.3.63: a stopped script whose drives Kelvin had nothing to bring back said "its drives ended away
+    from safe: magnet.rate 500 mT/min"; a rate is how a drive is applied, never away from safe."""
+    lab = build_virtual_lab(seed=1)
+    script_write(folder, "rate.py", 'import time\nfrom kelvin import lab\n\nlab.set("magnet.rate", 0.5)\n'
+                                    'time.sleep(60)\n')
+    gate, request, report = script_run(lab, folder, tmp_path, "rate.py", stop_after=3)
+    assert report.status != "done", report.message
+    assert "; its drives ended away from safe" not in report.message, report.message
+    assert report.message.endswith("; none of its drives ended away from safe: magnet.rate 0.5 T/min (how a drive is "
+                                   "applied)"), report.message
+
+
+@pytest.mark.parametrize("sample", [1.6, 5.0, 5.888])
+def test_hana_and_lucas_bring_to_safe_never_holds_a_heater_off_set_point_at_an_odd_value(tmp_path, sample):
     """Hana F265, W053; Lucas F285: Bring to safe held tc.setpoint at an odd 5.888 K, and moved a 1.6 K set point
-    nobody had touched to 1.679 K, both while switching the heater off."""
+    nobody had touched to 1.679 K, both while switching the heater off. With the heater off it goes to its card's safe
+    0 K, said as such, wherever the sample is (0.3.62 held one at 5 K at 4.998 K; the review of 0.3.63 found the first
+    fix left a set point at the sample's temperature, set away again as it cooled)."""
     rt = runtime(tmp_path)
-    before = rt.lab.instruments["tc"].read("setpoint")
-    said = rt.bring_to_safe("Lucas (portal)")
-    assert rt.lab.instruments["tc"].read("setpoint") == before and "tc.setpoint" not in " ".join(said)
+    tc = rt.lab.instruments["tc"]
+    tc.backend.state.update(T_sample=sample)
+    said = " ".join(rt.bring_to_safe("Lucas (portal)"))
+    assert tc.read("setpoint") == 0
+    assert re.search(r"tc\.setpoint 1\.6 K → 0 K \(safe state: tc\.heater_range is off", said), said
+    assert "held at" not in said
 
 
 # ------------------------------------------------------------------ stale state

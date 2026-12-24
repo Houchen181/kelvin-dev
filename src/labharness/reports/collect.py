@@ -665,14 +665,14 @@ class Collector:
             return 0.0
 
     def _conditions(self, snapshot: Dict[str, Any]) -> List[Tuple[str, str]]:
-        from ..gate import AWAY, standings
+        from ..gate import AWAY, marks_in
         out = []
         for inst, values in snapshot.items():
             if not isinstance(values, dict):
                 continue
-            try:   # starred by each drive's standing, as "Also not at safe" and lab_status have it (gate.standing_in)
+            try:   # starred as lab_status stars them (gate.marks_in): a lagging field's reading, never its 0 T
                 card = self.lab.instruments[inst].card
-                marks: Optional[Dict[str, str]] = {s.spec.name: s.state for s in standings(inst, card, values)}
+                marks: Optional[Dict[str, str]] = marks_in(inst, card, values)
             except Exception:   # an instrument this lab no longer has: by its value alone
                 marks = None
             parts = []
@@ -732,43 +732,55 @@ class Collector:
         have it (gate.standing_in): never a rate, nor a set point whose switch is off. "Also not at safe: tc.setpoint
         1.6 K; magnet.rate 0.2 T/min" stood beside Bring to safe's "everything was at safe already" (Jordan,
         2026-12-23). A run's instrument this lab no longer has is judged by its value alone."""
-        from ..gate import AWAY, standing_in
         out = []
         for inst, values in snapshot.items():
-            try:
-                card = self.lab.instruments[inst].card
-            except (AttributeError, KeyError, TypeError):
-                card = None
             for name, v in (values.items() if isinstance(values, dict) else []):
                 key = "%s.%s" % (inst, name)
-                spec = self._spec(key)
-                if card is not None and spec is not None and spec.is_drive and name in card.params:
-                    stands = standing_in(inst, card, spec, values)
-                    if stands is not None and stands.state == AWAY and not _unread(v):
-                        out.append("%s %s%s" % (key, self._show(key, v), self._reading_note(inst, spec, v, values)))
-                    continue
-                if _away_from_safe(spec, v, values):
-                    out.append("%s %s%s" % (key, self._show(key, v), self._reading_note(inst, spec, v, values)))
+                if self._stands_away(inst, name, values):
+                    out.append("%s %s%s" % (key, self._show(key, v), self._reading_note(inst, self._spec(key), v,
+                                                                                         values)))
         return out
 
+    def _stands_away(self, inst: str, name: str, values: Dict[str, Any]) -> Optional[bool]:
+        """Whether a drive stands away from safe in a snapshot (its instrument's values by name), as lab_status, the
+        Lab panel and Bring to safe have it (gate.standing_in): never a rate, a range or a current limit, nor a level
+        whose switch is off. A run's instrument this lab no longer has is judged by its value alone (and its reading).
+        "Left changed: magnet.rate 200 mT/min → 500 mT/min" stood where its empty form says "nothing away from safe"
+        (review of 0.3.63)."""
+        from ..gate import AWAY, standing_in
+        key = "%s.%s" % (inst, name)
+        spec = self._spec(key)
+        v = values.get(name)
+        try:
+            card = self.lab.instruments[inst].card
+        except (AttributeError, KeyError, TypeError):
+            card = None
+        if card is not None and spec is not None and spec.is_drive and name in card.params:
+            if _unread(v):
+                return None
+            stands = standing_in(inst, card, spec, values)
+            return stands is not None and stands.state == AWAY
+        return _away_from_safe(spec, v, values)
+
     def _changes(self, start: Dict[str, Any], end: Dict[str, Any]) -> List[str]:
+        """What the run left away from safe that it found otherwise (its standing, _stands_away): changed, or a set
+        point it found at safe and left set there whose reading isn't there yet (a field still ramping down)."""
         out = []
         for inst, values in end.items():
             if not isinstance(values, dict):
                 continue
+            found = start.get(inst) if isinstance(start.get(inst), dict) else {}
             for name, v in values.items():
                 key = "%s.%s" % (inst, name)
-                before = (start.get(inst) or {}).get(name)
+                before = found.get(name)
                 spec = self._spec(key)
-                # a set point the run found at safe and left set there, its reading not there yet (a field still
-                # ramping down), is a change it left too
-                lagging = before == v and _away_from_safe(spec, v, values) and not _away_from_safe(spec, v) and \
-                    not _away_from_safe(spec, before, start.get(inst) if isinstance(start.get(inst), dict) else {})
-                if lagging:
-                    out.append("%s %s%s" % (key, self._show(key, v), self._reading_note(inst, spec, v, values)))
-                elif before != v and _away_from_safe(spec, v, values):
+                if not self._stands_away(inst, name, values):
+                    continue
+                if before != v:
                     out.append("%s %s → %s%s" % (key, self._show(key, before), self._show(key, v),
                                                  self._reading_note(inst, spec, v, values)))
+                elif not _away_from_safe(spec, v) and not self._stands_away(inst, name, found):
+                    out.append("%s %s%s" % (key, self._show(key, v), self._reading_note(inst, spec, v, values)))
         return out
 
     def _unread_at_end(self, end: Dict[str, Any]) -> List[str]:

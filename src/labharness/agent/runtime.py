@@ -36,7 +36,8 @@ from ..engine import RunEngine, RunReport
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, plan_text
 from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
                     place_in, place_of, reading_away)
-from ..gate import AWAY, NOT_APPLIED, PACE, SAFE, UNKNOWN, standing_in, standings, switch_of as gate_switch_of
+from ..gate import AWAY, NOT_APPLIED, PACE, SAFE, UNKNOWN, marks_in, standing_in, standings
+from ..gate import switch_of as gate_switch_of
 from ..gate import _unreachable as gate_unreachable
 from ..instrument import briefly, ended_by
 from ..lab import Lab
@@ -2607,9 +2608,9 @@ class LabRuntime:
             kept = self._kept(name) if held else {}
             # a set point's reading still away from safe is starred too: "B 0 T, B_actual 326.3 mT" had no star at all.
             # Marked by each drive's standing, as the verdict counts it (gate.standing_in): a 30 K set point with its
-            # heater off was starred under "nothing is away from safe" (Sam, 2026-12-23)
-            ramps = {s.readback: s for s in card.drives if s.readback and s.ramp == "instrument"}
-            marks = {s.spec.name: s.state for s in standings(name, card, values)}
+            # heater off was starred under "nothing is away from safe" (Sam, 2026-12-23); a set point at safe whose
+            # reading lags is away by its reading, which carries the star (gate.marks_in, as a report's conditions)
+            marks = marks_in(name, card, values)
             parts = []
             for pname, v in values.items():
                 spec = card.params.get(pname)
@@ -2618,10 +2619,7 @@ class LabRuntime:
                 if isinstance(v, str) and v.startswith("ERROR"):
                     parts.append("%s ERROR" % pname)
                     continue
-                # a set point at safe whose reading lags is away by its reading, which carries the star
-                star = marks.get(pname) == AWAY and spec.distance(v) > 0 or pname in ramps and \
-                    marks.get(ramps[pname].name) == AWAY and reading_away(ramps[pname], v)
-                parts.append("%s %s%s%s" % (pname, spec.show(v), "*" if star else " (not applied)"
+                parts.append("%s %s%s%s" % (pname, spec.show(v), "*" if marks.get(pname) == AWAY else " (not applied)"
                                             if marks.get(pname) == NOT_APPLIED else "",
                                             " (%s %s ago)" % (kept[pname][2], _dur(time.time() - kept[pname][1]))
                                             if pname in kept else ""))
@@ -14947,24 +14945,17 @@ class LabRuntime:
         return out
 
     def _stands_away(self, inst: Any, spec: ParamSpec, where: Any) -> bool:
-        """Whether a drive away from safe by its place stands away as the lab's views say it (gate.standing_in): not
+        """Whether a drive away from safe by its place stands away as the lab's views say it (gate.stands_away): not
         a rate or a current limit, nor a set point whose switch is off (a cryostat at base with its heater off)."""
-        values = {spec.name: where.set}
-        if where.reading is not None and spec.readback:
-            values[spec.readback] = where.reading
-        elif spec.readback and gate_unreachable(spec):
-            values[spec.readback] = inst.read(spec.readback)
-        switch = gate_switch_of(inst.card, spec)
-        if switch is not None:
-            values[switch.name] = self.gate._current(inst, switch)
-        stands = standing_in(inst.name, inst.card, spec, values)
-        return stands is None or stands.state in (AWAY, UNKNOWN) or stands.state == NOT_APPLIED and stands.armed
+        return self.gate.stands_away(inst, spec, where)
 
     def _outputs_on(self) -> Dict[str, List[str]]:
         """What applies something to the sample now (a source, an excitation, light, RF; not temperature, field or
-        positions), read from the instruments: {instrument: its drives away from safe}. An instrument with an output
-        switch (a card's enables, or what a level applies_when) is on when a switch is; one without, when any drive
-        is away from safe. The caller holds the lock."""
+        positions), read from the instruments: {instrument: its drives away from safe, as every view says them}. An
+        instrument with an output switch (a card's enables, or what a level applies_when) is on when a switch is; one
+        without, when any drive is away from safe. The caller holds the lock. Its words go by each drive's standing:
+        the card after a restart said "left on: smu.V 250 mV, smu.compliance_I 100 µA" where lab_status and a stop's
+        account never count a current limit (review of 0.3.63); which instruments go to safe goes by their place."""
         on: Dict[str, List[str]] = {}
         for name, inst in self.lab.instruments.items():
             if not inst.enabled or not protection.applies_to_sample(inst.card):
@@ -14972,7 +14963,7 @@ class LabRuntime:
             named = {s.applies_when for s in inst.card.drives if s.applies_when}
             switches = [s for s in inst.card.drives if s.enables or s.name in named]
             if self._away(inst, switches or inst.card.drives):
-                on[name] = self._away(inst, inst.card.drives)
+                on[name] = self._away(inst, inst.card.drives, said=True) or self._away(inst, inst.card.drives)
         return on
 
     def _outputs_to_safe(self, names: Iterable[str], by: str, hold: bool = True) -> List[str]:
@@ -15040,22 +15031,16 @@ class LabRuntime:
                 where = place_of("%s.%s" % (name, spec.name), spec, v, there, unread)
                 if not where.away():
                     continue
-                switch = self.gate._switch_of(inst, spec)
-                state = self.gate._current(inst, switch) if switch is not None else None
-                # the one standing of the drive (gate.standing_in), as lab_status and the Lab panel say it
-                values = {spec.name: v}
-                if there is not None:
-                    values[spec.readback] = there
-                if switch is not None and state is not None:
-                    values[switch.name] = state
-                stands = standing_in(name, inst.card, spec, values)
-                if stands.state == NOT_APPLIED:   # its switch is off: it doesn't reach the sample
+                # the one standing of the drive (gate.drive_standing), as lab_status and the Lab panel say it: a level
+                # whose switch is off doesn't reach the sample, but a field whose reading is still away does, either way
+                stands = self.gate.drive_standing(inst, spec, where)
+                if stands is not None and stands.state == NOT_APPLIED:
                     if idle is not None and stands.armed:   # "tc.setpoint 30 K (tc.heater_range off; T_sample ...)"
                         idle.append(stands.said().replace(" (not applied: ", " (", 1)[:-1] + (
                             "; its safe %s can't be reached)" % spec.show(spec.safe) if gate_unreachable(spec)
                             else ")"))
                     continue
-                if stands.state == SAFE:   # a cryostat at base with its heater off
+                if stands is not None and stands.state in (SAFE, PACE):   # a cryostat at base with its heater off
                     continue
             except Exception as e:
                 if look:
@@ -15077,8 +15062,6 @@ class LabRuntime:
                             quiet[bus] = "%s didn't answer on %s" % (name, bus)
                         break
                 continue
-            if state is not None and switch.distance(state) == 0:
-                continue   # its switch is off: it doesn't reach the sample
             text = "%s.%s %s" % (name, spec.name, spec.show(v))
             notes = []
             if spec.readback:
@@ -15389,12 +15372,15 @@ class LabRuntime:
                 out.append(entry)
                 continue
             there = latest(inst, spec.readback) if spec.readback and spec.ramp == "instrument" else None
-            switch = self.gate._switch_of(inst, spec)
-            state = latest(inst, switch.name) if switch is not None else None
-            # the gate's one rule (gate.Place); a reading Kelvin hasn't seen leaves the entry as it was said
-            if (not place_of("%s.%s" % (inst.name, spec.name), spec, v, there,
-                             "" if there is not None else "not seen").away()) or \
-                    (state is not None and switch.distance(state) == 0):
+            # its one standing (gate.standing_in), as left_on said it: back at safe, a level whose switch went off, drop
+            # out; a field still away by its reading stays, switch or not; a reading Kelvin hasn't seen leaves the
+            # entry as it was said (not known)
+            values = {spec.name: v}
+            for other in [spec.readback, spec.rate_param, getattr(gate_switch_of(inst.card, spec), "name", None)]:
+                if other and other in inst.card.params:
+                    values[other] = latest(inst, other)
+            stands = standing_in(inst.name, inst.card, spec, values)
+            if stands is not None and stands.state in (SAFE, NOT_APPLIED, PACE):
                 continue
             head = "%s.%s %s" % (inst.name, spec.name, spec.show(v))
             if not (entry == head or entry.startswith(head + " (")):   # moved since: as it is now

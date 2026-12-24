@@ -541,12 +541,20 @@ class Standing:
         notes = (["not applied: %s" % self.switch] if self.state == NOT_APPLIED else []) + self.notes
         return shown + (" (%s)" % "; ".join(notes) if notes else "")
 
+    @property
+    def told(self) -> bool:
+        """Said as left away from safe in an account people read (a script's end, the card after a restart, the idle
+        notices), as lab_status's verdict says it: away, not known, or set away for a switch that takes the sample
+        there as it goes on (armed). Never a pace, nor a level its output parks at safe as it goes on."""
+        return self.state in (AWAY, UNKNOWN) or self.state == NOT_APPLIED and self.armed
+
 
 def standing_in(name: str, card: Any, spec: ParamSpec, values: Dict[str, Any]) -> Optional[Standing]:
     """One drive's standing (Standing) from an instrument's values by name as a look read them (lab_status's, the Lab
     panel's, a stop's look, a run's snapshot): by its place (Place), except how it is applied (a pace: a rate, a range, a
-    current limit), and a level away from safe whose switch is off, which doesn't reach the sample now. None for what
-    has no place (a text, a trace) or was never set and can't be read back."""
+    current limit), and a level away from safe whose switch is off, which doesn't reach the sample now (but for a set
+    point whose reading is still away: that reading does). None for what has no place (a text, a trace) or was never
+    set and can't be read back."""
     key = "%s.%s" % (name, spec.name)
     if not spec.is_drive or spec.type in ("str", "trace", "image"):
         return None
@@ -575,7 +583,10 @@ def standing_in(name: str, card: Any, spec: ParamSpec, values: Dict[str, Any]) -
         notes.append(stuck)
     switch = switch_of(card, spec)
     state = values.get(switch.name) if switch is not None else None
-    if switch is not None and not _bad(state):
+    # a set point whose reading is still away from safe (or not read) acts on the sample there whatever its switch: an
+    # attoDRY's field set to 0 T with field control off that reads 1.5 T is up, as the gate's Place has it
+    if switch is not None and not _bad(state) and not (where.follows and (not where._read() or reading_away(
+            spec, where.reading))):
         try:
             off = switch.distance(state) == 0
         except (TypeError, ValueError):
@@ -600,6 +611,27 @@ def standings(name: str, card: Any, values: Dict[str, Any]) -> List[Standing]:
         s = standing_in(name, card, spec, values)
         if s is not None:
             out.append(s)
+    return out
+
+
+def marks_in(name: str, card: Any, values: Dict[str, Any]) -> Dict[str, str]:
+    """How a look's values are marked by each drive's standing, as lab_status shows them and a run report's conditions:
+    AWAY on where a drive is away from safe (its set point, and the reading of one whose reading is still away: a field
+    set to 0 T that reads 1.95 T marks the 1.95 T, not the 0 T), NOT_APPLIED on a level whose switch is off, nothing on
+    a pace. A report starred the 0 T where lab_status starred the 1.95 T (review of 0.3.63)."""
+    out: Dict[str, str] = {}
+    for s in standings(name, card, values):
+        if s.state == NOT_APPLIED:
+            out[s.spec.name] = NOT_APPLIED
+        elif s.state == AWAY:
+            try:
+                set_away = s.spec.distance(s.value) > 0
+            except (TypeError, ValueError):
+                set_away = True
+            if set_away:
+                out[s.spec.name] = AWAY
+            if s.spec.readback and s.spec.ramp == "instrument" and reading_away(s.spec, values.get(s.spec.readback)):
+                out[s.spec.readback] = AWAY
     return out
 
 
@@ -1931,6 +1963,43 @@ class SafetyGate:
     def place(self, inst: Instrument, spec: ParamSpec) -> Place:
         """Where a drive is now, set point and reading (Place): every decision whether it is at safe goes by it."""
         return drive_place(self, inst, spec)
+
+    def drive_standing(self, inst: Instrument, spec: ParamSpec, where: Optional[Place] = None) -> Optional[Standing]:
+        """A drive's standing as read now (standing_in, as every view of the lab says it), for an account people read
+        of what is left away from safe (a script's end, a stop's, the card after a restart, the idle notices): its set
+        point and its reading (where: its place as just read), then, for one away by them, the switch that applies it
+        and its rate. A lab script's end said "left away from safe: magnet.rate 500 mT/min, smu.V 500 mV" while
+        lab_status said nothing was (review of 0.3.63). A reading or a switch that can't be read now is not read;
+        reading the set point raises."""
+        where = where if where is not None else self.place(inst, spec)
+
+        def read(name: str, how: Callable[[], Any]) -> Any:
+            try:
+                return how()
+            except Exception as e:   # not read now: standing_in takes it as not known, never as off or at safe
+                return "ERROR: %s" % (str(e).splitlines()[0][:100] if str(e) else type(e).__name__)
+        values: Dict[str, Any] = {} if where.set is None else {spec.name: where.set}
+        if spec.readback and spec.readback in inst.card.params:
+            values[spec.readback] = ("ERROR: " + where.unread if where.unread else where.reading if where.follows
+                                     else read(spec.readback, lambda: inst.read(spec.readback)))   # a cryostat's 0 K
+        stands = standing_in(inst.name, inst.card, spec, values)
+        if stands is None or stands.state != AWAY:   # its switch and rate tell only one away by its place
+            return stands
+        switch = switch_of(inst.card, spec)
+        if switch is not None:
+            values[switch.name] = read(switch.name, lambda: self._current(inst, switch))
+        if spec.readback and spec.rate_param:
+            values[spec.rate_param] = read(spec.rate_param, lambda: inst.read(spec.rate_param))
+        return standing_in(inst.name, inst.card, spec, values)
+
+    def stands_away(self, inst: Instrument, spec: ParamSpec, where: Optional[Place] = None) -> bool:
+        """Whether a drive is said as left away from safe in an account people read (drive_standing, Standing.told).
+        One whose standing can't be had is: an account never drops a drive for want of its switch."""
+        try:
+            stands = self.drive_standing(inst, spec, where)
+        except Exception:
+            return True
+        return stands is None or stands.told
 
     def _place_of(self, key: str) -> Optional[Place]:
         """A drive's place by its key; None when it can't be had (not in the lab, switched off, not answering), which
@@ -3335,7 +3404,8 @@ class SafetyGate:
         if hold and self.lab.config.safe_actions.get(key) == "hold":
             return self._hold(inst, spec, "")
         if _unreachable(spec):
-            return self._hold(inst, spec, " (its safe %s can't be reached)" % spec.show(spec.safe))
+            return self._switched_off_safe(inst, spec) or self._hold(
+                inst, spec, " (its safe %s can't be reached)" % spec.show(spec.safe))
         current = self._current(inst, spec)
         if current is not None and spec.distance(current) == 0:
             return self._on_its_way(inst, spec, wait)
@@ -3365,6 +3435,32 @@ class SafetyGate:
                           "already set there)" % (inst.name, spec.readback, spec.show(spec.safe), key))
         return Result(True, "no-change", key, value=spec.safe, before=spec.safe, message=(
             "%s already set to %s, its safe value, and on its way there (%s)" % (key, spec.show(spec.safe), there)))
+
+    def _switched_off_safe(self, inst: Instrument, spec: ParamSpec) -> Optional[Result]:
+        """A set point whose safe value no instrument reaches (0 K), whose switch is off (as read: Bring to safe and a
+        stop switch a heater off first): set to that safe value, which it then acts on nothing at, and, switched on,
+        warms nothing at; nothing waits for it to get there. Left at the sample's temperature, it was at safe only
+        until the sample cooled: then set away for the heater to warm it back, a second Bring to safe needed (Sam's
+        30 K; review of 0.3.63). None: its switch is on or not known, or the safe value is outside its limits (held)."""
+        switch = switch_of(inst.card, spec)
+        if switch is None:
+            return None
+        lim = inst.limits(spec.name)
+        if lim is not None and not lim[0] <= spec.safe <= lim[1]:
+            return None
+        key = "%s.%s" % (inst.name, spec.name)
+        with self._drive_lock(key):   # as _hold: one step against a to-safe at the same moment
+            state = self._current(inst, switch)
+            if state is None or switch.distance(state) != 0:
+                return None
+            target = inst.read(spec.name)
+            if spec.distance(target) == 0:
+                return None
+            inst.write(spec.name, spec.safe)
+        return Result(True, "set", key, value=spec.safe, before=target, message=(
+            "%s %s → %s (safe state: %s.%s is %s, so it heats nothing now nor when that goes on; nothing waits for it "
+            "to get there)" % (key, spec.show(target), spec.show(spec.safe), inst.name, switch.name,
+                               switch.show(state))))
 
     def _hold(self, inst: Instrument, spec: ParamSpec, why: str) -> Optional[Result]:
         """A set point the instrument ramps to by itself stays where its reading is: the ramp stops there. One already
