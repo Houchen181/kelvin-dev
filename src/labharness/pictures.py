@@ -183,6 +183,63 @@ class Canvas:
             p = self.np.asarray(points, dtype=float) * SS
             self._stamp(p[:, 0], p[:, 1], radius, color)
 
+    def marks(self, points: Sequence[Tuple[float, float]], color: str, radius: float, shape: str = "o",
+              hollow: bool = False, edge: float = 1.0) -> None:
+        """Markers of a shape (o circle, s square, ^ v triangles, d diamond, x cross, + plus), filled or open (an
+        outline edge wide), radius in picture pixels."""
+        np = self.np
+        if not points:
+            return
+        r = max(0.8, radius * SS)
+        k = int(math.ceil(r * 1.3)) + 1
+        dy, dx = np.mgrid[-k:k + 1, -k:k + 1].astype(float)
+
+        def inside(rr: float) -> Any:
+            if shape == "s":
+                return (np.abs(dx) <= rr * 0.86) & (np.abs(dy) <= rr * 0.86)
+            if shape in ("^", "v"):
+                sy = dy if shape == "^" else -dy
+                return (sy >= -rr * 1.1) & (sy <= rr * 0.65) & (np.abs(dx) <= (sy + rr * 1.1) * (1.0 / 1.75))
+            if shape == "d":
+                return np.abs(dx) / 0.9 + np.abs(dy) / 1.2 <= rr
+            return dx * dx + dy * dy <= rr * rr + 0.25
+        w = max(0.6, edge * SS / 2)
+        if shape in ("x", "+"):
+            a = r * (0.8 if shape == "x" else 1.1)
+            if shape == "x":
+                mask = ((np.abs(dx - dy) <= w * 1.4) | (np.abs(dx + dy) <= w * 1.4)) & (np.abs(dx) <= a) & \
+                       (np.abs(dy) <= a)
+            else:
+                mask = ((np.abs(dx) <= w) & (np.abs(dy) <= a)) | ((np.abs(dy) <= w) & (np.abs(dx) <= a))
+        else:
+            mask = inside(r) & ~inside(r - 2 * w) if hollow else inside(r)
+        p = np.asarray(points, dtype=float) * SS
+        xs, ys = np.rint(p[:, 0]).astype(np.int64), np.rint(p[:, 1]).astype(np.int64)
+        ox, oy = dx[mask].astype(np.int64), dy[mask].astype(np.int64)
+        xi, yi = xs[:, None] + ox[None, :], ys[:, None] + oy[None, :]
+        ok = (xi >= 0) & (xi < self.px.shape[1]) & (yi >= 0) & (yi < self.px.shape[0])
+        self.px[yi[ok], xi[ok]] = _rgb(color)
+
+    def text_up(self, x: float, y: float, text: str, size: float, color: str = INK, bold: bool = False) -> None:
+        """Text turned to read upward, its baseline along the line x from y up (a y axis's title along it)."""
+        np = self.np
+        width = measure(text, size, bold)
+        tw, th = int(math.ceil(width)) + 4, int(math.ceil(size * 1.4)) + 2
+        tmp = Canvas(tw, th)
+        tmp.text(2, size * 1.05, text, size, "000000", "left", bold)
+        cover = 1.0 - tmp.px[..., 0].astype(np.float32) / 255.0   # how much of each pixel the text covers
+        turned = np.rot90(cover)                                      # reads upward: its baseline on the right
+        x0 = int(round((x - size * 1.05) * SS))                       # the baseline at x
+        y0 = int(round((y - tw + 2) * SS))                            # its start at y
+        H, W = self.px.shape[:2]
+        cx0, cy0 = max(0, x0), max(0, y0)
+        cx1, cy1 = min(W, x0 + turned.shape[1]), min(H, y0 + turned.shape[0])
+        if cx1 > cx0 and cy1 > cy0:
+            cov = turned[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0, None]
+            under = self.px[cy0:cy1, cx0:cx1].astype(np.float32)
+            rgb = np.array(_rgb(color), np.float32)
+            self.px[cy0:cy1, cx0:cx1] = np.rint(under + (rgb - under) * cov).astype(np.uint8)
+
     def rect(self, x: float, y: float, w: float, h: float, color: str) -> None:
         x0, y0 = int(round(x * SS)), int(round(y * SS))
         x1, y1 = int(round((x + w) * SS)), int(round((y + h) * SS))

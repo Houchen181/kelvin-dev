@@ -272,8 +272,9 @@ def test_each_kept_fit_takes_its_curves_color_and_name_and_the_legend_its_style(
     datatools.plot_runs(rt, [{"run": a, "y": "lockin.X", "label": "first", "style": "points", "fit": "peak"},
                              {"run": b, "y": "lockin.X", "label": "second", "style": "points", "fit": "peak"}])
     curves = drawn[-1].panels[0].curves
-    assert [(c.label, c.style) for c in curves] == [("first", "points"), ("first lorentzian fit (peak)", "fit"),
-                                                     ("second", "points"), ("second lorentzian fit (peak)", "fit")]
+    # the kept fit's own name is the caption's, never the legend's (Kenji's 'exp_irf fit (decay_irf_avg3)', F108)
+    assert [(c.label, c.style) for c in curves] == [("first", "points"), ("first lorentzian fit", "fit"),
+                                                     ("second", "points"), ("second lorentzian fit", "fit")]
     # each fit dark, a colour none of the curves has, over its curve: in its curve's colour it vanished into that
     # curve's points and error bars (Kenji, round 3; 0.3.62)
     from labharness.reports.chart import FIT
@@ -283,7 +284,7 @@ def test_each_kept_fit_takes_its_curves_color_and_name_and_the_legend_its_style(
     at = {op[3]: i for i, op in enumerate(ops) if op[0] == "text"}
     # one dark dashed "fits" in the legend says them all (Ngozi, 2026-12-22, second round)
     assert ops[at["first"] - 1][0] == "dots" and ops[at["fits"] - 1][0] == "line"
-    assert ops[at["fits"] - 1][4] is True and ops[at["fits"] - 1][2] == FIT and "first lorentzian fit (peak)" not in at
+    assert ops[at["fits"] - 1][4] is True and ops[at["fits"] - 1][2] == FIT and "first lorentzian fit" not in at
 
 # ------------------------------------------------------------------ F7, F8: a trace per row; the range asked for
 
