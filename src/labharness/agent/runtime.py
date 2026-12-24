@@ -3570,17 +3570,20 @@ class LabRuntime:
         def label(s: Dict[str, Any]) -> str:   # a reading its chain names by its name: "lockin.X [peak]: height 8.72
             # kΩ" mixed the raw column with the converted unit (Mei)
             return (s.get("name") or s["y"]) + (" (" + s["group"] + ")" if s.get("group") else "")
+
+        def why(s: Dict[str, Any]) -> List[str]:   # a row the model asked for doesn't describe says why (Priya)
+            return [str(s["why"])] if s.get("kind") == "no fit" and s.get("why") else []
         for s in shown:
-            lines.append("%s [%s]: %s" % (label(s), s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
-                                                                        for r in s["results"][:5])))
+            lines.append("%s [%s]: %s" % (label(s), s["kind"], "; ".join(why(s) + ["%s %s" % (r["name"], r["value"])
+                                                                                  for r in s["results"][:5]])))
         more = [s for s in told if not any(s is t for t in shown)]
         if more and kept:
             lines.append("… and %d more rows (query_runs lists each row's results)" % len(more))
         elif more:
             lines.append("… and %d more rows of this analysis (query_runs lists the run's own, not these):" % len(more))
             for s in more[:24]:
-                lines.append("  %s [%s]: %s" % (label(s), s["kind"], "; ".join("%s %s" % (r["name"], r["value"])
-                                                                             for r in s["results"][:2])))
+                lines.append("  %s [%s]: %s" % (label(s), s["kind"], "; ".join(why(s) + ["%s %s" % (
+                    r["name"], r["value"]) for r in s["results"][:2]])))
             if len(more) > 24:
                 lines.append("  … and %d more (column: one column at a time)" % (len(more) - 24))
         return lines
@@ -3641,6 +3644,16 @@ class LabRuntime:
                      meta.get("chain"), [m["key"] for m in cols["measures"]] + list(read), set_values)
         if unlit:
             meta = dict(meta, dark=unlit)
+        if not meta.get("imported"):   # how far the lab lets its sweep go: a next step never past a watch or interlock
+            from ..analysis import drive_columns, hands_known, lab_edges
+            # (a lab script's own columns by the drives they record, as its run's analysis took them)
+            edges = lab_edges(self.gate, cols["axes"] + cols.get("set", []) + [{"key": k} for k in driven],
+                              meta.get("setup"), rec.snapshots.get("start"),
+                              drive_columns(rows, cols["axes"], set_values))
+            if edges:
+                meta = dict(meta, edges=edges)
+            # and hands on the sample, as the run's own analysis knew it: no step goes ahead under the lock
+            meta = dict(meta, **hands_known(self.lab, meta.get("started")))
         if not meta.get("imported"):   # the run of the same measurement before it: did averaging longer help? (context)
             from ..context import previous_run
             folder = self._run_dir(run_id)   # (one this viewer, and every reader of this run, may see)
@@ -3670,11 +3683,35 @@ class LabRuntime:
         except (KeyError, OSError, ValueError) as e:
             return "cannot analyse %s: %s" % (run_id, e)
 
+        # a kept fit of the column, or of an expression of it that is the same quantity (an average of its scans, in
+        # its unit): the newest of either, never a new fit beside one the person just kept (Kenji's avg_exp_irf,
+        # fitted again from the bare column), nor another quantity's (a ratio of it, kept later, once became the
+        # column's result over its own fit)
+        word = re.compile(r"(?<![\w.])%s(?![\w])" % re.escape(column)) if column else None
+        try:
+            own_unit = next((str(m.get("unit") or "") for m in self._columns(rec).get("measures") or []
+                             if m.get("key") == column), None) if column else None
+        except (KeyError, ValueError, PlanError):   # its columns can't be told now: only its own fits are its
+            own_unit = None
+
+        def of_column(f: Dict[str, Any]) -> bool:
+            y = str((f.get("spec") or {}).get("y") or "")
+            if not column or y == column:
+                return True
+            if own_unit is None or not word.search(y):
+                return False
+            from .. import units
+            try:   # one quantity both ways ("" against counts/s is a ratio, never the column)
+                units.factor(str(f.get("y_unit") or ""), own_unit)
+                units.factor(own_unit, str(f.get("y_unit") or ""))
+                return True
+            except (ValueError, ZeroDivisionError):
+                return False
+
         def newest() -> Optional[Dict[str, Any]]:
             try:
                 return next((f for f in reversed(fitting.stored(folder, with_data=True)) if f.get("model") == model
-                             and not f.get("failed") and (not column or (f.get("spec") or {}).get("y") == column)),
-                            None)
+                             and not f.get("failed") and of_column(f)), None)
             except Exception:   # no h5py, or its fits can't be read now
                 return None
         lines: List[str] = []
@@ -3798,8 +3835,16 @@ class LabRuntime:
         if not fresh:
             return "nothing kept: this analysis fitted nothing to keep"
         done = {(s.get("y"), s.get("group")) for s in fresh}
-        merged = dict(kept, series=[s for s in kept.get("series") or [] if (s.get("y"), s.get("group")) not in done]
-                      + fresh)
+
+        def replaced(s: Dict[str, Any]) -> bool:
+            """A kept row the new analysis tells again: its own label, or an older one naming fewer of its loops (a
+            nested sweep's rows were named by their inner loop alone before 0.3.63, analysis.trace_row_label), which
+            kept beside the new would show each row twice."""
+            if (s.get("y"), s.get("group")) in done:
+                return True
+            mine = set(str(s.get("group") or "").split(", ")) if s.get("group") else None
+            return bool(mine) and any(y == s.get("y") and g and mine < set(str(g).split(", ")) for y, g in done)
+        merged = dict(kept, series=[s for s in kept.get("series") or [] if not replaced(s)] + fresh)
         if accepted_fit:
             merged["accepted_fit"] = dict(accepted_fit, **stamp)
         elif isinstance(kept.get("accepted_fit"), dict) and kept["accepted_fit"].get("y") in {y for y, _ in done}:

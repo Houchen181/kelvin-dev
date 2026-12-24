@@ -88,6 +88,7 @@ class Source:
             raise ToolError(e.args[0] if e.args else "no run %r" % run_id)
         except (OSError, ValueError) as e:
             raise ToolError("run %s can't be read: %s" % (self.run_id, e))
+        self._real_time()
         self.units = {"t": "s", "i": ""}
         for c in (self.cols.get("axes") or []) + (self.cols.get("measures") or []):
             self.units[c["key"]] = c.get("unit") or ""
@@ -95,6 +96,20 @@ class Source:
         self.kinds = {m["key"]: m.get("kind", "scalar") for m in self.cols.get("measures") or []}
         self.x_units = {m["key"]: m.get("x_unit", "") for m in self.cols.get("measures") or []}
         self._rows: Optional[List[Dict[str, Any]]] = None
+
+    def _real_time(self) -> None:
+        """A time plan's time column as the time each point was read (analysis.real_clock), as its analysis, its
+        reports and the portal take it: fit_run's τ on the plan's clock came out half the analysis's."""
+        from .analysis import real_clock
+        axes = [a for a in self.cols.get("axes") or [] if isinstance(a, dict) and a.get("key")]
+        key = next((a["key"] for a in axes if a.get("kind") == "time"), None)
+        if key is None or key not in self.table.numbers or "t" not in self.table.numbers:
+            return
+        others = [self.table.number(a["key"]) for a in axes if a["key"] != key and a["key"] in self.table.numbers]
+        told, _ = real_clock(self.table.number(key).tolist(), self.table.number("t").tolist(),
+                             list(zip(*[o.tolist() for o in others])) if others else None)
+        if told is not None:
+            self.table.numbers[key] = _np().asarray(told, dtype=float)
 
     @property
     def axes(self) -> List[str]:
@@ -966,6 +981,7 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
     xv, yv, sig, ph, pu, xu, yu = pts.x, pts.y, pts.sig, pts.ph, pts.pu, pts.xu, pts.yu
     fix = dict(ask.fix or {})
     power = False   # a line in dB, fitted on its linear power
+    spiky = ""      # why it is no fit on that power (analysis.spiky_power), as the run's analysis says
     if key in fitting.S21_MODELS:   # S21: magnitude (dB or linear) and, when given, phase
         mag = 10 ** (yv / 20) if yu in DB_UNITS else yv
         if yu in DB_UNITS and sig is not None:   # a sigma in dB, as the amplitude's: d|S21| = |S21|·ln10/20·d(dB)
@@ -985,7 +1001,9 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
     elif key in fitting.MODELS:
         m = fitting.MODELS[key]()
         if yu in DB_UNITS and key in ("lorentzian", "gaussian", "double_lorentzian"):
+            from .analysis import spiky_power
             power = True
+            spiky = spiky_power(xv, yv, xu or "", yu)
             yv = 10 ** (yv / 10)   # a resonance is a Lorentzian in power, not in dB
             if sig is not None:    # its sigma in dB too, as the power's: dP = P·ln10/10·d(dB)
                 sig = np.asarray(sig, dtype=float) * yv * (math.log(10) / 10)
@@ -1015,6 +1033,8 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
                              deadline=time.monotonic() + FIT_S, power=power)
     except fitting.FitError as e:
         raise ToolError(str(e))
+    if spiky:   # never kept by default, never in each_row's trend: a spike's 25 kHz "line" made an 84 kHz shift
+        result["failed"] = spiky
     if src is not None and _run_type(src) in ("cw_odmr", "pulsed_odmr"):
         # an ODMR line is told by its FWHM and contrast, never a resonator's Q ("Q (center/FWHM) = 262": Erik), whether
         # its protocol says so or the run states it (a script's columns(analysis=...), a plan's analysis:, an import)

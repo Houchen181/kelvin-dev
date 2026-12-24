@@ -17,10 +17,11 @@ in smu.V: slope # ± # fA/V (R² #); R = # ± # T W slope # ± # fA/V intercept 
 lockin.X rises as magnet.B² from # µV at magnet.B = #: +#% at magnet.B = # mT (quadratic fit, R² #). All #
 points recorded; no problems found. lockin.X vs magnet.B #… lockin.X (µV) #… magnet.B (mT) lockin.X quadratic
 fit minimum # ± # µV at magnet.B # ± # µT curvature # ± # µV/T² change at magnet.B = # mT # % lockin.Y vs
-magnet.B #… lockin.Y (µV) #… magnet.B (mT) lockin.Y linear fit lockin.Y is linear in magnet.B: slope # ± #
-nV/T (R² #) slope # ± # nV/T intercept # ± # µV What's next from the runs' suggestions gate_sweep_FA# The peak
-is well resolved; next, track how it moves with a second parameter (field, temperature). MR_at_Dirac_FA# The
-response is quadratic in magnet.B; next, see how its curvature changes with a second parameter.
+magnet.B #… lockin.Y (µV) #… magnet.B (mT) lockin.Y quadratic fit lockin.Y rises as magnet.B² from # µV at
+magnet.B = #: +#% at magnet.B = # mT (quadratic fit, R² #) minimum # ± # µV at magnet.B -# ± # mT curvature #
+± # nV/T² change at magnet.B = # mT # % What's next from the runs' suggestions gate_sweep_FA# The peak is well
+resolved; next, track how it moves with a second parameter (field, temperature). MR_at_Dirac_FA# The response
+is quadratic in magnet.B; next, see how its curvature changes with a second parameter.
 === report.pptx, slide 1
 Summary # runs, <day> FA-hBN-#: gate and field sweeps (group meeting) # First transport check of FA-hBN-# at #
 K: gate sweep and low-field magnetoresistance at the charge-neutrality point. gate_sweep_FA# (# of # points):
