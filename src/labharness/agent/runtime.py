@@ -9015,18 +9015,26 @@ class LabRuntime:
         kt_e = 8.617333262e-5 * kelvin[1]   # k_B T / e, in volts
         ohms = None
         try:   # the resistance the chain's reading gives: its voltage over gain, over the current, both as the reading
-            # was last taken at the settings the instrument has now (read after its last change), never asked again
+            # was last taken at the settings the instrument has now (read after its last change), never asked again.
+            # Only a reading in volts, as the run's own resistance is worked out (chain.derived), and not a Hall
+            # voltage, which says nothing of what drops across the sample: R_xy's reading, or one in amperes, once
+            # gave a confident I·R and I²R
+            from ..chain import derived
             now = excitation_current(chain, lambda k: self.lab.read(*canonical_key(self.lab, k).split(".", 1))
                                      if k == source else None)
             for key, r in (chain.get("readings") or {}).items():
+                if re.search(r"xy|hall", str(r.get("name") or ""), re.I):
+                    continue
                 name, _, param = canonical_key(self.lab, key).partition(".")
                 inst = self.lab.instruments.get(name)
-                got = inst.seen(param, 600.0) if inst is not None else None
+                spec = inst.card.params.get(param) if inst is not None else None
+                d = derived(chain, key, spec.unit if spec is not None else "", now)
+                got = inst.seen(param, 600.0) if d is not None else None
                 if got is None or got[1] < (getattr(inst, "changed_at", None) or 0.0):
                     continue
                 v = got[0]
-                if now and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v:
-                    ohms = abs(v) / float(r.get("gain") or 1.0) / now[0]
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v:
+                    ohms = abs(v) * d[0]
                     break
         except Exception:
             ohms = None

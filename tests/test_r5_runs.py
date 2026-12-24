@@ -802,6 +802,24 @@ def test_an_excitation_card_says_the_voltage_across_the_sample_against_kt_over_e
     assert "across the 9.7 kΩ the chain's reading gives now, I·R is 970 µV" in words and "I²R 97 pW" in words, words
 
 
+def test_an_excitation_card_never_takes_a_hall_or_current_reading_for_the_voltage_across_the_sample(tmp_path):
+    """Review of 0.3.63: the heating words took the chain's first reading for the voltage across the sample, whatever
+    its unit or its name, so a Hall lock-in's R_xy or a reading in amperes gave a confident I·R and I²R. Only a reading
+    in volts the chain names (chain.derived's rule), not a Hall one, gives the resistance."""
+    rt = runtime(tmp_path, [False, False])
+    rt.measurement_chain("setup", dict(CHAIN, readings={"lockin.X": {"gain": 1, "name": "R_xy"}}), by="human")
+    lockin = rt.lab.instruments["lockin"]
+    lockin.backend.state.update(amplitude=0.01)
+    lockin._last["amplitude"] = 0.01
+    lockin._saw("X", 9.7e-6)
+    words = rt._excitation_words("lockin.amplitude", 1.0)
+    assert "I²R" not in words and "kΩ has more than that across it" in words, words
+    rt.measurement_chain("setup", dict(CHAIN, readings={"smu.I": {"gain": 1, "name": "R_xx"}}), by="human")
+    rt.lab.instruments["smu"]._saw("I", 2e-9)
+    words = rt._excitation_words("lockin.amplitude", 1.0)
+    assert "I²R" not in words, words   # a reading in amperes is no voltage across the sample
+
+
 def test_the_lab_config_change_says_a_watch_narrowed_to_the_runs_that_use_what_it_acts_on():
     """Review of 0.3.63: narrowing a watch from every run to the runs that use the laser read as an unchanged rule
     ('... then laser.emission → off → ... then laser.emission → off')."""
