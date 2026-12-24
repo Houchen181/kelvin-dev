@@ -314,6 +314,72 @@ def test_alexs_leak_check_card_names_the_1_uA_it_sets(folder):
     assert "its code sets 1 µA" in text and "smu.compliance_I 1 µA is above it" in text, text
 
 
+BACK_TO_SAFE = LEAK_CHECK.replace('        lab.set("smu.output", "off")\n',
+                                  '        lab.set("smu.output", "off")\n        lab.set("smu.compliance_I", 1e-9)\n')
+
+
+def test_a_scripts_way_back_to_safe_is_never_the_level_it_runs_at(folder):
+    """The review of 0.3.63: leak_check.py setting its compliance back to the safe 1 nA in its finally block (common
+    practice) had its card say both '1 µA is above it' and 'set to 1 nA by the run ... holds smu.I there', while the
+    sweep runs at 1 µA. The way back to safe is never the level a run holds its compliance at."""
+    from simlab import build_virtual_lab
+    lab = build_virtual_lab(seed=1)
+    assert 'lab.set("smu.compliance_I", 1e-9)' in BACK_TO_SAFE
+    write(folder, "leak_check.py", BACK_TO_SAFE.replace("{comp}", "1e-6"))
+    request, _ = _card(lab, folder, "leak_check.py", drives={"smu.V": [0, 0.5]})
+    v_line = next(i for i in request.items if i.startswith("smu.V: "))
+    assert "set to 1 nA by the run" not in v_line, v_line
+    assert "smu.compliance_I 1 µA is above it, so the guard stops the run first" in v_line, v_line
+
+
+def test_a_plans_way_back_to_safe_is_never_the_level_it_runs_at(tmp_path):
+    """The same for a plan whose after: sets its compliance back to safe: the level said is the one it sweeps at."""
+    rt = virtual(tmp_path, [False])
+    rt.run("plan: back\nsetup: {smu.compliance_I: 1.0e-6, smu.output: on}\nsweep: {smu.V: {from: 0, to: 0.5, "
+           "points: 3}}\nmeasure: [smu.I]\nafter: {smu.V: 0, smu.output: off, smu.compliance_I: 1.0e-9}\n")
+    card = str(rt.gate.approver.requests[-1])
+    assert "set to 1 nA by the run" not in card, card
+    assert "smu.compliance_I 1 µA is above it" in card, card
+
+
+WORKED_OUT = '''
+from kelvin import lab
+
+
+def comp():
+    return float("1e-6")
+
+
+lab.set("smu.compliance_I", comp())
+lab.set("smu.output", "on")
+lab.set("smu.V", 0.1)
+lab.set("smu.V", 0)
+lab.set("smu.output", "off")
+'''
+
+
+def test_a_queued_experiments_card_says_the_values_it_sets_as_its_own_card_does(tmp_path):
+    """The review of 0.3.63 (F038's sibling on the queue): a kept experiment that works its compliance out as it runs
+    (it sets 1 µA) had the queue's card say 'smu.compliance_I set to 1 nA by the run, no higher than the guard's 1 nA'
+    and '100 µA is above it': the whole limits its approval spans, taken as what it sets. The queue's card takes the
+    values the script sets (Prepared.set_values), as its own card does."""
+    from labharness import expstore
+    from labharness.agent.runtime import LabRuntime
+    from simlab import build_virtual_lab
+    from test_lab_experiments import keep_as
+    rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([False, False]), tmp_path / "data")
+    rt.scripts_python = lambda: sys.executable
+    rt.auto_report = "off"
+    rt.experiments = expstore.Store(tmp_path / "experiments")
+    keep_as(rt, WORKED_OUT, "comp-exp")
+    assert "smu.compliance_I" in rt._prepare_script("comp-exp").found.open
+    assert rt.queue_add("script: comp-exp").startswith("added")
+    assert rt.queue_start().startswith("declined")
+    card = str(rt.gate.approver.requests[-1])
+    assert "comp-exp, version 1, approved: this approval covers it" in card, card
+    assert "set to 1 nA by the run" not in card and "100 µA is above it" not in card, card
+
+
 def test_a_scripts_card_shows_its_sha256(folder):
     """Q182 (Alex): the script's sha256 is in run_provenance; its own card now shows it, to check what will run."""
     from simlab import build_virtual_lab

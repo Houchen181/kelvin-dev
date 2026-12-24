@@ -571,6 +571,18 @@ def _number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def held_levels(spec: Optional[ParamSpec], values: Iterable[Any]) -> List[float]:
+    """The levels a run holds a setting at, of the values it sets it to (a plan's, a script's): its numbers, less its
+    way back to safe when it sets any other. A compliance set to 1 µA for a sweep and back to its safe 1 nA after (a
+    script's finally, a plan's after) was said "set to 1 nA by the run, holds smu.I there" (review of 0.3.63); one it
+    sets only to its safe value is held there, and said so."""
+    levels = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if spec is None:
+        return levels
+    away = [v for v in levels if spec.distance(v) > 0]
+    return away or levels
+
+
 # how a request Kelvin would approve itself says, among its items, why a person answers it instead (auto_simple)
 NOT_ITSELF = "Not approved by Kelvin itself: "
 _UNSET = object()   # an argument its caller hasn't worked out (_auto_decision works it out itself)
@@ -2342,8 +2354,7 @@ class SafetyGate:
                     notes.append("now %s%s" % (gspec.show(val), ", past it" if abs(val) > g.max_abs else ""))
             parts.append("%s (%s)" % (text, ", ".join(notes)))   # never "; ", which parts a card's line
             if now or sets is not None:   # a run's card: {} when it sets nothing Kelvin can read (a script's)
-                levels = [v for v in (sets or {}).get(lkey, []) if isinstance(v, (int, float))
-                          and not isinstance(v, bool)]
+                levels = held_levels(lspec, (sets or {}).get(lkey, []))
                 clip = self._clip_limit(inst, spec, g, min(levels) if levels else None)
                 if clip is not None:
                     clipped.append("%s %s, no higher than the guard's %s, holds %s there: a reading at %s trips the "

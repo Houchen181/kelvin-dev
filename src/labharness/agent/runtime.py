@@ -6782,20 +6782,25 @@ class LabRuntime:
                 pass
         return "\n".join(["added %d items from %s" % (added, name)] + problems + [self._queue_text()])
 
-    def _queue_drives(self, items: List[Item], aborts: bool = True) -> Dict[str, List[Any]]:
+    def _queue_drives(self, items: List[Item], aborts: bool = True, sets: bool = False) -> Dict[str, List[Any]]:
         """Every value the items set on drives, for the queue's approval. aborts: with what plans' on_abort set (after a
         failure or a guard trip, in the night too), for its grants and refusals; without, for its card's ranges, which
         say those on a line of their own (forecast._on_abort): "plan uses 0 … 8 V" once hid an on_abort's 8 V. Only
         what that line says: a step on a drive the lab holds on a stop never runs (engine._on_abort), and one at safe
         moves nothing away from it; granted all the same, a held magnet.B 500 mT was the queue's, on no card, for an
-        item added later and any other change meanwhile."""
+        item added later and any other change meanwhile. sets: what the items themselves set, for what the card's
+        guard words say is "set by the run" (plan_approval's sets): a covered experiment's own values
+        (Prepared.set_values), never the whole limits its approval spans where its code works a value out (the
+        queue's card said "set to 1 nA by the run" of an experiment that sets 1 µA: F038's sibling)."""
         from ..forecast import action_of   # an on_abort action is the card's, not a drive's value
         out: Dict[str, List[Any]] = {}
         for item in items:
             if item.kind == "script":   # a script's ranges are its own (_script_preapproval); an approved experiment's
                 covered = self._covered_item(item)   # version is covered as a scan is, its drives with the queue's
-                for key, vals in (covered[0].drive_values(self.lab)[0] if covered else {}).items():
-                    out.setdefault(key, []).extend(vals)
+                if covered is not None:
+                    got = covered[0].set_values(self.lab) if sets else covered[0].drive_values(self.lab)[0]
+                    for key, vals in got.items():
+                        out.setdefault(key, []).extend(vals)
                 continue
             if item.kind == "plan":
                 plan = self._plan(item.text)
@@ -7201,7 +7206,8 @@ class LabRuntime:
                                                     later=self._queue_later(items))
         lines, grants, refusals = self.gate.plan_approval(self._queue_drives(items, aborts=False), forecast=forecast,
                                                           asking=bool(starting or running or every), whole_path=True,
-                                                          later=self._queue_later(items))
+                                                          later=self._queue_later(items),
+                                                          sets=self._queue_drives(items, aborts=False, sets=True))
         grants.update(every)
         # one reason for the drives of both lists, said once (each list folded already names a different set of drives)
         from ..gate import fold_refusals
