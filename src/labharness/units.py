@@ -250,6 +250,8 @@ def _atom_known(name: str) -> bool:
 _LABEL_END = re.compile(r"[(\[]\s*([^()\[\]]*?)\s*[)\]]\s*$")
 # words after a unit in a label's bracket that say which value of it, not another unit: "Signal (uV rms)"
 _QUALIFIERS = {"rms", "RMS", "pk", "peak", "p-p", "pp", "pk-pk", "peak-to-peak", "avg", "mean"}
+# a power as a figure's label marks it raised (plotting.markup: m^{2}, s^{-1}, Hz^{0.5}), read as the unit's power
+_RAISED = re.compile(r"\^\{\s*([^{}]*?)\s*\}")
 _ANY = object()
 
 
@@ -259,8 +261,10 @@ def arbitrary(unit: Any) -> bool:
 
 
 def _named_in(inside: str) -> Optional[str]:
-    """The unit a label's bracket holds ("µV"; "uV rms": uV), or None for words or a number ("lock-in", "2 K")."""
-    words = inside.replace(",", " ").split()
+    """The unit a label's bracket holds ("µV"; "uV rms": uV; "mm^{2}", as a label marks its power raised: mm^2), or
+    None for words or a number ("lock-in", "2 K"). A label's markup never hides its unit: "Area (mm^2)" marked up
+    read as no unit, so m² values were drawn under it unconverted, "Area (mm²) (m^2)" (0.3.63's review)."""
+    words = _RAISED.sub(r"^\1", inside).replace(",", " ").split()
     while len(words) > 1 and words[-1] in _QUALIFIERS:
         words.pop()
     text = " ".join(words)

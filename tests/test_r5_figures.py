@@ -290,6 +290,35 @@ def test_y076_lucas_kcounts_axis_converted_with_assume_unit_for_errors(rt, tmp_p
         datatools.plot_runs(rt, [{"run": run, "x": "tau", "y": "rate", "assume_unit": ["z"]}])
 
 
+@pytest.mark.parametrize("label, unit, named", [
+    ("Area (mm^2)", "m^2", "mm^2"), ("PSD (V^2/Hz)", "V^2/Hz", "V^2/Hz"), ("Noise (V/Hz^0.5)", "V/Hz^0.5", "V/Hz^0.5"),
+    ("Area (mm^{2})", "m^2", "mm^2"), ("Rate (s^-1)", "s^-1", "s^-1"),
+])
+def test_a_labels_unit_with_a_power_reads_through_its_markup(label, unit, named):
+    """0.3.63's review: plot_runs marked a label up (m^2 as m^{2}) before reading its unit, which then named none:
+    "Area (mm^2)" over m² values drew them unconverted under "Area (mm²) (m^2)"; Hz^0.5 was drawn Hz⁰.5."""
+    from labharness import plotting
+    marked = plotting.markup(label)
+    assert units.label_unit(marked, unit) == named and units.label_claims(marked) == named, marked
+    assert plotting.markup("Noise (V/Hz^0.5)") == "Noise (V/Hz^{0.5})" and plotting.markup("x^2.5y") == "x^2.5y"
+
+
+def test_plot_runs_label_with_a_power_converts_and_names_its_unit_once(rt, tmp_path):
+    """0.3.63's review: y_label "PSD (V^2/Hz)" drew 'PSD (V²/Hz) (V^2/Hz)', and "Area (mm^2)" over m² values left
+    them in m² under a title in mm² (0.3.62 drew both right)."""
+    from labharness import datatools
+    run = imported(rt, tmp_path, "psd.csv", "f (Hz),psd (V^2/Hz),area (m^2)\n" + "".join(
+        "%d,%.6e,%.6e\n" % (k, 1e-12 / k, 1e-6 * k) for k in range(1, 40)))
+
+    def caption(y, label):
+        _, text = datatools.plot_runs(rt, [{"run": run, "x": "f", "y": y}], y_label=label, formats=["png"])
+        return next(line for line in text.splitlines() if line.startswith("Plot:"))
+    said = caption("psd", "PSD (V^2/Hz)")
+    assert said.startswith("Plot: PSD (V²/Hz) vs f (Hz);"), said
+    said = caption("area", "Area (mm^2)")
+    assert said.startswith("Plot: Area (mm²) vs f (Hz);") and re.search(r"y from 1 mm\^2 to 39 mm\^2", said), said
+
+
 def test_f311_priya_plan_variable_takes_the_unit_of_what_it_sets(rt):
     """Priya (F311, F314): a power sweep through a plan variable (sweep: {P: ...}, sets: {vna.power: P}) labelled
     its legends, tables and listings 'P = -70', never 'P = -70 dBm'."""

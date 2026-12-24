@@ -247,10 +247,12 @@ SMALL = 0.7   # a lowered or raised run's size, of the text's
 
 
 def markup(text: str) -> str:
-    """A label as its person wrote it, with T_c, V_g or m^2 read as T_{c}, V_{g} and m^{2}: one letter or digit after
-    _ or ^ at a word's end (a column's name keeps its underscores: x_scan_1 stays, unless it is a label given)."""
+    """A label as its person wrote it, with T_c, V_g, m^2 or Hz^0.5 read as T_{c}, V_{g}, m^{2} and Hz^{0.5}: one
+    letter, or a number, after _ or ^ at a word's end (a column's name keeps its underscores: x_scan_1 stays, unless it
+    is a label given). Its unit reads as before (units: m^{2} is m^2); a power's decimals stay raised with it
+    ("Hz^{0}.5" was drawn Hz⁰.5)."""
     text = re.sub(r"(?<=[^\W\d_])_([A-Za-z0-9])(?![\w{])", r"_{\1}", str(text))
-    return re.sub(r"\^(-?\d+|[A-Za-z])(?![\w{])", r"^{\1}", text)
+    return re.sub(r"\^(-?\d+(?:\.\d+)?|[A-Za-z])(?![\w{]|\.\d)", r"^{\1}", text)
 
 
 def runs(text: str) -> List[Tuple[str, int]]:
