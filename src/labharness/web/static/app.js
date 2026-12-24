@@ -8036,6 +8036,13 @@
         if (box && bad.includes(k)) box.setAttribute("aria-invalid", "true"); else if (box) box.removeAttribute("aria-invalid");
       }
       if (bad.length) said = said.map((t) => (!t.includes(ED_NEEDS) ? t : bad.map((k) => edBoxSays(loop, k, unit)).join("; ")));
+      if (li.dataset.i === "time") {   // a time series' box its check names (time.for: must be ...), marked too (Jordan, F026)
+        for (const k of ["every", "for", "points"]) {
+          const box = li.querySelector('[data-f="t-' + k + '"]');
+          if (box && said.some((t) => t.startsWith("time." + k + ":"))) box.setAttribute("aria-invalid", "true");
+          else if (box) box.removeAttribute("aria-invalid");
+        }
+      }
       if (list) list.replaceChildren(...lines(said));
       const count = li.querySelector(".ed-count");
       if (count && loop && li.dataset.i !== "time") count.textContent = loopCount(loop);

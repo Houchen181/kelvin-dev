@@ -390,17 +390,37 @@ def _on_grid(x: float, step: float) -> float:
 def _seconds(value: Any, path: str, errors: List[str], positive: bool = False, unit: str = "seconds") \
         -> Optional[float]:
     """A duration a plan gives (or, with unit "", an amount such as a tolerance or a rate): ≥ 0, > 0 when positive;
-    None after saying what is wrong."""
+    None after saying what is wrong. A duration may carry its unit ("15 s", "1 min", "200 ms"), as a sweep's values
+    do: a time loop's for: 15s was refused with the loop's whole form while to: 5 V was taken (Jordan, F021)."""
     try:
-        s = float(value)
+        s = duration(value) if unit == "seconds" else float(value)
         if isinstance(value, bool) or not math.isfinite(s) or s < 0 or (positive and s == 0):
             raise ValueError
         return s
     except (TypeError, ValueError):
         what = ("a positive number" if positive else "a number, 0 or more") if not unit else (
             "a positive number of " + unit if positive else unit + ", 0 or more")
-        errors.append("%s: must be %s" % (path, what))
+        errors.append("%s: must be %s%s" % (path, what, " (or a time with its unit: 15 s, 1 min)"
+                                             if unit == "seconds" else ""))
         return None
+
+
+def duration(value: Any) -> float:
+    """A duration in seconds: a number, or a number with a time's unit (15s, 1 min, 200 ms, 2 h). ValueError: none."""
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            from .cards import _AMOUNT
+            from .units import factor
+            m = _AMOUNT.match(value.strip())
+            if m is None:
+                raise ValueError("%r is no time" % value)
+            try:   # (min, h and d too, which take no prefix; UnitError is a ValueError)
+                return float(m.group(1)) * factor(m.group(2), "s")
+            except (ValueError, KeyError, TypeError, ZeroDivisionError):
+                raise ValueError("%r is no time" % value)
+    return float(value)
 
 
 def _settles(spec: Any, base: List[Any], back: bool, path: str, errors: List[str]) -> Optional[List[Optional[float]]]:
@@ -502,9 +522,10 @@ def _stabilize(spec: Any, path: str, errors: List[str]) -> Optional[Stabilize]:
         return None
     ip = _split(spec["read"], path, errors)
     try:
-        within, duration = float(spec.get("within", 0)), float(spec.get("for", 10))
-        timeout = float(spec.get("timeout", 900))
-        if not all(math.isfinite(x) and x > 0 for x in (within, duration, timeout)):   # NaN never settled
+        # (for and timeout are times, with their unit if written so: for: 30 s, timeout: 15 min)
+        within, held = float(spec.get("within", 0)), duration(spec.get("for", 10))
+        timeout = duration(spec.get("timeout", 900))
+        if not all(math.isfinite(x) and x > 0 for x in (within, held, timeout)):   # NaN never settled
             raise ValueError
     except (TypeError, ValueError):
         errors.append("%s: within, for and timeout must be positive numbers" % path)
@@ -517,7 +538,7 @@ def _stabilize(spec: Any, path: str, errors: List[str]) -> Optional[Stabilize]:
             return None
     if every is None:
         return None
-    return Stabilize(ip[0], ip[1], within, duration, timeout, every, near) if ip else None
+    return Stabilize(ip[0], ip[1], within, held, timeout, every, near) if ip else None
 
 
 def _time_axis(spec: Any, errors: List[str], make: bool = True) -> Optional[Tuple[Axis, int]]:
@@ -526,16 +547,21 @@ def _time_axis(spec: Any, errors: List[str], make: bool = True) -> Optional[Tupl
         errors.append("time: unknown %s (it has every, for, points, until, while)"
                       % ", ".join(map(str, sorted(set(spec) - {"every", "for", "points", "until", "while"}, key=str))))
         return None
-    try:
-        every = float(spec["every"])
-        if every <= 0:
-            raise ValueError
-        n = int(spec["points"]) if "points" in spec else int(math.floor(float(spec["for"]) / every + 1e-9)) + 1
-        if n < 1:
-            raise ValueError
-    except (KeyError, TypeError, ValueError, OverflowError):
+    if "every" not in spec or ("for" not in spec and "points" not in spec):
         errors.append("time: use {every: seconds, for: seconds} or {every: seconds, points: n}, and until: or while: "
                       "to end it early")
+        return None
+    # each field said by its own name (time.for), a time with its unit taken (_seconds: for: 15s)
+    every = _seconds(spec["every"], "time.every", errors, positive=True)
+    span = _seconds(spec["for"], "time.for", errors) if "points" not in spec else None
+    if every is None or ("points" not in spec and span is None):
+        return None
+    try:
+        n = int(spec["points"]) if "points" in spec else int(math.floor(float(span) / every + 1e-9)) + 1
+        if n < 1:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        errors.append("time.points: must be a whole number of points, 1 or more")
         return None
     return Axis("", "time", [round(i * every, 9) for i in range(n)] if make else [], kind="time", every=every,
                 until=_rule(spec.get("until"), "time.until", errors),
