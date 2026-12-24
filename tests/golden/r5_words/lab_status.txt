@@ -6,7 +6,7 @@ lockin: amplitude # V, frequency # Hz, tc # ms, sensitivity # V, X # nV, Y # nV,
 tc: heater_range off, setpoint # K, T_sample # K
 magnet: B # T, rate # T/min, B_actual # T
 vna: f_start # GHz, f_stop # GHz, f_center # GHz, f_span # MHz, points #, ifbw # kHz, averages #, power # dBm, rf off
-laser: emission off, power # mW, shutter closed, P_detected # µW
+laser: emission off, power # mW, shutter closed, P_detected # nW
 stage: position # mm, velocity # mm/s, position_actual # mm
 pg: running off, protocol pulsed_odmr, sequence none, tau # ns, t_pi # ns, t_laser # µs, t_gate # ns, t_wait # µs, period # µs, mw_duty #
 mw: output off, power # dBm, frequency # GHz, pulse_mod off
