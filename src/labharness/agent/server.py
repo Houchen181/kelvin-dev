@@ -1680,8 +1680,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @server.tool(annotations=READ, structured_output=False)
     def describe_run(run_id: str) -> str:
         """One run in brief, before reading its numbers: what it swept and measured (units, ranges, quantities), the
-        conditions held, the fitted results with uncertainties, the assessment and issues, the plan as it ran and
-        its files. Every setting at its start and end, its approvals and who gave them: run_provenance."""
+        conditions held, the fitted results with uncertainties (the automatic analysis', then each fit kept with it),
+        the assessment and issues, the plan as it ran and its files. Every setting at its start and end, its approvals
+        and who gave them: run_provenance."""
         return rt.describe_run(run_id)
 
     @server.tool(annotations=READ, structured_output=False)
@@ -1722,8 +1723,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=READ, structured_output=False)
     def recent_events(n: int = 20, about: str = "") -> str:
-        """The last n entries of the lab's event log (commands, approvals, trips, runs). about: only the entries
-        that mention it, e.g. an instrument's name to see what it was sent and answered, or a run's id."""
+        """The last n entries of the lab's event log (commands, approvals, trips, runs), a run's steps in a row as one
+        line. about: only the entries that mention it, each command its own line, e.g. an instrument's name to see
+        what it was sent and answered, or a run's id."""
         return rt.events(n, about)
 
     @server.tool(annotations=READ, structured_output=False)

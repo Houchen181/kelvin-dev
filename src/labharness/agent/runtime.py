@@ -5378,9 +5378,35 @@ class LabRuntime:
         if kept:
             lines.append("notes (annotate adds one; a correction names the note it corrects):")
             lines += ["  %s %s" % (n.get("id"), runnotes.line(n)) for n in kept[-12:]]
+        lines += self._kept_fits_said(d)
         lines.append("files: %s, in %s" % (", ".join(f["name"] for f in self.run_files(run_id)) or "none yet", d))
         lines.append("numbers: get_run_data (columns, where), compute (expressions), get_trace (one trace)")
         return "\n".join(lines)
+
+    @staticmethod
+    def _kept_fits_said(d: Path) -> List[str]:
+        """The fits kept with a run (derived.h5), newest last, each its parameters with their uncertainties as fit_run
+        printed them, what follows from them, how good it is, and who kept it when. describe_run's results were the
+        automatic analysis' alone: none of Priya's seven kept Qi/Qc fits showed (round 5, F142)."""
+        from .. import fitting
+        try:
+            fits = fitting.stored(d)
+        except Exception:   # derived.h5 can't be read now: the run's own card stands
+            return []
+        out = []
+        for f in fits[-12:]:
+            values = [(p, v, e, u) for p, v, e, u in zip(f.get("params") or [], f.get("values") or [],
+                                                         f.get("errors") or [], f.get("units") or [])]
+            said = ", ".join("%s = %s" % (p, fitting.fmt(v, e, u)) for p, v, e, u in values)
+            said += "".join("; %s = %s" % (x.get("name"), fitting.fmt(x.get("value"), x.get("error"), x.get("unit")
+                                                                       or "")) for x in f.get("derived") or []
+                            if isinstance(x, dict))
+            out.append("  %s: %s fit%s: %s; R² %s (kept by %s, %s)" % (
+                f.get("name"), f.get("model"), ", FAILED: %s" % f["failed"] if f.get("failed") else "", said or "-",
+                "%.4f" % f["r2"] if isinstance(f.get("r2"), (int, float)) else "?",
+                done_by(f.get("by"), f.get("account"), f.get("ai")), str(f.get("stored") or "?")[:16].replace("T", " ")))
+        return ["kept fits (fit_run keeps one; analyze_run with its model and accept: true makes it the run's result):"] \
+            + out if out else []
 
     def import_data(self, paths: Any, name: str = "", x: str = "", rename: Any = None, analysis: Any = None,
                     pair_on: str = "", keep_copy: bool = True, date_order: str = "") -> str:
@@ -9818,8 +9844,11 @@ class LabRuntime:
         return data, "%s. %s" % (head, caption)
 
     def events(self, n: int = 20, about: str = "") -> str:
-        """The last n entries of the event log; about: only those that mention it (an instrument, a run, a word).
-        Never what the viewer of this thread may not see of unshared work (seen_events)."""
+        """The last n entries of the event log, one line per decision, a run's steps in a row one line (its drives
+        from where they began to where they ended, its readings counted: provenance.window_lines); about: only those
+        that mention it (an instrument, a run, a word), each command its own line. Never what the viewer of this
+        thread may not see of unshared work (seen_events). Mei's n=25 was 13 lines of one sweep's 'smu.V -700 mV ->
+        -725 mV (plan approval)' (round 5, F044)."""
         from .. import provenance
         n = max(1, min(int(n), 200))
         restricted = _VIEWER.get() is not None
@@ -9828,11 +9857,14 @@ class LabRuntime:
             # approval read twice, as the person's answer and the card's record (Tomás, 2026-12-23)
             return [provenance.group_line(g) for g in provenance.together(events, steps=False)]
         if not about.strip():
-            tail = tail_events(self.events_path, 5000 if restricted else n + 8)
+            tail = tail_events(self.events_path, 5000 if restricted else max(400, 40 * n))
             seen = self.seen_events(tail)
-            lines = said(seen)[-n:]
-            shown = seen[-n:] if seen else []
-            left = len(tail) - (tail.index(shown[0]) if shown else 0) - len(shown)   # left out among them
+            groups = provenance.window_lines(seen)[-n:]
+            lines = [text for _, text in groups]
+            first = groups[0][0][0] if groups else None
+            span = tail[next((k for k, e in enumerate(tail) if e is first), len(tail)):]
+            visible = {id(e) for e in seen}
+            left = sum(1 for e in span if id(e) not in visible)   # unshared work left out among them
             if left and restricted:
                 lines.append("(%d entr%s of unshared work (another project's or chat's) not shown here)"
                              % (left, "y" if left == 1 else "ies"))
