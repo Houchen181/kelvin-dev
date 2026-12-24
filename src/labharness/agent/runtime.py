@@ -3517,7 +3517,8 @@ class LabRuntime:
         return self._do("dry run", run)
 
     def _dry_ran(self, text: str, failed: List[str]) -> None:
-        """A dry run of this plan (or queue) just ran: what went wrong in it, if anything, for the real run's card."""
+        """A dry run of this plan (or queue, or script: _dry_key) just ran: what went wrong in it, if anything, for the
+        real run's card and its record (_mode_meta)."""
         key = " ".join(text.split())
         self._failed_dry_runs.pop(key, None)
         if failed:
@@ -3529,11 +3530,19 @@ class LabRuntime:
         while len(self._dry_runs) > 20:
             self._dry_runs.pop(next(iter(self._dry_runs)))
 
+    def _dry_key(self, work: Any) -> str:
+        """What a dry run and the real run of the same work are both found by in _dry_runs: a plan's (or a queue
+        item's) text; a script's run as it would run (_text_key: its file, the text that runs, its action and
+        arguments). run_plan's, queue_start's and run_script's dry runs, and every run's record, read it here."""
+        return " ".join((work if isinstance(work, str) else "script " + "\n".join(
+            str(x) for x in self._text_key(work))).split())
+
     def _mode_meta(self, text: str = "") -> Dict[str, Any]:
         """What a run's record keeps of how it was approved, as it began: the approval mode (auto mode with who turned
-        it on, as every card's record keeps it: gate.auto_said) and the latest dry run of the same plan in this
-        session, gone right or not (provenance.mode_lines says them). Prof. Adeyemi's auto-mode run's provenance said
-        neither, nor that a dry run came first (round 5, F090, Q061)."""
+        it on, as every card's record keeps it: gate.auto_said) and the latest dry run of the same work in this
+        session (_dry_key: a plan's, a queue item's, a script's), gone right or not (provenance.mode_lines says them).
+        Prof. Adeyemi's auto-mode run's provenance said neither, nor that a dry run came first (round 5, F090, Q061);
+        a script's, and each item of a queue dry-run whole, never found theirs (review of 0.3.64)."""
         out: Dict[str, Any] = {"approval_mode": {"mode": "auto", "on": self.gate.auto_said or None}
                                if self.gate.auto else {"mode": "ask"}}
         dry = self._dry_runs.get(" ".join(text.split())) if text else None
@@ -7930,7 +7939,8 @@ class LabRuntime:
             if self.gate.stop_generation != since:
                 problems.append("%s, so the rehearsal ended before %s" % (self.stop_said(), self._item_line(n, item)))
                 break
-            began, why, warnings, whole = twin.clock.now(), "", [], True
+            began, why, warnings, whole, mine = twin.clock.now(), "", [], True, len(problems)
+            dry: Any = item.text   # what its own run finds this dry run by (_dry_key): a script's, as prepared
             if item.kind == "plan":
                 r = engine.run(self._plan(item.text), dry_run=False)
                 if r.status != "done":
@@ -7947,6 +7957,7 @@ class LabRuntime:
                     except (scriptrun.ScriptError, PlanError, KeyError, OSError, ValueError) as e:
                         why = str(e.args[0] if e.args else e)
                 if prep is not None:
+                    dry = prep
                     try:
                         r = scriptrun.rehearse(self.lab, prep, envelope=self.gate.envelope, twin=twin,
                                                real=self.gate, since=since)
@@ -7976,6 +7987,8 @@ class LabRuntime:
                     "when its rehearsal was stopped" % _dur(twin.clock.now() - began)
                 each.append((self._item_line(n, item, "not rehearsed: %s" % why if why else "; ".join(
                     [took] + warnings)), not why, whole))
+                if not why and item.kind in ("plan", "script"):   # its own run's record finds it (_mode_meta), with
+                    self._dry_ran(self._dry_key(dry), problems[mine:])   # what went wrong in it alone
         return twin.clock.now() - t0, problems
 
     @staticmethod
@@ -12862,6 +12875,7 @@ class LabRuntime:
         except scriptrun.ScriptError as e:
             return "not rehearsed: %s" % e
         self._rehearsed(prep, r)
+        self._dry_ran(self._dry_key(prep), [] if r.ok else list(r.problems) or [r.message])   # for its run's record
         return "\n".join([r.message] + ["problem: %s" % p for p in r.problems] +
                          ["a person would be asked: %s" % a for a in r.asked])
 
@@ -13109,7 +13123,7 @@ class LabRuntime:
         meta = self._attribute(None)
         apart = meta.pop("_apart", "")
         meta.update(extra or {})
-        meta.update(self._mode_meta())   # the approval mode as it began (a script has no dry run)
+        meta.update(self._mode_meta(self._dry_key(prep)))   # its approval mode, and its dry run, as it began
         if kept is not None:
             meta["experiment"] = {"name": kept.name, "version": kept.number}
         # who said yes to it: a person, auto mode, or the queue's approval (a script Kelvin wrote shows, at its next

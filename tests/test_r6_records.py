@@ -191,6 +191,39 @@ def test_a_run_in_ask_mode_says_so_and_a_card_from_before_auto_mode_reads_as_it_
         "a dry run of this plan at 2026-12-24 10:03:00 did not go through: smu.I tripped"]
 
 
+def test_a_scripts_and_a_queues_dry_run_are_kept_with_the_runs_they_rehearsed(tmp_path):
+    """Review of 0.3.64 (F090, Q061: 'whether a dry run preceded it'): only a plan's own dry run reached its run's
+    record. run_script's dry_run was never kept for its run, and a queue's, keyed on all its items at once, was found
+    by none of them; both rehearse first. Each run now finds the dry run of its own work: a script's as it runs (its
+    text, action and arguments), each queue item's from the queue's rehearsal."""
+    import sys
+    from test_ux2_queue import IV_GATE
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "iv_gate.py").write_text(IV_GATE.lstrip(), encoding="utf-8")
+    rt = lab_runtime(tmp_path, user="Prof. Adeyemi")
+    rt.scripts_folders = lambda: [str(scripts)]
+    rt.scripts_python = lambda: sys.executable
+    try:
+        assert "it ended by itself" in rt.run_script("iv_gate.py", dry_run=True)
+        rt.run_script("iv_gate.py")
+        script_run = started_runs(rt)[-1]
+        text = rt.run_provenance(script_run)
+        assert re.search(r"approval mode as it began: ask .*; a dry run of this script at 20\S+ \S+ went through",
+                         text), text
+        rt.queue_add(GATE)
+        rt.queue_add(FRIDGE)
+        assert "would take" in rt.queue_start(dry_run=True)
+        assert rt.queue_start().startswith("queue started")
+        rt._queue_thread.join(60)
+        items = started_runs(rt)[-2:]
+        assert len(items) == 2 and script_run not in items, items
+        for run in items:
+            assert re.search(r"a dry run of this plan at 20\S+ \S+ went through", rt.run_provenance(run)), run
+    finally:
+        rt.close_instruments(5)
+
+
 # ------------------------------------------------------------------ class 4: a person's reason, kept with their Stop
 
 def test_a_stops_reason_reaches_the_stopped_run_and_every_record(tmp_path):

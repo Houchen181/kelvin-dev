@@ -393,8 +393,9 @@ def people_said(meta: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> str:
 
 def mode_lines(meta: Dict[str, Any]) -> List[str]:
     """How a run was approved as it began, as its record keeps it (runtime._mode_meta), in words: the approval mode,
-    with who turned auto mode on, and the latest dry run of the same plan before it, gone right or not. run_provenance
-    and the ELN say them. [] for a run kept before Kelvin kept them (0.3.64), and an import's."""
+    with who turned auto mode on, and the latest dry run of the same plan or script before it (its own, or its queue's),
+    gone right or not. run_provenance, the ELN and its reports say them. [] for a run kept before Kelvin kept them
+    (0.3.64), and an import's."""
     out = []
     mode = meta.get("approval_mode") if isinstance(meta.get("approval_mode"), dict) else {}
     if mode.get("mode") == "auto":
@@ -403,8 +404,9 @@ def mode_lines(meta: Dict[str, Any]) -> List[str]:
         out.append("ask (a person approves every drive increase; auto mode was off)")
     dry = meta.get("dry_run") if isinstance(meta.get("dry_run"), dict) else {}
     if dry:
-        out.append("a dry run of this plan at %s %s" % (_when(dry.get("at")), "went through" if dry.get("ok") else
-                                                        "did not go through: %s" % (dry.get("said") or "?")))
+        out.append("a dry run of this %s at %s %s" % ("script" if meta.get("script") else "plan", _when(dry.get("at")),
+                                                      "went through" if dry.get("ok") else
+                                                      "did not go through: %s" % (dry.get("said") or "?")))
     return out
 
 
