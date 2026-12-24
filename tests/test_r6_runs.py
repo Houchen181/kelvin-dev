@@ -557,6 +557,17 @@ def test_f060_a_ramp_through_safe_says_it_passes_safe(tmp_path):
     assert "plan uses -2 T, ramping from 2 T through 0 T" in line, line
 
 
+def test_f153_q108_a_power_card_says_the_power_at_the_sample(tmp_path):
+    """F153/Q108 (Priya): "vna.power: now -90 dBm, plan uses -90 … 0 dBm", nothing of -70 dBm at the sample though the
+    chain records 70 dB before it. (The photon number needs the resonator's own figures: not said.)"""
+    rt = runtime(tmp_path)
+    rt.measurement_chain("setup", {"excitation": {"source": "vna.power", "attenuation_dB": 70}})
+    said = rt.validate("plan: pw\nsetup: {vna.rf: on}\nsweep: {vna.power: {from: -90, to: 0, step: 30}}\n"
+                       "measure: [vna.S21]\nafter: {vna.rf: off, vna.power: -90}\n")
+    line = next(x for x in said.splitlines() if "vna.power: now" in x)
+    assert "that is -70 dBm at the sample (vna.power less its 70 dB of attenuation before the sample)" in line, line
+
+
 def test_f124_validate_says_foreseen_to_stop_in_its_verdict(tmp_path):
     """F124 (Erik): validate_plan began "ok: cw_odmr_25K ..." for a plan its guard and the lab watch were sure to stop."""
     rt = runtime(tmp_path)

@@ -10051,6 +10051,8 @@ class LabRuntime:
         source = exc.get("source")
         if not source or canonical(self.lab, source) != key:
             return ""
+        if exc.get("form") == "power":   # a power: what reaches the sample past the attenuation on record (Priya, Q108)
+            return self._power_words(key, value, exc)
         current = excitation_current(found["chain"], lambda k: value if k == source else None)
         if current is None:
             return ""
@@ -10058,6 +10060,30 @@ class LabRuntime:
             _si(current[0], "A"), current[1])
         heat = self._heating_words(found["chain"], source, current[0])
         return said + ("; " + heat if heat else "")
+
+    def _power_words(self, key: str, value: Any, exc: Dict[str, Any]) -> str:
+        """A power excitation at the sample: the source's level less the attenuation the chain records before the
+        sample ("vna.power: now -90 dBm, plan uses -90 … 0 dBm" said nothing of -70 dBm at the sample, F153). "" with
+        no attenuation on record, or a level or unit Kelvin can't work it in."""
+        from ..cards import num
+        att = exc.get("attenuation_dB")
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not isinstance(att, (int, float)) or \
+                isinstance(att, bool):
+            return ""
+        try:
+            unit = self.lab.resolve(key)[1].unit
+        except KeyError:
+            return ""
+        if unit == "dBm":
+            at = "%s dBm" % num(value - att)
+        elif unit in ("W", "mW", "µW", "uW"):
+            from ..cards import si
+            scale = {"W": 1.0, "mW": 1e-3, "µW": 1e-6, "uW": 1e-6}[unit]
+            at = si(value * scale * 10 ** (-att / 10.0), "W")
+        else:
+            return ""
+        return "through the measurement chain on record, that is %s at the sample (%s less its %s dB of attenuation " \
+               "before the sample)" % (at, key, num(att))
 
     def _heating_words(self, chain: Dict[str, Any], source: str, amps: float) -> str:
         """What a current through the sample does to it, for an excitation's card: the voltage across it against kT/e

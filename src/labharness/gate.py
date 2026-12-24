@@ -3851,11 +3851,16 @@ class SafetyGate:
         """What the largest of these levels of the measurement chain's excitation drives through the sample, for its
         card (excitation_words): "lockin.amplitude 100 mV → 1 V" said nothing of 100 nA rms through the device, which
         the chain on record told. [] when the chain doesn't name it, or nothing is known."""
-        nums = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0]
+        try:   # the largest level: in dBm the highest (0 dBm is 1 mW), not the furthest from 0 (-90 dBm is the weakest)
+            unit = self.lab.resolve(key)[1].unit
+        except KeyError:
+            unit = ""
+        nums = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and (v != 0 or
+                                                                                                unit == "dBm")]
         if self.excitation_words is None or not nums:
             return []
         try:
-            words = self.excitation_words(key, max(nums, key=abs))
+            words = self.excitation_words(key, max(nums) if unit == "dBm" else max(nums, key=abs))
         except Exception:   # a card is never lost to it
             return []
         return [words] if words else []
