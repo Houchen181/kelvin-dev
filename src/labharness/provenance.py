@@ -145,6 +145,7 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     """The run's provenance as text (see the module's docstring); an imported run's, _imported_provenance."""
     import yaml
     from .agent.runtime import event_line
+    from .engine import held_as_ran
     from .reports import Collector
     from .reports.collect import planned_of, points_text
     rec = rundata.load(run_dir, with_rows=False)   # its record without its points: quick for any size of run
@@ -178,8 +179,9 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
         out.append("queue item %s%s" % (q.get("position", "?"), ": " + q["note"] if q.get("note") else ""))
     out.append("lab: %s (%s instruments); Kelvin %s" % (meta.get("lab") or "?", "simulated" if meta.get(
         "simulated", True) else "real", meta.get("labharness") or "?"))
-    if meta.get("held"):
-        out.append("held while it measured: " + "; ".join("%s %s" % kv for kv in meta["held"].items()))
+    held = held_as_ran(lab, meta.get("held"), rec.plan_text) if lab is not None else meta.get("held")
+    if held:   # its ramps' rates as their legs set them, a run kept before 0.3.63's too (engine.held_as_ran)
+        out.append("held while it measured: " + "; ".join("%s %s" % kv for kv in held.items()))
     if meta.get("protection"):
         out.append("device protection while it measured: " + "; ".join(str(x) for x in meta["protection"]))
 

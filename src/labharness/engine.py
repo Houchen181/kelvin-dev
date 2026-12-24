@@ -269,6 +269,39 @@ def ramp_rates(lab: Any, plan: Plan) -> Dict[str, List[Any]]:
     return out
 
 
+def legs_rates(lab: Any, plan: Plan) -> Tuple[Dict[str, Any], Set[str]]:
+    """(the rate parameters a plan's ramps hold at one rate, {magnet.rate: 0.5}; those they move between several): a
+    run held the one at its legs' rate, and the others moved as a sweep's own setting does (RunEngine.held,
+    held_as_ran)."""
+    rates = ramp_rates(lab, plan)
+    return ({k: rs[0] for k, rs in rates.items() if len(set(rs)) == 1},
+            {k for k, rs in rates.items() if len(set(rs)) > 1})
+
+
+def held_as_ran(lab: Any, held: Dict[str, Any], plan_text: str) -> Dict[str, Any]:
+    """A run's held conditions (its meta's held, its card's) with its ramps' rates as their legs set them (legs_rates),
+    as RunEngine.held keeps them since 0.3.63: one rate held at it, several not held at all. A run kept before still
+    read "held while it measured: magnet.rate 0.2 T/min" for a 0.5 T/min ramp, in its provenance and describe_run
+    (Prof. Adeyemi; review of 0.3.63). A plan this lab can't read now: held as it was kept."""
+    if not held or "ramp" not in str(plan_text or ""):
+        return held
+    try:
+        at, moved = legs_rates(lab, load_plan(plan_text))
+    except Exception:
+        return held
+    out = {k: v for k, v in held.items() if k not in moved}
+    for key, rate in at.items():
+        try:
+            spec = lab.resolve(key)[1]
+            if spec.distance(rate) > 0:
+                out[key] = spec.show_set(rate)
+            else:   # at its safe value: no condition, as held() leaves it out
+                out.pop(key, None)
+        except Exception:
+            continue
+    return out
+
+
 def _nothing() -> Any:
     import contextlib
     return contextlib.nullcontext()
@@ -345,9 +378,8 @@ class RunEngine:
         setup = {s.key for s in plan.setup}   # held as the plan set it: smu.V 1.23456 V, never 1.235 V
         # a ramp's rate as its legs set it (one rate: held at it; several: it moved, as a sweep's own setting does),
         # never the rate the run found before its legs set theirs (Prof. Adeyemi's 0.2 T/min for a 0.5 T/min ramp)
-        rates = self.ramp_rates(plan)
-        swept |= {k for k, rs in rates.items() if len(set(rs)) > 1}
-        set_by_legs = {k: rs[0] for k, rs in rates.items() if len(set(rs)) == 1}
+        set_by_legs, moved_rates = legs_rates(self.lab, plan)
+        swept |= moved_rates
         out: Dict[str, str] = {}
         for name, values in (snapshot or {}).items():
             inst = self.lab.instruments.get(name)

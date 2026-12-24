@@ -32,7 +32,7 @@ import yaml
 
 from .. import frames, pulses
 from ..cards import ParamSpec, num, plot_points, thin, trace_x
-from ..engine import RunEngine, RunReport
+from ..engine import RunEngine, RunReport, held_as_ran
 from ..eventlog import EventLog, RunFolderError, RunFolders, RunStore, by_person, plan_text
 from ..gate import (DRIVE_CHANGE, ApprovalRequest, Approver, SafetyGate, _dur, answer_said, asked_because, card_said,
                     place_in, place_of, reading_away)
@@ -3937,8 +3937,8 @@ class LabRuntime:
         """The catalog of the runs in the data folder in use (it follows a change of folder or person)."""
         from ..catalog import FILE, Catalog   # SQLite, only when a catalog is used
         path = self.data_dir / FILE
-        if self._catalog is None or self._catalog.path != path:
-            self._catalog = Catalog(path)
+        if self._catalog is None or self._catalog.path != path:   # a card's held conditions as the run ran, by this
+            self._catalog = Catalog(path, held=lambda held, text: held_as_ran(self.lab, held, text))   # lab's cards
         return self._catalog
 
     def _running_id(self) -> Optional[str]:
@@ -4994,6 +4994,8 @@ class LabRuntime:
             card, plan_text = rundata.dated(rundata.card(d), rec.meta), rec.plan_text   # an older import: its date too
         except (KeyError, OSError, ValueError) as e:
             return "cannot read %s: %s" % (run_id, e.args[0] if e.args else e)
+        if card.get("held"):   # its ramps' rates as their legs set them, a run kept before 0.3.63's too
+            card["held"] = held_as_ran(self.lab, card["held"], plan_text)
         g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
         for a in card.get("swept") or []:   # there and back: 0 → 3 → 0 V, never "from 0 to 0" alone
             path = self._path(a, g)

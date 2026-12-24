@@ -8,6 +8,7 @@ these tests check it the way the class showed up: a matrix of who x what x where
 import importlib.util
 import json
 import re
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -427,6 +428,47 @@ def test_describe_run_labels_a_chained_reading_by_its_chain_name(tmp_path):
         card = rt.describe_run(run_id(said))
         results = card.split("results:", 1)[1].split("assessment:", 1)[0]
         assert "R_xx: " in results and "lockin.X: height" not in results, results
+    finally:
+        rt.close_instruments(5)
+
+
+def test_a_run_kept_before_reads_the_ramp_rate_and_result_names_it_ran_with(tmp_path, monkeypatch):
+    """Review of 0.3.63: classes 3 and 4 held only for runs made after them. The personas' own runs, kept before (Prof.
+    Adeyemi's D7_MR_at_CNP, Mei's dirac_sweep), still read 'held while it measured: magnet.rate 0.2 T/min' for a 0.5
+    T/min ramp and 'lockin.X: height ... kΩ' in run_provenance and describe_run. Runs kept as 0.3.62 kept them (held
+    at the rate the run found, results named by the reading) read as they ran."""
+    from labharness import engine, rundata
+    numpy = importlib.util.find_spec("numpy") is not None   # the fits, and run.h5 with its card
+    rt = lab_runtime(tmp_path)
+    try:
+        rt.set("magnet", "rate", 0.2)
+        rt.measurement_chain("setup", {"excitation": {"source": "lockin.amplitude", "form": "rms",
+                                                      "series_resistor": 1e7},
+                                       "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}})
+        with monkeypatch.context() as old:   # what 0.3.62 kept
+            old.setattr(engine, "legs_rates", lambda lab, plan: ({}, set()))
+            old.setattr(rundata, "series_label", lambda s: str(s.get("y") or "") + (
+                " (%s)" % s["group"] if s.get("group") else ""))
+            mr = run_id(rt.run(MR))
+            dirac = run_id(rt.run("plan: dirac_sweep\nsetup: {lockin.amplitude: 0.01, smu.output: on}\nsweep: {smu.V: "
+                                  "{from: 0, to: 3, points: 31}}\nsettle: 0.5\nmeasure: [lockin.X, smu.I]\n"
+                                  "after: {smu.V: 0}")) if numpy else None
+        assert rundata.meta(rt._run_dir(mr))["held"]["magnet.rate"] == "0.2 T/min"   # as it was kept
+        held = next(line for line in rt.run_provenance(mr).splitlines() if line.startswith("held while it measured"))
+        assert "magnet.rate 0.5 T/min" in held and "0.2 T/min" not in held, held
+        card = rt.describe_run(mr).split("plan as run:", 1)[0]
+        assert "magnet.rate: 0.5 T/min" in card and "0.2 T/min" not in card, card
+        con = sqlite3.connect(str(rt.catalog.path))   # the catalog 0.3.62 kept, with their cards as it read them
+        con.execute("PRAGMA user_version = 0")
+        con.commit()
+        con.close()
+        kept = rt.query_runs("SELECT json_extract(card, '$.held') FROM runs WHERE plan = 'D7_MR_at_CNP'")
+        assert "0.5 T/min" in kept and "0.2 T/min" not in kept, kept
+        if dirac:
+            results = rt.describe_run(dirac).split("results:", 1)[1].split("assessment:", 1)[0]
+            assert "R_xx: height" in results and "lockin.X: height" not in results, results
+            kept = rt.query_runs("SELECT json_extract(card, '$.results') FROM runs WHERE plan = 'dirac_sweep'")
+            assert "R_xx: height" in kept and "lockin.X: height" not in kept, kept
     finally:
         rt.close_instruments(5)
 
