@@ -92,15 +92,17 @@ def _family(model: str) -> str:
 
 
 def _fmt_pm(value: float, err: Optional[float], unit: str) -> str:
-    """1.5023 ± 0.0041 V -> '1.502 ± 0.004 V' (prefix chosen from the value, 2 significant digits of error)."""
+    """1.5023 ± 0.0041 V -> '1.502 ± 0.004 V' (2 significant digits of error). One prefix for both, the larger's: a
+    value far inside its error reads in the error's ('0 ± 560 pV', never '319 ± 559882 fV': Kenji, F159; '30 ± 55710
+    nT': Tomás, F068)."""
     if err is None or not math.isfinite(err) or err <= 0 or not math.isfinite(value):
         return si(value, unit)
-    shown, factor, shown_unit = si_parts(value if value != 0 else err, unit)
-    if value == 0:
-        shown = 0.0
+    shown, factor, shown_unit = si_parts(value if abs(value) >= err else err, unit)
+    shown = value / factor
     e = err / factor
     tail = " " + shown_unit if shown_unit else ""
-    exp = int(math.floor(math.log10(abs(shown)))) if shown else 0
+    big = max(abs(shown), e)   # a power of ten for both too: (3 ± 5000)e-8 is (0.0 ± 5.0)e-5
+    exp = int(math.floor(math.log10(big))) if big else 0
     if factor == 1.0 and (exp >= 4 or exp <= -4):  # no SI prefix available: scientific notation
         m, me = shown / 10 ** exp, e / 10 ** exp
         digits = max(0, min(9, 1 - int(math.floor(math.log10(me))))) if me > 0 else 3
