@@ -1931,9 +1931,9 @@ class SafetyGate:
                         res.message = "%s already set to %s, but not there yet (%s now)%s" % (
                             key, spec.show(target), shown.split(", ", 1)[-1],
                             ": " + stuck if stuck else "; it is on its way there")
-            elif current is not None and (
+            elif current is not None and self._hands_ramp(inst, spec) and (
                     _toward_safe(spec, current, target) or spec.numeric and _number(target) and _number(current) and
-                    target > current and self._speeds_to_safe(inst, spec)) and self._hands_ramp(inst, spec):
+                    target > current and self._speeds_to_safe(inst, spec)):
                 # under Hands on the sample a field or a temperature moves only on a person's yes, toward safe too: a
                 # field ramped down beside hands in the insert induces voltages in the leads, and Hands on's own reply
                 # says they stay as they are (Sam, F191, Y056, Q138). No approval of the work, auto mode or the

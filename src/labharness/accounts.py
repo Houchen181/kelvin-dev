@@ -473,8 +473,8 @@ class LabRoles:
     - limits, the lab config, the cards' limits and reviews, rolling the config back and auto mode are not for a
       trainee at all, PIN or not: an operator or the owner signs in to do them;
     - only an owner, signed in and with the PIN, changes the roles and where the owner hears of safety changes.
-    Whoever the owner gave no role (an account made later) is a trainee, and so is a person Kelvin can't name (its
-    approval page as an MCP server, where nobody signs in). A role is kept with the account it was given to
+    Whoever the owner gave no role (an account made later) is a trainee, and so is a person Kelvin can't name (nobody
+    signed in on the MCP approval page, where a person signs in to answer by their own role: ApprovalServer). A role is kept with the account it was given to
     (Accounts.ident): it goes when that account is taken off this computer, and a later account with the same name
     never has it; the roles stay on until the owner takes them away. The PIN must be set for roles, and stays while
     they are on. Not a wall: whoever can edit this computer's files can delete roles.json, and the lab's record shows
