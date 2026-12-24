@@ -5406,8 +5406,8 @@ class LabRuntime:
                 moved = imports.differs(then, t)
                 if moved:   # its clock between rows, not only its start: the run's data, which never changes
                     return ("not corrected: read %s first, %s spans %s, not %s as it was imported, so its %s column "
-                            "changes too, and a run's data never changes once kept: import it again with date_order: %s "
-                            "(the new run says this one holds the same file)" % (
+                            "changes too, and a run's data never changes once kept: import it again with "
+                            "date_order: %s (the new run says this one holds the same file)" % (
                                 {"dmy": "day", "mdy": "month", "ymd": "year"}[order], s.get("file"),
                                 _span_words(t), _span_words(then), moved, order))
                 s.update(imports.measured(t))

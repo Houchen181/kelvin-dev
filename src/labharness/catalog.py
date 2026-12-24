@@ -391,8 +391,9 @@ class Catalog:
         """The files the runs hold, by the first 16 characters of each one's SHA-256 as their cards name it: {sha:
         [(run_id, started)]}, oldest first, in one look: a batch of imports asks once, never a search of every card
         for each file (Special Measure's 500 at a time). skip: runs left out (unshared work the asker may not see)."""
-        sql = ("SELECT run_id, started, json_extract(card, '$.sources') FROM runs WHERE json_extract(card, '$.sources') "
-               "IS NOT NULL AND run_id NOT IN (SELECT value FROM json_each(?)) ORDER BY started")
+        sql = ("SELECT run_id, started, json_extract(card, '$.sources') FROM runs WHERE "
+               "json_extract(card, '$.sources') IS NOT NULL AND run_id NOT IN (SELECT value FROM json_each(?)) "
+               "ORDER BY started")
 
         def found() -> List[Tuple[str, str, str]]:
             with _lock:
