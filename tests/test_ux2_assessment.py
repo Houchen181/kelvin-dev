@@ -102,8 +102,8 @@ def test_a_resonance_far_above_the_noise_is_never_noise_limited(rt):
     out, a = ran(rt, "plan: res_zoom\n" + VNA_SETUP % (1601, ", vna.power: -30 dBm") + "measure: [vna.S21]\n")
     head, nxt = assessment(out), next_step(out)
     assert re.match(r"vna\.S21 has a peak at frequency = 4\.0000|vna\.S21 has a peak at frequency = 3\.9999", head), head
-    # (a resonator is never a Gaussian since 0.3.62: the shapes tried are a resonator's)
-    assert "but no Lorentzian or pair of Lorentzians on 10^(dB/10) follows its shape" in head, head
+    # (a resonator is never a Gaussian since 0.3.62: the shapes tried are a resonator's, each said in words)
+    assert "but no Lorentzian, pair of Lorentzians or transmission resonator on 10^(dB/10) follows its shape" in head, head
     assert "noise-limited" not in out and "possible" not in out and "verage longer" not in nxt, out
     assert nxt.startswith("Fit the peak with a model that follows its shape (fit_run) for its FWHM and Q"), nxt
     (s,) = a["series"]

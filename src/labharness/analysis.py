@@ -1636,7 +1636,8 @@ def _no_shape(out: Dict[str, Any], res: Callable[..., None], found: Tuple[float,
     c, ec, height, z, share = found
     out["kind"] = "peak" if height > 0 else "dip"
     nouns = {"lorentzian": "Lorentzian", "gaussian": "Gaussian", "double_lorentzian": "pair of Lorentzians"}
-    shapes = [nouns.get(m, m) for m in tried if m in LINES or _family(m) == "lines"]
+    # in words, never a registry key: "transmission_resonator" read as a key in a sentence for people (0.3.62's merge)
+    shapes = [nouns.get(m, str(m).replace("_", " ")) for m in tried if m in LINES or _family(m) == "lines"]
     said = ", ".join(shapes[:-1]) + " or " + shapes[-1] if len(shapes) > 1 else (shapes or ["shape tried"])[0]
     what = "FWHM and Q" if x_unit == "Hz" and not lines else "FWHM"
     part = "%s half" % ("upper" if height > 0 else "lower") if share <= 0.5 else \
