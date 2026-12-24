@@ -1445,8 +1445,8 @@ class RunEngine:
                 title += ", ~%s" % _dur(sim.duration_s)
             else:   # no dry run: the forecast's ramps, settling and waits
                 title += forecast.duration()
-            title += forecast.stop_title()   # a guard or a watch it is foreseen to meet: its first line says where (Erik,
-            # Q087)
+            # a guard or a watch it is foreseen to meet: in its title, its first line says where (Erik, Q087)
+            title += forecast.stop_title()
             request = ApprovalRequest(title, items, fixes=forecast.fixes())
             pulses.illustrate_plan(request, self.lab, plan)   # a generator it plays: its timing, drawn and exact
             auto, why = self.gate.auto_plan(grants, sim)
