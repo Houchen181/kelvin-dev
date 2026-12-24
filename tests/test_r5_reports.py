@@ -815,6 +815,25 @@ def test_f207_a_notebook_entry_is_checked_against_a_cited_small_runs_own_rows(tm
     assert out.split("Numbers:", 1)[1].strip().startswith("every number"), out
 
 
+def test_f207_a_cited_runs_rows_match_a_number_only_in_their_own_unit(tmp_path):
+    """Review: the cited run's rows were checked without their units, and a number without a unit matches any: 'the
+    sample was at -3.47 pK' passed on an smu.I reading of -3.47 pA. The matrix of a row's reading written in its own
+    unit, in another prefix of it, and in another quantity's unit: only the first two are found."""
+    from labharness import numbercheck, rundata
+    rt = lab(tmp_path)
+    run = ran(rt, GOOD)
+    rows = rundata.load(rt._run_dir(run)).rows
+    amps = next(r["smu.I"] for r in rows[2:-2]   # a row inside the sweep: its ends are in the analysis' own words
+                if isinstance(r.get("smu.I"), float) and abs(r["smu.I"]) > 1e-13)
+    records, _ = rt._records_of([run], [], "")
+    for text, found in (("%.3g pA" % (amps * 1e12), True), ("%.3g fA" % (amps * 1e15), True),
+                        ("%.3g pK" % (amps * 1e12), False), ("%.3g pT" % (amps * 1e12), False)):
+        got = numbercheck.check("the reading was %s here" % text, records)
+        assert (got["missing"] == []) == found, (text, got)
+    out = rt.write_entry(title="t", body="the sample was at %.3g pK [run:%s]" % (amps * 1e12, run))
+    assert "not found: %.3g pK" % (amps * 1e12) in out, out
+
+
 # ------------------------------------------------------------------ the workstream's review
 
 def accepted_series(y, name, at, x="smu.V", fit=None):

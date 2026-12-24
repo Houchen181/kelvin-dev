@@ -4496,13 +4496,16 @@ class LabRuntime:
                 continue
             recs += [rec.meta, rec.analysis, rec.snapshots, rec.plan_text, rundata.card(d), runnotes.read(d)]
             points = rec.meta.get("points")
-            if isinstance(points, int) and 0 < points <= NUMBERS_ROWS:   # a small run's own numbers, row by row: a
-                cols = {str(c.get("key")) for part in ("axes", "measures")   # computed table's Q_L 5376.7 (Priya,
-                        for c in (rec.columns or {}).get(part) or []         # round 4); its columns' alone, never a
-                        if isinstance(c, dict) and c.get("kind") not in ("repeat", "time") and c.get("key") != "time"}
+            # a small run's own numbers, row by row: a computed table's Q_L 5376.7 (Priya, round 4); its columns'
+            # alone (no repeat count, no clock), each in its column's unit: an smu.I reading of -3.47 pA is no
+            # '-3.47 pK' (review: unitless, every reading matched a number in any unit)
+            if isinstance(points, int) and 0 < points <= NUMBERS_ROWS:
+                units = {str(c.get("key")): str(c.get("unit") or "") for part in ("axes", "measures")
+                         for c in (rec.columns or {}).get(part) or []
+                         if isinstance(c, dict) and c.get("kind") not in ("repeat", "time") and c.get("key") != "time"}
                 try:
-                    recs.append([{k: v for k, v in r.items() if k in cols and not isinstance(v, (list, dict))}
-                                 for r in rundata.load(d).rows])
+                    recs.append([{k: {"value": v, "unit": units[k]} for k, v in r.items()
+                                  if k in units and not isinstance(v, (list, dict))} for r in rundata.load(d).rows])
                 except (KeyError, OSError, ValueError):
                     pass
             try:
