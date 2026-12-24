@@ -420,8 +420,13 @@ def _watch_rule(w: Dict[str, Any]) -> str:
     then = _map(w.get("then"))
     if then:
         parts.append("then " + ", ".join("%s → %s" % (k, v) for k, v in sorted(then.items())))
+    from .runstops import SCOPED, scope
     if w.get("stop_run") is False and then:
         parts.append("without stopping the run")
+    elif then and w.get("stop_run") is not None and scope(w) == SCOPED:   # as the run and its card read it (runstops):
+        # narrowing a watch to the runs that use what it acts on read as an unchanged rule (review of 0.3.63)
+        parts.append("stopping only a run that uses %s" % " or ".join(dict.fromkeys(
+            str(k).split(".")[0] for k in sorted(then))))
     return " ".join(parts)
 
 

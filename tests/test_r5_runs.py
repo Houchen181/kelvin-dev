@@ -802,6 +802,16 @@ def test_an_excitation_card_says_the_voltage_across_the_sample_against_kt_over_e
     assert "across the 9.7 kΩ the chain's reading gives now, I·R is 970 µV" in words and "I²R 97 pW" in words, words
 
 
+def test_the_lab_config_change_says_a_watch_narrowed_to_the_runs_that_use_what_it_acts_on():
+    """Review of 0.3.63: narrowing a watch from every run to the runs that use the laser read as an unchanged rule
+    ('... then laser.emission → off → ... then laser.emission → off')."""
+    from labharness.configversions import lab_changes
+    old = "lab: x\ninstruments: {}\nwatch:\n- {read: tc.T_sample, above: 20, for: 10, then: {laser.emission: off}}\n"
+    new = old.replace("then: {laser.emission: off}}", "then: {laser.emission: off}, stop_run: uses}")
+    said = " ".join(c["text"] for c in lab_changes(old, new))
+    assert "watch changed: " in said and said.endswith("stopping only a run that uses laser"), said
+
+
 def test_a_plan_card_inside_the_envelope_still_says_the_sample_current(tmp_path):
     """Prof. Adeyemi (F216, F328), Mei (Q032): D7_gate_sweep's line 'lockin.amplitude: now 0 V, plan uses 0 … 100 mV,
     inside the project envelope' had no 'that is 10 nA rms through the sample', which safety.md promises."""
