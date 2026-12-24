@@ -9,6 +9,17 @@ from .chart import Chart, Table
 Drawing = Tuple[float, float, List[Any]]   # a drawing as pulses lays one out: width, height, its operations
 
 
+def swept_said(sweep: List[str], reached: List[str]) -> List[Tuple[str, str]]:
+    """What a run swept, as every writer says it (its reports, slides, ELN and provenance): a stopped run's plan said
+    as planned, then what it reached (Collector._reached_lines). Mei's device record gave a stopped sweep's ±15 V as
+    explored, and its provenance said 'swept: smu.V: -15 V to 15 V' of a gate that stopped at -12.05 V (round 4)."""
+    if not sweep:
+        return []
+    if not reached:
+        return [("Swept", "; ".join(sweep))]
+    return [("Swept (planned)", "; ".join(sweep) + "; reached " + "; ".join(reached))]
+
+
 @dataclass
 class RunPart:
     run_id: str
@@ -56,13 +67,8 @@ class RunPart:
     state: Dict[str, Tuple[Any, ...]] = field(default_factory=dict)
 
     def swept(self) -> List[Tuple[str, str]]:
-        """What it swept, as every writer says it: a stopped run's plan said as planned, then what it reached (Mei's
-        device record gave a stopped sweep's ±15 V as explored, round 4)."""
-        if not self.sweep:
-            return []
-        if not self.reached:
-            return [("Swept", "; ".join(self.sweep))]
-        return [("Swept (planned)", "; ".join(self.sweep) + "; reached " + "; ".join(self.reached))]
+        """What it swept, as every writer says it (swept_said)."""
+        return swept_said(self.sweep, self.reached)
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also

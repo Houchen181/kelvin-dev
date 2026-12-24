@@ -180,6 +180,12 @@ def test_a_stopped_runs_report_says_its_plan_as_planned_and_what_it_reached(tmp_
                                                             "-12.05 V"), part.swept()
     scan = flat(pdf_text(rt._run_dir(run) / "report.pdf"))
     assert "Swept (planned) smu.V: -15 V to 15 V" in scan and "reached smu.V: -12.05 V" in scan, scan[-1500:]
+    # its provenance alike (review: 'swept: smu.V: -15 V to 15 V, step 500 mV', of a gate that stopped at -12.05 V)
+    said = rt.run_provenance(run)
+    assert "  swept (planned): smu.V: -15 V to 15 V, step 500 mV; reached smu.V: -12.05 V" in said, said
+    assert "\n  swept: " not in said, said
+    good = ran(rt, GOOD)
+    assert "\n  swept: smu.V: -5 V to 5 V, step 500 mV" in rt.run_provenance(good)   # a finished run's as planned
 
 
 def test_f073_a_maps_line_plots_say_the_rows_they_leave_out_and_keep_the_last(tmp_path):
