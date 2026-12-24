@@ -2690,9 +2690,25 @@ class LabRuntime:
                     spec = self._spec(r.target)
                     with self._asked(instrument, parameter):
                         xs, x_unit = self._trace_axis(instrument, spec, len(r.value))
-                    return "%s.%s: %s" % (instrument, parameter, trace_summary(spec, r.value, xs, x_unit))
+                        off = self._sources_off(inst)
+                    return "%s.%s: %s%s" % (instrument, parameter, trace_summary(spec, r.value, xs, x_unit), (
+                        "\n%s %s off, so nothing of this instrument drives what it measured: the trace is its noise "
+                        "floor" % (" and ".join(off), "is" if len(off) == 1 else "are")) if off else "")
                 return r.message
         return self._not_read(instrument, parameter, why)
+
+    def _sources_off(self, inst: Any) -> List[str]:
+        """An instrument's own switches that are off (its RF, its output, its emission), read through the gate, each
+        by key: a trace it reads then is no response to anything. get_value of vna.S21 with the RF off gave a noise
+        floor of -112 dB and said nothing, where set_value had warned (Aisha, F242)."""
+        out = []
+        for sw in inst.card.drives:
+            if sw.type != "bool":
+                continue
+            got = self.gate.get(inst.name, sw.name)
+            if got.ok and got.value in (False, 0, "off"):
+                out.append("%s.%s" % (inst.name, sw.name))
+        return out
 
     def _trace_axis(self, instrument: str, spec: Any, n: int) -> Tuple[Optional[List[float]], str]:
         """A trace's x values as its instrument gives them now (its start and stop, its origin and step, or its own x
@@ -3287,7 +3303,9 @@ class LabRuntime:
             items, _, problems = engine.gate.plan_approval(engine.drive_values(plan), forecast=forecast)
             problems += engine.interlock_problems(plan)
             asked = forecast.asked + forecast.action_lines()
-            lines = ["ok: %s, %s%s, instruments %s" % (plan.name, self.engine.shape(plan), forecast.duration(),
+            # its first word is its verdict: "ok:" led a plan it then said would be refused (Wei, F237)
+            lines = ["%s: %s, %s%s, instruments %s" % ("would be refused (why below)" if problems else "ok", plan.name,
+                                                      self.engine.shape(plan), forecast.duration(),
                                                       ", ".join(plan.requires))]
             lines += ["will be refused: " + p for p in problems]
             lines += ["needs approval: " + i for i in asked] or ["no approval needed (measurement only or inside the envelope)"]
@@ -13676,8 +13694,12 @@ class LabRuntime:
         from .. import collection as coll
         c = self.collection
         if c is None:
-            return ("the instrument collection is not switched on in this Kelvin (Settings, Instruments), so its "
-                    "experiments are not available here")
+            # who and where, and what there is meanwhile (Erik, F254, F261)
+            return ("the instrument collection is off in this Kelvin, so its experiments aren't here. A person "
+                    "switches it on in the portal: Settings → Instruments → Use the collection (it fetches Kelvin's "
+                    "public cards and experiments; a card someone reviewed is never replaced). Meanwhile kelvin_help "
+                    "has how spin experiments run (instruments.md, Spin experiments), and a plan can be written "
+                    "directly")
         if not c.index():
             return "Kelvin has no copy of the instrument collection yet; it fetches one when it can reach GitHub"
         if not experiment:

@@ -1111,17 +1111,40 @@ def plan_problems(lab: Any, plan: Any) -> List[str]:
                 idx.append(i)
                 said.append(p)
         keys = sorted({k for pt in points for k in pt})
+        show = lambda v: exact(float(v)) if isinstance(v, (int, float)) else str(v)   # noqa: E731
         for idx, said in groups.values():
             if not points[idx[0]]:
                 out.append("%s: %s" % (inst.name, said[0]))
                 continue
             if len(keys) == 1:   # one time swept: its values, as the stretches that fail
-                where = span([pt.get(keys[0]) for pt in points], idx,
-                             lambda v: exact(float(v)) if isinstance(v, (int, float)) else str(v), keys[0])
+                where = span([pt.get(keys[0]) for pt in points], idx, show, keys[0])
             else:
                 where = span(points, idx, _shown)
-            out.append("%s at %s: %s" % (inst.name, where, _over(said)))
+            out.append("%s at %s: %s%s" % (inst.name, where, _over(said),
+                                           _duty_fix(inst, settings, points, idx, keys, lim, show)
+                                           if "microwave is on" in said[0] else ""))
     return out
+
+
+def _duty_fix(inst: Any, settings: Any, points: List[Dict[str, Any]], idx: List[int], keys: List[str],
+              lim: Dict[str, Any], show: Any) -> str:
+    """A duty-cycle refusal's fix for this sweep, in numbers: the last value of a single swept time that passes (when
+    every one from there on fails) and how much longer the period must be at the worst point to pass. "lengthen t_wait"
+    alone left Erik to find both by trial (Q088)."""
+    out = []
+    if len(keys) == 1 and idx == list(range(idx[0], len(points))) and idx[0] > 0:
+        out.append("the longest that passes is %s = %s" % (keys[0], show(points[idx[0] - 1].get(keys[0]))))
+    need = 0.0
+    for i in idx:
+        try:
+            seq = _seq_at(inst, settings, points[i])
+        except (KeyError, ValueError):
+            continue
+        need = max(need, seq.mw_duty() * seq.period / lim["max_mw_duty"] - seq.period)
+    if need > 0:   # rounded up, so that it does pass
+        scale = 10 ** (math.floor(math.log10(need)) - 2)
+        out.append("with t_wait %s longer, every value passes" % exact(math.ceil(need / scale - 1e-9) * scale))
+    return "; " + "; ".join(out) if out else ""
 
 
 def illustrate_plan(request: Any, lab: Any, plan: Any) -> None:
