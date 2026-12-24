@@ -274,7 +274,7 @@ derived.h5        beside run.h5, which never changes once kept: what came of the
 **Every run in one catalog.** `catalog.sqlite` in the data folder lists every run:
 - what it swept and measured, with units, ranges and the physical quantity (voltage, temperature, magnetic field...);
 - the conditions it was measured in;
-- its fitted results.
+- its fitted results, each by the name its measurement chain gives it (R_xx in its ohms), saying which is the run's accepted result and which a later accept of the same result replaced; its assessment as its reports say it, the fit a person kept or accepted first where one heads. A fit kept or accepted is in it at once.
 
 Kelvin keeps it up to date by itself. It lets the AI answer questions across all your runs, such as "every field sweep on D3 below 2 K last month", without opening each one. Any SQLite tool opens it too. It is only an index: the runs stay the record, and if `catalog.sqlite` is deleted, Kelvin builds it again.
 

@@ -933,3 +933,41 @@ def test_f041_q075_f192_the_portal_and_the_chat_say_the_result_and_next_step_the
         else:
             assert shown["assessment"] == card["assessment"] == rundata.load(
                 rt._run_dir(run), with_rows=False).analysis["assessment"], (run, shown, card)
+
+
+def test_f048_w016_the_catalogs_results_say_which_stands_and_name_a_chained_reading_by_its_chain(tmp_path):
+    """Review: query_runs' results table listed both of Kenji's accepted taus as equals (scan 1's, superseded, and the
+    average's), and a chained run's rows read reading='lockin.X' with unit kΩ; find_runs said the automatic verdict
+    of a run a kept fit heads."""
+    import sqlite3
+    import time
+    from labharness import catalog, datatools
+    rt = lab(tmp_path)
+    run = kenji_run(rt, tmp_path)
+    datatools.fit_run(rt, run, "exponential", x="delay_ps", y="longname_scan1", name="scan1_exp")
+    rt.analyze(run, model="scan1_exp", accept=True)
+    time.sleep(1.1)
+    datatools.fit_run(rt, run, "exponential", x="delay_ps", y=AVG, name="avg_exp", assume_unit=True)
+    rt.analyze(run, model="avg_exp", accept=True)
+    taus = rt.query_runs("SELECT fitted, source, text FROM results WHERE name = 'tau' ORDER BY source")
+    rows = taus.splitlines()[1:]
+    assert len(rows) == 2 and rows[0].startswith(AVG + ",accepted,"), taus
+    assert rows[1].startswith("longname_scan1,superseded,"), taus
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    assert "assessment: " + res.told[:200] in rt.find_runs(text="pp_sampleB"), rt.find_runs(text="pp_sampleB")
+    rt.measurement_chain("setup", CHAIN)
+    chained = ran(rt, "plan: R_zeroB\nsetup: {lockin.amplitude: 0.01, smu.output: on}\ntime: {every: 1, for: 6}\n"
+                      "measure: [lockin.X]\nafter: {lockin.amplitude: 0, smu.output: off}\n")
+    said = rt.query_runs("SELECT reading, unit, fitted FROM results WHERE run_id = '%s'" % chained)
+    assert "R_xx," in said and not re.search(r"^lockin\.X,", said, re.M), said
+    # a catalog of before: its results get the columns, and every run is read again
+    old = tmp_path / "old.sqlite"
+    con = sqlite3.connect(str(old))
+    con.execute("CREATE TABLE results (run_id TEXT, reading TEXT, grp TEXT, name TEXT, value REAL, error REAL, "
+                "unit TEXT, text TEXT)")
+    con.commit()
+    con.close()
+    catalog.Catalog(old).ready()
+    con = sqlite3.connect(str(old))
+    assert {"source", "fitted"} <= {r[1] for r in con.execute("PRAGMA table_info(results)")}
+    con.close()
