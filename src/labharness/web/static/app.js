@@ -2411,7 +2411,8 @@
   // this browser tab's portal session: where nobody signs in, the tab that locked Hands on the sample unlocks it
   // without the PIN, and no other (runtime.may_unlock); kept across a reload of the tab, never shared with another
   const HANDS_PAGE = (() => {
-    const made = () => Array.from((window.crypto || {}).getRandomValues ? crypto.getRandomValues(new Uint8Array(12))
+    const rng = globalThis.crypto && globalThis.crypto.getRandomValues ? globalThis.crypto : null;   // none: a page test
+    const made = () => Array.from(rng ? rng.getRandomValues(new Uint8Array(12))
       : Array.from({ length: 12 }, () => Math.floor(Math.random() * 256)), (b) => b.toString(16).padStart(2, "0")).join("");
     try {
       let id = sessionStorage.getItem("kelvin-hands-page");
