@@ -53,6 +53,13 @@ class RunPart:
     # noise])}, to tell repeated runs of one plan apart (result.tell_apart)
     state: Dict[str, Tuple[Any, ...]] = field(default_factory=dict)
 
+    def people(self) -> str:
+        """Who a page's header names (provenance.operator_of's operator and submitter), short: "operator Ada (portal)
+        via Kelvin's AI"; "submitted by Kelvin's AI" where nobody can be named; "" for neither."""
+        if self.operator and not self.operator.startswith("not recorded"):
+            return "operator %s%s" % (self.operator, " via %s" % self.submitted if self.submitted else "")
+        return "submitted by %s" % self.submitted if self.submitted else ""
+
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also
         not at safe', as a scan's one-pager says them. Kenji's pump laser, on at 20 mW, was counted among '8 others

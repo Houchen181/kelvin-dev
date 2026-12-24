@@ -348,9 +348,8 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
             "%s points" % (done if done == planned else part.points)]
     if part.status != "done":
         bits.append(part.status + (": " + part.reason if part.reason else ""))
-    bits.append("operator " + part.operator)   # the person responsible (provenance.operator_of)
-    if part.submitted:
-        bits.append("submitted by " + part.submitted)
+    if part.people():   # the person responsible and what submitted it (provenance.operator_of)
+        bits.append(part.people())
     if d.queue:
         bits.append("queue item %s" % d.queue.get("position", "?"))
     res = run_result(part)   # what every writer renders: its headline, chosen once

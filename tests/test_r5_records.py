@@ -381,6 +381,11 @@ def test_the_eln_and_reports_name_the_person_as_operator_and_the_ai_as_what_subm
         assert "| Operator | Kelvin's AI |" not in text
         part = rt._collector().run(run, rt.gate.log.events())
         assert (part.operator, part.submitted) == ("Prof. Adeyemi (portal)", "Kelvin's AI")
+        from test_reports import check_pdf, pdf_strings   # the scan's one page says so, and stays one page
+        rt.write_scan_report(run, "pdf")
+        page = rt._run_dir(run) / "report.pdf"
+        assert check_pdf(page) == 1 and "operator Prof. Adeyemi (portal) via Kelvin's AI" in " ".join(
+            pdf_strings(page))
     finally:
         rt.close_instruments(5)
     # the rule's table: who approved, else who started it, else who was signed in; the AI only as the submitter

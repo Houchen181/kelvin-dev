@@ -502,9 +502,7 @@ def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[
 
     s = Slide()
     y = _frame(s, "Conditions", "  ·  ".join(b for b in (measured(run.when, run.duration),
-                                                         "operator %s" % run.operator,
-                                                         "submitted by %s" % run.submitted if run.submitted else "")
-                                             if b),
+                                                         run.people()) if b),
                start + len(slides), src, kicker)
     left: List[Para] = []
     for label, items in (("Swept", run.sweep), ("Measured", [", ".join(run.measured)] if run.measured else []),
