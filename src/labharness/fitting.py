@@ -323,12 +323,21 @@ def local_step(np: Any, x: Any, center: float, width: float) -> float:
 
 
 def _peak(np: Any, x: Any, y: Any) -> Tuple[float, float, float, float, int]:
-    """(background, amplitude, center, FWHM, index) of the largest excursion from the edges' level."""
+    """(background, amplitude, center, FWHM, index) of the largest excursion from the edges' level. On a curve whose
+    largest excursion is within ten times its point-to-point noise, of the curve smoothed: a noise spike is no start
+    (a Lorentzian started at one on a 5 dB trace "fwhm = 16.7 kHz, Q = 2.4e5" beside its 768 kHz line, Priya)."""
     n = y.size
     edge = max(2, n // 7)
     base = _median(np, np.concatenate([y[:edge], y[-edge:]]))
     k = int(np.argmax(np.abs(y - base)))
     amp = float(y[k] - base)
+    if n >= 30:
+        d2 = y[2:] - 2 * y[1:-1] + y[:-2]
+        noise = 1.4826 * float(np.median(np.abs(d2 - np.median(d2)))) / math.sqrt(6)
+        if abs(amp) < 10 * noise:
+            y = _smooth(np, y, max(3, n // 25))
+            k = int(np.argmax(np.abs(y - base)))
+            amp = float(y[k] - base)
     inside = (y - (base + amp / 2)) * np.sign(amp or 1.0) > 0
     left = k
     out = np.flatnonzero(~inside[:k])
@@ -1620,8 +1629,62 @@ def _significance(np: Any, out: Dict[str, Any], model: Model, x: Any, y: Any, si
         trials = max(1.0, out["n"] / 2.0)
     out["p_flat"] = p = min(1.0, f_sf(f, k - k0, m - k) * trials)
     if p > SIGNIFICANT:
-        out["warnings"].insert(0, "not significant: a flat line fits these points about as well (p = %.2g, above "
-                                  "Kelvin's 1-in-1000 threshold): the parameters describe noise" % p)
+        why = "" if model.complex else systematic_misfit(np, x, y, np.asarray(out["residuals"], dtype=float), sig,
+                                                         out.get("y_unit") or "")
+        if why:   # the test took the model's misfit for noise: the points vary, the model doesn't follow them
+            out["misfit"] = why
+            out["warnings"].insert(0, "this model doesn't describe these points: %s; a flat line's F test (p = %.2g) "
+                                      "takes that misfit for noise, so it can't tell whether there is a signal" % (
+                                          why, p))
+        else:
+            out["warnings"].insert(0, "not significant: a flat line fits these points about as well (p = %.2g, above "
+                                      "Kelvin's 1-in-1000 threshold): the parameters describe noise" % p)
+
+
+def systematic_misfit(np: Any, x: Any, y: Any, res: Any, sig: Any = None, unit: str = "") -> str:
+    """Why points a model can't tell from a flat line by the F test are still no flat line, in words ("" when they
+    could be one): the one rule for fit_run's significance and the automatic analysis' forced models. A straight line
+    beats a flat one by far more than noise would let it (an F test on the points themselves, weighted by sig where
+    given), or the points move one way, every step, by far more than the model leaves (four times its rms), or what the
+    model leaves is systematic (its residuals run in long stretches, or follow one another: lag-1 correlation above
+    0.5). The F test scales by what the model leaves, so a model that misses a clear trend leaves a large "noise" and
+    looks insignificant: five points falling 25 % with 1-2 Ω errors, a power law leaving 221 Ω of curvature, were "not
+    significant ... the parameters describe noise" (Prof. Haines)."""
+    xs, ys, rs = (np.asarray(a, dtype=float).ravel() for a in (x, y, res))
+    if xs.size != ys.size or xs.size != rs.size or xs.size < 4 or not (np.all(np.isfinite(ys)) and
+                                                                    np.all(np.isfinite(rs))):
+        return ""
+    order = np.argsort(xs, kind="stable")
+    xs, ys, rs = xs[order], ys[order], rs[order]
+    n = xs.size
+    w = np.ones(n)
+    if sig is not None:
+        s = np.asarray(sig, dtype=float).ravel()
+        if s.size == n and np.all(s > 0):
+            w = 1.0 / s[order] ** 2
+    said: List[str] = []
+    # a straight line against a flat one, on the points alone
+    a = np.column_stack([np.ones(n), xs - xs.mean()])
+    coef = np.linalg.lstsq(a * np.sqrt(w)[:, None], ys * np.sqrt(w), rcond=None)[0]
+    level = float((ys * w).sum() / w.sum())
+    flat = float((w * (ys - level) ** 2).sum())
+    line = float((w * (ys - a @ coef) ** 2).sum())
+    if line > 0 and flat > line:
+        p_line = f_sf((flat - line) / (line / (n - 2)), 1, n - 2)
+        if p_line <= SIGNIFICANT:
+            said.append("a straight line beats a flat one (p = %.2g)" % p_line)
+    steps = np.diff(ys)
+    rms = math.sqrt(float(np.mean(rs * rs)))
+    change = float(ys[-1] - ys[0])
+    if (np.all(steps > 0) or np.all(steps < 0)) and rms > 0 and abs(change) > 4 * rms:
+        said.append("the points %s monotonically by %s, %.0f times what the model leaves (rms)" % (
+            "rise" if change > 0 else "fall", fmt(abs(change), None, unit), abs(change) / rms))
+    z = _runs_z(np, rs)
+    r1 = float(np.corrcoef(rs[:-1], rs[1:])[0, 1]) if n >= 6 and float(np.std(rs)) > 0 else 0.0
+    if (z is not None and z < -2) or r1 > 0.5:
+        said.append("what it leaves is systematic (%s)" % ("runs test z = %.1f" % z if z is not None and z < -2 else
+                                                            "neighbouring residuals correlate, r = %.2f" % r1))
+    return "; ".join(said)
 
 
 def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
@@ -1642,6 +1705,11 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
             continue   # (narrower than one step: the fit failed, _failed)
         out["warnings"].append("%s is only %.1f steps between points: under-resolved, use a finer step"
                                % (name, abs(prm["value"]) / here))
+    for name in ("tau", "T1", "T2", "t1", "t2"):   # a decay time far past the points: none is measured
+        prm = values.get(name)
+        if prm and not prm["held"] and hi > lo and abs(prm["value"]) > 100 * (hi - lo):
+            out["warnings"].append("%s is over 100 times the points' span: no decay is measured, and its value is "
+                                   "not determined by them (a 2 µs Rabi's tau read 2.891e+06 Gs, Erik)" % name)
     f = values.get("f")
     if model.name == "damped_cosine" and f and f["value"] > 0:
         if f["value"] * step > 0.25:
