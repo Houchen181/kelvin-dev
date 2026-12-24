@@ -109,7 +109,8 @@ Either lasts until you write again in that chat; for an agent through MCP, the s
 
 ### The project envelope
 
-An envelope is a short file that a PI or an instrument's owner signs for a project. It lists ranges, such as `lockin.amplitude: [0, 0.1]`. A drive change inside them goes ahead without asking, on instruments the lab config marks `trust: envelope`. Kelvin as an MCP server takes one with `--envelope` ([agents.md](agents.md#running-the-server)).
+An envelope is a short file of ranges for a project, such as `lockin.amplitude: [0, 0.1]`. A drive change inside them goes ahead without asking, on instruments the lab config marks `trust: envelope`. Kelvin as an MCP server takes one with `--envelope` ([agents.md](agents.md#running-the-server)).
+- **Who decides what it covers:** Kelvin checks no signature on the file: whoever starts the server chooses it. What the lab decides is which instruments trust an envelope at all (`trust: envelope` in the lab config, which takes the owner's PIN to save once one is set) and their limits, which an envelope's ranges can't go past. So `trust: envelope` lets whoever starts the server let changes within that instrument's limits go ahead unasked: mark only instruments where that is acceptable.
 - **Its project is the file's own:** the name in its `project:` line, not a chat's project in the portal.
 - **On a card:** a change inside it says "inside the project envelope". One that leaves it asks a person, and the card says so.
 - **What it never covers:** limits, a mounted device's protection, interlocks and **Hands on the sample** hold inside it too. An alarm nobody has said **Got it** to, a Stop, and an instrument Kelvin isn't sure about take it away ([above](#the-rules)).

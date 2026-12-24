@@ -54,6 +54,6 @@ In a lab with roles, an account the owner made a trainee, or gave no role yet, i
 4. **A first look that drives nothing.** Ask Kelvin "what is the lab doing?", or open the **Lab** panel. Reading never asks anyone.
 5. **Your device.** Choose it under **Sample** in the Lab panel, then press **Protect this device…** before you sweep its gate: protecting only narrows, so it is yours. Once it is set, only an operator or the owner changes or lifts it, so ask one if you don't know its gates' dielectric and thickness.
 6. **Your first sweep.** Follow [A first gate sweep with a lock-in](#a-first-gate-sweep-with-a-lock-in) from its step 3: its first two, the lab's limits and your device, are done. Its card lists every drive, with its range and how long the run takes; read it before you approve.
-7. **Before you touch the sample,** press **Hands on the sample**. **Unlock** in the Lab panel ends it, and may ask for the lab owner's PIN ([who may unlock](safety.md#the-lab-owners-pin)).
+7. **Before you touch the sample,** press **Hands on the sample**. **Unlock…**, in the notice row under the top bar, ends it, and may ask for the lab owner's PIN ([who may unlock](safety.md#the-lab-owners-pin)); the Lab panel only says **Locked**.
 
 More: [Lab roles](safety.md#lab-roles), [In short](safety.md#in-short).

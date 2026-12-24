@@ -896,7 +896,8 @@ def _parts(question: str) -> List[str]:
     return out[:3] if len(out) > 1 else []
 
 
-LINE_FROM = 900   # a lead at least this long is said first by its sentence that answers best (_line)
+LINE_FROM = 900   # a lead at least this long comes with its sentence that answers best (_line): the portal's Help
+#                   shows it first, kelvin_help after the passage, so its reply still opens on its pointer line (_said)
 LINE_SHARE = 0.4  # ... when that sentence has at least this share of the question's words (by idf)
 
 

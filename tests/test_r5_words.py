@@ -210,6 +210,40 @@ def test_a_long_passage_comes_with_its_line_that_answers():
     assert "[a, ...(a.also || [])]" in js
 
 
+def test_the_docs_say_where_the_line_and_unlock_are_as_kelvin_has_them():
+    """0.3.63's review: agents.md said kelvin_help gives "a long passage after its line that answers", where its reply
+    puts the line after the passage (guide._said; only the portal shows it first); the trainee quick start said
+    "Unlock in the Lab panel", where the Lab panel only says Locked and the one Unlock… is in the notice row."""
+    said = guide.search("what does the graphene model need for the mobility", kit=VIRTUAL)
+    assert said.index("`graphene`") < said.index(guide.LINE % "")             # the passage, then its line
+    agents = (DOCS / "agents.md").read_text(encoding="utf-8")
+    assert "A long passage is followed by its line that answers the question" in agents
+    assert "comes after its line" not in agents
+    week = (DOCS / "quickstart.md").read_text(encoding="utf-8").split("## Your first week as a trainee\n", 1)[1]
+    assert "**Unlock…**, in the notice row under the top bar, ends it" in week and "in the Lab panel ends it" not in week
+    page = (Path(labharness.__file__).parent / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    row = page.split('<div id="notices" class="notices">', 1)[1].split('<aside id="sidebar"', 1)[0]
+    assert '<button id="hands-done" class="btn small primary" type="button">Unlock…</button>' in row
+
+
+def test_the_envelope_is_said_as_kelvin_checks_it(lab, tmp_path):
+    """0.3.63's review: safety.md said an envelope is "a short file that a PI or an instrument's owner signs for a
+    project", where kelvin-mcp --envelope loads any file (labconfig.load_envelope checks no signature, role or PIN):
+    a PI read that only they could authorize those ranges. What does bound it is the lab config's trust: envelope
+    (saved with the owner's PIN) and the limits, which its ranges can't pass. The page says so."""
+    from labharness.labconfig import load_envelope
+    path = tmp_path / "anyone.yaml"
+    path.write_text("project: mine\nenvelope:\n  lockin.amplitude: [0, 0.5]\n", encoding="utf-8")
+    env = load_envelope(str(path), lab.config, lab.registry)                 # nobody signed it, and it loads
+    assert env.project == "mine" and "lockin.amplitude" in env.ranges
+    path.write_text("project: mine\nenvelope:\n  lockin.amplitude: [0, 500]\n", encoding="utf-8")
+    with pytest.raises(Exception, match="exceeds limits"):
+        load_envelope(str(path), lab.config, lab.registry)                   # past the limits, it doesn't
+    part = (DOCS / "safety.md").read_text(encoding="utf-8").split("### The project envelope\n", 1)[1].split("###")[0]
+    assert "signs" not in part and "Kelvin checks no signature on the file: whoever starts the server chooses it" in part
+    assert "`trust: envelope` in the lab config, which takes the owner's PIN to save once one is set" in part
+
+
 def test_a_question_about_my_sample_now_goes_to_lab_status_and_its_history():
     """Mei (F289, F296): "is my sample okay? the gate tripped earlier" got an auto mode rule; health_check said "smu
     ok", sample_history "none mounted". kelvin_help says where the sample's state is (lab_status, sample_history,
@@ -278,7 +312,7 @@ JOURNEYS = {
     "Priya, the envelope (F310)": (
         "What is the project envelope, and why did this plan need approval when the earlier ones did not?",
         ("safety.md › Safety › In short", "safety.md › Safety › The rules › The project envelope"),
-        ["signs for a project"]),
+        ["a short file of ranges for a project"]),
     "Kenji, a segmented sweep (F280)": (
         "segmented sweep: fine steps near time zero and coarse steps later in one sweep",
         ("data.md › Plans, data and reports › Plans",), ["`values:` as a list"]),
