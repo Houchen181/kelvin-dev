@@ -837,6 +837,30 @@
     const n = Number((v / f).toPrecision(4));
     return n.toString() + (unit ? " " + p + unit : "");
   }
+  // the significant figures a number holds, as cards.figures decides them: the fewest that give it back to a
+  // single-precision register's precision (2.86817e9: 6; a float32's 1.600000024: 2)
+  function figures(x) {
+    if (typeof x !== "number" || !isFinite(x) || x === 0) return 1;
+    for (let n = 1; n < 10; n++) if (Math.abs(Number(x.toPrecision(n)) - x) <= Math.pow(2, -24) * Math.abs(x)) return n;
+    return 10;
+  }
+  // a swept setting's values as the curves they name are labelled, as units.axis_texts (own) writes them: in the
+  // prefix of the largest, each with every digit it was set to and to the figures that tell it from its neighbours
+  // (2.86951 and 2.86953 GHz, never "2.87 GHz" twice); a value that isn't a number as it is
+  function axisTexts(values, unit) {
+    const nums = values.filter((v) => typeof v === "number" && isFinite(v));
+    const [f, p] = prefixFor(nums.reduce((m, v) => Math.max(m, Math.abs(v)), 0), unit);
+    const ordered = [...new Set(nums)].sort((a, b) => a - b);
+    let k = 4;
+    for (let i = 1; i < ordered.length; i++) {
+      const a = ordered[i - 1] / f, b = ordered[i] / f;
+      let n = 4;
+      while (n < 12 && a !== b && a.toPrecision(n) === b.toPrecision(n)) n++;
+      k = Math.max(k, n);
+    }
+    return values.map((v) => typeof v === "number" && isFinite(v)
+      ? String(Number((v / f).toPrecision(Math.max(k, figures(v))))) + (unit ? " " + p + unit : "") : String(v));
+  }
   function niceTicks(lo, hi, count) {
     // a range within rounding of its values (0.1 + 0.2 beside 0.3) is one value: its step would be under half a unit
     // in the last place, which a sum never moves past. A few units in the last place, no more: 100 Hz at 429 THz (an
@@ -1020,7 +1044,8 @@
             if (!groups.has(key)) groups.set(key, []);
             groups.get(key).push({ x: r[xa.key], y: r[sc.key] });
           }
-          series = [...groups.entries()].slice(0, SERIES).map(([k, pts]) => ({ name: outer.key + " = " + fmt(k, outer.unit), points: pts }));
+          const named = axisTexts([...groups.keys()], outer.unit);   // neighbouring values never read alike
+          series = [...groups.entries()].slice(0, SERIES).map(([k, pts], i) => ({ name: outer.key + " = " + named[i], points: pts }));
         } else {
           series = [{ name: sc.key, points: data.rows.map((r) => ({ x: r[xa.key], y: r[sc.key] })) }];
         }
@@ -1473,12 +1498,13 @@
     parts.push(h("div", { class: "ra-actions" }, run, later), msg);
     return parts;
   }
-  // a setting's start and present values, in its unit; told apart even when they round alike
+  // a setting's start and present values as Kelvin writes them (the server's shown: a setting's every digit, told
+  // apart where they read alike), never the page's own four figures ("then 2.868 GHz" for 2.86817 GHz)
   function condValues(c) {
-    const one = (v, digits) => v == null ? "—" : typeof v === "number" ? (digits ? Number(v.toPrecision(digits)) + (c.unit ? " " + c.unit : "") : fmt(v, c.unit))
+    const shown = c.shown || [];
+    const one = (v, i) => v == null ? "—" : typeof shown[i] === "string" ? shown[i]
       : typeof v === "object" ? JSON.stringify(v) : String(v);
-    const a = one(c.then), b = one(c.now);
-    return a === b && typeof c.then === "number" && typeof c.now === "number" ? [one(c.then, 10), one(c.now, 10)] : [a, b];
+    return [one(c.then, 0), one(c.now, 1)];
   }
   function paramText(params, args) {   // V_MAX = 3 · N = 61 · args: --fast
     const out = Object.entries(params || {}).map(([k, v]) => k + " = " + (typeof v === "string" ? v : JSON.stringify(v)));

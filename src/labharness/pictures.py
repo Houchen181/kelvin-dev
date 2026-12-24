@@ -563,8 +563,10 @@ def map_caption(title: str, outs: Sequence[float], ins: Sequence[float], z: Any,
                                                               (y_key,) + _ends(min(outs), max(outs), y_unit) +
                                                               (len(ins), len(outs)) +
                                                               _ends(_snap(lo, hi), _snap(hi, lo), z_unit)))
-    if at is not None:
-        text += "; largest at %s = %s, %s = %s" % (x_key, _num(ins[at[1]], x_unit), y_key, _num(outs[at[0]], y_unit))
+    if at is not None:   # each swept value with its every digit, told from its neighbours (units.axis_texts)
+        from .units import axis_texts
+        text += "; largest at %s = %s, %s = %s" % (x_key, axis_texts(list(ins), x_unit, own=True)[at[1]], y_key,
+                                                   axis_texts(list(outs), y_unit, own=True)[at[0]])
     if missing:
         text += "; %d points not measured (gray)" % missing
     return text + "."

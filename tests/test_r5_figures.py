@@ -12,6 +12,7 @@ import json
 import math
 import random
 import re
+import shutil
 import struct
 from pathlib import Path
 
@@ -170,6 +171,52 @@ def test_f253_erik_mw_frequency_on_cards_and_in_conditions(rt):
     assert "2.87 GHz → 2.86817 GHz" in rt.set("mw", "frequency", 2.86817e9)
     assert "frequency 2.86817 GHz" in rt.lab_status(True)
     assert rt._collector()._show("mw.frequency", 2.86817e9) == "2.86817 GHz"   # the records' and ELN's conditions
+
+
+def test_run_again_conditions_read_as_kelvin_shows_them(rt, tmp_path):
+    """0.3.63's review (F253's sibling): the portal's Run again table wrote each setting's then and now at four
+    figures itself: a run set to 2.86817 GHz, now at 2.87 GHz, read 'then 2.868 GHz, now 2.87 GHz'. The server sends
+    them as ParamSpec.show writes them, two that read alike told apart; the page puts them in."""
+    rt.set("mw", "frequency", 2.86817e9)
+    said = rt.run("plan: f\nsweep: {lockin.frequency: {values: [10, 11]}}\nmeasure: [lockin.X]\n")
+    rt.set("mw", "frequency", 2.87e9)
+    c = {c["key"]: c for c in rt.run_again_view(run_id(said))["conditions"]}["mw.frequency"]
+    assert c["differs"] and c.get("shown") == ["2.86817 GHz", "2.87 GHz"], c
+    from labharness.agent.runtime import _then_now
+    assert _then_now(rt.lab.resolve("tc.T_sample")[1], 1.60012, 1.60014) == ["1.60012 K", "1.60014 K"]
+    if shutil.which("node"):
+        from test_bughunt3_webui import JS, _between, _node, _scope
+        code = _between(JS, "  function condValues(c) {", "  function paramText(")
+        out = _node(tmp_path, _scope(code, {}, ["condValues"]) + "console.log(JSON.stringify([k.condValues(%s), "
+                    "k.condValues({ then: 1, now: null, shown: ['1 V', null] })]));" % json.dumps(c))
+        assert out == [["2.86817 GHz", "2.87 GHz"], ["1 V", "—"]], out
+
+
+def test_the_portal_names_a_sweeps_curves_as_axis_texts_does(tmp_path):
+    """0.3.63's review: the live and final run charts named each outer-axis curve with the page's four figures, so an
+    outer sweep of mw.frequency over 2.86951 and 2.86953 GHz drew two curves both 'mw.frequency = 2.87 GHz'. The
+    page's axisTexts gives what units.axis_texts (own) gives."""
+    if not shutil.which("node"):
+        pytest.skip("node runs the page's own functions")
+    from test_bughunt3_webui import JS, _between, _node, _scope
+    code = _between(JS, "  const SI = [", "  function niceTicks(lo, hi, count) {")
+    cases = [([2.86951e9, 2.86953e9], "Hz"), ([2.86817e9, 2.87e9], "Hz"), ([-60, -50, -40], "dBm"), ([0, 0.5, 1], "V"),
+             ([0.001, 0.0015, 0.002], "T"), ([1, 2, 3], ""), ([single(1.6), single(1.7)], "K"), ([3, "x"], "V")]
+    out = _node(tmp_path, _scope(code, {}, ["axisTexts"]) + "console.log(JSON.stringify(%s.map(([v, u]) => "
+                "k.axisTexts(v, u))));" % json.dumps(cases))
+    assert out == [units.axis_texts(v, u, own=True) for v, u in cases], out
+    assert out[0] == ["2.86951 GHz", "2.86953 GHz"]
+    assert "named = axisTexts([...groups.keys()], outer.unit)" in JS and 'fmt(k, outer.unit)' not in JS
+
+
+def test_look_at_maps_largest_at_tells_its_swept_value_from_the_next():
+    """0.3.63's review: look_at's map caption put 'largest at' at four figures, mw.frequency = 2.87 GHz where the map
+    swept 2.86951 and 2.86953 GHz."""
+    np = pytest.importorskip("numpy")
+    from labharness import pictures
+    text = pictures.map_caption("lockin.X", [0.0, 1.0], [2.86951e9, 2.86953e9], np.array([[1.0, 2.0], [0.5, 0.7]]),
+                                "mw.frequency", "Hz", "magnet.B", "T", "V")
+    assert "largest at mw.frequency = 2.86953 GHz, magnet.B = 0 T" in text, text
 
 
 def test_w035_kenji_limit_refusal_names_the_value_and_how_far_it_goes(rt):

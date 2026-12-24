@@ -50,7 +50,7 @@ from ..monitor import Monitor, Watch
 from ..notify import Notifier
 from ..plans import Plan, PlanError, load_plan, variables_of, with_names, with_units
 from ..scanlibrary import Library
-from ..units import outside
+from ..units import beside, outside
 from ..scanqueue import (KINDS, Item, ScanQueue, ScriptItem, given_name, load_named, load_script_item, load_step,
                          parse_item, save_named, saved_queues)
 from ..reports import Collector, pick_runs, write_pdf, write_pptx
@@ -234,6 +234,28 @@ def _restorable(value: Any) -> bool:
     if isinstance(value, float) and not math.isfinite(value):
         return False
     return not (isinstance(value, str) and value.startswith("ERROR"))
+
+
+def _then_now(spec: Optional[ParamSpec], was: Any, got: Any) -> List[Optional[str]]:
+    """A setting's or reading's value at a run's start and now, as the portal's Run again table writes them: as Kelvin
+    shows it (ParamSpec.show: a setting's every digit, a reading's four), told apart where they read alike
+    (units.beside); None for one not read, or not a value a line of text says. The page once decided the digits itself,
+    at four: 'then 2.868 GHz' for a run set to 2.86817 GHz (0.3.63's review)."""
+    def shown(v: Any) -> Optional[str]:
+        if v is None or isinstance(v, (dict, list, tuple)):
+            return None
+        try:
+            if spec is not None:
+                return spec.show(v)
+            return num(v, None) if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)
+        except (TypeError, ValueError):   # a value its card can't say: as it is
+            return str(v)
+    a, b = shown(was), shown(got)
+    numbers = all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in (was, got))
+    if a is not None and a == b and numbers and was != got:
+        unit = spec.unit if spec is not None else ""
+        a, b = beside(was, got, unit)[0], beside(got, was, unit)[0]
+    return [a, b]
 
 
 def _same_value(spec: Optional[ParamSpec], a: Any, b: Any) -> bool:
@@ -8266,11 +8288,11 @@ class LabRuntime:
 
     def _conditions(self, then: Dict[str, Any], now: Dict[str, Dict[str, Any]], own: Iterable[str] = (),
                     unread: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
-        """A run's start (its snapshot) beside the lab now, one line per setting or reading: {key, then, now, unit,
-        differs, settable, drive, own}, and why, where now is None: why it couldn't be read now (unread, by
-        instrument: lab_now; or the reading failing). Settable: its card sets it (and its instrument is in the lab);
-        own: the plan sets it itself (_own_keys), so it never differs; a reading that failed then, a trace and an
-        acquisition are left out."""
+        """A run's start (its snapshot) beside the lab now, one line per setting or reading: {key, then, now, shown
+        (the two as Kelvin writes them: _then_now), unit, differs, settable, drive, own}, and why, where now is None:
+        why it couldn't be read now (unread, by instrument: lab_now; or the reading failing). Settable: its card sets
+        it (and its instrument is in the lab); own: the plan sets it itself (_own_keys), so it never differs; a
+        reading that failed then, a trace and an acquisition are left out."""
         own, unread = set(own), unread or {}
         out = []
         for name, values in then.items():
@@ -8286,7 +8308,8 @@ class LabRuntime:
                 read = (now.get(name) or {}).get(param)
                 got = read if _restorable(read) else None
                 key = "%s.%s" % (name, param)
-                line = {"key": key, "then": was, "now": got, "unit": spec.unit if spec is not None else "",
+                line = {"key": key, "then": was, "now": got, "shown": _then_now(spec, was, got),
+                        "unit": spec.unit if spec is not None else "",
                         "differs": key not in own and got is not None and not _same_value(spec, was, got),
                         "settable": spec is not None and spec.set_cmd is not None,
                         "drive": spec is not None and spec.is_drive, "own": key in own}
