@@ -1377,7 +1377,8 @@ class SafetyGate:
             self._guarding = watched
 
     def plan_approval(self, drive_values: Dict[str, List[Any]], forecast: Any = None, asking: bool = False,
-                      whole_path: bool = False, later: Iterable[str] = (), noun: str = "plan"
+                      whole_path: bool = False, later: Iterable[str] = (), noun: str = "plan",
+                      sets: Optional[Dict[str, List[Any]]] = None
                       ) -> Tuple[List[str], Dict[str, Allowed], List[str]]:
         """For a plan's drive targets: lines to show the human, the ranges to grant, and refusals. forecast: the run
         walked through (forecast.py), for a card that shows every drive it changes, toward safe or inside the envelope
@@ -1389,7 +1390,9 @@ class SafetyGate:
         away from safe counts, not only those beyond where the drive is now, so no item asks again in the night.
         later: drives whose interlock a queue item before theirs works on (a cool-down before a field sweep): their
         interlock is checked when they move, not now, and the line says so. noun: what uses the values, as the
-        lines say it (the plan; the script, for a lab's script)."""
+        lines say it (the plan; the script, for a lab's script). sets: the values the run itself sets, where they
+        differ from those approved (a script's: its approval may span a drive's limits it doesn't set), for what a
+        guard's words say is "set by the run" (_guard_text); None: drive_values."""
         lines: List[Tuple[bool, str]] = []   # (a person approves it, the line)
         grants: Dict[str, Allowed] = {}
         problems: List[str] = []
@@ -1466,7 +1469,7 @@ class SafetyGate:
                 continue
             grants[key] = Allowed.of(spec, values)
             bits = shown(inst, spec, current, values) + ([freeze] if freeze else [])
-            g = self._guard_text(inst, spec, now=forecast is not None, sets=drive_values)
+            g = self._guard_text(inst, spec, now=forecast is not None, sets=drive_values if sets is None else sets)
             if g:
                 bits.append(g)
             bits += self._past_trip(spec, key, away) + self._excites(key, away)
@@ -2338,7 +2341,7 @@ class SafetyGate:
                 if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
                     notes.append("now %s%s" % (gspec.show(val), ", past it" if abs(val) > g.max_abs else ""))
             parts.append("%s (%s)" % (text, ", ".join(notes)))   # never "; ", which parts a card's line
-            if now or sets:
+            if now or sets is not None:   # a run's card: {} when it sets nothing Kelvin can read (a script's)
                 levels = [v for v in (sets or {}).get(lkey, []) if isinstance(v, (int, float))
                           and not isinstance(v, bool)]
                 clip = self._clip_limit(inst, spec, g, min(levels) if levels else None)
