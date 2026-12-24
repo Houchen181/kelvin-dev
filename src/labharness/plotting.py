@@ -317,16 +317,19 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
     legend: List[Tuple[str, str, str]] = []
     named = [c for c in p.curves if c.label and c.style != "fit"]
     fits = [c for c in p.curves if c.label and c.style == "fit"]
-    # each fit in its own curve's color: one dashed "fit(s)" says them all, as the reports' legends do (a kept fit's
-    # name beside each curve ran the legend to two rows: Ngozi); the caption names each
-    own = len(named) > 1 and fits and all(f.color and any(f.color == c.color for c in named) for f in fits)
+    # fits over several curves, each in its curve's color or all in the fit's dark color, which none of the curves has
+    # (a kept fit in its curve's colour vanished into that curve's points: Kenji, round 3): one dashed "fit(s)" in
+    # that color says them all, as the reports' legends do (a kept fit's name beside each curve ran the legend to two
+    # rows: Ngozi); the caption names each
+    dark = bool(fits) and all(f.color == FIT for f in fits)
+    own = len(named) > 1 and fits and (dark or all(f.color and any(f.color == c.color for c in named) for f in fits))
     if len(named) > MAX_LEGEND:
         legend = [(named[0].label, named[0].color, "line"), ("…", MUTED, "none"),
                   (named[-1].label, named[-1].color, "line")]
     else:
         legend = [(c.label, c.color, c.style) for c in p.curves if c.label and not (own and c.style == "fit")]
     if own:
-        legend.append(("fits" if len(fits) > 1 else "fit", MUTED, "fit"))
+        legend.append(("fits" if len(fits) > 1 else "fit", FIT if dark else MUTED, "fit"))
     y = y0 + 4
     if legend:   # every curve that has a name (one alone, unnamed, is the axis's)
         x = x0

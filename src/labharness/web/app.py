@@ -4434,6 +4434,12 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             cols = runtime._columns(rec)
         except (KeyError, OSError, ValueError) as e:
             return error(404, str(e))
+        # its next step as the run stands, the fits kept with it since, as its reports and the chat say it (Kenji's
+        # two fits kept, and the Analysis pane still said 'fit them (fit_run)')
+        analysis = rec.analysis
+        if isinstance(analysis, dict) and analysis.get("next"):
+            from ..reports.result import next_of
+            analysis = dict(analysis, next=await asyncio.to_thread(next_of, runtime._run_dir(run_id), analysis))
         axes = [{"key": a["key"], "unit": a["unit"]} for a in cols["axes"]]
         scalars = [{"key": m["key"], "unit": m["unit"]} for m in cols["measures"] if m["kind"] == "scalar"]
         traces = []
@@ -4451,7 +4457,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             return None if isinstance(v, float) and not math.isfinite(v) else v
         return JSONResponse({"run_id": run_id, "plan": run_id.split("-", 2)[-1], "axes": axes, "scalars": scalars,
                              "rows": [{k: plain(r.get(k)) for k in keys} for r in rows], "traces": traces,
-                             "analysis": rec.analysis,
+                             "analysis": analysis,
                              "plan_text": rec.plan_text,
                              "meta": {k: meta.get(k) for k in ("status", "reason", "points", "planned_points",
                                                                 "duration_s", "warnings")},

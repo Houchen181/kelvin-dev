@@ -714,16 +714,33 @@ _REPORTS = threading.Lock()   # a run's scan report, written again by one fit at
 
 
 def _report_again(rt: Any, run_id: str) -> str:
-    """The run's scan report written again with its kept fits, where Kelvin keeps scan reports up to date. Never
-    fails the fit: it is kept whatever happens to the report."""
+    """The run's result changed (a fit kept or accepted, its flag set, cleared or corrected): its record keeps the new
+    one (derived.h5: result) whatever Kelvin does with reports, and its scan report is written again where Kelvin
+    keeps scan reports up to date. Never fails the fit or the note: they are kept whatever happens to the report."""
     if "scan" not in getattr(rt, "report_kinds", ()) or getattr(rt, "auto_report", "off") == "off":
+        _keep_result(rt, run_id)
         return ""
     try:
         with _REPORTS:
-            made = rt.write_scan_report(run_id)
+            made = rt.write_scan_report(run_id)   # its result into its record too
     except Exception as e:
+        _keep_result(rt, run_id)
         return "; its scan report was not written again: %s" % (str(e).splitlines()[0][:160] if str(e) else e)
     return "; its scan report shows it now (%s)" % ", ".join(made) if made else ""
+
+
+def _keep_result(rt: Any, run_id: str) -> None:
+    """The run's result into its record (reports.result.keep) where no scan report is written to keep it: with scan
+    reports off, a fit kept left the record's result as it was (round 4's review)."""
+    try:
+        from .reports.result import keep, of_run
+        folder = rt._run_dir(run_id)
+        keep(folder, of_run(folder, rt.lab))
+    except Exception as e:   # the record says why it lacks it; what reads the run later builds it again (of_run)
+        log = getattr(getattr(rt, "gate", None), "log", None)
+        if log is not None:
+            log.write("report_failed", by="kelvin (automatic)", run=run_id,
+                      error="its result was not kept: %s" % str(e)[:200])
 
 # ------------------------------------------------------------------ plot_runs
 
@@ -999,9 +1016,11 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     real = [c for c in drawn if c.style != "fit"]
     for c, color in zip(real, plotting.colors_for(len(real))):
         c.color = color
-    for fit, owner in owners:   # each fit in its curve's color; a curve alone has its fit dark, over it
-        if owner is not None and len(real) > 1:
-            fit.color = owner.color
+    # each kept fit dark, a colour none of the curves has, over the curve it fits, in the legend as a fit (plotting:
+    # one entry for several): dashed in its curve's colour it vanished into that curve's points and error bars
+    # (Kenji's fig_sampleB_decay_v2, round 3)
+    for fit, _ in owners:
+        fit.color = FIT
     if len(drawn) == len(real) == 1 and not any(isinstance(c, dict) and c.get("label") for c in curves):
         real[0].label = ""   # one curve, no label given: the axis names it, and no legend
     if len({plotting.spelled(u) for u in units_y if u}) > 1 and not all(units.same(u, units_y[0]) for u in units_y):

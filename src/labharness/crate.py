@@ -52,6 +52,28 @@ def _file(crate: Path, rel: str, kind: str, extra: Optional[Dict[str, Any]] = No
     return out
 
 
+def _headline(folder: Path, rt: Any, rec: Any, action: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The run's headline (its RunResult's, as its reports give it) as a PropertyValue its CreateAction resulted in,
+    beside its run.h5; none where it has none (stopped, flagged, nothing found)."""
+    try:
+        from .reports.result import of_run
+        head = of_run(folder, getattr(rt, "lab", None), rec).headline
+    except Exception:   # the crate goes on with the run as kept
+        return []
+    if head is None:
+        return []
+    node: Dict[str, Any] = {"@id": "#result-%s" % folder.name, "@type": "PropertyValue", "name": head.name,
+                            "propertyID": head.reading, "description": "%s (%s)" % (head.line, head.source),
+                            "unitText": head.unit, "unitCode": ucum(head.unit)}
+    if head.value is not None:
+        node["value"] = head.value
+    if head.error is not None:   # one standard error, as Kelvin's fits give it
+        node["valueReference"] = {"@type": "PropertyValue", "name": "standard error", "value": head.error,
+                                  "unitCode": ucum(head.unit)}
+    action["result"] = [action["result"], {"@id": node["@id"]}]
+    return [node]
+
+
 def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figures: Iterable[str] = (),
           samples: Iterable[str] = (), title: str = "", license: str = "", orcid: str = "") -> Dict[str, Any]:
     """Write the crate as exports/crate-<time>.zip in the data folder: {"path", "files", "bytes", "runs"}.
@@ -155,6 +177,7 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
         if ai_of(meta.get("ai")):
             action["participant"] = ai_of(meta.get("ai"))
         graph.append(action)
+        graph += _headline(d, rt, rec, action)
     for path, record in figure_records:
         (crate / "figures").mkdir(exist_ok=True)
         for name in [path.name] + list(record.get("files") or []):

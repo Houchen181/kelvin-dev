@@ -871,7 +871,7 @@ def test_the_master_and_device_reports_compare_and_follow_only_what_may_head_one
                    {"x": "vna.power", "y": "vna.s21", "kind": "dip",
                     "results": [_res("center", 4.0e9 + 1e3 * k, 7e3, "Hz")]}]}, day, flag="bad")]
     table = kinds._devices_compared([{"name": "Res4G-A", "material": "Nb"}], ds).tables[0]
-    assert table.header[4:] == ["res4G_Q_vs_n slope"], table.header
+    assert table.header[4:] == ["q_vs_n.q_loaded slope"], table.header   # what was measured, whatever the plan
     assert table.rows[0][4:] == ["5.0 ± 0.3"], table.rows
     charts, lines = kinds._trends(ds)
     assert [c.title for c in charts] == ["res4G_Q_vs_n: q_vs_n.q_loaded slope"], [c.title for c in charts]

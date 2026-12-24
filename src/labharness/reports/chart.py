@@ -46,6 +46,7 @@ class Chart:
     caption: str = ""          # e.g. "lorentzian fits dashed"
     summary: str = ""          # the plot's own result in words, rounded (a slide shows it beside the plot)
     y_key: str = ""            # the y axis's quantity where the title names something else (a kept fit: R_xx)
+    reading: str = ""          # the column it draws (lockin.X under R_xx): what the run's result orders it by
 
 
 def y_title(chart: Chart, unit: str) -> str:
@@ -68,6 +69,7 @@ class Geometry:
     legend: List[Tuple[str, str, bool, Point]]             # name, color, dashed, where (left end of the sample line)
     font: float
     caption: str = ""
+    note: str = ""              # an axis's quantity in full, where its caption was too long to draw (axis_names)
 
 
 def _finite(v: object) -> bool:
@@ -153,6 +155,22 @@ def axis_label(key: str, unit: str) -> str:
     return "%s (%s)" % (key, unit) if unit else key
 
 
+def axis_names(x: Tuple[str, str], y: Tuple[str, str], x_room: float, y_room: float,
+               measure: Callable[[str], float]) -> Tuple[str, str, str]:
+    """The axes' captions as a plot draws them, each (quantity, shown unit): one too long for its axis is drawn as
+    "x (unit)" or "y (unit)", and the third item says it in full, for the plot's caption ("y: (scan1 + scan2 + scan3)
+    / 3."). Kenji's expression ran down the page's margin over the plot beside it (round 3)."""
+    out, said = [], []
+    for name, (key, unit), room in (("x", x, x_room), ("y", y, y_room)):
+        full = axis_label(key, unit)
+        if measure(full) <= room or not key:
+            out.append(full)
+        else:
+            out.append(axis_label(name, unit))
+            said.append("%s: %s" % (name, key))
+    return out[0], out[1], ("; ".join(said) + ".") if said else ""
+
+
 def flybacks(points: List[Optional[Point]]) -> List[Optional[Point]]:
     """The points with a gap (None) where x jumps back against the sweep's way by more than three of its steps: the
     next sweep of a repeat starts there, and a line back to it would be a flyback stroke, not data (as plot_runs)."""
@@ -230,7 +248,10 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             colors.append(PALETTE[k % len(PALETTE)])
             k += 1
 
-    title = y_title(chart, y_shown)
+    # the y axis's words at the top, the x axis's under it: one too long for the plot reads "y (unit)", in full under it
+    quantity = "%s: %s" % (chart.title, chart.y_key) if chart.y_key and chart.y_key != chart.title else chart.title
+    x_caption, title, note = axis_names((chart.x_key, x_shown), (quantity, y_shown), w * 0.9, w,
+                                        lambda t: measure(t, font * 1.15))
     top = font * 1.8
     legend: List[Tuple[str, str, bool, Point]] = []
     show_legend = multi or any(s.fit or s.guide for s in chart.series)
@@ -257,7 +278,7 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
         top = y + font * 2.3   # the top tick's label clear of the legend's last row (Adeyemi's slide: on it)
     left = max(measure(t, font) for t in y_labels) + font * 0.8
     right = font * 0.8 + measure(x_labels[-1], font) / 2 if x_labels else font
-    bottom = font * 3.4
+    bottom = font * (4.8 if note else 3.4)
     pw, ph = max(10.0, w - left - right), max(10.0, h - top - bottom)
 
     def sx(v: float) -> float:
@@ -289,8 +310,8 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
     return Geometry(title=title, box=(left, top, pw, ph),
                     x_ticks=[(round(sx(v), 2), lab) for v, lab in zip(xt, x_labels)],
                     y_ticks=[(round(sy(v), 2), lab) for v, lab in zip(yt, y_labels)],
-                    x_label=axis_label(chart.x_key, x_shown), lines=lines, markers=markers, legend=legend,
-                    font=font, caption=chart.caption)
+                    x_label=x_caption, lines=lines, markers=markers, legend=legend,
+                    font=font, caption=chart.caption, note=note)
 
 
 @dataclass
@@ -306,6 +327,10 @@ class Table:
     lead: str = ""             # the row that heads it (a kept fit's main parameter: tau, the mobility)
     warnings: List[str] = field(default_factory=list)   # what the fit itself warns of: said beside its numbers
     excluded: str = ""         # why its numbers head nothing, decided where the run is known (a clock's curvature)
+    # each row's number as kept (value, error, unit), None for a row of words: the run's result reads these, never
+    # the text shown (reports.result)
+    numbers: List[Optional[Tuple[float, Optional[float], str]]] = field(default_factory=list)
+    x: str = ""                # the axis its numbers are told against (a trend joins plans of one measurement by it)
 
 
 def plot_title(chart: Chart) -> str:

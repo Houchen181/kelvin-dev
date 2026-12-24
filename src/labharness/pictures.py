@@ -248,6 +248,8 @@ def draw_chart(c: Canvas, chart: Chart, x0: float, y0: float, w: float, h: float
         c.line([(x0 + x, y0 + top + ph), (x0 + x, y0 + top + ph + f * 0.4)], AXIS, 1.0)
         c.text(x0 + x, y0 + top + ph + f * 1.6, label, f, MUTED, align="center")
     c.text(x0 + left + pw / 2, y0 + top + ph + f * 3.1, geo.x_label, f, MUTED, align="center")
+    if geo.note:   # an axis's quantity too long to draw on it, in full (reports.chart.axis_names)
+        c.text(x0, y0 + top + ph + f * 4.4, geo.note, f * 0.85, MUTED)
     for color, dashed, segments in geo.lines:
         for seg in segments:
             c.line([(x0 + x, y0 + y) for x, y in seg], color, 1.6 if dashed else 2.0, dashed)

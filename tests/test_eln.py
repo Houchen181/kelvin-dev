@@ -35,7 +35,9 @@ def test_a_runs_record_has_what_ran_who_approved_it_its_results_and_its_plots(rt
     assert "- Swept: smu.V: 0 V to 1 V, step 250 mV" in text and "- Measured: smu.I; lockin.X" in text
     assert "## Conditions at the start" in text and "| smu | V 0 V" in text
     assert "Run plan iv: 5 points" in text and "approved" in text    # its approval, in the record's words
-    assert "![smu.I](figures/%s-1.png)" % rid in text
+    # in the order its result gives them (reports.result.chart_order): the measurement's own reading before the
+    # source's current, its guard (0.3.62)
+    assert "![lockin.X](figures/%s-1.png)" % rid in text and "![smu.I](figures/%s-2.png)" % rid in text
     assert "*Plot: smu.I (A) vs smu.V (V);" in text                   # each plot in words too
     assert "**Assessment.**" in text and "```yaml\nplan: iv" in text
     figure = Path(result["folder"]) / "figures" / ("%s-1.png" % rid)

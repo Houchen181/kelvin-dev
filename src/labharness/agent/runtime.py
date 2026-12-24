@@ -3202,7 +3202,7 @@ class LabRuntime:
             left = self.left_on(look=True)   # looked at: never behind a call the Stop left in a driver
             lines.append("still on: %s" % ", ".join(left) if left else "nothing is left on")
         if report.analysis:
-            lines += self._analysis_lines(report.analysis)
+            lines += self._analysis_lines(*self._said_result(report.run_id, report.analysis))
         else:
             lines += self._preview(plan, report.rows)
         lines += ["warning: " + w for w in report.warnings]
@@ -3314,13 +3314,13 @@ class LabRuntime:
         return float(value), q.unit
 
     @staticmethod
-    def _analysis_lines(a: Dict[str, Any], kept: bool = True) -> List[str]:
+    def _analysis_lines(a: Dict[str, Any], kept: bool = True, key: str = "") -> List[str]:
         """The assessment, the next step and up to six rows' results, the one the assessment leads with among them,
         and how many more there are (a power sweep's 16 rows once showed six, without a word of the rest). kept: the
         run's own analysis, which query_runs lists row by row; else (a re-analysis, a model chosen) the rest are
         listed here in short, since query_runs holds the run's own, other numbers (a forced Gaussian's rows 7-12
-        were in no tool's answer)."""
-        lines = ["assessment: " + a["assessment"], "next: " + a["next"]]
+        were in no tool's answer). key: its key result, as its reports and the digest give it (_said_result)."""
+        lines = ["assessment: " + a["assessment"], "next: " + a["next"]] + (["key result: " + key] if key else [])
         told = [s for s in a["series"] if s["results"]]
         shown = told[:6]
         lead = next((s for s in told if s.get("lead")), None)
@@ -3344,6 +3344,24 @@ class LabRuntime:
             if len(more) > 24:
                 lines.append("  … and %d more (column: one column at a time)" % (len(more) - 24))
         return lines
+
+    def _said_result(self, run_id: Optional[str], a: Dict[str, Any],
+                     kept: bool = True) -> Tuple[Dict[str, Any], bool, str]:
+        """_analysis_lines' arguments for an analysis of a run: its next step as the fits kept with it leave it (a run
+        with two fits kept still said 'fit them (fit_run)': Kenji, round 3), and the run's key result as its record
+        gives it (reports.result: the same the reports and the digest give). kept: a is the run's own analysis; else
+        a re-analysis not kept with it, whose own numbers are listed but never its key result (Erik's Rabi asked of
+        counter.signal said 'key result: counter.signal varies non-monotonically', not its π time: round 4)."""
+        from ..reports.result import next_of, of_run
+        try:
+            d = self._run_dir(run_id) if run_id else None
+            res = of_run(d, self.lab, analysis=a if kept else None) if d is not None else None
+            step = res.next if kept or res is None else next_of(d, a)
+        except Exception:   # a run that can't be read now: the analysis as it is
+            res, step = None, ""
+        if res is None:
+            return a, kept, ""
+        return dict(a, next=step or a.get("next", "")), kept, res.key_result()
 
     def analyze(self, run_id: str, column: Optional[str] = None, model: Optional[str] = None,
                 accept: bool = False, by: str = "agent") -> str:
@@ -3393,10 +3411,10 @@ class LabRuntime:
         a = analyze_run(rows, cols["axes"], cols["measures"], meta, force=model,
                         only=column, derive=derive, moved=cols.get("set"),
                         readbacks={} if meta.get("imported") else card_readbacks(self.gate.lab, cols["measures"]))
-        lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(a, kept=False)
-        if accept:
-            lines.append(self._accept_fit(run_id, rec.analysis or {}, a, model, by))
-        return "\n".join(lines)
+        # kept first: the key result said is the run's as it now stands, the one just accepted
+        accepted = self._accept_fit(run_id, rec.analysis or {}, a, model, by) if accept else ""
+        lines = ["%s: %d rows" % (run_id, len(rows))] + self._analysis_lines(*self._said_result(run_id, a, False))
+        return "\n".join(lines + ([accepted] if accepted else []))
 
     def _fit_run_result(self, run_id: str, model: str, column: Optional[str], accept: bool, by: str) -> str:
         """analyze_run with one of fit_run's models (exp_irf, biexp_irf, graphene...), which the automatic analysis
@@ -3450,18 +3468,11 @@ class LabRuntime:
         error and unit, what it warns of as its flags and its warnings, which go beside its numbers where they head a
         report or the digest (collect.results_tables: an accepted exp_irf's tau headed without its warning)."""
         from ..analysis import _fmt_pm, _numeric
-        from ..reports.collect import _param_units, kept_lead
+        from ..reports.collect import kept_lead, kept_numbers
         spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
-        held = set(f.get("held") or [])
         found = []
-        for p, v, e, u in zip(f.get("params") or [], f.get("values") or [], f.get("errors") or [], _param_units(f)):
-            name = str(p) + (" (held)" if p in held else "")
-            found.append({"name": name, "value": _fmt_pm(v, e, u or ""), **_numeric(v, e, u or "")})
-        for d in f.get("derived") or []:
-            if isinstance(d, dict) and d.get("name"):
-                found.append({"name": str(d["name"]), "value": _fmt_pm(d.get("value"), d.get("error"),
-                                                                       d.get("unit") or ""),
-                              **_numeric(d.get("value"), d.get("error"), d.get("unit") or "")})
+        for p, v, e, u, held in kept_numbers(f):   # as its kept table reads them: in µV, never 'uV'
+            found.append({"name": p + (" (held)" if held else ""), "value": _fmt_pm(v, e, u), **_numeric(v, e, u)})
         lead = kept_lead(f)
         found.sort(key=lambda r: r["name"] != lead)   # stable: the parameter it is for first
         try:
@@ -3561,14 +3572,8 @@ class LabRuntime:
             return "not kept: %s" % e
         self.gate.log.write("fit_accepted", by=by, run=run_id, model=stamp["model"],
                             columns=sorted({str(s.get("y")) for s in fresh}))
-        made = []
-        if "scan" in self.report_kinds and self.auto_report != "off":
-            try:
-                made = self.write_scan_report(run_id)
-            except Exception as e:   # the fit is kept whatever happens to the report
-                return "kept as the run's fit; its report was not written again: %s" % e
-        return "kept as the run's fit (in run.h5)%s" % (
-            "; its scan report shows it now (%s)" % ", ".join(made) if made else "")
+        from ..datatools import _report_again   # its record's result, and its scan report where Kelvin keeps them
+        return "kept as the run's fit (in run.h5)%s" % _report_again(self, run_id)
 
     def _preview(self, plan: Plan, rows: List[Dict[str, Any]]) -> List[str]:
         if not rows:
@@ -3987,6 +3992,7 @@ class LabRuntime:
             "flag %s" % flag if flag else "", "tags %s" % tags if tags else "", str(text or "")])
         if refused:
             return refused
+        flag_was = runnotes.flag_of(runnotes.read(d))
         try:
             note = runnotes.add(d, by=by, text=text, flag=flag, tags=tags, corrects=corrects, account=self.user,
                                 ai=self._actor_now())
@@ -3996,7 +4002,15 @@ class LabRuntime:
                             tags=note.get("tags"), text=note.get("text"), corrects=note.get("corrects"))
         self.catalog.synced = 0.0   # find_runs sees it at once
         flag_now = runnotes.flag_of(runnotes.read(d))
-        return "kept on %s: %s%s" % (d.name, runnotes.line(note), "; flagged %s" % flag_now if flag_now else "")
+        again = ""
+        # its flag changes what heads its reports, set or cleared, a correction of the note that set it too: its
+        # record's result and its scan report are written again, never left stale
+        if flag or flag_now != flag_was:
+            from ..datatools import _report_again
+            again = _report_again(self, d.name)
+            self._mark_dirty(d.name)
+        return "kept on %s: %s%s%s" % (d.name, runnotes.line(note), "; flagged %s" % flag_now if flag_now else "",
+                                       again)
 
     def _own_project(self) -> Optional[str]:
         """The project a new sample of this call is filed under: this thread's own work's (a queue item's), else the
@@ -4488,20 +4502,18 @@ class LabRuntime:
         where it stopped). The digest once cited each run by its card's first result, unrounded: 'minimum 9.6908 ±
         0.0032 µV' (Adeyemi), and Kenji's delay scan by its stage's read-back (review 2026-12-22)."""
         from ..reports import numbers
-        from ..reports import kinds as report_kinds_
-        analysis: Dict[str, Any] = {}
-        try:
-            d = self._run_dir(r["run_id"])
-            dg = report_kinds_.digest(d, self.lab)
-            analysis = rundata.load(d, with_rows=False).analysis or {}
-            top = dg.headlines() if dg is not None else []
+        from ..reports.result import of_run
+        res = None
+        try:   # its RunResult, as every report renders it (reports.result)
+            res = of_run(self._run_dir(r["run_id"]), self.lab)
         except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
-            top = []
-        said = str(analysis.get("assessment") or r.get("assessment") or "").split(". ")[0]
-        if top and (top[0][3] >= 0 or not said):
-            value, name, quantity, _ = top[0]
-            return "%s %s, %s" % (value, name, quantity)
-        return numbers.prose(said, [x for s in analysis.get("series") or [] for x in s.get("results") or []])
+            pass
+        said = (res.assessment if res is not None else "") or numbers.prose(str(r.get("assessment") or ""))
+        said = said.split(". ")[0]
+        top = res.heads if res is not None else []
+        if top and (top[0].weight >= 0 or not said):
+            return "%s %s, %s" % (top[0].text, top[0].said, top[0].label)
+        return said
 
     def verify_records(self, since: str = "", runs: str = "") -> str:
         """Verify (integrity.py): the lab's record, chain by chain (this person's record, the lab's instrument log,
@@ -4930,7 +4942,7 @@ class LabRuntime:
             lines[0] = lines[0].replace("imported", "kept run_python's", 1) + "; marked " + COMPUTED
         lines += ["saved in %s" % rec.path] + ["note: " + n for n in table.notes]
         if analysis:
-            lines += self._analysis_lines(analysis)
+            lines += self._analysis_lines(*self._said_result(rec.run_id, analysis))
         elif not table.fits:
             lines.append("fits: none made by themselves (Kelvin's automatic fits are made for its own sweeps); "
                          "fit_run fits the model you choose")
@@ -11119,7 +11131,7 @@ class LabRuntime:
             lines.append("filed under %s without the mounted sample: %s" % (meta.get("project_name") or "General",
                                                                            apart))
         if report.analysis:
-            lines += self._analysis_lines(report.analysis)
+            lines += self._analysis_lines(*self._said_result(report.run_id, report.analysis))
         elif report.rows:
             cols = report.columns
             lines.append("its readings: %d rows of %s%s" % (len(report.rows), ", ".join(
@@ -13320,6 +13332,12 @@ class LabRuntime:
         if dg is None:
             raise KeyError("run %s has not finished" % run_id)
         part = self._collector().run(run_id, self._own_events(d, self.gate.log.events()))
+        try:   # the result its report renders, into the run's record (derived.h5: result) beside its analysis
+            from ..reports.result import keep
+            keep(d, part.result)
+        except Exception as e:   # the report goes on; the record says why it lacks it
+            self.gate.log.write("report_failed", by="kelvin (automatic)", run=run_id,
+                                error="its result was not kept: %s" % str(e)[:200])
         files = {p.name for p in d.iterdir() if p.is_file()} | {"report." + f for f in self._formats(fmt)}
         doc = report_kinds.scan_document(part, dg, files, dg.lab or self.lab.config.name, dg.simulated)
         return self._write_doc(doc, d / "report", fmt)
