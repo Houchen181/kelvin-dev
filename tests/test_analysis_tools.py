@@ -216,7 +216,7 @@ def test_export_run_writes_csv_excel_and_numpy_in_full(rt):
     with np.load(folder / "data.npz", allow_pickle=False) as z:
         assert np.array_equal(z["lockin.X"], table.numbers["lockin.X"])
         assert json.loads(str(z["meta.json"]))["run_id"] == run_id
-    with pytest.raises(datatools.ToolError, match="csv, xlsx or npz"):
+    with pytest.raises(datatools.ToolError, match="csv, xlsx, npz or touchstone"):
         datatools.export_run(rt, run_id, "mat")
 
 

@@ -1574,9 +1574,11 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
         for k, v in held.items():
             if k in model.params and _as_float(v) is not None:
                 formula = re.sub(r"(?<![\w.])%s(?![\w(])" % re.escape(k), "(%r)" % float(v), formula)
-        try:
-            units = model_units(formula, [k for k in model.params if k not in held],
-                                None if "x" in untold else x_unit or None, None if "y" in untold else y_unit or None)
+        xs_unit, ys_unit = None if "x" in untold else x_unit or None, None if "y" in untold else y_unit or None
+        try:   # each parameter's unit as the whole form fixes it (a held one's too), then the free ones' with the held
+            units = model_units(model.formula, model.params, xs_unit, ys_unit)   # put in as their numbers
+            if formula != model.formula:
+                units.update(model_units(formula, [k for k in model.params if k not in held], xs_unit, ys_unit))
         except Exception:   # the fit stands without its units
             units = {}
     out: Dict[str, Any] = {
