@@ -50,7 +50,9 @@ def _number(v: Any) -> Optional[float]:
 
 
 def _text(v: Any) -> str:
-    """A cell: a number in full, an integer as one, nothing for a missing value."""
+    """A cell: a number to 15 significant figures (as a spreadsheet keeps it: every digit a measurement has, never a
+    binary float's last noise, 4991.568707519999: Ngozi, F303; run.h5 keeps every bit), an integer as one, nothing for
+    a missing value."""
     if v is None:
         return ""
     if isinstance(v, bool):
@@ -60,7 +62,7 @@ def _text(v: Any) -> str:
     if isinstance(v, float):
         if not math.isfinite(v):
             return ""
-        return str(int(v)) if v.is_integer() and abs(v) < 1e15 else repr(v)
+        return str(int(v)) if v.is_integer() and abs(v) < 1e15 else "%.15g" % v
     return str(v)
 
 

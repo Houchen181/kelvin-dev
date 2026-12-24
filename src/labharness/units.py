@@ -28,9 +28,11 @@ PREFIX = {"f": -15, "p": -12, "n": -9, "µ": -6, "m": -3, "k": 3, "M": 6, "G": 9
 _PREFIX_OF = {v: k for k, v in PREFIX.items()}
 # G (gauss) and Oe (oersted) take prefixes too: kG, kOe (Ngozi's field in Oe, 0.3.60); so do rad, deg, bar and Torr
 # (2.5 mrad, 12.5 mdeg of a CD spectrum, 5.2 mTorr, 1.5 kbar, as the notebook's number check read them in 0.3.60) and
-# a count rate in cps (25 kcps)
+# a count rate in cps (25 kcps), and counts themselves (kcounts/s, Mcounts: Lucas's count rate, Y076)
 BASES = {"V", "A", "Hz", "W", "s", "Ω", "T", "K", "F", "H", "S", "m", "g", "J", "N", "Pa", "Wb", "eV", "mol", "G",
-         "Oe", "rad", "deg", "bar", "Torr", "cps"}
+         "Oe", "rad", "deg", "bar", "Torr", "cps", "counts"}
+# what is a number of things, no physical unit: a count rate is a frequency, counts/s shown in kHz as in kcounts/s
+_COUNTED = {"counts", "photons"}
 # units that take no prefix but are units all the same: a label ending in one names its axis's unit
 NAMED = {"%", "ppm", "counts", "count", "dB", "dBm", "dBc", "dBV", "dBW", "°", "degree", "degrees", "min", "h", "d",
          "°C", "cm", "photons"}
@@ -178,8 +180,11 @@ def _si(u: Unit) -> Tuple[float, Dict[str, Fraction], bool]:
             f, base = f * _OF[base][0], _OF[base][1]
         elif base == "%" or base == "ppm":
             f, base = (1e-2 if base == "%" else 1e-6), ""
+        elif base in _COUNTED:   # a number of things: counts/s is a rate, 1/s
+            base = ""
         scale *= f ** float(e)
-        for k, v in (_ELECTRIC[base].items() if base in _ELECTRIC else [(base, 1)]):
+        # Hz is 1/s: a count rate in counts/s is shown in kHz (Lucas, F051)
+        for k, v in (_ELECTRIC[base].items() if base in _ELECTRIC else [("s", -1)] if base == "Hz" else [(base, 1)]):
             if k:
                 atoms[k] = atoms.get(k, Fraction(0)) + e * v
     return scale, {k: v for k, v in atoms.items() if v}, h
@@ -281,6 +286,25 @@ def label_unit(label: Any, unit: Any = _ANY) -> Optional[str]:
             return None
 
 
+def label_claims(label: Any) -> Optional[str]:
+    """The unit a label says its axis is in, whatever the values' own: one in brackets set off from its words, as a
+    title writes it ("Pump-probe delay (ps)", "ΔX [µV]", "Signal (uV rms)", "Voltage (mV) [lock-in]"); never a
+    function's argument ("I(V)", "R(T)": a quantity's name). A label that claims a unit its values can't be shown in
+    is never drawn with theirs after it ("Pump-probe delay (ps) (mm)", its caption in mm: Kenji, W034)."""
+    text = str(label or "").rstrip()
+    while True:
+        m = _LABEL_END.search(text)
+        if m is None:
+            return None
+        named = _named_in(m.group(1))
+        if named is not None:
+            before = text[:m.start()]
+            return named if text[m.start()] == "[" or not before or before[-1].isspace() else None
+        text = text[:m.start()].rstrip()
+        if not text.endswith((")", "]")):
+            return None
+
+
 def _takes(unit: Any, named: str) -> bool:
     """Whether values in unit can be drawn under a label in named: converted, or as they are where they have no unit
     of their own (or none Kelvin can tell: the label is the person's word) or the label's is arbitrary."""
@@ -326,6 +350,37 @@ def _figures(v: float, n: int, every: bool) -> str:
         return "%.*g" % (n, v)
     text = "%#.*g" % (n, v)
     return text[:-1] if text.endswith(".") else text
+
+
+def beside(value: float, edge: float, unit: str = "", n: int = 4) -> Tuple[str, str]:
+    """A value and the edge it is held against (a limit, a watch's threshold), each with its unit in one prefix: the
+    value to at least n figures and to those that tell it from the edge, the edge as it holds its digits. "300 mm is
+    outside [0, 300] mm" (300.0007 mm: Kenji, W035) and "20 K is above 20 K" (Tomás, F235) read as false."""
+    from .cards import figures, num, si_parts
+    big = max(abs(value), abs(edge))
+    f, shown = si_parts(big, unit)[1:] if big and math.isfinite(big) else (1.0, unit)
+    a, b = value / f, edge / f
+    tail = " " + shown if shown else ""
+    return num(a, _apart(a, b, n)) + tail, num(b, figures(edge)) + tail
+
+
+def axis_texts(values: Sequence[Any], unit: str = "", n: int = 4, own: bool = False) -> List[str]:
+    """A column's values as labels say them (a row's "vna.power = -50 dBm", a curve's): in the prefix of the largest,
+    to at least n figures and to those that tell each from its neighbours (2.8695 and 2.87 GHz, never 2.87 twice);
+    own: a swept setting's, each with every digit it was set to besides (cards.figures: 2.86817 GHz alone). A value
+    that isn't a number stays as it is."""
+    from .cards import figures, num, si_parts
+    nums = [float(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
+    big = max((abs(v) for v in nums), default=0.0)
+    f, shown = si_parts(big, unit)[1:] if big else (1.0, unit)
+    ordered = sorted(set(nums))
+    k = n
+    for a, b in zip(ordered, ordered[1:]):
+        k = max(k, _apart(a / f, b / f, n))
+    tail = " " + shown if shown else ""
+    return [num(float(v) / f, max(k, figures(float(v)) if own else 0)) + tail
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else str(v)
+            for v in values]
 
 
 def _one_prefix(lo: float, hi: float, unit: str) -> Optional[Tuple[float, str]]:
@@ -877,6 +932,11 @@ def _shape(node: Any, names: set, x_name: str, x_unit: Optional[str], hard: List
         if isinstance(node.op, ast.Pow):
             if b is None and isinstance(node.right, (ast.Constant, ast.UnaryOp)):
                 return _scaled(a, Fraction(_number(node.right)).limit_denominator(12))
+            if a is not None and not a[1] and b is not None and not b[0] and len(b[1]) == 1 and \
+                    isinstance(node.right, ast.Name):   # x**n, n fitted: x's unit to that power, as written (T^n)
+                hard.append(_equal(b, _NOTHING))      # a in a*x**n is in y's unit over it: %/(T^n) (Wei, F358)
+                base = Unit(a[0]).text()
+                return ({"%s^%s" % (base, node.right.id): Fraction(1)}, {}) if base else _NOTHING
             for part in (a, b):
                 if part is not None:
                     hard.append(_equal(part, _NOTHING))

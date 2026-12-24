@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .adapters import only_numbers
 from .instrument import Busy, Garbled, InstrumentLost, SensorError, briefly, leave_alone, patience, unstoppable
+from .units import beside
 
 log = logging.getLogger("kelvin")
 
@@ -182,12 +183,14 @@ class Watch:
     unread_alarm: Optional[str] = None         # the alarm that says it has gone unread too long
 
     def rule(self, unit: str = "") -> str:
-        u = " " + unit if unit else ""
+        """"lockin.R above 1 µV for 5 s": each threshold in its prefix, as every other value is written ("above
+        1e-06 V" beside "15.25 nV": Jordan, F179)."""
+        from .cards import si
         parts = []
         if self.above is not None:
-            parts.append("above %g%s" % (self.above, u))
+            parts.append("above %s" % si(self.above, unit, None))
         if self.below is not None:
-            parts.append("below %g%s" % (self.below, u))
+            parts.append("below %s" % si(self.below, unit, None))
         return "%s %s%s" % (self.key, " or ".join(parts), " for %gs" % self.for_s if self.for_s else "")
 
     def band(self) -> float:
@@ -762,10 +765,15 @@ class Monitor:
         self.notify("alarm", "Alarm: " + a.text, detail)
 
     def _raise_reading(self, w: Watch, value: Any) -> None:
-        which = "above %g" % w.above if w.above is not None and value > w.above else "below %g" % w.below
+        up = w.above is not None and value > w.above
+        edge = w.above if up else w.below
         unit = self.lab.resolve(w.key)[1].unit
-        text = "%s = %s is %s%s%s" % (w.key, self._show(w.key, value), which, " " + unit if unit else "",
-                                     " for %gs" % w.for_s if w.for_s else "")
+        try:   # the reading to the figures that tell it from the threshold: "20 K is above 20 K" (Tomás, F235)
+            shown, edge_text = beside(float(value), float(edge), unit)
+        except (TypeError, ValueError):
+            shown, edge_text = self._show(w.key, value), "%g%s" % (edge, " " + unit if unit else "")
+        text = "%s = %s is %s %s%s" % (w.key, shown, "above" if up else "below", edge_text,
+                                      " for %gs" % w.for_s if w.for_s else "")
         self._raise(w, text)
 
     def _raise(self, w: Watch, text: str) -> None:

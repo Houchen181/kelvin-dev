@@ -71,8 +71,30 @@ class CardError(ValueError):
         super().__init__("%s: %s" % (source, "; ".join(self.errors)))
 
 
-def num(x: float) -> str:
-    return "%.4g" % x
+FLOAT32 = 2.0 ** -24   # a single-precision number's relative rounding: a register's read-back is no finer
+
+
+def figures(x: float, most: int = 10) -> int:
+    """The significant figures a number holds: the fewest that give it back to a single-precision register's
+    precision (3.99925e9: 6; 2.86817e9: 6; a float32's 1.600000024: 2; 0.1 + 0.2: 1). Every one a person set, never
+    the noise of a register or of binary arithmetic (Priya's 3.99925 GHz shown as 3.999 GHz, W026)."""
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or not math.isfinite(x) or x == 0:
+        return 1
+    for n in range(1, most):
+        if abs(float("%.*g" % (n, x)) - x) <= FLOAT32 * abs(x):
+            return n
+    return most
+
+
+def num(x: float, n: Optional[int] = 4) -> str:
+    """A number to n significant figures (None: as many as it holds, figures), never with an exponent where digits
+    read better (13020, not 1.302e+04: Ngozi)."""
+    if n is None:
+        n = figures(x)
+    text = "%.*g" % (n, x)
+    if "e" in text and isinstance(x, (int, float)) and 1e-4 <= abs(x) < 1e6:
+        text = "%.*f" % (max(0, n - 1 - int(math.floor(math.log10(abs(float(text)))))), float(text))
+    return text
 
 
 def _got(value: Any, most: int = 80) -> str:
@@ -144,7 +166,11 @@ _PREFIX_OF = {p: f for f, p in _PREFIXES if p}
 
 
 def si_parts(x: float, unit: str) -> Tuple[float, float, str]:
-    """(value in the shown unit, divisor applied, shown unit): 3.99e9, 'Hz' -> (3.99, 1e9, 'GHz')."""
+    """(value in the shown unit, divisor applied, shown unit): 3.99e9, 'Hz' -> (3.99, 1e9, 'GHz'). A unit as files
+    and people type it is Kelvin's first (mOhm is mΩ, uV µV), so it takes its prefix too (1.302e+04 mOhm: Ngozi)."""
+    if unit and unit not in SI_UNITS:
+        from .units import spelled
+        unit = spelled(unit)
     if x != 0 and unit not in SI_UNITS and len(unit) > 1 and unit[0] in _PREFIX_OF and unit[1:] in SI_UNITS:
         base = _PREFIX_OF[unit[0]]  # an already-prefixed unit such as mW or mm
         v, f, u = si_parts(x * base, unit[1:])
@@ -157,10 +183,11 @@ def si_parts(x: float, unit: str) -> Tuple[float, float, str]:
     return x / factor, factor, prefix + unit
 
 
-def si(x: float, unit: str) -> str:
-    """3.99e9 Hz -> '3.99 GHz', -8.83e-9 V -> '-8.83 nV', -0.0013 mW -> '-1.3 µW'; other units stay plain."""
+def si(x: float, unit: str, n: Optional[int] = 4) -> str:
+    """3.99e9 Hz -> '3.99 GHz', -8.83e-9 V -> '-8.83 nV', -0.0013 mW -> '-1.3 µW'; other units stay plain. n: the
+    significant figures (None: as many as the number holds, as a setting is shown: 3.99925 GHz)."""
     v, _, u = si_parts(x, unit)
-    return num(v) + (" " + u if u else "")
+    return num(v, figures(x) if n is None else n) + (" " + u if u else "")
 
 
 def plain_number(x: Any) -> str:
@@ -342,13 +369,23 @@ class ParamSpec:
         if self.type == "image":
             return "image %s" % (str(value).replace("\\", "/").rsplit("/", 1)[-1] if value else "(none)")
         if self.numeric and isinstance(value, (int, float)):
-            return si(value, self.unit)
+            # a setting (one Kelvin can set) holds the digits it was set to, read back or not: 3.99925 GHz, never
+            # 3.999 GHz beside a 750 kHz line (Priya, W026), 2.86817 GHz on a card (Erik); a register's noise never
+            # (figures: 1.600000024 K is 1.6 K). A reading's last digits are its noise: four
+            return si(value, self.unit, None if self.set_cmd is not None else 4)
         return str(value) + (" " + self.unit if self.unit and self.numeric else "")
 
+    def show_reading(self, value: Any) -> str:
+        """A value read from the instrument as a reading (a set point's read-back where it got to, a drive's own
+        reading): four figures, whatever kind of parameter shows it; its last digits are noise (10.000546 K)."""
+        if self.numeric and isinstance(value, (int, float)) and not isinstance(value, bool):
+            return si(value, self.unit)
+        return self.show(value)
+
     def show_set(self, value: Any) -> str:
-        """A value as a plan set it: its number to ten figures, never show's four (mw.frequency 2.86994 GHz said as
-        2.87 GHz: Erik, 2026-12-22). Only for a plan's own numbers: what an instrument reads back keeps show's four,
-        its last digits its own (a float32 register's 1.600000024 K is 1.6 K)."""
+        """A value as a plan set it: its number to ten figures (mw.frequency 2.86994 GHz said as 2.87 GHz: Erik,
+        2026-12-22), the plan's own number even where it is a register's noise. What an instrument reads back is
+        show's: a setting's digits as it holds them (figures), a reading's four."""
         if self.numeric and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
             v, _, unit = si_parts(value, self.unit)
             return "%.10g" % v + (" " + unit if unit else "")

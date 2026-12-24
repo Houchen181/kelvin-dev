@@ -30,6 +30,7 @@ from .labconfig import Allowed
 from .monitor import Approach, rate_per_s, switch_words
 from .plans import MAX_POINTS, Axis, Plan, PlanError, Stabilize, Step, load_plan
 from .timing import Took, away as away_from_safe, settings_of, steps as timing_steps
+from .units import beside
 
 # An instrument that passed its health check is checked again only after this long (or after a run on it fails):
 # checked before it is used, as at the bench, not before every scan of a series or a queue.
@@ -172,10 +173,11 @@ def rehearse_watches(engine: "RunEngine") -> None:
             if now - since.setdefault(i, last[0]) < (w.get("for") or 0.0):
                 continue
             spec = lab.resolve(w["read"])[1]
-            edge = "above %s" % spec.show(w["above"]) if w.get("above") is not None and value > w["above"] else \
-                "below %s" % spec.show(w["below"])
-            gate.request_abort("a watch (%s = %s is %s, as the lab's watch would on the real run)"
-                               % (w["read"], spec.show(value), edge))
+            up = w.get("above") is not None and value > w["above"]
+            # the reading to the figures that tell it from the threshold: "20 K is above 20 K" (Tomás, F235)
+            shown, edge = beside(float(value), float(w["above"] if up else w["below"]), spec.unit)
+            gate.request_abort("a watch (%s = %s is %s %s, as the lab's watch would on the real run)"
+                               % (w["read"], shown, "above" if up else "below", edge))
             fired[0] = gate.stop_generation
             for instr, param, _ in w["then"]:
                 gate.cut(instr, param, "dry-run")
@@ -476,12 +478,19 @@ class RunEngine:
                 return self.lab.resolve(key)[1].unit
             except KeyError:
                 return ""
+        def variable_unit(a: Axis) -> str:
+            """A plan variable's unit: its own, else the unit of a setting it is set straight onto (sets: {vna.power:
+            P}: P in dBm; its legends, tables and listings said 'P = -70': Priya, F311)."""
+            if a.unit:
+                return a.unit
+            onto = {unit(c.key) for c in plan.sets if str(c.text).strip() == a.key}
+            return onto.pop() if len(onto) == 1 else ""
         axes = []
         for a in plan.axes:
             key = (self.followed(a) or a.key) if a.kind == "ramp" else a.key
-            axes.append({"key": key, "unit": "s" if a.kind == "time" else "" if a.kind == "repeat" else a.unit
-                         if a.kind == "variable" else techniques.axis_unit(self.lab, a) if a.kind == "technique"
-                         else unit(key), "kind": a.kind})
+            axes.append({"key": key, "unit": "s" if a.kind == "time" else "" if a.kind == "repeat" else
+                         variable_unit(a) if a.kind == "variable" else techniques.axis_unit(self.lab, a)
+                         if a.kind == "technique" else unit(key), "kind": a.kind})
         ramped = {c["key"] for c in axes if c["kind"] == "ramp"}
 
         def measured(instr: str, param: str) -> Dict[str, str]:
@@ -594,6 +603,11 @@ class RunEngine:
                 else:
                     del errors[before:]
                     item.values = [check_value(inst, spec, v, where) for v in item.values]
+                    lim = inst.limits(spec.name) if numbers is not None else None
+                    if len(errors) > before + 1 and lim:   # the first value outside, and how far they go (Kenji's
+                        far = max(numbers, key=lambda v: max(lim[0] - v, v - lim[1]))   # 300.0007 mm; 312.3 mm)
+                        errors[before] += "; %d of its values are outside them, the furthest %s" % (
+                            len(errors) - before, spec.show(far))
                 del errors[before + 1:]
             return spec
 
@@ -1964,7 +1978,8 @@ class RunEngine:
                     if there is None and axis.stall and stuck >= axis.stall:
                         switch = switch_words(inst, spec)   # a heater range too low, not a stuck instrument
                         raise _Abort("%s has not got closer to %s for %s (it reads %s%s)%s" % (
-                            followed, spec.show(leg.to), _dur(stuck), spec.show(value) if _num(value) else repr(value),
+                            followed, spec.show(leg.to), _dur(stuck), spec.show_reading(value) if _num(value) else
+                            repr(value),
                             "; " + switch if switch else "", "" if switch else ": the instrument may be stuck"))
                     due = max(due + axis.every, clock.now())
                     while True:   # a leg toward safe reads the run's other guards meanwhile, as a settle does

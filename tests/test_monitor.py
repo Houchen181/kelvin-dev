@@ -83,7 +83,7 @@ def test_watch_rules(lab, make_gate):
     with pytest.raises(ValueError, match="smaller"):
         monitor.add(Watch("tc.T_sample", above=1, below=2))
     w = monitor.add(Watch("smu.I", above=1e-6, below=-1e-6))
-    assert monitor.list()[0]["rule"] == "smu.I above 1e-06 A or below -1e-06 A"
+    assert monitor.list()[0]["rule"] == "smu.I above 1 µA or below -1 µA"
     monitor.remove(w.id, "agent")
     lab_watch = monitor.add(Watch("tc.T_sample", above=20, source="lab"))
     for who in ("agent", "person"):
@@ -158,7 +158,7 @@ def test_people_and_kelvin_add_notify_only_watches(runtime):
         runtime.add_watch("smu.nothing", above=1)
     with pytest.raises(ValueError, match="numeric reading"):
         runtime.add_watch("laser.emission", above=0)
-    assert "smu.I above 1e-07 A" in runtime.watches_text() and "[lab, ok]" in runtime.watches_text()
+    assert "smu.I above 100 nA" in runtime.watches_text() and "[lab, ok]" in runtime.watches_text()
     runtime.remove_watch(view["id"], source="agent")
     assert len(runtime.monitor.list()) == 1
     assert "person: added watch" in runtime.events(5) and "Kelvin's AI: removed watch" in runtime.events(5)
