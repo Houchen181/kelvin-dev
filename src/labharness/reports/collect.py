@@ -933,6 +933,14 @@ def kept_numbers(f: Dict[str, Any]) -> List[Tuple[str, Any, Any, str, bool]]:
     return out
 
 
+def given_rows(f: Dict[str, Any]) -> List[List[str]]:
+    """The values a kept fit was given, never fitted (fitting.Model.knowns: a transmission resonator's line_dB, the
+    power and attenuation of its photon number), each marked given: [name, value]. Reports, accepted results and the
+    catalog showed Qi and n without what they rest on (0.3.62's review)."""
+    return [[str(g.get("name")), _fit_value(g.get("value"), None, str(g.get("unit") or "")) + " (given)"]
+            for g in f.get("given") or [] if isinstance(g, dict) and g.get("name")]
+
+
 def kept_table(f: Dict[str, Any]) -> Table:
     """A kept fit's values with their errors, what it warns of right under them, how good it is and its points (the
     headline's choosers read its lead and warnings: chart.weighed)."""
@@ -945,11 +953,13 @@ def kept_table(f: Dict[str, Any]) -> Table:
     title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
     rows = [["failed", failed]] if failed else []
     kept: List[Optional[Tuple[float, Optional[float], str]]] = [None] * len(rows)
-    for p, v, e, u, held in kept_numbers(f):
+    for p, v, e, u, held in kept_numbers(f):   # its parameters, then what it derived
         rows.append([p, _fit_value(v, e, u) + (" (held)" if held else "")])
         kept.append(_kept_number(v, e, u))
+    rows += given_rows(f)   # what its results rest on (a calibration, an attenuation), as fit_text shows it
     warns = [str(w) for w in f.get("warnings") or [] if w]
     rows += [["warning", w] for w in warns]   # beside the numbers it questions, never only in the chat
+    rows += [["note", str(n)] for n in f.get("notes") or [] if n]   # what a photon number assumes
     if good:
         rows.append(list(good))
     window = ["where %s" % spec["where"]] if spec.get("where") else []

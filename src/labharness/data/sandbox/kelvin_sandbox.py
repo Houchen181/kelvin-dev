@@ -4,8 +4,9 @@ Python on runs' data, in a scratch folder.
 argv: this file, then the job (JSON): code (the code's file), scratch (its folder), runs ({run id: {folder, h5 or npz}}),
 path (Kelvin's import path), result (where to say how it went).
 
-Before the code runs, this loads what it may use (NumPy, h5py; SciPy, lmfit, Matplotlib if installed; Kelvin's own
-plotting), makes h5py open files outside the scratch folder read-only, and adds an audit hook (PEP 578) that refuses
+Before the code runs, this loads what it may use (NumPy, h5py, SciPy and its fitting, signal and statistics parts:
+loaded here, so code imports them under the hook; lmfit and Matplotlib if installed; Kelvin's own plotting), makes
+h5py open files outside the scratch folder read-only, and adds an audit hook (PEP 578) that refuses
 writing outside the scratch folder, reading outside it, the runs and Python's own files, the network, programs,
 native libraries, the registry and instrument packages. sandbox.py says what that does and doesn't stop.
 

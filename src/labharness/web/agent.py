@@ -745,7 +745,7 @@ ANALYZE = {
                     "model": {"type": "string", "description": "One of Kelvin's (%s) or an expression in x, e.g. "
                                                                "'a*exp(-x/tau) + c'" % ", ".join(
                                                                    m for m in workbench.fitting.MODELS
-                                                                   if m != "resonator")},
+                                                                   if m not in workbench.fitting.S21_MODELS)},
                     "lo": _NUMBER, "hi": _NUMBER,
                     "start": {"type": "object", "additionalProperties": _NUMBER, "description": "Starting values"},
                     "fix": {"type": "object", "additionalProperties": _NUMBER, "description": "Values held"}}}}},

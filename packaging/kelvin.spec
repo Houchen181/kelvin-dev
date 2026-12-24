@@ -25,6 +25,8 @@ PACKAGES = [
     ("google.genai", "google-genai", ()),
     ("yaml", "PyYAML", ()),
     ("h5py", "h5py", ()),                          # each run's data file, run.h5 (rundata.py)
+    ("scipy", "scipy", ()),                        # run_python's code (sandbox.py): curve_fit and the rest
+    #   (its tests are left out by the loop's filter; lmfit and matplotlib stay out: used only when installed)
     ("pyvisa", "PyVISA", ()),                      # real instruments
     ("pyvisa_py", "PyVISA-py", ()),                # loaded by name when no vendor VISA is installed
     ("serial", "pyserial", ()),
@@ -99,7 +101,7 @@ a = Analysis(
     excludes=["tkinter", "pytest", "PyInstaller",
               # makers' instrument libraries, whatever this computer has installed: Kelvin installs them on demand
               "seabreeze", "pypylon", "pylablib", "nidaqmx", "zhinst", "MultiPyVu", "qick", "Pyro4",
-              "pulsestreamer", "spinapi", "TimeTagger", "Swabian", "scipy", "pandas",
+              "pulsestreamer", "spinapi", "TimeTagger", "Swabian", "pandas",
               # the hub draws PDF pages for Kelvins (hub/pdfdraw.py): the app itself never does
               "pypdfium2", "pypdfium2_raw"],
     noarchive=False,

@@ -1,15 +1,18 @@
 """Fits: a model fitted to data, with weights, a window and parameters held fixed; its chi-squared, covariance and
 residuals kept with the run (run.h5: /fits/<name>).
 
-A model is one of Kelvin's (MODELS: peaks, decays, oscillations, a resonator's notch with its cable delay, decays
-convolved with the instrument response, graphene's R(n), Hall density and mobility, Hc2 after Ginzburg-Landau and
+A model is one of Kelvin's (MODELS: peaks, decays, oscillations, a resonator's S21 as a notch or in transmission
+with its cable delay (S21_MODELS) and its loss against photon number (tls), decays convolved with the instrument
+response, a signal saturating with power, graphene's R(n), Hall density and mobility, Hc2 after Ginzburg-Landau and
 WHH) or the person's own expression in x, e.g. "a*exp(-x/tau) + c": every name in it that isn't x, a column of the
-run, a function or a named constant (expr.py) is a parameter.
+run, a function or a named constant (expr.py) is a parameter. A model's knowns are values the person gives with fix
+that are never fitted, only used for what follows (a transmission resonator's line transmission for Qi and Qc; the
+power and attenuation for a photon number); without them the fit says what it lacks, never guesses them.
 
-NumPy only (the app brings no SciPy): weighted Levenberg-Marquardt with bounds and a numerical Jacobian. Errors are
-one standard error from the covariance at the minimum: scaled by the reduced chi-squared when the points carry no sigma
-of their own (their scatter sets the errors), taken as they are when they do (then the reduced chi-squared says
-whether those sigma were right).
+NumPy only (fits need no SciPy, which run_python has): weighted Levenberg-Marquardt with bounds and a numerical
+Jacobian. Errors are one standard error from the covariance at the minimum: scaled by the reduced chi-squared when the
+points carry no sigma of their own (their scatter sets the errors), taken as they are when they do (then the reduced
+chi-squared says whether those sigma were right).
 
 A fit says when it found nothing: its chi-squared is compared with a flat line's (an F test, times the places a peak
 or a frequency could have been), and below SIGNIFICANT it is "not significant" (a Rabi "π time" of 29.77 ± 0.36 ns
@@ -279,6 +282,11 @@ class Model:
     columns: Tuple[str, ...] = ()                            # run columns an expression model reads
     sizes: Optional[Callable[[Any, Any], Dict[str, float]]] = None   # how much each parameter matters, for steps
     must: Tuple[str, ...] = ()                               # what the fit is for: not determined, it failed
+    # values a person gives with fix that are never parameters, only for what follows from the fit ({name: (unit,
+    # what it is)}: a transmission resonator's line transmission, the power and attenuation for a photon number)
+    knowns: Dict[str, Tuple[str, str]] = field(default_factory=dict)
+    # what the fitted values and the knowns given say beyond the numbers: (warnings, notes), e.g. what Qi needs
+    says: Optional[Callable[[Dict[str, float], Dict[str, float], str], Tuple[List[str], List[str]]]] = None
 
 
 def _median(np: Any, a: Any) -> float:
@@ -777,9 +785,10 @@ def _circle(np: Any, z: Any) -> Tuple[complex, float, float]:
     return complex(xc, yc), r, float(np.sqrt(np.mean((np.abs(z - complex(xc, yc)) - r) ** 2)))
 
 
-def _notch_guess(f: Any, z: Any) -> Dict[str, float]:
-    """Probst's circle fit: the cable delay that puts the data on a circle, the circle, the phase around its center
-    (fr, Ql), then the off-resonant point (a, alpha) and the circle's size and tilt (|Qc|, phi)."""
+def _circle_phase(f: Any, z: Any) -> Tuple[float, complex, float, float, float, float]:
+    """Probst's circle fit's first steps, for a notch and a transmission resonator alike: the cable delay that puts
+    the data on a circle, the circle (its center and radius, the delay taken out), and the phase around its center
+    (its value far below fr, fr, Ql): (tau, center, radius, theta0, fr, Ql)."""
     np = _np()
     n = f.size
     edge = max(3, n // 10)
@@ -814,7 +823,14 @@ def _notch_guess(f: Any, z: Any) -> Dict[str, float]:
         p = least_squares(phase, p, scale=[1.0, fwhm, p[2]], max_iter=100).p
     except FitError:
         pass
-    theta0, fr, ql = float(p[0]), float(p[1]), abs(float(p[2]))
+    return tau, zc, r, float(p[0]), float(p[1]), abs(float(p[2]))
+
+
+def _notch_guess(f: Any, z: Any) -> Dict[str, float]:
+    """Probst's circle fit: the circle and the phase around it (_circle_phase), then the off-resonant point (a,
+    alpha) and the circle's size and tilt (|Qc|, phi)."""
+    np = _np()
+    tau, zc, r, theta0, fr, ql = _circle_phase(f, z)
     off = zc + r * np.exp(1j * (theta0 + math.pi))
     a = abs(off)
     alpha = float(np.angle(off * np.exp(-2j * math.pi * fr * tau)))   # the environment's phase at fr
@@ -824,12 +840,65 @@ def _notch_guess(f: Any, z: Any) -> Dict[str, float]:
     return {"fr": fr, "Ql": ql, "Qc": qc, "phi": phi, "a": a, "alpha": alpha, "tau": tau}
 
 
+HBAR = 1.054571817e-34
+KB = 1.380649e-23
+H_PLANCK = 6.62607015e-34
+# a resonance's x in a frequency's unit, never one guessed: x without a unit gives no photon number (GHz values taken
+# as Hz gave 1.3e21 photons, 0.3.62's review)
+HERTZ = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6, "GHz": 1e9}
+# the photon number's name, in characters every figure's font and report's PDF show ("photon number ⟨n⟩" read
+# "photon number ?n?" in both), and its assumptions, said with every fit that gives one
+PHOTONS = "photon number n"
+PHOTON_ASSUMES = ("the photon number is n = Ql²·P_in/(π·h·Qc·fr²), the mean number on resonance, with P_in = "
+                  "power_dBm - attenuation_dB at the resonator's input (its error leaves out the attenuation's) and "
+                  "Qc the coupling Q (a transmission resonator's two ports coupled alike)")
+DRIVE_KNOWNS = {"power_dBm": ("dBm", "the source power driving the resonator"),
+                "attenuation_dB": ("dB", "the attenuation between the source and the resonator's input")}
+
+
+def photon_number(power_dbm: float, attenuation_db: float, fr_hz: float, ql: float, qc: float) -> float:
+    """The mean number of photons in a resonator driven on resonance (PHOTON_ASSUMES): the power at its input in W
+    from the source's dBm less the line's attenuation; Qc is the coupling Q (for a transmission resonator, both ports'
+    together, each coupled alike: a drive through one of two equal ports sees half the coupling, as a notch's line
+    does), so one formula serves both."""
+    p_in = 10 ** ((power_dbm - attenuation_db - 30.0) / 10.0)
+    w0 = 2 * math.pi * fr_hz
+    return 2 * ql * ql * p_in / (qc * HBAR * w0 * w0)
+
+
+def _photons(v: Dict[str, float], xu: str, qc: float) -> List[Tuple[str, float, str]]:
+    """The photon number as a derived value, when the power and attenuation are known and x is in a frequency's unit."""
+    if "power_dBm" not in v or "attenuation_dB" not in v or xu not in HERTZ or not qc > 0:
+        return []
+    return [(PHOTONS, photon_number(v["power_dBm"], v["attenuation_dB"], v["fr"] * HERTZ[xu], v["Ql"], qc), "")]
+
+
+def _drive_says(v: Dict[str, float], knowns: Dict[str, float], xu: str, qc_known: bool) -> Tuple[List[str], List[str]]:
+    """What a resonator fit says of its photon number: its assumptions when it gives one, what it lacks when the power
+    is known but not the rest."""
+    if "power_dBm" not in knowns:
+        return [], []
+    if "attenuation_dB" not in knowns:
+        return [], ["no photon number: the attenuation between the source and the resonator is not known (record it "
+                    "in the device's measurement chain, excitation {source: <the power setting>, attenuation_dB: ...}, "
+                    "or give fix: {attenuation_dB: ...})"]
+    if xu not in HERTZ:
+        return [], ["no photon number: x is in %s, not a frequency's unit, so fr in Hz can't be told (give x_unit: "
+                    "Hz, kHz, MHz or GHz, the unit its values are in)" % ("no unit" if not xu else xu)]
+    return [], [PHOTON_ASSUMES] if qc_known else []
+
+
 def _notch_derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
     inv_qi = 1 / v["Ql"] - math.cos(v["phi"]) / v["Qc"]
+    qc = v["Qc"] / math.cos(v["phi"]) if math.cos(v["phi"]) else math.inf
     out = [("Qi (internal)", 1 / inv_qi if inv_qi > 0 else math.inf, ""),
-           ("Qc (coupling, |Qc|/cos phi)", v["Qc"] / math.cos(v["phi"]) if math.cos(v["phi"]) else math.inf, ""),
-           ("linewidth fr/Ql", v["fr"] / v["Ql"], "Hz")]
-    return out
+           ("Qc (coupling, |Qc|/cos phi)", qc, ""),
+           ("linewidth fr/Ql", v["fr"] / v["Ql"], xu)]   # in fr's own unit: none where x has none
+    return out + _photons(v, xu, qc if math.isfinite(qc) else 0.0)
+
+
+def _notch_says(v: Dict[str, float], knowns: Dict[str, float], xu: str) -> Tuple[List[str], List[str]]:
+    return _drive_says(v, knowns, xu, True)
 
 
 def _resonator() -> Model:
@@ -838,14 +907,13 @@ def _resonator() -> Model:
     return Model("resonator", ("fr", "Ql", "Qc", "phi", "a", "alpha", "tau"), f,
                  "a·exp(i(alpha - 2π f tau))·[1 - (Ql/|Qc|)·exp(i phi)/(1 + 2i Ql (f/fr - 1))]",
                  lambda x, y: _notch_guess(x, y),
-                 lambda xu, yu: {"fr": xu or "Hz", "Ql": "", "Qc": "", "phi": "rad", "a": "", "alpha": "rad",
-                                 "tau": "s"},
+                 lambda xu, yu: {"fr": xu, "Ql": "", "Qc": "", "phi": "rad", "a": "", "alpha": "rad", "tau": "s"},
                  "a notch-type resonator's complex S21 with the cable delay (circle fit, Probst et al. 2015): give "
                  "the phase with phase (a column or trace in deg or rad); with the magnitude alone, the delay and "
                  "alpha drop out",
                  lower={"Ql": 0.0, "Qc": 0.0, "a": 0.0}, derived=_notch_derived, complex=True, must=("fr", "Ql"),
                  sizes=lambda f, z: {"tau": 0.01 / (2 * math.pi * (float(_np().ptp(f)) or 1.0)), "phi": 0.01,
-                                     "alpha": 0.01})
+                                     "alpha": 0.01}, knowns=dict(DRIVE_KNOWNS), says=_notch_says)
 
 
 def _resonator_magnitude() -> Model:
@@ -866,7 +934,214 @@ def _resonator_magnitude() -> Model:
     return Model("resonator", ("fr", "Ql", "Qc", "phi", "a"), f, "|S21| = " + m.formula.replace("·exp(i(alpha - 2π f "
                  "tau))", ""), guess, m.units, "a notch-type resonator from its |S21| alone (no phase given)",
                  lower={"Ql": 0.0, "Qc": 0.0, "a": 0.0}, derived=_notch_derived, sizes=lambda f, z: {"phi": 0.01},
-                 must=("fr", "Ql"))
+                 must=("fr", "Ql"), knowns=dict(DRIVE_KNOWNS), says=_notch_says)
+
+# ------------------------------------------------------------------ a transmission (inline) resonator
+
+
+def _inline(np: Any, f: Any, p: Dict[str, Any]) -> Any:
+    """S21 of a transmission resonator between two ports: the peak's height A (the line's own transmission times
+    Ql/Qc, which one trace can't tell apart), the environment's phase alpha at fr and the cable delay tau, then the
+    resonance (fr, loaded Ql)."""
+    env = p["A"] * np.exp(1j * (p["alpha"] - 2 * math.pi * (f - p["fr"]) * p["tau"]))
+    return env / (1 + 2j * p["Ql"] * (f / p["fr"] - 1))
+
+
+LINE_KNOWN = {"line_dB": ("dB", "the line's own |S21| without the resonator (a thru calibration, or the resonator "
+                                "tuned away)")}
+
+
+def _inline_derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
+    """Qi and Qc from the peak's height on the line's own transmission (Göppl et al., J. Appl. Phys. 104, 113904
+    (2008)): |S21(fr)| = Ql/Qc once the line's is taken out, so Qc = Ql/|S21(fr)| and Qi = Ql/(1 - |S21(fr)|); then the
+    photon number. Nothing without line_dB: never a guessed calibration."""
+    if "line_dB" not in v:
+        return []
+    t = abs(v["A"]) / 10 ** (v["line_dB"] / 20)   # the transmission at resonance, the line's taken out
+    qc = v["Ql"] / t if t > 0 else math.inf
+    out = [("Qi (internal)", v["Ql"] / (1 - t) if t < 1 else math.inf, ""), ("Qc (coupling, both ports)", qc, ""),
+           ("insertion loss at resonance", -20 * math.log10(t) if t > 0 else math.inf, "dB"),
+           ("linewidth fr/Ql", v["fr"] / v["Ql"], xu)]
+    return out + _photons(v, xu, qc if math.isfinite(qc) else 0.0)
+
+
+def _inline_says(v: Dict[str, float], knowns: Dict[str, float], xu: str) -> Tuple[List[str], List[str]]:
+    if "line_dB" not in knowns:
+        return [], ["Ql only: the peak's height is Ql/Qc times the line's own transmission, which one trace can't "
+                    "tell apart, so Qi, Qc and the photon number need the line's |S21| without the resonator: give "
+                    "fix: {line_dB: ...} (from a thru calibration, or the resonator tuned away)"]
+    warn, notes = _drive_says(v, knowns, xu, True)
+    if abs(v.get("A", 0.0)) >= 10 ** (knowns["line_dB"] / 20):
+        warn.insert(0, "the peak (%.3g dB) is at or above the line's own transmission (line_dB %.3g dB): no Qi; check "
+                       "the calibration" % (20 * math.log10(max(abs(v["A"]), 1e-300)), knowns["line_dB"]))
+    return warn, notes
+
+
+def _inline_guess(f: Any, z: Any) -> Dict[str, float]:
+    """The circle through the origin a transmission resonator draws (the delay taken out, _circle_phase): its
+    resonance point, opposite the origin, gives A and alpha."""
+    np = _np()
+    tau, zc, r, _, fr, ql = _circle_phase(f, z)
+    alpha = math.remainder(float(np.angle(zc)) - 2 * math.pi * fr * tau, 2 * math.pi)   # within ±π, not -1532 rad
+    return {"fr": fr, "Ql": ql, "A": abs(zc) + r, "alpha": alpha, "tau": tau}
+
+
+def _inline_units(xu: str, yu: str) -> Dict[str, str]:
+    return {"fr": xu, "Ql": "", "A": "", "alpha": "rad", "tau": "s"}   # fr in x's own unit, none guessed
+
+
+def _transmission_resonator() -> Model:
+    def f(x: Any, p: Dict[str, Any]) -> Any:
+        return _inline(_np(), x, p)
+    return Model("transmission_resonator", ("fr", "Ql", "A", "alpha", "tau"), f,
+                 "A·exp(i(alpha - 2π (f - fr) tau)) / (1 + 2i Ql (f/fr - 1))", _inline_guess, _inline_units,
+                 "a transmission (inline) resonator's complex S21, a peak, with the cable delay: give the phase with "
+                 "phase; Qi and Qc need the line's own transmission (fix line_dB), the photon number the power and "
+                 "attenuation too", lower={"Ql": 0.0, "A": 0.0}, derived=_inline_derived, complex=True,
+                 must=("Ql", "fr"), sizes=lambda f, z: {"tau": 0.01 / (2 * math.pi * (float(_np().ptp(f)) or 1.0)),
+                                                        "alpha": 0.01},
+                 knowns=dict(LINE_KNOWN, **DRIVE_KNOWNS), says=_inline_says)
+
+
+def _transmission_magnitude() -> Model:
+    """The transmission resonator from |S21| alone (linear, not dB): a Lorentzian in power, |S21|² ∝ 1/(1 + (2Ql
+    (f/fr - 1))²), so its FWHM in power is fr/Ql."""
+    def f(x: Any, p: Dict[str, Any]) -> Any:
+        return _np().abs(_inline(_np(), x, dict(p, alpha=0.0, tau=0.0)))
+
+    def guess(x: Any, y: Any) -> Dict[str, float]:
+        np = _np()
+        _, _, c, w, k = _peak(np, x, y * y)
+        return {"fr": c, "Ql": c / max(w, 1e-300), "A": float(abs(y[k]))}
+    return Model("transmission_resonator", ("fr", "Ql", "A"), f, "|S21| = A / |1 + 2i Ql (f/fr - 1)|", guess,
+                 _inline_units, "a transmission (inline) resonator from its |S21| alone (no phase given)",
+                 lower={"Ql": 0.0, "A": 0.0}, derived=_inline_derived, must=("Ql", "fr"),
+                 knowns=dict(LINE_KNOWN, **DRIVE_KNOWNS), says=_inline_says)
+
+
+# a resonator's S21: (the model with its phase, the model on |S21| alone), the one place every caller picks it from
+S21_MODELS: Dict[str, Tuple[Callable[[], Model], Callable[[], Model]]] = {
+    "resonator": (_resonator, _resonator_magnitude),
+    "transmission_resonator": (_transmission_resonator, _transmission_magnitude)}
+
+
+def s21_model(key: str, phase: bool) -> Model:
+    """A resonator's model on its complex S21 (phase given) or on |S21| alone."""
+    return S21_MODELS[key][0 if phase else 1]()
+
+
+def peak_or_dip(magnitude: Any, x: Any = None) -> int:
+    """Whether a resonance in |S21| (linear) is a peak (1), a dip (-1) or neither beyond the noise (0): its largest
+    excursion, in dB (its log), from the line's own level, a straight line in dB through both ends' points (a cable's
+    loss tilts it: from the median of both ends, a 1.6 dB notch on a 4 dB tilt read as a peak, 0.3.62's review),
+    against five times the point-to-point noise. x: the points' frequencies, in whatever order (else as given)."""
+    np = _np()
+    y = np.asarray(magnitude, dtype=float).ravel()
+    f = np.arange(y.size, dtype=float) if x is None else np.asarray(x, dtype=float).ravel()
+    ok = np.isfinite(y) & np.isfinite(f) & (y > 0)
+    y, f = y[ok], f[ok]
+    if y.size < 5:
+        return 0
+    order = np.argsort(f, kind="stable")
+    y, f = np.log(y[order]), f[order] - float(np.mean(f))   # centred: a line's fit near 4e9 Hz loses no digits
+    edge = max(2, y.size // 10)
+    ends = np.r_[0:edge, y.size - edge:y.size]
+    slope, level = np.polyfit(f[ends], y[ends], 1) if float(np.ptp(f[ends])) > 0 else (0.0, float(np.median(y)))
+    r = y - (slope * f + level)
+    up, down = float(r.max()), -float(r.min())
+    noise = 1.4826 * float(np.median(np.abs(np.diff(r) - np.median(np.diff(r))))) / math.sqrt(2)
+    if max(up, down) <= 5 * noise:
+        return 0
+    return 1 if up > down else -1
+
+
+def s21_mismatch(key: str, magnitude: Any, x: Any = None) -> Optional[str]:
+    """Why a resonator's model can't describe its trace, or None: a notch is a dip in S21 (a resonator beside the
+    line), a transmission resonator a peak. The notch fitted a transmission peak's complex S21 with R² 0.9998 (a tiny
+    background, phi past π/2) and gave "Qi = 2 ± 4848"; its numbers mean nothing there, whatever its R²."""
+    shape = peak_or_dip(magnitude, x)
+    if key == "resonator" and shape > 0:
+        return "the trace rises at its resonance, a transmission peak, which the notch model (a dip: a resonator " \
+               "beside the line) doesn't describe: fit transmission_resonator (Ql; Qi and Qc with fix line_dB)"
+    if key == "transmission_resonator" and shape < 0:
+        return "the trace dips at its resonance, a resonator beside the line, which the transmission model (a " \
+               "peak) doesn't describe: fit resonator (the notch model: Ql, Qi and Qc)"
+    return None
+
+# ------------------------------------------------------------------ a resonator's loss against its photon number
+
+
+def _tls() -> Model:
+    def f(x: Any, p: Dict[str, Any]) -> Any:
+        np = _np()
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            loss = p["Fd"] / (1 + np.abs(x) / p["n_c"]) ** p["beta"] + 1 / p["Q_other"]
+            return 1 / loss
+
+    def guess(x: Any, y: Any) -> Dict[str, float]:
+        np = _np()
+        order = np.argsort(x)
+        xs, ys = np.abs(x[order]), np.abs(y[order])
+        k = max(1, xs.size // 5)
+        lo, hi = _median(np, ys[:k]), _median(np, ys[-k:])
+        q_other = hi * 1.5 if hi > lo else 2 * max(hi, 1.0)
+        fd = max(1 / max(lo, 1e-300) - 1 / q_other, 1e-3 / q_other)
+        tls = 1 / np.maximum(ys, 1e-300) - 1 / q_other
+        below = np.flatnonzero(tls < fd / 2)
+        nc = float(xs[below[0]]) if below.size and xs[below[0]] > 0 else float(np.median(xs[xs > 0])) if \
+            np.any(xs > 0) else 1.0
+        return {"Fd": fd, "n_c": nc, "beta": 0.5, "Q_other": q_other}
+
+    def derived(v: Dict[str, float], xu: str, yu: str) -> List[Tuple[str, float, str]]:
+        out = [("Qi at low power (n → 0)", 1 / (v["Fd"] + 1 / v["Q_other"]), yu)]
+        if v.get("fr") and v.get("T"):
+            out.append(("F·δ⁰_TLS (tanh(h·fr/2kB·T) taken out)",
+                        v["Fd"] / math.tanh(H_PLANCK * v["fr"] / (2 * KB * v["T"])), ""))
+        return out
+
+    def says(v: Dict[str, float], knowns: Dict[str, float], xu: str) -> Tuple[List[str], List[str]]:
+        lacks = [k for k in ("fr", "T") if not knowns.get(k)]   # fit_run's each_row gives fr from the rows' fits
+        if not lacks:
+            return [], []
+        return [], ["Fd is F·δ⁰_TLS·tanh(h·fr/2kB·T): give fix: {%s} (%s) for F·δ⁰_TLS itself" % (
+            ", ".join("%s: ..." % k for k in lacks), ", ".join("Hz" if k == "fr" else "K" for k in lacks))]
+    return Model("tls", ("Fd", "n_c", "beta", "Q_other"), f, "1 / (Fd / (1 + x/n_c)^beta + 1/Q_other)", guess,
+                 lambda xu, yu: {"Fd": "", "n_c": xu, "beta": "", "Q_other": yu},
+                 "a resonator's internal Q against its photon number n (x), two-level systems saturating: Qi⁻¹ = "
+                 "Fd/(1 + n/n_c)^beta + 1/Q_other, Fd = F·δ⁰_TLS·tanh(h·fr/2kB·T); beta is held at 0.5 (the "
+                 "standard model) unless start or fix gives it",
+                 lower={"Fd": 0.0, "n_c": 0.0, "beta": 0.0, "Q_other": 0.0}, upper={"beta": 2.0},
+                 held={"beta": 0.5}, derived=derived, must=("Fd", "n_c"),
+                 knowns={"fr": ("Hz", "the resonance frequency"), "T": ("K", "the sample's temperature")}, says=says)
+
+# ------------------------------------------------------------------ a signal that saturates with power
+
+
+def _saturation() -> Model:
+    def f(x: Any, p: Dict[str, Any]) -> Any:
+        np = _np()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return p["I_sat"] * x / (x + p["P_sat"]) + p["b"] * x + p["c"]
+
+    def guess(x: Any, y: Any) -> Dict[str, float]:
+        np = _np()
+        order = np.argsort(x)
+        xs, ys = x[order], y[order]
+        tail = slice(int(xs.size * 0.7), xs.size)
+        b = float(np.polyfit(xs[tail], ys[tail], 1)[0]) if xs[tail].size > 1 and np.ptp(xs[tail]) > 0 else 0.0
+        r = ys - b * xs
+        c = float(r[0])
+        top = _median(np, r[tail]) - c
+        half = np.flatnonzero((r - c) * np.sign(top or 1.0) >= abs(top) / 2)
+        p_sat = max(float(xs[half[0]]) if half.size else float(np.median(xs)), _step(np, xs))
+        i_sat = top * (xs[-1] + p_sat) / max(abs(xs[-1]), 1e-300)
+        c = float(r[0] - i_sat * xs[0] / (xs[0] + p_sat)) if xs[0] + p_sat else c
+        return {"I_sat": float(i_sat), "P_sat": float(p_sat), "b": b, "c": c}
+    return Model("saturation", ("I_sat", "P_sat", "b", "c"), f, "I_sat·x/(x + P_sat) + b·x + c", guess,
+                 lambda xu, yu: {"I_sat": yu, "P_sat": xu, "b": _per(yu, xu), "c": yu},
+                 "a signal that saturates with power (photoluminescence, a fluorescence count rate): I_sat at "
+                 "saturation, half of it at P_sat, over a linear background b·x + c",
+                 lower={"P_sat": 0.0}, must=("I_sat", "P_sat"))
 
 # ------------------------------------------------------------------ transport and superconductors
 
@@ -995,9 +1270,13 @@ MODELS: Dict[str, Callable[[], Model]] = {
     "double_lorentzian": _double_lorentzian, "exponential": _exponential, "stretched_exponential": _stretched,
     "biexponential": _biexponential,
     "exp_irf": _exp_irf, "biexp_irf": _biexp_irf, "damped_cosine": _damped_cosine, "resonator": _resonator,
+    "transmission_resonator": _transmission_resonator, "tls": _tls, "saturation": _saturation,
     "graphene": _graphene, "hall": _hall, "gl_hc2": _gl_hc2, "whh_hc2": _whh_hc2}
 ALIASES = {"oscillation": "damped_cosine", "rabi": "damped_cosine", "ramsey": "damped_cosine", "notch": "resonator",
-           "circle": "resonator", "decay": "exponential", "line": "linear", "parabola": "quadratic",
+           "circle": "resonator", "hanger": "resonator", "notch_resonator": "resonator",
+           "transmission": "transmission_resonator", "inline": "transmission_resonator",
+           "inline_resonator": "transmission_resonator", "tls_loss": "tls", "qi_vs_n": "tls",
+           "power_saturation": "saturation", "decay": "exponential", "line": "linear", "parabola": "quadratic",
            "graphene_rn": "graphene",
            "ginzburg_landau": "gl_hc2", "whh": "whh_hc2", "gl": "gl_hc2"}
 
@@ -1084,11 +1363,23 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     values, errors, covariance, chi-squared, residuals and what to look out for."""
     np = _np()
     start, fix, bounds = dict(start or {}), dict(fix or {}), dict(bounds or {})
+    loose = [k for k in model.knowns if k in start or k in bounds]
+    if loose:   # a known value is given, never fitted
+        raise FitError("%s %s given, not fitted: give %s with fix" % (
+            " and ".join(loose), "is" if len(loose) == 1 else "are", "it" if len(loose) == 1 else "them"))
+    knowns: Dict[str, float] = {}
+    for k in [k for k in fix if k in model.knowns]:
+        v = _as_float(fix.pop(k))
+        if v is None:
+            raise FitError("%s must be a number (%s, in %s)" % (k, model.knowns[k][1], model.knowns[k][0] or
+                                                                 "no unit"))
+        knowns[k] = v
     unknown = [k for k in list(start) + list(fix) + list(bounds) if k not in model.params]
     if unknown:
-        raise FitError("%s has no parameter %s (its parameters: %s)" % (
+        raise FitError("%s has no parameter %s (its parameters: %s%s)" % (
             "the model" if model.name == "expression" else model.name, ", ".join(sorted(set(unknown))),
-            ", ".join(model.params)))
+            ", ".join(model.params), "; given with fix, never fitted: %s" % ", ".join(model.knowns)
+            if model.knowns else ""))
     missing = [k for k in model.needs if k not in fix]
     if missing:
         raise FitError("%s needs %s held at known values: give fix: {%s}" % (
@@ -1230,11 +1521,18 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
             lower[j] if p[j] <= lower[j] else upper[j]))
         out["params"].append({"name": k, "value": float(p[j]), "error": None if not math.isfinite(errs[j]) else
                               float(errs[j]), "unit": units.get(k, ""), "held": k in held, "at_bound": at_bound})
+    if model.knowns:   # what the person gave, beside the parameters (never fitted)
+        out["given"] = [{"name": k, "value": v, "unit": model.knowns[k][0]} for k, v in knowns.items()]
     _warnings(np, out, sol, model, free, cov, no_start, res, sig, y)
     _shape(np, out, model, xs)
     if model.derived:
-        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit, {
-            "_x_start": x0, "_y_first": float(np.real(y[0])), "_noise": math.sqrt(float(plain.mean()))})
+        out["derived"] = _derived(np, model, p, free, cov, x_unit, y_unit, dict({
+            "_x_start": x0, "_y_first": float(np.real(y[0])), "_noise": math.sqrt(float(plain.mean()))}, **knowns))
+    if model.says:
+        warn, notes = model.says(dict(zip(model.params, (float(v) for v in p))), knowns, x_unit)
+        out["warnings"] += warn
+        if notes:
+            out["notes"] = notes
     _significance(np, out, model, xs, y, sig)
     if model.name == "hall":   # after the significance: the density follows the same test
         _hall_density(out, x_unit, y_unit)
@@ -1443,19 +1741,29 @@ def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: L
                      "median), as the standard deviation of a few repeats does: the points whose sigma came out "
                      "smallest weigh most, and the reduced chi-squared runs high; one sigma for all, or sigma "
                      "smoothed along x, weighs the points fairly" % math.exp(jitter))
-    if np.iscomplexobj(res):
-        return
-    signs = res > np.median(res)
-    n1, n2 = int(signs.sum()), int((~signs).sum())
-    if n1 > 5 and n2 > 5:   # Wald-Wolfowitz runs test on the residuals' signs
-        runs = 1 + int(np.count_nonzero(signs[1:] != signs[:-1]))
-        mu = 2.0 * n1 * n2 / (n1 + n2) + 1
-        var = (mu - 1) * (mu - 2) / (n1 + n2 - 1)
-        z = (runs - mu) / math.sqrt(var) if var > 0 else 0.0
+    # a complex fit's residuals tested in their real and imaginary parts, the worse counting (skipped, a transmission
+    # fit of the simulated VNA's S21 at R² 0.98 with Ql 30% off said nothing: 0.3.62's review)
+    zs = [z for z in (_runs_z(np, part) for part in ((res.real, res.imag) if np.iscomplexobj(res) else (res,)))
+          if z is not None]
+    if zs:
+        z = min(zs)
         out["runs_z"] = round(z, 2)
         if z < -4:
             w.append("the residuals run in long stretches above and below zero (runs test z = %.1f): the model "
                      "misses part of the shape" % z)
+
+
+def _runs_z(np: Any, res: Any) -> Optional[float]:
+    """The Wald-Wolfowitz runs test on residuals' signs about their median: z, far below 0 where they run in long
+    stretches (None for too few points either side)."""
+    signs = res > np.median(res)
+    n1, n2 = int(signs.sum()), int((~signs).sum())
+    if n1 <= 5 or n2 <= 5:
+        return None
+    runs = 1 + int(np.count_nonzero(signs[1:] != signs[:-1]))
+    mu = 2.0 * n1 * n2 / (n1 + n2) + 1
+    var = (mu - 1) * (mu - 2) / (n1 + n2 - 1)
+    return (runs - mu) / math.sqrt(var) if var > 0 else 0.0
 
 
 def _derived(np: Any, model: Model, p: Any, free: List[int], cov: Any, xu: str, yu: str,
@@ -1542,10 +1850,14 @@ def fit_text(result: Dict[str, Any], what: str = "") -> List[str]:
     for p in result["params"]:
         lines.append("  %s = %s%s" % (p["name"], fmt(p["value"], p["error"], p["unit"]),
                                       " (held)" if p["held"] else " (at its bound)" if p["at_bound"] else ""))
+    for g in result.get("given") or []:
+        lines.append("  %s = %s (given)" % (g["name"], fmt(g["value"], None, g["unit"])))
     for d in result["derived"]:
         lines.append("  %s = %s" % (d["name"], fmt(d["value"], d["error"], d["unit"])))
     for w in result["warnings"]:
         lines.append("warning: " + w)
+    for n in result.get("notes") or []:
+        lines.append("note: " + n)
     return lines
 
 # ------------------------------------------------------------------ kept with the run (run.h5: /fits/<name>)
@@ -1587,6 +1899,7 @@ def store(folder: Path, name: str, result: Dict[str, Any], spec: Dict[str, Any],
              "held": [p["name"] for p in result["params"] if p["held"]], "free": result["free"],
              "derived": result["derived"], "warnings": result["warnings"], "x_start": result.get("x_start"),
              "failed": result.get("failed"), "p_flat": result.get("p_flat"),
+             "given": result.get("given") or None, "notes": result.get("notes") or None,
              "x_unit": result.get("x_unit", ""), "y_unit": result.get("y_unit", ""),
              "spec": {k: v for k, v in spec.items() if v not in (None, "", [], {})},
              "stored": datetime.now().isoformat(timespec="seconds"), "by": by or "agent", "account": account or None,

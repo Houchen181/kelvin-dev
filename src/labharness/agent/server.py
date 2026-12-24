@@ -1431,7 +1431,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "innermost swept axis and the first reading); a trace column fits one point's trace (row, default the "
         "last). where: a condition on the points; x_range: [low, high]; sigma: each point's error (a column, an "
         "expression or one number, in y's own unit), which weights the fit; start: starting values; fix: values "
-        "held; bounds: {name: [low, high]}. phase: the phase column or trace for resonator (y: its magnitude, dB or linear). "
+        "held; bounds: {name: [low, high]}. phase: the phase column or trace for resonator (the notch, a dip) or "
+        "transmission_resonator (inline, a peak; y: its magnitude, dB or linear): fix line_dB (the line's own "
+        "|S21| without the resonator) for a transmission resonator's Qi and Qc; the photon number comes from the "
+        "run's power and its measurement chain's attenuation_dB (or fix power_dBm, attenuation_dB). each_row: the "
+        "model fitted to every row (a power sweep's traces), a line each, with Qi against the photon number and its "
+        "tls fit (fix T: the sample's temperature, for it). average: the points averaged at each x, per value of the "
+        "other swept axes (a repeated sweep's repeats; several runs, run_id 'a, b'; several columns, y 'a, b'), "
+        "fitted with their standard error as sigma; an average of several runs is not kept (a kept fit is one run's). "
         "x_values and y_values: numbers you give instead of a run's (Hc2 against T from several runs). x_unit, "
         "y_unit: their units; for a run's columns, the units to fit them in (converted: mT asked as T is divided by "
         "1000; an expression has the unit its columns give it, (a + b) / 2 of V columns in V); a unit Kelvin can't "
@@ -1447,10 +1454,11 @@ def build_server(rt: LabRuntime) -> MCPServer:
                 x_range: Optional[List[Optional[float]]] = None, row: Optional[int] = None, phase: str = "",
                 name: str = "", keep: Optional[bool] = None, x_values: Optional[List[float]] = None,
                 y_values: Optional[List[float]] = None, x_unit: str = "", y_unit: str = "",
-                assume_unit: bool = False) -> List[Any]:
+                assume_unit: bool = False, average: bool = False, each_row: bool = False) -> List[Any]:
         try:
             png, text = datatools.fit_run(rt, run_id, model, x, y, where, sigma, start, fix, bounds, x_range, row,
-                                          phase, name, keep, x_values, y_values, x_unit, y_unit, assume_unit)
+                                          phase, name, keep, x_values, y_values, x_unit, y_unit, assume_unit,
+                                          average, each_row)
         except datatools.ToolError as e:
             return ["not fitted: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
@@ -1466,7 +1474,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         e.g. 'lockin.X / 1e-6'), unit (the unit to show y in: converted from its own, an expression's as its
         columns give it, (a + b) / 2 of V columns in V), where (on a trace: a curve per row it picks), label, group
         ('outer' or a column: one curve per value), errors (a column or expression for error bars), row (a trace's
-        point), fit (a kept fit's name, drawn dashed), style (line, points, both), assume_unit}]. Several curves
+        point), fit (a kept fit's name, drawn dashed), style (line, points, both), assume_unit, average (the mean at
+        each x with its standard error as error bars: a repeated sweep's repeats; several runs, run a list; several
+        columns, y 'a, b')}]. Several curves
         overlay; x_unit converts x (V to mV, Oe to T as μ0H); a label ending in a unit, 'Delay (ps)', is kept as
         given and its axis drawn in that unit; x_log, y_log: log axes; x_range, y_range: [low, high]. A unit Kelvin
         can't tell, or one a values' own can't be shown in (converted by hand), is refused unless assume_unit: true
@@ -1536,7 +1546,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @cancellable
     def run_python(code: str, runs: Optional[List[str]] = None, timeout_s: float = 60) -> List[Any]:
         """Run Python on runs' data when compute, fit_run and plot_runs can't do it. It runs in a process of its own
-        with Kelvin's packages (numpy, h5py; scipy, lmfit and matplotlib only if installed: the answer says), in a
+        with Kelvin's packages (numpy, h5py and scipy: from scipy.optimize import curve_fit; lmfit and matplotlib
+        only if installed: the answer says), in a
         fresh folder that is the only place it may write. runs: the run ids it may read ('last' by default); in the
         code, runs[id] (or run, the first) gives data[key] (a column, or a trace as points x samples), units, meta,
         x(key) for a trace's x values and fits; plot((x, y, 'label', yerr), ..., title=..., x_label=..., y_label=...,

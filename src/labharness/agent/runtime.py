@@ -3473,6 +3473,11 @@ class LabRuntime:
         found = []
         for p, v, e, u, held in kept_numbers(f):   # as its kept table reads them: in µV, never 'uV'
             found.append({"name": p + (" (held)" if held else ""), "value": _fmt_pm(v, e, u), **_numeric(v, e, u)})
+        for g in f.get("given") or []:   # what its results rest on, never fitted (a resonator's line_dB): as kept_table
+            if isinstance(g, dict) and g.get("name"):
+                u = str(g.get("unit") or "")
+                found.append({"name": "%s (given)" % g["name"], "value": _fmt_pm(g.get("value"), None, u),
+                              **_numeric(g.get("value"), None, u)})
         lead = kept_lead(f)
         found.sort(key=lambda r: r["name"] != lead)   # stable: the parameter it is for first
         try:

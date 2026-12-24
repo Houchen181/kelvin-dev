@@ -251,7 +251,7 @@ def test_a_failed_fit_says_so_and_is_kept_only_when_asked_marked_failed(rt):
     run_id = rt.pick_runs(last=1)[-1]
     _, text = datatools.fit_run(rt, run_id, "resonator", y="vna.S21")   # a notch model on a transmission peak
     assert text.splitlines()[1].startswith("FAILED: ") and "not kept: the fit failed" in text
-    assert "this trace rises at its resonance, a transmission peak: fit lorentzian" in text
+    assert "the trace rises at its resonance, a transmission peak" in text and "fit transmission_resonator" in text
     assert fitting.stored(rt._run_dir(run_id)) == []
     _, text = datatools.fit_run(rt, run_id, "resonator", y="vna.S21", name="notch", keep=True)
     (kept,) = fitting.stored(rt._run_dir(run_id), with_data=True)

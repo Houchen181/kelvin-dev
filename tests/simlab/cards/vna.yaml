@@ -27,6 +27,22 @@ parameters:
     get: "SENSe:FREQuency:STOP?"
     limits: [1.0e7, 2.65e10]
     default: 4.01e9
+  f_center:
+    label: Center frequency
+    kind: measure
+    unit: Hz
+    set: "SENSe:FREQuency:CENTer {value}"
+    get: "SENSe:FREQuency:CENTer?"
+    limits: [1.0e7, 2.65e10]
+    description: The sweep's center; setting it moves start and stop, keeping the span
+  f_span:
+    label: Frequency span
+    kind: measure
+    unit: Hz
+    set: "SENSe:FREQuency:SPAN {value}"
+    get: "SENSe:FREQuency:SPAN?"
+    limits: [0, 2.649e10]
+    description: The sweep's width; setting it moves start and stop, keeping the center
   points:
     label: Points
     kind: measure
@@ -79,6 +95,16 @@ parameters:
     unit: dB
     get: "CALCulate:DATA? FDATA"
     axis: { start: f_start, stop: f_stop }
+  S21_phase:
+    label: S21 phase
+    kind: measure
+    type: trace
+    unit: deg
+    get: "CALCulate:DATA? SDATA"
+    pairs: true
+    y: "rad2deg(arctan2(im, re))"
+    axis: { start: f_start, stop: f_stop }
+    description: The phase of S21 from its complex data (real and imaginary per point), the cable delay in it; the same sweep as S21 when both are measured at a point
 
 safe_sequence: [rf, power]
 health:
