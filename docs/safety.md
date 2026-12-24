@@ -28,7 +28,7 @@ One page for a PI between meetings and a student on their first day. [The rules]
 - **Bring to safe** stops what runs, then puts every instrument at its card's safe values: outputs off, levels to safe, a field down, a heater off. A drive's rate stays (a rate of 0 is never safe), and so do stages and positioners. It says what it left away from safe, and why.
 - **Every view of the lab agrees.** `lab_status`, the Lab panel, **Bring to safe**, **Hands on the sample** and a run's report all say the same of what is away from safe ([below](#what-at-safe-means)).
 - **A card can offer to fix what it found.** An output its run never switches on, say: **Fix it** asks for that as a change of its own, checked like any other.
-- **Who may widen the lab:** until a lab owner's PIN is set (Settings → **Instruments**), anyone here can widen limits and unlock **Hands on the sample**, and nobody can turn on auto mode. Once one is set, each asks for it, naming the owner; whoever locked **Hands on the sample** unlocks it. Narrowing never asks (Stop, **Bring to safe**).
+- **Who may widen the lab:** until a lab owner's PIN is set (Settings → **Instruments**), anyone at this computer can widen limits and unlock **Hands on the sample**, and nobody can turn on auto mode. Once one is set, each asks for it, naming the owner; whoever locked **Hands on the sample** unlocks it. Narrowing never asks.
 
 ## The rules
 
@@ -109,7 +109,7 @@ Every command passes through the `SafetyGate`, both direct commands (`get`, `set
 - **An instrument a run has** (a script holding the gate) is judged by its latest values, said as such: a script's 250 mV with its output on is away, never "no output reaches the sample"; one whose latest values are at safe is not known.
 - **Not read now:** not known, by name. An alarm on is said with the first line (*1 alarm on (below)*).
 
-**Bring to safe** says *everything was at safe already* only when every view agrees: nothing is away from safe, and nothing is set away from safe for a switch to apply. Otherwise it says what it left and why. A cryostat's set point holds where the sample is, or, with its heater off, stays where it is set when that is at or below the sample's temperature; when Bring to safe switched the heater off it says so (*tc.setpoint stays at 30 K: with tc.heater_range off it doesn't act on the sample (tc.T_sample 30 K); its safe 0 K can't be reached*).
+What Bring to safe says goes by the same (it sets outputs off, levels to safe, a field down, a heater off; a drive's rate stays, and stages and positioners stay where they are): *everything was at safe already* only when every view agrees, nothing away from safe and nothing set away from safe for a switch to apply; otherwise what it left, and why. A cryostat's set point holds where the sample is, or, with its heater off, stays where it is set when that is at or below the sample's temperature; when Bring to safe switched the heater off it says so (*tc.setpoint stays at 30 K: with tc.heater_range off it doesn't act on the sample (tc.T_sample 30 K); its safe 0 K can't be reached*).
 
 **The connection switch** (each instrument's, in the Lab panel) asks first: it disconnects Kelvin from the instrument, not its power, and it names each lab watch whose action needs that instrument, which can't act while it is off (the watch list and `lab_status` say so), and each watch that reads it, which isn't read.
 
