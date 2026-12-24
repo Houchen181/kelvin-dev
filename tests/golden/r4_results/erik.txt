@@ -15,18 +15,18 @@ mw.frequency = # ± # GHz and # ± # GHz (# ± # MHz apart, centred at # ± # GH
 Lorentzians, R² #) center #… ± # GHz FWHM #… ± # MHz depth #… ± # counts center #… ± # GHz FWHM #… ± # MHz
 depth #… ± # counts splitting # ± # MHz background # ± # counts counter.reference vs mw.frequency #…
 counter.reference (counts) #… mw.frequency (GHz) counter.reference shows no line above the noise along
-mw.frequency: # ± # counts (fluctuations # counts rms, point to point) mean # ± # counts noise (rms, point to
-point) # counts drift (slope) (# ± #)e-# counts/Hz Issues. tc.T_sample moved # K -> # K while it measured: the
-run was not taken at a held temperature #. rabi_lower_line <day>, <time> (# s) · # of # points · held
-tc.T_sample # K, magnet.B_actual # T counter.contrast oscillates with pg.tau at # ± # MHz (period # ns),
-decaying with t = # ± # ns (R² #); p time # ± # ns (the fit's first turn); its R² is low because of the noise:
-what the fit leaves is at the point-to-point noise. All # points recorded. counter.contrast vs pg.tau #…
-counter.contrast #… pg.tau (µs) counter.contrast oscillation fit frequency # ± # MHz period # ± # ns half
-period # ± # ns p time (the fit's first turn) # ± # ns p /# time # ± # ns decay time t # ± # ns amplitude # ±
-# offset # ± # What's next from the runs' suggestions cw_odmr_fine Set the microwave to the lower line's
-centre (# ± # GHz) and run a Rabi there for its p pulse; the upper line is at # ± # GHz (never between them).
-rabi_lower_line Use the p time as the p pulse (and the p /# time for p /#), then run pulsed ODMR or Ramsey
-with it.
+mw.frequency: # ± # counts (standard deviation # counts; point to point noise # counts) mean # ± # counts
+noise (rms, point to point) # counts noise (rms, about the mean) # counts drift (slope) (# ± #)e-# counts/Hz
+drift in time # ± # counts/s Issues. tc.T_sample moved # K -> # K while it measured: the run was not taken at
+a held temperature #. rabi_lower_line <day>, <time> (# s) · # of # points · held tc.T_sample # K,
+magnet.B_actual # T counter.contrast oscillates with pg.tau at # ± # MHz (period # ns), decaying with t = # ±
+# ns (R² #); p time # ± # ns (the fit's first turn); its R² is low because of the noise: what the fit leaves
+is at the point-to-point noise. All # points recorded. counter.contrast vs pg.tau #… counter.contrast #…
+pg.tau (µs) counter.contrast oscillation fit frequency # ± # MHz period # ± # ns half period # ± # ns p time
+(the fit's first turn) # ± # ns p /# time # ± # ns decay time t # ± # ns amplitude # ± # offset # ± # What's
+next from the runs' suggestions cw_odmr_fine Set the microwave to the lower line's centre (# ± # GHz) and run
+a Rabi there for its p pulse; the upper line is at # ± # GHz (never between them). rabi_lower_line Use the p
+time as the p pulse (and the p /# time for p /#), then run pulsed ODMR or Ramsey with it.
 === report.pptx, slide 1
 NV characterisation # runs, <day> NV characterisation # cw_odmr_fine (# of # points): counter.contrast has two
 dips, at mw.frequency = # ± # GHz and # ± # GHz (# ± # MHz apart, centred at # ± # GHz; FWHM # MHz and # MHz;

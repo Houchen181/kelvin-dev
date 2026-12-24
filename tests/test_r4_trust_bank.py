@@ -282,16 +282,21 @@ def test_a_t1_is_the_ratios_decay_and_heads_as_t1():
 
 
 def test_a_gate_sweeps_dirac_point_heads_its_run():
+    """Its peak's centre heads the run; it is a Dirac point only on a sample recorded as a Dirac material (0.3.64,
+    Prof. Haines: a gated superconductor's peak was headlined "Dirac point", W066)."""
     rng = np.random.default_rng(5)
     v = np.linspace(-3, 3, 61)
     rows = [{"i": i, "smu.V": float(x), "lockin.X": float(1e-4 / (1 + ((x - 0.4) / 0.8) ** 2) + 2e-5 +
                                                          rng.normal(0, 3e-7)),
              "smu.I": float(rng.normal(0, 1e-12))} for i, x in enumerate(v)]
-    a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"}],
-                    [{"key": "lockin.X", "unit": "V", "kind": "scalar"}, {"key": "smu.I", "unit": "A", "kind": "scalar"}],
-                    dict(DONE, guards=["smu.I"]))
-    assert a["recipe"] == "gate_sweep" and a["headline"]["name"] == "Dirac point", a["assessment"]
+    axes = [{"key": "smu.V", "unit": "V", "kind": "instrument"}]
+    measures = [{"key": "lockin.X", "unit": "V", "kind": "scalar"}, {"key": "smu.I", "unit": "A", "kind": "scalar"}]
+    a = analyze_run(rows, axes, measures, dict(DONE, guards=["smu.I"]))
+    assert a["recipe"] == "gate_sweep" and a["headline"]["name"] == "peak centre", a["assessment"]
     assert a["headline"]["value"] == pytest.approx(0.4, abs=0.02)
+    assert "no problems found" in a["assessment"], a["assessment"]   # its long wings are the shape's, no extrapolation
+    a = analyze_run(rows, axes, measures, dict(DONE, guards=["smu.I"], material="graphene on hBN"))
+    assert a["headline"]["name"] == "Dirac point", a["headline"]
 
 
 def test_a_pump_probe_transient_with_its_instruments_response_heads_with_its_decay_time():

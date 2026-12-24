@@ -3866,6 +3866,10 @@ class LabRuntime:
                                   self.may_see)
             if before:
                 meta = dict(meta, previous=before)
+        from ..context import sample_material   # what its sample is, where recorded (a Dirac point is a graphene's)
+        material = sample_material(self.data_dir, meta)
+        if material:
+            meta = dict(meta, material=material)
         a = analyze_run(rows, cols["axes"], cols["measures"], meta, force=model,
                         only=column, derive=derive, moved=cols.get("set"),
                         readbacks={} if meta.get("imported") else card_readbacks(self.gate.lab, cols["measures"]))

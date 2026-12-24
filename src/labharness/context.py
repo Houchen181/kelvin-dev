@@ -96,6 +96,7 @@ class RunContext:
     partial: bool = False
     cut: Optional[Dict[str, Any]] = None        # analysis.cut_short's, decided once
     previous: Optional[Dict[str, Any]] = None   # the run of the same readings before it: {run_id, per_point_s, noise}
+    material: str = ""                          # the sample's material, where its record says (sample_material)
 
     @property
     def recipe(self) -> recipes.Recipe:
@@ -273,7 +274,10 @@ def _infer(ctx: RunContext, measures: List[Dict[str, Any]], meta: Dict[str, Any]
         return "written_sequence", "the run played the written sequence %s, whose waits follow %s" % (
             ctx.sequence, xk)
     traces = [m for m in measures if m.get("kind") == "trace"]
-    if traces and all(recipes.db_along_hz(m.get("x_unit"), m.get("unit")) for m in traces):
+    # a phase measured beside the dB trace (S21_phase in deg) is the same resonator's: never one that makes it generic
+    from .analysis import phase_period
+    lines = [m for m in traces if not phase_period(m["key"], m.get("unit"), m.get("x_unit"))]
+    if lines and all(recipes.db_along_hz(m.get("x_unit"), m.get("unit")) for m in lines):
         swept = ctx.axes[-1] if ctx.axes else None
         if swept is not None and quantity(swept.get("unit")) == "power":
             return "resonator_power", "traces in dB along frequency at each %s" % swept["key"]
@@ -348,7 +352,8 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
     ctx = RunContext(imported=bool(meta.get("imported")) or any(a.get("kind") == "imported" for a in axes),
                      protocol=meta.get("protocol") if isinstance(meta.get("protocol"), str) else None,
                      guards=set(meta.get("guards") or []), signal=told.get("signal", ""),
-                     previous=meta.get("previous") if isinstance(meta.get("previous"), dict) else None)
+                     previous=meta.get("previous") if isinstance(meta.get("previous"), dict) else None,
+                     material=str(meta.get("material") or ""))
     ctx.repeat = any(a.get("key") == "repeat" or a.get("kind") == "repeat" for a in axes)
     real = [dict(a) for a in axes if a.get("key") != "repeat" and a.get("kind") != "repeat"]
     ctx.planned = [dict(a) for a in real]
@@ -425,6 +430,9 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
     if ctx.clock:
         ctx.roles[ctx.clock] = "clock"
     ctx.families = _families(measures, ctx.ratios, ctx.roles)
+    if told.get("type") and told["type"] not in recipes.RECIPES:   # a type stated by its title ("R(T)": Ngozi)
+        titled = {r.title.lower(): r.name for r in recipes.RECIPES.values()}
+        told["type"] = titled.get(told["type"].strip().lower(), told["type"])
     if told.get("type") in recipes.RECIPES:
         ctx.type, ctx.stated = told["type"], True
         notes.append("stated by the run (analysis: type: %s)" % told["type"])
@@ -440,6 +448,22 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
         if rows else None
     ctx.partial = bool(ctx.cut and ctx.cut.get("truncated"))
     return ctx
+
+
+def sample_material(data_dir: Any, meta: Optional[Dict[str, Any]]) -> str:
+    """The material of the sample a run measured, from the lab's sample records by the run's device ("" where none is
+    recorded): what a gate sweep's peak may be called (a Dirac point only on a Dirac material: analysis._headline)."""
+    meta = meta or {}
+    name = str(meta.get("device_name") or meta.get("device") or "")
+    if not name or data_dir is None:
+        return ""
+    try:   # (a convenience: never in an analysis' way)
+        from .samples import SampleBook
+        device = meta.get("device")
+        _, found = SampleBook(data_dir).find(str(device) if device and str(device) != name else None, name)
+    except Exception:   # no sample book, or one that can't be read now
+        return ""
+    return str((found or {}).get("material") or "")
 
 
 def _whose(meta: Dict[str, Any]) -> Dict[str, Any]:

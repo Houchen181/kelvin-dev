@@ -221,7 +221,15 @@ def test_the_reply_lists_a_rows_reason_and_every_row():
     assert "[no fit]: its noise puts spikes" in lines[2], lines
     rows = power_rows([(-80 + 5 * k, 0.1) for k in range(13)], 0)
     out = analyze_run(rows, POWER, [S21], dict(DONE, points=13))
-    assert any("12 of its 13 vna.power values (not at" in i for i in out["issues"]), out["issues"]
+    # since 0.3.64 every row is looked at while time allows (Aisha, F321), and one left out is named by its loop
+    assert len(out["series"]) == 13 and not any("of its 13" in i for i in out["issues"]), out["issues"]
+    import labharness.analysis as analysis_module
+    spare, analysis_module.TRACE_SPARE = analysis_module.TRACE_SPARE, 0.0
+    try:
+        out = analyze_run(rows, POWER, [S21], dict(DONE, points=13))
+    finally:
+        analysis_module.TRACE_SPARE = spare
+    assert any("12 of its 13 rows (not at vna.power = " in i for i in out["issues"]), out["issues"]
 
 # ================================================================== class 4: a misfit is never noise
 
