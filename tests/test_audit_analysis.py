@@ -124,8 +124,11 @@ def test_a_scan_reports_trace_chart_draws_that_rows_own_fit():
     charts = Collector(Path("."), None, lambda r: None, lambda: [], lambda e: "")._charts(
         rows, {"axes": axes, "measures": measures}, {}, a)
     chart = next(c for c in charts if c.title.startswith("vna.mag"))
-    data, fit = chart.series[0], next(s for s in chart.series if s.fit)
+    # the rows overlaid (0.3.63's figures), the fit the last row's, named in the caption: drawn over that row's data
+    fit = next(s for s in chart.series if s.fit)
+    data = next(s for s in chart.series if not s.fit and "(%s)" % s.name in chart.caption)
     peak = lambda s: s.xs[int(np.nanargmax(np.array(s.ys, dtype=float)))]   # noqa: E731
+    assert data.name == "magnet.B = 2 T" and data is [s for s in chart.series if not s.fit][-1], chart.caption
     assert peak(data) == pytest.approx(5.005e9, abs=1e5) and peak(fit) == pytest.approx(5.005e9, abs=1e5)
 
 
