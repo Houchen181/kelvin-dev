@@ -634,9 +634,8 @@ def test_a_ramp_reads_in_words_in_a_report():
                       lambda v: "%g T" % v, lambda v: "%g T/min" % v) == \
         "ramp to 2 T at 0.5 T/min, then to 0 T, holding 60 s, measured every 3 s"
     assert words.ramp({"ramp": 1.5, "every": 2}, lambda v: "%g T" % v) == "ramp to 1.5 T, measured every 2 s"
-    from labharness.reports.collect import Collector
-    src = Path(labharness.reports.collect.__file__).read_text(encoding="utf-8")
-    assert "words.ramp(spec," in src and Collector
+    src = (Path(labharness.__file__).parent / "reports" / "collect.py").read_text(encoding="utf-8")
+    assert "words.ramp(spec," in src                               # the report's sweep line says it so
 
 
 @pytest.mark.parametrize("n, said", [(1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"), (12, "12th"),
@@ -866,8 +865,7 @@ def test_a_trainees_help_opens_on_their_first_week():
 
 def test_fit_run_says_the_unit_of_c_g():
     """Mei (Q025, Q034, F291): the graphene model's C_g had no unit in fit_run's description nor in data.md."""
-    from labharness.agent import server
-    src = Path(server.__file__).read_text(encoding="utf-8")
+    src = (Path(labharness.__file__).parent / "agent" / "server.py").read_text(encoding="utf-8")   # no mcp needed
     assert "graphene: fix C_g (the gate's capacitance per area, in \"\n        \"F/m²" in src
     data = (DOCS / "data.md").read_text(encoding="utf-8")
     assert "`C_g` in F/m² (1.21e-4 for 285 nm of SiO₂)" in data
