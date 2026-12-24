@@ -1,5 +1,5 @@
 === scan.pdf
-SCAN REPORT res#G_power_sweep General · # points · held T_sample # K, B_actual # T · started by Kelvin's AI
+SCAN REPORT res#G_power_sweep General · # points · held T_sample # K, B_actual # T · submitted by Kelvin's AI
 Virtual Lab <day>, <time> (# s) SIMULATED DATA # ± # Q loaded, vna.S# Result vna.S# (vna.power = -# dBm) has a
 peak at frequency = # ± # GHz (the centroid of its upper half; # ± # dB above the sweep's edges, # s ), but no
 Lorentzian, pair of Lorentzians or transmission resonator on #^(dB/#) follows its shape: a fitted width would
@@ -16,13 +16,13 @@ vna.averages #; vna.rf on Measured vna.S# vna as found: f_center # GHz, f_span #
 in full (HDF#)).
 === scan.pptx, slide 1
 SCAN REPORT res#G_power_sweep General · <day>, <time> (# s) · # points · held T_sample # K, B_actual # T ·
-started by Kelvin's AI # ± # Q loaded, vna.S# vna.S# (vna.power = -# dBm) has a peak at frequency = # ± # GHz
-(the centroid of its upper half; # ± # dB above the sweep's edges, #σ), but no Lorentzian, pair of Lorentzians
-or transmission resonator on #^(dB/#) follows its shape: a fitted width would be the shape's, not the points';
-between its half-power points it is # ± # kHz wide, from the points: Q loaded ≈ # ± #. From vna.power = -# dBm
-to -# dBm, the vna.S# peak does not change within the errors.… Virtual Lab (simulated instruments) In the
-run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and the end,
-the plan and the fits in full (HDF#)).
+submitted by Kelvin's AI # ± # Q loaded, vna.S# vna.S# (vna.power = -# dBm) has a peak at frequency = # ± #
+GHz (the centroid of its upper half; # ± # dB above the sweep's edges, #σ), but no Lorentzian, pair of
+Lorentzians or transmission resonator on #^(dB/#) follows its shape: a fitted width would be the shape's, not
+the points'; between its half-power points it is # ± # kHz wide, from the points: Q loaded ≈ # ± #. From
+vna.power = -# dBm to -# dBm, the vna.S# peak does not change within the errors.… Virtual Lab (simulated
+instruments) In the run's folder: run.h# (every point, trace and camera frame, every instrument setting at the
+start and the end, the plan and the fits in full (HDF#)).
 === scan.pptx, slide 2
 res#G_power_sweep vna.S# (last of #) vs frequency Measured <day>, <time> (# s) · held T_sample # K, B_actual #
 T Run <run>-res#G_power_sweep · Virtual Lab (simulated instruments) # vna.S# (last of #) (dB) -# -# -# -# -#

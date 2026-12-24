@@ -214,7 +214,8 @@ def test_f211_a_ramp_sweep_is_said_in_words(tmp_path):
     rt = lab(tmp_path)
     lines = rt._collector()._sweep_lines({"sweep": {"magnet.B": {"ramp": [{"to": 1, "rate": 0.5}, {"to": 0}],
                                                                   "every": 2}}})
-    assert lines == ["magnet.B: ramp to 1 T at 0.5 T/min, then to 0 T; a point every 2 s"], lines
+    # as provenance says it too (one sweep line for every record)
+    assert lines == ["magnet.B: ramp to 1 T at 0.5 T/min, then to 0 T, measured every 2 s"], lines
     assert "{" not in lines[0] and "'" not in lines[0]
 
 

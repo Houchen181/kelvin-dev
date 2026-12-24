@@ -28,8 +28,9 @@ class RunPart:
     when: str                         # "Oct 17 2026, 22:17-22:22"
     duration: str
     points: str                       # "63 of 63"
-    operator: str
+    operator: str                     # the person responsible (provenance.operator_of): never Kelvin's AI
     reason: str = ""
+    submitted: str = ""               # what submitted it, when not the operator: "Kelvin's AI"
     at: str = ""                      # when its data was taken (ISO): an import's by its file, as when says
     device: str = ""                  # the sample measured, if one was mounted
     project: str = ""                 # its project ("General" outside every project)
@@ -69,6 +70,13 @@ class RunPart:
     def swept(self) -> List[Tuple[str, str]]:
         """What it swept, as every writer says it (swept_said)."""
         return swept_said(self.sweep, self.reached)
+
+    def people(self) -> str:
+        """Who a page's header names (provenance.operator_of's operator and submitter), short: "operator Ada (portal)
+        via Kelvin's AI"; "submitted by Kelvin's AI" where nobody can be named; "" for neither."""
+        if self.operator and not self.operator.startswith("not recorded"):
+            return "operator %s%s" % (self.operator, " via %s" % self.submitted if self.submitted else "")
+        return "submitted by %s" % self.submitted if self.submitted else ""
 
     def elsewhere(self) -> List[str]:
         """Drives away from safe at the start on the instruments its record leaves out of its table (used): 'Also

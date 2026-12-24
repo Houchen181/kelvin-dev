@@ -434,6 +434,9 @@ body:not(.incognito) #empty-sub { display: none; }
 .approval-code { margin: 2px 0; max-height: 340px; overflow: auto; white-space: pre; padding: 8px 10px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--raised); font: 12.5px/1.45 ui-monospace, Consolas, monospace; }
 .approval-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* the reason a person may give with their answer: a line of its own above the buttons on a narrow card */
+.approval-actions .approval-reason { flex: 1 1 100%; min-width: 0; font: inherit; font-size: 13px; padding: 5px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: inherit; }
 /* a long card keeps Approve and Decline in sight: they stay at the foot of what scrolls while its lines pass under
    them (at 1280×800 they fell below the Lab panel's fold: Jordan, F103) */
 .approval:not(.done) > .approval-actions { position: sticky; bottom: 0; z-index: 1; background: var(--warn-bg);

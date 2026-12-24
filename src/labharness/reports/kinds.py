@@ -373,7 +373,8 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
         bits.append("held " + res.conditions_short)   # said only setpoints 'not at safe', round 4)
     if part.status != "done":
         bits.append(part.status + (": " + part.reason if part.reason else ""))
-    bits.append("started by " + part.operator)
+    if part.people():   # the person responsible and what submitted it (provenance.operator_of)
+        bits.append(part.people())
     if d.queue:
         bits.append("queue item %s" % d.queue.get("position", "?"))
     said = (part.assessment or "").lower()   # an issue its result already says word for word, once (no signal)

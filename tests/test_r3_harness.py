@@ -259,9 +259,9 @@ def test_stop_said_names_the_ai_the_person_or_the_interlock(tmp_path):
         rt.stop(by="human (portal)")
         assert rt.stop_said() == "a person pressed Stop"
         lines = [rt.sample_event_line(e) for e in rt.gate.log.events() if e.get("type") == "stop"]
-        assert [line.split(" ", 1)[1] for line in lines] == [
-            "Kelvin's AI: stopped the current ramp or plan (asked: stop it, I want to rewire)",
-            "a person (portal): stopped the current ramp or plan"], lines
+        assert [line.split(" ", 1)[1] for line in lines] == [   # nothing was going: never "stopped ..." (0.3.63)
+            "Kelvin's AI: Stop, with nothing going to stop (asked: stop it, I want to rewire)",
+            "a person (portal): Stop, with nothing going to stop"], lines
         rt.use_user("Ada", tmp_path / "ada")
         rt.stop(by="human (portal)")
         assert rt.stop_said() == "Ada pressed Stop"
@@ -384,10 +384,12 @@ def test_a_named_persons_yes_is_in_the_record_provenance_report_and_digest(built
     prov = rt.run_provenance(run)
     assert "approved by Mei (portal)" in prov and "asked by Kelvin's AI" in prov, prov
     assert "it allowed smu.V: now" in prov, prov
-    assert "started by Kelvin's AI" in prov and no_agent(prov), prov
+    # the person who approved it is its operator, Kelvin's AI what submitted it (0.3.63: Prof. Adeyemi's W019)
+    assert "operator Mei (portal); submitted by Kelvin's AI" in prov and no_agent(prov), prov
     part = rt._collector().run(run, events)
     assert any("approved by Mei (portal)" in text for _, text in part.events), part.events
-    assert part.operator == "Kelvin's AI" and all(no_agent(text) for _, text in part.events), part.events
+    assert (part.operator, part.submitted) == ("Mei (portal)", "Kelvin's AI") and \
+        all(no_agent(text) for _, text in part.events), part.events
     digest = rt.digest("1d")
     mine = [line for line in digest.splitlines() if "approved by Mei (portal)" in line and "Run plan iv_mei" in line]
     assert mine, digest

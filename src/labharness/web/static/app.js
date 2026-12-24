@@ -2351,12 +2351,14 @@
     $("hands-on").hidden = !!hands;
     if (!hands) return;
     const at = String(hands.since || "").slice(11, 16);
-    const who = String(hands.by || "").replace(/^human \((.*)\)$/, "$1");
+    // whose hands, in the server's words (words.who: "Jordan Patel (portal)", "a person (portal)" with nobody signed in)
+    const said = String(hands.by_said || "");
+    const who = said && !said.startsWith("a person") ? " by " + said
+      : String(hands.by || "").replace(/^human \((.*)\)$/, "$1").replace(/^(.+)$/, (w) => w !== "portal" ? " from " + w : "");
     // who may unlock, named (runtime.unlock_said): "until you unlock" read as anyone, and only the owner's PIN did
     // (Jordan, Wei, Mei, 2026-12-23)
     const rule = PROT.rule ? " " + PROT.rule[0].toUpperCase() + PROT.rule.slice(1) + "." : "";
-    $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + (hands.account ? " by " + hands.account : "")
-      + (who && who !== "portal" ? " from " + who : "") + ". Nothing moves away from safe." + rule;
+    $("hands-text").textContent = "Locked" + (at ? " at " + at : "") + who + ". Nothing moves away from safe." + rule;
   }
   // before locking, who can unlock it (the owner's decision, 2026-12-23), when a PIN makes that matter: a dialog of
   // the page's own (a browser may suppress confirm()), Lock focused so Enter locks at once. true: lock
@@ -2855,7 +2857,11 @@
     const count = h("span", { class: "muted small" });
     const yes = h("button", { class: "btn primary", type: "button" }, cardSay("Approve"));
     const no = h("button", { class: "btn", type: "button" }, cardSay("Decline"));
-    const actions = h("div", { class: "approval-actions" }, yes, no, count);
+    // the person's reason, if they give one: kept with their answer in the lab's record, the ELN and the run's
+    // provenance, and said to whoever asked (Hana's and Prof. Adeyemi's reasons were kept nowhere: 2026-12-23)
+    const why = h("input", { type: "text", class: "approval-reason", maxlength: "500",
+      placeholder: cardSay("Reason (optional)"), "aria-label": "Your reason (optional), kept with your answer" });
+    const actions = h("div", { class: "approval-actions" }, why, yes, no, count);
     // Fix it: what the card found that a person can fix from it ("Switch on smu Output first"). The card is declined,
     // saying so, and the fix is the person's own set through the gate (a card of its own where it drives harder);
     // then the run is asked for again, with the lab as it is then (runtime.answer_with_fix). Jordan declined, found
@@ -2904,8 +2910,10 @@
       card.choice = false;
       yes.disabled = no.disabled = true;
       for (const b of fixes) b.disabled = true;
+      // a decline too: the reason in the card's box goes with it, as with Decline (it was dropped: review of 0.3.63)
+      const reason = why.value.trim();
       try {
-        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: { fix: i } });
+        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: reason ? { fix: i, reason } : { fix: i } });
         card.close("Declined to fix it first", false);
         answeredHere(ev.id);
         toast(peopleText(label) + ": asked now, as its own change (a card if it needs your yes). Then run it again.");
@@ -2920,8 +2928,9 @@
     async function answer(approve) {
       card.choice = approve;  // the server's "closed" notice can arrive before this request returns
       yes.disabled = no.disabled = true;
+      const reason = why.value.trim();
       try {
-        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: { approve } });
+        await api("/api/approvals/" + encodeURIComponent(ev.id), { body: reason ? { approve, reason } : { approve } });
         card.close(approve ? "Approved" : "Declined", approve);
         answeredHere(ev.id);
       } catch (e) {

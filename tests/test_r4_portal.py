@@ -308,7 +308,9 @@ def test_the_fix_comes_from_the_same_facts_as_the_card_line(tmp_path):
     queue_card = rt.gate.approver.requests[-1]
     assert queue_card.title.startswith("Run the queue") and [f["key"] for f in queue_card.fixes] == ["smu.output"]
     js = _between(JS, "  function makeApproval(ev) {", "  // a card answered in this window")
-    assert '{ body: { fix: i } }' in js and 'card.close("Declined to fix it first", false);' in js
+    # with the card's reason box when it holds one (0.3.63: a Fix it dropped it)
+    assert '{ body: reason ? { fix: i, reason } : { fix: i } }' in js and \
+        'card.close("Declined to fix it first", false);' in js
     assert ".approval-fixes {" in CSS
 
 

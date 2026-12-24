@@ -1,6 +1,6 @@
 === scan.pdf
-SCAN REPORT MR_gate_map_#K General · # points · held T_sample # K · started by Kelvin's AI Virtual Lab <day>,
-<time> (# min) SIMULATED DATA # % magnetoresistance, lockin.X Result lockin.X (smu.V = # V ) rises as
+SCAN REPORT MR_gate_map_#K General · # points · held T_sample # K · submitted by Kelvin's AI Virtual Lab
+<day>, <time> (# min) SIMULATED DATA # % magnetoresistance, lockin.X Result lockin.X (smu.V = # V ) rises as
 magnet.B² from # µV at magnet.B = #: +#% at magnet.B = # T (quadratic fit, R² #). From smu.V = -# V to # V ,
 the lockin.X quadratic curvature rises by # ± # µV/T² (+#%) and minimum rises by # ± # µV (+#%). All # points
 recorded; no problems found. lockin.X vs magnet.B #… lockin.X (µV) -# -#… magnet.B (T) smu.V = -# V smu.V = #
@@ -18,7 +18,7 @@ Approvals and alarms <time> Run plan MR_gate_map_#K: # points, ~# min: approved 
 run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and the end,
 the plan and the fits in full (HDF#)).
 === scan.pptx, slide 1
-SCAN REPORT MR_gate_map_#K General · <day>, <time> (# min) · # points · held T_sample # K · started by
+SCAN REPORT MR_gate_map_#K General · <day>, <time> (# min) · # points · held T_sample # K · submitted by
 Kelvin's AI # % magnetoresistance, lockin.X lockin.X (smu.V = # V) rises as magnet.B² from # µV at magnet.B =
 #: +#% at magnet.B = # T (quadratic fit, R² #). From smu.V = -# V to # V, the lockin.X quadratic curvature
 rises by # ± # µV/T² (+#%) and minimum rises by # ± # µV (+#%). All # points recorded; no problems found.

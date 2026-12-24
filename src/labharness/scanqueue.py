@@ -412,6 +412,9 @@ class ScanQueue:
         self.path = path
         self.state = "idle"          # idle | running | pausing | paused
         self.reason = ""             # why it paused or stopped
+        # who was signed in when a pause was asked for ("paused by human (portal)", which the take-back keys on): the
+        # pause is said by their account (reason_said)
+        self.reason_account: Optional[str] = None
         self.on_error = "pause"      # pause | continue
         self.changed = time.time()
         self.cut_short: List[Item] = []   # the items that were running when Kelvin last closed
@@ -689,7 +692,8 @@ class ScanQueue:
         with self.lock:
             running = next((i for i in self.items if i.status == "running"), None)
             starting = next((i for i in self.items if i.id == self.starting and i.status == "waiting"), None)
-            return {"state": self.state, "reason": self.reason, "reason_said": reason_said(self.reason),
+            return {"state": self.state, "reason": self.reason,
+                    "reason_said": reason_said(self.reason, self.reason_account),
                     "on_error": self.on_error, "name": self.name,
                     "items": [dict(i.view(), status="starting") if i is starting else i.view() for i in self.items],
                     "running": running.id if running else None, "starting": starting.id if starting else None,
@@ -713,14 +717,14 @@ class ScanQueue:
             waiting = [(n, i) for n, i in enumerate(self.items, 1) if i.status == "waiting"]
             skipped = [(n, i) for n, i in enumerate(self.items, 1) if i.status == "skipped" and not i.started
                        and (i.finished or 0) >= started]   # held back meanwhile (a restore before it didn't finish)
-            state, reason = self.state, self.reason
+            state, reason, account = self.state, self.reason, self.reason_account
         # the item it paused at, whose words its own line below says: named here, not said again
         failed = next(((n, i) for n, i in ran + unstarted if _failed_on(reason, i) and _why(i.message) == i.message),
                       None)
         lines = ["The queue ran %s to %s (%s) and %s" % (
             _at(started), _at(end), _span(end - started), "finished" if state == "idle" else
             "paused at #%d %s, below" % (failed[0], failed[1].name) if failed is not None else
-            "paused: %s" % reason_said(reason))]
+            "paused: %s" % reason_said(reason, account))]
         done, partial, empty = [], [], []
         for n, i in ran:
             got = points(i.run_id) if i.run_id else None
@@ -779,7 +783,7 @@ class ScanQueue:
             failed = max(found, key=lambda f: (f[1].finished or 0, f[0])) if found else None
             if failed is not None:
                 reason = "at #%d %s: its line says why" % (failed[0], failed[1].name)
-        reason = reason_said(reason)
+        reason = reason_said(reason, self.reason_account)
         lines = ["queue: %s%s" % (v["state"], " (%s)" % reason if reason else "")]
         if self.name and not out:   # a person's own words, which may name unshared work: only when all is seen
             lines.append("name: %s" % self.name)
@@ -812,13 +816,15 @@ def _span(seconds: float) -> str:
     return "%.0f min" % (seconds / 60) if seconds < 5400 else "%.1f h" % (seconds / 3600)
 
 
-def reason_said(reason: str) -> str:
+def reason_said(reason: str, account: Optional[str] = None) -> str:
     """The queue's reason as people read it. A pause asked for is kept as "paused by <by>", which the portal's Pausing
-    and the take-back key on (LabRuntime._own_pause): said "paused by Kelvin's AI", "paused by a person (portal)"
-    (the queue once read "paused (paused by agent)": 2026-12-23)."""
+    and the take-back key on (LabRuntime._own_pause): said by the actor rule with the account signed in when it was
+    asked (ScanQueue.reason_account), "paused by Kelvin's AI", "paused by Ada (portal)", "a person (portal)" only with
+    nobody signed in (the queue once read "paused (paused by agent)", then "paused by a person (portal)" with Ada
+    signed in: 2026-12-23)."""
     if reason.startswith("paused by "):
         from .agent.approval import actor_text
-        return "paused by " + actor_text(reason[len("paused by "):])
+        return "paused by " + actor_text(reason[len("paused by "):], account)
     return reason
 
 

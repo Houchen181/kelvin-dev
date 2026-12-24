@@ -551,6 +551,32 @@ def recounted(card: Dict[str, Any], meta: Dict[str, Any], plan_text: str) -> Dic
     return card
 
 
+def series_label(series: Dict[str, Any]) -> str:
+    """What an analysed series' results are of, as every view names them: the name its measurement chain gives the
+    reading (R_xx, in the unit its results are in), else the reading itself, and its group. describe_run's card said
+    "lockin.X: height 8.72070 ± 0.00024 kΩ", a voltage's name beside a resistance (Mei, 2026-12-23)."""
+    label = str(series.get("name") or series.get("y") or "")
+    return label + (" (%s)" % series["group"] if series.get("group") else "")
+
+
+def card_results(analysis: Any) -> List[str]:
+    """A card's results: each analysed series' fitted results, by the name every view gives it (series_label)."""
+    out = []
+    for series in (analysis.get("series") or []) if isinstance(analysis, dict) else []:
+        for r in series.get("results") or []:
+            out.append("%s: %s %s" % (series_label(series), r.get("name"), r.get("value")))
+    return out[:12]
+
+
+def relabelled(card: Dict[str, Any], analysis: Any) -> Dict[str, Any]:
+    """A kept card's results as make_card gives them now, from the analysis it was made from: a run kept before
+    0.3.63 named its chained reading's results by the reading ("lockin.X: height 8.7138 ± 0.0055 kΩ") in describe_run
+    and the catalog, though its analysis named them R_xx (Mei; review of 0.3.63)."""
+    if card.get("results") and isinstance(analysis, dict) and analysis.get("series"):
+        card["results"] = card_results(analysis)
+    return card
+
+
 def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The run in a few lines, for an AI to read before it asks for any data: what was swept and measured (with
     units and ranges), the conditions held, the fitted results with uncertainties, the assessment and the issues."""
@@ -572,14 +598,8 @@ def make_card(rec: Recorded, stats: Optional[Dict[str, Dict[str, Any]]] = None) 
         if s.get("trace"):
             item["samples"] = s.get("samples")
         measured.append({k: v for k, v in item.items() if v not in (None, "")})
-    results = []
     a = rec.analysis or {}
-    for series in a.get("series") or []:
-        for r in series.get("results") or []:
-            label = series.get("name") or series.get("y") or ""   # the chain's R_xx, never lockin.X in kΩ (Tomás)
-            if series.get("group"):
-                label += " (%s)" % series["group"]
-            results.append("%s: %s %s" % (label, r.get("name"), r.get("value")))
+    results = card_results(a)
     done, planned = meta.get("points", len(rec.rows)), planned_of(meta, rec.plan_text)
     card = {"run": meta.get("run_id"), "plan": meta.get("plan"), "status": meta.get("status"),
             "points": "%s of %s" % (done, planned) if planned else done,
@@ -1183,20 +1203,31 @@ def card(folder: Path) -> Dict[str, Any]:
     folder = Path(folder)
     if (folder / RUN_FILE).exists() and have_h5():
         kept: Optional[Dict[str, Any]] = None
+        analysis: Any = None   # the analysis the kept card was made from: its results' names as they are now
         later = derived_text(folder, "card")   # after a re-analysis
         if later:
             try:
                 kept = json.loads(later or "{}")
             except ValueError:   # one that can't be read: the card the run was kept with
                 pass
+            else:
+                analysis = _json_or_none(derived_text(folder, "analysis"))
         if kept is not None and " of " not in str(kept.get("points", "")):
-            return kept
+            return relabelled(kept, analysis)
         with h5_file(folder / RUN_FILE, "r") as f:
             if kept is None and "card" in f:
-                kept = json.loads(_text(f["card"]) or "{}")
-            if kept is not None:   # one kept before: a ramp's points as make_card gives them now
-                return recounted(kept, json.loads(f.attrs.get("meta_json", "{}")), _text(f.get("plan")))
+                kept, analysis = json.loads(_text(f["card"]) or "{}"), _json_or_none(_text(f.get("analysis")))
+            if kept is not None:   # one kept before: a ramp's points and its results' names as make_card gives them
+                return relabelled(recounted(kept, json.loads(f.attrs.get("meta_json", "{}")), _text(f.get("plan"))),
+                                  analysis)
     return make_card(load(folder))
+
+
+def _json_or_none(text: Optional[str]) -> Any:
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return None
 
 
 def set_analysis(folder: Path, analysis: Dict[str, Any]) -> None:
@@ -1264,6 +1295,41 @@ def seal(folder: Path) -> Optional[Dict[str, Any]]:
     _read_only(path)
     _read_only(folder / SEAL)
     return {"sha256": digest, "bytes": path.stat().st_size, "new": True}
+
+
+SIDE_RECORDS = ("script.py", "output.txt", "commands.jsonl")   # a script run's own account of what ran, beside run.h5
+
+
+def seal_files(folder: Path) -> Dict[str, str]:
+    """A run's own records beside run.h5 (SIDE_RECORDS: the script as it ran, what it printed, every command it sent),
+    by name with each one's SHA-256, once the run is over and they are written for good: kept in run.h5's meta and the
+    record's run_end, which Verify checks them against (integrity.check_runs). A person-approved script rewrote an
+    earlier run's commands.jsonl, and Verify said nothing (Alex, 2026-12-23)."""
+    out: Dict[str, str] = {}
+    for name in SIDE_RECORDS:
+        path = Path(folder) / name
+        try:
+            if path.is_file():
+                out[name] = sha256_file(path)
+        except OSError:   # one that can't be read now is not sealed; Verify says it is not there as kept
+            continue
+    return out
+
+
+def check_files(folder: Path, kept: Dict[str, str]) -> List[Tuple[str, str]]:
+    """Each of a run's sealed side records (seal_files) that isn't as it was kept: (name, "changed" or "gone")."""
+    out: List[Tuple[str, str]] = []
+    for name, digest in sorted((kept or {}).items()):
+        path = Path(folder) / str(name)
+        if "/" in str(name) or "\\" in str(name) or not path.is_file():
+            out.append((str(name), "gone"))
+            continue
+        try:
+            if sha256_file(path) != digest:
+                out.append((str(name), "changed"))
+        except OSError:
+            out.append((str(name), "gone"))
+    return out
 
 
 def check_seal(folder: Path) -> Tuple[str, str]:

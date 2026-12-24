@@ -76,6 +76,10 @@ QUERY_SECONDS = 5.0     # a query that runs longer is stopped
 TABLES = ("runs", "columns", "conditions", "results", "notes")
 # a run's marks of whose work it is (LabRuntime._attribute): who may see it (LabRuntime.may_see)
 MARKS = ("chat", "incognito", "unshared", "unpublished", "confidential", "rules")
+# how the catalog reads a run's card: a catalog whose cards were read an earlier way reads every run again, once. 1
+# (0.3.63): results by the measurement chain's names (rundata.relabelled), held at a ramp's legs' rate (held): runs
+# kept before still said "lockin.X: height ... kΩ" and "magnet.rate 0.2 T/min" for a 0.5 T/min ramp in query_runs
+CARDS = 1
 _lock = threading.Lock()
 
 
@@ -150,8 +154,11 @@ def _damaged(e: BaseException) -> bool:
 
 
 class Catalog:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, held: Optional[Callable[[Dict[str, Any], str], Dict[str, Any]]] = None):
+        """held(held, plan text): a run's held conditions as it ran, by the lab's cards (engine.held_as_ran, which
+        the runtime gives): the catalog has no lab of its own."""
         self.path = Path(path)
+        self.held = held
         self.synced = 0.0     # time.monotonic() of the last sync
         self._runs: Any = None   # the run folders it was last brought up to date with (sync), to build it again
 
@@ -215,8 +222,9 @@ class Catalog:
         for c in fitted:
             con.execute("ALTER TABLE results ADD COLUMN %s TEXT" % c)
         added += fitted
-        if added:
+        if added or con.execute("PRAGMA user_version").fetchone()[0] < CARDS:   # or its cards were read before
             con.execute("UPDATE runs SET mtime = NULL")
+            con.execute("PRAGMA user_version = %d" % CARDS)
             con.commit()
             self.synced = 0.0
         return con
@@ -296,6 +304,11 @@ class Catalog:
         stats = _h5_stats(folder) if h5 else rundata.column_stats(rec.rows)
         # an import kept before runs kept measured_at: dated by its note, as the catalog reads every run once more
         card = rundata.dated(rundata.card(folder), meta) if h5 else rundata.make_card(rec, stats)
+        if self.held is not None and card.get("held"):   # a ramp's rate as its legs set it, an older run's too
+            try:
+                card["held"] = self.held(card["held"], rec.plan_text)
+            except Exception:   # as the run kept it
+                pass
         info = rundata.column_info(rec.columns)
         swept = [a["key"] for a in rec.columns.get("axes") or []]
         measured = [m["key"] for m in rec.columns.get("measures") or []]

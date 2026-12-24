@@ -7,7 +7,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextvars
-import functools
 import hmac
 import itertools
 import json
@@ -3973,8 +3972,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
 
     async def hard_stop(chat_id: str, request: Request) -> None:
         """A typed STOP: this chat's answer and the lab's work, whoever started it, as the Stop for everything."""
-        agent.stop(chat_id)
-        await own_thread(runtime.stop, person(request)[:-1] + ", typed STOP)")
+        by = person(request)[:-1] + ", typed STOP)"
+        stopped, declined = agent.stop_counted(chat_id, by)
+        await own_thread(lambda: runtime.stop(by, ended=stopped, declined_before=declined))
 
     async def turn(request: Request) -> Response:
         chat_id = request.path_params["chat_id"]
@@ -4211,11 +4211,15 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         body = body if isinstance(body, dict) else {}
         chat_id, lab = body.get("chat_id"), bool(body.get("lab"))
         everything = "chat_id" not in body and not lab
-        stopped = agent.stop(None) if everything else agent.stop(str(chat_id)) if chat_id else False
+        by = person(request)   # whose Stop: every card it declines says so (runtime.stop_by)
+        stopped, declined = agent.stop_counted(None, by) if everything else \
+            agent.stop_counted(str(chat_id), by) if chat_id else (False, 0)
         if everything or lab:
             before = queue_now()
-            # a chat's answer it ended counts as work it stopped: its card says what is still on (runtime.stop)
-            await own_thread(functools.partial(runtime.stop, person(request), stopped=bool(stopped)))
+            # one Stop, one record: what the chats' part of it ended and declined is counted there too (a Stop that
+            # declined a chat's card was recorded "with nothing going to stop"); a chat's answer it ended counts as work
+            # it stopped, so its card says what is still on (runtime.stop)
+            await own_thread(lambda: runtime.stop(by, ended=bool(stopped), declined_before=declined))
             stopped = True
             tell_later(person_notices.stop_said(before, runtime.queue_started_by), before.get("items"))
             still = await own_thread(runtime.still_after_stop)
@@ -4251,25 +4255,28 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         return error(400, "action is safe or dismiss")
 
     async def approval(request: Request) -> Response:
-        """POST {approve, approver: {name, password}, pin}: a person's answer. With the lab's roles, a trainee's yes
-        takes an operator's or the owner's password, or the owner's PIN (403 {approver: true} asks for them)."""
+        """POST {approve, reason?, approver: {name, password}, pin}: a person's answer, with their reason if they gave
+        one. With the lab's roles, a trainee's yes takes an operator's or the owner's password, or the owner's PIN (403
+        {approver: true} asks for them)."""
         body = await request.json()
         if body.get("approve") and role_of(request) == "watch":
             return error(403, "This phone can watch and decline, not approve. Approve on the Kelvin computer.")
         if body.get("fix") is not None:   # Fix it: the card declined, then the fix as the person's own gated set
             if role_of(request) == "watch":
                 return error(403, "This phone can watch and decline, not change settings. Use the Kelvin computer.")
-            try:
+            try:   # with the reason in the card's box, as a Decline keeps it
                 said = await own_thread(runtime.answer_with_fix, request.path_params["request_id"], body.get("fix"),
-                                        person(request), *channel(request))
+                                        person(request), *channel(request), str(body.get("reason") or ""))
             except ValueError as e:
                 return error(400, str(e))
             return JSONResponse(said, status_code=200 if said.get("ok") else 409)
         try:
             # on a thread of its own (own_thread): a decline only makes the lab safer, and never waits for one of
             # the server's shared threads (every one of them was once held by polls on a stalled data folder)
+            # reason: the person's own why from the card's box, kept with the answer and said to whoever asked
             ok = await own_thread(runtime.answer, request.path_params["request_id"], bool(body.get("approve")),
-                                  person(request), *channel(request), body.get("approver"), body.get("pin"))
+                                  person(request), *channel(request), body.get("approver"), body.get("pin"), "",
+                                  str(body.get("reason") or ""))
         except PermissionError as e:   # a trainee's yes, not confirmed (accounts.LabRoles.vouch)
             return JSONResponse({"error": str(e), "approver": True, "approvers": runtime.roles.approvers(),
                                  "pin_set": bool(runtime.owner and runtime.owner.is_set)}, status_code=403)

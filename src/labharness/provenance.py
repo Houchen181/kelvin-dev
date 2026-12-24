@@ -25,7 +25,7 @@ RUN_EVENTS = {"ask", "answer", "stop", "trip", "alarm", "alarm_cleared", "call_c
 # what the activity tool's kinds stand for
 GROUPS = {"approvals": {"ask", "answer"},
           "stops": {"stop", "call_cancelled", "hands_on", "hands_off", "incident", "idle_off"},
-          "runs": {"run_start", "run_end", "run_refused", "run_declined", "preflight"},
+          "runs": {"run_start", "run_end", "run_refused", "run_declined", "preflight", "queue_refused"},
           "settings": {"command"},
           "alarms": {"alarm", "alarm_cleared", "trip", "watch"},
           "lab": {"lab_changed", "lab_connected", "instrument_switched", "mount", "unmount", "protection", "card",
@@ -145,6 +145,7 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     """The run's provenance as text (see the module's docstring); an imported run's, _imported_provenance."""
     import yaml
     from .agent.runtime import event_line
+    from .engine import held_as_ran
     from .reports import Collector
     from .reports.collect import planned_of, points_text
     rec = rundata.load(run_dir, with_rows=False)   # its record without its points: quick for any size of run
@@ -167,9 +168,10 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
         ", %s s measured" % meta["duration_s"] if meta.get("duration_s") is not None else ""))
     # as reports count them: a ramp's with no estimate, a script's, are no count ("51 of 1": Okafor)
     out.append("points: %s" % points_text(meta.get("points", "?"), planned_of(meta, plan)))
-    from .agent.approval import actor_text
-    who = [("started by", actor_text(meta["operator"]) if meta.get("operator") else None),
-           ("signed-in person", meta.get("user")),
+    # its people as the ELN and its reports name them (operator_of): the person responsible, then what submitted it
+    operator, submitted = operator_of(meta, *run_cards(meta, str(meta.get("plan") or plan.get("plan") or ""), events))
+    who = [("operator", operator), ("submitted by", submitted),
+           ("signed-in person", meta.get("user") if str(meta.get("user") or "") not in operator else None),
            ("project", meta.get("project_name")), ("device", meta.get("device_name"))]
     out.append("; ".join("%s %s" % (k, v) for k, v in who if v))
     q = meta.get("queue")
@@ -177,8 +179,9 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
         out.append("queue item %s%s" % (q.get("position", "?"), ": " + q["note"] if q.get("note") else ""))
     out.append("lab: %s (%s instruments); Kelvin %s" % (meta.get("lab") or "?", "simulated" if meta.get(
         "simulated", True) else "real", meta.get("labharness") or "?"))
-    if meta.get("held"):
-        out.append("held while it measured: " + "; ".join("%s %s" % kv for kv in meta["held"].items()))
+    held = held_as_ran(lab, meta.get("held"), rec.plan_text) if lab is not None else meta.get("held")
+    if held:   # its ramps' rates as their legs set them, a run kept before 0.3.63's too (engine.held_as_ran)
+        out.append("held while it measured: " + "; ".join("%s %s" % kv for kv in held.items()))
     if meta.get("protection"):
         out.append("device protection while it measured: " + "; ".join(str(x) for x in meta["protection"]))
 
@@ -226,8 +229,8 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     out.append("")
     out.append("approvals, stops and alarms:")
     lines = _run_events(meta, plan, events)
-    out += ["  " + line for line in lines] or ["  none recorded (a plan that only measures, or inside an approved "
-                                              "range, asks nobody)"]
+    out += ["  " + line for line in lines] or ["  " + unasked_said(meta, lab)] + \
+        ["    " + str(u) for u in meta.get("unasked") or []]
 
     out.append("")
     text = (rec.plan_text or "").rstrip()
@@ -239,6 +242,43 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     out.append("")
     out.append("files: %s, in %s" % (", ".join(names) or "none yet", run_dir))
     return "\n".join(out)
+
+
+def unasked_said(meta: Dict[str, Any], lab: Any = None) -> str:
+    """Why a run asked nobody, from what its record kept (meta.unasked: the lines its card would have shown, none of
+    which needed a person), each reason as its lines give it: inside the project envelope, toward safe, a setting (lab:
+    which of them its cards call settings), which on a reviewed card only configures. A line that gives no reason is
+    given none: "every change it made went toward safe, or inside a range already approved" was said of a swept
+    setting too (review of 0.3.63). "none recorded" for a run from before Kelvin kept them. Priya's run drove
+    vna.power and rf inside the envelope, and its provenance said "a plan that only measures" (2026-12-23)."""
+    from .gate import ENVELOPE_SAID, TOWARD_SAID
+    unasked = [str(u) for u in meta.get("unasked") or []]
+    if not unasked:
+        return "none recorded (a plan that drives nothing away from safe, or one inside an approved range, asks nobody)"
+
+    def setting(key: str) -> bool:
+        try:
+            return lab is not None and not lab.resolve(key)[1].is_drive
+        except (KeyError, ValueError, AttributeError):
+            return False
+    why: Dict[str, List[str]] = {"envelope": [], "toward": [], "setting": []}
+    for u in unasked:
+        key = u.split(":")[0]
+        kind = "envelope" if ENVELOPE_SAID in u else "toward" if TOWARD_SAID in u else "setting" if setting(key) \
+            else None
+        if kind and key not in why[kind]:
+            why[kind].append(key)
+
+    def are(keys: List[str], one: str, more: str) -> str:
+        return "%s %s" % (", ".join(keys), one if len(keys) == 1 else more)
+    said = (["%s inside the project envelope (the ranges this project lets go ahead without asking)" %
+             are(why["envelope"], "was", "were")] if why["envelope"] else []) + \
+        (["%s went toward safe" % ", ".join(why["toward"])] if why["toward"] else []) + \
+        (["%s, which on a reviewed card only configures and never asks" % are(why["setting"], "is a setting",
+                                                                            "are settings")]
+         if why["setting"] else [])
+    return "no card was needed: %s; what it changed:" % "; ".join(said) if said else \
+        "no card was asked for; what it changed:"
 
 
 def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
@@ -262,6 +302,38 @@ def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
            and str(e.get("request", "")).startswith(titles)   # a queue item's, asked by the queue after its yes
            and (not queued or "queue" in str(e.get("by") or "") and (not queue or e["wall"] >= queue[-1]["wall"]))]
     return (own[-1] if own else None), (queue[-1] if queue else None)
+
+
+def operator_of(meta: Dict[str, Any], own: Optional[Dict[str, Any]] = None,
+                queue: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """(the run's operator, who submitted it), in words: the one rule the ELN, every report and run_provenance name a
+    run's people by. The operator is the person responsible: whoever approved its card (its own, else its queue's),
+    else the person who started it, else the person signed in when it ran; never Kelvin's AI, which is said as what
+    submitted it (Prof. Adeyemi's ELN read "Operator: Kelvin's AI" above her own approval, 2026-12-23). "" for a
+    submitter that is the operator, and "not recorded (nobody was signed in)" for an operator nobody can name."""
+    from .agent.approval import actor_text, note_parts
+    from .eventlog import by_person
+    started, user = meta.get("operator"), meta.get("user")
+    person = by_person(started)
+    approved = next((p[1] for p in (note_parts(c.get("note")) for c in (own, queue) if c) if p and p[0] == "approved"),
+                    None)
+    if approved:
+        operator = approved
+    elif person:
+        operator = actor_text(started, user)
+    else:
+        operator = str(user) if user else "not recorded (nobody was signed in)"
+    return operator, "" if not started or person else actor_text(started, user)
+
+
+def operator_account(meta: Dict[str, Any], own: Optional[Dict[str, Any]] = None,
+                     queue: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """The run's operator (operator_of) by their account, for a record that names people as entities (the RO-Crate's
+    Person); None when nobody can be named, and never Kelvin's AI. The crate named a Person "agent" for the AI's run,
+    and "human (portal)" for a person's (review of 0.3.63)."""
+    from .agent.approval import who_account
+    operator, user = operator_of(meta, own, queue)[0], str(meta.get("user") or "")
+    return user if user and operator == user else who_account(operator)
 
 
 def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> List[str]:
@@ -302,10 +374,14 @@ def _ask(e: Dict[str, Any]) -> str:
 
 
 def _who(e: Dict[str, Any]) -> str:
-    """Who an event is from, when the record says more than its by: the signed-in person, and where they answered
-    from (an approval's channel and device; a mount's device is the sample, not who)."""
+    """Who an event is from, when the record says more than its by: the signed-in person (where its own words don't
+    name them already: a person's act says "Ada (portal): ..."; Kelvin's AI's, "[Ada] Kelvin's AI: ..."), and where
+    they answered from (an approval's channel and device; a mount's device is the sample, not who)."""
+    from .agent.approval import names_account
     where = (e.get("channel"), e.get("device")) if e.get("channel") else ()
-    bits = [str(x) for x in (e.get("account") or e.get("user"),) + tuple(where) if x]
+    account = None if names_account(e) or e.get("type") in ("signed_in", "signed_out") else \
+        e.get("account") or e.get("user")
+    bits = [str(x) for x in (account,) + tuple(where) if x]
     return "[%s] " % ", ".join(bits) if bits else ""
 
 
@@ -371,7 +447,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
     kinds asks for settings alone: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22), and
     asking for approvals, stops, lab, people and settings gave her 118 events, most of them one sweep's steps."""
-    from .agent.approval import actor_text
+    from .agent.approval import event_actor
     from .agent.runtime import event_line
     now = now or datetime.now()
     t0 = when(since, now) or now - timedelta(hours=24)
@@ -391,7 +467,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
         if not (a <= wall <= b) or (wanted and e.get("type") not in wanted):
             continue
         actor = " ".join([str(e.get(k) or "") for k in ("by", "account", "user", "channel", "device")]
-                         + [actor_text(e.get("by"))]).lower()   # as the lines say it too: "Kelvin's AI", "a person"
+                         + [event_actor(e)]).lower()   # as the lines say it too: "Kelvin's AI", "a person"
         if needle and needle not in actor:
             continue
         if hidden is not None and hidden(e):
@@ -425,8 +501,8 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
             text = text[:8] + " " + _ask(e)
         elif e.get("type") == "command" and e.get("by"):   # who sent it: Kelvin's AI, a plan, a person's Bring to safe
             partial = begun and group is groups[0]   # a run that began before since: its latest steps, said so
-            text = "%s %s: %s" % (text[:8], actor_text(e["by"]), _steps_line(group, partial) if len(group) > 1 else
-                                  ("… " if partial else "") + text[9:])
+            text = "%s %s: %s" % (text[:8], _run_by(e["by"], e.get("account")), _steps_line(group, partial)
+                                  if len(group) > 1 else ("… " if partial else "") + text[9:])
         lines.append("  %s %s%s" % (text[:8], _who(e) if e.get("type") != "answer" else "", text[9:]))
     if not picked:
         lines.append("nothing recorded then%s" % (" that matches" if needle or wanted else ""))
@@ -452,32 +528,43 @@ def _near(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return ta is not None and tb is not None and abs(ta - tb) <= TOGETHER_S
 
 
-def _run_by(by: Any) -> str:
-    """Whose commands a run's are, in words: "plan first IV", "script gate_leak.py"."""
+def _answers(answer: Dict[str, Any], ask: Dict[str, Any]) -> bool:
+    """Whether a person's answer is to this card's record: written within moments of it, its title and its answer."""
+    return _near(answer, ask) and answer.get("answer") == ask.get("answer") and \
+        str(ask.get("request") or "").split("\n", 1)[0] == str(answer.get("request") or "")
+
+
+def _run_by(by: Any, account: Any = None) -> str:
+    """Whose commands a run's are, in words: "plan first IV", "script gate_leak.py"; a person's by name."""
     from .agent.approval import actor_text
     text = str(by or "")
     for head in ("plan:", "script:", "abort:"):
         if text.startswith(head):
             return "%s %s" % ({"abort:": "after a stop,"}.get(head, head[:-1]), text[len(head):])
-    return actor_text(by)
+    return actor_text(by, account)
 
 
-def together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+def together(events: Sequence[Dict[str, Any]], steps: bool = True) -> List[List[Dict[str, Any]]]:
     """The record's events as people read them, one line per decision: a plan's or a script's commands in a row (its
     readings between its steps too) are one group; a person's answer and the card's own record of it are one (the
     card's line, which says who asked and what it allowed), with the queue's start declined or approved by it, and a
     plan's or a script's own record that its card was declined; a stop and the safe-state commands that Hands on the
     sample, Bring to safe (the restart card's too) or an idle switch-off gives an account of are that account. One
-    Decline read as three lines, and every 100 mV step of a sweep as its own (Jordan, Alex, 2026-12-23)."""
+    Decline read as three lines, and every 100 mV step of a sweep as its own (Jordan, Alex, 2026-12-23). Every view of
+    the record reads it so: Activity, the Lab panel, the lab log, the ELN's day record, recent_events (Hana's ELN and
+    Tomás's recent_events still listed each approval twice, 2026-12-23). steps: False keeps each command its own line
+    (recent_events, read for what an instrument was sent), the decisions still one line each."""
     out: List[List[Dict[str, Any]]] = []
-    for g in _steps_together(events):
+    for g in (_steps_together(events) if steps else [[e] for e in events]):
         e = g[0]
         kind = e.get("type")
         last = out[-1][0] if out else None
-        if kind == "ask" and last is not None and last.get("type") == "answer" and _near(last, e) and \
-                str(e.get("request") or "").split("\n", 1)[0] == str(last.get("request") or "") and \
-                last.get("answer") == e.get("answer"):
+        if kind == "ask" and last is not None and last.get("type") == "answer" and _answers(last, e):
             out[-1] = [e, last]   # the card's line, the answer kept with it (its account, channel, device)
+            continue
+        if kind == "answer" and last is not None and last.get("type") == "ask" and len(out[-1]) == 1 and \
+                _answers(e, last):   # written the other way round (the asking thread woke first): the same line
+            out[-1].append(e)
             continue
         if kind in ("queue_declined", "queue_approved") and last is not None and last.get("type") == "ask" and \
                 str(last.get("request") or "").startswith("Run the queue") and _near(last, e):
@@ -487,9 +574,9 @@ def together(events: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
                     ("Run plan %s:" % e.get("plan"), "Run script %s?" % e.get("plan"))):
             continue   # the plan's or script's own record of the card's no: its line says it
         if kind in SUMMED and e.get("steps"):
-            steps = set(str(s) for s in e["steps"])
+            said = set(str(s) for s in e["steps"])
             while out and all(x.get("type") == "command" and x.get("method") == "safe" and x.get("by") == e.get("by")
-                              and str(x.get("message")) in steps for x in out[-1]):
+                              and str(x.get("message")) in said for x in out[-1]):
                 out.pop()
             if out and len(out[-1]) == 1 and out[-1][0].get("type") == "stop" and \
                     out[-1][0].get("by") == e.get("by") and not out[-1][0].get("declined") and _near(out[-1][0], e):
@@ -522,23 +609,24 @@ def group_line(group: Sequence[Dict[str, Any]], line: Optional[Callable[[Dict[st
     """One of together's groups in a line as the Lab panel shows it: a run's commands by its name ("plan first IV:
     ..."), a decided card as who answered, how and what (and who asked, when that was someone else). partial: a run's
     steps whose first ones came before the events read (_steps_line)."""
-    from .agent.approval import actor_text
+    from .agent.approval import event_actor, note_parts
     from .agent.runtime import event_line
     line = line or event_line
     e = group[0]
     t = str(e.get("wall", ""))[11:19]
     if e.get("type") == "command" and len(group) > 1:
-        return "%s %s: %s" % (t, _run_by(e.get("by")), _steps_line(group, partial))
+        return "%s %s: %s" % (t, _run_by(e.get("by"), e.get("account")), _steps_line(group, partial))
     if e.get("type") == "command" and str(e.get("by") or "").startswith(("plan:", "script:", "abort:")):
         return "%s %s: %s%s" % (t, _run_by(e.get("by")), "… " if partial else "", e.get("message", ""))
     if e.get("type") == "ask":
         from .gate import card_said
         title, item = card_said(e.get("request"))
-        m = re.match(r"^(approved|declined) by (.+) at \d\d:\d\d(:\d\d)?$", str(e.get("note") or ""))
-        if m:
-            asker = actor_text(e.get("by"))
-            return "%s %s %s: %s%s%s" % (t, m.group(2), m.group(1), title, " " + item if item else "",
-                                         " (asked by %s)" % asker if asker != m.group(2) else "")
+        parts = note_parts(e.get("note"))   # who answered, how, and what they added (a fix first, their reason)
+        if parts:
+            answer, who, _, rest = parts
+            asker = event_actor(e)
+            return "%s %s %s: %s%s%s%s" % (t, who, answer, title, " " + item if item else "",
+                                           " (asked by %s)" % asker if asker != who else "", rest)
     return line(e)
 
 

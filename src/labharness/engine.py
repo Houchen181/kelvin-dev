@@ -277,6 +277,58 @@ def breaches(lab: Any, rows: List[Dict[str, Any]], start: Dict[str, Any], end: D
     return out
 
 
+def ramp_rates(lab: Any, plan: Plan) -> Dict[str, List[Any]]:
+    """The rates a plan's ramps set, on each card's rate parameter ({magnet.rate: [0.5]}), in their legs' order: the
+    one place what a ramp's legs set is known, so the run's approval, its held conditions, what it put back, its
+    provenance and its reports all read the rate that ran. A plan whose legs set magnet.rate to 0.5 T/min was held at
+    its start's 0.2 T/min in its provenance (Prof. Adeyemi, 2026-12-23)."""
+    out: Dict[str, List[Any]] = {}
+    for a in plan.axes:
+        if a.kind != "ramp":
+            continue
+        try:
+            rate_param = lab.resolve(a.key)[1].rate_param
+        except (KeyError, ValueError):
+            continue
+        rates = [leg.rate for leg in a.segments if leg.rate is not None]
+        if rate_param and rates:
+            out.setdefault("%s.%s" % (a.instr, rate_param), []).extend(rates)
+    return out
+
+
+def legs_rates(lab: Any, plan: Plan) -> Tuple[Dict[str, Any], Set[str]]:
+    """(the rate parameters a plan's ramps hold at one rate, {magnet.rate: 0.5}; those they move between several): a
+    run held the one at its legs' rate, and the others moved as a sweep's own setting does (RunEngine.held,
+    held_as_ran)."""
+    rates = ramp_rates(lab, plan)
+    return ({k: rs[0] for k, rs in rates.items() if len(set(rs)) == 1},
+            {k for k, rs in rates.items() if len(set(rs)) > 1})
+
+
+def held_as_ran(lab: Any, held: Dict[str, Any], plan_text: str) -> Dict[str, Any]:
+    """A run's held conditions (its meta's held, its card's) with its ramps' rates as their legs set them (legs_rates),
+    as RunEngine.held keeps them since 0.3.63: one rate held at it, several not held at all. A run kept before still
+    read "held while it measured: magnet.rate 0.2 T/min" for a 0.5 T/min ramp, in its provenance and describe_run
+    (Prof. Adeyemi; review of 0.3.63). A plan this lab can't read now: held as it was kept."""
+    if not held or "ramp" not in str(plan_text or ""):
+        return held
+    try:
+        at, moved = legs_rates(lab, load_plan(plan_text))
+    except Exception:
+        return held
+    out = {k: v for k, v in held.items() if k not in moved}
+    for key, rate in at.items():
+        try:
+            spec = lab.resolve(key)[1]
+            if spec.distance(rate) > 0:
+                out[key] = spec.show_set(rate)
+            else:   # at its safe value: no condition, as held() leaves it out
+                out.pop(key, None)
+        except Exception:
+            continue
+    return out
+
+
 def _nothing() -> Any:
     import contextlib
     return contextlib.nullcontext()
@@ -354,6 +406,10 @@ class RunEngine:
                 swept.add("%s.%s" % (inst.name, spec.readback))
         moved = self.moved_readings(plan.setup, before) if before is not None else set()
         setup = {s.key for s in plan.setup}   # held as the plan set it: smu.V 1.23456 V, never 1.235 V
+        # a ramp's rate as its legs set it (one rate: held at it; several: it moved, as a sweep's own setting does),
+        # never the rate the run found before its legs set theirs (Prof. Adeyemi's 0.2 T/min for a 0.5 T/min ramp)
+        set_by_legs, moved_rates = legs_rates(self.lab, plan)
+        swept |= moved_rates
         out: Dict[str, str] = {}
         for name, values in (snapshot or {}).items():
             inst = self.lab.instruments.get(name)
@@ -361,6 +417,9 @@ class RunEngine:
                 continue
             for pname, v in values.items():
                 key = "%s.%s" % (name, pname)
+                if key in set_by_legs:
+                    setup.add(key)
+                    v = set_by_legs[key]
                 if key in swept or isinstance(v, (list, dict)) or v is None:
                     continue
                 try:
@@ -1062,9 +1121,12 @@ class RunEngine:
         ramp = plan.ramp
         if ramp is None:
             return []
-        rate_param = self.lab.resolve(ramp.key)[1].rate_param
-        return [(ramp.key, v) for v in ramp.values] + [("%s.%s" % (ramp.instr, rate_param), leg.rate)
-                                                        for leg in ramp.segments if leg.rate is not None and rate_param]
+        return [(ramp.key, v) for v in ramp.values] + [(k, r) for k, rates in self.ramp_rates(plan).items()
+                                                        for r in rates]
+
+    def ramp_rates(self, plan: Plan) -> Dict[str, List[Any]]:
+        """The rates a plan's ramps set (ramp_rates)."""
+        return ramp_rates(self.lab, plan)
 
     def preflight(self, names: Optional[List[str]] = None, fresh: bool = False,
                   needs: Optional[Dict[str, Dict[str, str]]] = None):
@@ -1083,7 +1145,9 @@ class RunEngine:
                 self._healthy.pop(r.instr, None)
         if todo:
             stop, told = self.judge(results, needs) if needs is not None else ([], [])
-            self.gate.log.write("preflight", by=self.gate.operator,
+            # Kelvin's own check, whoever asked for the work: never the AI's (Jordan's portal Run read "Kelvin's AI:
+            # preflight ok" with no AI connected, 2026-12-23)
+            self.gate.log.write("preflight", by="kelvin",
                                 ok=all(r.ok for r in results) if needs is None else not stop,
                                 results=[str(r) for r in results],
                                 recent=sorted(set(wanted) - set(todo)) or None, not_needed=told or None)
@@ -1519,13 +1583,24 @@ class RunEngine:
             if not asked:
                 why = " (%s)" % request.note if request.note else ""
                 report = RunReport("declined", plan.name, "declined: plan %s not run%s" % (plan.name, why), dry_run=sim)
-                self.gate.log.write("run_declined", by=self.gate.operator, plan=plan.name)
+                # who declined, and their reason, as its card's note says: the digest lists this line alone
+                self.gate.log.write("run_declined", by=self.gate.operator, plan=plan.name, note=request.note or None)
                 return report
             # its preconditions again, as it starts: they held when it was checked, before its card's wait (a run
             # whose sample had to be below 2.5 K ran at 33 K, the sample having warmed while the card waited)
             late = self._preconditions_problem(plan)
             if late:
                 return self._refuse(plan.name, late + ", since its card was answered")
+        if not items and drives:   # why it asked nobody, kept with it: what it drove, each inside the project envelope,
+            # a queue's yes, or toward safe (run_provenance said "a plan that only measures" of one that drove vna.power
+            # and rf inside the envelope: Priya, 2026-12-23)
+            try:
+                unasked = self.gate.plan_approval(drives, forecast=forecast, asking=True)[0]
+            except Exception:   # words about it never stop a run
+                unasked = []
+            if unasked:   # in the caller's meta too: run_plan's reply says it
+                meta = meta if meta is not None else {}
+                meta["unasked"] = unasked[:12]
         # the time left counts from the dry run's duration, else the card's estimate (timing.py), not points alone
         expected = sim.duration_s if sim is not None and sim.ok else forecast.seconds or None
         self.driving = driven   # for the monitor and a rehearsal's watches; None (not known): such a watch stops it
@@ -1724,11 +1799,7 @@ class RunEngine:
         swept = {a.key for a in plan.axes if a.kind in ("instrument", "ramp")} | {k for k, _ in plan.swept_settings()}
         for key in list(swept):
             swept.update("%s.%s" % (key.split(".", 1)[0], d) for d in lab.resolve(key)[1].enables)
-        for a in plan.axes:
-            if a.kind == "ramp" and any(leg.rate is not None for leg in a.segments):
-                rate_param = lab.resolve(a.key)[1].rate_param
-                if rate_param:
-                    swept.add("%s.%s" % (a.key.split(".", 1)[0], rate_param))
+        swept.update(self.ramp_rates(plan))
         ramp = plan.ramp
         followed = self.followed(ramp) if ramp is not None else None   # the reading a ramp follows: its column
         logs_waits = any(a.stabilize is not None and a.stabilize.every for a in plan.axes)
