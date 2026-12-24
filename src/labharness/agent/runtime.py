@@ -5428,12 +5428,13 @@ class LabRuntime:
             said += "".join("; %s = %s" % (x.get("name"), fitting.fmt(x.get("value"), x.get("error"), x.get("unit")
                                                                        or "")) for x in f.get("derived") or []
                             if isinstance(x, dict))
+            when = str(f.get("stored") or "?")[:16].replace("T", " ")
             out.append("  %s: %s fit%s: %s; R² %s (kept by %s, %s)" % (
                 f.get("name"), f.get("model"), ", FAILED: %s" % f["failed"] if f.get("failed") else "", said or "-",
                 "%.4f" % f["r2"] if isinstance(f.get("r2"), (int, float)) else "?",
-                done_by(f.get("by"), f.get("account"), f.get("ai")), str(f.get("stored") or "?")[:16].replace("T", " ")))
-        return ["kept fits (fit_run keeps one; analyze_run with its model and accept: true makes it the run's result):"] \
-            + out if out else []
+                done_by(f.get("by"), f.get("account"), f.get("ai")), when))
+        head = "kept fits (fit_run keeps one; analyze_run with its model and accept: true makes it the run's result):"
+        return [head] + out if out else []
 
     def import_data(self, paths: Any, name: str = "", x: str = "", rename: Any = None, analysis: Any = None,
                     pair_on: str = "", keep_copy: bool = True, date_order: str = "") -> str:

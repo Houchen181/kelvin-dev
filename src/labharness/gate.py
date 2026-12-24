@@ -841,7 +841,8 @@ class SafetyGate:
         self.envelope = envelope
         self.operator = operator
         self.auto = False  # auto mode: set by a person through the portal, never by the agent
-        # who turned auto mode on, in words (runtime.auto_words), kept with each card recorded while it is on (_auto_kept)
+        # who turned auto mode on, in words (runtime.auto_words): each card recorded while it is on keeps it as its
+        # auto (_auto_kept)
         self.auto_said = ""
         # text the model has read that could try to steer it, by kind (WEB, LAB_WORK: outside_reason), as an agent
         # over MCP read it: (time.monotonic(), time.time(), what). outside_chat: a portal chat's own account, during
@@ -1638,8 +1639,8 @@ class SafetyGate:
         return answer
 
     def _auto_kept(self) -> Dict[str, Any]:
-        """What a card's record keeps of auto mode as it was decided: while auto mode is on, who turned it on (auto_said;
-        "on" where nobody said who), which answer_said reads back. Nothing while it is off."""
+        """What a card's record keeps of auto mode as it was decided: while auto mode is on, who turned it on
+        (auto_said; "on" where nobody said who), which answer_said reads back. Nothing while it is off."""
         return {"auto": self.auto_said or "on"} if self.auto else {}
 
     @contextmanager
