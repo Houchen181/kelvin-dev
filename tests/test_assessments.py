@@ -70,6 +70,10 @@ def test_a_centred_resonance_is_a_peak_not_an_oscillation_with_tau_in_ghz():
 
 
 def test_a_resonance_that_moves_with_field_is_followed_out_of_the_window():
+    """The test lab's line is a Lorentzian in dB, which no resonator shape follows: a resonator is never a Gaussian
+    (0.3.62), so it is placed by the centroid of its upper half. At 1.5 T its centre lies 300 kHz inside the window and
+    its upper half reaches the edge: its top alone places it (0.3.62's review: "noise-limited" there, 542σ above it),
+    so the line is followed to 1.5 T and leaves the window only at 2 T."""
     fields = [0, 0.5, 1.0, 1.5, 2.0]
     rows = trace_rows("magnet.B", fields, [4e9 * (1 - 3e-4 * b * b) for b in fields])
     a = analyze_run(rows, [{"key": "magnet.B", "unit": "T", "kind": "instrument"}], [S21],
@@ -78,6 +82,9 @@ def test_a_resonance_that_moves_with_field_is_followed_out_of_the_window():
     assert "center shifts by -2.70" in trend and "MHz" in trend, trend
     assert "no peak inside the sweep at 2 T" in trend and "Nothing changes" not in a["next"]
     assert a["next"].startswith("Re-centre the sweep on the peak at each magnet.B value")
+    one = analyze_run([dict(rows[3], i=0)], [], [S21], {"status": "done", "points": 1})["series"][0]
+    assert one["kind"] == "peak" and "noise-limited" not in one["summary"], one["summary"]
+    assert one["params"]["center"][0] == pytest.approx(4e9 * (1 - 3e-4 * 2.25), abs=3e4), one["summary"]
 
 
 def test_an_outer_loop_of_more_curves_than_are_looked_at_is_read_over_its_whole_range_and_says_so():

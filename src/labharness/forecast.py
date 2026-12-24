@@ -34,7 +34,8 @@ from .timing import away as away_from_safe, modeled_read_s, steps as timing_step
 RUN_WORDS = {"run", "start", "do", "go", "yes", "on", "true", "1"}
 # the parts of a plan this walk knows; another (a newer kind of step or condition) is shown with its time unknown
 PLAN_KEYS = {"plan", "description", "device", "requires", "preconditions", "setup", "sweep", "repeat", "time", "settle",
-             "measure", "after", "on_abort", "trigger", "until", "while", "retry", "sets"}
+             "measure", "after", "on_abort", "trigger", "until", "while", "retry", "sets",
+             "analysis"}   # (what the run is, for its analysis: no time of its own)
 # words in a setting's name or label that say it decides how an output applies its levels
 _MODE_WORDS = ("function", "func", "mode", "wave", "shape", "source", "polarity")
 

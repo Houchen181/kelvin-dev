@@ -524,8 +524,11 @@ def test_okafors_curvature_against_a_files_clock_is_never_a_headline(rt, tmp_pat
     run_id = re.search(r"as run (\S+):", got).group(1)
     part = rt._collector().run(run_id, [])
     told = {t.title: t for t in part.results}
-    curved = next(t for title, t in told.items() if " vs time (quadratic)" in title)   # what the analysis found
-    assert curved.excluded == "a curvature against the clock", told
+    # since 0.3.62 the analysis tells the log against the temperature it swept, never its clock (F039): no curvature
+    # against the clock is left to keep out of the headline; one that is is kept out
+    assert not any(" vs time (" in title and ("(linear)" in title or "(quadratic)" in title) and not t.excluded
+                   for title, t in told.items()), told
+    assert any(re.search(r"\.r vs (?!time )\S+ \(", title) for title in told), told
     from labharness.reports.pdf import key_numbers
     head = key_numbers([part])
     assert all("/s²" not in v and "/s" not in v for v, _ in head), head

@@ -161,10 +161,12 @@ def record(**columns):
     _ask("record", row=row, sources=dict((k, s) for k, s in sources.items() if s is not None))
 
 
-def columns(axes=(), units=None):
+def columns(axes=(), units=None, analysis=None):
     """The run's axes (the columns the others are plotted against) and units: columns(axes=("V",), units={"V": "V",
-    "I": "A"})."""
-    _ask("columns", axes=[str(a) for a in axes], units=dict((str(k), str(v)) for k, v in (units or {}).items()))
+    "I": "A"}). analysis: what the run is, for its automatic analysis: {"type": "cw_odmr", "x": "f", "signal":
+    "contrast"} (the types are Kelvin's: docs/data.md)."""
+    _ask("columns", axes=[str(a) for a in axes], units=dict((str(k), str(v)) for k, v in (units or {}).items()),
+         analysis=dict((str(k), str(v)) for k, v in (analysis or {}).items()) or None)
 
 
 def live(name, default=None):

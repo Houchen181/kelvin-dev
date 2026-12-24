@@ -3313,6 +3313,9 @@ class ScriptRun:
 
     def _columns_named(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         axes, units = msg.get("axes"), msg.get("units")
+        stated = msg.get("analysis")
+        if isinstance(stated, dict):   # what the run is, for its analysis (context.stated): {type, x, signal}
+            self.stated_analysis = {k: str(stated[k]) for k in ("type", "x", "signal") if stated.get(k)}
         if axes is not None:
             self.axes = [str(a) for a in axes]
         if isinstance(units, dict):
@@ -4041,6 +4044,8 @@ class ScriptRun:
                     files=files, figures=report.figures, sets=sorted(self.state))   # sets: what the script set
         if self.live_changes:
             meta["live"] = self.live_changes   # each change of a live input while it ran, and whose
+        if getattr(self, "stated_analysis", None):   # its own word on what it is (columns(analysis=...))
+            meta["analysis"] = dict(self.stated_analysis)
         if self.rows and report.columns["axes"] and report.columns["measures"]:
             try:
                 from .analysis import analyze_run, dark, guard_columns, guarding
