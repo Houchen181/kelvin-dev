@@ -799,7 +799,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @cancellable
     def run_script(script: str = "", params: Optional[Dict[str, Any]] = None, args: Optional[List[str]] = None,
                    drives: Optional[Dict[str, Any]] = None, action: str = "", dry_run: bool = False,
-                   background: bool = False, module: str = "", python: str = "") -> str:
+                   background: bool = False, module: str = "", python: str = "", unfenced: bool = False) -> str:
         """Run one of the lab's own measurement scripts (Python or a notebook) as it is, in the lab's own Python:
         script is its path in one of the lab's scripts folders (those the person named in Settings or Set up: a file
         name is the file at the top of a folder, else the only one in their sub-folders; when two folders have it at
@@ -837,10 +837,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         one when left out). dry_run: true only rehearses an experiment on the simulated lab (nothing is sent to the
         instruments, nobody is asked; one that reaches past kelvin.lab, through ctypes, COM, a program or a maker's
         library, is not rehearsed); background: true runs it through the queue and returns at once, so set_live
-        can change its live inputs from this chat while it runs."""
+        can change its live inputs from this chat while it runs. When its rehearsal's fence refused something (a
+        program, native code, the network, a write outside its folders), its card lists each, and a yes runs it fenced
+        as the rehearsal was, what the fence refuses ending the run; unfenced: true only when the person asks for it
+        to run without the fence, its card saying what goes through. A run a person approves unfenced says, in its
+        result and record, each program it started, native library it loaded, socket it opened outside the lab and
+        file it wrote outside its folders."""
         return rt.run_script(script, params or {}, args or [], drives or {},
                              mark=lambda text: outside(rt, "a script's output", text, steers=True),
-                             action=action, dry_run=dry_run, background=background, module=module, python=python)
+                             action=action, dry_run=dry_run, background=background, module=module, python=python,
+                             unfenced=unfenced)
 
     @server.tool(annotations=ACT, structured_output=False)
     def set_live(name: str, value: Any, run: str = "") -> str:

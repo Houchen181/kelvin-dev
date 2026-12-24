@@ -103,6 +103,10 @@ NETWORK = ("requests", "urllib3", "httpx", "aiohttp", "websocket", "websockets",
 _DEVICE = re.compile(r"^(?:/dev/(?!(?:null|zero|u?random|full|stdin|stdout|stderr|tty)$|(?:fd|shm|pts)/)\S+|/sys/\S+|"
                      r"(?:\\\\|//)[.?][\\/](?![A-Za-z]:[\\/]|UNC[\\/])\S+|(?:COM[1-9][0-9]*|LPT[1-9]):?)$", re.I)
 BUILT = ("exec", "eval", "compile", "__import__", "import_module")
+# Python's builtins by name: getattr(builtins, "__imp" + "ort__") imported what reading the script never saw (Alex,
+# F256), so it counts as code put together as it runs
+BUILTINS_REACH = ("it reaches Python's builtins by name (builtins), through which it can import or run what Kelvin "
+                  "can't read ahead")
 _PLACE = re.compile(r"\{([^{}]*)\}")
 # a script named as python -m names a module: "-m nvpulse", "python -m nvpulse.cli" (its arguments go in args)
 _DASH_M = re.compile(r"^\s*(?:(?:python[\w.]*|py)(?:\.exe)?\s+(?:-[\d.]+\s+)?)?-m\s+(\S+)\s*$", re.I)
@@ -1939,8 +1943,11 @@ class Prepared:
     action: str = ""          # an experiment's action this run runs ("": it has none; experiment.choose)
     live: Dict[str, Any] = field(default_factory=dict)   # an experiment's live inputs and their defaults
     # one of the lab's kept experiments (expstore): its process is fenced in its real run too (kelvin_shim._fence);
-    # "auto": a run auto mode approved of one of Kelvin's own scripts, fenced too (own: the folder it may write in)
+    # "auto": a run auto mode approved of one of Kelvin's own scripts, fenced too (own: the folder it may write in);
+    # "yes": a person's yes to a card that said its rehearsal's fence refused something: fenced as that rehearsal was
+    # (writing where its real run may), what the fence refuses ending the run (runtime._script_run)
     fenced: Any = False
+    unfenced: bool = False   # asked to run unfenced (run_script's unfenced): its card says what goes through
     title: str = ""   # what its run is called instead of its file's name (one of the lab's experiments: its name)
     # a package's module, run as python -m runs it (module_of: nvpulse.__main__ for python -m nvpulse), from home, the
     # folder above its top package; "" and None: a script, run as a file from its own folder
@@ -2134,10 +2141,16 @@ LAB_EXPERIMENT = ("a person approves each run of a script, experiments too; auto
 # a run auto mode approved, which the fence (or Kelvin, for its stand-ins) stopped: the run ends there
 FENCE_REFUSED = ("auto mode's fence refused %s; to run it unfenced, a person approves it (turn auto mode off for this "
                  "run, or ask)")
+# a run whose card kept the fence on (its rehearsal's fence refused something), which the fence stopped
+YES_FENCE_REFUSED = ("its fence refused %s, as its card said it would (its rehearsal's fence refused it); to run it "
+                     "unfenced, run_script with unfenced: true asks a person on a card that says what goes through")
 # how a script's own process went past the stand-ins (kelvin_shim._guard), for the run's refusal
 PAST_HOW = {"socket.connect": "connects a socket of its own to %s", "socket.sendto": "sends a datagram to %s",
             "socket.sendmsg": "sends a datagram to %s", "device": "opens %s as a file",
             "visa": "opens a bare VISA session to %s"}
+# what a run a person approved unfenced did past the gate, as its record says it (ScriptRun._noted)
+PAST_NOTED = {"program": "started %s", "native": "loaded native code (%s)", "wrote": "wrote %s, outside its folders",
+              "socket": "opened a socket to %s, outside the lab"}
 
 
 @dataclass
@@ -2928,6 +2941,7 @@ class ScriptRun:
         self.unparsed: Dict[str, None] = {}  # instruments a drive command went to that the gate couldn't read
         self.opened: Dict[str, str] = {}     # lab instrument -> the address the script opened it at
         self.passed: List[str] = []          # what it opened past the gate (a person allowed it)
+        self.reached: List[str] = []         # what it did past the gate that nobody was asked about (_noted)
         self.through: List[str] = []         # makers' libraries it loaded on the way, let through with the run
         self.bye: Dict[str, Any] = {}
         self.n_commands = 0
@@ -3821,6 +3835,9 @@ class ScriptRun:
             return {"instrument": lab_name(self.lab, str(msg.get("address") or ""))}
         if op == "past":     # a way past the stand-ins its own process took (a raw socket, a device file, a program)
             return self._past(str(msg.get("address") or ""), str(msg.get("how") or ""), str(msg.get("why") or ""))
+        if op == "noted":    # what a run a person approved unfenced did past the gate: kept in its record
+            self._noted(str(msg.get("how") or ""), str(msg.get("what") or ""))
+            return {}
         if op == "command":
             return self._command(msg)
         if op in ("read", "read_raw", "read_bytes"):
@@ -3929,6 +3946,7 @@ class ScriptRun:
         if self.auto:
             raise _Refuse(FENCE_REFUSED % ("opening %s, outside the lab" % address))
         if kind == "socket" and _plain_host(address):
+            self._noted("socket", address)   # said in its record, never asked
             return {}   # a socket that reaches no lab instrument, in a run a person approved
         said = outside(self.lab, address)
         if kind == "visa" and _alias(address):   # never "not in this lab": it may be a lab instrument's other name
@@ -3967,6 +3985,17 @@ class ScriptRun:
         if how.startswith("socket."):
             return self._open(address, "socket")
         return self._open(address, "device" if how == "device" else "visa")
+
+    def _noted(self, how: str, what: str) -> None:
+        """What a run a person approved unfenced did past the gate, which nobody was asked about (kelvin_shim._guard:
+        a program, native code, a file outside its folders; a socket to a host outside the lab): in commands.jsonl as
+        it comes, and said in its result, its record's warnings and the lab's event log as it ends (Alex F245/F253/
+        W048: cmd.exe, a socket, kernel32 and an outside file went unrecorded, and its summary said "no problems")."""
+        said = PAST_NOTED.get(how, "%s") % str(what)[:300]
+        if said in self.reached or len(self.reached) >= 50:
+            return
+        self.reached.append(said)
+        self._write({"action": "past", "how": how, "what": str(what)[:300], "ok": True, "message": said})
 
     def _program(self, line: str, why: str) -> Dict[str, Any]:
         """A program the script starts that won't load Kelvin's stand-in (kelvin_shim._guard: a Python started with -I,
@@ -4085,8 +4114,11 @@ class ScriptRun:
                 self._send(conn, {"op": "stop", "why": self.stopping})
             return True
         if msg.get("op") == "fenced":   # auto mode's fence refused something in its process: the run ends there, its
-            if self.auto:               # drives back to safe as on any abort (the script hears the stop next)
-                why = FENCE_REFUSED % str(msg.get("what") or "something")[:300]
+            # drives back to safe as on any abort (the script hears the stop next); so does the fence a person's yes
+            # kept on, its card having said what its rehearsal's refused
+            if self.auto or self.prep.fenced == "yes":
+                what = str(msg.get("what") or "something")[:300]
+                why = FENCE_REFUSED % what if self.auto else YES_FENCE_REFUSED % fence_words(what)
                 if not self.failed:
                     self.failed = why
                 self._send(conn, {"id": rid, "ok": True})
@@ -4152,6 +4184,12 @@ class ScriptRun:
                        TEMP=str(run_dir), TMP=str(run_dir))   # a temporary file: in its run's folder, as run_python's
             if self.low:   # its two folders labelled: the process lowers itself to Windows' low integrity
                 env["KELVIN_LOW_INTEGRITY"] = "1"
+        elif self.prep.fenced == "yes":   # a person's yes to a card that said its rehearsal's fence refused something:
+            writes = self._real_writes()   # fenced as that rehearsal was, writing where its real run may
+            env.update(KELVIN_FENCE="yes", PYTHONDONTWRITEBYTECODE="1", MPLCONFIGDIR=str(run_dir / ".matplotlib"),
+                       KELVIN_SANDBOX=str(RUNNER), KELVIN_FENCE_WRITES=writes)
+            if writes != "*":   # a temporary file: in its run's folder, as run_python's
+                env.update(TEMP=str(run_dir), TMP=str(run_dir))
         elif self.prep.fenced:   # one of the lab's kept experiments: kelvin.lab and nothing past it, in the real run too
             env.update(KELVIN_FENCE="1", PYTHONDONTWRITEBYTECODE="1", MPLCONFIGDIR=str(run_dir / ".matplotlib"),
                        KELVIN_SANDBOX=str(RUNNER))
@@ -4162,8 +4200,9 @@ class ScriptRun:
         """Where the real run of this script may write that a rehearsal's own folder isn't, for the rehearsal to keep
         such writes in its own folder (kelvin_shim._keep_writes): "*" for one of the lab's scripts, which a person
         approves unfenced; a kept experiment's fenced run writes only in its run's folder (""); one of Kelvin's own
-        only in its kelvin_ folder, as auto mode's fence lets it."""
-        if self.prep.fenced:
+        only in its kelvin_ folder, as auto mode's fence lets it. A person's yes that kept the fence on ("yes"): as the
+        rehearsal it follows."""
+        if self.prep.fenced and self.prep.fenced != "yes":
             return ""
         if self.prep.own is not None:
             return str(self.prep.own.folder) if self.prep.own.folder is not None else ""
@@ -4393,10 +4432,15 @@ class ScriptRun:
                               self.rows, self._columns(), self.n_commands, output, files,
                               list(self.bye.get("figures") or []), left, cleanup, duration_s=duration)
         report.warnings.extend(self.told)   # readings its preflight couldn't read, said first
+        if self.rows and not self.rehearsal:   # an axis or a trace whose unit Kelvin couldn't tell, and how to name it
+            report.warnings.extend(self._no_units())
         if self.passed:
             report.warnings.append("past the gate, as a person allowed: " + ", ".join(self.passed))
         if self.through:
             report.warnings.append("past the gate, let through with the run: " + ", ".join(self.through))
+        if self.reached:   # a run a person approved unfenced: what it did that no gate saw (commands.jsonl has each)
+            report.warnings.append("past the gate, unfenced as a person approved it: " + "; ".join(self.reached))
+            gate.log.write("script_past_gate", by="script:" + prep.name, run=self.rec_id, what=list(self.reached))
         if self.bye.get("refused") and not self.rehearsal:   # a kept experiment's fence: what it refused
             report.warnings.append("its process refused: " + "; ".join(str(r) for r in self.bye["refused"]))
         if self.bye.get("restricted") and not self.rehearsal:   # Windows' low integrity, which it couldn't take
@@ -4638,6 +4682,10 @@ class Rehearsal:
     rows: List[Dict[str, Any]] = field(default_factory=list)
     columns: Dict[str, Any] = field(default_factory=dict)
     stop_said: str = ""      # who or what stopped the lab, when its stop ended it (approval.stop_said)
+    # what its fence refused (its process: a program, native code, a write outside its folders, an import; Kelvin: an
+    # address outside the simulated lab), in words (fence_words): every card of a run of this text says each one, and
+    # a yes to it runs fenced (runtime._fence_found; Alex F250/F255: the card said only "it failed after 2 s")
+    fenced: List[str] = field(default_factory=list)
 
 
 ENDED = {"by itself": "it ended by itself", "on Stop": "it ended on Stop", "failed": "it failed",
@@ -4707,6 +4755,10 @@ def _unread_reach(source: str, placed: Sequence[str] = ()) -> Optional[str]:
             hit = next((m for n in names for m in NETWORK if n == m or n.startswith(m + ".")), None)
             if hit:
                 found.append((node.lineno, "it uses %s, which reaches the network past the gate" % hit))
+            if any(n == "builtins" or str(n).startswith("builtins.") for n in names):
+                found.append((node.lineno, BUILTINS_REACH))
+        elif isinstance(node, ast.Name) and node.id == "__builtins__":
+            found.append((node.lineno, BUILTINS_REACH))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in said:
             text = node.value.strip()
             if len(text) < 200 and _DEVICE.match(text):
@@ -4822,8 +4874,12 @@ def auto_cover(gate: Any, prep: Prepared, grants: Dict[str, Allowed], now: bool 
         blockers += why
     if blockers:
         return False, blockers
+    # what reading it found, said as that: code put together to hide an import reads as nothing, and its fence then
+    # refuses what it reaches (check_script said "nothing in it reaches past the gate" of a script whose rehearsal's
+    # fence refused four things: Alex, W046)
     return True, (why or ["it sets no drive away from safe"]) + [
-        "it is Kelvin's own, as it saved it, and runs fenced: nothing in it reaches past the gate"]
+        "it is Kelvin's own, as it saved it, and runs fenced: Kelvin's read of it found nothing that reaches past the "
+        "gate, and its fence ends the run at anything that does"]
 
 
 def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: Any = None,
@@ -4941,8 +4997,33 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
         message += "; it wrote %s%s, as the real run does (the rehearsal kept %s in its own folder)" % (
             ", ".join(_short_paths(f, prep) for f in kept[:5]), " and %d more" % (len(kept) - 5) if len(kept) > 5
             else "", "it" if len(kept) == 1 else "them")
+    # what its fence refused, in words: Kelvin's own refusal of an address outside the simulated lab first (it ended
+    # the rehearsal), then each its process refused
+    outside = [m.split(OUTSIDE_SIM, 1)[1].strip() for m in [str(job.failed or "")] if OUTSIDE_SIM in m]
+    fenced = [_short_paths(w, prep) for w in ["reaching %s, outside the lab" % o for o in outside] +
+              [fence_words(r) for r in refused]]
     return Rehearsal(ended in ("by itself", "on Stop") and not problems, ended, message, lab_seconds, problems,
-                     [str(r) for r in gate.approver.requests], commands, report.rows, report.columns, said)
+                     [str(r) for r in gate.approver.requests], commands, report.rows, report.columns, said,
+                     list(dict.fromkeys(fenced)))
+
+
+OUTSIDE_SIM = "a rehearsal reaches only the simulated lab, not "
+# what a fence's audit event refuses, in the words a card says it: (its prefix, what it is)
+_FENCE_KINDS = (("_winapi.Create", "starting a program"), ("subprocess", "starting a program"),
+                ("os.system", "starting a program"), ("os.spawn", "starting a program"), ("os.exec", "starting a program"),
+                ("os.posix_spawn", "starting a program"), ("os.startfile", "starting a program"),
+                ("ctypes", "native code"), ("_ctypes", "native code"), ("socket", "the network"),
+                ("winreg", "the registry"), ("import ", ""), ("writing ", ""), ("the device", ""))
+
+
+def fence_words(what: str) -> str:
+    """One refusal of a fence (an audit event: _winapi.CreatePipe, ctypes.dlsym) as a card says it: what it is, then
+    the event ("starting a program (_winapi.CreatePipe)"); a write, an import or a device as it was said."""
+    what = str(what).strip()
+    for prefix, kind in _FENCE_KINDS:
+        if what.startswith(prefix):
+            return "%s (%s)" % (kind, what) if kind else what
+    return what
 
 
 def _short_paths(text: str, prep: Prepared) -> str:
