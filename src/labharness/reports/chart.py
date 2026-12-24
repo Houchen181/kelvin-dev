@@ -392,11 +392,19 @@ def result_names(name: str) -> List[str]:
     return list(dict.fromkeys([result_name(name)] + ([result_name(inner.group(1))] if inner else [])))
 
 
+def one_result(a: str, b: str) -> bool:
+    """Whether two results' names say one result, decided here for every reader that asks whether one result is
+    another's (an accept that replaces another: collect.standing; a fit kept beside the accepted result: result.build):
+    by any of their result_names, so a kept fit's lead named by its run's recipe ("decay time (tau)") is the tau an
+    accepted 1/e scale gives (Kenji's two taus came back once kept fits were so named: review)."""
+    return bool(set(result_names(a)) & set(result_names(b)))
+
+
 def same_result(a: str, b: str) -> bool:
     """Whether two results' names say one result: by result_names, or one the other's more particular form ('π time
     for Rabi' is a π time; 'Qi' no Q)."""
-    return any(x == y or x.startswith(y + " ") or y.startswith(x + " ")
-               for x in result_names(a) for y in result_names(b))
+    return one_result(a, b) or any(x.startswith(y + " ") or y.startswith(x + " ")
+                                   for x in result_names(a) for y in result_names(b))
 
 
 def warned(text: str) -> str:

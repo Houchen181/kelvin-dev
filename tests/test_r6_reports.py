@@ -515,8 +515,10 @@ def test_f138_a_scan_reports_kept_fits_are_shown_clean_and_precise_first():
     fits = [{"name": "pwr @ %d dBm" % p, "model": "transmission_resonator", "params": ["fr", "Ql"],
              "values": [4e9, 6600.0], "errors": [1e4, 50.0 * abs(p) / 10], "units": ["Hz", ""], "held": [],
              "derived": [], "warnings": []} for p in (-80, -70, -60, -50, -40, -30, -20)]
-    assert [f["name"] for f in kept_order(fits)][:3] == ["pwr @ -20 dBm", "pwr @ -30 dBm", "pwr @ -40 dBm"]
-    assert kept_order(fits, accepted="pwr @ -80 dBm")[0]["name"] == "pwr @ -80 dBm"
+    # the newest (given first: -80 dBm) heads, as the rule says; the rest the most precise first
+    assert [f["name"] for f in kept_order(fits)][:4] == ["pwr @ -80 dBm", "pwr @ -20 dBm", "pwr @ -30 dBm",
+                                                         "pwr @ -40 dBm"]
+    assert kept_order(fits, accepted="pwr @ -70 dBm")[:2] == [fits[1], fits[0]]
 
 
 def test_f071_a_maps_table_keeps_each_rows_own_result():
@@ -609,3 +611,287 @@ def test_f066_q046_a_t_series_whats_next_never_asks_for_the_second_parameter_it_
                             at="2026-12-24T0%d:00:00" % t, device="") for t in (2, 4)]
     story = SimpleNamespace(runs=["r2", "r4"])
     assert R.latest_steps(runs, [story]) == [] and R.latest_steps(runs) == [("MR_4K", step)]
+
+
+# ------------------------------------------------------------------ the review of Reports III
+
+RAMSEY = ("plan: ramsey\nsetup: {laser.emission: on, laser.shutter: open, laser.power: 2, mw.output: on, mw.power: 0, "
+          "mw.frequency: 2.866e9, pg.protocol: ramsey, pg.running: on}\nsweep: {pg.tau: {from: 0, to: 1.5e-6, "
+          "points: 61}}\nmeasure: [counter.signal, counter.reference, counter.contrast]\nafter: {pg.running: off}\n")
+
+
+def test_review_an_accepted_kept_fit_heads_with_the_number_and_name_its_kept_table_gave(tmp_path):
+    """Review: the accept path chose a kept fit's lead without the run's recipe. Erik's Ramsey headed 'detuning (f)
+    2.49 ± 0.07 MHz' until he accepted the damped cosine, then 'π time for Rabi (the fit's first turn) 246 ± 9 ns';
+    Prof. Haines's accepted expression fit would head with its background 'bg', a cw doublet with a bare 'x1'. Accepted,
+    a kept fit heads with the number and the words its kept table led with (collect.kept_named)."""
+    from labharness import datatools, fitting
+    from labharness.agent.runtime import LabRuntime
+    expr = {"name": "global_T", "model": "expression", "params": ["bg", "A", "x0", "w", "T0"],
+            "values": [999.6, 9000.0, 1.4999, 1.6, 50.0], "errors": [0.4, 3.0, 0.0001, 0.001, 0.2],
+            "units": ["Ω", "Ω", "V", "V", "K"], "held": [], "derived": [], "warnings": [],
+            "spec": {"x": "smu.V", "y": "R_xx"}}
+    assert LabRuntime._fit_as_series(expr, fitting, "gate_sweep")["results"][0]["name"] == "Dirac point (x0)"
+    dbl = LabRuntime._fit_as_series(line_fit(), fitting, "cw_odmr")
+    assert dbl["results"][0]["name"] == "lower line centre (x1)", dbl["results"][0]
+    rt = lab(tmp_path)
+    run = ran(rt, RAMSEY)
+    datatools.fit_run(rt, run, "damped_cosine", x="pg.tau", y="counter.contrast", name="rg")
+    kept = R.of_run(rt._run_dir(run), rt.lab).headline
+    assert (kept.name, kept.source) == ("detuning (f)", "kept"), kept
+    assert "kept as the run's fit" in rt.analyze(run, model="rg", accept=True)
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    assert (res.headline.name, res.headline.source, res.headline.text) == ("detuning (f)", "accepted", kept.text), \
+        res.headline
+    assert res.key_result().startswith("detuning (f) ") and "π time" not in res.told.split("Before it was")[0], \
+        res.told
+
+
+def test_review_one_tau_a_run_whatever_the_recipe_calls_the_kept_fits():
+    """Review: a kept fit's lead named by its run's recipe ('decay time (tau)') was no longer the tau the run's accepted
+    1/e scale gives, so Kenji's two taus of one run headed again; an accept of the kept fit after the 1/e scale no
+    longer superseded it (chart.one_result: one rule for both)."""
+    from labharness.reports.collect import kept_table, standing
+    acc = table("scan1 vs delay_ps (exponential), the accepted fit", [["1/e over", "20.1 ± 0.1 ps"]],
+                [(20.1e-12, 1e-13, "s")], key="scan1", x="delay_ps")
+    fit = {"name": "avg3_exp_irf", "model": "exp_irf", "params": ["y0", "A", "tau", "t0", "irf"],
+           "values": [0.0, 2e-4, 6.23e-12, 3e-13, 4e-13], "errors": [1e-6, 1e-6, 4e-14, 1e-14, 1e-14],
+           "units": ["V", "V", "s", "s", "s"], "held": [], "derived": [], "warnings": [],
+           "spec": {"x": "delay_ps", "y": "(scan1 + scan2 + scan3) / 3"}}
+    kept = kept_table(fit, "pump_probe")
+    assert kept.lead == "decay time (tau)", kept.lead
+    res = R.build([acc, kept])
+    assert [f.name for f in res.heads] == ["1/e over"], res.heads
+    assert any(f.fit == "avg3_exp_irf" and f.why.startswith("another fit of") for f in res.findings), res.findings
+    first = {"y": "scan1", "x": "delay_ps", "results": [{"name": "1/e over", "num": 2.01e-11}],
+             "fit": {"model": "exponential"}, "accepted": {"at": "2026-12-24T01:00:00"}}
+    later = {"y": "(scan1 + scan2 + scan3) / 3", "x": "delay_ps", "results": [{"name": "decay time (tau)"}],
+             "fit": {"model": "exp_irf", "name": "avg3_exp_irf"}, "accepted": {"at": "2026-12-24T02:00:00"}}
+    got = standing({"series": [first, later]})["series"]
+    assert "superseded" in got[0] and "accepted" in got[1], got
+
+
+def digest_of(run_id, plan, started, tables=(), status="done", nxt="", plan_text="", state=None, reason=""):
+    from labharness.reports import kinds
+    res = R.build(list(tables), status=status, run_id=run_id, plan=plan, step=nxt, ended=reason)
+    return kinds.Digest(run_id, plan, status, started, "", "9", "agent", reason, "p1", "P", "D7", "D7", "", nxt,
+                        tables=list(tables), result=res, plan_text=plan_text, state=dict(state or {}),
+                        used=["lockin", "smu"])
+
+
+def test_review_the_master_reports_next_keeps_a_tripped_runs_step():
+    """Review: the master report's Next took finished runs' steps only, so a measurement whose latest run tripped said
+    its earlier run's 'work within it' and never 'check the device' (the runs report, its slides and the master report
+    say What's next alike: every run's)."""
+    from labharness.reports import kinds
+    plan = "plan: %s\nsweep: {smu.V: {from: %d, to: %d, step: 0.5}}\nmeasure: [smu.I]\n"
+    quick = digest_of("r1", "gate_quick", "2026-12-24T01:00:00", plan_text=plan % ("gate_quick", 0, 2),
+                      nxt="smu.I is linear over this range: work within it.")
+    push = digest_of("r2", "gate_push", "2026-12-24T02:00:00", status="aborted", plan_text=plan % ("gate_push", 10, 14),
+                     nxt="smu.V tripped at 12.05 V: check the device before going further.", reason="tripped")
+    doc = kinds.project_document({"name": "P"}, [quick, push], {}, {}, "lab", True)
+    (open_items,) = [s for s in doc.sections if s.title == "Open questions and issues"]
+    nexts = [b for b in open_items.bullets if b.startswith("Next (")]
+    assert nexts == ["Next (gate_push): smu.V tripped at 12.05 V: check the device before going further."], nexts
+
+
+def test_review_the_digest_lists_every_stop_but_the_one_bring_to_safe_made(tmp_path, monkeypatch):
+    """Review: the digest dropped any Stop of the same person within 3 s of their Bring to safe, one pressed a second
+    before it and one written in the same millisecond after it; Activity (provenance.together) takes only the Stop
+    Bring to safe made as it began, and the digest now asks it which."""
+    from labharness import eventlog
+    rt = lab(tmp_path)
+    rt.auto_report = "off"
+    monkeypatch.setattr(eventlog, "_now", lambda: "2026-12-24T10:00:00.000")
+    rt.stop("human (portal)")
+    monkeypatch.setattr(eventlog, "_now", lambda: "2026-12-24T10:00:01.000")
+    rt.bring_to_safe(by="human (portal)")
+    monkeypatch.setattr(eventlog, "_now", lambda: "2026-12-24T10:05:00.000")
+    rt.bring_to_safe(by="human (portal)")
+    rt.stop("human (portal)")
+    monkeypatch.undo()
+    stops = [e for e in rt.gate.log.events() if e.get("type") == "stop"]
+    assert len(stops) == 4, stops   # the person's two, and each Bring to safe's own
+    said = rt.digest("30d")
+    then = said.split("then, in the record's order:", 1)[-1]
+    assert re.search(r"12-24 10:00:00 .*Stop", then) and re.search(r"12-24 10:05:00 .*Stop", then), said
+    assert len(re.findall(r"Stop", then)) == 2, said
+    rt.close_instruments(5)
+
+
+def peak(center, err=3e-5):
+    return table("lockin.X vs smu.V (peak)", [["center", "%.5f ± %.5f V" % (center, err)]], [(center, err, "V")],
+                 key="lockin.X", x="smu.V")
+
+
+def test_review_repeats_a_setting_left_by_another_run_tells_apart_are_followed_over_time():
+    """Review: two repeats of dirac_sweep, a noise check's lock-in sensitivity left between them, were told 'against
+    sensitivity' in the device report's Trends, their drift over time never shown. Runs are told against what they
+    differ by only where it is a temperature, a field or what each run's own plan set (result.told_against); the
+    setting still tells them apart in their titles."""
+    from labharness.reports import kinds
+    gate = "plan: dirac_sweep\nsetup: {lockin.amplitude: 0.1%s}\nsweep: {smu.V: {from: -3, to: 3, step: 0.25}}\n" \
+           "measure: [lockin.X]\n"
+    for own in (False, True):
+        ds = [digest_of("r%d" % k, "dirac_sweep", "2026-12-24T0%d:00:00" % (k + 1), [peak(c)],
+                        plan_text=gate % (", lockin.sensitivity: %g" % s if own else ""),
+                        state={"lockin.sensitivity": (s, "%g V" % s, "V", True, 0.0)})
+              for k, (c, s) in enumerate(((1.50006, 1.0), (1.49999, 0.1)))]
+        assert R.tell_apart(ds) == {"r0": "sensitivity 1 V", "r1": "sensitivity 0.1 V"}, own
+        _, lines = kinds._trends(ds)
+        if own:   # the person's plans set it: a series against it
+            assert R.told_against(ds) == "lockin.sensitivity" and lines and "against sensitivity" in lines[0], lines
+        else:     # left by another run: repeats, over time
+            assert R.told_against(ds) is None and not R.across(ds), own
+            assert lines and "a change of" in lines[0] and "against" not in lines[0], lines
+
+
+def test_review_find_runs_and_the_catalog_say_an_accepts_words_where_no_number_of_it_heads(tmp_path):
+    """Review (Hana's W050): after her accept of a curve the automatic analysis called flat, the reply and the reports
+    said 'varies non-monotonically', find_runs and query_runs still 'does not depend on magnet.B' (catalog._told went
+    by a heading number alone: RunResult.retold now decides it for the chat and the catalog)."""
+    rt = lab(tmp_path)
+    rt.mount(None, {"id": "TF7", "name": "TF7", "material": "film"})
+    run = ran(rt, "plan: MR_2K\nsetup: {smu.output: on, lockin.amplitude: 0.1, magnet.rate: 0.5}\nsweep: {magnet.B: "
+                  "{values: [-1, 0, 1]}}\nsettle: 0.3\nmeasure: [lockin.X]\nafter: {magnet.B: 0, smu.output: off}\n")
+    rt.analyze(run, column="lockin.X", model="quadratic", accept=True)
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    assert res.retold and res.chosen, res
+    first = flat(res.chosen)[:40]
+    listed = flat(rt.find_runs(limit=5)).split("assessment: ", 1)[1]
+    assert listed.startswith(first), listed[:300]
+    queried = rt.query_runs("SELECT assessment FROM runs")
+    assert flat(queried.split("\n", 1)[1]).strip('"').startswith(first), queried[:300]
+
+
+def test_review_device_and_scan_key_numbers_tile_as_a_runs_reports():
+    """Review: the device and master reports' key numbers (kinds._key_numbers) and the scan report's (RunResult.tiles)
+    tiled a run's kept tau beside its automatic tau, and one result at 2 T beside another run's at ±1 T, which the runs
+    report's (result.key_numbers) never did: they tile by it now."""
+    from labharness.reports import kinds
+    from labharness.reports.collect import kept_table
+    two = R.build([quad("change at magnet.B = 2 T", 79.9)], plan="MR_2K")
+    one = R.build([quad("change at magnet.B = ±1 T", 20.0)], plan="MR_4K")
+    ds = [SimpleNamespace(plan="MR_2K", started="2026-12-24T01", outcome=lambda: two),
+          SimpleNamespace(plan="MR_4K", started="2026-12-24T02", outcome=lambda: one)]
+    tiles = kinds._key_numbers(ds)
+    assert len([t for t in tiles if "change at" in t[1]]) == 1, tiles
+    kept = kept_table({"name": "avg3_exp_irf", "model": "exp_irf", "params": ["y0", "A", "tau", "t0", "irf"],
+                       "values": [0.0, 2e-4, 6.23e-12, 3e-13, 4e-13], "errors": [1e-6, 1e-6, 4e-14, 1e-14, 1e-14],
+                       "units": ["V", "V", "s", "s", "s"], "held": [], "derived": [],
+                       "spec": {"x": "delay", "y": "(scan1 + scan2 + scan3) / 3"}})
+    auto = table("scan1 vs delay (exp_irf)", [["tau", "6.21 ± 0.06 ps"]], [(6.21e-12, 6e-14, "s")], key="scan1",
+                 x="delay")
+    res = R.build([kept, auto])
+    for tiles in (kinds._key_numbers([SimpleNamespace(plan="pp", started="2026-12-24T01", outcome=lambda: res)]),
+                  res.tiles()):
+        taus = [t for t in tiles if t[1].startswith("tau")]
+        assert len(taus) == 1 and "avg3_exp_irf" in taus[0][1], tiles
+
+
+def test_review_an_accept_kept_before_its_words_says_what_its_analysis_said_of_it(tmp_path):
+    """Review (Hana's own 0.3.62 record): an accept made before Kelvin kept its words (accepted_said) read 'Accepted as
+    the run's result: maximum 3.45 kΩ, R_xx (structured fit)', one extremum of a curve as the result she accepted. It
+    says what the accepted series' analysis said of it (its summary)."""
+    from labharness import rundata
+    rt = lab(tmp_path)
+    run = ran(rt, "plan: MR_2K\nsetup: {smu.output: on, lockin.amplitude: 0.1, magnet.rate: 0.5}\nsweep: {magnet.B: "
+                  "{values: [-1, 0, 1]}}\nsettle: 0.3\nmeasure: [lockin.X]\nafter: {magnet.B: 0, smu.output: off}\n")
+    rt.analyze(run, column="lockin.X", model="quadratic", accept=True)
+    folder = rt._run_dir(run)
+    a = dict(rundata.load(folder, with_rows=False).analysis)
+    a.pop("accepted_said")   # as 0.3.62 kept it
+    rundata.set_analysis(folder, a)
+    (took,) = [s for s in a["series"] if isinstance(s.get("accepted"), dict)]
+    res = R.of_run(folder, rt.lab)
+    assert res.chosen.startswith(str(took["summary"]).split(":")[0]) and "Accepted as the run's result" not in \
+        res.told, (res.chosen, took["summary"])
+    assert "does not depend" not in res.key_result(), res.key_result()
+
+
+def test_review_an_accepted_result_the_runs_analysis_contradicted_is_flagged_beside_it(tmp_path):
+    """Review (class 1, accepted): Erik's double Lorentzian, accepted on his one saturated dip, headed as 'x1 2.8633 ±
+    0.0005 GHz' with no caveat; nothing was left to set it against once the accept replaced the analysis' headline.
+    The accept keeps the headline it replaced (headline_before); the accepted result still heads, named by its recipe,
+    and every writer that carries caveats says the analysis had found otherwise."""
+    from labharness import datatools
+    hint = dict(DIP, source="accepted", name="lower line centre (x1)", value=2.8638e9, error=4.3e5)
+    acc = table("counter.contrast vs mw.frequency (double_lorentzian), the accepted fit",
+                [["lower line centre (x1)", "2.8638 ± 0.0004 GHz"]], [(2.8638e9, 4.3e5, "Hz")], key="counter.contrast",
+                x="mw.frequency")
+    for before, flagged in ((DIP, True), (dict(DIP, value=2.86385e9), False), (None, False)):
+        res = R.build([acc], hint=hint, before=before, accepted_fit="dbl")
+        assert res.headline.source == "accepted", res.headline
+        said = [c for c in res.caveats if "found before it was accepted" in c]
+        assert bool(said) == flagged, (before, res.caveats)
+    rt = lab(tmp_path)
+    run = ran(rt, HI)
+    datatools.fit_run(rt, run, "double_lorentzian", x="mw.frequency", y="counter.contrast", name="dbl")
+    assert "kept as the run's fit" in rt.analyze(run, model="dbl", accept=True)
+    res = R.of_run(rt._run_dir(run), rt.lab)
+    assert res.headline.source == "accepted" and res.key_result().startswith("lower line centre (x1) "), \
+        res.key_result()
+    assert any(c.startswith("accepted fit “dbl”: lower line centre (x1)") and "before it was accepted (line centre"
+               in c for c in res.caveats), res.caveats
+
+
+def test_review_the_newest_clean_kept_fit_heads_never_an_older_tighter_one():
+    """Review: kept_order sorted clean kept fits by precision, so sat_plain (kept first, 400700 ± 500) headed over the
+    person's newer sat_poisson (400300 ± 800); the rule says the newest fit kept that doesn't warn."""
+    from labharness.reports.collect import kept_order, kept_table
+    older = {"name": "sat_plain", "model": "expression", "params": ["Isat", "Psat"], "values": [400700.0, 2.0],
+             "errors": [500.0, 0.02], "units": ["counts/s", "mW"], "held": [], "derived": [], "warnings": [],
+             "spec": {"x": "laser.power", "y": "counter.rate"}, "stored": "2026-12-24T01:00:00"}
+    newer = dict(older, name="sat_poisson", values=[400300.0, 2.1], errors=[800.0, 0.03], stored="2026-12-24T02:00:00")
+    warned = dict(older, name="sat_warned", errors=[100.0, 0.01], warnings=["the model misses part of the shape"],
+                  stored="2026-12-24T03:00:00")
+    order = kept_order([warned, newer, older], None, "saturation")   # newest first, as of_run gives them
+    assert [f["name"] for f in order] == ["sat_poisson", "sat_plain", "sat_warned"], [f["name"] for f in order]
+    assert R.build([kept_table(f, "saturation") for f in order]).headline.fit == "sat_poisson"
+
+
+def test_review_find_runs_and_the_device_index_say_an_imports_unknown_date_as_unknown(tmp_path):
+    """Review: find_runs listed an import whose file gave no date at its import's time, as if measured then, with no
+    word of the import, and index.csv gave only its import's time: both go by collect.when_measured now."""
+    from labharness.reports import kinds
+    rt = lab(tmp_path)
+    run = import_blind(rt, tmp_path)
+    line = rt.find_runs(limit=3).split("\n")[1]
+    assert line.startswith(run) and "measured not known, imported 20" in line, line
+    path = tmp_path / "index.csv"
+    kinds.write_index_csv(path, [kinds.digest(rt._run_dir(run), rt.lab)])
+    rows = path.read_text(encoding="utf-8").splitlines()
+    assert rows[0].endswith(",measured") and rows[1].endswith(",not known"), rows
+
+
+def test_review_next_steps_for_people_stay_sentences():
+    """Review: for_people put 'analyse it again' where the analysis' step named a tool as what does something, so
+    PDFs, slides and the ELN read 'these data: analyse it again without a model chooses the shape they show'."""
+    said = R.for_people("The lorentzian model doesn't describe these data: analyze_run without a model chooses the "
+                        "shape they show.")
+    assert said == "The lorentzian model doesn't describe these data: an analysis without a model chooses the shape " \
+                   "they show.", said
+    assert R.for_people("analyze_run without a model chooses it.") == "An analysis without a model chooses it."
+
+
+def test_review_f221_a_reading_steady_against_the_sweep_is_plotted_after_the_results():
+    """Dr. Okafor (F221): her report spent a full panel on 'cryolog_b7a_cooldown.i does not depend on temperature: 1
+    µA', the import's constant excitation, ahead of results. A reading steady against what the run swept shows
+    nothing (chart.not_a_headline: no dependence): its plot ranks with those of no signal, after every result's."""
+    from labharness.reports.chart import Chart, Series
+    steady = table("cryolog.i vs temperature (steady)", [["mean", "1.000 ± 0.001 µA"]], [(1e-6, 1e-9, "A")],
+                   key="cryolog.i", x="temperature")
+    line = table("cryolog.R vs temperature (linear)", [["slope", "2.0 ± 0.1 Ω/K"]], [(2.0, 0.1, "Ω/K")],
+                 key="cryolog.R", x="temperature")
+    lag = table("cryolog.V vs temperature (linear)", [["slope", "1.0 ± 0.1 µV/K"]], [(1e-6, 1e-7, "V/K")],
+                key="cryolog.V", x="temperature")
+    res = R.build([steady, line, lag], issues=["cryolog.V: each reading lags the step before it"])
+    assert res.roles["cryolog.i"] == "no signal" and res.headline.reading == "cryolog.R", (res.roles, res.headline)
+
+    def chart(reading):
+        return Chart(reading, "temperature", "K", "", [Series(reading, [0, 1], [0, 1])], reading=reading)
+    order = [c.reading for c in R.chart_order([chart(k) for k in ("cryolog.i", "cryolog.V", "cryolog.R")], res)]
+    assert order == ["cryolog.R", "cryolog.V", "cryolog.i"], order
+    time = R.build([table("cryolog.i vs time (steady)", [["mean", "1 µA"]], [(1e-6, None, "A")], key="cryolog.i",
+                          x="time")])
+    assert time.roles["cryolog.i"] == "result"   # a time series may hold steady

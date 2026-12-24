@@ -51,7 +51,8 @@ SCHEMA_TEXT = """runs: one row per finished run. run_id, plan (its name), status
   'localtime') for whole days; never a bare 'now', which is UTC), duration_s, points, planned_points,
   project and project_name, device and device_name (the sample), lab, simulated (1 for a lab of simulated instruments),
   operator, user, swept and measured (comma-separated column keys), assessment (the run's result in words: the
-  automatic analysis' verdict, after the fit a person kept or accepted where one heads the run, as its reports say it),
+  automatic analysis' verdict, after the fit a person kept or accepted where one heads the run, or after the words of
+  an accept that stands, as its reports say it),
   reason (why it stopped early), card (the run's card as JSON: json_extract(card, '$.held') and so on), marks
   (whose work it is, as JSON: the chat that started it, and incognito, unshared, rules, confidential), uuid (the
   run's own id, kept in its file wherever the file goes), sha256 (run.h5's seal: its SHA-256 as it was kept; empty for
@@ -110,18 +111,19 @@ def _num(v: Any) -> Optional[float]:
 
 def _told(folder: Path, rec: Any, analysis: Dict[str, Any]) -> Optional[str]:
     """A run's assessment as the catalog keeps it: its automatic analysis' verdict, and where a fit a person kept or
-    accepted heads the run, its reports' Result (RunResult.told), so find_runs says what the reports say. Worked out
-    only for a run with an accept or a later analysis (derived.h5): every other run's is its analysis' own."""
+    accepted heads the run, or an accept stands (RunResult.retold), its reports' Result (RunResult.told), so find_runs
+    says what the reports say. Worked out only for a run with an accept or a later analysis (derived.h5): every other
+    run's is its analysis' own."""
     said = analysis.get("assessment")
     accepted = any(isinstance(s, dict) and isinstance(s.get("accepted"), dict) for s in analysis.get("series") or [])
     if not accepted and not (Path(folder) / rundata.DERIVED).exists():
         return said
     try:
-        from .reports.result import AUTO, of_run
+        from .reports.result import of_run
         res = of_run(folder, None, rec, analysis)
     except Exception:   # a run whose result can't be worked out now: its analysis' own words
         return said
-    return res.told if res.headline is not None and res.headline.source != AUTO else said
+    return res.told if res.retold else said
 
 
 def _time(text: str, end: bool) -> str:

@@ -559,7 +559,8 @@ def _run_by(by: Any, account: Any = None) -> str:
     return actor_text(by, account)
 
 
-def together(events: Sequence[Dict[str, Any]], steps: bool = True) -> List[List[Dict[str, Any]]]:
+def together(events: Sequence[Dict[str, Any]], steps: bool = True,
+             taken: Optional[List[Dict[str, Any]]] = None) -> List[List[Dict[str, Any]]]:
     """The record's events as people read them, one line per decision: a plan's or a script's commands in a row (its
     readings between its steps too) are one group; a person's answer and the card's own record of it are one (the
     card's line, which says who asked and what it allowed), with the queue's start declined or approved by it, and a
@@ -568,7 +569,8 @@ def together(events: Sequence[Dict[str, Any]], steps: bool = True) -> List[List[
     Decline read as three lines, and every 100 mV step of a sweep as its own (Jordan, Alex, 2026-12-23). Every view of
     the record reads it so: Activity, the Lab panel, the lab log, the ELN's day record, recent_events (Hana's ELN and
     Tomás's recent_events still listed each approval twice, 2026-12-23). steps: False keeps each command its own line
-    (recent_events, read for what an instrument was sent), the decisions still one line each."""
+    (recent_events, read for what an instrument was sent), the decisions still one line each. taken: the stops an
+    account took as its own are added to it (the digest lists every other stop: one rule for which stop is whose)."""
     out: List[List[Dict[str, Any]]] = []
     for g in (_steps_together(events) if steps else [[e] for e in events]):
         e = g[0]
@@ -595,7 +597,9 @@ def together(events: Sequence[Dict[str, Any]], steps: bool = True) -> List[List[
                 out.pop()
             if out and len(out[-1]) == 1 and out[-1][0].get("type") == "stop" and \
                     out[-1][0].get("by") == e.get("by") and not out[-1][0].get("declined") and _near(out[-1][0], e):
-                out.pop()   # the stop it made as it began: its own line says it stopped what ran
+                stop = out.pop()   # the stop it made as it began: its own line says it stopped what ran
+                if taken is not None:
+                    taken += stop
         out.append(g)
     return out
 

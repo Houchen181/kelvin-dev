@@ -290,7 +290,8 @@ def test_a_form_linear_in_db_keeps_its_parameters_db(rt):
     datatools.fit_run(rt, run, "c + A/(1 + ((x - x0)/w)**2)", y="vna.S21", row=0, name="own_lor",
                       start={"c": -15, "A": -25, "x0": 4e9, "w": 2e5})
     (table,) = [t for t in rt._collector().run(run, []).results if t.title.startswith("Kept fit")]
-    shown = dict((r[0], r[1]) for r in table.rows)
+    # by its parameter: a lead the run's recipe names reads "resonance frequency (x0)" (Reports III)
+    shown = dict((re.sub(r"^.* \((\w+)\)$", r"\1", r[0]), r[1]) for r in table.rows)
     assert shown["c"].endswith(" dB") and shown["A"].endswith(" dB") and shown["x0"].endswith("Hz"), table.rows
 
 

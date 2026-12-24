@@ -22,7 +22,7 @@ from .chart import Chart, Series, Table
 from .collect import NOT_KNOWN, planned_of, points_text, reached, reached_units, setup_reached, when_measured
 from .document import Document, Section
 from .model import RunPart
-from .result import Finding, RunResult, build, measurement, of_run, run_result
+from .result import Finding, RunResult, build, key_numbers, measurement, of_run, run_result
 
 # what the scan report points to for everything it leaves out, in this order
 FILE_NOTES = {"run.h5": "every point, trace and camera frame, every instrument setting at the start and the end, "
@@ -332,21 +332,17 @@ def _key_numbers(ds: Sequence[Digest], n: int = 6) -> List[Tuple[str, str]]:
     headed a dead sweep's '300 ± 400 pV mean', Priya's master report a noise row's mean and an error column's slope),
     the most frequent measurement first: each one's main result (a kept fit's first), then their others. A scan's
     measurement is its headline's (result.measurement), whatever its plan was called: gate_sweep_D7 and
-    gate_sweep_D7_day2 are one, its latest scan's numbers its key numbers."""
-    latest: Dict[Tuple[Any, ...], Tuple[Digest, List[Finding]]] = {}
+    gate_sweep_D7_day2 are one, its latest scan's numbers its key numbers. Tiled by result.key_numbers, as a runs
+    report's: each run's value of a result once, named by the fit that gives it, and one result at one point only (a
+    device report tiled a kept fit's tau beside the automatic one, and a change at 2 T beside one at ±1 T: review)."""
+    latest: Dict[Tuple[Any, ...], Digest] = {}
     count: Counter = Counter()
     for d in sorted(ds, key=lambda d: d.started):
         top = [f for f in d.outcome().heads if f.weight >= 0]   # a guard's alone is no device's key number
         if top:
-            latest[measurement(top[0])] = (d, top)
+            latest[measurement(top[0])] = d
             count[measurement(top[0])] += 1
-    out = []
-    for level in (0, 1):
-        for key, _ in count.most_common():
-            d, fs = latest[key]
-            for f in (fs[:1] if level == 0 else fs[1:]):
-                out.append((f.text, "%s, %s" % (f.said, d.plan)))
-    return out[:n]
+    return key_numbers([(latest[key].plan, latest[key].outcome()) for key, _ in count.most_common()], n)
 
 
 def _scans(ds: Sequence[Digest]) -> str:
@@ -605,10 +601,11 @@ def project_document(project: Dict[str, Any], ds: Sequence[Digest], latest: Dict
     open_items = _problems(ds)
     open_items.title, open_items.lead = "Open questions and issues", "stopped scans, flagged issues and suggested next steps"
     # each measurement's latest step (result.latest_steps), never one a later run did (Prof. Adeyemi's 'widen the
-    # sweep range' after the wide sweep, round 5), the newest first, said for people
+    # sweep range' after the wide sweep, round 5), the newest first, said for people; of every run, as the runs
+    # report's: a run that tripped says to check the device (review: only finished runs' steps hid it)
     from .result import across, latest_steps
     done = [d for d in sorted(ds, key=lambda d: d.started) if d.ok]
-    open_items.bullets += ["Next (%s): %s" % (p, n) for p, n in list(reversed(latest_steps(done, across(done))))[:4]]
+    open_items.bullets += ["Next (%s): %s" % (p, n) for p, n in list(reversed(latest_steps(ds, across(done))))[:4]]
     open_items.callout = bool(open_items.bullets)
     refs = Section("References", "the project's reading list", bullets=list(project.get("references") or []),
                    empty="No papers on the reading list yet.")
@@ -681,10 +678,13 @@ def write_index_csv(path: Path, ds: Sequence[Digest]) -> None:
     import csv
     with open(path, "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["started", "device", "measurement", "status", "points", "key result", "run_id", "folder"])
+        # started: when Kelvin made the run (an import's, its import); measured: when its data were (Digest.at), "not
+        # known" for an import whose file says none, never its import's time (review)
+        w.writerow(["started", "device", "measurement", "status", "points", "key result", "run_id", "folder",
+                    "measured"])
         for d in sorted(ds, key=lambda d: d.started):
             w.writerow([d.started, d.device_name, d.plan, d.status, d.points, d.key_result(), d.run_id,
-                        "runs/%s" % d.run_id])
+                        "runs/%s" % d.run_id, d.at or NOT_KNOWN])
 
 
 def _now() -> str:

@@ -16,7 +16,7 @@ from ..rundata import planned_of, readings   # a run's planned points as its car
 from .. import words
 from ..units import range_ends, range_text
 from . import numbers
-from .chart import CAVEAT, FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, result_name, warned
+from .chart import CAVEAT, FIT, PALETTE, SPREAD_WHY, Chart, Series, Table, clocked, one_result, result_name, warned
 from .model import Drawing, Report, RunPart
 
 MAX_CHARTS = 5
@@ -1144,18 +1144,23 @@ def _lead(f: Dict[str, Any], recipe: str = "") -> Tuple[str, str]:
 
 def kept_order(fits: Sequence[Dict[str, Any]], accepted: Optional[str] = None,
                recipe: str = "") -> List[Dict[str, Any]]:
-    """Fits kept with a run (newest first, as given) in the order reports show them: the accepted one first, then
-    those the fit itself doesn't warn of, then the most precise (its lead's relative error), the newest among equals.
-    Priya's power sweep gave its noisy -80 to -50 dBm rows' fits full tables and named the -40 to -20 dBm ones only
-    (round 5)."""
+    """Fits kept with a run (newest first, as given) in the order reports show them, which the run's result reads its
+    headline from: the accepted one first, then the newest the fit itself doesn't warn of (what heads where none is
+    accepted: a person's newer model, never an older one that is tighter: review), then the others it doesn't warn of,
+    then the rest, the most precise first (its lead's relative error), the newest among equals. Priya's power sweep
+    gave its noisy -80 to -50 dBm rows' fits full tables and named the -40 to -20 dBm ones only (round 5)."""
     def precision(f: Dict[str, Any]) -> float:
         lead = kept_lead(f, recipe)
         for p, v, e, _, _ in kept_numbers(f):
             if p == lead and _numbers(v) and _numbers(e) and v:
                 return abs(e / v)
         return float("inf")
-    return sorted(fits, key=lambda f: (f.get("name") != accepted, bool(f.get("failed")),
-                                       bool([w for w in f.get("warnings") or [] if w]), precision(f)))
+
+    def warns(f: Dict[str, Any]) -> bool:
+        return bool(f.get("failed")) or bool([w for w in f.get("warnings") or [] if w])
+    newest = next((f for f in fits if f.get("name") != accepted and not warns(f)), None)
+    return sorted(fits, key=lambda f: (f.get("name") != accepted, f is not newest, bool(f.get("failed")), warns(f),
+                                       precision(f)))
 
 
 def kept_chart(f: Dict[str, Any], fitting: Any) -> Chart:
@@ -1192,6 +1197,17 @@ def kept_numbers(f: Dict[str, Any]) -> List[Tuple[str, Any, Any, str, bool]]:
     return out
 
 
+def kept_named(f: Dict[str, Any], recipe: str = "") -> Tuple[str, List[Tuple[str, Any, Any, str, bool]]]:
+    """A kept fit's numbers (kept_numbers) as every reader names them, and the name of its lead (kept_lead): that one by
+    the name the run's recipe gives it beside its symbol ("detuning (f)", "Dirac point (x0)"). Its table (kept_table)
+    and, once a person accepts it, the run's analysis (runtime._fit_as_series), which the accepted headline takes its
+    number from, read them here alike: an accepted Ramsey fit headed 'π time for Rabi', its kept table 'detuning (f)'
+    (review)."""
+    lead, said = _lead(f, recipe)
+    named = "%s (%s)" % (said, lead) if said else lead
+    return named, [(named if p == lead else p, v, e, u, held) for p, v, e, u, held in kept_numbers(f)]
+
+
 def given_rows(f: Dict[str, Any]) -> List[List[str]]:
     """The values a kept fit was given, never fitted (fitting.Model.knowns: a transmission resonator's line_dB, the
     power and attenuation of its photon number), each marked given: [name, value]. Reports, accepted results and the
@@ -1212,10 +1228,9 @@ def kept_table(f: Dict[str, Any], recipe: str = "") -> Table:
     title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
     rows = [["failed", failed]] if failed else []
     kept: List[Optional[Tuple[float, Optional[float], str]]] = [None] * len(rows)
-    lead, said = _lead(f, recipe)   # the recipe's name beside the parameter it chose: "detuning (f)", "Dirac point (x0)"
-    for p, v, e, u, held in kept_numbers(f):   # its parameters, then what it derived
-        rows.append(["%s (%s)" % (said, p) if said and p == lead else p, _fit_value(v, e, u) + (" (held)" if held
-                                                                                               else "")])
+    lead, named = kept_named(f, recipe)   # its lead by the recipe's name: "detuning (f)", "Dirac point (x0)"
+    for p, v, e, u, held in named:   # its parameters, then what it derived
+        rows.append([p, _fit_value(v, e, u) + (" (held)" if held else "")])
         kept.append(_kept_number(v, e, u))
     rows += given_rows(f)   # what its results rest on (a calibration, an attenuation), as fit_text shows it
     warns = [str(w) for w in f.get("warnings") or [] if w]
@@ -1234,8 +1249,7 @@ def kept_table(f: Dict[str, Any], recipe: str = "") -> Table:
     kept += [None] * (len(rows) - len(kept))
     # key: the reading it fitted, which the run's issues may question (its points lag: chart.questioned)
     return Table(["Quantity", "Value"], rows, "%s vs %s: %s fit, %s" % (title, x_key, model, who), kept=name,
-                 lead="%s (%s)" % (said, lead) if said else lead, warnings=warns, key=str(spec.get("y") or ""),
-                 numbers=kept, x=x_key)
+                 lead=lead, warnings=warns, key=str(spec.get("y") or ""), numbers=kept, x=x_key)
 
 
 def readings_not_results(lab: Any, meta: Dict[str, Any], plan: Any, measures: Sequence[Dict[str, Any]]) -> List[str]:
@@ -1273,20 +1287,21 @@ SUPERSEDED = "an accepted fit a later accepted one replaced"
 
 
 def _gives(s: Dict[str, Any]) -> Optional[Tuple[str, str, str]]:
-    """What an accepted series gives as the run's result: its first result by what it is (chart.result_name: a kept
-    fit's lead, tau), the model fitted and what it was told against; None where it gives no number."""
+    """What an accepted series gives as the run's result: its first result's name (a kept fit's lead, tau, or its
+    recipe's name for it: 'decay time (tau)'), the model fitted and what it was told against; None where it gives no
+    number."""
     results = s.get("results") if isinstance(s.get("results"), list) else []
     first = results[0] if results and isinstance(results[0], dict) else None
     if first is None or not first.get("name"):
         return None
     fit = s.get("fit") if isinstance(s.get("fit"), dict) else {}
-    return result_name(str(first["name"])), str(fit.get("model") or ""), str(s.get("x") or "")
+    return str(first["name"]), str(fit.get("model") or ""), str(s.get("x") or "")
 
 
 def _same(a: Optional[Tuple[str, str, str]], b: Optional[Tuple[str, str, str]]) -> bool:
-    """Two accepts give one result: told against the same setting, by one name or of one model (the automatic
-    analysis' exponential of scan 1 and fit_run's exponential of the average: their leads are one tau)."""
-    return a is not None and b is not None and a[2] == b[2] and (a[0] == b[0] or bool(a[1]) and a[1] == b[1])
+    """Two accepts give one result: told against the same setting, by one name (chart.one_result) or of one model (the
+    automatic analysis' exponential of scan 1 and fit_run's exponential of the average: their leads are one tau)."""
+    return a is not None and b is not None and a[2] == b[2] and (one_result(a[0], b[0]) or bool(a[1]) and a[1] == b[1])
 
 
 def standing(analysis: Dict[str, Any]) -> Dict[str, Any]:

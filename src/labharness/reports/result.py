@@ -25,9 +25,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import numbers
-from .chart import (CAVEAT, GUARDED, POSITIONS, Chart, Series, Table, _weighed, key_result, own_results, questioned,
-                    quantities, result_name, result_names, row_of, same_result, table_key, table_kind, table_weight,
-                    warned)
+from .chart import (CAVEAT, GUARDED, POSITIONS, Chart, Series, Table, _weighed, key_result, not_a_headline, one_result,
+                    own_results, questioned, quantities, result_name, result_names, row_of, same_result, table_key,
+                    table_kind, table_weight, warned)
 
 AUTO, KEPT_FIT, ACCEPTED_FIT = "auto", "kept", "accepted"
 QUESTIONED = 2.0    # what a result its run's issues question loses of its weight where plots are chosen (telling)
@@ -103,7 +103,7 @@ class RunResult:
     weight: float = GUARDED - 1     # its most telling curve's weight (telling)
     chosen: str = ""                # what the accept that stands said of the run, where it kept its words
     held: List[str] = field(default_factory=list)      # the conditions it held: "T_sample 1.60 K", "smu.V 1.5 V"
-    disputed: List[str] = field(default_factory=list)  # fits kept with it that its own analysis contradicts, said
+    disputed: List[str] = field(default_factory=list)  # kept or accepted results its own analysis contradicts, said
     accepted_fit: str = ""          # the fit kept with it (fit_run) that an accept made its result: its name
     tables: List[Table] = field(default_factory=list, repr=False, compare=False)   # the reports' tables: not kept
 
@@ -114,6 +114,15 @@ class RunResult:
         'varies non-monotonically: max 3.453 kΩ, min 2.877 kΩ' kept the automatic 'does not depend on magnet.B' as
         its key result, in the chat, the device report and its index (round 5)."""
         return self.chosen or self.assessment
+
+    @property
+    def retold(self) -> bool:
+        """Whether its words are others than the automatic analysis' own: a fit a person kept or accepted heads, or an
+        accept stands, a number of it heading or not. Every path that keeps a run's words beside its numbers (the
+        chat's reply, the catalog's assessment that find_runs and query_runs give) then says told: the catalog kept
+        Hana's 'does not depend on magnet.B' after her accept, where no number of it headed (review)."""
+        head = self.headline
+        return bool(self.chosen) or (head is not None and head.source != AUTO)
 
     @property
     def told(self) -> str:
@@ -198,11 +207,12 @@ class RunResult:
 
     def tiles(self, n: int = 6, guards: bool = False) -> List[Tuple[str, str]]:
         """A scan report's key numbers: value, and what it is ("center, lockin.X"); the same number of the same
-        reading once (a kept fit's π time beside the analysis' own, equal, read twice); guards: a guard's or a
+        reading once (a kept fit's π time beside the analysis' own, equal, read twice), and each result once, as
+        key_numbers tiles it (_one_each: a kept fit's tau, never the automatic tau beside it); guards: a guard's or a
         read-back's too, where the run has nothing else (a leakage test's own result is its guard's)."""
         out: List[Tuple[str, str]] = []
         seen = set()
-        for f in self.heads:
+        for f in _one_each(self.heads):
             if (f.weight < 0 and not guards) or (f.reading, f.text) in seen:
                 continue
             seen.add((f.reading, f.text))
@@ -254,7 +264,7 @@ def build(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequenc
           roles: Optional[Dict[str, str]] = None, hint: Any = NO_HINT,
           units: Optional[Dict[str, str]] = None,
           ratios: Optional[Dict[str, Sequence[str]]] = None, chosen: str = "",
-          held: Sequence[str] = (), accepted_fit: str = "") -> RunResult:
+          held: Sequence[str] = (), accepted_fit: str = "", before: Any = None) -> RunResult:
     """A run's result from its results tables (collect.results_tables and the fits kept with it: collect.kept_table)
     and what is known of it: guards (its guards and the read-backs of what it set: collect.readings_not_results),
     settling (read-backs of what it held, still settling), its status, a person's flag, its issues and the
@@ -263,7 +273,8 @@ def build(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequenc
     {} where none can be told, an import's columns); neither: a ratio's parts are told by their names. hint: the
     analysis' headline ({name, value, error, unit, reading, result}; None where its recipe names none: the rule
     decides, as without one). units: the run's columns' units. chosen: what the accept that stands said of the run
-    (RunResult.said); accepted_fit: the kept fit it made the run's result."""
+    (RunResult.said); accepted_fit: the kept fit it made the run's result; before: the headline the run's own analysis
+    had before an accept replaced it (its headline_before), which the accepted result is set against."""
     tables = list(tables)
     roles = _roles(tables, guards, settling, roles, units, ratios)
     lit = _lit_ratio(tables, roles)
@@ -294,11 +305,16 @@ def build(tables: Sequence[Table], guards: Sequence[str] = (), settling: Sequenc
     disputed = _disputed(found, of, hint)
     for f, t in zip(found, of):
         f.why = _why(f, t, status, flag, issues, used, parts, lit, f is hinted) or disputed.get(t.kept, ("", ""))[0]
+    # an accepted result the run's own analysis contradicted before the accept heads, as the person decided, flagged
+    # beside it wherever its caveats go (Erik's accepted doublet on one saturated dip headed as 'x1 2.8633 GHz' with
+    # no word of the dip: review)
+    disputed.update({"accepted %s" % k: v for k, v in _disputed(found, of, before, ACCEPTED_FIT, accepted_fit).items()})
     # the run's accepted result is its value of what it gives: another fit kept beside it gives no second one (Kenji's
-    # two taus for one run, round 4), whichever names it (result_name: an accepted 1/e scale, a kept fit's tau)
-    accepted = {result_name(f.name) for f in found if f.source == ACCEPTED_FIT and not f.why}
+    # two taus for one run, round 4), whichever names it (one_result: an accepted 1/e scale, a kept fit's tau, by its
+    # recipe's name too: 'decay time (tau)')
+    accepted = [f.name for f in found if f.source == ACCEPTED_FIT and not f.why]
     for f in found:
-        if f.source == KEPT_FIT and not f.why and result_name(f.name) in accepted:
+        if f.source == KEPT_FIT and not f.why and any(one_result(f.name, a) for a in accepted):
             f.why = "another fit of what the run's accepted result gives"
     found = _rabi_first(found)
     found = _hinted(found, hint, hinted, roles, guards, settling, status, flag, issues, used)
@@ -354,14 +370,18 @@ def _why(f: Finding, t: Table, status: str, flag: str, issues: Sequence[str], us
     return ""
 
 
-def _disputed(found: Sequence[Finding], of: Sequence[Table], hint: Any) -> Dict[str, Tuple[str, str]]:
+def _disputed(found: Sequence[Finding], of: Sequence[Table], hint: Any, source: str = KEPT_FIT,
+              accepted_fit: str = "") -> Dict[str, Tuple[str, str]]:
     """The fits kept with a run (not accepted) that its own analysis contradicts: {fit's name: (why it never heads,
     the caveat every writer carries)}. Contradicted: the analysis' headline (its recipe's: a line centre, a π time, a
     detuning) is of the reading the fit is of, and none of the fit's numbers of that quantity (by its name, chart.
     result_name; a line's position by any of its lines', chart.POSITIONS; in its unit) lies within CONTRADICTS combined
     errors of it. Erik's double Lorentzian on one saturated dip headed his report as 'x1 2.8633 ± 0.0005 GHz' where his
     run's analysis had found one line at 2.8703 ± 0.0003 GHz (round 5). One the analysis can't be set against (another
-    reading, another row of a map, no number of that quantity, no error) is not contradicted."""
+    reading, another row of a map, no number of that quantity, no error) is not contradicted. source ACCEPTED_FIT: the
+    run's accepted result, set against the headline its own analysis had before the accept (hint: the analysis'
+    headline_before): it still heads, as the person decided, and carries the caveat (why ""); accepted_fit: the kept
+    fit the accept made the run's result, by its name."""
     if not isinstance(hint, dict) or hint.get("source") == ACCEPTED_FIT:
         return {}
     value, err = hint.get("value"), hint.get("error")
@@ -373,7 +393,9 @@ def _disputed(found: Sequence[Finding], of: Sequence[Table], hint: Any) -> Dict[
     want = result_name(str(hint.get("result") or hint.get("name") or ""))
     out: Dict[str, Tuple[str, str]] = {}
     for f, t in zip(found, of):
-        if f.source != KEPT_FIT or not t.kept or t.kept in out or (reading and reading not in (t.key, f.reading)):
+        tag = t.kept or (accepted_fit if source == ACCEPTED_FIT else "") or table_key(t)
+        if f.source != source or (source == KEPT_FIT and not t.kept) or tag in out or \
+                (reading and reading not in (t.key, f.reading)):
             continue
         if row_of(t) and hint.get("group") and row_of(t) != str(hint["group"]):
             continue
@@ -384,9 +406,14 @@ def _disputed(found: Sequence[Finding], of: Sequence[Table], hint: Any) -> Dict[
             continue
         r, n = min(zip(same, apart), key=lambda x: x[1])[0]
         shown = str(hint.get("text") or numbers.shown(value, err or None, unit))
-        out[t.kept] = ("the run's own analysis contradicts it (%s %s)" % (hint.get("name"), shown),
-                       "kept fit “%s”: %s %s disagrees with the run's own analysis (%s %s); it is not the run's result "
-                       "unless accepted" % (t.kept, r[0], r[1], hint.get("name"), shown))
+        if source == KEPT_FIT:
+            out[tag] = ("the run's own analysis contradicts it (%s %s)" % (hint.get("name"), shown),
+                        "kept fit “%s”: %s %s disagrees with the run's own analysis (%s %s); it is not the run's "
+                        "result unless accepted" % (tag, r[0], r[1], hint.get("name"), shown))
+        else:
+            out[tag] = ("", "accepted %s: %s %s disagrees with what the run's own analysis found before it was "
+                            "accepted (%s %s)" % ("fit “%s”" % accepted_fit if accepted_fit else "result", r[0], r[1],
+                                                  hint.get("name"), shown))
     return out
 
 
@@ -405,8 +432,11 @@ def _roles(tables: Sequence[Table], guards: Sequence[str], settling: Sequence[st
         kind = table_kind(t)[1]
         if t.kept or not key:
             continue
-        out.setdefault(key, "read-back" if kind == "tracking" else "no signal" if kind in ("flat", "none")
-                       else "clock" if t.excluded.endswith("against the clock") else "result")
+        # a reading steady against what the run swept (an import's excitation column, 1 µA at every temperature)
+        # shows nothing either (chart.not_a_headline): its plot goes after the results', cut first (Okafor, F221)
+        out.setdefault(key, "read-back" if kind == "tracking" else "no signal" if kind in ("flat", "none") or
+                       not_a_headline(t).startswith("no dependence on ") else "clock"
+                       if t.excluded.endswith("against the clock") else "result")
     for g in guards:
         out[str(g)] = "guard or read-back"
     for s in settling:
@@ -506,8 +536,7 @@ def _hinted(found: List[Finding], hint: Any, named: Optional[Finding], roles: Di
     # an accept's headline is that fit's own number, among its results already, or one a later accept superseded:
     # never a copy of it (Kenji's accepted tau and an automatic copy of his superseded one, round 4)
     if hint.get("source") == ACCEPTED_FIT or any(
-            f.source != AUTO and reading in (f.reading, f.label) and result_name(f.name) == result_name(name)
-            for f in found):
+            f.source != AUTO and reading in (f.reading, f.label) and one_result(f.name, name) for f in found):
         return found
     err = hint.get("error") if isinstance(hint.get("error"), (int, float)) else None
     unit = str(hint.get("unit") or "")
@@ -592,6 +621,13 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
     # what its accept said of the fit it made the run's result, and what to do next from there (_accept_fit keeps them)
     said = analysis.get("accepted_said") if isinstance(analysis.get("accepted_said"), dict) else {}
     step = next_of(folder, analysis, kept)
+    chosen = numbers.prose(str(said.get("assessment") or ""))
+    if not chosen:   # an accept made before Kelvin kept its words: what its analysis said of what it accepted
+        took = [s for s in analysis.get("series") or [] if isinstance(s, dict) and isinstance(s.get("accepted"), dict)
+                and s.get("summary") and not (accepted and isinstance(s.get("fit"), dict)
+                                              and s["fit"].get("name") == accepted)]   # a kept fit's: build says it
+        chosen = numbers.prose(" ".join(str(s["summary"]).strip().rstrip(".") + "." for s in took),
+                               [r for s in took for r in s.get("results") or []])
     res = build(tables, readings_not_results(lab, meta, plan, measures),
                  list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled"))),
                  status, runnotes_flag(folder), [str(i) for i in analysis.get("issues") or []],
@@ -604,10 +640,10 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
                  ended=str(meta.get("reason") or ""), roles=context_roles(context),
                  hint=analysis["headline"] if "headline" in analysis else NO_HINT,
                  units={str(c.get("key")): str(c.get("unit") or "") for c in measures if isinstance(c, dict)},
-                 ratios=ratios, chosen=numbers.prose(str(said.get("assessment") or "")),
+                 ratios=ratios, chosen=chosen,
                  held=conditions_held(meta.get("held"), [str(m) for m in plan.get("measure") or []
                                                          if isinstance(m, str)] if isinstance(plan, dict) else []),
-                 accepted_fit=str(accepted or ""))
+                 accepted_fit=str(accepted or ""), before=analysis.get("headline_before"))
     res.tables = res.shown(res.tables)
     head = res.headline
     if head is not None and head.source == ACCEPTED_FIT and said.get("next"):
@@ -695,7 +731,9 @@ def next_step(said: str, kept: Sequence[Dict[str, Any]], accepted: Optional[str]
 
 TOOL_SAID = re.compile(r"\s*\((?:[^()]*?\b(?:analyze_run|fit_run|plot_runs|run_python|make_report|find_runs|query_runs|"
                        r"get_trace|look_at|redate_import|import_data|accept: true)\b[^()]*)\)")
-TOOL_WORDS = {"analyze_run": "analyse it again", "fit_run": "fit it", "plot_runs": "plot the runs together"}
+# a tool named outside brackets is what does something, as the analysis' steps name it ("analyze_run without a model
+# chooses the shape they show"): a noun in its place keeps the sentence one ("analyse it again" broke it: review)
+TOOL_WORDS = {"analyze_run": "an analysis", "fit_run": "a fit", "plot_runs": "a plot of the runs together"}
 
 
 def for_people(step: str) -> str:
@@ -703,7 +741,9 @@ def for_people(step: str) -> str:
     model is told to make ("(analyze_run with its name as the model and accept: true)", "(plot_runs with fit)"). Okafor's
     PDF and ELN read 'the run's result (analyze_run with its model and accept: true)' (round 5); the chat keeps them."""
     out = TOOL_SAID.sub("", str(step or ""))
-    out = re.sub(r"\b(%s)\b" % "|".join(TOOL_WORDS), lambda m: TOOL_WORDS[m.group(1)], out)
+    out = re.sub(r"(^|[.!?]\s+)?\b(%s)\b" % "|".join(TOOL_WORDS),   # a sentence's first word with a capital
+                 lambda m: (m.group(1) or "") + (TOOL_WORDS[m.group(2)].capitalize() if m.group(1) is not None
+                                                 else TOOL_WORDS[m.group(2)]), out)
     return re.sub(r"\s+([,.;:])", r"\1", re.sub(r"  +", " ", out)).strip()
 
 
@@ -969,23 +1009,10 @@ def differing(group: Sequence[Any]) -> Optional[str]:
     instrument is the plan's (an idle NV counter's rate told three identical transport runs apart: round 4's review).
     A setting every run's own setup made comes before a reading of where the lab was before it (the start's
     thermometer, read before the setup took it elsewhere)."""
-    import yaml
     states = [getattr(p, "state", None) or {} for p in group]
     keys = [k for k in states[0] if all(k in s for s in states[1:])]
     used = {i for p in group for i in getattr(p, "used", None) or []}
-    setups: List[set] = []
-    written: Dict[str, int] = {}   # a script's params in the order its queue item gives them (VMAX before NPTS)
-    for p in group:
-        try:
-            plan = yaml.safe_load(getattr(p, "plan_text", "") or "")
-        except yaml.YAMLError:
-            plan = None
-        setup = plan.get("setup") if isinstance(plan, dict) and isinstance(plan.get("setup"), dict) else {}
-        params = plan.get("params") if isinstance(plan, dict) and isinstance(plan.get("params"), dict) else {}
-        setups.append({str(k) for k in setup} | {str(k) for k in params})   # a script's params: its queue item's
-        for k in params:
-            written.setdefault(str(k), len(written))
-    own = set.intersection(*setups) if setups else set()
+    own, written = _set_by_plan(group)
 
     def differs(k: str) -> bool:   # a setting by its value as set; a reading only beyond its noise
         got = [s[k] for s in states]
@@ -1010,6 +1037,39 @@ def differing(group: Sequence[Any]) -> Optional[str]:
                                0 if k in own else 1 if not (len(states[0][k]) > 3 and states[0][k][3]) else 2,
                                written.get(k, len(written)), k))
     return differ[0] if differ else None
+
+
+def _set_by_plan(group: Sequence[Any]) -> Tuple[set, Dict[str, int]]:
+    """What every run's own plan set (its setup; a script's params, as its queue item gave them), and a script's params
+    in the order written (VMAX before NPTS)."""
+    import yaml
+    setups: List[set] = []
+    written: Dict[str, int] = {}
+    for p in group:
+        try:
+            plan = yaml.safe_load(getattr(p, "plan_text", "") or "")
+        except yaml.YAMLError:
+            plan = None
+        setup = plan.get("setup") if isinstance(plan, dict) and isinstance(plan.get("setup"), dict) else {}
+        params = plan.get("params") if isinstance(plan, dict) and isinstance(plan.get("params"), dict) else {}
+        setups.append({str(k) for k in setup} | {str(k) for k in params})
+        for k in params:
+            written.setdefault(str(k), len(written))
+    return (set.intersection(*setups) if setups else set()), written
+
+
+def told_against(group: Sequence[Any]) -> Optional[str]:
+    """The condition runs of one measurement were measured at by design, which their results are told against
+    (across: a table, a plot of each result against it, the device report's Trends): what tells them apart (differing)
+    where it is a temperature or a field, wherever it came from, or a setting every run's own plan set (a gate, a
+    script's VMAX); None for one another run left behind, which still tells them apart in their titles but makes no
+    series of them: two repeats of a gate sweep, a noise check's lock-in sensitivity left between them, were told
+    'against sensitivity' and their drift over time never shown (review)."""
+    k = differing(group)
+    if not k:
+        return None
+    state = getattr(group[0], "state", None) or {}
+    return k if state[k][2] in CONDITIONS or k in _set_by_plan(group)[0] else None
 
 
 def tell_apart(parts: Sequence[Any]) -> Dict[str, str]:
@@ -1111,7 +1171,7 @@ def across(parts: Sequence[Any], most: int = 4) -> List[Story]:
     for group in measurements(parts):
         if len(group) < 2:
             continue
-        k = differing(group)
+        k = told_against(group)
         if not k or not all(isinstance(p.state[k][0], (int, float)) for p in group):
             continue
         group = sorted(group, key=lambda p: float(p.state[k][0]))
