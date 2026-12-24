@@ -441,6 +441,9 @@ def _named(e: Dict[str, Any], *keys: str) -> str:
 # ("a person (portal): limits", "Kelvin's AI: instrument added" once read so, Jordan, F030). Each kind Kelvin writes
 # has its words (tests/test_r4_portal.py reads the source for them)
 EVENT_WORDS: Dict[str, Callable[[Dict[str, Any]], str]] = {
+    # a run a person approved unfenced, past the gate (scriptrun.ScriptRun._noted): what, in the activity too (Q184)
+    "script_past_gate": lambda e: "run %s went past the gate, unfenced as a person approved it: %s" % (
+        e.get("run"), "; ".join(str(w) for w in e.get("what") or []) or "?"),
     "account_removed": lambda e: "took the account %s off this computer" % (e.get("user") or "?"),
     "alarm_actions": lambda e: "after the alarm: %s" % (_listed(e.get("actions")) or "nothing done"),
     "approval_escalated": lambda e: "nobody answered at this computer, so it went to people away from it: %s" % (

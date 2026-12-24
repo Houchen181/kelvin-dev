@@ -532,6 +532,8 @@ def test_alexs_fence_probe_unfenced_says_what_went_past_the_gate(tmp_path, folde
     assert {c.get("how") for c in logged if c.get("action") == "past"} >= {"wrote", "socket", "program", "native"}
     events = [e for e in rt.gate.log.events() if e.get("type") == "script_past_gate"]
     assert events and events[-1]["run"] == run_id, events
+    from labharness.agent.runtime import event_line
+    assert "run %s went past the gate, unfenced as a person approved it: " % run_id in event_line(events[-1])
 
 
 def test_without_a_rehearsal_a_person_approved_run_is_unfenced_as_before_and_says_what_it_did(tmp_path, folder,
