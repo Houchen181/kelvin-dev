@@ -80,6 +80,7 @@ class Approach:
         self.best: Optional[float] = None   # the closest it has been
         self.last: Any = None
         self.arrived = False
+        self.wrote = 0   # the set point's write count when it began (monitor: set again since, a new approach)
 
     def there(self, value: Any) -> bool:
         return _number(value) and abs(value - self.target) <= self.tol
@@ -1132,11 +1133,15 @@ class Monitor:
         key = "%s.%s" % (name, spec.name)
         seen.add(key)
         move = self._moves.get(key)
-        if move is None or move.target != float(target):
+        # set again since it last looked (a planned ramp -2 T, then 2 T again): a new approach, even to the same value
+        # (Tomás W011: "has not got closer to 2 T for 68 min" while a plan ramped the magnet between its set points)
+        wrote = getattr(inst, "writes", {}).get(spec.name, 0)
+        if move is None or move.target != float(target) or getattr(move, "wrote", wrote) != wrote:
             stalled = self._stalled.pop(key, None)
             if stalled is not None:
                 self._clear(stalled.id, "%s has a new set point (%s)" % (key, spec.show(target)))
             move = self._moves[key] = Approach(target, spec.tol, now, rate_per_s(inst, spec), self.stall_s)
+            move.wrote = wrote
         if move.arrived:
             return   # it got there; a reading that drifts off later is for a watch
         try:

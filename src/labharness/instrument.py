@@ -282,6 +282,7 @@ class Instrument:
         self.config = config
         self.stops = stops or Stops()   # the lab's: a person's stop ends a long wait on this instrument
         self._last: Dict[str, Any] = {}   # what Kelvin set, for parameters with no read-back
+        self.writes: Dict[str, int] = {}   # how many times Kelvin set each parameter (the monitor's new set point)
         # the mounted device's protection (protection.py): it only ever narrows the lab's limits and rates
         self._device_name: Optional[str] = None
         self.device_shown: Callable[[], bool] = lambda: True   # may whoever asks now see its name (the runtime says)
@@ -868,6 +869,7 @@ class Instrument:
         self.changed_at = time.time()
         self._io(self.backend.write, spec.set_cmd.render(spec.to_wire(value)))
         self._last[param] = value
+        self.writes[param] = self.writes.get(param, 0) + 1
 
     def query_raw(self, command: str) -> str:
         # a maker's driver says its identity itself, without asking the instrument: that shows nothing about it
