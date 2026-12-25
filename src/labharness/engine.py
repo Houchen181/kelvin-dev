@@ -15,7 +15,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import expr, frames, pulses, techniques, words
 from ._version import __version__
-from .analysis import analyze_run, card_readbacks, dark, guarding as guard_readings, hands_known, lab_edges
+from .analysis import analyze_run, card_readbacks, dark, full_scales, guarding as guard_readings, hands_known, \
+    lab_edges
 from .cards import num
 from .chain import derived_readings
 from .conditions import typed
@@ -2436,6 +2437,9 @@ class RunEngine:
                     edges = lab_edges(gate, cols["axes"] + cols.get("set", []), rec.meta.get("setup"), start)
                     if edges:
                         known["edges"] = edges
+                    scales = full_scales(lab, rec.meta.get("setup"), start, cols["measures"])   # lock-in sensitivity
+                    if scales:
+                        known["full_scale"] = scales
                     known.update(hands_known(lab, rec.meta.get("started")))
                     if rec.path is not None:   # of the same measurement, and work this run's readers may see
                         before = previous_run(Path(rec.path).parent, rec.run_id, cols["axes"], cols["measures"],

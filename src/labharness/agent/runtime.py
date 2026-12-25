@@ -3936,6 +3936,10 @@ class LabRuntime:
                               drive_columns(rows, cols["axes"], set_values))
             if edges:
                 meta = dict(meta, edges=edges)
+            from ..analysis import full_scales   # the lock-in's sensitivity as it measured, as the engine's analysis
+            scales = full_scales(self.gate.lab, meta.get("setup"), rec.snapshots.get("start"), cols["measures"])
+            if scales:
+                meta = dict(meta, full_scale=scales)
             # and hands on the sample, as the run's own analysis knew it: no step goes ahead under the lock
             meta = dict(meta, **hands_known(self.lab, meta.get("started")))
         if not meta.get("imported"):   # the run of the same measurement before it: did averaging longer help? (context)
@@ -10106,6 +10110,9 @@ class LabRuntime:
                     return pictures.map_png(*args), "%s. %s%s" % (head, pictures.map_caption(*args), (
                         " Also measured: %s (look_at with column)." % ", ".join(others)) if others else "")
             charts = [c for c in part.charts if not column or c.title.split(" (")[0] in titles]
+            if not charts and not column:   # a step response: the ramp's own reading against time (analysis)
+                from ..analysis import step_chart
+                charts = step_chart(rec.rows, axes, measures)
             if not charts:
                 return None, "%s has nothing to plot%s yet" % (run_id, " of " + column if column else "")
             return pictures.charts_png(charts), "%s.\n%s" % (head, pictures.charts_caption(charts))
