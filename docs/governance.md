@@ -1,6 +1,6 @@
 # For the PI: who may do what
 
-One page for the lab's owner. The details are in [Safety](safety.md).
+One page for the lab's owner. The details are in [Safety](safety.md); your students' page is [For students](students.md).
 
 ## Who may do what
 

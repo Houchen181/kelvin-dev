@@ -4633,6 +4633,12 @@ class LabRuntime:
         tail = "check %s: %s" % (s["expect"], check) if check else ""
         return "\n".join(x for x in (head, answer, tail) if x)
 
+    def procedure_handout(self, procedure: str, version: int = 0) -> str:
+        """A procedure on one printed page for a student (handout.py): its steps, the lab's limits for what they set,
+        who says yes, what to do on a trip. Reads the lab, writes the page; drives nothing, so nobody is asked."""
+        from ..handout import write
+        return write(self, procedure, version)
+
     def procedure_status(self, procedure: str, sample: str = "") -> str:
         """Where a sample is in a procedure: each step done (when, by whom, its run and check, its deviations) or not
         yet, from the lab's record, and the next step. sample: default the mounted one; "all" for every sample."""

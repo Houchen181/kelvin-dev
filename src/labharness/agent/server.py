@@ -1901,6 +1901,13 @@ def build_server(rt: LabRuntime) -> MCPServer:
         on the run's data. A step by hand: record_step with procedure and step, once the person has done it."""
         return rt.run_procedure_step(procedure, step, changes)
 
+    @server.tool(annotations=ACT, structured_output=False)
+    def procedure_handout(procedure: str, version: int = 0) -> str:
+        """A saved procedure on one printed page for a student, as a PDF and its markdown in the data folder's
+        reports/handouts: each step and who does it, this lab's limits for what the steps set, who confirms a yes
+        (the lab's roles), and what to do if something trips. version: 0 for the latest. Changes nothing."""
+        return rt.procedure_handout(procedure, version)
+
     @server.tool(annotations=READ, structured_output=False)
     def procedure_status(procedure: str, sample: str = "") -> str:
         """Where a sample is in a procedure: each step done (when, by whom, its run and check, deviations) or not

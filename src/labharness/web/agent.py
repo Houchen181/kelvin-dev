@@ -518,8 +518,8 @@ DEFERRED = {
     "a lab notebook (ELN) record of a run or a day": ["export_eln"],
     "checking that the records and runs are as they were written": ["verify_records"],
     "samples: what each is, what it came from, its history": ["update_sample", "sample_history"],
-    "the lab's procedures (SOPs): keeping, running and following them": ["save_procedure", "procedures",
-                                                                         "run_procedure_step", "procedure_status"],
+    "the lab's procedures (SOPs): keeping, running and following them, and a one-page handout of one": [
+        "save_procedure", "procedures", "run_procedure_step", "procedure_status", "procedure_handout"],
     "writing and reading the lab notebook's entries": ["write_entry", "notebook"],
     "drawing a saved figure again from its raw data": ["rebuild_figure"],
     "packaging runs for a repository or another ELN (RO-Crate)": ["export_crate"],
@@ -573,6 +573,7 @@ OFF_LAB = LOOKUPS | READINGS | BESIDE_THE_LAB | {"find_tools", "remember", "wake
                                                  "save_paper", "make_report", "write_file", "save_script",
                                                  "measurement_chain",
                                                  "record_step", "annotate", "update_sample", "save_procedure",
+                                                 "procedure_handout",   # reads the lab, writes one page
                                                  "write_entry", "export_crate", "backup_records"}
 OFF_LAB |= {"export_eln"}   # reads kept runs and the record, writes its own folder (eln.py)
 # the analysis tools read kept runs and write only their own results (datatools.py): side by side, never the lab

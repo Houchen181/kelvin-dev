@@ -1,12 +1,13 @@
 # For students: working safely with Kelvin
 
-One page to print and keep by the setup. The details are in [Safety](safety.md).
+One page to print and keep by the setup. The rules in 10 lines open [Safety](safety.md#safety-in-10-lines).
 
 ## Before you start
 
 1. **Look first.** Ask Kelvin "what is the lab doing?", or open the **Lab** panel. Reading never asks anyone.
 2. **Your device.** In the Lab panel, under **Sample**, choose it and press **Protect this device…** before you sweep its gate.
 3. **Before you touch the sample,** press **Hands on the sample**. Nothing moves away from safe until it is unlocked.
+4. **Your procedure on one page.** Ask Kelvin for its handout ("a handout of cool-and-check"): its steps, its limits and who to ask.
 
 ## What you may do
 

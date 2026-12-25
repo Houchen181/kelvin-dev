@@ -31,7 +31,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, S
 HERE = Path(__file__).resolve().parent
 MAP = HERE / "data" / "portal.md"
 DOCS = ("quickstart.md", "portal.md", "safety.md", "data.md", "instruments.md", "agents.md", "hub.md",
-        "governance.md", "students.md")   # people's
+        "governance.md", "students.md", "scripts.md", "safety-details.md")   # people's (packaging/kelvin.spec)
 MAX_PASSAGE = 6000   # the passage an answer leads with is given whole up to this (4 of the docs' ~800 are longer)
 SECTION_MAX = 4000   # a list with its introduction, or a section, answers as one up to this
 SEE_ALSO = 3         # pointers after it, at most
@@ -169,6 +169,10 @@ def _stem(word: str) -> str:
 
 HEADING = 2   # a word in a passage's headings counts as this many in its text
 MAP_WEIGHT, MAP_WHERE = 1.3, 1.6   # the map is where things are: more so for a question of where
+# the long parts of a rule (safety-details.md, the card's every line) count for less: short, they outscored the
+# passage a question was about for one shared word (round 3's "Kenji, time zero" got the card's lock-in note).
+# They lead where the question names them (their headings, ASKS)
+DETAIL, DETAILS = 0.7, ("safety-details.md",)
 # a passage whose own heading or topic the question names counts up to this much more, by the share of its words (by
 # idf) the question names: "How do I run my own Python script ..., and where are the scripts folders?" got the map's
 # chat folder, MCP's tool list and the Terminal before the quick start "Your own Python scripts" (round 3, Alex)
@@ -346,9 +350,21 @@ ASKS: Dict[Tuple[str, str], Tuple[str, ...]] = {
         "bring in old data from another lab's CSV files", "import a CSV file with dates, units in its headers and a "
         "decimal comma"),
     ("data.md", "The script API"): (
-        "what functions does the kelvin module have for my own script", "record a whole trace from my own script",
-        "how are a script's columns and units recorded", "kelvin script API: lab.get, lab.set, record, trace, columns, "
-        "live, action"),
+        "record a whole trace from my own script", "how are a script's columns and units recorded"),
+    # the reference of the kelvin module, a page of its own since 0.3.64 (Alex): kelvin_help didn't carry it
+    ("scripts.md", "The lab's instruments"): (
+        "what functions does the kelvin module have for my own script", "what does lab.set do in a script",
+        "kelvin script API: lab.get, lab.set, lab.do, lab.raw, record, trace, columns, live, action"),
+    ("scripts.md", "The run's data"): ("how do I record a row of data from my own script with the kelvin API",),
+    # the card's parts, a page of their own since 0.3.64 (safety-details.md): one 2,085-word point before
+    ("safety-details.md", "What a card shows"): (
+        "what does an approval card show, in what order", "what is on a card before I approve"),
+    ("safety-details.md", "How long"): (
+        "why does a card's time say at least or at most", "why does the card say at least", "how is a card's duration "
+        "counted"),
+    # the top of safety.md and the students' page: what round 6 found too dense to read (Prof. Adeyemi, Sam)
+    ("safety.md", "Safety in 10 lines"): (
+        "the safety rules in 10 lines", "a short version of the safety rules", "safety is too dense to read"),
     ("data.md", "Excitation heating"): (
         "does the excitation current heat my sample", "electron heating from the lock-in's excitation"),
     ("agents.md", "Running the server"): ("connect over MCP while the Kelvin app is running",),
@@ -357,6 +373,8 @@ ASKS: Dict[Tuple[str, str], Tuple[str, ...]] = {
         "who answers the approval cards of an agent over MCP"),
     ("quickstart.md", "Your first week as a trainee"): (
         "first week in the lab as a new student", "I am a trainee: what may I do on my own"),
+    ("quickstart.md", "Your own Python scripts"): (
+        "run my own Python script through Kelvin", "where are the lab's scripts folders"),
     ("quickstart.md", "A scan from the page"): (
         "how do I start a scan", "start a sweep from the page", "run a scan without the chat",
         "where is the scan editor: new scan"),
@@ -448,6 +466,7 @@ def _scored(question: str, found: List[Tuple[str, str]], counted: Optional[int] 
         score, view = max((sum(idf[w] * tf[w] * 2.2 / (tf[w] + 1.2 * (0.25 + 0.75 * max(size, mean / 2) / mean))
                                for w in asked if tf[w]), -v) for v, (tf, size) in enumerate(zip(tf_views, size_views)))
         score *= place if where.startswith("the portal's map") else 1.0
+        score *= DETAIL if where.startswith(DETAILS) else 1.0
         head = headed[i] if headed else where.rsplit(" › ", 1)[-1]
         boost = 0.0
         for title in [_title_words(head)] + [_title_words(a) for a in asks[i]]:

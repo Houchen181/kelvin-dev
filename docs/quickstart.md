@@ -63,7 +63,7 @@ No chat needed: the **Runs** pane builds a scan and runs it.
 4. **It runs as it is,** in your lab's Python, and every command to a lab instrument goes through the safety gate. A change beyond what you approved asks again; one beyond the limits is refused, and the script gets an error (`KelvinRefused`; for a Stop, `KeyboardInterrupt`), so its `finally:` still runs. Its readings are the run's rows, plotted and fitted like a plan's.
 5. **Overnight.** In **Runs** → **Sequence** a script is an item of the queue (`script: iv_sweep.py` with `params: { VMAX: 2 }`). The queue's one approval at its start covers its plans, steps and scripts for that night, each script by its file. One edited since, or going beyond its ranges, asks you then; when nobody answers at the computer, the question goes to your phone, email or webhook if you set one up; else it is declined after 5 minutes, and the queue pauses there unless you chose to go on.
 
-More: [Your own scripts](data.md#your-own-scripts), [The queue](data.md#the-queue), [Your lab's own scripts](safety.md#your-labs-own-scripts).
+More: [The kelvin API](scripts.md), [Your own scripts](data.md#your-own-scripts), [The queue](data.md#the-queue), [Your lab's own scripts](safety.md#your-labs-own-scripts).
 
 ## Setting up a lab as its PI
 

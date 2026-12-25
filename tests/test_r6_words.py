@@ -37,6 +37,7 @@ WIDEN = "safety.md › Safety › In short › Who may widen the lab"
 WHO_MAY = (PIN, ROLES, WIDEN, "governance.md › For the PI: who may do what")   # 0.3.64: the PI's page
 SCAN = "quickstart.md › Quick starts › A scan from the page"
 API = "data.md › Plans, data and reports › Your own scripts › The script API"
+SCRIPTS = "scripts.md › Scripts: the kelvin API"   # 0.3.64: the kelvin module's reference, a page of its own
 MCP = "agents.md › Other AI agents (MCP) › Running the server | Approve or decline"
 PLANS = "instruments.md › Instruments › Spin experiments (NV centers) | Example plans"
 G2 = "instruments.md › Instruments › Spin experiments (NV centers) | Photon correlations (g2)"
@@ -85,7 +86,7 @@ QUESTIONS = [
     ("Aisha, F320", "I want my own Python script or another agent (MCP) to run this VNA power sweep while the portal is "
      "open. As an operator without the owner's PIN, who approves the MCP agent's drive changes?", (MCP,)),
     ("Alex, F260 Q186", "how do I write a script with from kelvin import lab, record -- what functions does the kelvin "
-     "module have (lab.set, lab.get, record, live, action) and how are columns and units recorded?", (API,)),
+     "module have (lab.set, lab.get, record, live, action) and how are columns and units recorded?", (API, SCRIPTS)),
     ("Alex, F254 F261", "I want to drive the lab from my own Claude Code over MCP while the portal is open. I'm an "
      "operator, not the owner. Who approves the cards then, and can I use my own scripts folder?", (MCP,)),
     ("Alex, F254", "kelvin-mcp approval page: who can approve, and does it need the owner's PIN?", (MCP,)),
