@@ -139,9 +139,12 @@ def prose(text: str, results: Iterable[Dict[str, Any]] = ()) -> str:
     of those results as written (a slope written "(9.95 ± 0.38)e-13 A/V", 9.9501e-13 kept: 1.00 ± 0.04 pA/V as in
     the table, not 990 ± 40 fA/V rounded again from the 9.95)."""
     results = list(results)
-    exact = [(float(r["num"]), float(r["err"])) for r in results if isinstance(r.get("num"), (int, float)) and
-             isinstance(r.get("err"), (int, float)) and math.isfinite(r["num"]) and math.isfinite(r["err"])
-             and r["err"] > 0]
+    # each in its unit's base, as a written number is read (_unprefixed): a fit kept in µW, written in mW, never
+    # matched and was rounded again from its two written digits, "± 0.005 mW" over the table's "± 0.004" (Lucas, F285)
+    exact = [(float(r["num"]) * f, float(r["err"]) * f) for r, f in
+             ((r, _unprefixed(str(r.get("unit") or ""))[0]) for r in results)
+             if isinstance(r.get("num"), (int, float)) and isinstance(r.get("err"), (int, float)) and
+             math.isfinite(r["num"]) and math.isfinite(r["err"]) and r["err"] > 0]
 
     def kept(value: float, err: float, number: str, scale: float) -> Tuple[float, float]:
         """The result a number written to its last digit (number, times scale) was written from, else itself."""

@@ -96,6 +96,7 @@ class Solution:
     message: str
     rank: int
     free: Any
+    seen: Any = None       # each free parameter touched by a direction the covariance keeps (False: left out)
 
 
 def least_squares(fun: Callable[[Any], Any], p0: Sequence[float], free: Optional[Sequence[int]] = None,
@@ -206,7 +207,9 @@ def least_squares(fun: Callable[[Any], Any], p0: Sequence[float], free: Optional
         # (a direction the data don't touch at all, a decay far longer than the window, is left out: the rank says it)
         known = sv > sv[0] * 2.2e-16 * max(js.shape) if sv.size else np.zeros(0, dtype=bool)
         cov = (vt[known].T / sv[known] ** 2) @ vt[known] / np.outer(norms, norms) if js.size else np.zeros((0, 0))
-    return Solution(p, cov, cost, r, it, converged, message, rank, free)
+        # a parameter no kept direction touches has no error at all (its zero variance is no precision)
+        seen = (vt[known] ** 2).sum(axis=0) > 1e-12 if js.size else np.ones(free.size, dtype=bool)
+    return Solution(p, cov, cost, r, it, converged, message, rank, free, seen)
 
 # ------------------------------------------------------------------ special functions NumPy lacks
 
@@ -1480,6 +1483,9 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
         if bad.any():
             raise FitError("sigma must be a positive number at every point (%d points have none)" % int(bad.sum()))
     order = np.argsort(x[ok], kind="stable")
+    # a model that reads other columns (a global fit over a map's rows) is drawn a line per pass along x, never one
+    # line through every row sorted by x: a zig-zag band between the 2 K and 19 K rows (Haines, F333)
+    passes = _passes(np, x[ok])[order] if extra else None
     x, y = x[ok][order], y[ok][order]
     sig = sig[ok][order] if sig is not None else None
     extra = {k: np.asarray(v, dtype=float)[ok][order] for k, v in (extra or {}).items()}
@@ -1568,6 +1574,11 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     cov = sol.cov * (1.0 if sig is not None else red)
     errs = np.full(k_all, np.nan)
     errs[free] = np.sqrt(np.clip(np.diag(cov), 0, None)) if len(free) else []
+    # a parameter in a direction the data don't touch (rank short) has no error, never "± 0.000000000": the covariance
+    # leaves that direction out, which read as exactly known (tau1 = 44.520549869 ± 0.000000000 ks: Kenji, F175)
+    unfixed = {j for i, j in enumerate(free) if sol.seen is not None and i < len(sol.seen) and not sol.seen[i]}
+    for j in unfixed:
+        errs[j] = np.nan
     fitted = np.asarray(evaluate(p))
     fitted = np.broadcast_to(fitted, y.shape) if np.ndim(fitted) == 0 else fitted
     res = y - fitted
@@ -1600,12 +1611,14 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
         "params": [], "derived": [], "free": [model.params[j] for j in free],
         "covariance": cov.tolist(), "warnings": [], "x_unit": x_unit, "y_unit": y_unit,
         "x": x.tolist(), "y": _plain(np, y), "fit": _plain(np, fitted), "residuals": _plain(np, res),
-        "sigma": sig.tolist() if sig is not None else None}
+        "sigma": sig.tolist() if sig is not None else None,
+        "passes": passes.tolist() if passes is not None and passes.size and int(passes.max()) > 0 else None}
     for j, k in enumerate(model.params):
         at_bound = bool(j in free and (p[j] <= lower[j] or p[j] >= upper[j]) and math.isfinite(
             lower[j] if p[j] <= lower[j] else upper[j]))
         out["params"].append({"name": k, "value": float(p[j]), "error": None if not math.isfinite(errs[j]) else
-                              float(errs[j]), "unit": units.get(k, ""), "held": k in held, "at_bound": at_bound})
+                              float(errs[j]), "unit": units.get(k, ""), "held": k in held, "at_bound": at_bound,
+                              "undetermined": j in unfixed})
     if model.knowns:   # what the person gave, beside the parameters (never fitted)
         out["given"] = [{"name": k, "value": v, "unit": model.knowns[k][0]} for k, v in knowns.items()]
     _warnings(np, out, sol, model, free, cov, no_start, res, sig, y)
@@ -1784,8 +1797,13 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
     for name in LOCATIONS:
         prm = values.get(name)
         if prm and not prm["held"] and not lo <= prm["value"] <= hi:
-            out["warnings"].append("%s = %.7g lies outside the points (%.7g to %.7g)"
-                                   % (name, prm["value"] + x0, lo + x0, hi + x0))
+            # in x's unit, as its parameter's line gives it: "t0 = 1816.562 lies outside the points (-2 to 100)" stood
+            # under "t0 = 1.817 ns" (Kenji, F176)
+            from .units import range_ends
+            from .cards import si
+            unit = out.get("x_unit") or ""
+            out["warnings"].append("%s = %s lies outside the points (%s to %s)" % (
+                (name, si(prm["value"] + x0, unit, 7)) + range_ends(lo + x0, hi + x0, unit)))
 
 
 def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optional[str]:
@@ -2039,12 +2057,46 @@ def _extremes(np: Any, x: Any, at: Optional[Callable[[Any], Any]]) -> Any:
     return np.unique(keep)
 
 
+def _passes(np: Any, x: Any) -> Any:
+    """Each point's pass along x, in the order measured (0, 1, ...): a new one where x steps back against the sweep's
+    way by more than three of its steps (a map's next row), where plotting breaks a line too (plotting._segments)."""
+    d = np.diff(np.asarray(x, dtype=float))
+    moving = d[np.isfinite(d) & (d != 0)]
+    if not moving.size:
+        return np.zeros(np.size(x), dtype=int)
+    typical, way = float(np.median(np.abs(moving))), float(np.sign(np.median(moving)))
+    with np.errstate(invalid="ignore"):
+        back = (np.sign(d) == -way) & (np.abs(d) > 3 * typical)
+    return np.r_[0, np.cumsum(back)].astype(int)
+
+
+def by_pass(x: Any, fy: Any, passes: Any) -> Tuple[List[float], List[Any]]:
+    """A fit at its points (sorted by x) as one line per pass (fit's passes), a gap (NaN) between them: a model that
+    reads other columns has no one curve over x (a global fit over T rows, Haines F333). As they are without passes."""
+    np = _np()
+    if not passes or len(passes) != len(x):
+        return list(x), list(fy)
+    p = np.asarray(passes, dtype=int)
+    xs, ys = np.asarray(x, dtype=float), np.asarray(fy, dtype=float)
+    out_x: List[float] = []
+    out_y: List[Any] = []
+    for k in dict.fromkeys(p.tolist()):   # in the order the passes were measured
+        if out_x:
+            out_x.append(float("nan"))
+            out_y.append(float("nan"))
+        out_x += xs[p == k].tolist()
+        out_y += ys[p == k].tolist()
+    return out_x, out_y
+
+
 def curve(model: Model, result: Dict[str, Any], points: int = CURVE_POINTS) -> Tuple[List[float], List[Any]]:
     """The fitted model drawn smoothly over the data's x range, at its own x and around its peak (drawn_grid; only at
-    the data's own x for a model that reads other columns of the run too)."""
+    the data's own x for a model that reads other columns of the run too, a line per pass: by_pass)."""
     np = _np()
     x = np.asarray(result["x"], dtype=float)
     if model.columns or x.size < 2:
+        if model.columns and not model.complex:
+            return by_pass(result["x"], result["fit"], result.get("passes"))
         return list(result["x"]), list(result["fit"])
     p = {q["name"]: q["value"] for q in result["params"]}
     p.update(_si(model, result.get("x_unit") or "", result.get("y_unit") or ""))
@@ -2061,7 +2113,8 @@ def curve(model: Model, result: Dict[str, Any], points: int = CURVE_POINTS) -> T
 # ------------------------------------------------------------------ in words
 
 
-def fmt(value: Optional[float], err: Optional[float], unit: str) -> str:
+def fmt(value: Optional[float], err: Optional[float], unit: str, fixed: bool = False) -> str:
+    """A fitted value with its error in its unit; fixed: in that unit as it is (a unit asked), never another prefix."""
     from .analysis import _fmt_pm
     if value is None:
         return "-"
@@ -2079,13 +2132,18 @@ def fmt(value: Optional[float], err: Optional[float], unit: str) -> str:
         return unit
     if unit in ("", "rad") and value is not None and err is None:
         return "%.6g%s" % (value, " " + unit if unit else "")
-    return _fmt_pm(value, err, unit)
+    return _fmt_pm(value, err, unit, fixed)
 
 
-def fit_text(result: Dict[str, Any], what: str = "") -> List[str]:
+def fit_text(result: Dict[str, Any], what: str = "", asked: Sequence[str] = ()) -> List[str]:
     """A fit in lines: its parameters with errors, what follows from them, how good it is, what to watch. A failed
-    fit says so first: its numbers are no result."""
-    lines = ["FAILED: %s; the numbers below are not a result" % result["failed"]] if result.get("failed") else []
+    fit says so first: its numbers are no result. asked: units a person asked for (fit_run's x_unit, y_unit with a
+    prefix: µW), a value in one shown in it: 'P_sat = 1.0001 mW' beside 'b ... counts/s/µW' read as two units (F283)."""
+    kept = {a for a in asked if a}
+
+    def said(value: Optional[float], err: Optional[float], unit: str) -> str:
+        return fmt(value, err, unit, unit in kept)
+    lines =["FAILED: %s; the numbers below are not a result" % result["failed"]] if result.get("failed") else []
     if result["weighted"]:   # chi² against the sigma given: how good the fit is
         how = "chi² %.4g for %d degrees of freedom (reduced %.3g), weighted by the sigma given" % (
             result["chi2"], result["dof"], result["chi2_red"])
@@ -2097,12 +2155,13 @@ def fit_text(result: Dict[str, Any], what: str = "") -> List[str]:
     if result.get("x_start"):
         lines.append("x is counted from x_start = %.6g (the window's first x)" % result["x_start"])
     for p in result["params"]:
-        lines.append("  %s = %s%s" % (p["name"], fmt(p["value"], p["error"], p["unit"]),
-                                      " (held)" if p["held"] else " (at its bound)" if p["at_bound"] else ""))
+        lines.append("  %s = %s%s" % (p["name"], said(p["value"], p["error"], p["unit"]),
+                                      " (held)" if p["held"] else " (at its bound)" if p["at_bound"] else
+                                      " (undetermined: the data don't fix it)" if p.get("undetermined") else ""))
     for g in result.get("given") or []:
         lines.append("  %s = %s (given)" % (g["name"], fmt(g["value"], None, g["unit"])))
     for d in result["derived"]:
-        lines.append("  %s = %s" % (d["name"], fmt(d["value"], d["error"], d["unit"])))
+        lines.append("  %s = %s" % (d["name"], said(d["value"], d["error"], d["unit"])))
     for w in result["warnings"]:
         lines.append("warning: " + w)
     for n in result.get("notes") or []:
@@ -2137,6 +2196,8 @@ def store(folder: Path, name: str, result: Dict[str, Any], spec: Dict[str, Any],
     from .rundata import changing_derived, derived_head
     name = fit_name(name) or result["model"]
     data = {k: np.asarray(result[k], dtype=float) for k in ("x", "y", "fit", "residuals") if result.get(k) is not None}
+    if result.get("passes"):   # a global fit's pass of each point: drawn a line per pass again (kept_curve)
+        data["passes"] = np.asarray(result["passes"], dtype=int)
     if result.get("sigma") is not None:
         data["sigma"] = np.asarray(result["sigma"], dtype=float)
     attrs = {"model": result["model"], "formula": result["formula"], "n": result["n"], "dof": result["dof"],
@@ -2246,7 +2307,7 @@ def kept_curve(kept: Dict[str, Any]) -> Tuple[List[float], List[float]]:
     except (KeyError, ValueError, TypeError, FitError):
         if fy.ndim == 2:
             fy = np.hypot(fy[:, 0], fy[:, 1])
-        return x.tolist(), fy.tolist()
+        return by_pass(x.tolist(), fy.tolist(), kept.get("passes"))
 
 
 def kept_points(kept: Dict[str, Any]) -> Tuple[List[float], List[float]]:

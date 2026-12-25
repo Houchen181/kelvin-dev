@@ -1477,8 +1477,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "from), which reports and notebook entries cite as [run:<id>]; the same values and name again are that run, "
         "its fit replaced. x_unit, "
         "y_unit: their units; for a run's columns, the units to fit them in (converted: mT asked as T is divided by "
-        "1000; an expression has the unit its columns give it, (a + b) / 2 of V columns in V, and a number may carry "
-        "its own: vxy / unit(100, 'uA') is in kΩ); a unit Kelvin can't "
+        "1000, °C asked as K adds 273.15; an expression has the unit its columns give it, (a + b) / 2 of V columns in "
+        "V, and a number may carry its own: vxy / unit(100, 'uA') is in kΩ, unit(x, 'V') a column with none); a unit "
+        "asked of values with no unit, or one Kelvin can't "
         "tell, or one an expression can't be shown in (converted by hand: lockin.X / 100 / 1e-8 in Ohm), is refused "
         "unless assume_unit: true takes the values in it as they are; a fit of y whose unit can't be told gives its "
         "parameters no unit. where on a trace picks its row. A resonance "
@@ -1522,12 +1523,15 @@ def build_server(rt: LabRuntime) -> MCPServer:
         standard error as error bars: a repeated sweep's repeats; several runs, run a list; several columns, y 'a,
         b'), color (blue, red, black... or #hex), marker (o s ^ v d x +), marker_size, open (hollow markers),
         line_width, fit_label (the fit's legend), fit_params (its values in the legend), fit_color (dark by default;
-        'curve' for its curve's)}]. Several curves
-        overlay; x_unit converts x (V to mV, Oe to T as μ0H); a label ending in a unit, 'Delay (ps)', is kept as
-        given and its axis drawn in that unit (values in another unit need assume_unit for that axis, else it is
-        refused); labels take T_{c}, m^{2}, μ0 lowered or raised; x_log, y_log: log axes; x_range, y_range: [low,
-        high] (y scales to the points inside x_range). A unit Kelvin can't tell, or one a values' own can't be shown
-        in (converted by hand), is refused unless assume_unit draws the values in it as they are. heat_map: {run, x,
+        'curve' for its curve's), on_top (drawn over the other curves), marker_every (a marker on every n-th
+        point)}]. Several curves
+        overlay; x_unit converts x (V to mV, Oe to T as μ0H, °C to K); a label ending in a unit, 'Delay (ps)', is kept
+        as given and its axis drawn in that unit (values in another unit need assume_unit for that axis, else it is
+        refused); labels take T_{c}, m^{2}, μ0 lowered or raised, and $...$ math ($Q_\\mathrm{i}$); x_log, y_log: log
+        axes; x_range, y_range: [low, high] (y scales to the points inside x_range). A unit asked of values with no
+        unit (unit, y_unit, x_unit or a label's), one Kelvin can't tell, or one a values' own can't be shown in
+        (converted by hand), is refused unless assume_unit draws the values in it as they are, or their unit is
+        written in the expression (unit(scan1_x, 'V'), which converts). heat_map: {run, x,
         y, z, where, unit, log, assume_unit (z is its y)}: a value over two swept axes as color, or a trace (z:
         vna.S21) against the column it was swept with (y: vna.power), its own frequency across. style (the whole
         figure's, not a curve's): journal (for a paper: 3.4 in wide, 8 pt black text, no grid, thin lines, y title

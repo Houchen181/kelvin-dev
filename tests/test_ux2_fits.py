@@ -73,10 +73,13 @@ def test_fit_run_converts_a_columns_values_to_the_units_asked(rt, tmp_path):
     _, text = datatools.fit_run(rt, run, "quadratic", x="b / 1000", y="r", x_unit="T",
                                 keep=False)
     assert abs(value(text, "c") - 2.76 * 0.065) < 0.002 and "no unit of its own" not in text, text
-    # values with no unit of their own are taken in the one given, and it says so
+    # values with no unit of their own are never relabelled: refused, or with assume_unit taken in the one given, said
+    # (0.3.64: Kenji's volts called µV, F163)
     bare = imported(rt, tmp_path, "bare.csv", "x,y\n" + "".join("%d,%.4f\n" % (k, 1 + 0.01 * k * k)
                                                                 for k in range(-10, 11)))
-    _, text = datatools.fit_run(rt, bare, "quadratic", x="x", x_unit="T", keep=False)
+    with pytest.raises(datatools.ToolError, match="x has no unit of its own.*assume_unit: true"):
+        datatools.fit_run(rt, bare, "quadratic", x="x", x_unit="T", keep=False)
+    _, text = datatools.fit_run(rt, bare, "quadratic", x="x", x_unit="T", keep=False, assume_unit=True)
     assert "x has no unit of its own: its values are taken to be in T as they are" in text, text
 
 

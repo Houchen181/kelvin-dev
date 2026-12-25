@@ -226,8 +226,12 @@ def converter(unit_from: str, unit_to: str) -> Tuple[float, float]:
 
 
 def spelled(unit: Optional[str]) -> str:
-    """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people type them, are Ω, kΩ and µV."""
-    return _name(str(unit or ""))
+    """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people type them, are Ω, kΩ and µV, in a compound
+    unit too (Ohm/K² is Ω/K²: a reply's 'curvature 0.0042 ± 0.0000019 Ohm/K²' beside a table's Ω, Ngozi Q169)."""
+    text = str(unit or "")
+    if not re.search(r"[/·*⋅ ()]", text):
+        return _name(text)
+    return re.sub(r"[A-Za-zµμ]+", lambda m: _name(m.group(0)), text)
 
 
 def via_mu0(unit_from: str, unit_to: str) -> bool:
@@ -326,12 +330,13 @@ def label_claims(label: Any) -> Optional[str]:
 
 
 def _takes(unit: Any, named: str) -> bool:
-    """Whether values in unit can be drawn under a label in named: converted, or as they are where they have no unit
-    of their own (or none Kelvin can tell: the label is the person's word) or the label's is arbitrary."""
+    """Whether values in unit can be drawn under a label in named: converted (a temperature in °C under K with its
+    zero), or, where they have no unit of their own or none Kelvin can tell, under the label's word (a tool asks
+    assume_unit for that: datatools.conversion), or the label's is arbitrary."""
     if unit is _ANY or not unit or arbitrary(named):
         return True
     try:
-        factor(str(unit), named)
+        converter(str(unit), named)
     except (UnitError, ValueError, ZeroDivisionError):
         return False
     return True
