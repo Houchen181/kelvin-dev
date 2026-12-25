@@ -16,7 +16,9 @@ from pathlib import Path
 EM = 64   # the glyphs' size in pixels: plots scale them down (pictures.py), never far up
 # what a plot's labels say: ASCII, units, Greek, super- and subscripts, a few accented names
 CHARS = ("".join(chr(c) for c in range(32, 127)) + "µ°±×·÷−–—…‰²³¹⁰⁴⁵⁶⁷⁸⁹⁺⁻₀₁₂₃₄₅₆₇₈₉√∞≈≠≤≥∑∫∂∇←→↑↓ÅÄÖÜåäöüéèêëàâçñóôúßøæ"
-         "ΓΔΘΛΞΠΣΦΨΩαβγδεζηθικλμνξπρστυφχψω€£'‘’“”")
+         "ΓΔΘΛΞΠΣΦΨΩαβγδεζηθικλμνξπρστυφχψω€£'‘’“”"
+         # the math a physicist's label writes: exp ⊗ IRF, ∝, ħ, ‖, ∆ and Ω as their own code points (Kenji, F014)
+         "⊗⊕⊙∝∼≡∓∥ħℏ∈∆Ωℓ⁄")
 OUT = Path(__file__).resolve().parents[1] / "src" / "labharness" / "data" / "plotfont.json"
 
 

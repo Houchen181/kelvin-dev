@@ -48,7 +48,7 @@ _OF = {"min": (60.0, "s"), "h": (3600.0, "s"), "d": (86400.0, "s"), "G": (1e-4, 
        "deg": (math.pi / 180.0, "rad")}
 _H = {"Oe"}   # an H field: shown in T or G it is μ0H
 LOG = ("dB", "dBm", "dBc", "dBV", "dBW")   # levels in decibels: logarithmic, never converted linearly
-_SPELLED = {"ohm": "Ω", "Ohm": "Ω", "ohms": "Ω", "Ohms": "Ω", "Ω": "Ω"}
+_SPELLED = {"ohm": "Ω", "Ohm": "Ω", "ohms": "Ω", "Ohms": "Ω", "Ω": "Ω", "degC": "°C", "℃": "°C", "degF": "°F"}
 _SUPER = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
 _SUPER_OF = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 # the physical constants an expression may use (expr.CONSTANTS), with their units
@@ -224,6 +224,19 @@ def converter(unit_from: str, unit_to: str) -> Tuple[float, float]:
         (sa, oa), (sb, ob) = _TEMPERATURE[a], _TEMPERATURE[b]
         return sa / sb, (oa - ob) / sb
     return factor(unit_from, unit_to), 0.0
+
+
+def temperature(unit: Any) -> bool:
+    """Whether a unit is a temperature (K, mK, °C, degF): one never taken in another unit as it is, since 25 °C is
+    not 25 K (Ngozi, W054)."""
+    name = _name(str(unit or "").strip())
+    if name in _TEMPERATURE:
+        return True
+    try:
+        factor(name, "K")
+    except (UnitError, ValueError, ZeroDivisionError):
+        return False
+    return bool(name)
 
 
 def spelled(unit: Optional[str]) -> str:

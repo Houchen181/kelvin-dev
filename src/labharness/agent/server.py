@@ -1509,7 +1509,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=ACT, structured_output=False)
     def plot_runs(curves: Optional[List[Dict[str, Any]]] = None, title: str = "", x_label: str = "",
-                  y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
+                  y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: Optional[bool] = None,
+                  y_log: Optional[bool] = None,
                   x_range: Optional[List[Optional[float]]] = None, y_range: Optional[List[Optional[float]]] = None,
                   heat_map: Optional[Dict[str, Any]] = None, formats: Optional[List[str]] = None,
                   name: str = "", assume_unit: Union[bool, str, List[str]] = False, style: str = "",
@@ -1531,7 +1532,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
         overlay; x_unit converts x (V to mV, Oe to T as μ0H, °C to K); a label ending in a unit, 'Delay (ps)', is kept
         as given and its axis drawn in that unit (values in another unit need assume_unit for that axis, else it is
         refused); labels take T_{c}, m^{2}, μ0 lowered or raised, and $...$ math ($Q_\\mathrm{i}$); x_log, y_log: log
-        axes; x_range, y_range: [low, high] (y scales to the points inside x_range). A unit asked of values with no
+        axes (unsaid: a log-spaced sweep's x, and a current over decades as |I|, are drawn on log axes); x_range, y_range: [low, high] (y scales to the points inside x_range). A unit asked of values with no
         unit (unit, y_unit, x_unit or a label's), one Kelvin can't tell, or one a values' own can't be shown in
         (converted by hand), is refused unless assume_unit draws the values in it as they are, or their unit is
         written in the expression (unit(scan1_x, 'V'), which converts). heat_map: {run, x,

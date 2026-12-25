@@ -314,12 +314,11 @@ def conversion(own: Optional[str], asked: str, what: str, notes: List[str], assu
             notes.append("%s has no unit of its own: its values are drawn in %s as they are" % (what, asked))
             return 1.0, 0.0, asked
         if not assume:
-            parts = units.split(asked)
-            first = _split_group(what)[0] if what else "x"
+            first, base = _unit_hint(what or "x", asked)
             raise ToolError("%s%s has no unit of its own, so Kelvin won't call its values %s: if they are in %s as "
                             "they are, say %s; if they are in another unit, write it in the expression, as "
                             "unit(%s, \"%s\"), and they are converted to %s" % (
-                                by, what, asked, asked, ASSUME, first, parts[1] if parts else asked, asked))
+                                by, what, asked, asked, ASSUME, first, base, asked))
         notes.append("%s has no unit of its own: its values are taken to be in %s as they are (assume_unit)"
                      % (what, asked))
         check = _size_check(values, asked, what)
@@ -329,6 +328,8 @@ def conversion(own: Optional[str], asked: str, what: str, notes: List[str], assu
     try:
         scale, offset = units.converter(own, asked)
     except units.UnitError as e:
+        if units.temperature(own) or units.temperature(asked):   # 25 °C is never 25 K, nor 25 mV (Ngozi, W054)
+            raise ToolError("%s%s is in %s, which can't be shown in %s" % (by, what, units.spelled(own), asked))
         if assume:
             notes.append("%s is in %s by its columns; its values are taken to be in %s as they are (assume_unit)"
                          % (what, own, asked))
@@ -344,6 +345,56 @@ def conversion(own: Optional[str], asked: str, what: str, notes: List[str], assu
                                                            " as μ0H (1 Oe is 0.1 mT)" if units.via_mu0(own, asked)
                                                            else "", " (%s)" % why if why else ""))
     return scale, offset, asked
+
+
+def _asked_axis(label: str, own: Optional[str], asked: str, what: str, axis_: str, assume: bool, notes: List[str],
+                values: Any = None, why: str = "") -> Tuple[float, float, Optional[str], str, Optional[str], bool]:
+    """The one rule for an axis of plot_runs (a curve's, a heat map's): the unit asked (x_unit, y_unit, a curve's unit)
+    or its label's, applied by conversion. A label's unit is a unit asked: it converts values with a unit of their own,
+    and over values with none is refused unless assume_unit takes them in it (volts were drawn silently under "Lock-in
+    X (µV)": Kenji, F172, W030); one its values can't be shown in is refused, never drawn with theirs after it ("(ps)
+    (mm)": Kenji, W034). (scale, offset, the unit drawn, the unit asked, the label's unit, assumed: in it only by
+    assume_unit)."""
+    said = units.label_unit(label, own) if own else units.label_claims(label) if label else None
+    if said is None and not asked:
+        said = _claimed(label, own, axis_, what, assume)
+    ask = asked or (said if said and not units.arbitrary(said) else "")
+    by = "" if asked or not ask else "%s_label says %s, but " % (axis_, ask)
+    scale, offset, shown = conversion(own, ask, what, notes, assume, why, values, by)
+    return scale, offset, shown, ask, said, assumed_as(own, ask)
+
+
+def _unit_hint(what: str, asked: str) -> Tuple[str, str]:
+    """The column and unit a refusal's unit(column, "unit") example names: the first column (an average's, without
+    "of <run>"), and the unit its name says (delay_ps: ps; unit(delay_ps, "s") scaled ps delays by 10¹²: review of
+    0.3.64), else the base of the unit asked."""
+    from .imports import split_unit
+    first = _split_group(what)[0].split(" of ")[0].strip() or what
+    named = split_unit(first.split(".")[-1])[1]
+    try:
+        if named:
+            units.converter(named, asked)
+            return first, units.spelled(named)
+    except (units.UnitError, ValueError, ZeroDivisionError):
+        pass
+    parts = units.split(asked)
+    return first, parts[1] if parts else asked
+
+
+def assumed_as(own: Optional[str], asked: str) -> bool:
+    """Whether values in own, drawn in the unit asked, are in it only by assume_unit: they have no unit Kelvin knows,
+    or one that can't be shown in it. Their axis then says the unit is assumed: a figure never carries a unit as fact
+    that its values were only taken to be in (Kenji, W041)."""
+    asked = str(asked or "").strip()
+    if not asked or units.arbitrary(asked):
+        return False
+    if not own:
+        return True
+    try:
+        units.converter(own, asked)
+    except (units.UnitError, ValueError, ZeroDivisionError):
+        return True
+    return False
 
 
 def _size_check(values: Any, asked: str, what: str) -> str:
@@ -1066,15 +1117,17 @@ def _claimed(label: str, unit: Optional[str], axis_: str, what: str, assume: boo
     if not unit:   # no unit of their own, or none Kelvin can tell: the label's would only relabel them (conversion)
         if assume:
             return other
-        parts = units.split(other)
+        first, base = _unit_hint(what or axis_, other)
         raise ToolError("%s_label says %s, but %s has %s, so Kelvin won't call its values %s: if they are in %s as "
                         "they are, say assume_unit: %s; if they are in another unit, write it in the expression, as "
                         "unit(%s, \"%s\"), and they are converted to %s" % (
                             axis_, other, what, "no unit of its own" if unit == "" else "no unit Kelvin can tell",
-                            other, other, flag, _split_group(what)[0] if what else axis_,
-                            parts[1] if parts else other, other))
+                            other, other, flag, first, base, other))
     if units.label_unit(label, unit) is not None:
         return None
+    if units.temperature(unit) or units.temperature(other):   # 25 °C is never 25 K as it is (Ngozi, W054)
+        raise ToolError("%s_label says %s, but %s is in %s, which can't be shown in %s" % (
+            axis_, other, what, units.spelled(unit), other))
     if assume:
         return other
     raise ToolError("%s_label says %s, but %s is in %s, which can't be shown in %s: if its values are in %s as they "
@@ -2130,7 +2183,7 @@ def scaled_by(steps: Sequence[Any], yu: Optional[str]) -> Optional[Tuple[float, 
 
 
 def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str = "", x_label: str = "",
-              y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
+              y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: Any = None, y_log: Any = None,
               x_range: Optional[Sequence[Any]] = None, y_range: Optional[Sequence[Any]] = None,
               heat_map: Optional[Dict[str, Any]] = None, formats: Optional[Sequence[str]] = None,
               name: str = "", assume_unit: Any = False, style: str = "", width: Any = "", height: Any = "",
@@ -2167,6 +2220,7 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
     units_y: List[str] = []
     units_x: List[str] = []
     fixed = {"x": False, "y": False}   # a column shown in the unit asked for (µV), not rescaled to another prefix
+    guessed = {"x": False, "y": False}   # an axis in a unit only by assume_unit: its title says "assumed"
     several = len({str(c.get("run") or "last") for c in curves if isinstance(c, dict)}) > 1
     # a label that names its unit names its axis's (units.label_unit: "Pump-probe delay (ps)", "Signal (uV rms)"): shown
     # in it, never appended again ("(ps) (ps)": Kenji, Ngozi, Tomás); one that names another unit of the same kind as
@@ -2199,28 +2253,13 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         if unit_given and _label_says(y_label, unit_given):
             raise ToolError("y_label says %s but %s is asked in %s: say one" % (_label_says(y_label, unit_given), yn,
                                                                                 unit_given))
-        # the unit a label names: of values with a unit, one they can be shown in (label_unit); of values with none,
-        # or none Kelvin can tell, a unit set off from its words ("Lock-in X (µV)", never I(V)'s argument)
-        said = {a: (units.label_unit(label_, u) if u else units.label_claims(label_) if label_ else None)
-                for a, label_, u in (("x", x_label, xu), ("y", y_label, yu))}
-        # a title's unit its values can't be shown in ("Pump-probe delay (ps)" over a stage's mm): the values taken
-        # in it as they are where assume_unit says so, else refused; never drawn with theirs after it, the caption in
-        # theirs ("(ps) (mm)", x from -5.27 mm: Kenji, W034)
-        for axis_, label_, own_u, what in (("x", x_label, xu, xn), ("y", y_label, yu, yn)):
-            if said[axis_] is None and not (axis_ == "x" and x_unit) and not (axis_ == "y" and unit_given):
-                said[axis_] = _claimed(label_, own_u, axis_, what, assumes(assume, axis_))
-        # a label's unit is a unit asked: it converts values that have one of their own, and over values with none is
-        # refused unless assume_unit takes them in it (conversion): volts were drawn silently under "Lock-in X (µV)"
-        # (Kenji, F172, W030)
-        ask_y = unit_given or (said["y"] if said["y"] and not units.arbitrary(said["y"]) else "")
-        ask_x = x_unit or (said["x"] if said["x"] and not units.arbitrary(said["x"]) else "")
-        by_x = "" if x_unit or not ask_x else "x_label says %s, but " % ask_x
-        by_y = "" if unit_given or not ask_y else "y_label says %s, but " % ask_y
         every = lambda vs: np.concatenate([np.asarray(v, dtype=float).ravel() for v in vs]) if vs else None  # noqa
-        xfactor, x_off, shown_x = conversion(xu, ask_x, xn, notes, assumes(assume, "x"), picked.why_x,
-                                             every([p.x for p in pieces]), by_x)
-        factor, y_off, shown_unit = conversion(yu, ask_y, yn, notes, assumes(assume, "y"), picked.why_y,
-                                               every([p.y for p in pieces]), by_y)
+        xfactor, x_off, shown_x, ask_x, said_x, guess_x = _asked_axis(
+            x_label, xu, x_unit, xn, "x", assumes(assume, "x"), notes, every([p.x for p in pieces]), picked.why_x)
+        factor, y_off, shown_unit, ask_y, said_y, guess_y = _asked_axis(
+            y_label, yu, unit_given, yn, "y", assumes(assume, "y"), notes, every([p.y for p in pieces]), picked.why_y)
+        said = {"x": said_x, "y": said_y}
+        guessed["x"], guessed["y"] = guessed["x"] or guess_x, guessed["y"] or guess_y
         for u, asked, what, why, word in ((xu, ask_x, xn, picked.why_x, said["x"]),
                                           (yu, ask_y, yn, picked.why_y, said["y"])):
             if u is None and not asked:
@@ -2337,17 +2376,32 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         heat, hx, hy, hux, huy, more = _heat(rt, heat_map, assume_unit, lenient)
         if lenient:   # its new record without what it was drawn without
             heat_map = {k: v for k, v in heat_map.items() if k in HEAT_KEYS}
+        # its axes take a unit asked, or a label's, as a curve's do: converted, or refused, or assumed and said so;
+        # a map's bare axes under "Bias (µV)" were relabelled silently (review of 0.3.64)
+        h_assume = assumed(heat_map.get("assume_unit", assume_unit))
+        kx, cx, hux, ask_hx, _, guess_x = _asked_axis(x_label, hux, x_unit, hx, "x", assumes(h_assume, "x"), more,
+                                                      np.asarray(heat.xs, dtype=float))
+        ky, cy, huy, ask_hy, _, guess_y = _asked_axis(y_label, huy, y_unit, hy, "y", assumes(h_assume, "y"), more,
+                                                      np.asarray(heat.ys, dtype=float))
+        heat.xs = np.asarray(heat.xs, dtype=float) * kx + cx
+        heat.ys = np.asarray(heat.ys, dtype=float) * ky + cy
+        hux, huy = hux or "", huy or ""
+        guessed["x"], guessed["y"] = guessed["x"] or guess_x, guessed["y"] or guess_y
+        fixed["x"] = fixed["x"] or bool(ask_hx and plotting.prefixed(ask_hx))
+        fixed["y"] = fixed["y"] or bool(ask_hy and plotting.prefixed(ask_hy))
         notes += more
         xs_seen.append(hx)
         ys_seen.append(hy)
         units_x.append(hux)
         units_y.append(huy)
+    x_log, y_log = _log_axes(real, drawn, x_log, y_log, units_y, ys_seen, notes, heat_map)
     lim = lambda r: tuple((list(r) + [None, None])[:2]) if r else None   # noqa: E731
     # several curves' names side by side, never " / ": "(a + b + c) / 3 / scan1.x" read as a division (Kenji)
     panel = plotting.Panel(drawn, x_label or "; ".join(dict.fromkeys(xs_seen)), units_x[0] if units_x else x_unit,
                            y_label or "; ".join(dict.fromkeys(ys_seen)), units_y[0] if units_y else "",
                            bool(x_log), bool(y_log), lim(x_range), lim(y_range), heat, x_fixed=fixed["x"],
-                           y_fixed=fixed["y"], x_given=bool(x_label), y_given=bool(y_label))
+                           y_fixed=fixed["y"], x_given=bool(x_label), y_given=bool(y_label),
+                           x_assumed=guessed["x"], y_assumed=guessed["y"])
     for c in drawn:
         if (x_log and np.any(np.asarray(c.xs) <= 0)) or (y_log and np.any(np.asarray(c.ys) <= 0)):
             notes.append("values at or below 0 are left out on a log axis")
@@ -2417,6 +2471,46 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
                     round(fig.height * look.dpi / 72.0))) if look.inches else ""
     return png, plotting.caption(fig) + drawn_as + "\nsaved: " + "; ".join(saved) + "\nits record: %s.json (its runs " \
         "and how it was drawn: rebuild_figure draws it again)" % base
+
+
+def _log_axes(real: List[Any], drawn: List[Any], x_log: Any, y_log: Any, units_y: List[str], ys_seen: List[str],
+              notes: List[str], heat_map: Any) -> Tuple[bool, bool]:
+    """plot_runs' log axes: as asked, and where not asked, x on a log axis for a log-spaced sweep (10 Hz to 1 MHz drawn
+    linear: Jordan), y beside it where its values are all above zero over two decades, and a current over three
+    decades on a log axis, as |I| where it passes through zero (Ravi's diode). ys_seen: y's names, |I| where taken."""
+    from . import plotting
+    np = _np()
+    if heat_map or not real:
+        return bool(x_log), bool(y_log)
+    auto_x = x_log is None and all(plotting.log_spaced(c.xs) for c in real)
+    if auto_x:
+        notes.append("x on a log axis: its sweep is log-spaced (x_log: false draws it linear)")
+    ys = [np.asarray(c.ys, dtype=float).ravel() for c in real]
+    if y_log is None:
+        current = bool(units_y) and all(_current(u) for u in units_y)
+        if current and all(plotting.decades(v) >= 3 for v in ys):
+            if any(np.nanmin(v) < 0 for v in ys if np.isfinite(v).any()):
+                for c in drawn:
+                    c.ys = np.abs(np.asarray(c.ys, dtype=float))
+                ys_seen[:] = ["|%s|" % n for n in ys_seen]
+                notes.append("y drawn as |%s| on a log axis: it spans %d decades through zero (y_log: false draws "
+                             "it as it is)" % ("; ".join(n.strip("|") for n in ys_seen), int(min(
+                                 plotting.decades(v) for v in ys))))
+            else:
+                notes.append("y on a log axis: it spans decades (y_log: false draws it linear)")
+            return bool(x_log) or auto_x, True
+        if auto_x and all(np.isfinite(v).any() and np.nanmin(v) > 0 and plotting.decades(v) >= 2 for v in ys):
+            return True, True
+    return bool(x_log) or auto_x, bool(y_log)
+
+
+def _current(unit: Any) -> bool:
+    """Whether a unit is a current's (A, nA, µA)."""
+    try:
+        units.factor(str(unit or ""), "A")
+    except (units.UnitError, ValueError, ZeroDivisionError):
+        return False
+    return bool(unit)
 
 
 def rebuild_figure(rt: Any, figure: str, style: str = "", width: Any = "", height: Any = "", font_size: Any = None,

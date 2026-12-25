@@ -75,6 +75,8 @@ class Panel:
     y_fixed: bool = False
     x_given: bool = False          # the label is the person's own: one that names its unit is kept as given, its axis
     y_given: bool = False          # drawn in that unit (axis)
+    x_assumed: bool = False        # its values are in its unit only by assume_unit: its title says "assumed"
+    y_assumed: bool = False
 
 
 @dataclass(frozen=True)
@@ -374,9 +376,51 @@ def _titled(label: str, unit: str, kept: bool = False) -> str:
     return label if not unit or kept else "%s (%s)" % (label, unit)
 
 
+def _assumed(title: str) -> str:
+    """An axis title whose unit was taken by assume_unit, saying so: "ΔX (µV)" is "ΔX (µV, assumed)"."""
+    if title.endswith((")", "]")):
+        return title[:-1] + ", assumed" + title[-1]
+    return title + " (assumed)" if title else title
+
+
 def axis(values: Sequence[float], unit: str, label: str, log: bool,
          limits: Optional[Tuple[Optional[float], Optional[float]]] = None, pad: bool = False, n: int = 5,
-         fixed: bool = False, given: bool = False) -> Axis:
+         fixed: bool = False, given: bool = False, assumed: bool = False) -> Axis:
+    """An axis (_axis), its title saying its unit is assumed where assume_unit took the values in it."""
+    a = _axis(values, unit, label, log, limits, pad, n, fixed, given)
+    if assumed:
+        a.title = _assumed(a.title)
+        a.said = _assumed(a.said) if a.said else a.said
+    return a
+
+
+def log_spaced(values: Any) -> bool:
+    """Whether a sweep's values are log-spaced over two decades or more (10 Hz to 1 MHz in 26 steps): drawn on a log
+    axis unless asked otherwise (Jordan)."""
+    np = _np()
+    v = np.unique(np.asarray(values, dtype=float).ravel())
+    v = v[np.isfinite(v)]
+    if v.size < 5 or v[0] <= 0 or v[-1] / v[0] < 100:
+        return False
+    steps = np.diff(np.log10(v))
+    return bool(np.std(steps) < 0.25 * np.mean(steps))
+
+
+def decades(values: Any) -> float:
+    """How many decades the size of nonzero values spans (its 2nd to 98th percentile): a current through zero over
+    eight of them is drawn as log |I| (Ravi)."""
+    np = _np()
+    v = np.abs(np.asarray(values, dtype=float).ravel())
+    v = v[np.isfinite(v) & (v > 0)]
+    if v.size < 5:
+        return 0.0
+    lo, hi = np.percentile(v, [2, 98])
+    return float(np.log10(hi / lo)) if lo > 0 else 0.0
+
+
+def _axis(values: Sequence[float], unit: str, label: str, log: bool,
+          limits: Optional[Tuple[Optional[float], Optional[float]]] = None, pad: bool = False, n: int = 5,
+          fixed: bool = False, given: bool = False) -> Axis:
     """An axis over these values: round ticks, one SI prefix for all of them (µV, not a mix), or decades. A label
     given (not a column's name) that names its unit ("Delay (ps)", "Signal (uV rms)", units.label_unit) is kept as
     given, its axis drawn in that unit (the values converted; as they are where they have no unit of their own, or the
@@ -603,9 +647,10 @@ def _axes(np: Any, p: Panel, h: float, st: Style = Style()) -> Tuple[Axis, Axis]
         dy = float(np.median(np.abs(np.diff(hy)))) / 2 if hy.size > 1 else 0.5
         xs_all += [float(hx.min()) - dx, float(hx.max()) + dx]
         ys_all += [float(hy.min()) - dy, float(hy.max()) + dy]
-    ax = axis(xs_all, p.x_unit, p.x_label, p.x_log, p.x_range, fixed=p.x_fixed, given=p.x_given)
+    ax = axis(xs_all, p.x_unit, p.x_label, p.x_log, p.x_range, fixed=p.x_fixed, given=p.x_given,
+              assumed=p.x_assumed)
     ay = axis(ys_all, p.y_unit, p.y_label, p.y_log, p.y_range, pad=heat is None,
-              n=max(2, min(5, int(h / (f * 4.5)))), fixed=p.y_fixed, given=p.y_given)
+              n=max(2, min(5, int(h / (f * 4.5)))), fixed=p.y_fixed, given=p.y_given, assumed=p.y_assumed)
     return ax, ay
 
 
@@ -757,17 +802,50 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
                     for end, at in ((lo, a), (hi, b)):
                         if end == at and not (ay.log and end == y_bottom and low <= 0):
                             ops.append(("line", [(px - cap, at), (px + cap, at)], color, st.line * 0.6, False))
-    if legend and st.legend == "inside":   # in the plot's top right corner, on white, each entry a row
+    if legend and st.legend == "inside":   # in the plot's corner with fewest points, on white, each entry a row
         rows = [(plain(name), color, style, c) for name, color, style, c in legend]
         width = f * 2.6 + max(_measure(name, f * 0.9) for name, _, _, _ in rows) + f * 0.6
-        lx, ly = bl + bw - width - f * 0.4, bt + f * 0.4
-        ops.append(("rect", lx, ly, width, f * 1.3 * len(rows) + f * 0.4, "ffffff"))
+        tall = f * 1.3 * len(rows) + f * 0.4
+        lx, ly, hidden = _legend_corner(np, p.curves, ax, ay, (bl, bt, bw, bh), width, tall, f * 0.4)
+        if hidden:   # said, never left for the eye to miss (Priya)
+            lines.append("the legend sits over %d point%s in every corner (legend: above keeps it off them)" % (
+                hidden, "" if hidden == 1 else "s"))
+        ops.append(("rect", lx, ly, width, tall, "ffffff"))
         for k, ((_, color, style, c), (name, _, _, _)) in enumerate(zip(rows, legend)):
             yy = ly + f * 0.2 + f * 1.3 * k
             key_sample(lx + f * 0.3, yy + f * 0.6, color, style, c)
             _put(ops, lx + f * 2.5, yy + f * 0.95, name, f * 0.9, ink, "left")
     lines.insert(0, _panel_caption(np, p, ax, ay))
     return lines
+
+
+def _legend_corner(np: Any, curves: Sequence[Curve], ax: Axis, ay: Axis, box: Tuple[float, float, float, float],
+                   width: float, tall: float, pad: float) -> Tuple[float, float, int]:
+    """Where a legend inside the plot goes: the corner (top right, top left, bottom right, bottom left) over the fewest
+    of its curves' points, so it never hides data where a corner is free (a legend at the top right hid Priya's
+    points there). (left, top, the points it still covers)."""
+    bl, bt, bw, bh = box
+    corners = [(bl + bw - width - pad, bt + pad), (bl + pad, bt + pad), (bl + bw - width - pad, bt + bh - tall - pad),
+               (bl + pad, bt + bh - tall - pad)]
+    pts = []
+    for c in curves:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            px = np.asarray(ax.at(np.asarray(c.xs, dtype=float).ravel(), bl, bw), dtype=float)
+            py = np.asarray(ay.at(np.asarray(c.ys, dtype=float).ravel(), bt + bh, -bh), dtype=float)
+        if px.shape == py.shape:
+            pts.append((px, py))
+    best = None
+    for lx, ly in corners:
+        n = 0
+        for px, py in pts:
+            with np.errstate(invalid="ignore"):
+                n += int(np.sum((px >= lx - pad) & (px <= lx + width + pad) & (py >= ly - pad) &
+                                (py <= ly + tall + pad)))
+        if best is None or n < best[2]:
+            best = (lx, ly, n)
+        if n == 0:
+            break
+    return best if best is not None else (corners[0][0], corners[0][1], 0)
 
 
 def _title_rows(text: str, width: float, size: float) -> List[str]:
@@ -1078,6 +1156,11 @@ def to_svg(fig: Figure) -> bytes:
     return "\n".join(out).encode("utf-8")
 
 
+# the math a label writes that Helvetica's WinAnsi lacks, as the Symbol font's codes: a true minus, exp ⊗ IRF (Kenji)
+PDF_MATH = {MINUS: b"-", "⊗": b"\\304", "⊕": b"\\305", "∝": b"\\265", "≡": b"\\272", "∼": b"~", "∈": b"\\316",
+            "∆": b"D", "∂": b"\\266", "∇": b"\\321"}
+
+
 def to_pdf(fig: Figure) -> bytes:
     """One page the figure's size (scaled to PDF_SCALE): vector lines and Helvetica text (Greek letters Symbol's); a
     heat map as an image."""
@@ -1156,8 +1239,9 @@ def to_pdf(fig: Figure) -> bytes:
                 x -= shift
             # text upright again inside the flipped frame (turned to read upward: 0 -1 -1 0); a true minus is the
             # Symbol font's, which Helvetica's WinAnsi lacks (a hyphen read as one: Ngozi)
-            pieces = re.split("(%s)" % MINUS, text)
-            runs_ = b" ".join(b"/%s %s Tf (-) Tj" % (SYMBOL.encode(), n(size).encode()) if piece == MINUS else
+            pieces = re.split("([%s])" % "".join(PDF_MATH), text)
+            runs_ = b" ".join(b"/%s %s Tf (%s) Tj" % (SYMBOL.encode(), n(size).encode(), PDF_MATH[piece])
+                              if piece in PDF_MATH else
                               b" ".join(_show(code, data, raised, size) for code, data, raised in _parts(piece, face))
                               for piece in pieces if piece)
             body.append(b"BT " + rgb(color).encode() + (b" rg 0 -1 -1 0 " if up else b" rg 1 0 0 -1 ") +
