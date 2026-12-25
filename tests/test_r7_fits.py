@@ -343,3 +343,125 @@ def test_corpus_a_20_db_resonance_is_never_not_significant(phase_noise, db_noise
         r = fitting.fit(model, f, y, x_unit="Hz")
         text = "\n".join(fitting.fit_text(r))
         assert "not significant" not in text and "describe noise" not in text, text
+
+
+# ------------------------------------------------------------------ the verifier's follow-ups (0.3.64)
+
+RAW = ("plan: res_power_sweep\nsetup: {vna.f_center: 4.0e9, vna.f_span: 5e6, vna.points: 801, vna.ifbw: 100, "
+       "vna.rf: on}\nsweep: {vna.power: {values: [-30, -25]}}\nmeasure: [vna.S21, vna.S21_phase]\nafter: {vna.rf: off, "
+       "vna.power: -90}\n")
+
+
+def test_w029_the_cleanest_rows_say_the_methods_spread_too(rt):
+    """W029 (verifier): the methods were judged against their ± after a misfit's scaling (14 times on the cleanest
+    rows), so the 0 dBm row said nothing of them while its ± (703) was under their half-range (1117). Every row with a
+    half-power width now gives the methods' line, and its Ql ± covers their half-range; fr is not widened."""
+    run = ran(rt, SWEEP.replace("[-80, -40, 0]", "[-20, 0]"))
+    _, text = datatools.fit_run(rt, run, "transmission_resonator", y="vna.S21", phase="vna.S21_phase",
+                                each_row=True, fix={"line_dB": -8}, keep=False)
+    rows = text.split("\n  vna.power = ")[1:]
+    assert len(rows) == 2, text
+    for block in rows:
+        assert "Ql by method: complex" in block, block
+        ql = float(re.search(r"Ql = (\d+) ± (\d+)", block).group(2))
+        methods = [float(v) for v in re.findall(r"(?:complex|\|S21\| alone|half-power) (\d+(?:\.\d+)?) ±",
+                                                 block.split("Ql by method:", 1)[1].split("\n", 1)[0])]
+        assert len(methods) == 3 and ql >= (max(methods) - min(methods)) / 2, block
+
+
+def test_review_the_methods_spread_widens_ql_and_what_follows_never_fr():
+    f = np.linspace(FR - 8 * FR / QL, FR + 8 * FR / QL, 801)
+    z = transmission(f) + transmission(f + 0.75 * FR / QL) * 0.6
+    z = z + np.random.default_rng(5).normal(0, 1e-4, f.size) * (1 + 1j)
+    model = fitting.s21_model("transmission_resonator", True)
+    r = fitting.fit(model, f, z, x_unit="Hz", fix={"line_dB": LINE_DB})
+    alone = fitting.fit(model, f, z, x_unit="Hz", fix={"line_dB": LINE_DB}, _alone=True)
+    assert r.get("methods"), r["warnings"]
+    assert values(r)["fr"]["error"] == pytest.approx(values(alone)["fr"]["error"], rel=1e-9)
+    assert values(r)["Ql"]["error"] > 1.2 * values(alone)["Ql"]["error"]
+    assert derived(r)["Qi"]["error"] > 1.2 * derived(alone)["Qi"]["error"]
+
+
+def test_review_a_magnitude_fit_is_compared_with_the_runs_phase(rt):
+    """Review: |S21| alone (no phase asked) had one method, so Qi went to a report at 4 % while the complex fit of
+    the same sweep gave 20 % less. The run's own phase is fitted beside it, a second method."""
+    run = ran(rt, RAW)
+    _, text = datatools.fit_run(rt, run, "transmission_resonator", y="vna.S21", each_row=True, fix={"line_dB": -8},
+                                keep=False)
+    assert text.count("complex (the run's phase)") == 2, text
+
+
+def test_review_a_magnitude_fit_with_nothing_to_compare_says_one_method():
+    f = np.linspace(FR - 8 * FR / QL, FR + 8 * FR / QL, 61)   # under 5 points across the line: no half-power width
+    z = transmission(f) + np.random.default_rng(2).normal(0, 1e-4, f.size) * (1 + 1j)
+    model = fitting.s21_model("transmission_resonator", False)
+    r = fitting.fit(model, f, np.abs(z), x_unit="Hz", fix={"line_dB": LINE_DB})
+    assert any(w.startswith("one method only") for w in r["warnings"]), r["warnings"]
+    crossed = fitting.fit(model, f, np.abs(z), x_unit="Hz", fix={"line_dB": LINE_DB}, cross=z)
+    assert not any(w.startswith("one method only") for w in crossed["warnings"]), crossed["warnings"]
+
+
+def test_review_a_notch_qc_below_ql_is_never_a_result():
+    """Review: the notch's |Qc| (a parameter) stayed 'Qc = 2998.8 ± 1.2' beside 'no Qi, Qc or insertion loss'."""
+    f = np.linspace(FR - 8 * FR / 5000, FR + 8 * FR / 5000, 801)
+    z = fitting._notch(np, f, {"fr": FR, "Ql": 5000.0, "Qc": 3000.0, "phi": 0.0, "a": 1.0, "alpha": 0.0, "tau": 0.0})
+    z = z + np.random.default_rng(1).normal(0, 1e-3, f.size) * (1 + 1j)
+    r = fitting.fit(fitting.s21_model("resonator", True), f, z, x_unit="Hz")
+    text = "\n".join(fitting.fit_text(r))
+    assert not r.get("failed") and "no Qi, Qc or insertion loss" in text, text
+    assert values(r)["Qc"]["error"] is None and re.search(r"^  Qc = \S+ \(not a result", text, re.M), text
+
+
+def test_review_a_significant_excess_chi2_under_3_scales_the_errors():
+    """Review: reduced chi² 2.46 at p = 8e-247 was silent and its errors 1.6 times too small."""
+    x = np.linspace(0, 10, 2000)
+    y = 1 + 0.5 * x + np.random.default_rng(2).normal(0, 1.6, x.size)
+    r = fitting.fit(fitting.MODELS["linear"](), x, y, 1.0)
+    plain = fitting.fit(fitting.MODELS["linear"](), x, y, 1.6)
+    assert r["chi2_scaled"] and any("scaled by √(reduced chi-squared)" in w for w in r["warnings"]), r["warnings"]
+    assert values(r)["a"]["error"] == pytest.approx(values(plain)["a"]["error"], rel=0.05)
+
+
+def test_review_no_photon_note_without_a_photon_number():
+    f = np.linspace(FR - 8 * FR / QL, FR + 8 * FR / QL, 801)
+    z = np.abs(transmission(f)) * 10 ** (np.random.default_rng(1).normal(0, 4.8, f.size) / 20)
+    fix = {"line_dB": LINE_DB, "power_dBm": -70, "attenuation_dB": 60}
+    r = fitting.fit(fitting.s21_model("transmission_resonator", False), f, z, x_unit="Hz", fix=fix)
+    assert not any(d["name"].startswith(fitting.PHOTONS) for d in r["derived"])
+    assert fitting.PHOTON_ASSUMES not in (r.get("notes") or []), r.get("notes")
+    gain = fitting.fit(fitting.s21_model("transmission_resonator", True), f, transmission(f), x_unit="Hz",
+                       fix=dict(fix, line_dB=-40))
+    assert any("a passive resonator can't give these" in w for w in gain["warnings"])
+    assert fitting.PHOTON_ASSUMES not in (gain.get("notes") or []), gain.get("notes")
+
+
+@pytest.mark.parametrize("model,unit", [("A*exp(Ea/(8.617333262e-5*(x+273)))", "eV"),
+                                        ("A*exp(Ea/(8.617333262e-5*x))", ""),
+                                        ('A*exp(Ea/(unit(8.617333262e-5, "eV/K")*(x+273.15)))', "eV")])
+def test_review_arrhenius_forms_on_celsius_give_ev_or_no_unit(model, unit):
+    t = np.linspace(20, 150, 36)
+    y = 2.47 * np.exp(0.15 / (fitting.KB_EV * (t + 273.15))) * (1 + 1e-3 * np.sin(t))
+    r = fitting.fit(fitting.expression_model(model), t, y, start={"A": 3, "Ea": 0.1}, x_unit="°C", y_unit="kΩ")
+    assert values(r)["Ea"]["unit"] == unit and values(r)["A"]["unit"] == "kΩ", r["params"]
+
+
+def test_review_a_scaled_time_says_no_unit_briefly_and_no_false_decay_warning():
+    x = np.linspace(0, 5e-6, 100)
+    y = 2 * np.exp(-x / 1e-6) + 0.1 + np.random.default_rng(1).normal(0, 0.01, x.size)
+    r = fitting.fit(fitting.expression_model("a*exp(-x/(tau*1e-6)) + c"), x, y, start={"a": 1, "tau": 2, "c": 0},
+                    x_unit="s")
+    assert "no units: the number 1e-06 may carry one" in (r.get("notes") or []), r.get("notes")
+    assert not any("Boltzmann" in n for n in r.get("notes") or [])
+    assert not any("over 100 times the points' span" in w for w in r["warnings"]), r["warnings"]
+
+
+def test_erik_a_pi_time_is_named_with_the_transition_it_drove(rt):
+    """Erik: a π pulse is its transition's own; the π time is named (and kept) with the run's mw.frequency."""
+    run = ran(rt, "plan: rabi_upper_line\nsetup: { laser.emission: on, laser.shutter: open, laser.power: 2, "
+                  "mw.output: on, mw.power: 0, mw.frequency: 2.87225e9, pg.protocol: rabi, pg.running: on }\nsweep: { "
+                  "pg.tau: {from: 0, to: 1.5e-6, points: 61} }\nmeasure: [counter.contrast]\nafter: { pg.running: "
+                  "off }\n")
+    _, text = datatools.fit_run(rt, run, "rabi", x="pg.tau", y="counter.contrast", keep=True)
+    assert "π time for Rabi at mw.frequency = 2.87225 GHz (the fit's first turn) = " in text, text
+    kept = [d["name"] for k in fitting.stored(rt._run_dir(run)) for d in k["derived"]]
+    assert any(n.startswith("π time for Rabi at mw.frequency = 2.87225 GHz") for n in kept), kept

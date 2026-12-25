@@ -802,8 +802,11 @@ def _damped_cosine() -> Model:
             out.append(("half period", 0.5 / v["f"], "s"))
             lead = v.get("_y_first", v["y0"]) - v["y0"]   # the shortest pulse's level, from the midline
             first = (v["_x_start"], lead / v["A"] if v["A"] and abs(lead) > 2 * v.get("_noise", 0.0) else 0.0)
-            out += [("π time for Rabi (the fit's first turn)", rabi_turn(v["f"], v["phi"], v["_x_start"], 1.0, first),
-                     "s"), ("π/2 time for Rabi", rabi_turn(v["f"], v["phi"], v["_x_start"], 0.5, first), "s")]
+            # named with the transition it drove where the run says (Erik: a π pulse is the transition's own)
+            at = " at %s" % v["_drive"] if v.get("_drive") else ""
+            out += [("π time for Rabi%s (the fit's first turn)" % at, rabi_turn(v["f"], v["phi"], v["_x_start"], 1.0,
+                                                                                first), "s"),
+                    ("π/2 time for Rabi%s" % at, rabi_turn(v["f"], v["phi"], v["_x_start"], 0.5, first), "s")]
         return out
     return Model("damped_cosine", ("y0", "A", "f", "phi", "tau", "n"), f,
                  "y0 + A·exp(-((x - x_start)/tau)^n)·cos(2π f (x - x_start) + phi)", guess,
@@ -1539,10 +1542,20 @@ def _unit_form(formula: str, x_unit: Optional[str], x_names: Sequence[str] = ("x
         return None
 
     class Named(ast.NodeTransformer):
+        def visit_Call(self, node: Any) -> Any:   # unit(8.617333262e-5, "eV/K"): a number named with its unit
+            if isinstance(node.func, ast.Name) and node.func.id == "unit" and len(node.args) == 2 and \
+                    number(node.args[0]) is not None and isinstance(node.args[1], ast.Constant) and \
+                    isinstance(node.args[1].value, str):
+                name = "_const%d" % len(units)
+                units[name] = node.args[1].value
+                return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), node)
+            self.generic_visit(node)
+            return node
+
         def visit_BinOp(self, node: Any) -> Any:
-            if celsius and isinstance(node.op, ast.Add):
+            if celsius and isinstance(node.op, ast.Add):   # x + 273.15 (or 273): a temperature in K
                 for a, b in ((node.left, node.right), (node.right, node.left)):
-                    if isinstance(a, ast.Name) and a.id in x_names and number(b) == 273.15:
+                    if isinstance(a, ast.Name) and a.id in x_names and 273 <= (number(b) or 0) <= 273.2:
                         units["_T_kelvin"] = "K"
                         return ast.copy_location(ast.Name(id="_T_kelvin", ctx=ast.Load()), node)
             self.generic_visit(node)
@@ -1669,19 +1682,20 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
         extra: Optional[Dict[str, Any]] = None, x_unit: Optional[str] = "", y_unit: Optional[str] = "",
         deadline: Optional[float] = None, power: bool = False, kind: str = "",
         extra_units: Optional[Dict[str, str]] = None, seeds: Sequence[Dict[str, Any]] = (),
-        _alone: bool = False) -> Dict[str, Any]:
+        _alone: bool = False, cross: Any = None, drive: str = "") -> Dict[str, Any]:
     """Fit model to the points (x, y), y complex for a complex model; sigma: each point's one-sigma error (or one
     number for all). start: starting values; fix: values held; bounds: {name: [low, high]}. power: y is a line's
     linear power (a trace in dB, 10^(dB/10)), which is never below zero. kind: the experiment the points are of (rabi,
     ramsey, hahn_echo, t1: analysis_recipes' types), which names what a model's numbers are (an oscillation's turn is a
-    π time only in a Rabi). extra_units: the units of the run's columns an expression model reads (the x column by
+    π time only in a Rabi). drive: the drive the points were taken at ("mw.frequency = 2.87225 GHz"), which names a
+    Rabi's π time. cross: for a resonator on |S21| alone, its complex S21 from the run's phase (_s21_fit). extra_units: the units of the run's columns an expression model reads (the x column by
     its own name too), for its parameters' units (units.model_units). seeds: more starts (another row's fit), each
     tried beside the model's own, the best kept. Returns the result (fit_text writes it out):
     values, errors, covariance, chi-squared, residuals and what to look out for. x_unit or y_unit None: its unit can't
     be told (an expression of hand-converted numbers), so nothing gets a unit from it, never the model's own: the hall
     model's "" is ohms, and a y in 10⁴ mV read R_H 1000 times off in Ω/T (Ngozi, W046)."""
     if not _alone and model.name in S21_MODELS:   # with the other methods' Ql, and |S21| alone where the phase fails
-        return _s21_fit(model, x, y, sigma, start, fix, bounds, x_unit, y_unit, deadline, seeds)
+        return _s21_fit(model, x, y, sigma, start, fix, bounds, x_unit, y_unit, deadline, seeds, cross)
     np = _np()
     model_said = list(model.said)
     untold = [a for a, u in (("x", x_unit), ("y", y_unit)) if u is None]
@@ -1870,10 +1884,11 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     # (_misfit_scale), never as if the model were right (Ql 6679 ± 45 on a line it visibly missed: Priya, F147)
     misfit = _misfit_scale(np, res)
     stat = sol.cov * (1.0 if sig is not None else red)   # the statistics alone, for what the model itself allows
-    # weighted: chi² against the sigma given cuts both ways (Elena): far above, the model misses or the sigma are too
-    # small, and the errors take √(reduced chi²); far below, the sigma are larger than the scatter
+    # weighted: chi² against the sigma given cuts both ways (Elena): significantly above (p below SIGNIFICANT), the
+    # model misses or the sigma are too small, and the errors take √(reduced chi²), as far below warns that the sigma
+    # are larger than the scatter (a reduced chi² of 2.46 at p = 8e-247 left its errors 1.6 times too small: review)
     p_chi2 = chi2_sf(chi2, dof) if sig is not None else None
-    chi_scale = red if p_chi2 is not None and red > 3 and p_chi2 < SIGNIFICANT else 1.0
+    chi_scale = red if p_chi2 is not None and red > 1 and p_chi2 < SIGNIFICANT else 1.0
     cov = stat * misfit[0] ** 2 * chi_scale
     errs = np.full(k_all, np.nan)
     errs[free] = np.sqrt(np.clip(np.diag(cov), 0, None)) if len(free) else []
@@ -1906,10 +1921,13 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
                                          [k for k in model.params if k not in held], xs_unit, ys_unit, columns=known))
         except Exception:   # the fit stands without its units
             units = {}
+        # °C beside K in one unit: a temperature in °C where the form wants one in K (kB·x on °C data), no unit
+        units = {k: ("" if any(c in str(u) for c in CELSIUS) and "K" in str(u) else u) for k, u in units.items()}
         if unsure and any(units.values()):   # a unit read through a number that may carry one: none, said
             units = {}
-            model_said.append("no units for the parameters: the model's number %s may carry one (for Boltzmann's "
-                              "constant write kB, or kB_eV in eV/K)" % ", ".join(unsure))
+            near_kb = any(0.5 < abs(float(u)) / c < 2 for u in unsure for c in (KB_EV, 1.380649e-23))
+            model_said.append("no units: the number %s may carry one%s" % (", ".join(unsure), " (for Boltzmann's "
+                              "constant write kB, or kB_eV in eV/K)" if near_kb else ""))
     out: Dict[str, Any] = {
         "model": model.name, "formula": model.formula, "n": int(n), "dof": int(dof), "chi2": float(chi2),
         "chi2_red": float(red), "r2": float(r2), "weighted": sig is not None, "converged": bool(sol.converged),
@@ -1940,7 +1958,7 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     if model.derived:
         out["derived"] = [d for d in _derived(np, model, p, free, cov, ux, uy, dict({
             "_x_start": x0, "_y_first": float(np.real(y[0])), "_noise": math.sqrt(float(plain.mean())),
-            "_kind": str(kind or "")}, **knowns))
+            "_kind": str(kind or ""), "_drive": str(drive or "")}, **knowns))
             if "¤" not in str(d["unit"])]   # one in a unit that can't be told: none
     if model.says:
         warn, notes = model.says(dict(zip(model.params, (float(v) for v in p))), knowns, x_unit)
@@ -2103,7 +2121,10 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
                                % (name, abs(prm["value"]) / here))
     for name in ("tau", "T1", "T2", "t1", "t2"):   # a decay time far past the points: none is measured
         prm = values.get(name)
-        if prm and not prm["held"] and hi > lo and abs(prm["value"]) > 100 * (hi - lo):
+        # an expression's decay length is the parameter only where x is divided by it bare: x/(tau*1e-6) on 5 µs of
+        # points with tau = 1.0 (µs) said "no decay is measured" (review)
+        bare = model.name != "expression" or re.search(r"/\s*%s\b(?!\s*[*/(])" % re.escape(name), model.formula)
+        if prm and bare and not prm["held"] and hi > lo and abs(prm["value"]) > 100 * (hi - lo):
             out["warnings"].append("%s is over 100 times the points' span: no decay is measured, and its value is "
                                    "not determined by them (a 2 µs Rabi's tau read 2.891e+06 Gs, Erik)" % name)
     f = values.get("f")
@@ -2149,7 +2170,7 @@ def _failed(out: Dict[str, Any], sol: Solution, model: Model, x: Any) -> Optiona
     if sol.rank < len(out["free"]):
         return "the data can't determine all its parameters"
     free = [p for p in out["params"] if p["name"] in out["free"]]
-    if any(p["error"] is None for p in free):
+    if any(p["error"] is None and not p.get("impossible") for p in free):
         return "its errors could not be worked out"
     if out["r2"] < 0:
         return "it fits worse than a flat line"
@@ -2328,15 +2349,26 @@ def _half_power(np: Any, out: Dict[str, Any], x: Any, y: Any) -> None:
 
 def _s21_fit(model: Model, x: Any, y: Any, sigma: Any, start: Optional[Dict[str, Any]],
              fix: Optional[Dict[str, Any]], bounds: Optional[Dict[str, Any]], x_unit: Optional[str],
-             y_unit: Optional[str], deadline: Optional[float], seeds: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+             y_unit: Optional[str], deadline: Optional[float], seeds: Sequence[Dict[str, Any]] = (),
+             cross: Any = None) -> Dict[str, Any]:
     """A resonator's S21 fitted as asked, and, for a complex fit, on |S21| alone too: where the complex fit fails (a
     phase too noisy to follow), the |S21| fit is the result, said; else the methods' Ql side by side where they
     disagree (_spread). Seven of thirteen rows of a power sweep FAILED on their phase while |S21| alone fitted each
-    (Priya, F019)."""
+    (Priya, F019). cross: for a fit on |S21| alone, the complex S21 the run's phase makes, fitted to compare: a
+    magnitude fit alone headed a report with Qi to 4 % where the complex fit gave 20 % less (review)."""
     np = _np()
     out = fit(model, x, y, sigma, start, fix, bounds, x_unit=x_unit, y_unit=y_unit, deadline=deadline, seeds=seeds,
               _alone=True)
     entries: List[Tuple[str, Optional[Dict[str, Any]]]] = [("|S21| alone", out)]
+    if not model.complex and cross is not None:
+        try:
+            other_c: Optional[Dict[str, Any]] = fit(S21_MODELS[model.name.replace("_magnitude", "")][0](), x, cross,
+                                                    None, None, fix, None, x_unit=x_unit, y_unit=y_unit,
+                                                    deadline=deadline, _alone=True)
+        except (FitError, KeyError):
+            other_c = None
+        if other_c is not None and not other_c.get("failed") and (other_c.get("p_flat") or 0.0) <= SIGNIFICANT:
+            entries.append(("complex (the run's phase)", other_c))
     if model.complex:
         mag = S21_MODELS[model.name][1]()
 
@@ -2366,7 +2398,7 @@ def _s21_fit(model: Model, x: Any, y: Any, sigma: Any, start: Optional[Dict[str,
             entries = [("complex", out), ("|S21| alone", other)]
     elif _too_noisy(np, out):
         entries.append(("|S21|² with its noise floor", _with_floor(np, x, np.asarray(y, dtype=float), x_unit)))
-    _spread(out, entries)
+    _spread(out, entries, alone=not model.complex)
     return out
 
 
@@ -2418,7 +2450,7 @@ def _too_noisy(np: Any, r: Dict[str, Any]) -> bool:
     if db <= NOISY_DB:
         return False
     if any(d["name"].startswith(RESONATOR_QS) for d in r["derived"]):
-        r["derived"] = [d for d in r["derived"] if not d["name"].startswith(RESONATOR_QS)]
+        _drop_qs(r)
         r["warnings"].insert(0, "no Qi, Qc or insertion loss: the points scatter %.1f dB rms about the fit, and noise "
                                 "this large lifts |S21| (by about %d %% for noise in dB), so the peak's height reads "
                                 "high: fit with the phase, or average more" % (
@@ -2426,39 +2458,63 @@ def _too_noisy(np: Any, r: Dict[str, Any]) -> bool:
     return True
 
 
-def _spread(out: Dict[str, Any], entries: Sequence[Tuple[str, Optional[Dict[str, Any]]]]) -> None:
+def _spread(out: Dict[str, Any], entries: Sequence[Tuple[str, Optional[Dict[str, Any]]]], alone: bool = False
+            ) -> None:
     """Where a resonator's methods (the complex fit, |S21| alone, the half-power width) give Ql further apart than
-    their ± allow, each beside the other in one line, and every ± of the fit widened to cover that spread, the real
-    uncertainty: Qi quoted to 1 % moved 20 % with the method (Priya, W029, F020)."""
+    their statistical ± allow (before a misfit's scaling, which hid a 20 % spread on the cleanest rows), each beside
+    the other in one line, and Ql's ± with what follows from it widened to cover that spread, the real uncertainty:
+    Qi quoted to 1 % moved 20 % with the method (Priya, W029, F020). fr, the line's phase and delay keep theirs: the
+    methods' Ql says nothing of them. alone: |S21| alone was asked, so with no other method to compare it says so."""
     if out.get("failed"):
         return
-    rows = []
+    rows = []   # (method, Ql, its ±, its statistical ±)
     for label, r in entries:
         q = next((p for p in (r or {}).get("params") or [] if p["name"] == "Ql"), None)
         if r is not None and not r.get("failed") and q and q["error"]:
-            rows.append((label, q["value"], q["error"]))
+            rows.append((label, q["value"], q["error"], q["error"] / (r.get("error_scale") or 1.0)))
     half = next((d for d in out["derived"] if d["name"] == HALF_POWER and d.get("error")), None)
     if half:
-        rows.append(("half-power", half["value"], half["error"]))
-    own = next((p["error"] for p in out["params"] if p["name"] == "Ql"), None)
-    if len(rows) < 2 or not own:
+        rows.append(("half-power", half["value"], half["error"], half["error"]))
+    ql = next((p for p in out["params"] if p["name"] == "Ql"), None)
+    if not ql or not ql.get("error"):
+        return
+    if len(rows) < 2:
+        if alone and any(d["name"].startswith(RESONATOR_QS) for d in out["derived"]):
+            out["warnings"].append("one method only (|S21| alone, no half-power width to compare): its ± leaves out "
+                                   "how much the method moves Ql, Qi and Qc; fit with the phase to compare")
         return
     lo, hi = min(rows, key=lambda r: r[1]), max(rows, key=lambda r: r[1])
-    if hi[1] - lo[1] <= max(2 * math.hypot(lo[2], hi[2]), 0.02 * (hi[1] + lo[1]) / 2):   # (within 2 %: agreed)
+    if hi[1] - lo[1] <= max(2 * math.hypot(lo[3], hi[3]), 0.02 * (hi[1] + lo[1]) / 2):   # (within 2 %: agreed)
         return
+    own = ql["error"]
     k = math.hypot(own, (hi[1] - lo[1]) / 2) / own
-    for item in out["params"] + [d for d in out["derived"] if d["name"] != HALF_POWER]:
-        if item.get("error"):
-            item["error"] *= k
-    out["covariance"] = [[c * k * k for c in row] for row in out["covariance"]]
-    out["error_scale"] = round((out.get("error_scale") or 1.0) * k, 3)
-    out["methods"] = [{"method": label, "Ql": v, "error": e} for label, v, e in rows]
+    ql["error"] = own * k
+    for d in out["derived"]:   # what follows from Ql
+        if d.get("error") and d["name"].startswith(RESONATOR_QS + ("linewidth",)):
+            d["error"] *= k
+    j = out["free"].index("Ql") if "Ql" in out["free"] else None
+    if j is not None:   # Ql's row and column of the covariance
+        out["covariance"] = [[c * (k if a == j else 1.0) * (k if b == j else 1.0) for b, c in enumerate(row)]
+                             for a, row in enumerate(out["covariance"])]
+    out["methods"] = [{"method": label, "Ql": v, "error": e} for label, v, e, _ in rows]
     out["warnings"].insert(0, "Ql by method: %s; they disagree beyond their ±, so that spread is the real uncertainty: "
-                              "every ± here is widened %.2g times to cover it" % (
-                                  "; ".join("%s %s" % (label, fmt(v, e, "")) for label, v, e in rows), k))
+                              "the ± of Ql and of what follows from it are widened %.2g times to cover it" % (
+                                  "; ".join("%s %s" % (label, fmt(v, e, "")) for label, v, e, _ in rows), k))
 
 
 RESONATOR_QS = ("Qi", "Qc", "insertion loss", PHOTONS)   # what follows from Ql and the coupling: all or none
+
+
+def _drop_qs(out: Dict[str, Any]) -> None:
+    """A resonator fit's Qi, Qc, insertion loss and photon number taken out, with the note on how the photon number
+    is worked out (it stood under a fit that no longer gave one: review), and the notch's |Qc| parameter kept only as
+    the fit's number, without a ±: "Qc = 2998.8 ± 1.2" stood beside a warning that there is no Qc (review)."""
+    out["derived"] = [d for d in out["derived"] if not d["name"].startswith(RESONATOR_QS)]
+    if out.get("notes"):
+        out["notes"] = [n for n in out["notes"] if n != PHOTON_ASSUMES]
+    for p in out["params"]:
+        if p["name"] == "Qc" and not p["held"]:
+            p["error"], p["impossible"] = None, True
 
 
 def _impossible(out: Dict[str, Any]) -> None:
@@ -2472,13 +2528,17 @@ def _impossible(out: Dict[str, Any]) -> None:
     for d in out["derived"]:
         v, name = d["value"], d["name"]
         if name.startswith(("Qi", "Qc")) and not (math.isfinite(v) and v >= ql):
-            said.append("%s %s" % (name.split(" ")[0], "would be infinite or negative" if not math.isfinite(v) or v <= 0
+            said.append("%s %s" % (name.split(" ")[0] if name.startswith("Qi") else "Qc" if "both" in name else
+                                   "|Qc|/cos phi", "would be infinite or negative" if not math.isfinite(v) or v <= 0
                                    else "= %.4g below Ql = %.4g" % (v, ql)))
         elif name.startswith("insertion loss") and not (math.isfinite(v) and v >= 0):
             said.append("an insertion loss of %.3g dB, a gain" % v if math.isfinite(v) else "no finite insertion loss")
+    qc = next((p for p in out["params"] if p["name"] == "Qc" and not p["held"]), None)   # the notch's |Qc|
+    if qc is not None and not said and not abs(qc["value"]) >= ql:
+        said.append("|Qc| = %.4g below Ql = %.4g" % (abs(qc["value"]), ql))
     if not said:
         return
-    out["derived"] = [d for d in out["derived"] if not d["name"].startswith(RESONATOR_QS)]
+    _drop_qs(out)
     given = next((g for g in out.get("given") or [] if g["name"] == "line_dB"), None)
     out["warnings"].insert(0, "no Qi, Qc or insertion loss: a passive resonator can't give these (%s)%s" % (
         "; ".join(said), ": check line_dB (%.3g dB), the line's own |S21|" % given["value"] if given else ""))
@@ -2746,7 +2806,8 @@ def fit_text(result: Dict[str, Any], what: str = "", asked: Sequence[str] = ()) 
     for p in result["params"]:
         lines.append("  %s = %s%s" % (p["name"], said(p["value"], p["error"], p["unit"]),
                                       " (held)" if p["held"] else " (at its bound)" if p["at_bound"] else
-                                      " (undetermined: the data don't fix it)" if p.get("undetermined") else ""))
+                                      " (undetermined: the data don't fix it)" if p.get("undetermined") else
+                                      " (not a result: see the warning)" if p.get("impossible") else ""))
     for g in result.get("given") or []:
         lines.append("  %s = %s (given)" % (g["name"], fmt(g["value"], None, g["unit"])))
     for d in result["derived"]:

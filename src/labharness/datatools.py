@@ -930,6 +930,7 @@ class _Points:
     notes: List[str]
     cx: float = 0.0
     cy: float = 0.0
+    cross_ph: Any = None   # a resonator fitted on |S21| alone: the run's own phase beside it, to compare (_s21_fit)
 
 
 def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str = "", where: str = "",
@@ -1255,9 +1256,20 @@ def _points(src: Source, picked: Picked, piece: Piece, ask: _Ask) -> _Points:
         sig = sig[mask]
     if ph is not None:
         ph = np.asarray(ph, dtype=float)[mask]
+    cross = None   # |S21| alone asked of a run that has its phase: the complex fit beside it, a second method
+    other = yn + "_phase"
+    if ph is None and ask.key in S21_KEYS and not ask.average and other in src.table.kinds:
+        try:
+            got = src.trace(other, piece.row)[1] if picked.trace else src.quantity(other).values[idx]
+            cross = (np.asarray(got, dtype=float)[mask], src.units.get(other, ""))
+        except Exception:   # (no phase that lines up with the magnitude: |S21| alone, as asked)
+            cross = None
+        if cross is not None and cross[0].size != np.asarray(xv).size:
+            cross = None
     if idx is not None:
         idx = idx[mask]
-    return _Points(xv, yv, sig, ph, pu, xu, yu, float(kx), float(ky), idx, row, columns, notes, float(cx), float(cy))
+    return _Points(xv, yv, sig, ph, pu, xu, yu, float(kx), float(ky), idx, row, columns, notes, float(cx), float(cy),
+                   cross)
 
 
 def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Picked], piece: Optional[Piece],
@@ -1273,6 +1285,7 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
     xv, yv, sig, ph, pu, xu, yu = pts.x, pts.y, pts.sig, pts.ph, pts.pu, pts.xu, pts.yu
     fix = dict(ask.fix or {})
     power = False   # a line in dB, fitted on its linear power
+    cross = None    # |S21| alone: the complex S21 of the run's own phase, to compare
     spiky = ""      # why it is no fit on that power (analysis.spiky_power), as the run's analysis says
     if key in fitting.S21_MODELS:   # S21: magnitude (dB or linear) and, when given, phase
         mag = 10 ** (yv / 20) if yu in DB_UNITS else yv
@@ -1284,6 +1297,9 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
         else:
             yv = mag
             notes.append("no phase given: fitted on |S21| alone, so the cable delay and alpha are not fitted")
+            if pts.cross_ph is not None:
+                cph, cpu = pts.cross_ph
+                cross = mag * np.exp(1j * (np.deg2rad(cph) if cpu in DEG else cph))
         m = fitting.s21_model(key, ph is not None)
         if yu in DB_UNITS:
             notes.append("%s in %s fitted as the linear amplitude 10^(dB/20)" % (yn, yu))
@@ -1330,7 +1346,9 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
         # a unit that can't be told goes as None: no parameter takes the model's own (the hall model's Ω: Ngozi)
         result = fitting.fit(m, xv, yv, sig, ask.start, fix, ask.bounds, extra, xu, yu,
                              deadline=time.monotonic() + FIT_S, power=power, kind=kind, extra_units=told,
-                             seeds=ask.seeds)
+                             seeds=ask.seeds, cross=cross,
+                             drive=_drive_of(rt, src, picked, piece) if m.name == "damped_cosine" and src is not None
+                             and picked is not None and piece is not None else "")
     except fitting.FitError as e:
         raise ToolError(str(e))
     if key in ("lorentzian", "gaussian") and not ask.start and np.size(xv) >= 12:
@@ -1389,6 +1407,45 @@ def _rows_of(piece: Piece) -> List[int]:
     if piece.idx is not None:
         return list(piece.idx)
     return list(piece.rows or [])
+
+
+S21_KEYS = ("resonator", "transmission_resonator")   # fitting.S21_MODELS' keys, without importing it here
+
+
+def _drive_of(rt: Any, src: Source, picked: Picked, piece: Piece) -> str:
+    """The drive frequency the points were taken at, as the run says ("mw.frequency = 2.87225 GHz"): a frequency
+    setting held over the fitted points, a column of the run or set once by its plan; '' for none or more than one. A
+    Rabi's π time is that transition's own (Erik)."""
+    from .cards import si
+    from .chain import setting_in_run
+    meta = src.rec.meta or {}
+    setup = meta.get("setup") if isinstance(meta.get("setup"), dict) else {}
+    start = (src.rec.snapshots or {}).get("start") or {}
+    found: Dict[str, float] = {}
+    for key in dict.fromkeys(list(src.table.numbers) + [str(k) for k in setup]):
+        if key == picked.xn or "." not in key or key.rsplit(".", 1)[1] not in ("frequency", "freq"):
+            continue
+        v: Any = None
+        if key in src.table.numbers:
+            col = src.table.number(key)
+            vals = {float(col[i]) for i in _rows_of(piece) if math.isfinite(float(col[i]))}
+            v = vals.pop() if len(vals) == 1 else None
+        else:
+            v = setting_in_run(key, {"setup": setup}, start)
+            spec = _setting_spec(rt, key)
+            if isinstance(v, str) and spec is not None:   # a plan's "2.87 GHz"
+                try:
+                    v = spec.coerce(v)
+                except ValueError:
+                    v = None
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+            found[key] = float(v)
+    if len(found) != 1:
+        return ""
+    key, value = found.popitem()
+    spec = _setting_spec(rt, key)
+    unit = src.units.get(key) or (spec.unit if spec is not None else "") or ""
+    return "%s = %s" % (key, si(value, unit, None))
 
 
 def _setting_spec(rt: Any, key: str) -> Any:
