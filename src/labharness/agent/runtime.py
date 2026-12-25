@@ -5675,7 +5675,10 @@ class LabRuntime:
                     refused.append("%s (%s)" % (Path(f).name, e.strerror or e))
                     continue
                 read.append((f, table, source))
-        read, again = imports.new_files(read, self._sources_known())   # a folder imported again: its new files only
+        # a folder imported again: its new files only, unless the import asks something else of them (x, rename,
+        # date_order: "nothing new" dropped the x asked); one file saved twice in it is one run either way
+        other = bool(str(x or "").strip() or rename or str(order or "").strip())
+        read, again = imports.new_files(read, {} if other else self._sources_known())
         if again and not read:
             return "nothing new: already imported, by its SHA-256: %s" % "; ".join(again)
         groups: List[List[Tuple[str, Any, Dict[str, Any]]]] = []

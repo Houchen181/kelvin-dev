@@ -179,8 +179,10 @@ def _split_unit(title: Any) -> Tuple[str, str]:
         if title.endswith("/" + u) and len(title) > len(u) + 1:
             return title[:-len(u) - 1].strip(), unit_of(u)
     tail = _UNDERSCORED.match(title) if m is None else None
-    if tail and tail.group(2) == "V" and tail.group(1) in _CHANNELS:   # imported as no unit: Kenji, F014
+    if tail and tail.group(2).upper() == "V" and tail.group(1).upper() in _CHANNELS:   # x_v as X_V (Kenji, F014)
         return title, "V"
+    if tail and tail.group(2) == "C" and _TEMPERATURE_NAME.match(tail.group(1)):   # T_C as T [C]: °C
+        return tail.group(1), "°C"
     if tail and _unit_after(tail.group(1), tail.group(2)):
         return tail.group(1), unit_of(tail.group(2))
     return (m.group(1).strip() if m else title), ""
@@ -570,8 +572,11 @@ def _read(p: Path) -> Table:
         return arrays.read_npz(p)
     if suffix in (".xlsx", ".xlsm"):
         return read_xlsx(p)
-    if suffix == ".xls" and _text_like(head):   # an old program's tab-separated text named .xls (Ngozi, W053)
-        return read_table(p)
+    if suffix == ".xls" and not head.startswith(b"\xd0\xcf\x11\xe0"):   # no workbook by its bytes (Ngozi, W053)
+        if _text_like(head):   # an old program's tab-separated text, or Excel's "Unicode Text", named .xls
+            return read_table(p)
+        raise DataError("%s is named .xls, but its bytes are neither an Excel workbook nor a table Kelvin can read"
+                        % p.name)
     if suffix == ".xls":
         raise DataError("%s is an Excel 97-2003 workbook (.xls), which Kelvin doesn't read: save it as .xlsx or CSV "
                         "in Excel, then import that" % p.name)
@@ -587,9 +592,17 @@ def _read(p: Path) -> Table:
 
 
 def _text_like(head: bytes) -> bool:
-    """Whether a file's first bytes are text (no NUL, no Excel 97-2003 compound file's mark): read as a table whatever
-    its name says."""
-    if not head or head.startswith(b"\xd0\xcf\x11\xe0") or b"\x00" in head:
+    """Whether a file's first bytes are text (bytes without NUL, or UTF-16 after its BOM; never an Excel 97-2003
+    compound file): read as a table whatever its name says."""
+    if not head or head.startswith(b"\xd0\xcf\x11\xe0"):
+        return False
+    for bom, codec in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"), (b"\xef\xbb\xbf", "utf-8")):
+        if head.startswith(bom):   # UTF-16 text, as Excel saves "Unicode Text"
+            body = head[len(bom):]
+            text = body[:len(body) - len(body) % 2].decode(codec, errors="replace") if codec != "utf-8" else \
+                body.decode(codec, errors="replace")
+            return sum(ch < "\t" or "\r" < ch < " " for ch in text) < 3
+    if b"\x00" in head:
         return False
     return sum(b < 9 or 13 < b < 32 for b in head) < 3
 
@@ -1522,12 +1535,18 @@ def new_files(read: List[Tuple[str, Any, Dict[str, Any]]], known: Dict[str, List
     16 characters to (run, when)), and those named with their run: a folder imported after its files made a second
     run of each (Ngozi, c24)."""
     fresh, again = [], []
+    seen: Dict[str, str] = {}   # this folder's own copies: one file saved twice (.txt and .xls) is one run
     for item in read:
-        runs = known.get(str(item[2].get("sha256") or "")[:16]) or []
+        sha = str(item[2].get("sha256") or "")[:16]
+        runs = known.get(sha) or [] if sha else []
         if runs:
             again.append("%s is run %s" % (Path(item[0]).name, runs[-1][0]))
+        elif sha and sha in seen:
+            again.append("%s is the same file as %s" % (Path(item[0]).name, seen[sha]))
         else:
             fresh.append(item)
+            if sha:
+                seen[sha] = Path(item[0]).name
     return fresh, again
 
 
@@ -1575,16 +1594,48 @@ def _renames(rename: Any) -> Dict[str, str]:
     from . import expr
     out = {str(k).strip(): str(v).strip() for k, v in rename.items()}
     for old, new in out.items():
-        name, unit = split_unit(new) if new.endswith((")", "]")) else (new, "")
-        if unit and not name.strip("([ "):   # {"x_scan1": "(V)"}: its unit set at import, its name kept
+        name, unit = rename_unit(new)
+        if unit and not name:   # {"x_scan1": "(V)"}: its unit set at import, its name kept
             continue
-        new = name.strip() if unit else new
+        new = name
         if not _NAME.match(new) or new in ("i", "t") or any(keyword.iskeyword(p) for p in new.split(".")) \
                 or ("." not in new and (new in expr.CONSTANTS or new in expr._POINT_FUNCS or new == "col")):
             raise DataError("rename: %r isn't a name a column can have: letters, digits and _, starting with a letter "
                             "(one . allowed), never i or t (each point's number and time), nor a function's or a "
                             "constant's name in an expression (exp, max, pi, h...)" % new)
     return out
+
+
+def rename_unit(new: Any) -> Tuple[str, str]:
+    """A rename's new name and the unit it sets: "X2 (V)" and "(V)" set V, set off from the name; "R(T)" is a name,
+    never R in tesla. ("R(T)", "") for one that sets none."""
+    new = str(new or "").strip()
+    if not new.endswith((")", "]")):
+        return new, ""
+    name, unit = split_unit(new)
+    if not unit or (name.strip() and not re.search(r"\s[(\[][^()\[\]]*[)\]]$", new)):
+        return new, ""
+    return name.strip(), unit
+
+
+def _set_unit(name: str, own: str, values: List[float], unit: str, notes: List[str]
+              ) -> Tuple[List[float], str]:
+    """A column's values and unit once a rename set its unit: taken in it where it had none, converted where it had one
+    (Ω to mΩ, K to °C), refused where its unit can't be shown in it. A rename over a known unit relabelled it without
+    converting: r (Ohm) renamed 'r (V)' read 1 kV (review of 0.3.64). The unit set is said."""
+    from . import units
+    if not own or units.same(own, unit):
+        if not own:
+            notes.append("%s in %s, as rename says" % (name, units.spelled(unit)))
+        return values, unit
+    try:
+        scale, offset = units.converter(own, unit)
+    except (units.UnitError, ValueError, ZeroDivisionError):
+        raise DataError("rename: %s is in %s by its header, which can't be shown in %s: rename it without a unit, or "
+                        "with one %s converts to" % (name, units.spelled(own), units.spelled(unit),
+                                                     units.spelled(own)))
+    notes.append("%s converted from %s to %s, as rename says" % (name, units.spelled(own), units.spelled(unit)))
+    return [v * scale + offset for v in values], unit
 
 
 def _paired_names(tables: List[Table], renames: Dict[str, str], pair_on: str
@@ -1690,18 +1741,20 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
     renamed: Dict[str, str] = dict(early)
     for old, new in renames.items():
         c = find(old, "rename")
-        new, unit = split_unit(new) if new.endswith((")", "]")) else (new, "")   # "X2 (V)", "(V)": a unit set
-        new = new.strip() or (xk if c is None else c.name)
+        new, unit = rename_unit(new)   # "X2 (V)", "(V)": a unit set
+        new = new or (xk if c is None else c.name)
         if c is None:
+            if unit:
+                xv, xu = _set_unit(xk, xu, list(xv), unit, notes)
             renamed[xk] = new if not unit else "%s (%s)" % (new, unit)
             clock = new if clock == xk else clock
             xk = own_x = new
-            xu = unit or xu
         else:
+            if unit:
+                c.values, c.unit = _set_unit(c.name, c.unit, list(c.values), unit, notes)
             renamed[c.name] = new if not unit else "%s (%s)" % (new, unit)
             clock = new if clock == c.name else clock
             c.name = new
-            c.unit = unit or c.unit
     finals = [xk] + [c.name for c in cols] + ([outer[0]] if outer else [])
     twice = [k for k, v in Counter(n.lower() for n in finals).items() if v > 1]
     if twice:
