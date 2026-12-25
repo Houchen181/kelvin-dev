@@ -768,6 +768,18 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
                   deadline: Optional[float] = None, protocol: Optional[str] = None,
                   models: Optional[Sequence[str]] = None, tail: bool = False, cut: bool = False,
                   recipe: Optional[Any] = None) -> Dict[str, Any]:
+    """One y(x) curve told (_analyze_curve), its claims checked (claims.vet: a model heads it only where it describes
+    the shape, "no signal" only where its structure lies within the point-to-point noise)."""
+    from .claims import vet
+    out = _analyze_curve(xs, ys, x_name, y_name, x_unit, y_unit, force, deadline, protocol, models, tail, cut, recipe)
+    return vet(out, xs, ys, x_unit, y_unit, force)
+
+
+def _analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name: str,
+                   x_unit: str = "", y_unit: str = "", force: Optional[str] = None,
+                   deadline: Optional[float] = None, protocol: Optional[str] = None,
+                   models: Optional[Sequence[str]] = None, tail: bool = False, cut: bool = False,
+                   recipe: Optional[Any] = None) -> Dict[str, Any]:
     """Classify one y(x) curve and quantify it. Returns kind, summary, results, fit, flags. force: fit this model
     whatever the curve shows; models: the only shapes to look for (one model for every row of a run); recipe: what the
     run's experiment looks for (analysis_recipes: the shape it shows first, its candidate models, those it never uses,
@@ -1017,6 +1029,11 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             xc, xs_, yc, ys_ = _scale(xd, data)
             starts = [None, _guess(model, (xd - xc) / xs_,
                                    (_running_median(np, data, max(3, xd.size // 10)) - yc) / ys_)]
+        elif model == "oscillation" and not force:   # damped from the start too: from the FFT's weakly damped
+            # start alone, a Rabi decaying over the sweep was fitted undamped, 4.83 MHz for 5.00 (Erik, W023)
+            xc, xs_, yc, ys_ = _scale(xd, yd)
+            g = _guess(model, (xd - xc) / xs_, (yd - yc) / ys_)
+            starts = [None] + [g[:4] + [tau] for tau in (1.0, 0.4)]
         else:
             starts = [None]
         best = None
@@ -1240,11 +1257,14 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             return "noise", spiky
         if m in LINES and not physical(f):
             return "model", "its power fits below zero by more than twice its error"
-        if m == "exponential" and v[2] > 10 * reach:   # a straight line, bent a hair (by 1/e over "9.4e+06 Gs" of ps)
+        # a rise before the decay first: a fit from the sweep's start can't follow it, whatever scale it ran off to
+        # (a pump-probe trace's "1/e scale over 10^21 times the sweep: no decay is measured", Kenji, W036)
+        turn = _rises_first(np, ys_s, v[1] or float(ys_s.max() - ys_s[0]), sigma) if m == "exponential" else None
+        if m == "exponential" and v[2] > 10 * reach and turn is None:   # a straight line, bent a hair (by 1/e over
+            # "9.4e+06 Gs" of ps)
             ratio = v[2] / reach
             times = "%.0f times" % ratio if ratio < 1e3 else "over 10^%d times" % int(math.floor(math.log10(ratio)))
             return "beyond", "its 1/e scale is %s the %s sweep: no decay is measured" % (times, si(reach, x_unit))
-        turn = _rises_first(np, ys_s, v[1], sigma) if m == "exponential" else None
         if turn is not None:   # a pump-probe trace's "1/e over 3.47 mm" for 1.27, and "the sweep covers only 2.3 τ"
             return "model", "%s %s to %s at %s = %s before it decays, and an exponential from the sweep's start " \
                             "can't follow that: fit the decay from there on (fit_run exponential with x_range), or " \
@@ -1750,6 +1770,8 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
             out["flags"].append("the %s covers only %.1f τ; measure ≥ 5 τ to pin down the final value"
                                 % ("record" if timed else "sweep", (xs_s[-1] - xs_s[0]) / tau))
     out["noise"] = chosen.get("rms_db", chosen["rms"])   # what the fit leaves, on the values as recorded (dB too)
+    out["_claim"] = {"model": chosen["model"], "y": np.asarray(_fit_at(chosen, xs_s), dtype=float),
+                     "k": len(chosen["values"]), "fit": chosen}   # checked by claims.vet, then dropped
     return out
 
 
@@ -4221,8 +4243,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             # 7.961 K → 7.999 K, its exponential 3.4 AICc from a parabola: the merge of 0.3.63's runs and reports); a
             # held read-back the sweep drives (a thermometer a laser's power heats, linear in it) is a finding like any
             # other, and waiting would not settle it
-            relaxing = s["kind"] == "relaxation" or s["kind"] == "ambiguous" and any(
-                _family(str(shape)) == "decay" for shape in s.get("ambiguous") or [])
+            relaxing = s["kind"] == "relaxation" or s.get("withdrawn") == "exponential" or \
+                s["kind"] == "ambiguous" and any(_family(str(shape)) == "decay" for shape in s.get("ambiguous") or [])
             if m["key"] in held and py and relaxing and \
                     x_axis.get("unit") != "s":   # (in time, its settling is what a time series shows)
                 s["unsettled"] = True
@@ -4982,6 +5004,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     own = primary.get("unfollowed")
     if own and not primary.get("group") and not any("stopped after" in i for i in issues):
         return own
+    if primary.get("misfit_next") and not primary.get("group"):   # a model claims.vet withdrew: what would tell it
+        return primary["misfit_next"]
     for flag in primary["flags"]:
         if flag.startswith("less than ~1.5 periods"):
             return _cap(flag.split(": ", 1)[1]) + "."

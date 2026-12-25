@@ -160,8 +160,10 @@ def test_bank_an_odmr_contrast_never_rests_on_a_background_past_every_point(seed
     assert all(r["num"] <= 10.0 + 3 * (r["err"] or 0.0) for r in told), told
     assert not any(r["name"] == "contrast" for r in s["results"]), s["results"]
     assert "no problems found" not in a["assessment"], a["assessment"]
-    assert told or "follows its shape" in s["summary"], s["summary"]
-    assert a["headline"]["name"] == "line centre", a["headline"]
+    # (0.3.64: two overlapping lines beat one Lorentzian by far here: a flat-bottomed dip, no centre of one line)
+    flat = "flat-bottomed" in s["summary"]
+    assert told or flat or "follows its shape" in s["summary"], s["summary"]
+    assert (flat and a["headline"] is None) or a["headline"]["name"] == "line centre", a["headline"]
     # a Lorentzian that tells its points in a window several of its widths wide keeps its own contrast
     rng = np.random.default_rng(seed)
     f = np.linspace(2.84e9, 2.90e9, 61)
@@ -523,8 +525,10 @@ def test_erik_cw_odmr_hipower_journey_gives_the_contrast_against_its_window(rt):
     out, a = ran(rt, ODMR)
     s = lead(a)
     c = result(s, "contrast (at least, against the window's edges)")
-    assert c is not None and c["num"] < 11.5, s["results"]
-    assert "no problems found" not in a["assessment"] and "widen the sweep" in a["next"], (a["assessment"], a["next"])
+    flat = "flat-bottomed" in s["summary"]   # (0.3.64: a flat-bottomed dip claims no contrast of one line)
+    assert (flat and not result(s, "contrast")) or c is not None and c["num"] < 11.5, s["results"]
+    assert "no problems found" not in a["assessment"] and ("widen the sweep" in a["next"] or flat and
+                                                           "Lower the microwave power" in a["next"]), a["next"]
 
 
 def test_erik_rabi_journey_names_its_second_line_and_takes_no_pi_pulse(rt):
