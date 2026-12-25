@@ -302,12 +302,12 @@ def log_x(chart: Chart, data: Drawn) -> Drawn:
 
 
 def _decade(k: float) -> str:
-    return "%g" % 10 ** k if -3 <= k <= 4 else "1e%d" % k
+    return "%g" % 10 ** k if -4 <= k <= 5 else "1e%d" % k
 
 
 def decades(x_lo: float, x_hi: float) -> Tuple[List[float], float, float, List[str]]:
-    """A log axis's ticks at the decades (in log10 x), its range widened to them, and their labels (1e-9 past 10⁴
-    or under 10⁻³); every other decade where there are more than eight."""
+    """A log axis's ticks at the decades (in log10 x), its range widened to them, and their labels (1e-9 past 10⁵
+    or under 10⁻⁴); every other decade where there are more than eight."""
     xt = [float(k) for k in range(math.floor(x_lo), math.ceil(x_hi) + 1)]
     if len(xt) > 9:
         xt = [k for k in xt if (k - xt[0]) % 2 == 0] + ([xt[-1] + 1] if (xt[-1] - xt[0]) % 2 else [])

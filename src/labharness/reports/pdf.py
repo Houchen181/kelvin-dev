@@ -69,15 +69,15 @@ GREEK = dict(zip("ΑΒΧΔΕΦΓΗΙΚΛΜΝΟΠΘΡΣΤΥΩΞΨΖαβχδεφγ
                      [722, 667, 722, 612, 611, 763, 603, 722, 333, 722, 686, 889, 722, 722, 768, 741, 556, 592, 611,
                       690, 768, 645, 795, 611, 631, 549, 549, 494, 439, 521, 411, 603, 329, 549, 549, 521, 549, 549,
                       521, 549, 603, 439, 576, 686, 493, 686, 494, 439, 631, 603, 713, 768])))
-# Math in the Symbol font: its code and width (Adobe's metrics), as Greek is (a label's ⊗ printed '?': Kenji, F177)
+# Math in the Symbol font: its code and width (Adobe's metrics), as Greek is (a label's ⊗ printed '?': Kenji, F177);
+# → ≈ ≤ ≥ √ ∞ stay spelled (->, ~, <=), as reports have always written them
 MATH = {"⊗": (0xC4, 768), "⊕": (0xC5, 768), "∝": (0xB5, 713), "∂": (0xB6, 494), "∇": (0xD1, 713), "∑": (0xE5, 713),
         "∏": (0xD5, 823), "∫": (0xF2, 274), "≠": (0xB9, 549), "≡": (0xBA, 549), "∈": (0xCE, 713), "∉": (0xCF, 713),
         "⊥": (0x5E, 658), "∠": (0xD0, 768), "∅": (0xC6, 823), "∀": (0x22, 713), "∃": (0x24, 549), "⇒": (0xDE, 987),
         "⇔": (0xDB, 1042), "↑": (0xAD, 603), "↓": (0xAF, 603), "∩": (0xC7, 768), "∪": (0xC8, 768), "⋅": (0xD7, 250),
         "∼": (0x7E, 549), "≅": (0x40, 549), "⊂": (0xCC, 713), "⊃": (0xC9, 713), "⊆": (0xCD, 713), "⊇": (0xCA, 713),
-        "∧": (0xD9, 603), "∨": (0xDA, 603), "ℵ": (0xC0, 823), "∴": (0x5C, 863), "∗": (0x2A, 500), "→": (0xAE, 987),
-        "←": (0xAC, 987), "↔": (0xAB, 1042), "≈": (0xBB, 549), "≤": (0xA3, 549), "≥": (0xB3, 549), "√": (0xD6, 549),
-        "∞": (0xA5, 713), "∆": (0x44, 612), "⁄": (0xA4, 167), "⟨": (0xE1, 329), "⟩": (0xF1, 329), "〈": (0xE1, 329),
+        "∧": (0xD9, 603), "∨": (0xDA, 603), "ℵ": (0xC0, 823), "∴": (0x5C, 863), "∗": (0x2A, 500),
+        "∆": (0x44, 612), "⁄": (0xA4, 167), "⟨": (0xE1, 329), "⟩": (0xF1, 329), "〈": (0xE1, 329),
         "〉": (0xF1, 329)}
 DRAWN_FONT = "F7"   # a Type 3 font of glyphs no standard font has, drawn as filled outlines in the text's colour
 
@@ -107,8 +107,9 @@ def drawn_font(add: Callable[[bytes], int]) -> bytes:
     glyphs: Dict[int, Tuple[str, int, int]] = {}
     for code, name, width, box, outline in DRAWN.values():
         if code not in glyphs:
-            body = ("%d 0 %s d1 %s" % (width, box, outline)).encode()
-            glyphs[code] = (name, width, add(b"<< /Length %d >>\nstream\n" % len(body) + body + b"\nendstream"))
+            body = zlib.compress(("%d 0 %s d1 %s" % (width, box, outline)).encode())
+            glyphs[code] = (name, width, add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(body) + body
+                                             + b"\nendstream"))
     codes = sorted(glyphs)
     procs = b" ".join(b"/%s %d 0 R" % (glyphs[c][0].encode(), glyphs[c][2]) for c in codes)
     return (b"<< /Type /Font /Subtype /Type3 /FontBBox [0 -50 1000 800] /FontMatrix [0.001 0 0 0.001 0 0] "
@@ -378,7 +379,9 @@ def write_pdf_pages(pages: List[Canvas], path: Path, title: str, subject: str = 
     fonts = {key: add(b"<< /Type /Font /Subtype /Type1 /BaseFont /%s /Encoding /WinAnsiEncoding >>" % name.encode())
              for key, name, _ in FONTS.values()}
     fonts[SYMBOL] = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>")   # its own encoding: W is Omega
-    fonts[DRAWN_FONT] = add(b"")   # ħ, ⊙: drawn (drawn_font), its glyphs after the pages
+    drawn = b"/%s " % DRAWN_FONT.encode()
+    if any(drawn in op for page in pages for op in page.ops):   # ħ, ⊙: drawn (drawn_font), its glyphs after the pages
+        fonts[DRAWN_FONT] = add(b"")
     font_dict = b"<< " + b" ".join(b"/%s %d 0 R" % (k.encode(), n) for k, n in fonts.items()) + b" >>"
     kids = []
     for page in pages:
@@ -386,7 +389,8 @@ def write_pdf_pages(pages: List[Canvas], path: Path, title: str, subject: str = 
         content = add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(data) + data + b"\nendstream")
         kids.append(add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources << /Font %s >> /Contents %d 0 R >>"
                         % (tree, _n(PAGE_W).encode(), _n(PAGE_H).encode(), font_dict, content)))
-    objects[fonts[DRAWN_FONT] - 1] = drawn_font(add)
+    if DRAWN_FONT in fonts:
+        objects[fonts[DRAWN_FONT] - 1] = drawn_font(add)
     objects[catalog - 1] = b"<< /Type /Catalog /Pages %d 0 R >>" % tree
     objects[tree - 1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % k for k in kids), len(kids))
     stamp = datetime.now().strftime("D:%Y%m%d%H%M%S")
