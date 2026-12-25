@@ -47,6 +47,7 @@ class Chart:
     summary: str = ""          # the plot's own result in words, rounded (a slide shows it beside the plot)
     y_key: str = ""            # the y axis's quantity where the title names something else (a kept fit: R_xx)
     reading: str = ""          # the column it draws (lockin.X under R_xx): what the run's result orders it by
+    x_log: bool = False        # x on a log axis (a resonator's Qi against photon number: fieldtables), x > 0 only
 
 
 def y_title(chart: Chart, unit: str) -> str:
@@ -220,6 +221,8 @@ def clipped(text: str, width: float, measure: Callable[[str], float]) -> str:
 def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], float], font: float = 8.0) -> Geometry:
     """Place everything inside a w x h frame whose top-left corner is (0, 0)."""
     data = [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)]) for s in chart.series]
+    if chart.x_log:   # drawn at log10 x, its ticks at the decades
+        data = [(s, [(math.log10(p[0]), p[1]) if p and p[0] > 0 else None for p in pts]) for s, pts in data]
     xs = [p[0] for _, pts in data for p in pts if p]
     ys = [p[1] for _, pts in data for p in pts if p]
     if not xs:
@@ -233,6 +236,10 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
     x_factor, x_shown = scale_of(xt or [x_lo, x_hi], chart.x_unit)
     y_labels = tick_labels(yt, y_factor)
     x_labels = tick_labels(xt, x_factor) if len(xt) > 1 else ["%g" % (v / x_factor) for v in xt]
+    if chart.x_log:
+        xt = [float(k) for k in range(math.floor(x_lo), math.ceil(x_hi) + 1)]
+        x_lo, x_hi, x_factor = min(x_lo, xt[0]), max(x_hi, xt[-1]), 1.0
+        x_labels = ["%g" % 10 ** k for k in xt]
 
     multi = len([s for s in chart.series if not s.fit and not s.guide]) > 1
     colors = []
