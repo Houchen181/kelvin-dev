@@ -141,10 +141,11 @@ def test_an_accept_that_stands_is_the_runs_words_whatever_heads():
 # ------------------------------------------------------------------ class 4: which number of a kept fit heads
 
 def test_a_kept_fits_lead_is_the_number_the_runs_recipe_heads_with_where_its_own_says_nothing_or_another_experiments():
-    """The matrix of recipe x fit: an expression on a gate sweep heads with its x0 as the Dirac point (never its first
-    parameter, a background); a damped cosine on a Ramsey with its frequency as the detuning (never 'π time for Rabi');
-    on a Rabi with its π time; a transmission fit with its Qi (its own derived); an expression where the run says no
-    experiment with its first parameter; a saturation expression with its Isat, named as the saturation count rate."""
+    """The matrix of recipe x fit: an expression on a gate sweep heads with its x0 as the peak centre (never its first
+    parameter, a background; a Dirac point only on a sample recorded as a Dirac material: analysis._headline); a
+    damped cosine on a Ramsey with its frequency as the detuning (never 'π time for Rabi'); on a Rabi with its π time;
+    a transmission fit with its Qi (its own derived); an expression where the run says no experiment with its first
+    parameter; a saturation expression with its Isat, named as the saturation count rate."""
     from labharness.reports.collect import kept_lead, kept_table
     expr = {"name": "global_T", "model": "expression", "params": ["bg", "A", "x0", "w", "T0"],
             "values": [999.6, 9000.0, 1.4999, 1.6, 50.0], "errors": [0.4, 3.0, 0.0001, 0.001, 0.2],
@@ -160,7 +161,7 @@ def test_a_kept_fits_lead_is_the_number_the_runs_recipe_heads_with_where_its_own
     trans = dict(expr, name="t", model="transmission_resonator", params=["fr", "Ql", "A", "alpha", "tau"],
                  values=[4e9, 6600.0, 0.18, 0.3, 3.9e-8], errors=[5e3, 50.0, 0.01, 0.01, 1e-9],
                  derived=[{"name": "Qi (internal)", "value": 22000.0, "error": 2000.0, "unit": ""}])
-    cases = [(expr, "gate_sweep", "x0", "Dirac point (x0)"), (cosine, "ramsey", "f", "detuning (f)"),
+    cases = [(expr, "gate_sweep", "x0", "peak centre (x0)"), (cosine, "ramsey", "f", "detuning (f)"),
              (cosine, "rabi", "π time for Rabi (the fit's first turn)", None), (trans, "resonator", "Qi (internal)",
                                                                                  None),
              (expr, "generic", "bg", None), (expr, "", "bg", None),
@@ -474,7 +475,8 @@ def test_f335_f340_y092_haines_expression_fit_heads_with_its_dirac_point_never_i
     hint = {"name": "Dirac point", "value": 1.49965, "error": 0.00015, "unit": "V", "source": "auto",
             "reading": "R_xx", "result": "center", "group": "tc.setpoint = 2 K"}
     res = R.build([kept_table(f, "gate_sweep")], hint=hint)
-    assert res.headline.name == "Dirac point (x0)" and "bg" not in res.key_result(), res.key_result()
+    # the recipe's name for the peak (a Dirac point only on a sample recorded as a Dirac material: W066)
+    assert res.headline.name == "peak centre (x0)" and "bg" not in res.key_result(), res.key_result()
 
 
 def test_f127_q093_eriks_ramsey_heads_with_its_detuning_and_his_cw_doublet_not_at_all():
@@ -632,7 +634,7 @@ def test_review_an_accepted_kept_fit_heads_with_the_number_and_name_its_kept_tab
             "values": [999.6, 9000.0, 1.4999, 1.6, 50.0], "errors": [0.4, 3.0, 0.0001, 0.001, 0.2],
             "units": ["Ω", "Ω", "V", "V", "K"], "held": [], "derived": [], "warnings": [],
             "spec": {"x": "smu.V", "y": "R_xx"}}
-    assert LabRuntime._fit_as_series(expr, fitting, "gate_sweep")["results"][0]["name"] == "Dirac point (x0)"
+    assert LabRuntime._fit_as_series(expr, fitting, "gate_sweep")["results"][0]["name"] == "peak centre (x0)"
     dbl = LabRuntime._fit_as_series(line_fit(), fitting, "cw_odmr")
     assert dbl["results"][0]["name"] == "lower line centre (x1)", dbl["results"][0]
     run = ran(rt, RAMSEY)

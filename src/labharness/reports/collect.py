@@ -1137,7 +1137,11 @@ def _lead(f: Dict[str, Any], recipe: str = "") -> Tuple[str, str]:
             if result_name(hit) == want or result_name(hit).startswith(want + " "):
                 return hit, ("" if result_name(hit) == result_name(said) or hit == said else said)
         return hit, ""
-    if title and (foreign or not (derived or must)):   # the fit's own lead is another experiment's, or none
+    # what the fit derives as the experiment's own headline (a Ramsey's detuning, which fit(kind=...) gives beside its
+    # period) leads as the run's recipe names it, as one another experiment's does (a Ramsey's kept fit headed with
+    # its "period" once fitting gave its detuning)
+    told = [d for d in derived if any(result_name(str(d["name"])) == result_name(said) for _, said in heads)]
+    if title and (foreign or told or not (derived or must)):   # the fit's own lead is another experiment's, or none
         names = [str(d["name"]) for d in derived] + params
         for prefix, _ in heads:
             want = result_name(prefix)
