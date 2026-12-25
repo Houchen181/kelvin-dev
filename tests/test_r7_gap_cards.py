@@ -228,3 +228,19 @@ def test_a_refused_change_stays_refused_and_auto_mode_still_asks_near_an_edge(tm
     assert len(rt.approver.requests) == n + 1 and "auto-approved" not in r.message
     assert SAYS_ITSELF   # titles of run cards are unchanged
 
+
+@pytest.mark.parametrize("question", ["what envelope is active?", "why did the excitation change without a card?",
+                                      "who set the project envelope"])
+def test_f011_kelvin_help_answers_from_the_active_envelope(tmp_path, question):
+    """Dr. Larsen F011: kelvin_help answered an envelope question from the documentation alone."""
+    from labharness import guide
+    rt = runtime(tmp_path)
+    said = guide.search(question, instruments=list(rt.lab.instruments), kit=guide.kit(rt.lab),
+                        envelope=rt.gate.envelope_said())
+    first = said.splitlines()[0]
+    assert first.startswith("Active now: project envelope demo, set by Prof. Adeyemi"), said
+    assert "lockin.amplitude 0 … 100 mV" in first and "the owner changes it" in first.lower(), first
+    none = guide.search(question, envelope="")
+    assert none.startswith("No project envelope is active"), none
+    other = guide.search("how do I queue runs", envelope=rt.gate.envelope_said())
+    assert "Active now" not in other

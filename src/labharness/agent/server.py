@@ -491,7 +491,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
         the lab's instruments is pointed to describe_instrument first, which has this lab's own rules for it; one of
         who may do something is told this lab's owner and operators by name first."""
         return guide.search(question, instruments=list(rt.lab.instruments), kit=guide.kit(rt.lab),
-                            here=rt.who_here())
+                            here=rt.who_here(), envelope=rt.gate.envelope_said())
 
     @server.tool(annotations=READ, structured_output=False)
     def lab_status(detail: bool = False) -> str:
