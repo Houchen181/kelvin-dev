@@ -131,7 +131,7 @@ _PREFIXED = {"s", "V", "A", "W", "Hz", "m", "K", "T", "Ω", "F", "S", "g", "Pa",
 _SAME = {"sec": "s", "secs": "s", "seconds": "s", "ohm": "Ohm", "ohms": "Ohm", "Ω": "Ohm", "°": "deg",
          "degree": "deg", "degrees": "deg", "Deg": "deg", "mA.h": "mAh", "A.h": "Ah", "W.h": "Wh", "mW.h": "mWh",
          "cm^2": "cm²", "us": "µs", "uV": "µV", "uA": "µA", "uS": "µS", "um": "µm", "uW": "µW", "uF": "µF",
-         "au": "a.u."}
+         "au": "a.u.", "degC": "°C", "℃": "°C", "degF": "°F", "deg C": "°C"}
 _UNIT_TEXT = re.compile(r"^[A-Za-zµ°%Ω²³·.\-/^*0-9]{1,12}$")
 # a unit after the column's name, as BioLogic writes them ("Ewe/V", "Q charge/discharge/mA.h"), longest first
 _SLASHED = sorted(UNITS, key=len, reverse=True)
@@ -156,8 +156,21 @@ def unit_of(text: Any) -> str:
     return _SAME.get(text, text)
 
 
+_TEMPERATURE_NAME = re.compile(r"^(t|temp|temperature|temperatur|.*_temp|.*_t)$", re.I)
+# a lock-in's outputs: X_V is X in volts, kept as x_v (x alone is what an expression reads as its x values)
+_CHANNELS = {"X", "Y", "R"}
+
+
 def split_unit(title: Any) -> Tuple[str, str]:
-    """A column's header as (name, unit): "Wavelength (nm)", "I [nA]" and "Ewe/V" carry their units."""
+    """A column's header as (name, unit): "Wavelength (nm)", "I [nA]", "Ewe/V", delay_ps and a lock-in's X_V carry
+    their units; a temperature's C is °C ("T [C]"), never coulombs."""
+    name, unit = _split_unit(title)
+    if unit == "C" and _TEMPERATURE_NAME.match(name.strip()):
+        unit = "°C"
+    return name, unit
+
+
+def _split_unit(title: Any) -> Tuple[str, str]:
     title = str(title or "").strip()
     m = UNIT.match(title)
     if m and unit_of(m.group(2)):
@@ -166,6 +179,8 @@ def split_unit(title: Any) -> Tuple[str, str]:
         if title.endswith("/" + u) and len(title) > len(u) + 1:
             return title[:-len(u) - 1].strip(), unit_of(u)
     tail = _UNDERSCORED.match(title) if m is None else None
+    if tail and tail.group(2) == "V" and tail.group(1) in _CHANNELS:   # imported as no unit: Kenji, F014
+        return title, "V"
     if tail and _unit_after(tail.group(1), tail.group(2)):
         return tail.group(1), unit_of(tail.group(2))
     return (m.group(1).strip() if m else title), ""
@@ -555,6 +570,8 @@ def _read(p: Path) -> Table:
         return arrays.read_npz(p)
     if suffix in (".xlsx", ".xlsm"):
         return read_xlsx(p)
+    if suffix == ".xls" and _text_like(head):   # an old program's tab-separated text named .xls (Ngozi, W053)
+        return read_table(p)
     if suffix == ".xls":
         raise DataError("%s is an Excel 97-2003 workbook (.xls), which Kelvin doesn't read: save it as .xlsx or CSV "
                         "in Excel, then import that" % p.name)
@@ -567,6 +584,14 @@ def _read(p: Path) -> Table:
                   ".opj", ".opju"):
         raise DataError("%s: Kelvin imports %s" % (p.name, WHAT))
     return read_table(p)
+
+
+def _text_like(head: bytes) -> bool:
+    """Whether a file's first bytes are text (no NUL, no Excel 97-2003 compound file's mark): read as a table whatever
+    its name says."""
+    if not head or head.startswith(b"\xd0\xcf\x11\xe0") or b"\x00" in head:
+        return False
+    return sum(b < 9 or 13 < b < 32 for b in head) < 3
 
 
 def takes(name: Any, data: bytes) -> bool:
@@ -1446,15 +1471,17 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
         return x, first.outer, [c for n, t in enumerate(tables) for c in _cols(n, t)], notes, "x"
     if any(t.outer for t in tables):
         raise DataError("2-D scans are paired only on their own axes: import them one at a time")
-    want = how.lower()
+    wants = _pair_columns(how, tables)
+    want = wants[0]
     picked: List[Tuple[str, List[float], List[_Col]]] = []   # each file's pair column: (unit, values, its others)
     for n, t in enumerate(tables):
         cols = [_Col(n, t.x_key, t.x_unit, list(t.x), clock=_timed(t))] + _cols(n, t)
-        hit = [c for c in cols if c.short.lower() == want]
+        hit = [c for c in cols if c.short.lower() == wants[n]]
         if not hit:
             raise DataError("pair_on: %s has no column %s (its columns: %s)" % (
-                t.name, how, ", ".join(c.short for c in cols)))
+                t.name, wants[n], ", ".join(c.short for c in cols)))
         picked.append((hit[0].unit, hit[0].values, [c for c in cols if c is not hit[0]]))
+    how = next(c.short for c in [_Col(0, first.x_key, first.x_unit, [])] + _cols(0, first) if c.short.lower() == want)
     unit, base, out = picked[0][0], picked[0][1], list(picked[0][2])
     said = []
     for n, (u, values, cols) in enumerate(picked[1:], 1):
@@ -1489,6 +1516,45 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
     return (hit.short, unit, list(base)), None, out, notes, hit.short
 
 
+def new_files(read: List[Tuple[str, Any, Dict[str, Any]]], known: Dict[str, List[Tuple[str, str]]]
+              ) -> Tuple[List[Tuple[str, Any, Dict[str, Any]]], List[str]]:
+    """A folder's files read (path, table, source) less those a run already holds, by their SHA-256 (known: its first
+    16 characters to (run, when)), and those named with their run: a folder imported after its files made a second
+    run of each (Ngozi, c24)."""
+    fresh, again = [], []
+    for item in read:
+        runs = known.get(str(item[2].get("sha256") or "")[:16]) or []
+        if runs:
+            again.append("%s is run %s" % (Path(item[0]).name, runs[-1][0]))
+        else:
+            fresh.append(item)
+    return fresh, again
+
+
+def _pair_columns(how: str, tables: List[Table]) -> List[str]:
+    """pair_on's column in each file: one name for all ("temperature"), or one per file, in order ("temperature;
+    sample_temp") or by file ("laba.csv: temperature; labb.csv: sample_temp"): two labs name one thermometer
+    differently (Ngozi)."""
+    parts = [p.strip() for p in re.split(r"[;,]", how) if p.strip()]
+    if len(parts) <= 1 and ":" not in how:
+        return [how.strip().lower()] * len(tables)
+    by_file = {}
+    for p in parts:
+        if ":" in p:
+            f, c = p.rsplit(":", 1)
+            by_file[key_of(Path(f.strip()).stem, "_")] = c.strip().lower()
+    if by_file:
+        out = [by_file.get(t.name.lower(), by_file.get(key_of(t.name, "_"), "")) for t in tables]
+        missing = [t.name for t, c in zip(tables, out) if not c]
+        if missing:
+            raise DataError("pair_on names no column for %s" % ", ".join(missing))
+        return out
+    if len(parts) != len(tables):
+        raise DataError("pair_on names %d columns for %d files: one, or one for each file in order" % (
+            len(parts), len(tables)))
+    return [p.lower() for p in parts]
+
+
 def _sweeps(c: _Col) -> bool:
     """Whether a column moves strictly one way through a log and is of a quantity a sweep moves (a temperature as a
     cryostat cools, a field ramped): what was swept, not read, beside the file's clock."""
@@ -1509,6 +1575,10 @@ def _renames(rename: Any) -> Dict[str, str]:
     from . import expr
     out = {str(k).strip(): str(v).strip() for k, v in rename.items()}
     for old, new in out.items():
+        name, unit = split_unit(new) if new.endswith((")", "]")) else (new, "")
+        if unit and not name.strip("([ "):   # {"x_scan1": "(V)"}: its unit set at import, its name kept
+            continue
+        new = name.strip() if unit else new
         if not _NAME.match(new) or new in ("i", "t") or any(keyword.iskeyword(p) for p in new.split(".")) \
                 or ("." not in new and (new in expr.CONSTANTS or new in expr._POINT_FUNCS or new == "col")):
             raise DataError("rename: %r isn't a name a column can have: letters, digits and _, starting with a letter "
@@ -1620,14 +1690,18 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
     renamed: Dict[str, str] = dict(early)
     for old, new in renames.items():
         c = find(old, "rename")
+        new, unit = split_unit(new) if new.endswith((")", "]")) else (new, "")   # "X2 (V)", "(V)": a unit set
+        new = new.strip() or (xk if c is None else c.name)
         if c is None:
-            renamed[xk] = new
+            renamed[xk] = new if not unit else "%s (%s)" % (new, unit)
             clock = new if clock == xk else clock
             xk = own_x = new
+            xu = unit or xu
         else:
-            renamed[c.name] = new
+            renamed[c.name] = new if not unit else "%s (%s)" % (new, unit)
             clock = new if clock == c.name else clock
             c.name = new
+            c.unit = unit or c.unit
     finals = [xk] + [c.name for c in cols] + ([outer[0]] if outer else [])
     twice = [k for k, v in Counter(n.lower() for n in finals).items() if v > 1]
     if twice:

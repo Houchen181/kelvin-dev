@@ -5675,6 +5675,9 @@ class LabRuntime:
                     refused.append("%s (%s)" % (Path(f).name, e.strerror or e))
                     continue
                 read.append((f, table, source))
+        read, again = imports.new_files(read, self._sources_known())   # a folder imported again: its new files only
+        if again and not read:
+            return "nothing new: already imported, by its SHA-256: %s" % "; ".join(again)
         groups: List[List[Tuple[str, Any, Dict[str, Any]]]] = []
         for item in read:
             group = next((g for g in groups if imports.together(g[0][1], item[1])), None)
@@ -5719,6 +5722,7 @@ class LabRuntime:
             head = ("%d run%s from %d file%s: each file its own run, files whose dates say they started together side "
                     "by side (to put others side by side, name them, ';' between, with pair_on)" % (
                         len(made_runs), "" if len(made_runs) == 1 else "s", len(files), "" if len(files) == 1 else "s"))
+            head += "\nalready imported, by its SHA-256: %s" % "; ".join(again) if again else ""
             return "\n\n".join([head] + texts + (["not imported: %s" % "; ".join(refused)] if refused else []))
         return self._do("importing data", run_all)
 
