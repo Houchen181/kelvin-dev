@@ -599,8 +599,8 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
     path (the chat, the record, the digest, every report) gets a run's result through."""
     import yaml
     from .. import rundata
-    from .collect import (SUPERSEDED, kept_order, kept_table, points_text, readings_not_results, recipe_of,
-                          results_tables, runnotes_flag, standing, superseded_fits)
+    from .collect import (SUPERSEDED, kept_order, kept_table, material_of, points_text, readings_not_results,
+                          recipe_of, results_tables, runnotes_flag, standing, superseded_fits)
     folder = Path(folder)
     rec = rec if rec is not None else rundata.load(folder, with_rows=False)
     meta = rec.meta or {}
@@ -619,11 +619,11 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
         kept = []
     accepted = (analysis.get("accepted_fit") or {}).get("name") if isinstance(analysis.get("accepted_fit"), dict) \
         else None
-    recipe = recipe_of(analysis)
+    recipe, material = recipe_of(analysis), material_of(analysis)
     kept = kept_order(kept, accepted, recipe)   # as its report shows them: the accepted, the clean, the precise
     gone = set(superseded_fits(analysis))
     for f in kept:
-        t = kept_table(f, recipe)
+        t = kept_table(f, recipe, material)
         if accepted and f.get("name") == accepted:   # its numbers head as the run's own result, not twice
             t.excluded = "the run's accepted result, among its results"
             t.title += ", the run's accepted result"

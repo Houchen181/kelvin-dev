@@ -9,8 +9,8 @@ problems found. lockin.X vs magnet.B #… lockin.X (µV) -# -#… magnet.B (T) s
 fits change at magnet.B = -# T minimum at magnet .B curvature (half of d²y/dx²) smu.V = -# V # % # ± # µV # ±
 # mT # ± # µV/T² smu.V = # V # % # ± # µV # ± # µT # ± # µV/T² smu.V = # V # % (magnet.B = # T) # ± # µV -# ±
 # µT # ± # µV/T² smu.I vs magnet.B -# -#… smu.I (pA) -# -#… magnet.B (T) smu.V = -# V smu.V = # V smu.V = # V
-drift in time mean noise (rms, point to point) noise (rms, about the mean) smu.V = -# V # ± # fA/s -# ± # pA #
-fA # fA smu.V = # V # ± # fA/s -# ± # fA # fA # fA smu.V = # V -# ± # fA/s # ± # pA # fA # fA magnet.B_actual
+mean noise (rms, point to point) noise (rms, about the mean) drift (slope) smu.V = -# V -# ± # pA # fA # fA #
+± # fA/T smu.V = # V -# ± # fA # fA # fA # ± # fA/T smu.V = # V # ± # pA # fA # fA -# ± # fA/T magnet.B_actual
 vs magnet.B -# -#… magnet.B_actual (T) -# -#… magnet.B (T) smu.V = -# V smu.V = # V smu.V = # V
 magnet.B_actual is the read-back of magnet.B and follows it exactly (their differences are below a billionth
 of its range: rounding) largest difference from the set value # T Conditions Swept smu.V: -# V, # V, # V (#
@@ -40,8 +40,8 @@ change at magnet.B = -# T minimum smu.V = -# V # % # ± # µV smu.V = # V # % # 
 === scan.pptx, slide 3
 MR_gate_map_#K smu.I vs magnet.B Measured <day>, <time> (# min) · T_sample free at # K, lockin.amplitude # mV
 Run <run>-MR_gate_map_#K · Virtual Lab (simulated instruments) # smu.I (pA) smu.V = -# V smu.V = # V smu.V = #
-V -# -#… -# -#… magnet.B (T) Result drift in time mean smu.V = -# V # ± # fA/s -# ± # pA smu.V = # V # ± #
-fA/s -# ± # fA smu.V = # V -# ± # fA/s # ± # pA
+V -# -#… -# -#… magnet.B (T) Result mean noise (rms, point to point) smu.V = -# V -# ± # pA # fA smu.V = # V
+-# ± # fA # fA smu.V = # V # ± # pA # fA
 === scan.pptx, slide 4
 MR_gate_map_#K magnet.B_actual vs magnet.B Measured <day>, <time> (# min) · T_sample free at # K,
 lockin.amplitude # mV Run <run>-MR_gate_map_#K · Virtual Lab (simulated instruments) # magnet.B_actual (T)
