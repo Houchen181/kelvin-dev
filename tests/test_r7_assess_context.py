@@ -208,8 +208,8 @@ def test_an_overloaded_lock_in_leads_the_next_step_and_no_signal_is_no_sensitivi
 
 
 def test_w064_the_engine_knows_the_lock_ins_sensitivity(rt):
-    """Through the engine: the sensitivity the run measured at reaches the analysis (simlab's lock-in at 1 V)."""
-    plan = "plan: tiny_x\nsetup: {lockin.amplitude: 0.001}\nsweep: {smu.V: {from: 0, to: 1, step: 0.1}}\n" \
+    """Through the engine: the sensitivity the run measured at reaches the analysis (the lock-in set to 1 V)."""
+    plan = "plan: tiny_x\nsetup: {lockin.amplitude: 0.001, lockin.sensitivity: 1}\nsweep: {smu.V: {from: 0, to: 1, step: 0.1}}\n" \
            "measure: [lockin.X]\nafter: {lockin.amplitude: 0}\n"
     out, run_id, a = ran(rt, plan)
     assert "no problems found" not in a["assessment"]

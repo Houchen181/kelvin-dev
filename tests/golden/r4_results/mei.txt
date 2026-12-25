@@ -14,7 +14,7 @@ mV step center # ± # V FWHM # ± # V height # ± # µV background # ± # nV sig
 smu.I (pA) -#… smu.V (V) smu.I linear fit smu.I is linear in smu.V: slope # ± # pA/V (R² #); R = # ± # G W
 slope # ± # pA/V intercept # ± # fA resistance (#/slope) # ± # G W Conditions Swept smu.V: -# V to # V, step #
 mV Set lockin.amplitude # mV; smu.output on Measured lockin.X, lockin.Y, smu.I smu as found: V_range # V,
-V_autorange on, compliance_I # µA, nplc # PLC lockin as found: frequency # Hz, tc # ms, sensitivity # V
+V_autorange on, compliance_I # µA, nplc # PLC lockin as found: frequency # Hz, tc # ms, sensitivity # mV
 Approvals and alarms Approval mode ask (a person approves every drive increase; auto mode was off) <time> Run
 plan dirac_sweep: # points, ~# s: approved (asked by Kelvin's AI) In the run's folder: run.h# (every point,
 trace and camera frame, every instrument setting at the start and the end, the plan and the fits in full
@@ -56,5 +56,5 @@ resistance (#/slope): # ± # GΩ Dashed: linear fit to smu.I.
 dirac_sweep Conditions; approvals and alarms Run <run>-dirac_sweep · Virtual Lab (simulated instruments) #
 Swept smu.V: -# V to # V, step # mV Set lockin.amplitude # mV; smu.output on Measured lockin.X, lockin.Y,
 smu.I smu as found: V_range # V, V_autorange on, compliance_I # µA, nplc # PLC lockin as found: frequency #
-Hz, tc # ms, sensitivity # V Approval mode ask (a person approves every drive increase; auto mode was off)
+Hz, tc # ms, sensitivity # mV Approval mode ask (a person approves every drive increase; auto mode was off)
 <time> Run plan dirac_sweep: # points, ~# s: approved (asked by Kelvin's AI)

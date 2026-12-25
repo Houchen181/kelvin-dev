@@ -16,10 +16,10 @@ magnet.B_actual is the read-back of magnet.B and follows it exactly (their diffe
 of its range: rounding) largest difference from the set value # T Conditions Swept smu.V: -# V, # V, # V (#
 values); magnet.B: -# T to # T, step # mT Set smu.output on; lockin.amplitude # mV; magnet.rate # T/min
 Measured lockin.X, smu.I, magnet.B_actual smu as found: V_range # V, V_autorange on, compliance_I # µA, nplc #
-PLC lockin as found: frequency # Hz, tc # ms, sensitivity # V Approvals and alarms Approval mode ask (a person
-approves every drive increase; auto mode was off) <time> Run plan MR_gate_map_#K: # points, ~# min: approved
-(asked by Kelvin's AI) In the run's folder: run.h# (every point, trace and camera frame, every instrument
-setting at the start and the end, the plan and the fits in full (HDF#)).
+PLC lockin as found: frequency # Hz, tc # ms, sensitivity # mV Approvals and alarms Approval mode ask (a
+person approves every drive increase; auto mode was off) <time> Run plan MR_gate_map_#K: # points, ~# min:
+approved (asked by Kelvin's AI) In the run's folder: run.h# (every point, trace and camera frame, every
+instrument setting at the start and the end, the plan and the fits in full (HDF#)).
 === scan.pptx, slide 1
 SCAN REPORT MR_gate_map_#K General · <day>, <time> (# min) · # points · held T_sample # K, lockin.amplitude #
 mV · submitted by Kelvin's AI # % magnetoresistance at smu.V = # V (# % at smu.V = -# V to # % at smu.V = # V,
@@ -52,6 +52,6 @@ difference from the set value: # T
 MR_gate_map_#K Conditions; approvals and alarms Run <run>-MR_gate_map_#K · Virtual Lab (simulated instruments)
 # Swept smu.V: -# V, # V, # V (# values); magnet.B: -# T to # T, step # mT Set smu.output on; lockin.amplitude
 # mV; magnet.rate # T/min Measured lockin.X, smu.I, magnet.B_actual smu as found: V_range # V, V_autorange on,
-compliance_I # µA, nplc # PLC lockin as found: frequency # Hz, tc # ms, sensitivity # V Approval mode ask (a
+compliance_I # µA, nplc # PLC lockin as found: frequency # Hz, tc # ms, sensitivity # mV Approval mode ask (a
 person approves every drive increase; auto mode was off) <time> Run plan MR_gate_map_#K: # points, ~# min:
 approved (asked by Kelvin's AI)
