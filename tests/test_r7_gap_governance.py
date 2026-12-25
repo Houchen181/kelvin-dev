@@ -139,10 +139,11 @@ def test_the_digest_lists_a_stopped_run_and_its_sign_offs_never_behind_more(tmp_
         rt.close_instruments(5)
 
 
-def test_every_decline_is_vital_in_the_digest():
-    """Sam a (F213, F312): the on_abort decline was cut among routine events; a decline is a refusal by a person."""
+def test_a_declined_run_or_queue_and_a_wrong_pin_are_vital_in_the_digest():
+    """Sam a (F213, F312): a run's or the queue's card declined, and a wrong PIN, are never cut for routine events; a
+    single drive change declined stays routine (a day of them filled the digest: round 5)."""
     from labharness.agent.runtime import digest_vital
-    assert digest_vital({"type": "command", "action": "declined"})
+    assert not digest_vital({"type": "command", "action": "declined"})
     assert digest_vital({"type": "command", "action": "refused"})
     assert digest_vital({"type": "run_declined"}) and digest_vital({"type": "queue_declined"})
     assert digest_vital({"type": "pin_wrong"})

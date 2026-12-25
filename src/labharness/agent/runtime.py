@@ -351,8 +351,8 @@ DIGEST_ENDED = ("aborted", "stopped", "failed", "tripped")   # how a run ended t
 def digest_vital(e: Dict[str, Any]) -> bool:
     """A safety event the digest lists every one of (DIGEST_VITAL_TYPES), a command the gate refused too, and what a
     Stop left on (a Stop that left nothing on is routine)."""
-    return e.get("type") in DIGEST_VITAL_TYPES or (e.get("type") == "command" and e.get("action") in DIGEST_COMMANDS) \
-        or (e.get("type") == "left_on" and bool(e.get("left")))
+    return e.get("type") in DIGEST_VITAL_TYPES or (e.get("type") == "command" and e.get("action") == "refused") or \
+        (e.get("type") == "left_on" and bool(e.get("left")))
 DIGEST_APPROVALS = 8   # and the approvals beside them, the latest, in a window of their own (an alarm stays shown)
 DIGEST_WIDTH = 220     # characters of each line, cut at a word
 
