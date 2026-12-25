@@ -1,6 +1,6 @@
 Run plan gate_sweep: # points, ~# s
 lockin Excitation (lockin.amplitude): now # V, plan uses # mV; ramp # V/s
-smu Output (smu.output): now off, plan uses on; it applies smu Voltage (smu.V) (# V, its safe value, as smu Output goes on, then as its own line says) and smu Compliance (smu.compliance_I) at # µA (as it is now)
+smu Output (smu.output): now off, plan uses on; switched on, it applies smu Voltage (smu.V) (first # V, its safe value, then the values on its own line) and smu Compliance (smu.compliance_I) at # µA (as it is now)
 smu Voltage: now # V, plan uses # … # V; ramp # V/s; stops if |smu Current (smu.I)| > # nA (the lab's guard, smu Compliance is # µA now, # times it: only this guard keeps the current down, not the source, now # fA)
 At the end it leaves lockin Excitation # mV and smu Output on; back at safe: smu Voltage # V
 settle # s is under # × lockin Time constant (lockin.tc) (# × # ms = # s): each reading still lags the step before it; settle ≥ # s

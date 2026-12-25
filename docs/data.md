@@ -200,6 +200,40 @@ Ask Kelvin to run one of your lab's scripts ("run sweep.py with VMAX at 2") and 
 - **Rehearsing it** (`run_script` with `dry_run`, or the queue's dry run): what its real run writes (its CSV beside the script, a folder it makes there, an HDF5 file h5py or PyTables writes, pandas' `to_hdf` too) the rehearsal writes in a folder of its own instead, read back from there, and says so ("it wrote gate_leak_last.csv, as the real run does"), which is never a failure. Kelvin turns aside Python's own `open()`, making a folder, and h5py's and PyTables' files; a library that writes a file in its own compiled code otherwise (netCDF4, a maker's DLL) writes it for real, so the rehearsal looks at the script's folder afterwards and says what changed there ("it wrote x.nc in sweep.py's folder for real ...: it holds the simulated lab's data now"), and that rehearsal isn't a clean one. Only a real error or refusal, or such a write, fails a rehearsal, said once, each path in the script's folder by its name.
 - **Who approves a run:** you, on its card, once per run of your own scripts, in auto mode too; in the queue, once at its start for that queue run ([The queue](#the-queue)). In auto mode a run of one of Kelvin's own scripts, exactly as Kelvin saved it (and every Kelvin module it imports), goes without the card as a plan does, when every drive it sets stays within auto's ranges on instruments Kelvin is sure of, it does no card action that drives the sample, nothing Kelvin reads in it reaches an instrument past the gate (a port outside the lab, a maker's library, ctypes, COM, a program, the network, a device file), it puts no code together as it runs, and the chat hasn't read text from outside the lab since you last wrote (a web page, a paper, a file in its folder; a script's output doesn't stop it); the event log and the conversation say it ran in auto mode, and why. It runs **fenced**, as `run_python` does: it writes only in its `kelvin_` folder and its run's folder (on Windows, when both are on a local NTFS drive, at low integrity, so Windows itself refuses its other writes; on a share or a FAT drive the fence alone guards them), imports only Kelvin's modules and its Python's own packages, and starts no program, opens no network connection or device and loads no native code; what the fence refuses ends the run, its drives back to safe, and its next run asks you. Like `run_python`'s sandbox, the fence guards against mistakes, not against code written to get around it ([safety.md](safety.md#auto-mode)). Otherwise its card asks and says why auto mode didn't cover it ([safety.md](safety.md#auto-mode)). `check_script` says which it will be.
 
+### The script API
+
+A script Kelvin runs (one of your lab's, one of Kelvin's own, or one of the lab's experiments) can reach the instruments through Kelvin, by their names in the lab, instead of opening them itself: `from kelvin import lab, record`. Every call goes through the safety gate, as the portal's do. Nothing to install: Kelvin puts `kelvin` in place as the script starts (Python 3.6 or later).
+
+| Call | What it does |
+|---|---|
+| `lab.get(key)` | A reading or a setting, read now: `lab.get("lockin.X")`. A trace (`vna.S21`) comes as a list, one number per point. |
+| `lab.set(key, value, wait=True)` | A setting or a drive changed, checked against the limits, ramped and watched: `lab.set("smu.V", 0.5)`. `wait`: until it gets there. It returns the value set. |
+| `lab.do(key)` | One of the card's named actions: `lab.do("stage.home")`. The instrument's reply, or `None`. |
+| `lab.raw(instrument, command)` | A command no setting of the card covers, by the instrument's lab name: `lab.raw("smu", "SYST:BEEP")`. A query's reply, or `None`. |
+| `record(**columns)` | One row of the run's data, its columns in the order given: `record(V=v, I=lab.get("smu.I"))`. A column is a number, text, a list of numbers (a trace) or a list of lists (an image). The first column is the run's x, unless `columns` names the axes. `i` and `t` are Kelvin's own. |
+| `trace(values, x=None)` | A trace with its x values, for `record`: `record(power=p, S21=trace(s21, x=freqs))`. |
+| `columns(axes=(), units=None, analysis=None)` | The run's axes, units and what it is, for its automatic analysis: `columns(axes=("V",), units={"I": "A"})`; `analysis={"type": "cw_odmr", "x": "f", "signal": "contrast"}`. |
+| `live(name, default=None)` | A live input's value now, one a person or the chat changes while the script runs (`set_live`): `live("Break", False)` in each pass of a loop. |
+| `stopped()` | Whether Kelvin has stopped the run, for the script's own threads. |
+| `action(name=None, main=False)` | Marks a function as one of the script's actions, each a run of its own: `@action("scan", main=True)`. |
+
+- **Units.** A column takes the unit of the reading or setting whose very number it records: `record(I=lab.get("smu.I"))` is in A. A number worked out from one (`lab.get("smu.I") * 1e9`), or an index beside a sweep, has none; `columns(units={...})` names one.
+- **A refusal ends the run.** A change the gate refuses, or a person declines, raises `KelvinRefused`, and the run stops with its drives back to safe; an instrument that doesn't answer raises `KelvinInstrumentError`. A Stop raises `KeyboardInterrupt` in the main thread, so the script's `finally:` still runs.
+- **A whole trace at each step:** a VNA's S21 against frequency at each power, with the simulated lab's names:
+
+```python
+from kelvin import lab, record, trace
+
+lab.set("vna.rf", "on")
+for p in (-60, -50, -40):                     # dBm
+    lab.set("vna.power", p)
+    s21 = lab.get("vna.S21")                  # the whole trace, one number per point
+    f0, f1, n = lab.get("vna.f_start"), lab.get("vna.f_stop"), lab.get("vna.points")
+    record(power=p, S21=trace(s21, x=[f0 + k * (f1 - f0) / (n - 1) for k in range(n)]))
+lab.set("vna.power", -90)
+lab.set("vna.rf", "off")
+```
+
 ## The lab's experiments
 
 A VI translated into Python (**Lab** → **Set up…** → **From your LabVIEW…** → **Translate**, one VI from **Runs** → **Scan** → **Import script or VI…**, or `translate_vi` in a chat) becomes one of the lab's experiments once a person keeps it. It is the lab's, not one person's: everyone who signs in on this Kelvin sees and runs it, in **Sequence** → **＋ Add** → Experiments, and the AI runs it by its name (`run_script(script="iv-scan")`).
@@ -210,13 +244,13 @@ A VI translated into Python (**Lab** → **Set up…** → **From your LabVIEW�
 
 ## The queue
 
-Line up scans to run one after another, overnight or while you are away, as in Special Measure's queue. Open **Runs** → **Sequence**, or ask Kelvin ("queue a gate sweep at 2, 5 and 10 K"). An item is a plan, or a step between scans:
+Line up scans to run one after another, overnight or while you are away, as in Special Measure's queue. Open **Runs** → **Sequence**, or ask Kelvin ("queue a gate sweep at 2, 5 and 10 K"). An item is a plan, or a step between scans (the names here are examples, the simulated lab's: use your lab's own, as the **Lab** panel lists them):
 
 ```yaml
 step: warm to 10 K
-set: { tc.T_set: 10 }
-stabilize: { read: tc.T, within: 0.02, for: 120, timeout: 7200 }   # wait until it settles
-wait: 300                                                          # then wait 5 minutes more
+set: { tc.setpoint: 10 }
+stabilize: { read: tc.T_sample, within: 0.02, for: 120, timeout: 7200 }   # wait until it settles
+wait: 300                                                                 # then wait 5 minutes more
 ```
 
 An item can also be one of your lab's own scripts, as `run_script` runs it ([Your own scripts](#your-own-scripts)):
@@ -306,6 +340,7 @@ notes: 10 MOhm bias resistor on the sine out       # or series_resistor: 10e6 un
 - **Kept** in the data folder (`chains.json`), per device, or for the setup itself (`setup`), which a device without one of its own uses. Kelvin records it when a person says how the sample is wired (`measurement_chain`), and never assumes peak or rms. A source in dBm or W is a power, with no peak or rms to say (a form said for it is refused); its `attenuation_dB` before the sample is kept as written. `form: power` is refused for a source in another unit (a lock-in's amplitude in V), which no current would be worked out from.
 - **Stamped into every run** of the device (its record in `run.h5`): the mounted sample's runs, or a plan's that names it (`device: B7`); one recorded for a device that isn't mounted says so. The excitation is worked out from the run's own setting: 50 nA peak is 35.4 nA rms. A run that sweeps the excitation itself (a linearity check) gives each point its own current.
 - **Its own work's.** The chain of a device of confidential (or other unshared) work is read in that project's chats only: other chats' briefs and `shared_memory` leave it out.
+- **Excitation heating:** does a lock-in's or a source's excitation current heat the device? With a chain on record, the card that sets the excitation says the current it drives, the voltage it drops across the device against kT/e there, and the power I²R from the resistance the chain's reading gives; with no reading yet, the resistance above which I·R passes kT/e. With no chain, Kelvin knows no current and says nothing of it: record the chain first.
 - **Reports plot the named readings as the sample's resistance** (V / gain / I_rms, in ohms), saying how in the caption; `fit_run`, `plot_runs`, `compute`, `get_run_data` (its columns and where) and the Analysis tools take the name (`R_xx`) as a column of the run, and `analyze_run`'s and `look_at`'s column either name. The exported files (`data.csv`, Excel, NumPy) carry it as a column of its own, in ohms, beside the reading it comes from.
 
 ### Fits, figures, files and Python

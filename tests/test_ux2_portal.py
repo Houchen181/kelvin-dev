@@ -187,8 +187,9 @@ def test_the_unlock_says_what_stays_at_safe_in_a_sentence(tmp_path):
     assert said == ("Still at safe after Hands on the sample (set again what your next measurement needs, or Set "
                     "them back in the Lab panel): smu.compliance_I 1 nA (was 100 µA), vna.power -90 dBm (was -30 "
                     "dBm)"), said   # offered back there since 0.3.62 (Jordan, F031: the lab owner decided it)
-    # the toast puts it after "Unlocked.", each setting as the Lab panel names it (peopleText)
-    assert 'toast("Unlocked." + (r.lines.length ? " " + peopleText(r.lines.join("; ")) : ""));' in JS
+    # the toast puts it after "Unlocked.", each setting as the Lab panel names it (peopleText); since 0.3.64 one line
+    # with its account a click away, a line that says "still" kept in it (toastAccount, test_r6_words)
+    assert 'toastAccount("Unlocked.", r.lines);' in JS and "const WARNS = /\\bstill\\b|" in JS
 
 
 # ------------------------------------------------------------------ F109: Hands on names what was at safe already

@@ -721,16 +721,28 @@
   }
 
   let toastTimer = null;
-  function toast(text, onClick) {   // onClick: what a click on it does (open the chat it is about)
+  function toast(text, onClick, ms) {   // onClick: what a click on it does (open the chat it is about); ms: how long
     let t = document.querySelector(".toast");
     if (!t) { t = h("div", { class: "toast", role: "status" }); document.body.append(t); watchToast(); }
     t.textContent = text;
     t.classList.toggle("link", !!onClick);
+    t.classList.toggle("lines", String(text).includes("\n"));   // an account's details, a line each
     try { placeToast(t); } catch (e) { t.removeAttribute("style"); }   // else where app.css puts it: the window's foot
     t.onclick = onClick ? () => { t.classList.remove("show"); onClick(); } : null;
     t.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove("show"), onClick ? 8000 : 4000);
+    toastTimer = setTimeout(() => t.classList.remove("show"), ms || (onClick ? 8000 : 4000));
+  }
+  // what an act did, in one line, the whole account a click away (Details): Hands on the sample toasted every step it
+  // took as one run-on paragraph of six lines (Jordan, F009, F032, Q007). A line that says something is still away
+  // from safe, or wasn't done, stays in the one line: a warning never waits behind Details
+  const WARNS = /\bstill\b|can't|couldn't|cannot|not done|failed|refused|didn't|isn't|wasn't/i;
+  function toastAccount(head, lines) {
+    const all = (lines || []).map((l) => peopleText(String(l)));
+    const warn = all.filter((l) => WARNS.test(l));
+    const short = head + (warn.length ? " " + warn.map((l) => l.charAt(0).toUpperCase() + l.slice(1)).join(". ") + "." : "");
+    if (all.length <= warn.length) { toast(short); return; }
+    toast(short + " Details ›", () => toast(all.join("\n"), null, 20000));
   }
   // where a toast stands: just above the message box, or above what opens over it (the wake bar, the slash or Compare
   // menu), centred on the main column; on Home above the main column's foot (the terminal's top, when it shows there);
@@ -781,10 +793,18 @@
       links.push(url);
       return "\u0001" + (links.length - 1) + "\u0001" + text + "\u0001\u0001";
     });
+    // a link of Kelvin's documentation to one of its sections ("[The rules](#the-rules)", "[Lab roles](safety.md#lab-
+    // roles)") opens that section in Help (docLink): Help showed it as raw markdown (Jordan, F019, F033)
+    s = s.replace(/\[([^\]]+)\]\(((?:\.\/)?[\w.-]+\.md(?:#[\w-]+)?|#[\w-]+)\)/g, (_, text, link) => {
+      links.push("#help:" + link.replace(/^\.\//, ""));
+      return "\u0001" + (links.length - 1) + "\u0001" + text + "\u0001\u0001";
+    });
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
     s = s.replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, "$1<em>$2</em>");
-    s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => '<a href="' + links[+i] + '" target="_blank" rel="noopener noreferrer">')
+    s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => links[+i].startsWith("#help:")
+      ? '<a href="#" class="doc-link" data-help="' + links[+i].slice(6) + '">'
+      : '<a href="' + links[+i] + '" target="_blank" rel="noopener noreferrer">')
       .replace(/\u0001\u0001/g, "</a>");
     return s.replace(/\u0000(\d+)\u0000/g, (_, i) => "<code>" + esc(codes[+i]) + "</code>");
   }
@@ -2483,7 +2503,7 @@
     try {
       const r = await api("/api/hands", { body: { on: true, page: HANDS_PAGE } });
       showHands(r.hands_on);
-      toast("Locked: nothing moves away from safe; " + peopleText(r.lines.join("; ")));
+      toastAccount("Locked: nothing moves away from safe.", r.lines);
     } catch (e) { toast(e.message); }
     finally { $("hands-on").disabled = false; }
     pollState();
@@ -2499,7 +2519,7 @@
   }
   async function bringToSafe() {   // a person's press is the approval: every instrument to its declared safe values
     $("lab-safe").disabled = true;   // no dialog: a browser can suppress one, and this only ever moves toward safe
-    try { const r = await api("/api/safe", { body: {} }); toast(peopleText(r.lines.join("; "))); }
+    try { const r = await api("/api/safe", { body: {} }); toastAccount("Brought to safe.", r.lines); }
     catch (e) { toast(e.message); }
     finally { $("lab-safe").disabled = false; }
     pollState();
@@ -2517,7 +2537,7 @@
       showHands(r.hands_on);
       MOUNT.key = "x";
       showMounted(r.mounted);
-      toast("Unlocked." + (r.lines.length ? " " + peopleText(r.lines.join("; ")) : ""));
+      toastAccount("Unlocked.", r.lines);
     } catch (e) {
       $("hands-msg").textContent = e.message;
       $("hands-unlock").disabled = false;
@@ -5817,7 +5837,7 @@
       const b = h("button", { class: "btn small" + (primary ? " primary" : ""), type: "button", "data-k": action }, label);
       b.addEventListener("click", async () => {   // waits until the lab's state is back (the card may then be gone)
         b.disabled = true;
-        try { const r = await api("/api/incident", { body: { action } }); if (r.lines) toast(peopleText(r.lines.join("; "))); }
+        try { const r = await api("/api/incident", { body: { action } }); if (r.lines) toastAccount("Done.", r.lines); }
         catch (e) { toast(e.message); }
         await pollState();
         b.disabled = false;
@@ -9554,6 +9574,21 @@
     const q = $("help-q").value.trim();
     if (q) helpShow("q=" + encodeURIComponent(q));
   }
+  // a link of the documentation (inline's data-help), in Help or a chat, opens its section in Help (guide.anchored);
+  // one with no document of its own ("#the-rules") is in the document of the Help passage it stands in
+  function docLink(a) {
+    const link = a.dataset.help || "";
+    const passage = a.closest(".help-passage"), head = passage ? passage.querySelector(".muted") : null;
+    const doc = link.startsWith("#") && head ? head.textContent.split(" › ")[0] : "";
+    openHelp();
+    helpShow("anchor=" + encodeURIComponent(link) + (doc ? "&doc=" + encodeURIComponent(doc) : ""), a.textContent);
+  }
+  document.addEventListener("click", (e) => {   // first (capture): its "#" never reaches the page's own address
+    const a = e.target && e.target.closest ? e.target.closest("a.doc-link[data-help]") : null;
+    if (!a) return;
+    e.preventDefault();
+    docLink(a);
+  }, true);
 
   // ------------------------------------------------------------------ settings
   function fillModels(select, groups, selected, allowEmpty) {

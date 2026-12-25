@@ -279,7 +279,7 @@ steps:                             # in order; each starts where the one before 
 - **Checked twice:** as it is written (names, channels, loops, every expression) and at the times it will play (a negative wait, a pulse before its step, two pulses that overlap on one channel, the generator's resolution, the duty cycle, a counter window outside the laser's light, the PulseBlaster's 4096 instructions). A microwave pulse that overlaps the readout's laser pulse isn't refused, but `show_sequence` notes it (CW ODMR does that on purpose).
 - Kelvin writes one with `show_sequence` until its checks pass, then keeps it with `save_sequence`, in the lab's data folder (`sequences/`, which moves with the data folder). A sequence a generator is playing isn't replaced under it.
 
-The usual order is CW ODMR to find the resonance at a low microwave power, then Rabi for the π time, then pulsed ODMR, Ramsey, echo or T1. Kelvin fits the Rabi oscillation and reports the π time.
+The usual order is CW ODMR to find the resonance at a low microwave power, then Rabi for the π time, then pulsed ODMR, Ramsey, echo or T1 (**Example plans**, below, has a plan for each). Kelvin fits the Rabi oscillation and reports the π time.
 
 A setup names which output goes where, in the pulse generator's `vars`:
 
@@ -294,6 +294,39 @@ instruments:
 ```
 
 For pulsing the SG384 from the pulse generator, set its `mod_type` to pulse, `pulse_source` to external and `modulation` on. MOGLabs and Novatech drivers have no read-back for some settings, so Kelvin switches their RF off when it connects and remembers what it set.
+
+**Example plans.** One for each protocol, in the order above, with the simulated lab's names (`pg`, `mw`, `laser`, `counter`): use your lab's own (the **Lab** panel lists them), your resonance and π time, and the powers your sample takes. They need no instrument collection. Each counts signal and reference windows, its result is the contrast, and it switches everything off at its end. CW ODMR, to find the resonance at a low microwave power:
+
+```yaml
+plan: cw_odmr
+setup: { pg.protocol: cw, laser.emission: on, laser.power: 1, laser.shutter: open, mw.power: -20, mw.output: on,
+         pg.running: on, counter.integration: 0.2 }
+sweep: { mw.frequency: { from: 2.80 GHz, to: 2.94 GHz, step: 1 MHz } }
+measure: [counter.signal, counter.reference, counter.contrast]
+after: { pg.running: off, mw.output: off, laser.shutter: closed, laser.emission: off }
+```
+
+Rabi, at that resonance: the oscillation's first turn is the π time, which Kelvin fits and reports:
+
+```yaml
+plan: rabi
+setup: { pg.protocol: rabi, mw.frequency: 2.87 GHz, laser.emission: on, laser.power: 1, laser.shutter: open,
+         mw.power: -10, mw.output: on, pg.running: on, counter.integration: 0.2 }
+sweep: { pg.tau: { from: 0 ns, to: 1 us, step: 20 ns } }
+measure: [counter.signal, counter.reference, counter.contrast]
+after: { pg.running: off, mw.output: off, laser.shutter: closed, laser.emission: off }
+```
+
+The others are the Rabi plan with its protocol, a setting or two and its sweep changed (`pg.t_pi`: the π time Rabi found):
+
+| Protocol | Setup, beside the Rabi plan's | Sweep |
+|---|---|---|
+| Pulsed ODMR, a narrower line | `pg.protocol: pulsed_odmr`, `pg.t_pi: 100 ns` | `mw.frequency: { from: 2.860 GHz, to: 2.880 GHz, step: 0.25 MHz }` |
+| Ramsey, for T2* and the detuning | `pg.protocol: ramsey`, `pg.t_pi: 100 ns`, `mw.frequency: 2.868 GHz` (2 MHz off the resonance) | `pg.tau: { from: 0 ns, to: 2 us, step: 20 ns }` |
+| Hahn echo, for T2 | `pg.protocol: hahn_echo`, `pg.t_pi: 100 ns` | `pg.tau: { from: 1 us, to: 50 us, step: 1 us }` |
+| T1 | `pg.protocol: t1`, and no microwave: leave out every `mw` setting | `pg.tau: { from: 1 us, to: 1 ms, points: 21 }` |
+
+**Photon correlations (g2).** g2 needs every photon's arrival time from two detectors: two single-photon detectors behind a 50:50 beam splitter, each on an input of a time tagger. Kelvin measures it with a Swabian Time Tagger, the second detector's input named in its address (`&click2=`, [above](#connecting-instruments)): `g2` is the correlation, normalised to uncorrelated light, and `g2_zero` is g2(0) with its error (below 0.5: a single emitter). A photon counter that only counts in its windows, as the simulated lab's `counter` does, keeps no arrival times, so it can't measure g2: a lab without a time tagger needs one, and a second detector and a beam splitter, first.
 
 ## Cards for new instruments
 

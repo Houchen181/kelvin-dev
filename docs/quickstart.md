@@ -1,6 +1,6 @@
 # Quick starts
 
-Four short walk-throughs: a first measurement, your own scripts, a lab set up by its PI, and a trainee's first week. The other pages have the details.
+Five short walk-throughs: a first measurement, a scan from the page without the chat, your own scripts, a lab set up by its PI, and a trainee's first week. The other pages have the details.
 
 ## A first gate sweep with a lock-in
 
@@ -20,9 +20,21 @@ after: { smu.V: 0 }
 ```
 
 5. **Approve.** One card, with **Approve** and **Decline**, shows each drive the run changes, its range and ramp, and how long it takes. Read its warnings: "smu.output is off, so smu.V won't reach the sample" means the gate never sees a volt. An excitation at 0 measures only noise: once the device's measurement chain names its excitation, the card and `validate_plan` say when the plan would read one of the chain's readings with it at 0.
-6. **The result.** Kelvin fits what it measured (a peak: its center, width and height, each with its error) and writes the run's report, `report.pdf`, beside its data, `run.h5`. "No signal above the noise": check the excitation and the output first.
+6. **The result.** Kelvin fits what it measured (a peak: its center, width and height, each with its error) and writes the run's report, `report.pdf`, beside its data, `run.h5`. "No signal above the noise": check the excitation and the output first. On graphene the resistance peak is the Dirac point, where the channel is at charge neutrality: its center is the gate voltage there. For the mobility, ask for the `graphene` fit, which needs the gate's capacitance per area and the channel's length over width ([Fits](data.md#fits-figures-files-and-python)).
 
 Before you touch the sample, press **Hands on the sample**. **Bring to safe** sets every instrument to its safe values. More: [Plans](data.md#plans), [Protecting the sample](safety.md#protecting-the-sample).
+
+## A scan from the page
+
+No chat needed: the **Runs** pane builds a scan and runs it.
+
+1. **Open the editor.** **Runs** (top bar) → **Scan** → **New scan**.
+2. **The sweep.** **Loop 1** is what it changes: pick the instrument, then its setting (the gate's `smu`, its voltage), and how it steps: **Range** (from, to, and a step or a number of points), a **List** of values, or a **Ramp**. **+ Record** adds what it measures at each point (`lockin.X`). **+** beside **Loops** adds a loop outside it, for a map.
+3. **Check it.** The editor checks the scan as you type: what is wrong shows under its loop, with the number of points and how long it takes.
+4. **Run.** A scan that only reads runs at once. One that takes a drive away from safe asks first: a card with **Approve** and **Decline**, in the **Lab** panel, shows each drive with its range and the time. A trainee may approve; an operator or the owner then confirms it at the same card.
+5. **While it runs,** the **Scan** tab shows it; **Stop run** stops it and its drives go back to safe.
+
+**Add to sequence** puts it at the end of the queue instead, for later or for the night; **Save** keeps it among your scans. More: [A first gate sweep with a lock-in](#a-first-gate-sweep-with-a-lock-in), [The queue](data.md#the-queue).
 
 ## Your own Python scripts
 

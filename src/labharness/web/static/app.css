@@ -576,6 +576,7 @@ body:not(.incognito) #empty-sub { display: none; }
   transition: opacity .2s, transform .2s; z-index: 50; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.link.show { pointer-events: auto; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.toast.lines { white-space: pre-line; max-width: min(640px, calc(100% - 32px)); text-align: left; }   /* Details */
 .table-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--card-line); border-radius: 10px; background: var(--card); }
 .table-wrap table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
 .table-wrap th, .table-wrap td { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
@@ -2013,7 +2014,8 @@ dialog[open]::backdrop { animation: k-fade .15s ease; }
 #labpanel .lab-sample > .btn { flex: none; white-space: nowrap; }   /* New device… on one line: the list gives way */
 #labpanel .hands-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 /* the strip: the tabs share it, each name whole (an ellipsis only as the last resort), its count or dot after it */
-#labpanel .lab-strip { grid-row: 3; display: flex; margin: 0 0 var(--sp-2, 8px); }
+#labpanel .lab-strip { grid-row: 3; display: flex; margin: 0 0 var(--sp-2, 8px); min-width: 0; overflow-x: clip; }   /* its
+   pill never past the panel's edge (Jordan, F022: Runs and Lab open at 1280 px) */
 #labpanel .lab-strip > button { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; justify-content: center;
   gap: 5px; padding: 3px 8px; }
 #labpanel .lab-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -2066,6 +2068,12 @@ dialog[open]::backdrop { animation: k-fade .15s ease; }
   #labpanel .lab-tab-mark { position: absolute; top: calc(50% - 27px); right: -4px; min-width: 16px; height: 16px;
     padding: 0 4px; border-radius: 8px; line-height: 16px; }
   #labpanel .lab-tab-mark.dot { top: calc(50% - 19px); right: -1px; min-width: 8px; height: 8px; padding: 0; }
+}
+/* narrower still (Runs and Lab beside the chat on a laptop): the tabs take two rows, two to a row, every name whole,
+   where they read "Instrume… Watch… Mem… Activ…" (Jordan, F031) */
+@container lab (max-width: 330px) {
+  #labpanel .lab-strip { flex-wrap: wrap; row-gap: 2px; border-radius: 16px; }
+  #labpanel .lab-strip > button { flex: 1 1 40%; }
 }
 /* wide (full screen, or dragged wide): the strip steps aside and every part shows under its heading, in two columns:
    the sample and Instruments, then Watches, Memory and Activity, each column sharing its height */

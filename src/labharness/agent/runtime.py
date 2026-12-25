@@ -6685,6 +6685,26 @@ class LabRuntime:
         from ..accounts import owner_named
         return owner_named(self.roles)
 
+    def who_here(self) -> str:
+        """Who may do what in this lab, by name, for kelvin_help's answer to a question of who may (guide.search's
+        here): the documentation's own example names are no one's, and "ask the owner" named nobody (Prof. Haines,
+        Q236). "" where nothing is set that names anyone."""
+        if not self.pin_set():
+            return ("In this lab no lab owner's PIN is set, so anyone at this computer widens limits and unlocks Hands "
+                    "on the sample, and nobody can turn on auto mode.")
+        if self.roles is None or not getattr(self.roles, "on", False):
+            return "In this lab the lab owner's PIN is set, and there are no roles: whoever has the PIN is the owner."
+        try:
+            given = self.roles.all()
+        except Exception:   # roles that can't be read: the owner as every refusal names them
+            given = {}
+        owners = sorted(n for n, r in given.items() if r == "owner")
+        operators = sorted(n for n, r in given.items() if r == "operator")
+        return "In this lab %s; %s." % (
+            "the owner is %s" % " and ".join(owners) if owners else "the roles name no owner (whoever has the PIN)",
+            "the operators are %s" % ", ".join(operators) if operators
+            else "there is no operator yet, so every trainee's yes waits for the owner")
+
     session = ""   # this Kelvin run's own (set as it starts): without accounts, who locked Hands on is this session
 
     def may_unlock(self, by: str, page: Any = None) -> bool:
@@ -8345,6 +8365,10 @@ class LabRuntime:
         if dry_run:
             return rehearse()
 
+        # a person's Run (its last item alone) didn't start: said by the scan's name, never "the queue", which a
+        # trainee pressing Run on one scan never asked for (Jordan, F009)
+        not_started = "%s did not start" % items[-1].name if items[-1].alone else "the queue did not start"
+
         def prepare() -> str:
             with self.queue.lock:   # it may have started meanwhile, from another chat or the Runs panel
                 if self.queue.state in ("running", "pausing"):
@@ -8354,8 +8378,8 @@ class LabRuntime:
             first, later = (None, []) if self._queue_checked(items) else self._queue_preflight(items)
             if first:
                 self._queue_refused(items, by, first)
-                return "the queue did not start: %s" % first
-            got = self._queue_approve(items, by, "the queue did not start", since=since)
+                return "%s: %s" % (not_started, first)
+            got = self._queue_approve(items, by, not_started, since=since)
             if not got["ok"]:
                 if got.get("refused"):
                     self._queue_refused(items, by, got["refused"])
@@ -8364,8 +8388,8 @@ class LabRuntime:
                 if self.queue.state in ("running", "pausing"):
                     return "the queue is already running\n" + self._queue_text()
                 if self.gate.stop_generation != since:   # a Stop since its approval: it never starts
-                    return ("the queue did not start: %s before it started. Ask them before starting it again."
-                            % self.stop_said())
+                    return ("%s: %s before it started. Ask them before starting it again."
+                            % (not_started, self.stop_said()))
                 self.gate.queue_actions = got["actions"]   # its scans do these, not asking again
                 self._queue_scripts = dict(got.get("scripts") or {})   # this queue run's, never an earlier one's
                 self.queue_started_by = getattr(self.viewer, "chat", None) if by != "human" else None
@@ -8432,8 +8456,9 @@ class LabRuntime:
         for r in self._queue_interlocks(items):   # each once: one interlock line came twice (Tomás)
             if r not in refusals:
                 refusals.append(r)
-        if refusals:
-            return {"ok": False, "said": "%s; these would be refused:\n%s" % (said, "\n".join(refusals[:8])),
+        if refusals:   # a Run's one scan (said is its name's): its changes, not "these" of a queue (Jordan, F009)
+            return {"ok": False, "said": "%s; %s would be refused:\n%s" % (
+                said, "these" if said.startswith("the queue") else "its changes", "\n".join(refusals[:8])),
                     "refused": "; ".join(refusals[:8])}
         duration = forecast.seconds or None
         # the dry run of these very items, when one was just made: its time, not the forecast's (a dry run said ~3.8
@@ -15530,15 +15555,26 @@ class LabRuntime:
                     "can reach GitHub" % what)
         return ""
 
+    def _guide_meanwhile(self, asked: str) -> str:
+        """What Kelvin's own documentation has for an experiment asked of the collection while it is off: kelvin_help's
+        lead for it (guide.answer, the one answer kelvin_help and Help give), as the line kelvin_help takes back whole;
+        with nothing asked, or nothing that answers, how spin experiments run."""
+        from .. import guide
+        got = guide.answer(asked, 2, guide.kit(self.lab)) if str(asked or "").strip() else None
+        if got is None:
+            return "kelvin_help has how spin experiments run (instruments.md, Spin experiments)"
+        return "kelvin_help has %s (asked with that line, it gives it whole)" % got["ref"]
+
     def experiment_guide(self, experiment: str = "", query: str = "") -> str:
         """The instrument collection's experiments, or one of them with its plans' instrument names changed to this
         lab's (collection.adapt). Only reads the copy of the collection on this computer."""
         from .. import collection as coll
         c = self.collection
         missing = self._collection_missing("its experiments")
-        if missing:   # and what there is meanwhile (Erik, F254, F261)
-            return missing + (". Meanwhile kelvin_help has how spin experiments run (instruments.md, Spin "
-                              "experiments), and a plan can be written directly" if c is None else "")
+        if missing:   # and what there is meanwhile (Erik, F254, F261), for what was asked (guide.answer): a graphene
+            # query was pointed to spin experiments, and an NV one to a protocol table with no plan (Mei Q042, Erik F114)
+            return missing + (". Meanwhile %s, and a plan can be written directly" % self._guide_meanwhile(
+                query or experiment) if c is None else "")
         if not experiment:
             found = c.experiments(query)
             if not found:

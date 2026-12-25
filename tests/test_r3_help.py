@@ -447,8 +447,9 @@ def test_a_help_button_in_the_sidebar_names_itself_and_opens_help():
     assert foot.index('id="open-help"') < foot.index('id="open-settings"')
     assert '$("open-help").addEventListener("click", () => openHelp());' in JS
     # its definition and every way in: the button, and runCommand (/help typed, sent or picked in the / menu); since
-    # 0.3.63 a trainee's checklist item and starter open it on their first week (test_r5_words)
-    assert len(re.findall(r"\bopenHelp\(", JS)) == 5 and 'if (it.name === "help") openHelp(words);' in JS
+    # 0.3.63 a trainee's checklist item and starter open it on their first week (test_r5_words); since 0.3.64 a link of
+    # the documentation opens its section there (docLink, test_r6_words)
+    assert len(re.findall(r"\bopenHelp\(", JS)) == 6 and 'if (it.name === "help") openHelp(words);' in JS
     assert JS.count('openHelp("Your first week as a trainee")') == 2
 
 
