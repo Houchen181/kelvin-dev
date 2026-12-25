@@ -136,6 +136,12 @@ def test_ngozi_the_arrhenius_model_gives_ea_in_ev_on_celsius_data(rt, tmp_path):
     m = re.search(r"Ea = (-?\d+\.\d+) ± (\d+\.\d+) eV", text)
     assert m and abs(abs(float(m.group(1))) - 0.15) < 0.002, text
     assert "T = x + 273.15 K (x in °C)" in text, text
+    from labharness import workbench   # the Analysis pane's own expression: never the x column's unit either
+    for model, unit in (("A*exp(Ea/(8.617333262e-5*(x+273.15)))", "eV"), ("A*exp(Ea/(8.6e-5*(x+273.15)))", "")):
+        pane = workbench.compute(rt, {"runs": [run], "x": "temperature", "y": "r",
+                                      "fit": {"model": model, "start": {"A": 3, "Ea": 0.1}}})
+        ea = next(p for p in pane["curves"][0]["fit"]["params"] if p["name"] == "Ea")
+        assert ea["unit"] == unit, (model, ea)
 
 
 def test_f002_elena_a_bare_name_that_is_a_column_is_fitted_and_said(rt):
@@ -179,6 +185,55 @@ def test_erik_a_rabi_fit_is_damped_by_default_and_names_pi_times_only_for_a_rabi
         r = fitting.fit(m, t, y, x_unit="s", kind=kind)
         assert not values(r)["tau"]["held"] and abs(values(r)["tau"]["value"] - 0.8e-6) < 0.2e-6
         assert any(d["name"].startswith("π time") for d in r["derived"]) == pi, (kind, r["derived"])
+
+
+def test_review_the_analysis_panes_fit_of_a_ramsey_run_names_no_pi_time(rt):
+    """0.3.64 review (high): the Analysis pane named an oscillation's numbers from the model word alone, so its own
+    menu's damped_cosine gave a Ramsey run "π time for Rabi", which keep stored and analyze then headlined."""
+    from labharness import workbench
+    run = ran(rt, "plan: ramsey\nsetup: { laser.emission: on, laser.shutter: open, laser.power: 2, mw.output: on, "
+                  "mw.power: 0, mw.frequency: 2.866e9, pg.protocol: ramsey, pg.running: on }\nsweep: { pg.tau: "
+                  "{from: 0, to: 1.5e-6, points: 61} }\nmeasure: [counter.contrast]\nafter: { pg.running: off }\n")
+    spec = {"runs": [run], "x": "pg.tau", "y": "counter.contrast", "fit": {"model": "damped_cosine"}}
+    names = [d["name"] for d in workbench.compute(rt, spec)["curves"][0]["fit"]["derived"]]
+    assert not any("π" in n for n in names) and any(n.startswith("detuning") for n in names), names
+    workbench.keep(rt, spec, name="pane_fringe")
+    kept = next(k for k in fitting.stored(rt._run_dir(run)) if k["name"] == "pane_fringe")
+    assert not any("π" in d["name"] for d in kept["derived"]), kept["derived"]
+    spec["fit"] = {"model": "rabi"}   # the person's own word still gives one
+    assert any("π time" in d["name"] for d in workbench.compute(rt, spec)["curves"][0]["fit"]["derived"])
+
+
+def test_f019_each_row_fits_a_failed_row_again_from_the_cleanest_rows_fit(rt, monkeypatch):
+    """F019 (Priya): each row started from its own guess alone, so a noisy row failed beside clean ones. A resonator's
+    rows that fail, fall back or find no line are fitted again from the cleanest row's fit too, said once."""
+    run = ran(rt, SWEEP)
+    real = datatools._fit_points
+    seeds = []
+
+    def fit_points(rt, ask, *a):   # the -80 dBm row's own start misses: a seed from another row finds its line
+        m, r, notes = real(rt, ask, *a)
+        seeds.append(ask.seeds)
+        if "-80" in a[2].label and not ask.seeds:
+            r = dict(r, failed="stopped away from the line")
+        return m, r, notes
+    monkeypatch.setattr(datatools, "_fit_points", fit_points)
+    _, text = datatools.fit_run(rt, run, "transmission_resonator", y="vna.S21", phase="vna.S21_phase",
+                                each_row=True, fix={"line_dB": -8}, keep=False)
+    assert len(seeds) == 4 and seeds[-1] and "Ql" in seeds[-1][0] and "FAILED" not in text, (seeds, text)
+    assert "fitted again from the cleanest row's (vna.power = " in text, text
+
+
+def test_w028_a_row_the_model_misses_is_never_called_not_significant():
+    """W028 (Priya): a row whose fit lost a clear line read 'not significant (p = 1)' in each_row's line, beside the
+    row's own warning that the model doesn't describe the points."""
+    class M:
+        must = ("Ql",)
+    result = {"params": [{"name": "Ql", "value": 7000.0, "error": 50.0, "unit": ""}], "derived": [], "p_flat": 1.0,
+              "misfit": "the points vary 9 times more than from one point to the next"}
+    line = datatools._row_line(M(), result)
+    assert line.startswith("the model misses these points (p = 1)") and "not significant" not in line, line
+    assert datatools._row_line(M(), dict(result, misfit="")).startswith("not significant (p = 1)")
 
 
 # ------------------------------------------------------------------ truth corpus
