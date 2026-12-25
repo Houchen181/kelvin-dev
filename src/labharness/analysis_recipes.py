@@ -46,16 +46,24 @@ class Recipe:
 _ODMR_NO_LINE = "No line stands out of the noise yet: raise the microwave power (mw.power) or average longer, and " \
                 "step finer near where the line is expected; a wider range won't show a line the noise hides."
 RECIPES: Dict[str, Recipe] = {r.name: r for r in (
-    Recipe("gate_sweep", "gate sweep (Dirac point)", headline=(("center", "Dirac point"), ("midpoint", "step at"))),
+    # its peak is a Dirac point only on a sample recorded as a Dirac material (analysis._headline): a gated oxide's or
+    # superconductor's resistance peak is none (Prof. Haines, W066)
+    Recipe("gate_sweep", "gate sweep", headline=(("center", "peak centre"), ("midpoint", "step at"))),
     Recipe("iv", "I-V (or leakage)", candidates=("linear", "quadratic", "step", "exponential", "lorentzian",
                                                   "gaussian"),
            headline=(("resistance", "resistance"), ("slope", "slope"))),
     Recipe("mr", "magnetoresistance (and Hall)",
            candidates=("quadratic", "linear", "lorentzian", "gaussian", "step", "double_lorentzian"),
-           headline=(("change at", "magnetoresistance"), ("curvature", "curvature"), ("slope", "slope")),
+           headline=(("change at", "magnetoresistance"), ("curvature", "curvature (half of d²y/dx²)"),
+                     ("slope", "slope")),
            transverse=(("slope", "Hall slope"),)),
-    Recipe("rt", "R(T)", candidates=("linear", "quadratic", "step", "exponential", "lorentzian", "gaussian"),
-           headline=(("midpoint", "transition temperature"), ("slope", "slope with temperature"))),
+    # never an exponential: R(T) has no "final value" a decay heads toward, and one fitted to R0/(1 + T/T0) headed
+    # Ngozi's import with "toward 960 ± 6 Ω" at R² 1.000 (F215); a curving R(T) is told by its ends, their ratio and
+    # its mean slope (Hana, Q194), never a parabola's curvature
+    Recipe("rt", "R(T)", candidates=("linear", "quadratic", "step", "lorentzian", "gaussian"),
+           never=("exponential",),
+           headline=(("midpoint", "transition temperature"), ("slope", "slope with temperature"),
+                     ("mean slope", "mean dR/dT"))),
     Recipe("cw_odmr", "CW ODMR", expect="lines", along="Hz", candidates=("lorentzian", "double_lorentzian"),
            never=("gaussian",), doublet=True, resonance=True,
            headline=(("center 1", "lower line centre"), ("center", "line centre")), no_line=_ODMR_NO_LINE),
@@ -139,7 +147,10 @@ def for_curve(recipe: Optional[Recipe], protocol: Optional[str], x_unit: str, y_
     nothing of its own (a sweep, an imported table), a reading in dB along frequency is a resonator's (an imported
     S21 in dB got a Gaussian's Q where a measured one didn't)."""
     r = recipe or for_protocol(protocol, x_unit) or RECIPES["generic"]
-    return RECIPES["resonator"] if r.general and db_along_hz(x_unit, y_unit) else r
+    # a trace in dB along an x whose unit didn't reach the run (a script's trace(s21, x=freqs)): a line on power
+    # still, never a parabola through a resonance beside "no problems found" (Aisha's script, W064); its Q needs Hz
+    unknown_x = not str(x_unit or "").strip() and str(y_unit or "").strip() == "dB"
+    return RECIPES["resonator"] if r.general and (db_along_hz(x_unit, y_unit) or unknown_x) else r
 
 
 def models(recipe: Recipe, registry: Optional[Dict[str, Any]] = None) -> List[str]:

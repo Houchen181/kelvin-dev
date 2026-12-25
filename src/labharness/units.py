@@ -900,7 +900,7 @@ def _call(name: str, nodes: Sequence[Any], unit_of: Callable[[str], str]) -> Any
     if not args:
         raise _Unknown("%s() of nothing" % name)
     first = args[0]
-    if name in _SAME or name in ("smooth", "clip"):
+    if name in _SAME or name in ("smooth", "clip", "unwrap"):
         return first
     if name in _PLAIN:
         return ONE

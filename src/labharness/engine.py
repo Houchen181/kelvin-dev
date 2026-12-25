@@ -2388,6 +2388,10 @@ class RunEngine:
                                               rec.meta, plan_text(self._as_recorded(plan.source)))
                         if before:
                             known["previous"] = before
+                        from .context import sample_material   # its sample's material, where recorded
+                        material = sample_material(Path(rec.path).parent.parent, rec.meta)
+                        if material:
+                            known["material"] = material
                     derive = derived_readings(rec.meta.get("chain"), rec.meta.get("setup"), start, cols["measures"])
                     analysis = analyze_run(points, cols["axes"], cols["measures"], dict(meta, **known), derive=derive,
                                            readbacks=card_readbacks(lab, cols["measures"]), moved=cols.get("set"))

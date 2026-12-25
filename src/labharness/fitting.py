@@ -1670,13 +1670,22 @@ def _significance(np: Any, out: Dict[str, Any], model: Model, x: Any, y: Any, si
         trials = max(1.0, out["n"] / 2.0)
     out["p_flat"] = p = min(1.0, f_sf(f, k - k0, m - k) * trials)
     if p > SIGNIFICANT:
-        why = "" if model.complex else systematic_misfit(np, x, y, np.asarray(out["residuals"], dtype=float), sig,
-                                                         out.get("y_unit") or "")
+        rest = np.asarray(out["residuals"], dtype=float)
+        if model.complex:   # a complex S21's misfit is in its real or its imaginary part (a 23 dB resonance whose
+            # fit stopped far from it was "the parameters describe noise": Priya, Q097)
+            yc = np.asarray(y)
+            rc = rest[..., 0] + 1j * rest[..., 1] if rest.ndim == 2 and rest.shape[-1] == 2 else rest.astype(complex)
+            why = next((w for w in (systematic_misfit(np, x, np.real(yc), np.real(rc), None, ""),
+                                    systematic_misfit(np, x, np.imag(yc), np.imag(rc), None, "")) if w), "") \
+                if yc.shape == rc.shape else ""
+        else:
+            why = systematic_misfit(np, x, y, rest, sig, out.get("y_unit") or "")
         if why:   # the test took the model's misfit for noise: the points vary, the model doesn't follow them
             out["misfit"] = why
             out["warnings"].insert(0, "this model doesn't describe these points: %s; a flat line's F test (p = %.2g) "
-                                      "takes that misfit for noise, so it can't tell whether there is a signal" % (
-                                          why, p))
+                                      "takes that misfit for noise, so it can't tell whether there is a signal; where "
+                                      "the shape is right, give start values (it may have stopped away from its "
+                                      "best)" % (why, p))
         else:
             out["warnings"].insert(0, "not significant: a flat line fits these points about as well (p = %.2g, above "
                                       "Kelvin's 1-in-1000 threshold): the parameters describe noise" % p)
@@ -1758,6 +1767,19 @@ def _shape(np: Any, out: Dict[str, Any], model: Model, x: Any) -> None:
                                    "the signal")
         if f["value"] * (hi - lo) < 1:
             out["warnings"].append("less than one period lies inside the points")
+        rest = np.asarray(out.get("residuals") or [], dtype=float)
+        if out.get("r2", 1.0) < 0.8 and rest.ndim == 1 and rest.size == x.size:
+            # one cosine through two lines' oscillation (a detuned neighbour's Rabi): the automatic analysis' own
+            # check on what it leaves, so a kept fit never heads unwarned beside it (Erik's R² 0.35: F112, W016)
+            from .analysis import _second_frequency
+            order = np.argsort(x, kind="stable")
+            other = _second_frequency(np, np.asarray(x, dtype=float)[order], rest[order], f["value"])
+            if other is not None:
+                out["warnings"].append("a second frequency stands out of what the fit leaves, %s (%.0f times the "
+                                       "spectrum's mean there), so one cosine doesn't tell it (R² %.2f); its period "
+                                       "and π time are no pulse to use" % (
+                                           fmt(other[0], None, "Hz" if out.get("x_unit") == "s" else
+                                               "1/" + (out.get("x_unit") or "x")), other[1], out["r2"]))
     x0 = out["x_start"] or 0.0   # a model counted from the window's first x: said in the run's own x
     for name in LOCATIONS:
         prm = values.get(name)
@@ -1909,8 +1931,18 @@ def _warnings(np: Any, out: Dict[str, Any], sol: Solution, model: Model, free: L
         z = min(zs)
         out["runs_z"] = round(z, 2)
         if z < -4:
+            # its errors are the covariance's, which hold for residuals independent from point to point: correlated
+            # ones understate them by about √((1 + r)/(1 - r)) (Priya's Ql = 6600 ± 49 beside a runs test of -30, the
+            # half-power Q 5660: F136). Said with the factor, never scaled: they stay the fit's own
+            parts = (res.real, res.imag) if np.iscomplexobj(res) else (res,)
+            r1 = max((float(np.corrcoef(p[:-1], p[1:])[0, 1]) for p in parts if p.size >= 6 and float(np.std(p)) > 0),
+                     default=0.0)
+            more = math.sqrt((1 + r1) / (1 - r1)) if 0 < r1 < 0.999 else 0.0
             w.append("the residuals run in long stretches above and below zero (runs test z = %.1f): the model "
-                     "misses part of the shape" % z)
+                     "misses part of the shape%s" % (z, "; its errors hold only for a model that follows the points, "
+                                                       "and what it leaves correlates from point to point (r = %.2f), "
+                                                       "so they are about %.0f times too small" % (r1, more)
+                                                     if more >= 1.5 else ""))
 
 
 def _runs_z(np: Any, res: Any) -> Optional[float]:
