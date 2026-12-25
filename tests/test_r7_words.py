@@ -335,7 +335,9 @@ def test_review_a_table_row_is_one_line_with_its_columns():
     trainee's, a row of three equal cells said three times, and header rows ("Trainee — Operator") as lines."""
     text = "\n".join(next(p.text for p in guide._parsed() if p.path == guide.ROLES).splitlines())
     said = guide._sentences(text)
-    assert "Turn on auto mode — Trainee: no; operator and owner: with the PIN" in said, said
+    # (the operator's cell differs from the owner's once the owner may hand auto mode on: w65/portal)
+    assert "Turn on auto mode — Trainee: no; operator: with the PIN, or without once the owner allows it; owner: " \
+           "with the PIN" in said, said
     assert not any(re.match(r"(?:Trainee|Operator|Owner) — ", s) for s in said), said
     assert len(said) == len(set(said)) and "Turn on auto mode — with the PIN" not in said
     reply = ask("Does a trainee's change in auto mode need a card?")

@@ -491,7 +491,9 @@ def test_kelvin_help_on_a_trainee_alone_says_the_pre_approval():
     from labharness import guide
     said = guide.search(LARSEN).split("See also")[0]
     assert "alone for a procedure the owner pre-approved, as written" in said, said
-    assert "| Turn on auto mode | no | with the PIN, or without once the owner allows it | with the PIN |" in said
+    # the table's row as one line with its columns (w65/words)
+    assert "Turn on auto mode — Trainee: no; operator: with the PIN, or without once the owner allows it; owner: " \
+           "with the PIN" in said, said
 
 
 def test_new_scan_after_discard_asks_nothing_again():
