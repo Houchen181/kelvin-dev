@@ -106,7 +106,8 @@ CARD_LINES = 5        # a card shows its title and at most this many lines; the 
 LINE_CHARS = 0        # >0: a shown line longer than this keeps its first clauses, the rest going to details (off:
 # whole lines are what tests, the record and card_said read; cutting them is left for a later pass)
 # what makes a change risky, as cards say it, most serious first: the first found leads the card
-RISKS = ((r"alarm nobody has said Got it|tripped its guard|Say Got it first", "an alarm is open"),
+RISKS = ((r"^Foreseen to stop early", "foreseen to stop early"),   # its title says it is the first line (F090)
+         (r"alarm nobody has said Got it|tripped its guard|Say Got it first", "an alarm is open"),
          (r"hands are on the sample", "hands are on the sample"),
          (r"Auto mode does not cover", "auto mode doesn't cover it"), (r"interlock", "under an interlock"),
          # what a script does where the gate can't see (Alex, F008: its imports built as it runs were the card's
@@ -210,7 +211,10 @@ def brief_card(request: Any) -> Any:
         # move: the risk follows it there (once: a card shaped again, with the approver's notes, is left as it is)
         parts = clauses(items[0])
         best = min([_risk_rank(p) for p in parts[1:]] or [len(_RISK)])
-        if best <= ranks[worst] and best < len(_RISK):   # said in its own line: that clause moves up
+        if "→" not in parts[0]:   # its first line says where it stands, not a move ("Plan gate_map is running; its
+            if worst > 1:         # approval covers ...": Erik, Q084): the riskiest line follows it, the first as it is
+                items.insert(1, items.pop(worst))
+        elif best <= ranks[worst] and best < len(_RISK):   # said in its own line: that clause moves up
             risk = parts.pop(next(k for k, p in enumerate(parts) if k and _risk_rank(p) == best))
             items[0] = "; ".join([parts[0] + ": " + risk] + parts[1:])
         else:   # said in another line: named on the first, that line next
@@ -222,6 +226,11 @@ def brief_card(request: Any) -> Any:
     order = sorted(range(len(items)), key=lambda k: (k > 0, _risk_rank(items[k]) >= len(_RISK),
                                                      bool(_QUIET.match(items[k])), k))
     keep = set(order[:CARD_LINES])
+    for k in range(len(items) - 1, 1, -1):   # a line that asks for what follows ("Kelvin wrote this script (...):",
+        # then its code) stays beside it: both shown or both in the details, never one without the other (a first
+        # line that asks for the steps after it stays first, as above)
+        if items[k - 1].endswith(":") and (k - 1 in keep) != (k in keep):
+            keep -= {k - 1, k}
     for k, item in enumerate(items):
         if k not in keep:
             more.append(item)

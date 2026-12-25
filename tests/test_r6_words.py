@@ -235,7 +235,7 @@ def test_kelvin_help_names_this_labs_owner_and_operators_for_a_who_may_question(
     plain = guide.search("how do I export my run to CSV?", instruments=NAMES, kit=VIRTUAL, here=here)
     assert here not in plain
     src = (Path(labharness.__file__).parent / "agent" / "server.py").read_text(encoding="utf-8")
-    assert "here=rt.who_here())" in src
+    assert "here=rt.who_here()" in src   # (and the active envelope beside it since 0.3.64's cards)
 
 
 # ================================================================== help: the passages written, checked against Kelvin

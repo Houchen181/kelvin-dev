@@ -598,7 +598,7 @@ def test_q182_alex_auto_mode_never_covers_a_script_whose_rehearsal_was_fenced(tm
     rt.gate.auto = True
     assert rt.run_script("kelvin_scripts/writes_out.py").startswith("declined") and not out.exists()
     [card] = rt.gate.approver.requests
-    assert card.items[-1].startswith("Auto mode does not cover this run: its rehearsal at "), card.items[-1]
+    assert card.items[0].startswith("Auto mode does not cover this run: its rehearsal at "), card.items[0]
 
 
 # ------------------------------------------------------------------ class 3: kelvin-mcp beside the app

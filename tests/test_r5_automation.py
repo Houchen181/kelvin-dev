@@ -192,10 +192,11 @@ def test_a_runs_card_says_it_runs_alone_not_that_it_pauses(tmp_path):
     rt.queue_add(PLAN.format(name="my_first_IV"), by="human")
     with pytest.raises(ValueError):
         rt.queue_run_now([PLAN.format(name="temperature_log")])
-    items = keep.requests[0].items
+    # the whole card: its 5 lines shown and its details (gate.brief_card)
+    items = keep.requests[0].items + keep.requests[0].details
     assert "A Run: only this runs; the items after it wait for Start" in items, items
     assert not any(i.startswith("The queue pauses after") for i in items), items
-    assert items[-1].startswith("This approval covers what this Run runs;"), items
+    assert any(i.startswith("This approval covers what this Run runs;") for i in items), items
 
 
 def test_the_ais_run_script_in_the_background_is_never_said_as_a_persons_run(tmp_path, folder):
@@ -211,7 +212,8 @@ def test_the_ais_run_script_in_the_background_is_never_said_as_a_persons_run(tmp
     finish(rt)
     item = next(i for i in rt.queue.items if i.name == "simple.py")
     assert item.status == "done" and item.alone, (item.status, item.message)
-    card = night.requests[0].items
+    # the whole card: its 5 lines shown and its details (gate.brief_card)
+    card = night.requests[0].items + night.requests[0].details
     assert "A run on its own by Kelvin's AI (run_script): only this runs; the items after it wait for Start" in card, \
         card
     assert not any("A Run" in i or "this Run" in i for i in card), card

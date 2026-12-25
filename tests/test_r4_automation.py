@@ -321,7 +321,8 @@ def test_alexs_night_runs_his_scripts_after_one_yes_and_an_edited_one_asks_again
     finished(rt)
     queue_card = night.requests[0]
     assert queue_card.title.startswith("Run the queue: 1 scan, 3 scripts and 2 steps"), queue_card.title
-    items = queue_card.items
+    # the whole card: its 5 lines shown and its details (gate.brief_card)
+    items = queue_card.items + queue_card.details
     from labharness.agent.runtime import QUEUE_SCRIPTS, QUEUE_UNANSWERED
     assert items.count(QUEUE_SCRIPTS % QUEUE_UNANSWERED["pause"]) == 1, items   # what a yes does for them, said once
     assert any(i.startswith("#3 gate_leak.py: as its file is now (sha256 ") for i in items), items
@@ -451,8 +452,8 @@ def test_auto_mode_never_approves_a_lab_scripts_queue_run(tmp_path, folder):
     rt.queue_add("script: gate_leak.py")
     assert rt.queue_start().startswith("declined"), rt.queue_show()
     card = night.requests[0]
-    assert "Auto mode does not cover this: " in card.items[-1] and \
-        "#1 gate_leak.py: a person approves its run, here for this queue run" in card.items[-1], card.items
+    assert "Auto mode does not cover this: " in card.items[0] and \
+        "#1 gate_leak.py: a person approves its run, here for this queue run" in card.items[0], card.items
     assert not night.informed and rt._queue_scripts == {}
 
 
@@ -504,7 +505,8 @@ def test_a_module_of_kelvins_own_two_imports_down_is_pinned_as_its_card_shows_it
     rt.queue_add("script: main.py")
     assert rt.queue_start().startswith("queue started")
     finished(rt)
-    queue_card = "\n".join(night.requests[0].items)
+    # the whole card: its 5 lines shown and its details (gate.brief_card)
+    queue_card = "\n".join(night.requests[0].items + night.requests[0].details)
     assert "It imports levels.py beside it, which Kelvin wrote too" in queue_card and "TOP = 0.5" in queue_card
     assert rt.queue.items[1].status == "failed" and len(night.requests) == 2, rt.queue_show()
     first = night.requests[1].items[0]
@@ -561,13 +563,14 @@ def test_the_queue_card_says_what_a_scripts_own_card_would_beyond_reading_it(tmp
     rt.gate.approver = night
     rt.queue_add("script: simple.py")
     assert rt.queue_start().startswith("declined")
-    items = night.requests[0].items
+    # the whole card: its 5 lines shown and its details (gate.brief_card)
+    items = night.requests[0].items + night.requests[0].details
     assert any(i.startswith("#1 simple.py: simple.py has changed since its last run (") for i in items), items
     assert not any("How long" in i for i in items), items
     assert "it ended by itself" in rt.run_script("simple.py", dry_run=True)
     assert rt.queue_start().startswith("declined")
     assert any(i.startswith("#1 simple.py: How long: its rehearsal on the simulated lab at ")
-               for i in night.requests[1].items), night.requests[1].items
+               for i in night.requests[1].items + night.requests[1].details), night.requests[1].items
 
 
 def test_an_alarm_card_of_a_queued_script_says_the_alarm_first_not_beyond(tmp_path, folder):

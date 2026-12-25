@@ -2,6 +2,7 @@
 round): a leakage guard blind at a compliance no higher than it, a laser's guard never read while a set point warmed
 the sample, cards that named the wrong trigger point or dropped an on_abort step, a ramp's own rates taken for a lost
 level, an envelope that let an output go on into a level it doesn't cover, and what a card leaves unsaid."""
+import re
 import time
 from datetime import datetime
 
@@ -319,7 +320,12 @@ def test_the_envelope_covers_a_shutter_only_with_what_passes_through_it(lab, tmp
            "1 mW, project p), so a person approves it" in card, card
     assert gate.set("laser", "shutter", False).ok and gate.set("laser", "power", 0.5).ok   # toward safe
     r = gate.set("laser", "shutter", True)                             # 0.5 mW: inside the envelope
-    assert r.ok and r.message.endswith("(inside the project envelope: the ranges this project lets go ahead without asking)") and len(approver.requests) == 2, r.message
+    assert r.ok and INSIDE.search(r.message) and len(approver.requests) == 2, r.message
+
+
+# what a change the envelope covers says, and since 0.3.64 who set the envelope (gate.envelope_by)
+INSIDE = re.compile(r"\(inside the project envelope: the ranges this project lets go ahead without asking"
+                    r"(, set by [^()]+|, who set it isn't recorded[^()]*)?\)$")
 
 
 def test_the_envelope_still_covers_an_output_whose_level_it_covers(lab, make_gate):
@@ -328,7 +334,7 @@ def test_the_envelope_still_covers_an_output_whose_level_it_covers(lab, make_gat
     gate, approver = make_gate([])
     assert lab.read("vna", "power") == -30                             # inside the envelope's -90 … -10 dBm
     r = gate.set("vna", "rf", True)
-    assert r.ok and r.message.endswith("(inside the project envelope: the ranges this project lets go ahead without asking)") and not approver.requests, r.message
+    assert r.ok and INSIDE.search(r.message) and not approver.requests, r.message
 
 
 # ------------------------------------------------------------------- F133: the auto rule as a mounted device has it

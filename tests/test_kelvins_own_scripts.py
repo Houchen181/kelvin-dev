@@ -205,7 +205,7 @@ def test_run_script_runs_kelvins_script_through_the_gate_and_its_card_names_kelv
     said = rt.run_script("kelvin_scripts/odmr_check.py")
     assert "script odmr_check.py done" in said, said
     [card] = cards(rt)
-    items = card.items
+    items = card.items + card.details   # the whole card: shown and its details (gate.brief_card)
     at = next(i for i, x in enumerate(items) if x.startswith("Kelvin wrote this script (kelvin_scripts/odmr_check.py, "
                                                                "saved "))
     assert items[at].endswith("):"), items[at]
@@ -226,7 +226,7 @@ def test_the_card_shows_all_the_code_it_approves(lab, folder, tmp_path):
     code = "".join("print(%d)\n" % k for k in range(300))
     rt.save_script("long_one", code)
     assert rt.run_script("kelvin_scripts/long_one.py").startswith("declined")
-    assert code in cards(rt)[0].items
+    assert code in cards(rt)[0].items + cards(rt)[0].details
 
 
 HELPER = ("from helper2 import gain\n\n"
@@ -252,7 +252,7 @@ def test_the_card_shows_kelvins_own_modules_it_imports_all_the_way(lab, folder, 
     rt.save_script("helper2", HELPER2)
     rt.save_script("uses", USES)
     assert rt.run_script("kelvin_scripts/uses.py").startswith("declined")
-    items = cards(rt)[0].items
+    items = cards(rt)[0].items + cards(rt)[0].details
     for name, text in (("helper.py", HELPER), ("helper2.py", HELPER2)):
         at = next(i for i, x in enumerate(items) if x.startswith("It imports %s beside it, which Kelvin wrote too "
                                                                    "(saved " % name))
@@ -261,11 +261,11 @@ def test_the_card_shows_kelvins_own_modules_it_imports_all_the_way(lab, folder, 
     rt.save_script("uses_theirs", "import theirs\n" + SWEEP)
     rt.gate.auto = True
     assert rt.run_script("kelvin_scripts/uses_theirs.py").startswith("declined")
-    items = cards(rt)[1].items
+    items = cards(rt)[1].items + cards(rt)[1].details
     assert "It imports theirs.py beside it, which Kelvin didn't write: the whole file at %s" % own(
         folder, "theirs.py") in items, items
-    assert items[-1] == ("Auto mode does not cover this run: it imports theirs.py beside it, which Kelvin didn't "
-                         "write"), items[-1]
+    assert items[0] == ("Auto mode does not cover this run: it imports theirs.py beside it, which Kelvin didn't "
+                         "write"), items[0]
 
 
 def test_a_change_shows_what_changed_since_a_run_a_person_approved(lab, folder, tmp_path):
@@ -283,7 +283,7 @@ def test_a_change_shows_what_changed_since_a_run_a_person_approved(lab, folder, 
     rt.save_script("uses", USES.replace("helper.ramp(smu, 1.0)", "helper.ramp(smu, 1.5)"))
     rt.save_script("helper2", "gain = 0.5\n")
     assert "done" in rt.run_script("kelvin_scripts/uses.py")
-    items = cards(rt)[1].items
+    items = cards(rt)[1].items + cards(rt)[1].details
     at = next(i for i, x in enumerate(items) if x.startswith("Kelvin wrote this script"))
     assert items[at].endswith("; what changed since run %s, which a person approved:" % first), items[at]
     assert "-helper.ramp(smu, 1.0)\n+helper.ramp(smu, 1.5)" in items[at + 1], items[at + 1]
@@ -294,7 +294,7 @@ def test_a_change_shows_what_changed_since_a_run_a_person_approved(lab, folder, 
     assert items[at].endswith("; what changed since run %s:" % first) and "-gain = 1.0\n+gain = 0.5" in items[at + 1]
     second, _ = last_run(rt, path)
     assert "done" in rt.run_script("kelvin_scripts/uses.py")              # nothing changed since
-    assert any(x.endswith("; the same code as run %s, which a person approved" % second) for x in cards(rt)[2].items)
+    assert any(x.endswith("; the same code as run %s, which a person approved" % second) for x in cards(rt)[2].items + cards(rt)[2].details)
     third, _ = last_run(rt, path)
     # a run auto mode approved is no person's yes: the next card still shows what changed since the person's last
     # (the drives a module of its sets are anywhere within their limits, so auto mode runs this one written out)
@@ -303,7 +303,7 @@ def test_a_change_shows_what_changed_since_a_run_a_person_approved(lab, folder, 
     assert "done" in rt.run_script("kelvin_scripts/uses.py") and len(cards(rt)) == 3
     rt.gate.auto = False
     assert "done" in rt.run_script("kelvin_scripts/uses.py")
-    items = cards(rt)[3].items
+    items = cards(rt)[3].items + cards(rt)[3].details
     at = next(i for i, x in enumerate(items) if x.startswith("Kelvin wrote this script"))
     assert items[at].endswith("what changed since run %s, which a person approved:" % third), items[at]
     assert "-helper.ramp(smu, 1.5)\n" in items[at + 1] and "+for v in (0.5, 1.0):\n" in items[at + 1], items[at + 1]
@@ -316,7 +316,7 @@ def test_a_persons_file_in_a_kelvin_folder_is_theirs(lab, folder, tmp_path):
     rt.save_script("odmr_check", SWEEP)
     (folder / "kelvin_scripts" / "theirs.py").write_text(SWEEP)   # the person put it there
     assert "done" in rt.run_script("kelvin_scripts/theirs.py")
-    assert not any(x.startswith("Kelvin wrote") for x in cards(rt)[0].items)
+    assert not any(x.startswith("Kelvin wrote") for x in cards(rt)[0].items + cards(rt)[0].details)
     said = rt.check_script("kelvin_scripts/theirs.py")
     assert scriptrun.SCRIPT_ASKS in said and scriptrun.OWN_ASKS not in said     # a person's, as any of the lab's
     assert "Kelvin wrote" not in said
@@ -385,7 +385,7 @@ def test_in_auto_mode_kelvins_script_runs_fenced_without_a_card_and_the_labs_ask
     write(folder, "sweep.py", SWEEP)
     assert rt.run_script("sweep.py").startswith("declined")
     [card] = cards(rt)
-    assert card.items[-1] == "Auto mode does not cover this run: " + scriptrun.LAB_SCRIPT, card.items
+    assert card.items[0] == "Auto mode does not cover this run: " + scriptrun.LAB_SCRIPT, card.items
 
 
 def test_a_lab_script_asks_each_run_however_deep_its_imports(lab, folder, tmp_path):
@@ -463,7 +463,7 @@ def test_in_auto_mode_these_still_ask_saying_why(lab, folder, tmp_path, monkeypa
     said = rt.run_script("kelvin_scripts/probe_run.py")
     assert said.startswith("declined: script probe_run.py not run"), said
     [card] = cards(rt)
-    assert card.items[-1].startswith("Auto mode does not cover this run: ") and why in card.items[-1], card.items[-1]
+    assert card.items[0].startswith("Auto mode does not cover this run: ") and why in card.items[0], card.items[0]
     assert auto_approved(rt) == []
 
 
@@ -487,7 +487,7 @@ def test_in_auto_mode_an_action_that_drives_the_sample_asks(staged, folder, tmp_
     rt.gate.auto = True
     rt.save_script("home_it", 'from kelvin import lab\nlab.do("stage.home")\n')
     assert rt.run_script("kelvin_scripts/home_it.py").startswith("declined")
-    assert cards(rt)[0].items[-1] == ("Auto mode does not cover this run: it does stage.home, which drives the sample: "
+    assert cards(rt)[0].items[0] == ("Auto mode does not cover this run: it does stage.home, which drives the sample: "
                                       "a person starts that")
 
 

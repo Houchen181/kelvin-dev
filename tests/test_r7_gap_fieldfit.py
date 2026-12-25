@@ -216,6 +216,7 @@ def test_report_pdf_carries_the_drawn_glyph_font(tmp_path):
 
 
 def test_plot_runs_pdf_draws_hbar_and_odot():
+    pytest.importorskip("numpy")   # plotting's layout: CI's core job has no NumPy
     from labharness import plotting
     fig = plotting.Figure([plotting.Panel([plotting.Curve([1, 2, 3], [1, 4, 9], "M⊙ vs ħω")], "ħω", "meV",
                                           "M⊙", "")], "ħ ⊙")

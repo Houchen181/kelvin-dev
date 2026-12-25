@@ -150,8 +150,8 @@ def test_p5_a_library_on_pythonpath_asks_and_never_loads_before_the_fence(tcp_la
     said = auto_run(rt, "uses_labtools", "import labtools\n" + SWEEP)
     assert said.startswith("declined") and not marker.exists() and got == [], said
     [card] = cards(rt)
-    assert card.items[-1].startswith("Auto mode does not cover this run: it imports labtools from ") and \
-        "which isn't one of its Python's own packages" in card.items[-1], card.items[-1]
+    assert card.items[0].startswith("Auto mode does not cover this run: it imports labtools from ") and \
+        "which isn't one of its Python's own packages" in card.items[0], card.items[0]
 
 
 def test_p6_asyncio_works_in_a_run_auto_mode_approved(lab, folder, tmp_path):
@@ -548,4 +548,4 @@ def test_fr4_the_scripts_folder_keeps_its_low_label(lab, folder, tmp_path):
     (folder / "kelvin_scripts" / "label_probe.py").write_text(SWEEP + "print('OK')\n# changed\n")
     said = rt.run_script("kelvin_scripts/label_probe.py")
     assert said.startswith("declined: script label_probe.py not run"), said
-    assert "label_probe.py changed after Kelvin saved it" in cards(rt)[-1].items[-1]
+    assert "label_probe.py changed after Kelvin saved it" in cards(rt)[-1].items[0]

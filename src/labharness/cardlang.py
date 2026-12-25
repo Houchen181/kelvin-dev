@@ -77,6 +77,8 @@ _ZH_PARTS = _rules([
     (_K + r": (.+?) → (.+?)\. Its card is a draft no one has reviewed yet, so Kelvin can't be sure this only "
      r"configures the instrument",
      "{1}：{2} → {3}。它的仪器卡是没人审核过的草稿，所以 Kelvin 无法确定这只是在配置仪器"),
+    # a move with its risk on the card's first line (gate.brief_card): "smu.V 0 V → 3 V: reaches the sample, ..."
+    (_K + r" ([^:→]+?) → ([^:→]+?): (.+)", "{1}：{2} → {3}：{t4}"),
     (_K + r" (.+?) → (.+)", "{1}：{2} → {3}"),
     (_K + r": now (.+?), plan uses (.+?), toward its safe value", "{1}：现为 {2}，计划用到 {3}，朝向其安全值"),
     # the envelope named with who set it and when (gate.envelope_by): its own words were left in English
@@ -107,6 +109,11 @@ _ZH_PARTS = _rules([
      r"the run first), (.+)\)", "{1}（{t2}保护，{t3}，{t5}）"),   # {4}: the key inside {3}
     (r"(\|\S+\| > [^(]+?) \((the lab's|the mounted device's) guard, (" + _K + r" .+? is above it, so the guard stops "
      r"the run first)\)", "{1}（{t2}保护，{t3}）"),
+    # a compliance far above the guard (gate's notes): only the guard keeps the current down
+    (r"(\|\S+\| > [^(]+?) \((the lab's|the mounted device's) guard, " + _K + r" is (.+?) now, (\S+) times it: "
+     r"only this guard keeps the current down, not the source(, now .+)?\)",
+     "{1}（{t2}保护，{3} 当前为 {4}，是它的 {5} 倍：限制电流的只有这个保护，而不是源{t6}）"),
+    (r", now (.+)", "，当前 {1}"),
     (r"(\|\S+\| > [^(]+?) \((the lab's|the mounted device's) guard, (now .+)\)", "{1}（{t2}保护，{t3}）"),
     (r"(\|\S+\| > [^(]+?) \((the lab's|the mounted device's) guard\)", "{1}（{t2}保护）"),
     (_K + r" (.+?) is above it, so the guard stops the run first", "{1} 的 {2} 高于它，所以保护会先停止运行"),
@@ -118,6 +125,17 @@ _ZH_PARTS = _rules([
     (r"(\|\S+\| > [^(]+?) \(now (.+?)\)", "{1}（当前 {2}）"),
     # a level whose output is off, and what a set point sets off (gate.trips)
     (_K + r" is (.+?), so " + _K + r" won't reach the sample", "{1} 为 {2}，所以 {3} 不会作用到样品上"),
+    (r"reaches the sample, as " + _K + r" is (.+)", "会作用到样品上，因为 {1} 为 {2}"),
+    # a card's risk named on its first line (gate.RISKS)
+    (r"foreseen to stop early", "预计会提前停止"), (r"an alarm is open", "有未确认的警报"),
+    (r"hands are on the sample", "有人正在操作样品"), (r"auto mode doesn't cover it", "自动模式不涵盖它"),
+    (r"under an interlock", "受联锁约束"),
+    (r"past the gate, where Kelvin can't check it", "绕过安全闸门，Kelvin 无法检查"),
+    (r"beyond its limits", "超出其限值"), (r"outside the project envelope", "超出项目允许范围"),
+    (r"a change to the procedure", "偏离规程"), (r"won't reach the sample", "不会作用到样品上"),
+    (r"reaches the sample", "会作用到样品上"), (r"left away from safe", "停留在非安全值"),
+    (r"held on a stop", "停止时保持原位"), (r"not approved by Kelvin", "未经 Kelvin 批准"),
+    (r"Kelvin isn't sure of it", "Kelvin 对此不确定"), (r"only a guard limits the current", "只有保护在限制电流"),
     (_K + r" is (.+?), so nothing brings (\w+) \((.+?)\) to (.+?): Kelvin sets " + _K + r" back to where (\w+) is at "
      r"once \(switch " + _K + r" on first, or set both in one plan's setup\)",
      "{1} 为 {2}，所以没有什么能把 {3}（{4}）带到 {5}：Kelvin 会立即把 {6} 设回 {7} 现在的值（先打开 {8}，或在同一个计划的"
