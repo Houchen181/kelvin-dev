@@ -99,11 +99,11 @@ def test_a_unit_given_to_a_unitless_expression_is_its_values_unit_as_they_are(rt
     with pytest.raises(datatools.ToolError, match="no unit of its own.*assume_unit: true"):
         datatools.plot_runs(rt, [{"run": run, "y": "i * 1.5", "unit": "µV"}])
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "i * 1.5", "unit": "µV"}], assume_unit=True)
-    assert "Plot: i * 1.5 (µV) vs smu.V (V)" in text
+    assert "Plot: i * 1.5 (µV, assumed) vs smu.V (V)" in text
     assert "i * 1.5 has no unit of its own: its values are taken to be in µV" in text
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "i * 1.5", "unit": "V"}],   # in V: shown in a prefix of it
                                   assume_unit=True)
-    assert "Plot: i * 1.5 (V) vs smu.V (V)" in text and "taken to be in V as they are" in text
+    assert "Plot: i * 1.5 (V, assumed) vs smu.V (V)" in text and "taken to be in V as they are" in text
     # lockin.X * 1.5: a pure number keeps the column's unit (0.3.61), so it converts as a column does
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X * 1.5", "unit": "µV"}])
     assert "Plot: lockin.X * 1.5 (µV) vs smu.V (V)" in text and "no unit of its own" not in text, text

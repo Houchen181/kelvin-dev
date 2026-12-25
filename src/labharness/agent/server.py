@@ -1532,7 +1532,8 @@ def build_server(rt: LabRuntime) -> MCPServer:
         overlay; x_unit converts x (V to mV, Oe to T as μ0H, °C to K); a label ending in a unit, 'Delay (ps)', is kept
         as given and its axis drawn in that unit (values in another unit need assume_unit for that axis, else it is
         refused); labels take T_{c}, m^{2}, μ0 lowered or raised, and $...$ math ($Q_\\mathrm{i}$); x_log, y_log: log
-        axes (unsaid: a log-spaced sweep's x, and a current over decades as |I|, are drawn on log axes); x_range, y_range: [low, high] (y scales to the points inside x_range). A unit asked of values with no
+        axes (unsaid: a log-spaced sweep's x, and a current over decades as |I|, are drawn on log axes);
+        x_range, y_range: [low, high] (y scales to the points inside x_range). A unit asked of values with no
         unit (unit, y_unit, x_unit or a label's), one Kelvin can't tell, or one a values' own can't be shown in
         (converted by hand), is refused unless assume_unit draws the values in it as they are, or their unit is
         written in the expression (unit(scan1_x, 'V'), which converts). heat_map: {run, x,
