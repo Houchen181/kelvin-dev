@@ -4387,7 +4387,9 @@ class LabRuntime:
         from ..catalog import FILE, Catalog   # SQLite, only when a catalog is used
         path = self.data_dir / FILE
         if self._catalog is None or self._catalog.path != path:   # a card's held conditions as the run ran, by this
-            self._catalog = Catalog(path, held=lambda held, text: held_as_ran(self.lab, held, text))   # lab's cards
+            from ..reports.conditions import card_held   # held only where it held (W048), as describe_run says
+            self._catalog = Catalog(path, held=lambda held, text: held_as_ran(self.lab, held, text),   # lab's cards
+                                    conditions=lambda card, folder, rec: card_held(card, folder, rec, self.lab))
         return self._catalog
 
     def _running_id(self) -> Optional[str]:

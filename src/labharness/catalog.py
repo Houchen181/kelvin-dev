@@ -84,7 +84,8 @@ MARKS = ("chat", "incognito", "unshared", "unpublished", "confidential", "rules"
 # under them too, held at a ramp's legs' rate (held): runs kept before still said "lockin.X: height ... kΩ" and
 # "magnet.rate 0.2 T/min" for a 0.5 T/min ramp in query_runs, and a query of R_xx missed results indexed under
 # lockin.X (review of 0.3.63)
-CARDS = 2   # 2: a theory curve's card says theory, its values computed, never measured (Elena, W070)
+CARDS = 2   # 2: a theory curve's card says theory, its values computed, never measured (Elena, W070); and held
+#   by the one conditions rule, a heater-off set point not held (W048)
 _lock = threading.Lock()
 
 
@@ -160,11 +161,14 @@ def _damaged(e: BaseException) -> bool:
 
 
 class Catalog:
-    def __init__(self, path: Path, held: Optional[Callable[[Dict[str, Any], str], Dict[str, Any]]] = None):
+    def __init__(self, path: Path, held: Optional[Callable[[Dict[str, Any], str], Dict[str, Any]]] = None,
+                 conditions: Optional[Callable[[Dict[str, Any], Path, Any], Dict[str, Any]]] = None):
         """held(held, plan text): a run's held conditions as it ran, by the lab's cards (engine.held_as_ran, which
-        the runtime gives): the catalog has no lab of its own."""
+        the runtime gives): the catalog has no lab of its own. conditions(card, folder, record): its card's held by
+        the one rule (reports/conditions.card_held): query_runs listed a heater-off set point as held (W048)."""
         self.path = Path(path)
         self.held = held
+        self.conditions = conditions
         self.synced = 0.0     # time.monotonic() of the last sync
         self._runs: Any = None   # the run folders it was last brought up to date with (sync), to build it again
 
@@ -313,6 +317,11 @@ class Catalog:
         if self.held is not None and card.get("held"):   # a ramp's rate as its legs set it, an older run's too
             try:
                 card["held"] = self.held(card["held"], rec.plan_text)
+            except Exception:   # as the run kept it
+                pass
+        if self.conditions is not None and card.get("held"):
+            try:
+                card = self.conditions(card, folder, rec)
             except Exception:   # as the run kept it
                 pass
         from .theory import on_card

@@ -278,7 +278,9 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
     assert "use a step" not in text and "check range or sensitivity" not in text and "Refine" not in nxt, text
     assert nxt.startswith("smu.V tripped at 12") and "check the device before going further" in nxt, nxt
     thermo = next(s for s in a["series"] if s["y"] == "tc.T_sample")
-    assert thermo["kind"] == "relaxation" and "the read-back of tc.setpoint" in " ".join(a["issues"]), a["issues"]
+    # its heater off: free, never "the read-back of tc.setpoint, which the run held" (0.3.64 runtruth, W048)
+    assert thermo["kind"] == "relaxation" and "nothing held it (tc.heater_range off)" in " ".join(a["issues"]) and \
+        "the read-back of tc.setpoint" not in " ".join(a["issues"]), a["issues"]
     # the scan report's key numbers are the leakage's, never the thermometer's
     from labharness.agent.runtime import event_line
     from labharness.reports import Collector
