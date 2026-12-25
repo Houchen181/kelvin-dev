@@ -5038,6 +5038,7 @@ GUARDED = (   # a flag's advice that would take a sweep further, and what a read
      " (\\1): go no further without checking the device (it guards {drive})",
      " (\\1): go no further toward its limit without watching it (it guards {drive}{comma})"),
     (re.compile(r"; widen the range to see its full shape$"), "", ""),
+    (re.compile(r"; widen \S+ (past|below) [^;]*$"), "", ""),   # (_off_edge's: never further toward a guard's limit)
     (re.compile(r": widen the range to measure its width( and Q)?$"), "", ""),
     (re.compile(r"; measure ≥ 5 τ to pin down the final value$"), "", ""),
 )
@@ -5158,7 +5159,7 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     if own and not primary.get("group") and not any("stopped after" in i for i in issues):
         return own
     for flag in primary["flags"]:
-        if " runs off the sweep's " in flag:   # the setting to widen and which way, as the flag says
+        if " runs off the sweep's " in flag and "; widen " in flag:   # the setting to widen and which way
             return "%s to see the whole %s." % (_cap(flag.split("; ", 1)[1]), flag.split(" runs off ")[0][4:])
         if flag.startswith("less than ~1.5 periods"):
             return _cap(flag.split(": ", 1)[1]) + "."

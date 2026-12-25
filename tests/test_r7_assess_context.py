@@ -250,6 +250,21 @@ def test_sofia_a_maps_profile_peak_running_off_the_map_is_flagged():
     assert a["next"] == "Widen smu.V past 2 V to see the whole peak."
 
 
+def test_a_guard_readings_peak_off_the_edge_is_never_told_to_go_further():
+    """Safety: a leakage that guards the gate, its peak running off the sweep's end, is never told to widen the gate
+    toward it (what the guard wording refused before is still refused)."""
+    rng = np.random.default_rng(9)
+    v = np.linspace(0.0, 2.0, 41)
+    i = 1e-12 + 4e-11 / (1 + ((v - 1.9) / 0.4) ** 2) + rng.normal(0, 2e-14, v.size)
+    rows = [{"t": float(k), "smu.V": float(x), "smu.I": float(y)} for k, (x, y) in enumerate(zip(v, i))]
+    meta = dict(DONE, guards=["smu.I"], guarding={"smu.I": {"unit": "A", "drives": ["smu.V"], "drive_unit": "V",
+                                                            "limit": 1e-9}})
+    a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"}], [{"key": "smu.I", "unit": "A"}],
+                    meta)
+    assert any("runs off the sweep's upper end" in f for f in lead(a)["flags"]), lead(a)["flags"]
+    assert not re.search(r"\bwiden\b", said(a)) and not re.search(r"\b(widen|extend)\b", a["next"]), said(a)
+
+
 def gate_rows(seed=0):
     rng = np.random.default_rng(seed)
     v = np.linspace(0, 3, 31)
