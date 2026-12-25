@@ -190,6 +190,9 @@ class Slide:
         return height
 
     def chart(self, chart: Chart, x: float, y: float, w: float, h: float, font: float = 10) -> None:
+        if getattr(chart, "z", None):   # a heat map (maps.MapChart)
+            from ..maps import draw_pptx
+            return draw_pptx(self, chart, x, y, w, h, font)
         geo = layout(chart, w, h, measure, font)
         self._groups.append([])
         draw_chart(self, geo, x, y)

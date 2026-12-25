@@ -481,6 +481,9 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     (orange, green, yellow...), hollow. A curve with a fit shows its points without a line, the fit dashed over them;
     a fit in the dark fit color is the run's one fit over all its curves (its repeats, its way up and down): dashed
     dark, every curve keeps its line."""
+    if getattr(chart, "z", None):   # a heat map (maps.MapChart)
+        from ..maps import draw_pdf
+        return draw_pdf(c, chart, x0, y0, w, ph)
     data = [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)]) for s in chart.series]
     xs = [p[0] for _, pts in data for p in pts if p]
     ys = [p[1] for _, pts in data for p in pts if p]

@@ -380,6 +380,8 @@ class Collector:
         kept_charts, kept_tables = self._kept(d, analysis)   # after the run's own result: the fits someone kept besides
         # hours of a cooldown in h, never ks
         part.charts = [clocked(c) for c in chart_order(own_charts[:MAX_CHARTS] + kept_charts, res)]
+        from ..maps import report_charts   # a 2-D sweep leads with its heat map and cuts (Sofia, F023)
+        part.charts = report_charts(rows, cols, analysis, part.charts, d, getattr(res.headline, "reading", ""))
         part.results = res.shown(part.results + kept_tables)   # a ratio's raw parts without their caveats, as res's
         part.preliminary = res.preliminary
         part.flag = res.flag

@@ -1604,7 +1604,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         point, and one CSV per trace; bom: false leaves out the UTF-8 mark Excel needs for µ and Ω, for readers that
         trip on it), xlsx (Excel: the points, each trace and the run on sheets), npz (NumPy: every column, trace and
         camera frame as arrays) or touchstone (.s1p/.s2p for scikit-rf and resonator fitters: each S-parameter trace
-        with its phase, a file per point; parameters not measured written 0 and said). They go in the run's folder;
+        with its phase, a file per point; parameters not measured written 0 and said) or netcdf (a 2-D sweep on its
+        grid as map.nc, or map_<reading>.csv with map.json where NetCDF can't be written; its settings after setup
+        kept with it). They go in the run's folder;
         the person can also download them from the run's tab in the Runs pane. Say where they went; never copy data
         out through the chat."""
         try:

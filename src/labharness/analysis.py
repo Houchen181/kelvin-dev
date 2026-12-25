@@ -2820,6 +2820,8 @@ def analyze_map(outs: Sequence[float], ins: Sequence[float], z: Any, x_axis: Dic
         """No localised spot: what the map does along each axis, else its largest and lowest place."""
         k = np.unravel_index(int(np.nanargmax(np.abs(np.where(finite, z - bg, np.nan)))), z.shape)
         out["kind"] = "structured map"
+        from .maps import peak_results   # its peak heads its results, never its median (Sofia, F023)
+        out["results"][:0] = peak_results(outs_a, ins_a, z, x_axis, y_axis, measure)
         along = _profiles(np, outs_a, ins_a, z, x_axis, y_axis, measure, deadline)
         if along:
             out["summary"] = "%s varies across the map without a localised spot: %s" % (zk, "; ".join(along))

@@ -522,8 +522,15 @@ def export(folder: Path, fmt: str, bom: bool = True) -> Tuple[List[Path], List[s
         fmt = "npz"
     if fmt in ("s1p", "s2p", "snp", "ts"):
         fmt = "touchstone"
+    if fmt in ("netcdf", "nc", "xarray", "cdf", "grid"):   # a 2-D sweep on its grid, with its settings after setup
+        from .maps import export_grid
+        try:
+            return export_grid(folder, fmt)
+        except ValueError as e:
+            raise ExportError(str(e))
     if fmt not in ("csv", "xlsx", "npz", "touchstone"):
-        raise ExportError("format must be csv, xlsx, npz or touchstone (.s1p/.s2p), not %r" % fmt)
+        raise ExportError("format must be csv, xlsx, npz, touchstone (.s1p/.s2p) or netcdf (a 2-D sweep's grid), not "
+                          "%r" % fmt)
     t = Table(folder)
     if not t.rows:
         raise ExportError("the run has no points to export")
