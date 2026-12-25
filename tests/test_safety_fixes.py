@@ -289,7 +289,8 @@ def test_hands_on_the_sample_holds_the_motion_stage(tmp_path):
     rt = runtime(tmp_path, [])
     rt.hands_on("human (portal)")
     r = rt.gate.set("stage", "position", 30)
-    assert r.action == "refused" and "nothing on stage moves until anyone unlocks it in the Lab panel" in r.message
+    assert r.action == "refused" and "nothing on stage moves until anyone unlocks it with Unlock… under the portal's top bar" \
+        in r.message
     assert rt.gate.raw("stage", "MOVE:ABSolute 30").action == "refused"
     assert rt.gate.raw("stage", "*RST").action == "refused"
     assert rt.gate.get("stage", "position_actual").ok                            # reading still works

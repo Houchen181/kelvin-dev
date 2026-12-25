@@ -1113,6 +1113,9 @@ class Viewer:
 # the viewer of this thread's work (LabRuntime.viewing), passed on to the threads and tasks it starts with their
 # context; None: Kelvin itself and the person at the Kelvin computer, who see everything
 _VIEWER: "contextvars.ContextVar[Optional[Viewer]]" = contextvars.ContextVar("kelvin_viewer", default=None)
+# the person acting on this thread where they signed in on a surface of its own (the MCP approval page:
+# LabRuntime.signed_in_as); None: the portal's signed-in person (LabRuntime.user)
+_PERSON: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("kelvin_person", default=None)
 
 
 UNSHARED_ITEM = "an item of unshared work"   # a queue item a viewer may not see, in what is said of it
@@ -1308,6 +1311,7 @@ class LabRuntime:
         self.gate = SafetyGate(lab, approver, self._new_log(lab.clock), envelope, operator="agent")
         self.gate.excitation_words = self._excitation_words   # the chain on record, said on an excitation's card
         self.gate.unlock_said, self.gate.widen_said = self.unlock_said, self.widen_said   # who lifts them, named
+        self.gate.protect_said = self.protect_said
         self.session = hashlib.sha1(("%s %s" % (time.time(), id(self))).encode()).hexdigest()[:12]   # this run's
         self.engine = RunEngine(self.gate, self._store())
         self.engine.progress = self._on_progress
@@ -1735,6 +1739,10 @@ class LabRuntime:
     def _on_progress(self, event: Dict[str, Any]) -> None:
         """Keep a light copy of the running plan's data (scalars only, latest trace) for live displays."""
         self.last_active = time.monotonic()
+        if event["event"] == "start":
+            holder, scope = self.lock.owner()
+            if holder is not None:   # the instruments the run holds: what a Stop's notice listed on them is the run's
+                self._stop_notice_after(scope)
         with self._live_lock:
             if event["event"] == "start":
                 self.live = {"run_id": event["run_id"], "plan": event["plan"], "total": event["total"], "done": 0,
@@ -2671,8 +2679,10 @@ class LabRuntime:
         if not prot:
             return []
         name = self.shown_sample() if self.mounted else self._other_sample()
-        out = ["mounted device %s is protected (a person set this; it can't be changed or passed): %s" % (
-            name, "; ".join(protection.summary(prot, self.lab)))]
+        # who may change it, said: "it can't be changed" is true only of Kelvin's AI, and a student read the limit as
+        # permanent (Mei, W008, F050)
+        out = ["mounted device %s is protected (a person set this: nothing passes it, and Kelvin's AI can't change it; "
+               "%s): %s" % (name, self.protect_said(), "; ".join(protection.summary(prot, self.lab)))]
         if self.lab.protection_lost:
             out.append(self.lab.protection_lost)
         if self.protection_missing:
@@ -2965,8 +2975,11 @@ class LabRuntime:
 
     def data_summary(self) -> Dict[str, Any]:
         runs = self.data_dir / "runs"
+        # every report, as report_path finds them: in custom/, queues/ and each project's folders too ("0 reports"
+        # beside a dozen in their folders made Jordan doubt the other counts, Y004)
         return {"path": str(self.data_dir), "runs": sum(1 for d in runs.iterdir() if d.is_dir()) if runs.exists() else 0,
-                "reports": sum(1 for f in (self.data_dir / "reports").glob("*") if f.is_file())
+                "reports": sum(1 for f in (self.data_dir / "reports").rglob("*")
+                               if f.suffix in (".pdf", ".pptx") and f.is_file())
                 if (self.data_dir / "reports").exists() else 0,
                 "elsewhere": sum(1 for d in self.runs.iterdir() if d.parent != runs)}   # in chats' own folders
 
@@ -3116,7 +3129,7 @@ class LabRuntime:
     def _new_log(self, clock: Any = None) -> EventLog:
         return EventLog(self.events_path, clock or self.lab.clock, shared=self.shared_log, user=self.user,
                         whose=self._whose_now, actor=self._actor_now, ends=self._ends_path,
-                        person=lambda: getattr(self, "user", None))
+                        person=lambda: self.person() if hasattr(self, "user") else None)
 
     def _ends_path(self) -> Optional[Path]:
         """Where each person's record's end is kept, outside their data folder (eventlog.keep_end): Kelvin's own
@@ -3236,8 +3249,9 @@ class LabRuntime:
         yes for the agent's. False when the request is no longer open. With roles, a trainee's yes needs an operator
         or the owner to confirm it (approver: {name, password}, or the owner's pin); PermissionError says why not.
         A no never does. fix: a no given to fix what the card found first (answer_with_fix), said with it. reason:
-        the person's own why (the card's reason box), kept with the answer and said to whoever asked (its note)."""
-        who: Dict[str, Any] = {"account": self.user, "channel": channel, "device": device}
+        the person's own why (the card's reason box), kept with the answer and said to whoever asked (its note). The
+        person is the one acting on this thread (person: the MCP approval page's own sign-in, else the portal's)."""
+        who: Dict[str, Any] = {"account": self.person(), "channel": channel, "device": device}
         if fix and not approve:
             who["fix"] = fix
         why = reason_text(reason)
@@ -3262,7 +3276,7 @@ class LabRuntime:
             ok = self.approver.answer(request_id, approve)
         if ok:
             self.gate.log.write("answer", by=by, request=title, answer="approved" if approve else "declined",
-                                account=self.user, channel=channel, device=device, vouched=who.get("vouched"),
+                                account=who["account"], channel=channel, device=device, vouched=who.get("vouched"),
                                 whose=whose, fix=who.get("fix"), reason=why or None)
         return ok
 
@@ -3302,7 +3316,7 @@ class LabRuntime:
         if stopping:   # its file after the Stop went out, on a thread of its own
             threading.Thread(target=self._save_queue, name="kelvin-queue-save", daemon=True).start()
         try:   # one with nothing going stopped nothing: never "stopped the current ramp or plan" (Sam, 2026-12-23)
-            self.gate.log.write("stop", by=by, account=self.user, declined=declined, note=note or None,
+            self.gate.log.write("stop", by=by, account=self.person(), declined=declined, note=note or None,
                                 idle=True if not (going or declined) else None)
         except Exception:   # the stop went out all the same; a record that can't be written has its own alarm
             pass
@@ -6514,27 +6528,31 @@ class LabRuntime:
     def unlock_said(self) -> str:
         """Who may unlock Hands on the sample, in one clause, as every refusal, lab_status, Hands on's reply and the
         portal's confirm before locking say it (decided by the lab's owner, 2026-12-23): "Jordan Lee, who locked it,
-        unlocks it in the Lab panel; anyone else needs the lab owner's PIN (ask Prof. Adeyemi, the lab's owner)".
-        With no lock held, what the rule will be for whoever locks it."""
+        unlocks it with Unlock… under the portal's top bar; anyone else needs the lab owner's PIN (ask Prof. Adeyemi,
+        the lab's owner)".
+        With no lock held, what the rule will be for whoever locks it. Where: the one Unlock…, under the portal's top
+        bar (accounts.WHERE): "unlocks it in the Lab panel" sent Jordan to a panel that only says Locked (F007)."""
+        from ..accounts import WHERE
+        at = WHERE["unlock"]
         if not self.pin_set():
-            return "anyone unlocks it in the Lab panel (no lab owner's PIN is set)"
+            return "anyone unlocks it %s (no lab owner's PIN is set)" % at
         owner = self.owner_said()
         if getattr(self.lab.config, "hands_unlock", "locker") != "locker":
-            return "the lab owner's PIN unlocks it in the Lab panel (ask %s)" % owner
+            return "the lab owner's PIN unlocks it %s (ask %s)" % (at, owner)
         hands = self.hands or {}
         by = str(hands.get("by") or "")
         where = by[len("human ("):-1] if by.startswith("human (") and by.endswith(")") else "the portal"
         if not hands:
-            lead = "whoever locks it unlocks it in the Lab panel"
+            lead = "whoever locks it unlocks it %s" % at
         elif hands.get("account"):
-            lead = "%s, who locked it, unlocks it in the Lab panel" % hands["account"]
+            lead = "%s, who locked it, unlocks it %s" % (hands["account"], at)
         elif self._locked_before_restart():   # nobody's session now: the PIN alone (may_unlock)
-            return "the lab owner's PIN unlocks it in the Lab panel (ask %s): it was locked before Kelvin restarted, " \
-                "so nobody unlocks it without the PIN" % owner
+            return "the lab owner's PIN unlocks it %s (ask %s): it was locked before Kelvin restarted, so nobody " \
+                "unlocks it without the PIN" % (at, owner)
         else:   # no accounts: the same portal session (its browser tab), in this Kelvin run (may_unlock)
-            lead = "whoever locked it (from %s, since Kelvin started) unlocks it in the Lab panel" % (
+            lead = "whoever locked it (from %s, since Kelvin started) unlocks it %s" % (
                 "the browser tab of this computer's portal they locked it in" if where == "portal" and
-                hands.get("page") else "this computer's portal" if where == "portal" else where)
+                hands.get("page") else "this computer's portal" if where == "portal" else where, at)
         return "%s; anyone else needs the lab owner's PIN (ask %s)" % (lead, owner)
 
     def _locked_before_restart(self) -> bool:
@@ -6546,16 +6564,9 @@ class LabRuntime:
 
     def widen_said(self) -> str:
         """Who widens the lab's limits, in words naming them, for the gate's limit refusal: "a person" sent an
-        operator to Limits…, which then asked for a PIN nobody named (Kenji, Lucas, 2026-12-23)."""
-        where = "with Limits… in Lab → Set up…"
-        if not self.pin_set():
-            return "a person changes them %s" % where
-        owner = self.owner_said()
-        if self.roles is not None and self.roles.on:
-            from ..accounts import closed, operators_named
-            return "%s changes them %s, with the lab owner's PIN (ask %s)" % (closed(operators_named(self.roles)),
-                                                                               where, owner)
-        return "they change %s, with the lab owner's PIN (ask %s)" % (where, owner)
+        operator to Limits…, which then asked for a PIN nobody named (Kenji, Lucas, 2026-12-23). One rule with every
+        other act's (access_said)."""
+        return self.access_said("widen")
 
     def ask_owner(self, what: str, by: str) -> str:
         """A person asks the lab owner for what needs them (unlocking Hands on the sample, widening a limit, auto
@@ -6695,10 +6706,122 @@ class LabRuntime:
     roles: Any = None      # the lab's roles, on top of the owner's PIN (accounts.LabRoles); set by the app
     accounts: Any = None   # the accounts on this computer (accounts.Accounts): an operator's password for a trainee
 
+    def person(self) -> Optional[str]:
+        """Who acts on this thread, by their account: the person signed in where they answer (the MCP approval page's
+        own sign-in: signed_in_as), else the one signed in to the portal (user); None: nobody signed in."""
+        over = _PERSON.get()
+        return over if over is not None else self.user
+
+    @contextlib.contextmanager
+    def signed_in_as(self, name: Optional[str]) -> Iterator[None]:
+        """This thread's work is this person's, by their own account and role (role, vouched, answer's record): the
+        MCP approval page's sign-in, whose answers needed the owner's PIN for every yes in a lab with roles, as
+        nobody signed in there (Alex, F244, F259). name: an account its caller checked; None changes nothing."""
+        token = _PERSON.set(name) if name else None
+        try:
+            yield
+        finally:
+            if token is not None:
+                _PERSON.reset(token)
+
     def role(self) -> Optional[str]:
-        """The signed-in person's role in this lab: None while it has no roles (everyone as before), else owner,
+        """The acting person's role in this lab (person): None while it has no roles (everyone as before), else owner,
         operator or trainee (a person the owner gave no role, and nobody signed in, are trainees)."""
-        return self.roles.role(self.user) if self.roles is not None else None
+        return self.roles.role(self.person()) if self.roles is not None else None
+
+    def may(self, what: str) -> str:
+        """What the acting person may do of what, by their role (accounts.MAY): yes, pin, confirm, own or no. "pin"
+        with no PIN set is "yes": nothing guards it then."""
+        from ..accounts import may
+        said = may(what, self.role())
+        return "yes" if said == "pin" and not self.pin_set() else said
+
+    def access_said(self, what: str, verb: str = "changes them") -> str:
+        """Who does what (accounts.MAY), named, where (accounts.WHERE) and with what, in one clause for a refusal,
+        lab_status or a prompt, and what the person signed in may do themselves when that differs (a trainee: not at
+        all). The one place the words of who may widen the lab, change a device's protection or the lab config come
+        from: "a person changes them" sent a trainee to Limits… (Kenji), and lab_status said a protection "can't be
+        changed" that an operator changes with the PIN (Mei, W008)."""
+        from ..accounts import MAY, WHERE, closed, operators_named
+        where = WHERE.get(what, "")
+        if not self.pin_set():
+            return "a person %s %s" % (verb, where)
+        owner = self.owner_said()
+        if self.roles is None or not self.roles.on:
+            return "a person %s %s, with the lab owner's PIN (ask %s)" % (verb, where, owner)
+        who = closed(operators_named(self.roles) if MAY[what]["operator"] != "no" else owner)
+        said = "%s %s %s, with the lab owner's PIN (ask %s)" % (who, verb, where, owner)
+        if self.may(what) == "no" and self.person():   # the reader's own part: never "ask for the PIN" to a trainee
+            said += "; %s, a trainee here, can't, PIN or not" % self.person()
+        return said
+
+    ROLE_ACTS = (("approve", "say yes to a card"), ("lock", "lock Hands on the sample"),
+                 ("unlock", "unlock Hands on the sample"), ("widen", "change limits"),
+                 ("protect", "change a device's protection"), ("config", "change the lab config"),
+                 ("auto", "turn on auto mode"), ("terminal", "open the Terminal"), ("roles", "change the roles"))
+
+    def role_view(self) -> Optional[Dict[str, Any]]:
+        """The acting person's role and what it lets them do, in words, from the one table (accounts.MAY), for the
+        portal's Account: the role was shown only under Settings → Instruments → Lab roles (Jordan, F015, Q005).
+        None while the lab has no roles."""
+        role = self.role()
+        if role is None:
+            return None
+        from ..accounts import closed, operators_named
+        by: Dict[str, List[str]] = {}
+        for what, label in self.ROLE_ACTS:
+            by.setdefault(self.may(what), []).append(label)
+        said = []
+        if by.get("yes"):
+            said.append("You %s." % " and ".join([", ".join(by["yes"][:-1]), by["yes"][-1]] if len(by["yes"]) > 1
+                                                  else by["yes"]))
+        if by.get("own"):
+            said.append("You unlock Hands on the sample you locked; another's lock takes the lab owner's PIN.")
+        if by.get("confirm"):
+            said.append("Your yes on a card needs %s to confirm it, at the card." % closed(operators_named(self.roles)))
+        if by.get("pin"):
+            said.append("With %s: %s." % ("your PIN (the lab owner's)" if role == "owner" else
+                                         "the lab owner's PIN (ask %s)" % self.owner_said(), ", ".join(by["pin"])))
+        if by.get("no"):
+            said.append("Not yours to do: %s (%s)." % (", ".join(by["no"]), "%s does it" % closed(operators_named(
+                self.roles)) if role == "trainee" else "the lab owner's"))
+        return {"role": role, "said": " ".join(said)}
+
+    def run_asks_said(self, changes: Dict[str, Any]) -> str:
+        """Whether a run making these changes (forecast.Change: where each drive starts, every value it sets) asks a
+        person's yes before it runs, as it takes a drive further from safe than it is; and, with a trainee signed in,
+        who confirms that yes. The scan editor's check said neither, so a trainee met the confirm only at Run (Jordan,
+        Q013). "" when it asks nobody (it takes nothing further from safe)."""
+        from ..accounts import closed, operators_named
+        from ..gate import paces_of
+        away = []
+        for key, change in changes.items():
+            instr, _, param = str(key).partition(".")
+            inst = self.lab.instruments.get(instr)
+            spec = inst.card.params.get(param) if inst is not None else None
+            if spec is None or not spec.is_drive or spec.name in paces_of(inst.card):
+                continue
+            try:
+                start = spec.distance(change.start) if change.start is not None else 0.0
+                if any(v is not None and spec.distance(v) > start for v in change.values):
+                    away.append(key)
+            except (TypeError, ValueError):   # can't tell: it may ask
+                away.append(key)
+        if not away:
+            return ""
+        said = "Run asks a person's yes on a card first: it drives %s away from safe" % (
+            ", ".join(away[:4]) + (" and more" if len(away) > 4 else ""))
+        if self.gate.auto:
+            said += " (auto mode may give that yes, within its ranges)"
+        if self.may("approve") == "confirm":
+            said += "; %s is a trainee here, so %s confirms that yes at the card" % (
+                self.person() or "whoever is signed in", closed(operators_named(self.roles)))
+        return said
+
+    def protect_said(self) -> str:
+        """Who lifts or changes the mounted device's protection, for the gate's refusal at a device's limit and
+        lab_status: the device-limit refusal named nobody, where a lab limit's names who widens it (Mei, F038, F049)."""
+        return self.access_said("protect", "changes it")
 
     def not_for_trainees(self, what: str) -> None:
         """PermissionError for a trainee: limits, the lab config, the cards' limits and reviews and auto mode are an
@@ -9089,6 +9212,10 @@ class LabRuntime:
             pass
         known = [a for a in plan.axes if a.kind in ("instrument", "technique", "variable") or
                  a.kind == "ramp" and a.estimate]
+        try:   # whether Run asks a person's yes, and who confirms it, said before Run (Jordan, Q013)
+            out["asks"] = self.run_asks_said(forecast.changes)
+        except Exception:
+            out["asks"] = ""
         out.update(loads=True, problems=problems, estimate=plan.ramp is not None,
                    points=plan.points if plan.ramp is None or plan.ramp.estimate else None,   # a ramp untimed: unknown
                    counts={a.key: a.count for a in known})
@@ -10347,12 +10474,42 @@ class LabRuntime:
                     settings.append(item)
             headline = card.headline if card.headline in values else (readings[0]["name"] if readings else None)
             readings.sort(key=lambda r: r["name"] != headline)
+            at_safe = "" if errors or away else self._at_safe_said(card, marks, values)
+            if at_safe and readings and readings[0]["name"] == headline:   # the headline said as what it is
+                readings[0]["note"] = self._reading_note(card.params[headline], values.get(headline), at_safe)
             out.append({"name": name, "model": card.model, "kind": card.kind, "address": inst.config.address,
                         "enabled": True,
                         "state": "error" if errors else "active" if away else "safe", "active": away,
                         "headline": headline, "readings": readings, "drives": drives, "settings": settings,
+                        "at_safe": at_safe,
                         "in_use": self._status_held.get(name)})   # not read now (a run uses it): its latest values
         return out
+
+    @staticmethod
+    def _at_safe_said(card: Any, marks: Dict[str, Any], values: Dict[str, Any]) -> str:
+        """For the Lab panel's row of an instrument that applies something to the sample with every drive at safe,
+        what holds it there, in words: its switches as they read ("Emission off, Shutter closed"), or "At safe". A
+        laser's row led with a detected power of -650 nW, its emission off said only in a tooltip, and read as on
+        (Jordan, W006, F030, Q021). "" for an instrument that applies nothing to the sample (a meter, a cryostat's
+        sensors)."""
+        if not protection.applies_to_sample(card) or not card.drives:
+            return ""
+        switches = [s for s in card.drives if s.type in ("bool", "enum") and s.set_cmd is not None
+                    and (marks.get(s.name) is not None and marks[s.name].state == SAFE) and s.name in values]
+        said = ", ".join("%s %s" % (s.title, s.show(values[s.name])) for s in switches)
+        return said[0].upper() + said[1:] if said else "At safe"
+
+    @staticmethod
+    def _reading_note(spec: Any, value: Any, at_safe: str) -> str:
+        """What the headline reading of an instrument at safe is, said beside it: with its output off, a power
+        reading is its detector's offset or noise, not what it emits, and one below 0 can't be a power at all."""
+        unit = str(spec.unit or "")
+        power = unit.endswith("W") and unit not in ("Wb",)
+        if power and isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0:
+            return "below 0: a power can't be negative, so this is the detector's offset or noise (%s)" % at_safe
+        if power:
+            return "what its detector reads with nothing applied (%s): its offset or noise, not an output" % at_safe
+        return ""
 
     # ------------------------------------------------------------------ an instrument renamed (Lab panel)
 
@@ -16408,6 +16565,22 @@ class LabRuntime:
                 continue
         return out
 
+    def _stop_notice_after(self, scope: Any) -> None:
+        """A run starting after a Stop: what the Stop's notice listed on the instruments the run uses (scope: their
+        names; None: every one) is that run's now, said by its own card and report, and leaves the notice; the rest
+        stays, as the Stop left it. The notice listed a queue's own heater and 2 K, set again hours later, as left on
+        by the Stop (Tomás, F069)."""
+        i = self.incident
+        if not i or i.get("kind") != "stop":
+            return
+        kept = [e for e in i["on"] if scope is not None and str(e).split(".", 1)[0] not in scope]
+        if kept == i["on"]:
+            return
+        i["on"] = kept
+        if not kept and not i["safe"]:
+            self.incident = None
+            self.gate.log.write("incident_dismissed", by="kelvin", why="a run after the stop uses what it listed")
+
     def _incident_check(self) -> None:
         """Once after Kelvin starts, when its instruments are connected: what the last stop left behind, on a card
         until a person dismisses it. Outputs on (sources, light, RF away from safe), runs and a queue it cut short,
@@ -16651,14 +16824,39 @@ class LabRuntime:
             self.lock.release()
 
     def watches_text(self) -> str:
+        """Each watch, its state and what it does; a lab watch also with the runs it stops (runstops.scope_words, as
+        its card and describe_instrument say it) and who changes it: "w1 [lab, ok] … -> laser.emission off" said
+        neither, and help couldn't say who may (Ngozi, F222, Q161)."""
+        from ..runstops import scope_words
         lines = []
+        lab_watch = False
         for v in self.monitor.list():
             state = "ALARM" if v["alarm"] else "ok"
             value = "" if v["value"] is None else " (now %s)" % self._spec(v["key"]).show(v["value"])
-            lines.append("%s [%s, %s] %s%s%s" % (v["id"], v["source"], state, v["rule"], value,
-                                                 " -> " + "; ".join(v["then"]) if v["then"] else ""))
+            stops = ""
+            if v["source"] == "lab":
+                lab_watch = True
+                cw = self._config_watch(v)
+                said = scope_words(cw) if cw is not None else ""
+                stops = "; stops %s" % said if said else "; stops no run" if cw is not None else ""
+            lines.append("%s [%s, %s] %s%s%s%s" % (v["id"], v["source"], state, v["rule"], value,
+                                                   " -> " + "; ".join(v["then"]) if v["then"] else "", stops))
+        if lab_watch:   # whose they are, and who changes them (the one table: access_said)
+            lines.append("lab watches are the lab config's (its stop_run says which runs each stops): %s"
+                         % self.access_said("config", "changes them"))
         lines += self.monitor.lines()   # alarms on, and those that cleared before anyone said Got it
         return "\n".join(lines + [self.alarms_reach()]) if lines else "nothing is watched"
+
+    def _config_watch(self, v: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The lab config's watch a monitor's lab watch was made from (by its reading and edges), or None."""
+        for w in self.lab.config.watches:
+            try:
+                key = "%s.%s" % tuple(x.name for x in self.lab.resolve(w["read"]))
+            except (KeyError, TypeError):
+                key = str(w.get("read"))
+            if key == v["key"] and w.get("above") == v["above"] and w.get("below") == v["below"]:
+                return w
+        return None
 
     def mark_reviewed(self, by: str = "human") -> List[str]:
         """A person reviewed the limits of the instruments Kelvin added (their lab config has no marks now, and
@@ -16979,7 +17177,9 @@ class LabRuntime:
             "labels": lambda: words.labels(self.lab), "plain": lambda: words.PLAIN,   # people's words: app.js peopleText
             "restore_offer": self.restore_offer_view,
             # who may unlock Hands on the sample, said before locking (asked first while a PIN makes it matter)
-            "hands_rule": self.unlock_said, "hands_confirm": self.pin_set}
+            "hands_rule": self.unlock_said, "hands_confirm": self.pin_set,
+            # the lab owner by name, for an Ask beside a refusal that needs them (a Run the lock refused: Jordan Q002)
+            "owner": lambda: self.owner_said() if self.pin_set() else None}
         state: Dict[str, Any] = {"lab": self.lab.config.name, "busy": self.busy, "status": status,
                                  "hands_on": self.hands_view(), "approval_mode": "auto" if self.gate.auto else "ask",
                                  "lab_info": self.lab_info, "setup": self.setup_status, "survey": self.last_survey}

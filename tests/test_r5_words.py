@@ -571,7 +571,7 @@ const inst = { name: "laser", model: "Virtual CW Laser", state: "safe", enabled:
 console.log(JSON.stringify(k.instHead(inst)));
 """)
     assert out["hl"] == "Detected power" and out["hv"] == "1.455" and out["hu"] == "µW"
-    assert 'hl && hv ? h("span", { class: "hl" }, hl + " ") : null, hv,' in JS
+    assert 'hl && hv ? h("span", { class: "hl" }, hl + " ") : null,' in JS   # drawn, and written in place (headKids)
 
 
 # ================================================================== how a message reads: the matrix of what people read

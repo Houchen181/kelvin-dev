@@ -278,6 +278,18 @@ class Accounts:
         return self.home / account["data"] if account.get("data") else self.dir(account) / "data"
 
 
+WRONG_PIN = "that is not the lab owner's PIN"
+
+
+def tries_left(left: int, locked_s: float) -> str:
+    """The wrong tries left before a PIN or a password locks for a while, in words."""
+    minutes = "%d minutes" % max(1, round(locked_s / 60))
+    if left <= 0:
+        return "too many wrong tries: it is locked for %s now" % minutes
+    return "%d more wrong %s lock%s it for %s" % (left, "try" if left == 1 else "tries", "s" if left == 1 else "",
+                                                 minutes)
+
+
 class OwnerPin:
     """The lab owner's PIN, optional, kept on this computer (~/Kelvin/owner.json, a salted hash). Once it is set, a
     person gives it to widen what Kelvin may do with the instruments: change limits or the lab config (its interlocks
@@ -320,7 +332,8 @@ class OwnerPin:
                 self._wrong.clear()
                 return None
             self._wrong.append(now)
-            return "that is not the lab owner's PIN"
+            # how many tries are left before the lock, said before it comes (Adeyemi, Q066)
+            return "%s (%s)" % (WRONG_PIN, tries_left(self.TRIES - len(self._wrong), self.LOCKED_S))
 
     def set(self, new: Any, old: Any = None) -> None:
         """Set, change or (new empty) remove the PIN; once one is set, only with it. ValueError says why not."""
@@ -403,6 +416,39 @@ def operators_named(roles: Any) -> str:
     return "%s or %s" % ("an operator (%s)" % ", ".join(ops) if ops else "an operator", owner_named(roles))
 
 
+# Who may do what, by role: the one table every refusal, prompt and lab_status line names people from (safety.md's Lab
+# roles table says it in words). "yes": as they are; "pin": with the lab owner's PIN, once one is set; "confirm": with
+# an operator or the owner at the card; "own": their own lock without the PIN, another's with it; "no": not at all, PIN
+# or not. Without roles everyone is as an operator. A trainee was told "Unlock requires the lab owner's PIN" as if they
+# could give it, and "it can't be changed" of a protection an operator changes with the PIN (Jordan W004, Mei W008)
+MAY: Dict[str, Dict[str, str]] = {
+    "approve": {"owner": "yes", "operator": "yes", "trainee": "confirm"},
+    "widen": {"owner": "pin", "operator": "pin", "trainee": "no"},
+    "protect": {"owner": "pin", "operator": "pin", "trainee": "no"},
+    "config": {"owner": "pin", "operator": "pin", "trainee": "no"},
+    "auto": {"owner": "pin", "operator": "pin", "trainee": "no"},
+    "unlock": {"owner": "own", "operator": "own", "trainee": "own"},
+    "lock": {"owner": "yes", "operator": "yes", "trainee": "yes"},
+    "terminal": {"owner": "yes", "operator": "yes", "trainee": "no"},
+    "roles": {"owner": "pin", "operator": "no", "trainee": "no"},
+}
+# where in the portal each is done, as the refusals say it (the Lab panel itself only says Locked: the one Unlock… is
+# in the notice row, Jordan F007)
+WHERE: Dict[str, str] = {
+    "widen": "with Limits… in Lab → Set up…",
+    "protect": "with Change… beside the device's protection, under Sample in the Lab panel",
+    "config": "in Lab → Set up… (the lab config)",
+    "auto": "with the approval mode under the message box",
+    "unlock": "with Unlock… under the portal's top bar",
+    "roles": "in Settings → Instruments → Lab roles",
+}
+
+
+def may(what: str, role: Optional[str]) -> str:
+    """What a person of this role may do of what (MAY); role None: the lab has no roles, everyone as an operator."""
+    return MAY[what].get(role or "operator", "no")
+
+
 def pin_refusal(why: Optional[str], roles: Any) -> Optional[str]:
     """A refusal of OwnerPin.check, naming the owner and what to do without the PIN: ask them. One said so already
     stays as it is, so whoever passes it on may name the owner again without saying it twice."""
@@ -410,8 +456,9 @@ def pin_refusal(why: Optional[str], roles: Any) -> Optional[str]:
         return why
     if why == NEEDS_PIN:
         return "%s: ask %s to type it here" % (NEEDS_PIN, closed(owner_named(roles)))
-    if why == "that is not the lab owner's PIN":
-        return "%s (%s has it)" % (why, closed(owner_named(roles)))
+    m = re.fullmatch(re.escape(WRONG_PIN) + r"(?: \(((?:\d+ more|too many) wrong tr[^()]*)\))?", why)
+    if m:   # the owner named, with the tries left (OwnerPin.check)
+        return "%s (%s has it%s)" % (WRONG_PIN, closed(owner_named(roles)), "; " + m.group(1) if m.group(1) else "")
     return why
 
 
@@ -426,8 +473,8 @@ class LabRoles:
     - limits, the lab config, the cards' limits and reviews, rolling the config back and auto mode are not for a
       trainee at all, PIN or not: an operator or the owner signs in to do them;
     - only an owner, signed in and with the PIN, changes the roles and where the owner hears of safety changes.
-    Whoever the owner gave no role (an account made later) is a trainee, and so is a person Kelvin can't name (its
-    approval page as an MCP server, where nobody signs in). A role is kept with the account it was given to
+    Whoever the owner gave no role (an account made later) is a trainee, and so is a person Kelvin can't name (nobody
+    signed in on the MCP approval page, where a person signs in to answer by their own role: ApprovalServer). A role is kept with the account it was given to
     (Accounts.ident): it goes when that account is taken off this computer, and a later account with the same name
     never has it; the roles stay on until the owner takes them away. The PIN must be set for roles, and stays while
     they are on. Not a wall: whoever can edit this computer's files can delete roles.json, and the lab's record shows
@@ -617,15 +664,17 @@ class LabRoles:
             raise PermissionError("%s has no password on this computer, so Kelvin can't tell it is them: they set "
                                   "one in Settings, Account (or the owner gives the PIN)" % account["name"])
         if not accounts.matches(account["name"], str(password or "")):
-            self._wrong_try()
-            raise PermissionError("that is not %s's password" % account["name"])
+            left = self._wrong_try()
+            raise PermissionError("that is not %s's password (%s)" % (account["name"], tries_left(left, self.LOCKED_S)))
         with self._lock:
             self._wrong.clear()
         return {"account": account["name"], "role": role}
 
-    def _wrong_try(self) -> None:
+    def _wrong_try(self) -> int:
+        """A wrong password or name counted; the tries left before the lock."""
         with self._lock:
             self._wrong.append(time.monotonic())
+            return self.TRIES - len(self._wrong)
 
     # ------------------------------------------------------------------ where the owner hears of safety changes
 

@@ -874,6 +874,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         return {"accounts_on": True, "accounts": listed,
                 "user": {"name": user.get("display") or user["name"], "password": bool(user.get("hash")),
                          "email": user.get("email"), "central": bool(user.get("email"))} if user else None,
+                # the person's role in the lab and what it lets them do (Settings → Account; Jordan F015, Q005)
+                "role": runtime.role_view() if user else None,
                 "suggest": "" if listed else suggested_name(),
                 "busy": busy, "busy_user": runtime.user if busy else None,
                 "legacy": not listed and has_legacy(home) and not accounts.legacy_taken(),
@@ -4323,7 +4325,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                                   str(body.get("reason") or ""))
         except PermissionError as e:   # a trainee's yes, not confirmed (accounts.LabRoles.vouch)
             return JSONResponse({"error": str(e), "approver": True, "approvers": runtime.roles.approvers(),
-                                 "pin_set": bool(runtime.owner and runtime.owner.is_set)}, status_code=403)
+                                 "pin_set": bool(runtime.owner and runtime.owner.is_set),
+                                 "owner": runtime.owner_said()}, status_code=403)   # its Ask, as the PIN prompt's
         return JSONResponse({"ok": ok}, status_code=200 if ok else 409)
 
     state_now: Dict[str, Any] = {"task": None, "loop": None, "last": None}

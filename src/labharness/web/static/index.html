@@ -531,6 +531,8 @@
     </div>
     <footer class="ed-foot">
       <ul id="ed-problems" class="ed-problems"></ul>
+      <!-- before Run: whether it asks a person's yes, and who confirms a trainee's (runtime.run_asks_said: Jordan Q013) -->
+      <p id="ed-asks" class="hint ed-asks" hidden></p>
       <div class="ed-state"><span id="ed-status" class="ed-status" role="status"></span><span id="ed-msg" class="ed-msg" role="status"></span></div>
       <div class="ed-actions">
         <button id="ed-queue" class="btn small primary" type="button" title="Last in the sequence">Add to sequence</button>
@@ -707,6 +709,8 @@
           </div>
           <div id="account-field" class="field" hidden>
             <div class="field-row"><span class="field-label">Your account</span><span id="account-status" class="hint"></span></div>
+            <!-- your role in the lab and what it lets you do (runtime.role_view): it was only under Lab roles -->
+            <div id="account-role" class="hint" hidden></div>
             <span id="account-hint" class="hint"></span>
             <div class="key-row pw-row"><input id="pw-old" type="password" autocomplete="current-password" placeholder="Current password" enterkeyhint="next"><input id="pw-new" type="password" autocomplete="new-password" placeholder="New password (empty: none)"><button id="pw-change" class="btn small" type="button">Change</button></div>
             <div class="chatgpt-row"><a id="account-hub-link" class="link soft" target="_blank" rel="noopener noreferrer" hidden>Your account on the Kelvin hub</a><span id="account-hub-text" class="hint"></span><button id="account-hub-edit" class="link soft" type="button">change</button></div>

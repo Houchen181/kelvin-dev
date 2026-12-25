@@ -283,15 +283,15 @@ def test_every_refusal_that_needs_the_owner_names_them(tmp_path):
         "Lab → Set up…, with the lab owner's PIN (ask Prof. Adeyemi, the lab's owner))" in r.message, r.message
     rt.hands_on("human (portal)")
     r = rt.gate.set("smu", "V", 0.5)
-    assert not r.ok and "Wei Zhang, who locked it, unlocks it in the Lab panel; anyone else needs the lab owner's " \
-        "PIN (ask Prof. Adeyemi, the lab's owner)" in r.message
+    assert not r.ok and "Wei Zhang, who locked it, unlocks it with Unlock… under the portal's top bar; anyone else " \
+        "needs the lab owner's PIN (ask Prof. Adeyemi, the lab's owner)" in r.message   # 0.3.64: where it is (F007)
     assert "every drive stays at safe" not in r.message and "nothing moves away from safe until" in r.message
     with pytest.raises(PermissionError, match="ask Prof. Adeyemi, the lab's owner, to type it here. Without it, a "
                                               "plan or the queue asks once"):
         rt.set_approval_mode("auto", "human (portal)")
     status = rt.lab_status()
     assert "HANDS ON THE SAMPLE: Wei Zhang (portal) has hands on the sample" in status
-    assert "until Wei Zhang, who locked it, unlocks it in the Lab panel" in status
+    assert "until Wei Zhang, who locked it, unlocks it with Unlock… under the portal's top bar" in status
 
 
 def test_a_trainee_refusal_names_the_operators_and_the_owner(tmp_path):
@@ -338,8 +338,8 @@ def test_a_lock_from_before_a_restart_says_only_the_pin_unlocks_it(tmp_path):
     rt.hands_on("human (portal)", page="tab-a")
     rt.session = "after a restart"   # the lock is kept (keep_hands), the session is the new run's
     said = rt.unlock_said()
-    assert said.startswith("the lab owner's PIN unlocks it in the Lab panel (ask the lab owner): it was locked "
-                           "before Kelvin restarted") and "whoever locked it" not in said
+    assert said.startswith("the lab owner's PIN unlocks it with Unlock… under the portal's top bar (ask the lab "
+                           "owner): it was locked before Kelvin restarted") and "whoever locked it" not in said
     assert "it was locked before Kelvin restarted" in rt.lab_status()
     with pytest.raises(PermissionError) as e:
         rt.hands_off("human (portal)", page="tab-a")
@@ -374,8 +374,8 @@ def test_jordan_locks_and_unlocks_hands_on_the_sample_himself(tmp_path):
     with client:
         assert client.post("/api/owner-pin", json={"pin": "2468"}, headers=h).json() == {"set": True}
         state = client.get("/api/state", headers=h).json()
-        assert state["hands_confirm"] and state["hands_rule"].startswith("whoever locks it unlocks it in the Lab panel;"
-                                                                         " anyone else needs the lab owner's PIN")
+        assert state["hands_confirm"] and state["hands_rule"].startswith(
+            "whoever locks it unlocks it with Unlock… under the portal's top bar; anyone else needs the lab owner's PIN")
         assert client.post("/api/hands", json={"on": True}, headers=h).status_code == 200
         assert "session" not in client.get("/api/state", headers=h).json()["hands_on"]
         r = client.post("/api/hands", json={"on": False}, headers=h)          # the one who locked it: no PIN
@@ -715,7 +715,7 @@ def test_every_pin_refusal_names_the_owner_on_every_route(tmp_path):
                                               r"the lab's owner: their name and password"):
         rt.vouched(None, None)
     with pytest.raises(PermissionError, match=r"that is not the lab owner's PIN \(Prof\. Adeyemi, the lab's owner, "
-                                              r"has it\)"):
+                                              r"has it; 4 more wrong tries lock it for 5 minutes\)"):   # Q066
         rt.vouched(None, "1111")
     with pytest.raises(PermissionError, match=r"this needs the lab owner's PIN: ask Prof\. Adeyemi, the lab's owner, "
                                               r"to type it here"):

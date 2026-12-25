@@ -21,8 +21,11 @@ def test_the_pin_is_optional_kept_hashed_and_locks_after_wrong_tries(tmp_path, m
     assert pin.check(None) == "this needs the lab owner's PIN" and pin.check("2468") is None
     with pytest.raises(ValueError, match="needs the lab owner's PIN"):
         pin.set("1357")                                                # changing it takes the PIN
-    for _ in range(OwnerPin.TRIES):
-        assert pin.check("0000") == "that is not the lab owner's PIN"
+    for n in range(OwnerPin.TRIES):   # with the tries left before the lock (Adeyemi, Q066)
+        left = OwnerPin.TRIES - n - 1
+        assert pin.check("0000") == "that is not the lab owner's PIN (%s)" % (
+            "%d more wrong tr%s it for 5 minutes" % (left, "y locks" if left == 1 else "ies lock") if left
+            else "too many wrong tries: it is locked for 5 minutes now")
     assert pin.check("2468").startswith("too many wrong PINs")        # locked for a while, even the right one
     monkeypatch.setattr(OwnerPin, "LOCKED_S", 0.0)
     assert pin.check("2468") is None

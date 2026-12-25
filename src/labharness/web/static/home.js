@@ -217,6 +217,8 @@
     if (on.length) return { tone: "bad", words: on.length + (on.length === 1 ? " alarm: " : " alarms: ") + on[0].text };
     const pending = (s.pending || []).length;
     if (pending) return { tone: "warn", words: pending === 1 ? "Approval waiting" : pending + " approvals waiting", open: true };
+    // Hands on the sample: never "Ready" under the lock, nothing moving away from safe until it is unlocked (Jordan, F013)
+    if (s.hands_on) return { tone: "warn", words: "Locked: Hands on the sample" };
     const n = sequence(s);
     if (n.q.state === "running" || n.q.state === "pausing") {   // any pause waiting for the running block: amber
       const it = n.item || (n.next >= 0 ? n.items[n.next] : null), run = n.q.state === "running";
