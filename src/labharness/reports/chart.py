@@ -48,6 +48,8 @@ class Chart:
     y_key: str = ""            # the y axis's quantity where the title names something else (a kept fit: R_xx)
     reading: str = ""          # the column it draws (lockin.X under R_xx): what the run's result orders it by
     x_log: bool = False        # x on a log axis (a resonator's Qi against photon number: fieldtables), x > 0 only
+    y_log: bool = False        # y on a log axis (log_axes: values over decades), drawn as |y| where y_abs
+    y_abs: bool = False        # y drawn as its magnitude: a current through zero, on a log axis (log |I|)
 
 
 def y_title(chart: Chart, unit: str) -> str:
@@ -221,21 +223,100 @@ def clipped(text: str, width: float, measure: Callable[[str], float]) -> str:
 Drawn = List[Tuple[Series, List[Optional[Point]]]]
 
 
+def _cv(v: Sequence[float]) -> float:
+    m = sum(v) / len(v)
+    return math.sqrt(sum((a - m) ** 2 for a in v) / len(v)) / abs(m) if m else math.inf
+
+
+def _log_spaced(xs: Sequence[float]) -> bool:
+    """Swept in equal ratios over two decades or more (10 Hz to 1 kHz in 21 steps), not in equal steps."""
+    u = sorted(set(xs))
+    if len(u) < 4 or u[0] <= 0 or u[-1] / u[0] < 100:
+        return False
+    lin = [b - a for a, b in zip(u, u[1:])]
+    lg = [math.log10(b / a) for a, b in zip(u, u[1:])]
+    return _cv(lg) < 0.5 * _cv(lin)
+
+
+def _spans_decades(ys: Sequence[float], n: float = 3.0) -> bool:
+    """Its bulk (10th to 90th percentile of |y|) spans n decades or more: a point at a zero crossing is no reason."""
+    a = sorted(abs(y) for y in ys if y)
+    if len(a) < 4 or len(a) < 0.8 * len(ys):
+        return False
+    lo, hi = a[len(a) // 10], a[min(len(a) - 1, (9 * len(a)) // 10)]
+    return lo > 0 and math.log10(hi / lo) >= n
+
+
+def _current(unit: str) -> bool:
+    return bool(re.fullmatch(r"[fpnµμmk]?A", (unit or "").strip()))
+
+
+def log_axes(chart: Chart) -> Chart:
+    """The one rule every report chart is drawn by (PDF, PowerPoint, ELN): x on a log axis where it was swept in equal
+    ratios over two decades or more (a 10 Hz to 1 kHz sweep, Jordan), y where its values span three decades or more,
+    all of one sign, or a current through zero as |I| (Ravi). A chart that says so already (x_log) stays so; a heat
+    map, a chart in dB or a guide's line keeps its axes."""
+    if getattr(chart, "z", None):
+        return chart
+    pts = [(x, y, s.fit) for s in chart.series if not s.guide for x, y in zip(s.xs, s.ys) if _finite(x) and _finite(y)]
+    xs = [x for x, _, _ in pts]
+    ys = [y for _, y, fit in pts if not fit]
+    x_log = chart.x_log or (bool(xs) and not chart.x_unit.startswith("dB") and _log_spaced(xs))
+    y_log, y_abs = chart.y_log, chart.y_abs
+    if not y_log and ys and not chart.y_unit.startswith("dB") and _spans_decades(ys):
+        if all(y > 0 for y in ys):
+            y_log = True
+        elif _current(chart.y_unit) or all(y < 0 for y in ys):
+            y_log = y_abs = True
+    if (x_log, y_log, y_abs) == (chart.x_log, chart.y_log, chart.y_abs):
+        return chart
+    return replace(chart, x_log=x_log, y_log=y_log, y_abs=y_abs)
+
+
+def y_quantity(chart: Chart, name: str) -> str:
+    """The y axis's quantity as drawn: |I| where its magnitude is."""
+    return "|%s|" % name if chart.y_abs and name else name
+
+
 def log_x(chart: Chart, data: Drawn) -> Drawn:
-    """A log-x chart's points at log10 x (x <= 0 left out), as every writer draws them (layout, the PDF's plot)."""
-    if not chart.x_log:
+    """A log chart's points at log10 x and log10 y (|y| where y_abs; x or y <= 0 left out), as every writer draws them
+    (layout, the PDF's plot)."""
+    if not chart.x_log and not chart.y_log:
         return data
-    return [(s, [(math.log10(p[0]), p[1]) if p and p[0] > 0 else None for p in pts]) for s, pts in data]
+
+    def one(p: Optional[Point]) -> Optional[Point]:
+        if not p:
+            return None
+        x, y = p
+        if chart.x_log:
+            if x <= 0:
+                return None
+            x = math.log10(x)
+        if chart.y_log:
+            y = abs(y) if chart.y_abs else y
+            if y <= 0:
+                return None
+            y = math.log10(y)
+        return x, y
+    return [(s, [one(p) for p in pts]) for s, pts in data]
+
+
+def _decade(k: float) -> str:
+    return "%g" % 10 ** k if -3 <= k <= 4 else "1e%d" % k
 
 
 def decades(x_lo: float, x_hi: float) -> Tuple[List[float], float, float, List[str]]:
-    """A log axis's ticks at the decades (in log10 x), its range widened to them, and their labels."""
+    """A log axis's ticks at the decades (in log10 x), its range widened to them, and their labels (1e-9 past 10⁴
+    or under 10⁻³); every other decade where there are more than eight."""
     xt = [float(k) for k in range(math.floor(x_lo), math.ceil(x_hi) + 1)]
-    return xt, min(x_lo, xt[0]), max(x_hi, xt[-1]), ["%g" % 10 ** k for k in xt]
+    if len(xt) > 9:
+        xt = [k for k in xt if (k - xt[0]) % 2 == 0] + ([xt[-1] + 1] if (xt[-1] - xt[0]) % 2 else [])
+    return xt, min(x_lo, xt[0]), max(x_hi, xt[-1]), [_decade(k) for k in xt]
 
 
 def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], float], font: float = 8.0) -> Geometry:
     """Place everything inside a w x h frame whose top-left corner is (0, 0)."""
+    chart = log_axes(chart)
     data = log_x(chart, [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)])
                           for s in chart.series])
     xs = [p[0] for _, pts in data for p in pts if p]
@@ -253,6 +334,9 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
     x_labels = tick_labels(xt, x_factor) if len(xt) > 1 else ["%g" % (v / x_factor) for v in xt]
     if chart.x_log:
         xt, x_lo, x_hi, x_labels = decades(x_lo, x_hi)
+    if chart.y_log:
+        yt, _, _, y_labels = decades(min(ys), max(ys))
+        y_shown = chart.y_unit
 
     multi = len([s for s in chart.series if not s.fit and not s.guide]) > 1
     colors = []
@@ -269,7 +353,8 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             k += 1
 
     # the y axis's words at the top, the x axis's under it: one too long for the plot reads "y (unit)", in full under it
-    quantity = "%s: %s" % (chart.title, chart.y_key) if chart.y_key and chart.y_key != chart.title else chart.title
+    quantity = y_quantity(chart, "%s: %s" % (chart.title, chart.y_key) if chart.y_key and chart.y_key != chart.title
+                          else chart.title)
     x_caption, title, note = axis_names((chart.x_key, x_shown), (quantity, y_shown), w * 0.9, w,
                                         lambda t: measure(t, font * 1.15))
     top = font * 1.8
