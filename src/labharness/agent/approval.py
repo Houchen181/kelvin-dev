@@ -283,7 +283,8 @@ class WebApprover(Approver):
             self._seq += 1
             now = time.time()
             entry = {"id": "r%d-%s" % (self._seq, self._run), "title": request.title, "items": list(request.items),
-                     "details": list(getattr(request, "details", None) or []), "created": now, "expires": now + self.timeout, "answer": None, "by": None,
+                     "details": list(getattr(request, "details", None) or []), "created": now,
+                     "expires": now + self.timeout, "answer": None, "by": None,
                      "thread": threading.get_ident(), "where": where, "lessons": lessons,
                      "figures": list(getattr(request, "figures", None) or []),   # a generator's timing, drawn
                      "fixes": list(getattr(request, "fixes", None) or []),   # what a person can fix from it
@@ -362,7 +363,8 @@ class WebApprover(Approver):
             self._seq += 1
             now = time.time()
             entry = {"id": "a%d-%s" % (self._seq, self._run), "title": request.title, "items": list(request.items),
-                     "details": list(getattr(request, "details", None) or []), "created": now, "decided": now, "answer": True, "by": "auto mode", "reasons": list(reasons),
+                     "details": list(getattr(request, "details", None) or []), "created": now, "decided": now,
+                     "answer": True, "by": "auto mode", "reasons": list(reasons),
                      "unshared": unshared}
             self._history.appendleft(entry)
         public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "details": entry["details"],
