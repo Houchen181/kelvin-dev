@@ -45,6 +45,11 @@ MODEL_ONLY = re.compile(r"doesn't follow its shape|deviates from a straight line
 # past every point ("so its depth and contrast rest on the shape assumed past the window": analysis) leaves its centre,
 # which the run's own analysis still heads with (Erik's saturated dip headed nothing once 0.3.64 said so)
 ONLY_THESE = re.compile(r"so its ([\w ,]+?) rest on the shape assumed past the window")
+# a peak whose flank runs off the sweep's end (analysis._off_edge) questions what rests on its shape past the end, never
+# what a map measured at one of its points (maps.peak_results: its peak inside the sweep, where it is, the change from
+# zero field there): Sofia's map headed its summary once both of 0.3.64's streams spoke of it
+OFF_EDGE = re.compile(r"the (peak|dip) runs off the sweep's (upper|lower) end")
+MEASURED_AT = re.compile(r"(peak|dip)( at \S+)?$|change from zero field at ")
 CONTRADICTS = 3.0   # combined errors apart: a kept fit's number the run's own analysis contradicts (_disputed)
 CONDITIONS = ("K", "T")   # a temperature, a field: where the sample was, whatever instrument the plan drove
 STOPPED = "run stopped after"   # the analysis' issue of a stopped run (analysis.py): the result says it, as preliminary
@@ -357,7 +362,10 @@ def _first(text: str) -> str:
 
 def _questions(issue: str, name: str) -> bool:
     """Whether an issue may question a result of this name: one that names the numbers it questions (ONLY_THESE),
-    those alone (a width is its FWHM too); any other, every one."""
+    those alone (a width is its FWHM too); a flank off the sweep's end, all but a map's values at its points
+    (OFF_EDGE); any other, every one."""
+    if OFF_EDGE.search(issue) and MEASURED_AT.match(name):
+        return False
     m = ONLY_THESE.search(issue)
     if not m:
         return True

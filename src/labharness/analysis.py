@@ -4663,13 +4663,16 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     if primary is not None:
         primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
     if primary is not None and primary["kind"] in ("peak", "dip") and not primary.get("group") and \
-            (primary.get("fit") or {}).get("model") in PEAKS and primary.get("x") in {a["key"] for a in real_axes} \
-            and (recipe.name in ("cw_odmr", "pulsed_odmr") or protocol in ("cw", "pulsed_odmr")):
-        # one ODMR line that two lines tell better, its centre between them: never a Rabi there (_next_step)
+            ((primary.get("fit") or {}).get("model") in PEAKS or primary.get("flat_bottomed")) and \
+            primary.get("x") in {a["key"] for a in real_axes} and \
+            (recipe.name in ("cw_odmr", "pulsed_odmr") or protocol in ("cw", "pulsed_odmr")):
+        # one ODMR line that two lines tell better, its centre between them: never a Rabi there (_next_step); one
+        # claims.vet withdrew as flat-bottomed too (two overlapping lines beat it: Erik's cw_odmr_fine, W020, W021)
         pair = pair_hidden([r.get(primary["x"]) for r in rows], [r.get(primary["y"]) for r in rows])
         if pair:
             primary["pair"] = pair
             unit_x = next((a.get("unit", "") for a in real_axes if a["key"] == primary["x"]), "")
+            primary["pair_unit"] = unit_x   # (a line claims.vet withdrew keeps no centre to give _next_step its unit)
             issues.append("%s: two lines, at %s and %s, fit better than one, whose centre lies between them" % (
                 primary.get("name") or primary["y"], si(pair[0], unit_x), si(pair[2], unit_x)))
     # how far each swept axis went, for advice that would take it further (lab_edges: how far the lab lets it), in
@@ -5302,7 +5305,9 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     own = primary.get("unfollowed")
     if own and not primary.get("group") and not any("stopped after" in i for i in issues):
         return own
-    if primary.get("misfit_next") and not primary.get("group"):   # a model claims.vet withdrew: what would tell it
+    # a model claims.vet withdrew: what would tell it; an ODMR line's two hidden lines (pair) say the same and where
+    # they are, the Rabi on one of them, never between (Erik's cw_odmr_fine, W021: the merge of w65's two streams)
+    if primary.get("misfit_next") and not primary.get("group") and not primary.get("pair"):
         return primary["misfit_next"]
     for flag in primary["flags"]:
         if " runs off the sweep's " in flag and "; widen " in flag:   # the setting to widen and which way
@@ -5498,7 +5503,8 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
             if pair:   # one line with two hidden in it: its centre lies between them (Erik's cw_odmr_fine, W021)
                 return "Two lines (%s and %s) fit these points better than one, its centre between them: lower " \
                        "mw.power and step finer to resolve them, then run the Rabi on one line, never between them.%s" \
-                       % (_fmt_pm(pair[0], pair[1], unit), _fmt_pm(pair[2], pair[3], unit), wider)
+                       % (_fmt_pm(pair[0], pair[1], unit or primary.get("pair_unit", "")),
+                          _fmt_pm(pair[2], pair[3], unit or primary.get("pair_unit", "")), wider)
             leaves = primary.get("noise") if _number(primary.get("noise")) else None
             if leaves and _number(primary.get("scatter")) and primary["scatter"] > 0 and \
                     leaves > 1.5 * primary["scatter"]:   # one line that leaves structure may sit between two

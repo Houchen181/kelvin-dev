@@ -614,6 +614,7 @@ def _line(out: Dict[str, Any], claim: Dict[str, Any], x: Any, y: Any, sigma: flo
             else "broadened"),
              "a %s doesn't describe the shape (two lines beat it by ΔAICc = %.0f): its centre, width and depth are "
              "no result" % (claim["model"].capitalize(), one - two), out["kind"], nxt)
+        out["flat_bottomed"] = claim["model"]   # (an ODMR line's two hidden lines are told from it: analyze_run)
         _model_free(out, x, y, sigma, y_unit)
         return
     check = goodness(y, claim["y"], k, sigma)
