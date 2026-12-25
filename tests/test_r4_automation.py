@@ -171,7 +171,7 @@ from kelvin import lab
 {settings}
 
 def main():
-    up = [{top} * k / 4 for k in range(5)]
+    up = sorted({top} * k / 4 for k in range(5))   # (a plain comprehension is read since 0.3.64: test_r7_scripts)
     for v in up:
         lab.set("smu.V", v)
     lab.set("smu.V", 0)

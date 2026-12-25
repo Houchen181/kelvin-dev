@@ -1951,6 +1951,27 @@ def _guard(link, pairing, ipc=None, note=False):
         mine = tuple(os.path.normcase(os.path.abspath(d)) for d in mine if d)
     else:
         mine = ()
+    try:   # Python's own ctypes package, found without importing it
+        import importlib.util
+        spec = importlib.util.find_spec("ctypes")
+        ctypes_dir = os.path.normcase(os.path.dirname(os.path.abspath(spec.origin))) if spec and spec.origin else None
+    except Exception:
+        ctypes_dir = None
+
+    def by_ctypes(_getframe=sys._getframe, _norm=os.path.normcase, _dir=os.path.dirname, _abs=os.path.abspath,
+                  _ctypes=ctypes_dir):
+        """Is a native library loaded by Python's ctypes package itself as it is imported (windll.kernel32 on
+        Windows), not by anything the script asked for? Importing numpy was recorded as loading kernel32 past the gate
+        (a review of w64's records). Only the module being imported when it loads counts, and only if it is ctypes'
+        own file: a script in a folder named ctypes loaded winmm unrecorded (a review of 0.3.64)."""
+        if _ctypes is None:
+            return False
+        f = _getframe(1)
+        while f is not None:
+            if f.f_code.co_name == "<module>":
+                return _norm(_dir(_abs(f.f_code.co_filename))) == _ctypes
+            f = f.f_back
+        return False
 
     def tell(how, what, _link=link, _noted=noted, _busy=busy):
         key = (how, what)
@@ -1992,11 +2013,12 @@ def _guard(link, pairing, ipc=None, note=False):
              _kelvin=kelvin, _flags=write_flags, _isinstance=isinstance, _len=len, _int=int, _str=str,
              _tuple=tuple, _any=any, _getattr=getattr, _starts=_STARTS, _argv=_argv, _carry=_carry,
              _bare_python=_bare_python, _environ=os.environ, _ours=ours, _here=here, _OWN_ENV=_OWN_ENV,
-             _note=note, _tell=tell, _outside=outside):
+             _note=note, _tell=tell, _outside=outside, _by_ctypes=by_ctypes):
         if _getattr(_busy, "on", False):
             return
         if _note and event == "ctypes.dlopen":   # native code, by its library's name
-            _tell("native", _str(args[0]) if args and args[0] is not None else "the process itself")
+            if not _by_ctypes():
+                _tell("native", _str(args[0]) if args and args[0] is not None else "the process itself")
             return
         if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
             address = args[1] if _len(args) > 1 else None

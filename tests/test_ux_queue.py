@@ -326,14 +326,19 @@ def test_a_range_the_agent_gave_is_shown_beside_what_kelvins_read_found(lab, fol
     '0 … 500 mV'. Both are said, and that more asks again; the grant is still the range given."""
     write(folder, "leak.py", LEAK)
     text, grants = card(lab, folder, "leak.py", drives={"smu.V": [0, 0.5]})
-    assert "smu.V: now 0 V, the script uses 0 … 500 mV, as asked (drives); Kelvin's read of its code found " \
-           "0 … 9 V, and more asks again" in text, text
+    # (0.3.64: the literal outside the range named, W062)
+    assert "smu.V: now 0 V, the script uses 0 … 500 mV, as asked (drives); its code also sets 9 V, outside it: " \
+           "each asks again as it is sent" in text, text
     assert grants["smu.V"].hi == 0.5
-    write(folder, "open.py", OPEN)
+    write(folder, "open.py", OPEN)   # its comprehension is read now (0.3.64, W059): within the range asked
     text, _ = card(lab, folder, "open.py", drives={"smu.V": [0, 3]})
-    assert "the script uses 0 … 3 V, as asked (drives); Kelvin's read of its code can't tell its values" in text, text
+    assert "the script uses 0 … 3 V, as asked (drives); ramp" in text, text
+    write(folder, "open.py", OPEN.replace("VMAX * i / 4", "VMAX * i / 4 + lab.get('smu.I')"))   # worked out as it runs
+    text, _ = card(lab, folder, "open.py", drives={"smu.V": [0, 3]})
+    assert "the script uses 0 … 3 V, as asked (drives); what its code works out as it runs asks again beyond it" \
+        in text, text
     text, _ = card(lab, folder, "leak.py", drives={"smu.V": [0, 10]})   # what the read found is within it: no more
-    assert "the script uses 0 … 10 V; ramp" in text, text
+    assert "the script uses 0 … 10 V, as asked (drives); ramp" in text, text   # (whose range it is: 0.3.64)
 
 
 def test_a_value_beyond_a_drives_limits_is_flagged_on_the_card(lab, folder):

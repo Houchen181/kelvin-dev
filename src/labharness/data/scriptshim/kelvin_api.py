@@ -8,9 +8,13 @@ lab's own names for its instruments and their parameters (labharness/experiment.
     x = lab.get("lockin.X")
     lab.do("stage.home")             # one of the card's named actions
     lab.raw("smu", "SYST:BEEP")      # a command no parameter of the card covers
+    lab.address("smu")               # its address, for a plain pyvisa script: open_resource(lab.address("smu"))
 
 A refusal ends the run with KelvinRefused, as a refused command does; an instrument that didn't answer raises
 KelvinInstrumentError. Standard library only, Python 3.6 or later."""
+
+import json as _json
+import os as _os
 
 _shim = None   # kelvin_shim, once attached
 KelvinRefused = RuntimeError          # the shim's own, once attached
@@ -124,6 +128,22 @@ class _Lab(object):
     def raw(self, instrument, command):
         """A command no parameter of the card covers, to the instrument by its lab name: a query's reply, or None."""
         return _ask("raw", instrument=str(instrument), command=str(command)).get("reply")
+
+    def address(self, name):
+        """A lab instrument's address, by its lab name, for a plain pyvisa or pyserial script:
+        pyvisa.ResourceManager().open_resource(lab.address("smu")) opens it through Kelvin's stand-in."""
+        found = self.instruments()
+        if str(name) not in found:
+            raise KeyError("lab.address: this lab has no instrument %r (it has: %s)"
+                           % (str(name), ", ".join(sorted(found)) or "none"))
+        return found[str(name)]
+
+    def instruments(self):
+        """The lab's instruments by name, each with its address: {"smu": "GPIB0::24::INSTR", ...}."""
+        try:
+            return dict(_json.loads(_os.environ.get("KELVIN_ADDRESSES") or "{}"))
+        except ValueError:
+            return {}
 
     def __repr__(self):
         return "<the lab's instruments, through Kelvin's safety gate>"
