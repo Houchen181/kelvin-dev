@@ -120,6 +120,36 @@ def legs_of(rows: Sequence[Dict[str, Any]], meta: Dict[str, Any], read: str,
     return out
 
 
+def held_legs(rows: Sequence[Dict[str, Any]], meta: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Each set point of a plan that steps it and stabilizes at each value (meta's stabilized), from its points there:
+    {target, read, band (the plan's within), hold_s, settle (s to stable), settled, rms, drift (per min), offset, n,
+    span, began_t}. [] for any other run (Tom's tc_stability_10_15_18K: per-value settle, rms and drift by hand)."""
+    out: List[Dict[str, Any]] = []
+    for st in meta.get("stabilized") or []:
+        if not isinstance(st, dict) or not _num(st.get("value")) or not st.get("axis") or not st.get("read"):
+            continue
+        axis, read, v = st["axis"], st["read"], float(st["value"])
+        part = sorted((float(r["t"]), float(r[read])) for r in rows if _num(r.get("t")) and _num(r.get(read))
+                      and _num(r.get(axis)) and abs(float(r[axis]) - v) <= 1e-9 * max(1.0, abs(v))
+                      and float(r["t"]) >= float(st.get("t") or 0.0) - 1e-6)
+        g: Dict[str, Any] = {"target": v, "read": read, "band": st.get("within") if _num(st.get("within")) else None,
+                             "hold_s": st.get("hold_s"), "settle": st.get("after_s") if _num(st.get("after_s"))
+                             else None, "settled": bool(st.get("settled")), "n": len(part), "rms": None,
+                             "drift": None, "offset": None, "span": None, "tau": None, "stalled": None,
+                             "overshoot": None, "began_t": part[0][0] if part else st.get("t")}
+        if len(part) >= 3:
+            n = len(part)
+            mt = sum(t for t, _ in part) / n
+            my = sum(y for _, y in part) / n
+            stt = sum((t - mt) ** 2 for t, _ in part)
+            g.update(rms=math.sqrt(sum((y - my) ** 2 for _, y in part) / n), offset=my - v,
+                     span=part[-1][0] - part[0][0],
+                     drift=sum((t - mt) * (y - my) for t, y in part) / stt * 60.0 if stt else 0.0)
+        if g["began_t"] is not None:
+            out.append(g)
+    return out
+
+
 def read_back(axes: Sequence[Dict[str, Any]], measures: Sequence[Dict[str, Any]],
               meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The column that reads the stepped set point back: a ramp's axis (tc.T_sample), else the first measure."""
@@ -138,13 +168,18 @@ def results(legs: Sequence[Dict[str, Any]], unit: str) -> List[Dict[str, Any]]:
     """The legs' numbers as analysis results, one set per leg ('tau (to 10 K)')."""
     out: List[Dict[str, Any]] = []
     for g in legs:
-        to = " (to %s)" % _si(g["target"], unit)
+        to = " (%s %s)" % ("at" if "read" in g else "to", _si(g["target"], unit))
 
         def res(name: str, v: Optional[float], u: str) -> None:
             if _num(v):
                 out.append({"name": name + to, "value": _si(v, u), "num": float(v), "err": None, "unit": u})
         res("tau", g.get("tau"), "s")
-        res("settle into ±%s" % _si(g.get("band"), unit), g.get("settle"), "s")
+        if "read" in g:   # stabilized at a value: the time it took to hold within the plan's band
+            res("stable within %s" % _si(g.get("band"), unit) if _num(g.get("band")) else "stable", g.get("settle")
+                if g.get("settled") else None, "s")
+            res("offset", g.get("offset"), unit)
+        else:
+            res("settle into ±%s" % _si(g.get("band"), unit), g.get("settle"), "s")
         if g.get("stalled") is None:
             res("overshoot", g.get("overshoot"), unit)
         res("rms settled", g.get("rms"), unit)
@@ -157,6 +192,14 @@ def sentence(legs: Sequence[Dict[str, Any]], key: str, unit: str) -> str:
     rms 1.2 mK and drift 0.1 mK/min once settled'."""
     parts = []
     for g in legs:
+        if "read" in g:   # stabilized at a value (held_legs)
+            band = " within %s" % _si(g["band"], unit) if _num(g.get("band")) else ""
+            got = ("stable%s after %s" % (band, _si(g["settle"], "s")) if g.get("settled") and _num(g.get("settle"))
+                   else "never stable%s, measured anyway" % band)
+            calm = "; then rms %s, drift %s over %s" % (_si(g["rms"], unit), _si(g["drift"], unit + "/min"),
+                                                         _si(g["span"], "s")) if g.get("rms") is not None else ""
+            parts.append("at %s: %s%s" % (_si(g["target"], unit), got, calm))
+            continue
         if _num(g.get("stalled")):   # a step it never made: no tau, no settling
             parts.append("to %s: stalled at %s, never inside ±%s, so no tau" % (
                 _si(g["target"], unit), _si(g["stalled"], unit), _si(g.get("band"), unit)))
@@ -169,6 +212,8 @@ def sentence(legs: Sequence[Dict[str, Any]], key: str, unit: str) -> str:
                 else "no overshoot beyond the noise")
         parts.append("to %s: tau %s, %s, %s%s" % (_si(g["target"], unit), _si(g.get("tau"), "s"), settle, over,
                                                   calm))
+    if parts and all("read" in g for g in legs):
+        return "%s at each set point: %s." % (key, "; ".join(parts))
     return "Step response of %s: %s." % (key, "; ".join(parts)) if parts else ""
 
 
@@ -178,10 +223,11 @@ def into(analysis: Dict[str, Any], rows: Sequence[Dict[str, Any]], axes: Sequenc
     first among its series and its assessment. A plan that measured the read-back was never 'no measure'."""
     meta = meta or {}
     col = read_back(axes, measures, meta)
-    if col is None:
-        return analysis
-    legs = legs_of(rows, meta, col["key"])
-    if not legs:
+    legs = legs_of(rows, meta, col["key"]) if col is not None else []
+    if not legs:   # a plan that stabilizes at each set point: per value, its settle, rms and drift (Tom)
+        legs = held_legs(rows, meta)
+        col = next((m for m in measures if legs and m.get("key") == legs[0]["read"]), None)
+    if not legs or col is None:
         return analysis
     unit = col.get("unit", "")
     series = {"x": "t", "y": col["key"], "kind": "step response", "results": results(legs, unit), "flags": [],
@@ -191,7 +237,7 @@ def into(analysis: Dict[str, Any], rows: Sequence[Dict[str, Any]], axes: Sequenc
     analysis["issues"] = [i for i in analysis.get("issues") or [] if i != gone]
     said = str(analysis.get("assessment") or "").replace("Nothing was measured: the plan has no measure.", "").strip()
     analysis["assessment"] = (series["summary"] + " " + said).strip()
-    if str(analysis.get("next") or "").startswith("Record at least one measured quantity"):
+    if str(analysis.get("next") or "").startswith(("Record at least one measured quantity", "Measure a quantity of")):
         analysis["next"] = "step_response gives the legs in another band (band, in %s)." % (unit or "its unit")
     return analysis
 
@@ -227,9 +273,13 @@ def of_run(folder: Path, band: Optional[float] = None) -> Tuple[List[Dict[str, A
     rec = rundata.load(Path(folder))
     cols = rec.columns or {}
     col = read_back(cols.get("axes") or [], cols.get("measures") or [], rec.meta or {})
+    legs = legs_of(rec.rows, rec.meta or {}, col["key"], band) if col is not None else []
+    if not legs:   # stabilized at each set point: its settle, rms and drift per value
+        legs = held_legs(rec.rows, rec.meta or {})
+        col = next((m for m in cols.get("measures") or [] if legs and m.get("key") == legs[0]["read"]), None)
     if col is None:
         return [], "", ""
-    return legs_of(rec.rows, rec.meta or {}, col["key"], band), col["key"], col.get("unit", "")
+    return legs, col["key"], col.get("unit", "")
 
 
 def measured_tau(runs_dir: Path, setting: str, near: Optional[float] = None) -> Optional[float]:
