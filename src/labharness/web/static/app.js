@@ -7452,23 +7452,38 @@
   const edShow = (v) => (v == null ? "" : v === true ? "on" : v === false ? "off" : String(v));
   const edList = (s) => String(s).split(",").map((t) => t.trim()).filter((t) => t !== "").map(edParse);
   const edNum = (v) => typeof v === "number" && isFinite(v);
-  // values typed with their unit or without, in one unit: their numbers and that unit ("1 V" and 0 → [1, 0], "V");
-  // null where one isn't a number or two units differ (plans.py converts those). Step stayed empty once "to" read
-  // "1 V", where a plain 2 gave it (Jordan, F273, Q019)
-  function edQty(...vs) {
-    let unit = "";
-    const nums = vs.map((v) => {
-      if (edNum(v)) return v;
-      const m = typeof v === "string" ? v.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*([^\d\s.+-][^\s]*)$/i) : null;
-      if (!m || (unit && unit !== m[2])) return null;
-      unit = m[2];
-      return Number(m[1]);
-    });
-    return nums.every((x) => x !== null && isFinite(x)) ? { nums, unit } : null;
+  // values typed with their unit or without, as numbers in one unit, as plans.py takes them (with_units): `unit`, the
+  // setting's own, where there is one (a plain number is in it), else the first unit written; "1 kHz" in Hz is 1000,
+  // "250 fs" beside "-2 ps" is 0.25. null where one isn't a number or its unit isn't of the same kind. The step of
+  // 10 to "1 kHz" in 25 points read "0.375 kHz", the 10 taken as kHz (Jordan, W004); "0 mV" to "1 V" read nothing
+  const ED_BASES = ["V", "A", "Hz", "W", "s", "Ω", "T", "K", "F", "H", "S", "m", "g", "J", "N", "Pa", "Wb", "eV", "mol",
+                    "G", "Oe", "rad", "deg", "bar", "Torr", "cps", "counts"];
+  const ED_PREFIX = { f: -15, p: -12, n: -9, "µ": -6, u: -6, "μ": -6, m: -3, k: 3, M: 6, G: 9, T: 12 };
+  function edSplitUnit(u) {   // [power of ten, the unit it prefixes] (mV → [-3, "V"]); null for one without prefixes
+    if (ED_BASES.includes(u)) return [0, u];
+    if (u.length > 1 && Object.prototype.hasOwnProperty.call(ED_PREFIX, u[0]) && ED_BASES.includes(u.slice(1))) return [ED_PREFIX[u[0]], u.slice(1)];
+    return u === "cm" ? [-2, "m"] : null;
   }
+  function edQtyIn(unit, vs) {
+    const parsed = vs.map((v) => {
+      if (edNum(v)) return { x: v, u: "" };
+      const m = typeof v === "string" ? v.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*([^\d\s.+-][^\s]*)$/i) : null;
+      return m ? { x: Number(m[1]), u: m[2] } : null;
+    });
+    if (parsed.some((p) => p === null || !isFinite(p.x))) return null;
+    const own = unit || (parsed.find((p) => p.u) || { u: "" }).u;
+    const nums = parsed.map((p) => {
+      if (!p.u || p.u === own) return p.x;
+      const a = edSplitUnit(p.u), b = edSplitUnit(own);
+      return a && b && a[1] === b[1] ? Number((p.x * Math.pow(10, a[0] - b[0])).toPrecision(12)) : null;
+    });
+    return nums.every((x) => x !== null) ? { nums, unit: own } : null;
+  }
+  const edQty = (...vs) => edQtyIn("", vs);
+  const edUnitOf = (loop) => (typeof ED !== "undefined" && ED.unitOf && loop && ED.unitOf.get(loop.key)) || "";
   // a range's points as plans.py counts them: from, from ± step, … and `to` itself
-  function rangeCount(a, b, step) {
-    const q = edQty(a, b, step);
+  function rangeCount(a, b, step, unit) {
+    const q = edQtyIn(unit || "", [a, b, step]);
     if (!q || q.nums[2] === 0) return null;
     [a, b, step] = q.nums;
     const n = Math.floor(Math.abs(b - a) / Math.abs(step) + 1e-9);
@@ -7476,15 +7491,19 @@
     const last = a + (b >= a ? 1 : -1) * Math.abs(step) * n;
     return n + 1 + (Math.abs(last - b) <= Math.max(1e-9 * Math.max(Math.abs(last), Math.abs(b)), 1e-12) ? 0 : 1);
   }
-  const rangeStep = (loop) => {   // in the unit "to" or "from" was typed in, where one was
-    const q = edQty(loop.from, loop.to);
+  // the step the plan takes, (to - from) / (points - 1), in the setting's unit; a log sweep's, the factor from one
+  // point to the next ("×1.21"), as it has no one step
+  const rangeStep = (loop) => {
+    const q = edQtyIn(edUnitOf(loop), [loop.from, loop.to]);
     if (!q || !Number.isInteger(loop.points) || loop.points < 2) return null;
-    const step = Number((Math.abs(q.nums[1] - q.nums[0]) / (loop.points - 1)).toPrecision(6));
+    const [a, b] = q.nums;
+    if (loop.log) return a > 0 && b > 0 ? "×" + Number(Math.pow(b / a, 1 / (loop.points - 1)).toPrecision(4)) : null;
+    const step = Number((Math.abs(b - a) / (loop.points - 1)).toPrecision(6));
     return q.unit ? step + " " + q.unit : step;
   };
   function loopCount(loop) {   // points along a loop, there and back counted; a ramp's: the check's estimate
     let n = null;
-    if (loop.mode === "range") n = loop.by === "points" ? (Number.isInteger(loop.points) ? loop.points : null) : rangeCount(loop.from, loop.to, loop.step);
+    if (loop.mode === "range") n = loop.by === "points" ? (Number.isInteger(loop.points) ? loop.points : null) : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop));
     else if (loop.mode === "values") n = (loop.values || []).length;
     else {
       const c = ED.check && ED.check.counts ? ED.check.counts[loop.key] : null;
@@ -7499,7 +7518,7 @@
     if (loop.mode === "values") return (loop.values || []).slice();
     if (loop.mode === "ramp") return (loop.legs || []).map((l) => l.to).filter((v) => v != null);
     const a = loop.from, b = loop.to, round = (x) => Number(x.toPrecision(10));
-    const n = loop.by === "points" ? loop.points : rangeCount(a, b, loop.step);
+    const n = loop.by === "points" ? loop.points : rangeCount(a, b, loop.step, edUnitOf(loop));
     if (!Number.isInteger(n) || n < 1 || n > 200 || !edNum(a) || !edNum(b)) return [];
     if (loop.by !== "points") {   // from, from ± step, … and `to` itself where the steps miss it
       const s = (b >= a ? 1 : -1) * Math.abs(loop.step);
@@ -7787,7 +7806,7 @@
     return [h("div", { class: "ed-chan ed-with" }, pick, x), h("div", { class: "ed-line ed-vals" }, ...vals)];
   }
   function withStep(loop, row) {   // a setting's step, moving from → to over its loop's points
-    const n = loop.mode === "values" ? (loop.values || []).length : loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step);
+    const n = loop.mode === "values" ? (loop.values || []).length : loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop));
     if (!row || !edNum(row.from) || !edNum(row.to) || !Number.isInteger(n) || n < 2) return "";
     return "step " + Number((Math.abs(row.to - row.from) / (n - 1)).toPrecision(4));
   }
@@ -7828,11 +7847,11 @@
     const to = edBox("to", loop.to, (v) => { loop.to = v; follow(); }, "", { class: "ed-in ed-short", "aria-label": name + ": to", "data-f": f + "-to" });
     const step = edBox("step", loop.by === "points" ? rangeStep(loop) : loop.step, (v) => { loop.step = v; loop.by = "step"; follow(); }, "",
       { class: "ed-in ed-short", "aria-label": name + ": step", "data-f": f + "-step", disabled: fixed.has("step") || !!loop.log, title: loop.log ? "A log sweep is given by its points" : null });
-    const pts = edBox("points", loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step), (v) => { loop.points = v; loop.by = "points"; follow(); }, "",
+    const pts = edBox("points", loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop)), (v) => { loop.points = v; loop.by = "points"; follow(); }, "",
       { class: "ed-in ed-short", inputmode: "numeric", "aria-label": name + ": points", "data-f": f + "-pts" });
     function follow() {
       if (document.activeElement !== step.input) step.input.value = edShow(loop.by === "points" ? rangeStep(loop) : loop.step);
-      if (document.activeElement !== pts.input) pts.input.value = edShow(loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step));
+      if (document.activeElement !== pts.input) pts.input.value = edShow(loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop)));
       changed();
     }
     return [h("div", { class: "ed-line ed-vals" }, from, to, step, pts)];
@@ -7851,7 +7870,7 @@
       { "aria-label": name + ": there and back", "data-f": f + "-back" });
     const log = loop.mode !== "range" ? null : edCheckBox("log", loop.log, (on) => {
       loop.log = on;
-      if (on && loop.by !== "points") Object.assign(loop, { points: rangeCount(loop.from, loop.to, loop.step) || 2, by: "points" });
+      if (on && loop.by !== "points") Object.assign(loop, { points: rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop)) || 2, by: "points" });
       ED.focus = f + "-log";
       edChanged(true);
     }, { "aria-label": name + ": log spaced", "data-f": f + "-log" });
