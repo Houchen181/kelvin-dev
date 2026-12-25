@@ -16048,6 +16048,34 @@ class LabRuntime:
             self.gate.log.write("report_failed", by="kelvin (automatic)", runs=len(runs), error=str(e)[:300])
             return {}
 
+    def _device_named(self, device: str, project: Optional[str] = None) -> Union[str, Tuple[str, Optional[str]]]:
+        """The device a name means, and the project its runs are in: its full name, case and spaces aside, else the one
+        device whose name has it as a word or a part ("D1": "graphene/hBN D1"). A refusal in words when none or several
+        fit, naming them. Prof. Adeyemi's "D1" read "no device here (devices: none yet)" beside its 2 runs (W019)."""
+        def norm(text: Any) -> str:
+            return " ".join(str(text or "").split()).lower()
+        hidden = self._hidden_runs()
+        digests = [d for d in self._digests() if d.device_name and d.run_id not in hidden]
+        owners = self._run_owners(digests)
+        found: Dict[str, Set[Optional[str]]] = {}
+        for d in digests:
+            found.setdefault(d.device_name, set()).add(owners.get(d.run_id))
+        mounted = self.mounted if isinstance(self.mounted, dict) else {}
+        if mounted.get("device_name"):   # the sample in the setup, runs or none yet
+            found.setdefault(str(mounted["device_name"]), set()).add(mounted.get("project"))
+        want = norm(device)
+        if not want:
+            return "no report: name the device (devices: %s)" % (", ".join(sorted(found)) or "none yet")
+        fits = [n for n in found if norm(n) == want] or \
+            [n for n in found if want in re.split(r"[\s/,_()\-]+", norm(n))] or [n for n in found if want in norm(n)]
+        if not fits:
+            return "no report: no device %r (devices: %s)" % (device, ", ".join(sorted(found)) or "none yet")
+        if len(fits) > 1:
+            return "no report: %r fits %d devices: %s; give its full name" % (device, len(fits), ", ".join(sorted(fits)))
+        projects = found[fits[0]]
+        where = project if project in projects or len(projects) != 1 else next(iter(projects))
+        return fits[0], where
+
     def _digests(self) -> List[report_kinds.Digest]:
         out = []
         for d in self.runs.iterdir():
@@ -16232,6 +16260,11 @@ class LabRuntime:
         if kind in ("project", "device"):
             if fmt not in ("pdf", "pptx", "both"):
                 return "no report: format must be pdf, pptx or both"
+            if kind == "device":   # "D1" is "graphene/hBN D1", in whichever project it was measured (W019)
+                named = self._device_named(device, project)
+                if isinstance(named, str):
+                    return named
+                device, project = named
             try:
                 written = self.refresh_reports([project], fmt)
             except Exception as e:
