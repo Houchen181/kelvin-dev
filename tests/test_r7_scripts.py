@@ -854,7 +854,8 @@ def test_auto_line_says_an_import_as_the_card_does(tmp_path, folder):
     assert "can't read ahead" not in said, said
     assert "it imports socket by a name it builds as it runs" in said.splitlines()[-1], said
     assert rt.save_script("alias", "from importlib import import_module as im\nfrom kelvin import lab\n"
-                          "sp = im('sub' + 'process')\nlab.set('smu.V', 0.1)\nlab.set('smu.V', 0)\n").startswith("saved")
+                          "sp = im('sub' + 'process')\nlab.set('smu.V', 0.1)\nlab.set('smu.V', 0)\n"
+                          ).startswith("saved")
     said = rt.check_script("kelvin_scripts/alias.py")
     assert "found nothing that reaches past the gate" not in said, said
     assert "it imports subprocess by a name it builds as it runs" in said.splitlines()[-1], said

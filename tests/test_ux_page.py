@@ -216,7 +216,8 @@ def test_the_quick_starts_are_where_people_and_kelvin_help_look(runtime):
     assert len(quick.splitlines()) < 95   # short: the other pages have the rest (0.3.64: a VNA quick start too)
     plan = re.search(r"```yaml\n(.*?)```", quick, re.S).group(1)
     assert runtime.validate(plan).startswith("ok: gate_sweep, 201 points")      # the example is a plan that loads
-    led = lambda q: re.split(r"\n\n(?=\[)", guide.search(q))[1]   # 0.3.64: the passage's pointer, after the line  # noqa
+    # 0.3.64: the passage's pointer, after the line
+    led = lambda q: re.split(r"\n\n(?=\[)", guide.search(q))[1]  # noqa: E731
     assert led("how do I measure a graphene device with a lock-in and a gate").startswith(
         "[quickstart.md › Quick starts › A first gate sweep with a lock-in]")
     # 0.3.63: the passage on a script queued overnight leads, the quick start among its pointers (Alex, F083)

@@ -1688,9 +1688,10 @@ def fit(model: Model, x: Any, y: Any, sigma: Any = None, start: Optional[Dict[st
     linear power (a trace in dB, 10^(dB/10)), which is never below zero. kind: the experiment the points are of (rabi,
     ramsey, hahn_echo, t1: analysis_recipes' types), which names what a model's numbers are (an oscillation's turn is a
     π time only in a Rabi). drive: the drive the points were taken at ("mw.frequency = 2.87225 GHz"), which names a
-    Rabi's π time. cross: for a resonator on |S21| alone, its complex S21 from the run's phase (_s21_fit). extra_units: the units of the run's columns an expression model reads (the x column by
-    its own name too), for its parameters' units (units.model_units). seeds: more starts (another row's fit), each
-    tried beside the model's own, the best kept. Returns the result (fit_text writes it out):
+    Rabi's π time. cross: for a resonator on |S21| alone, its complex S21 from the run's phase (_s21_fit).
+    extra_units: the units of the run's columns an expression model reads (the x column by its own name too), for
+    its parameters' units (units.model_units). seeds: more starts (another row's fit), each tried beside the model's
+    own, the best kept. Returns the result (fit_text writes it out):
     values, errors, covariance, chi-squared, residuals and what to look out for. x_unit or y_unit None: its unit can't
     be told (an expression of hand-converted numbers), so nothing gets a unit from it, never the model's own: the hall
     model's "" is ohms, and a y in 10⁴ mV read R_H 1000 times off in Ω/T (Ngozi, W046)."""
