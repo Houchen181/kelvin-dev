@@ -22,7 +22,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 SUFFIXES = {".py", ".ipynb", ".m"}
 SKIP_DIRS = {"site-packages", "dist-packages", "python_libs", "lib", "libs", "node_modules", "__pycache__", ".git",
@@ -337,6 +337,12 @@ class _Values:
                 return m.group(0)
             t, k = self.text(arg)
             if k and (_key(arg) in self.known or isinstance(arg, ast.Constant) or self.number(arg) is not None):
+                n = self.number(arg)
+                if n is not None and m.group(0)[-1] not in "cs%":   # "SOUR:VOLT %.0f" % 4.6 sends 5, as formatted
+                    try:
+                        return m.group(0) % n
+                    except (TypeError, ValueError, OverflowError):
+                        pass
                 return t
             ok[0] = False
             return "{%s}" % _unparse(arg)
@@ -398,8 +404,12 @@ class _Values:
             if len(args) != 1 and node.func.id != "round":
                 return None
             x = args[0]
-            return {"float": x, "int": float(int(x)), "abs": abs(x),
-                    "round": float(round(x, int(args[1])) if len(args) > 1 else round(x))}[node.func.id]
+            try:   # int(1e999), round(nan): no number, as a BinOp's overflow is
+                return {"float": lambda: x, "int": lambda: float(int(x)), "abs": lambda: abs(x),
+                        "round": lambda: float(round(x, int(args[1])) if len(args) > 1 else round(x))
+                        }[node.func.id]()
+            except (OverflowError, ValueError):
+                return None
         v = self.known.get(_key(node))
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
@@ -490,6 +500,45 @@ def _key(node: ast.AST) -> str:
     return ""
 
 
+# calls that only read a list handed to them, and a list's methods that change nothing (changed_in_place)
+_READS = {"len", "min", "max", "sum", "sorted", "list", "tuple", "set", "frozenset", "enumerate", "reversed", "zip",
+          "float", "int", "abs", "round", "any", "all", "str", "repr", "print", "iter"}
+_LOOKS = {"index", "count", "copy", "get", "keys", "values", "items"}
+
+
+def changed_in_place(root: ast.AST) -> Set[str]:
+    """Names this code (and every function in it) may change without setting them again: one a function inside
+    declares nonlocal or global, and one used other than only read, as a list or a dict may be changed through it
+    (vals.append(12), vals[2] = 9, handed to a function or to another name). A list's first value read as its only
+    one gave a card "0 … 1 V" of a script that appended 12 V (a review of 0.3.64's read-through)."""
+    parent: Dict[int, ast.AST] = {}
+    for p in ast.walk(root):
+        for c in ast.iter_child_nodes(p):
+            parent[id(c)] = p
+    out: Set[str] = set()
+    for n in ast.walk(root):
+        if isinstance(n, (ast.Global, ast.Nonlocal)):
+            out.update(n.names)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not _only_read(n, parent):
+            out.add(n.id)
+    return out
+
+
+def _only_read(n: ast.Name, parent: Dict[int, ast.AST]) -> bool:
+    p = parent.get(id(n))
+    if isinstance(p, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return p.iter is n
+    if isinstance(p, ast.Subscript):
+        return p.value is not n or isinstance(p.ctx, ast.Load)
+    if isinstance(p, ast.Call):
+        return isinstance(p.func, ast.Name) and p.func.id in _READS and any(a is n for a in p.args)
+    if isinstance(p, ast.Attribute):
+        q = parent.get(id(p))
+        return isinstance(q, ast.Call) and q.func is p and p.attr in _LOOKS
+    return isinstance(p, (ast.Compare, ast.BinOp, ast.BoolOp, ast.UnaryOp, ast.FormattedValue, ast.If, ast.While,
+                          ast.IfExp, ast.Assert, ast.Expr))
+
+
 class _Python(ast.NodeVisitor):
     """Walks one script in order: connections, their settings and commands, loops, waits and saves."""
 
@@ -501,6 +550,11 @@ class _Python(ast.NodeVisitor):
         self.depth = 0
         self.functions: set = set()
         self.addr_hints: Dict[str, List[str]] = {}   # an address kept in a name: the models named where it is set
+        self.changed: Set[str] = set()   # names a list or a dict may change through (changed_in_place)
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self.changed = changed_in_place(node)
+        self.generic_visit(node)
 
     def where(self, node: ast.AST) -> str:
         return "%s:%d" % (self.path, getattr(node, "lineno", 0))
@@ -563,9 +617,9 @@ class _Python(ast.NodeVisitor):
                     self.addr_hints[key] = _hints(self.nearby(value))
             elif isinstance(value, (ast.List, ast.Tuple)):
                 nums = [self.values.number(e) for e in value.elts]
-                if nums and None not in nums:
+                if nums and None not in nums and (isinstance(value, ast.Tuple) or key not in self.changed):
                     self.values.known[key] = [float(n) for n in nums]
-            elif isinstance(value, ast.Dict):
+            elif isinstance(value, ast.Dict) and key not in self.changed:
                 for k, v in zip(value.keys, value.values):
                     if isinstance(k, ast.Constant) and isinstance(k.value, str):
                         n = self.values.number(v)

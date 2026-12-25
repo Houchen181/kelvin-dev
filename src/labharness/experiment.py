@@ -16,7 +16,7 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set
 
-from .scripts import _Values, _unparse
+from .scripts import _Values, _unparse, changed_in_place
 
 API = "kelvin"
 CALLS = ("set", "get", "do", "raw")
@@ -320,12 +320,56 @@ def _known(tree: ast.Module) -> _Values:
                 text, ok = values.text(value)
                 if ok:
                     values.known[t.id] = text
+    # set some other way too (VMAX += 10, global VMAX in a function, a top-level for or if), or a list changed in
+    # place (VALS.append(12)): what it is as the script runs, not what it was first set to
+    assigned = {id(t) for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))
+                for t in (n.targets if isinstance(n, ast.Assign) else [n.target])}
+    rebound: Set[str] = set()
+    todo: List[ast.AST] = list(tree.body)
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            rebound |= {name for g in ast.walk(n) if isinstance(g, ast.Global) for name in g.names}
+            continue
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load) and id(n) not in assigned:
+            rebound.add(n.id)
+        todo.extend(ast.iter_child_nodes(n))
+    changed = changed_in_place(tree)
+    for name in list(values.known):
+        if name in rebound or isinstance(values.known[name], list) and name in changed:
+            del values.known[name]
     return values
 
 
+# what a value set once may be read through as without a list or a dict it could be changed through (_once)
+_FIXED_CALLS = {"float", "int", "abs", "round", "min", "max", "str", "len", "bool"}
+_TEXT_CALLS = {"join", "format", "upper", "lower", "strip", "replace"}
+
+
+def _fixed(node: ast.AST) -> bool:
+    """Is this value a number or a text that nothing can change in place (2 * VMAX, f"SOUR:VOLT {v}"), not a list, a
+    dict, or another name it may share one with?"""
+    if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
+        return False
+    todo = [node]
+    while todo:
+        n = todo.pop()
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _TEXT_CALLS and \
+                isinstance(n.func.value, ast.Constant) and isinstance(n.func.value.value, str):
+            continue   # "".join(["sm", "u.", "V"]), "{}".format(v): a new text
+        if isinstance(n, (ast.List, ast.ListComp, ast.Dict, ast.DictComp, ast.Set, ast.SetComp, ast.GeneratorExp,
+                          ast.Lambda, ast.Attribute, ast.Await, ast.Yield, ast.YieldFrom)):
+            return False
+        if isinstance(n, ast.Call) and not (isinstance(n.func, ast.Name) and n.func.id in _FIXED_CALLS):
+            return False
+        todo.extend(ast.iter_child_nodes(n))
+    return True
+
+
 def _once(fn: ast.AST) -> Dict[str, ast.AST]:
-    """A function's own names it sets exactly once, by name = value (never a parameter, a loop's target, +=, or a
-    name a function inside it sets), each to what it is set to."""
+    """A function's own names it sets exactly once, by name = value, each to what it is set to: never a parameter, a
+    loop's target, +=, a name a function inside it declares nonlocal, or a list or a dict changed in place
+    (vals.append(12), vals[2] = 9: changed_in_place), which as it runs is not what it was first set to."""
     a = fn.args
     params = {x.arg for x in list(getattr(a, "posonlyargs", [])) + a.args + a.kwonlyargs}
     params |= {x.arg for x in (a.vararg, a.kwarg) if x is not None}
@@ -335,16 +379,26 @@ def _once(fn: ast.AST) -> Dict[str, ast.AST]:
     while todo:
         n = todo.pop()
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            count[getattr(n, "name", "")] = 99
+            for g in ast.walk(n):   # its own names are its own, but one it declares nonlocal is this function's
+                if isinstance(g, ast.Nonlocal):
+                    count.update((name, 99) for name in g.names)
             continue
-        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             count[n.id] = count.get(n.id, 0) + 1
         elif isinstance(n, (ast.Global, ast.Nonlocal)):
             for name in n.names:
                 count[name] = 99
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            count[n.name] = 99
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            count.update(((x.asname or x.name).partition(".")[0], 99) for x in n.names)
         if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
             value[n.targets[0].id] = n.value
         todo.extend(ast.iter_child_nodes(n))
-    return {k: v for k, v in value.items() if count.get(k) == 1 and k not in params}
+    changed = changed_in_place(fn)
+    return {k: v for k, v in value.items() if count.get(k) == 1 and k not in params and
+            (_fixed(v) or k not in changed)}
 
 
 def _locals(fn: ast.AST) -> Set[str]:
