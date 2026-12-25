@@ -110,8 +110,11 @@ def test_jordans_sweep_counts_the_points_the_plan_makes(tmp_path):
 
 def test_the_plan_box_keeps_its_height_while_fields_below_are_typed_in():
     """F096: the plan text above the form grew and shrank as Jordan typed, moving his next click onto a label."""
-    rule = re.search(r"\.ed-plan pre \{([^}]*)\}", CSS.split("/* Plan text: a disclosure")[1]).group(1)
-    assert "height: 10.5em" in rule and "overflow: auto" in rule and "max-height: none" not in rule
+    rule = re.search(r"\.ed-plan pre\[data-region\] \{([^}]*)\}", CSS).group(1)
+    assert "height: 10.5em" in rule and "overflow: auto" in rule
+    assert '<pre id="ed-plan-text" data-region="plan-text"></pre>' in PAGE
+    base = re.search(r"\.ed-plan pre \{([^}]*)\}", CSS.split("/* Plan text: a disclosure")[1]).group(1)
+    assert "max-height: none" not in base and "overflow:" not in base
 
 
 def test_new_scan_and_edit_are_told_apart():
@@ -197,7 +200,8 @@ def test_help_renders_its_markdown_links(tmp_path):
     code = _between(JS, "  const esc = (s) =>", "\n") + "\n"
     inline = _between(JS, "  function inline(", "  const LIST = ")
     out = _node(tmp_path, code + inline + "\nconsole.log(JSON.stringify({ a: inline('Follow [A first gate sweep with a "
-                "lock-in](#a-first-gate-sweep-with-a-lock-in) and ([who may unlock](safety.md#the-lab-owners-pin))') }));")
+                "lock-in](#a-first-gate-sweep-with-a-lock-in) and ([who may unlock](safety.md#the-lab-owners-pin))') "
+                "}));")
     assert '<a href="#" class="doc-link" data-help="#a-first-gate-sweep-with-a-lock-in">' in out["a"]
     assert 'data-help="safety.md#the-lab-owners-pin">who may unlock</a>' in out["a"] and "](" not in out["a"]
 

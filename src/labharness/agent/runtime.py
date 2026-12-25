@@ -449,6 +449,11 @@ EVENT_WORDS: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "script_past_gate": lambda e: "run %s went past the gate, unfenced as a person approved it: %s" % (
         e.get("run"), "; ".join(str(w) for w in e.get("what") or []) or "?"),
     "account_removed": lambda e: "took the account %s off this computer" % (e.get("user") or "?"),
+    # what the owner hands on, with the PIN (web/governance.py delegate, preapprove)
+    "lab_delegate": lambda e: "%s operators turning on auto mode without the PIN" % (
+        "let" if e.get("on") else "stopped"),
+    "sop_preapproved": lambda e: "pre-approved procedure %s v%s for trainees" % (e.get("procedure"), e.get("version"))
+    if e.get("version") else "took back the pre-approval of procedure %s" % e.get("procedure"),
     "alarm_actions": lambda e: "after the alarm: %s" % (_listed(e.get("actions")) or "nothing done"),
     "approval_escalated": lambda e: "nobody answered at this computer, so it went to people away from it: %s" % (
         e.get("request") or "a request"),

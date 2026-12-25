@@ -357,7 +357,7 @@ def test_recent_events_reads_a_sweep_as_one_line(tmp_path):
                "after: {smu.V: 0, smu.output: off}\n")
         lines = rt.events(25).splitlines()
         assert len(lines) <= 25 and sum(1 for line in lines if "smu.V" in line and "→" in line) <= 3, lines
-        assert any(re.search(r"plan dirac: .*smu\.V 0 V → 1 V( → 0 V)? in \d+ steps", line) for line in lines), \
+        assert any(re.search(r"plan dirac: .*smu\.V 0 V → 1 V( → 0 V)?, \d+ values", line) for line in lines), \
             "\n".join(lines)
         assert any("approved" in line and "Run plan dirac" in line for line in lines), lines   # the decisions too
         about = rt.events(200, about="smu.V").splitlines()
