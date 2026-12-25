@@ -1507,6 +1507,56 @@ def build_server(rt: LabRuntime) -> MCPServer:
             return ["not fitted: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
 
+    # ---- a field's own result in one call (resonators.py, fieldtables.py): kept for the run's report and ELN
+    def _field(make: Any) -> List[Any]:
+        from .. import fieldtables
+        try:
+            png, text = make()
+        except (fieldtables.FieldError, datatools.ToolError) as e:
+            return ["not made: %s" % e]
+        return [Image(data=png, format="png"), text] if png else [text]
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def resonator_power_sweep(run_id: str = "last", model: str = "", y: str = "", phase: str = "",
+                              fix: Optional[Dict[str, float]] = None, name: str = "", tls: bool = True) -> List[Any]:
+        """A resonator power sweep to its paper result in one call: each power's trace fitted (fit_run each_row;
+        model transmission_resonator or resonator, chosen by peak or dip), a table of power, photon number n, fr, Ql,
+        Qi, Qc with errors and each row's warnings, noisy or failed rows flagged and kept out of the trend, a journal
+        figure of Qi against n (log x, error bars, the TLS fit; run_id 'a, b' overlays runs) and a CSV, all kept for
+        the run's report and ELN. fix: as fit_run's (line_dB for a transmission resonator's Qi; T, the sample's
+        temperature, for the TLS fit)."""
+        from .. import resonators
+        return _field(lambda: resonators.power_sweep(rt, run_id, model, y, phase, fix, name, tls))
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def magnetoresistance(run_id: str = "last", x: str = "", y: str = "", hall: bool = False) -> List[Any]:
+        """A field sweep's magnetoresistance in one call: MR % = (R(B) - R(0))/R(0) on R_xx symmetrised over its up
+        and down sweeps (R_sym(B) = (R_up(B) + R_down(-B))/2), or R_xy antisymmetrised (hall: true, or a y named
+        xy); a table, a figure and a CSV, kept for the run's report and ELN. x: the field (default: the swept B)."""
+        from .. import fieldtables
+        return _field(lambda: fieldtables.magnetoresistance(rt, run_id, x, y, hall))
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def carrier_density(run_id: str = "last", x: str = "", y: str = "", c_g: Optional[float] = None,
+                        t_ox_nm: Optional[float] = None, eps_r: Optional[float] = None,
+                        aspect: Optional[float] = None) -> List[Any]:
+        """A gate sweep of a 2D material in its own terms: R against carrier density n = C_g (Vg - V_CNP)/e, the
+        charge-neutrality point and the doping at zero gate, and with the channel's L/W (aspect) the field-effect
+        mobility of each side from the slope of sigma against Vg. C_g in F/m², else t_ox_nm and eps_r, else the
+        mounted device's gate dielectric and thickness. Kept for the run's report and ELN, with a CSV."""
+        from .. import fieldtables
+        return _field(lambda: fieldtables.carrier_density(rt, run_id, x, y, c_g, t_ox_nm, eps_r, aspect))
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def leakage_table(run_id: str = "last", at: Optional[float] = None, x: str = "", y: str = "",
+                      tol: Optional[float] = None, area_cm2: Optional[float] = None) -> List[Any]:
+        """Leakage at a voltage across a sweep's repeats in one call: the current at `at` (V; default the largest
+        |V|) in each repeat and direction, mean, sd, sem, min and max per direction and overall, current density with
+        the device's area (area_cm2, or the device's name: 100x100 um), points at the source's compliance flagged and
+        left out; a log |I| figure and a CSV with direction and compliance columns, kept for the report and ELN."""
+        from .. import fieldtables
+        return _field(lambda: fieldtables.leakage_table(rt, run_id, at, x, y, tol, area_cm2))
+
     @server.tool(annotations=ACT, structured_output=False)
     def plot_runs(curves: Optional[List[Dict[str, Any]]] = None, title: str = "", x_label: str = "",
                   y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,

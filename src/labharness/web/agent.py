@@ -526,6 +526,8 @@ DEFERRED = {
     "a digest of what the record shows over days": ["digest"],
     "a second copy of the records in another folder (backup)": ["backup_records"],
     "correcting when an imported run was measured (its date order)": ["redate_import"],
+    "a field's own result: resonator power sweeps (Qi against n), magnetoresistance, carrier density and mobility, "
+    "leakage at a voltage": ["resonator_power_sweep", "magnetoresistance", "carrier_density", "leakage_table"],
 }
 DEFERRED_NAMES = {n for names in DEFERRED.values() for n in names}
 MAX_FOUND = 10
@@ -574,7 +576,8 @@ OFF_LAB = LOOKUPS | READINGS | BESIDE_THE_LAB | {"find_tools", "remember", "wake
                                                  "write_entry", "export_crate", "backup_records"}
 OFF_LAB |= {"export_eln"}   # reads kept runs and the record, writes its own folder (eln.py)
 # the analysis tools read kept runs and write only their own results (datatools.py): side by side, never the lab
-ANALYSIS = {"fit_run", "plot_runs", "export_run", "run_python"}
+ANALYSIS = {"fit_run", "plot_runs", "export_run", "run_python", "resonator_power_sweep", "magnetoresistance",
+            "carrier_density", "leakage_table"}
 LOOKUPS |= ANALYSIS
 OFF_LAB |= ANALYSIS
 # the portal's own readers: the team chat, and the Analysis pane's work on kept runs
