@@ -307,7 +307,8 @@ ASKS: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("safety.md", "Who may widen the lab"): ("who may widen the lab", "can a student widen a limit"),
     ("safety.md", "Lab roles"): (
         "what can a trainee do", "what may a student do and what needs an operator or the owner",
-        "who confirms a trainee's yes", "make a student a trainee", "who may change a device's protection"),
+        "who confirms a trainee's yes", "make a student a trainee", "who may change a device's protection",
+        "can I as an operator do it myself, or who has to do it"),
     ("safety.md", "Interlocks are enforced, not only checked"): (
         "what happens if the sample warms while the magnet is at field", "what happens when an interlock fails",
         "does the field ramp down or hold when the interlock fails",
@@ -337,6 +338,9 @@ ASKS: Dict[Tuple[str, str], Tuple[str, ...]] = {
         "fit a graphene gate sweep for the mobility and what the graphene model needs",
         "fit a saturation curve of counts against laser power", "fit a resonator for Qi and Qc"),
     ("data.md", "What it is"): ("write my own script with from kelvin import lab, record",),
+    ("data.md", "Data from other programs"): (
+        "bring in old data from another lab's CSV files", "import a CSV file with dates, units in its headers and a "
+        "decimal comma"),
     ("data.md", "The script API"): (
         "what functions does the kelvin module have for my own script", "record a whole trace from my own script",
         "how are a script's columns and units recorded", "kelvin script API: lab.get, lab.set, record, trace, columns, "
