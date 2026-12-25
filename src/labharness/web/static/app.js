@@ -740,7 +740,9 @@
   function toastAccount(head, lines) {
     const all = (lines || []).map((l) => peopleText(String(l)));
     const warn = all.filter((l) => WARNS.test(l));
-    const short = head + (warn.length ? " " + warn.map((l) => l.charAt(0).toUpperCase() + l.slice(1)).join(". ") + "." : "");
+    // each a sentence: a key stays as written (smu.V, never "Smu.V"), and one that ends in "." gets no second
+    const said = (l) => (/^[a-z]\w*[._]\w/.test(l) ? l : l.charAt(0).toUpperCase() + l.slice(1)).replace(/[.\s]+$/, "");
+    const short = head + (warn.length ? " " + warn.map(said).join(". ") + "." : "");
     if (all.length <= warn.length) { toast(short); return; }
     toast(short + " Details ›", () => toast(all.join("\n"), null, 20000));
   }

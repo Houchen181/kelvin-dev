@@ -1,6 +1,6 @@
 # Quick starts
 
-Five short walk-throughs: a first measurement, a scan from the page without the chat, your own scripts, a lab set up by its PI, and a trainee's first week. The other pages have the details.
+Six short walk-throughs: a first measurement, a first resonator measurement on a VNA, a scan from the page without the chat, your own scripts, a lab set up by its PI, and a trainee's first week. The other pages have the details. Short pages: [for the PI](governance.md), [for students](students.md).
 
 ## A first gate sweep with a lock-in
 
@@ -23,6 +23,25 @@ after: { smu.V: 0 }
 6. **The result.** Kelvin fits what it measured (a peak: its center, width and height, each with its error) and writes the run's report, `report.pdf`, beside its data, `run.h5`. "No signal above the noise": check the excitation and the output first. On graphene the resistance peak is the Dirac point, where the channel is at charge neutrality: its center is the gate voltage there. For the mobility, ask for the `graphene` fit, which needs the gate's capacitance per area and the channel's length over width ([Fits](data.md#fits-figures-files-and-python)).
 
 Before you touch the sample, press **Hands on the sample**. **Bring to safe** sets every instrument to its safe values. More: [Plans](data.md#plans), [Protecting the sample](safety.md#protecting-the-sample).
+
+## A first resonator measurement (VNA)
+
+A resonator's S21 read by a network analyzer (`vna`), at a few drive powers. Your analyzer may have another name: the **Lab** panel lists them.
+
+1. **Its range.** **Lab** → **Set up…** → **Limits…** on the analyzer's row sets the drive powers it may use. Nothing passes them.
+2. **Ask.** "Sweep the VNA power from -60 to -20 dBm in 10 dB steps and record S21 around 4 GHz with a 20 MHz span." Kelvin writes a plan:
+
+```yaml
+plan: vna_power_sweep
+setup: { vna.f_center: 4.0e9, vna.f_span: 2.0e7, vna.points: 401, vna.ifbw: 1000, vna.rf: on }
+sweep: { vna.power: { from: -60, to: -20, step: 10 } }
+measure: [vna.S21]
+after: { vna.rf: off }
+```
+
+3. **Approve** the card if one asks: it shows `vna.power` with its range and the time. Inside the project envelope none does ([The project envelope](safety.md#the-project-envelope)).
+4. **The result.** Each power's trace is a row of the run. Ask for the `resonator` fit for Qi and Qc at each power ([Fits](data.md#fits-figures-files-and-python)).
+5. **From your own script,** a whole trace at each step: [The script API](data.md#the-script-api).
 
 ## A scan from the page
 

@@ -166,7 +166,7 @@ def test_eriks_laser_question_is_one_passage_and_pointers_not_a_stack(tmp_path):
     finally:
         rt.close_instruments(5)
     parts = reply(said)
-    assert parts["before"] and parts["before"][0].startswith("describe_instrument laser gives this lab's own rules")
+    assert parts["before"] and "\n- describe_instrument laser has this lab's own rules" in parts["before"][0]
     assert 1 <= len(parts["see_also"]) <= 3 and all(p.startswith("- [") and "\n" not in p for p in parts["see_also"])
     assert "Interlocks are foreseen" not in parts["text"] and "No routine dry runs" not in parts["text"]
     watch = "[safety.md › Safety › Watches and notifications] Light left on with nothing happening goes to safe"
@@ -182,8 +182,10 @@ def test_meis_quick_start_is_given_whole_through_the_excitation_warning():
     """F115, Mei: the quick start for a first gate sweep stopped at "An excitation at 0 measures only noise: once the
     device's measurement chain names its e …", exactly the sentence she needed (passages were cut at 1500
     characters)."""
-    said = reply(guide.search("first gate sweep with a lock-in"))
-    assert said["ref"] == "[quickstart.md › Quick starts › A first gate sweep with a lock-in]" and not said["notes"]
+    ref = "[quickstart.md › Quick starts › A first gate sweep with a lock-in]"   # 0.3.64: the reply's pointer line,
+    assert "\n\n%s\n" % ref in guide.search("first gate sweep with a lock-in")   # asked back, gives it whole
+    said = reply(guide.search(ref))
+    assert said["ref"] == ref and not said["notes"]
     quick = (DOCS / "quickstart.md").read_text(encoding="utf-8")
     whole = quick.split("## A first gate sweep with a lock-in\n", 1)[1].split("\n## ", 1)[0].strip()
     assert said["text"] == whole
@@ -397,8 +399,9 @@ def test_a_list_too_long_to_give_whole_is_each_item_by_its_first_sentence():
     """Auto mode's rules ended at "goes ahead without asking when all of these hold:", its list left off. The list
     comes with it: whole where it fits, else every item by its first sentence, saying so. And the documentation says
     so: it said a passage too long was "cut only between its paragraphs or rows" (round 3's review)."""
-    said = reply(guide.search("what does auto mode allow"))
+    said = reply(guide.search("what does auto mode allow"))   # 0.3.64: a few lines; its pointer asked back, the whole
     assert said["ref"].startswith("[safety.md › Safety › The rules › Auto mode]")
+    said = reply(guide.search(said["ref"]))
     assert "when all of these hold:\n- Every drive stays within `auto_fraction`" in said["text"]
     assert "- The lab config doesn't exclude the instrument." in said["text"]
     assert "- Nothing stopped the work since it began" in said["text"] and said["notes"] == [guide.SHORT]
