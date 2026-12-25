@@ -13,6 +13,7 @@ winner (AMBIGUOUS_AICC)."""
 from __future__ import annotations
 
 import fnmatch
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -43,6 +44,7 @@ class Recipe:
     general: bool = False                        # says nothing of its own: a curve in dB along Hz is a resonator's
 
 
+LOW_END = "<low end>"   # a headline entry for a curve's level at the low end of its sweep (its result's "end": low)
 _ODMR_NO_LINE = "No line stands out of the noise yet: raise the microwave power (mw.power) or average longer, and " \
                 "step finer near where the line is expected; a wider range won't show a line the noise hides."
 RECIPES: Dict[str, Recipe] = {r.name: r for r in (
@@ -63,7 +65,7 @@ RECIPES: Dict[str, Recipe] = {r.name: r for r in (
     Recipe("rt", "R(T)", candidates=("linear", "quadratic", "step", "lorentzian", "gaussian"),
            never=("exponential",),
            headline=(("midpoint", "transition temperature"), ("slope", "slope with temperature"),
-                     ("mean slope", "mean dR/dT"))),
+                     (LOW_END, "R at base"), ("mean slope", "mean dR/dT"))),
     Recipe("cw_odmr", "CW ODMR", expect="lines", along="Hz", candidates=("lorentzian", "double_lorentzian"),
            never=("gaussian",), doublet=True, resonance=True,
            headline=(("center 1", "lower line centre"), ("center", "line centre")), no_line=_ODMR_NO_LINE),
@@ -182,6 +184,50 @@ def headline_of(recipe: Recipe, results: Sequence[Dict[str, Any]], transverse: b
     (its slope is a Hall slope; a longitudinal reading's slope never is)."""
     for prefix, name in (recipe.transverse if transverse else ()) + recipe.headline:
         for r in results:
-            if str(r.get("name", "")).startswith(prefix) and isinstance(r.get("num"), (int, float)):
+            hit = r.get("end") == "low" if prefix == LOW_END else str(r.get("name", "")).startswith(prefix)
+            if hit and isinstance(r.get("num"), (int, float)):
                 return name, r
+    return None
+
+
+_DIRAC = re.compile(r"graphen|dirac|weyl|topological insulator|\bTI\b|Bi2Se3|Bi2Te3|HgTe", re.I)
+
+
+def headline_name(recipe: Any, name: str, material: str = "") -> str:
+    """The name a recipe gives a result, on this sample: a gate sweep's peak centre is a Dirac point only on a sample
+    recorded as a Dirac material (Prof. Haines, W066). One rule for the automatic headline and a kept fit's lead, so
+    a graphene run never says "Dirac point" in one place and "peak centre (x0)" in another."""
+    r = recipe if isinstance(recipe, Recipe) else get(recipe)
+    if r.name == "gate_sweep" and name == "peak centre" and _DIRAC.search(material or ""):
+        return "Dirac point"
+    return name
+
+
+_ENDS = (("low", re.compile(r"\b(base|bottom|low(est)?( end)?|min(imum)?|start|first|cold(est)?)\b", re.I)),
+         ("high", re.compile(r"\b(top|high(est)?( end)?|max(imum)?|end|last|warm(est)?|hot(test)?)\b", re.I)))
+
+
+def declared(key: str, results: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The result a plan declares as its key (analysis: {key: R at base}), among a curve's results: a level at an end
+    ("R at base", "at the top"), their ratio, else by name ("V0", "slope", "peak centre"); None where none matches."""
+    want = str(key or "").strip().lower()
+    numbered = [r for r in results if isinstance(r.get("num"), (int, float))]
+    if not want or not numbered:
+        return None
+    if "ratio" in want:
+        return next((r for r in numbered if str(r.get("name", "")).startswith("ratio")), None)
+    for end, words in _ENDS:
+        if words.search(want):
+            hit = next((r for r in numbered if r.get("end") == end), None)
+            if hit is not None:
+                return hit
+    names = [(str(r.get("name", "")).lower(), r) for r in numbered]
+    bare = re.sub(r"^\S+\s+(?=\S)", "", want)   # "R_xx slope" is its slope
+    for w in (want, bare):
+        for name, r in names:
+            if name == w or name.split(" (")[0] == w or "(%s)" % w in name:
+                return r
+        for name, r in names:
+            if name.startswith(w + " ") or name.startswith(w + "("):
+                return r
     return None

@@ -2448,6 +2448,10 @@ class RunEngine:
                                               rec.meta, plan_text(self._as_recorded(plan.source)))
                         if before:
                             known["previous"] = before
+                        from .context import recent_peak   # a peak of the device's this sweep may be part of
+                        peak = recent_peak(Path(rec.path).parent, rec.run_id, cols["axes"], rec.meta)
+                        if peak:
+                            known["recent_peak"] = peak
                         from .context import sample_material   # its sample's material, where recorded
                         material = sample_material(Path(rec.path).parent.parent, rec.meta)
                         if material:
