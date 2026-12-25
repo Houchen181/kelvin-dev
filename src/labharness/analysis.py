@@ -4021,13 +4021,17 @@ def step_chart(rows: List[Dict[str, Any]], axes: Sequence[Dict[str, Any]], measu
                                                                     [y for _, y in pts])])] if pts else []
 
 
-def full_scales(lab: Any, setup: Any, start: Any, measures: Sequence[Dict[str, Any]]) -> Dict[str, List[Any]]:
+def full_scales(lab: Any, setup: Any, start: Any, measures: Sequence[Dict[str, Any]],
+                read: Iterable[str] = ()) -> Dict[str, List[Any]]:
     """Each reading's full scale as the run measured it, where its instrument has a sensitivity in the reading's unit
-    (a lock-in's X, Y, R): {reading: [full scale, the setting]}, for the sensitivity check (analyze_run)."""
+    (a lock-in's X, Y, R): {reading: [full scale, the setting]}, for the sensitivity check (analyze_run). read: the
+    keys a lab script read, whose own column named after one (X for lockin.X) is that reading."""
     from .chain import setting_in_run
     out: Dict[str, List[Any]] = {}
+    own = {k.partition(".")[2].lower(): k for k in read if "." in k}
     for m in measures:
-        name = str(m.get("key", "")).partition(".")[0]
+        key = str(m.get("key", ""))
+        name = (key if "." in key else own.get(key.lower(), "")).partition(".")[0]
         inst = getattr(lab, "instruments", {}).get(name)
         spec = inst.card.params.get("sensitivity") if inst is not None else None
         if spec is None or (getattr(spec, "unit", "") or "") != (m.get("unit") or ""):
@@ -4056,14 +4060,91 @@ def scale_issues(rows: List[Dict[str, Any]], series: Sequence[Dict[str, Any]], s
     for setting, tops in found.items():
         top, key, fs = max(tops)
         unit = units.get(key, "")
+        named = next((s["name"] for s in series if s["y"] == key and s.get("name") and s["name"] != key), "")
+        what = "%s (read as %s)" % (key, named) if named else key
         if top >= 0.999 * fs:
-            out.append("%s reaches the %s full scale of %s (overload): raise %s, then repeat" % (key, si(fs, unit),
+            out.append("%s reaches the %s full scale of %s (overload): raise %s, then repeat" % (what, si(fs, unit),
                                                                                                 setting, setting))
         elif top < 1e-3 * fs:
-            out.append("%s is at most %s on a %s sensitivity (%s of full scale): set %s near the signal, then repeat"
-                       % (key, si(top, unit), si(fs, unit), "%.2g ppm" % (1e6 * top / fs) if top < 1e-4 * fs else
-                          "%.2g %%" % (100 * top / fs), setting))
+            # the range just above the signal, in the 1-2-5 steps lock-ins have (2.9 µV: 5 µV)
+            fit = min(m * 10.0 ** e for e in range(-10, 3) for m in (1, 2, 5) if m * 10.0 ** e >= 1.25 * top)
+            out.append("%s is at most %s on a %s sensitivity (%s of full scale): set %s to %s, then repeat"
+                       % (what, si(top, unit), si(fs, unit), "%.2g ppm" % (1e6 * top / fs) if top < 1e-4 * fs else
+                          "%.2g %%" % (100 * top / fs), setting, si(fit, unit)))
     return out
+
+
+def clipped_at(rows: List[Dict[str, Any]], scales: Any) -> Dict[str, Tuple[float, str, int]]:
+    """Each reading that reached its sensitivity's full scale: {reading: (full scale, the setting, points at it)}.
+    Its shape there is the clip's (analyze_run says so, and tells no line, edge or headline of it)."""
+    out: Dict[str, Tuple[float, str, int]] = {}
+    for key, scale in (scales.items() if isinstance(scales, dict) else []):
+        if not isinstance(scale, (list, tuple)) or len(scale) < 2 or not _number(scale[0]) or scale[0] <= 0:
+            continue
+        n = sum(1 for r in rows if _number(r.get(key)) and abs(float(r[key])) >= 0.999 * float(scale[0]))
+        if n:
+            out[key] = (float(scale[0]), str(scale[1]), n)
+    return out
+
+
+def _repeats_along(at: Dict[float, List[float]], x_axis: Dict[str, Any], still: Tuple[Dict[str, Any], float],
+                   name: str, unit: str, key: str, how: str) -> Dict[str, Any]:
+    """Repeats at one inner setting for each of a few outer values: each value's mean and spread, and how far the
+    means differ against that spread (said, never a curve along the setting that did not vary)."""
+    rows = []
+    for x, ys in sorted(at.items()):
+        mean = sum(ys) / len(ys)
+        sd = _mad_sigma(ys) if len(ys) > 2 else 0.0
+        rows.append((x, mean, sd, sd / math.sqrt(len(ys)) if sd else None, len(ys)))
+    held = "%s = %s" % (still[0]["key"], axis_value(still[0], still[1]))
+    means = [r[1] for r in rows]
+    change = max(means) - min(means)
+    spread = max(r[2] for r in rows)
+    n = min(r[4] for r in rows)
+    each = ", ".join("%s at %s" % (_fmt_pm(mean, err, unit), axis_value(x_axis, x) if k else "%s = %s" % (
+        x_axis["key"], axis_value(x_axis, x))) for k, (x, mean, _, err, _) in enumerate(rows))
+    if spread and change > 3 * spread:
+        moved = "changes by %s with %s, %.0f times its spread" % (si(change, unit), x_axis["key"], change / spread)
+    else:
+        moved = "doesn't change with %s beyond its spread" % x_axis["key"]
+    s = {"x": x_axis["key"], "y": key, "kind": "value", "fit": None, "flags": [],
+         "summary": "%s at %s (%d repeats at each %s): %s; it %s" % (name, held, n, x_axis["key"], each, moved),
+         "results": [dict({"name": "mean at %s = %s" % (x_axis["key"], axis_value(x_axis, x)),
+                           "value": _fmt_pm(mean, err, unit)}, **_numeric(mean, err, unit))
+                     for x, mean, _, err, _ in rows],
+         "repeats": {"n": n, "at": held, "along": x_axis["key"], "moved": moved, "changes": moved.startswith("ch"),
+                     "held": still[0]["key"]}}
+    if how:
+        s.update(name=name, chain=how)
+    return s
+
+
+def pair_hidden(xs: Sequence[Any], ys: Sequence[Any]) -> Optional[List[float]]:
+    """Two lines of one sign that tell one line's points better than it does, by far more than noise lets them (F-test
+    p < 1e-3), with its centre between them: [c1, err1, c2, err2]; None otherwise. An ODMR line can be a doublet its
+    width hides (Erik's 10.6 MHz line, R² 0.948, over two lines 5 MHz apart, was told to drive at its centre, W021)."""
+    np = _np()
+    pts = sorted((float(x), float(y)) for x, y in zip(xs, ys) if _number(x) and _number(y))
+    if len(pts) < 12:
+        return None
+    x, y = np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
+    one = fit("lorentzian", x, y)
+    if one is None:
+        return None
+    two = None
+    for p0 in [None] + _double_starts(np, one, x, y):
+        f = fit("double_lorentzian", x, y, p0)
+        if f is not None and (two is None or f["r2"] > two["r2"]):
+            two = f
+    if two is None:
+        return None
+    v, e = two["values"], two["errors"]
+    (c1, e1, a1), (c2, e2, a2) = sorted([(v[2], e[2], v[1]), (v[5], e[5], v[4])])
+    c, a = one["values"][2], one["values"][1]
+    if (a1 > 0) != (a2 > 0) or (a1 > 0) != (a > 0) or not x[0] < c1 < c < c2 < x[-1] or \
+            c2 - c1 < 3 * math.hypot(e1, e2) or _p_more(one, two, len(x)) >= 1e-3:
+        return None
+    return [c1, e1, c2, e2]
 
 
 def _off_edge(s: Dict[str, Any], xs: Sequence[Any], x_name: str, x_unit: str) -> None:
@@ -4152,9 +4233,13 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     # a setting that did not vary (every row at VG = 3 V) is no x: its readings are repeats, a mean and a spread, never
     # "X varies with VG" (Alex's lock-in check, W058)
     held_at = {float(r[x_axis["key"]]) for r in rows if _number(r.get(x_axis["key"]))} \
-        if x_axis is not None and outer is None and len(rows) > 1 else set()
+        if x_axis is not None and len(real_axes) <= 2 and len(rows) > 1 else set()
     still = (x_axis, held_at.pop()) if len(held_at) == 1 else None
-    if still is not None:
+    if still is not None and outer is not None:   # inside an outer loop: told along it, each value's repeats
+        # (magnet.B [0, 0.5] x smu.V [3, 3, 3, 3] was "lockin.X at 4 points ... at smu.V = 3 V, 3 V" and its 5 %
+        # change with the field unsaid)
+        x_axis, real_axes, outer = outer, [outer], None
+    elif still is not None:
         x_axis, real_axes = None, []
     imported = ctx.imported
     measures = list(ctx.measures)
@@ -4255,6 +4340,13 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         numbers = [v for v in values if _number(v)]
         if not numbers:
             issues.append("%s: no numbers at any of its %d points" % (m["key"], len(rows)))
+            continue
+        at: Dict[float, List[float]] = {}
+        for r in mine if still is not None and x_axis is not None else []:
+            if _number(r.get(x_axis["key"])) and _number(r.get(m["key"])):
+                at.setdefault(float(r[x_axis["key"]]), []).append(float(r[m["key"]]) * factor)
+        if 2 <= len(at) < 4:   # a few outer values, repeats at each: their means compared, never a curve's shape
+            series.append(_repeats_along(at, x_axis, still, name, unit, m["key"], how))
             continue
         if x_axis is None:
             mean = sum(numbers) / len(numbers) * factor
@@ -4475,6 +4567,16 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         # was told "measure ≥ 5 τ", F224)
         for s in series:
             s["flags"] = [f for f in s["flags"] if "measure ≥ 5 τ" not in f]
+    clips = clipped_at(rows, scales)
+    for s in series:   # a reading clipped at its sensitivity's full scale: the clip is no line, edge or headline (a
+        # "dip at 2.96 V" that was a peak's falling side under a 5 µV clip, told to widen the sweep for it)
+        if s["y"] in clips and s["kind"] not in ("flat", "none"):
+            fs, setting, n = clips[s["y"]]
+            s.update(kind="clipped", fit=None, results=[], params={}, no_headline=True,
+                     summary="%s is clipped at the %s full scale of %s at %d points: its shape can't be told" % (
+                         s.get("name") or s["y"], si(fs, units.get(s["y"], "")), setting, n),
+                     flags=[f for f in s["flags"] if not re.search(
+                         r"possibly clipped|runs off the sweep's|reaches the edge of the sweep|widen", f)])
     for s in series:   # a guard's flags never take the sweep further (a finer step through a gate's breakdown)
         if s["y"] in guards and x_axis is not None:
             s["flags"] = [_guarded(f, decided["guards"][s["y"]], x_axis["key"]) for f in s["flags"]]
@@ -4536,6 +4638,16 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         primary = max(same, key=strength)
     if primary is not None:
         primary["lead"] = True   # what the assessment tells first (a tool's reply keeps it among the rows it shows)
+    if primary is not None and primary["kind"] in ("peak", "dip") and not primary.get("group") and \
+            (primary.get("fit") or {}).get("model") in PEAKS and primary.get("x") in {a["key"] for a in real_axes} \
+            and (recipe.name in ("cw_odmr", "pulsed_odmr") or protocol in ("cw", "pulsed_odmr")):
+        # one ODMR line that two lines tell better, its centre between them: never a Rabi there (_next_step)
+        pair = pair_hidden([r.get(primary["x"]) for r in rows], [r.get(primary["y"]) for r in rows])
+        if pair:
+            primary["pair"] = pair
+            unit_x = next((a.get("unit", "") for a in real_axes if a["key"] == primary["x"]), "")
+            issues.append("%s: two lines, at %s and %s, fit better than one, whose centre lies between them" % (
+                primary.get("name") or primary["y"], si(pair[0], unit_x), si(pair[2], unit_x)))
     # how far each swept axis went, for advice that would take it further (lab_edges: how far the lab lets it), in
     # the issues and the next step alike: a peak at a 2 T limit was "widen the range to see its full shape" in the
     # assessment beside "not possible here: magnet.B's upper limit ... stops magnet.B at 2 T" as the next step
@@ -4557,7 +4669,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                               _within_lab(f, dict(decided, x=s.get("x")))) for s in of for f in s["flags"]]
     issues += said([s for s in series if s is primary] + [s for s in series if s is not primary and
                                                            s["y"] not in parts])   # the leading curve's first
-    issues += scale_issues(rows, series, scales, {m["key"]: m.get("unit", "") for m in measures})
+    # the sensitivity's issue leads the run's own (a settle issue once pushed it out of the assessment): what its
+    # readings are worth comes first; a stop's own issue stays first
+    at = 1 if issues and str(issues[0]).startswith("run stopped after") else 0
+    issues[at:at] = scale_issues(rows, series, scales, {m["key"]: m.get("unit", "") for m in measures})
     if skipped:
         issues.append("not analysed in the %.0f s the automatic analysis takes: %s (analyze_run with column analyses "
                       "one)" % (time_limit, ", ".join(skipped)))
@@ -5104,9 +5219,11 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
     if requested_stop(reason):
         return "Stopped on request after %s points: look at what they show before deciding on another run." \
             % meta.get("points", "its")
-    over = next((i for i in issues if "(overload): raise " in i), None)
-    if over:   # its points are clipped: nothing else they show holds yet
-        return _cap(over.split(": ", 1)[1]) + "."
+    over = next((i for i in issues if "(overload): raise " in i), None) or \
+        next((i for i in issues if re.search(r" sensitivity \([^)]* of full scale\): set ", i)), None)
+    if over:   # its points are clipped, or far under the range: the sensitivity first, as its issue says (Dr. Larsen's
+        # 2.9 µV on 1 V was told to "widen tc.T_sample" beside it)
+        return _cap(over.split("): ", 1)[1]) + "."
     cut = said.get("cut")
     if cut is not None and cut.get("truncated"):   # what its half-measured curve looks like says nothing yet
         return "The run ended early (%s) after %s points: fix the cause, then measure the rest of the range; what " \
@@ -5234,6 +5351,11 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
         return "Look at the map (look_at) and cut through its structure with a line sweep."
     if kind == "tracking":
         return "Measure a quantity of the sample, not only the read-back of what was set."
+    if primary.get("repeats", {}).get("along"):   # repeats inside an outer loop: what they show along it
+        r = primary["repeats"]
+        return "These are repeats at %s; %s %s: %s." % (
+            r["at"], primary.get("name") or primary["y"], r["moved"], "sweep %s over more values to tell how" %
+            r["along"] if r["changes"] else "sweep %s to look for a dependence" % r["held"])
     if primary.get("repeats"):   # one setting throughout: no dependence to tell yet
         return "These are %d repeats at %s: sweep it to look for a dependence." % (primary["repeats"]["n"],
                                                                                     primary["repeats"]["at"])
@@ -5292,10 +5414,14 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
             # a level above the noise is a leakage, steady or not: never "no leakage" (Ravi's 2.97 pA, W066)
             drift = next((r for r in primary.get("results") or [] if r.get("name", "").startswith("drift")
                           and _number(r.get("num"))), None)
-            return "Leakage %s, steady%s: %s, which guards %s, holds there; measure within that range." % (
-                _fmt_pm(level["num"], level.get("err"), level.get("unit") or ""), " (drift %s)" % _per_s(
-                    drift["num"], drift.get("err"), drift.get("unit") or "") if drift else "",
-                primary["y"], g["drive"] or primary.get("x") or "the gate")
+            drive = g["drive"] or primary.get("x") or ""
+            held = (meta.get("setup") or {}).get(drive) if isinstance(meta.get("setup"), dict) else None
+            unit_d = str(((meta.get("guarding") or {}).get(primary["y"]) or {}).get("drive_unit") or "") \
+                if isinstance(meta.get("guarding"), dict) else ""
+            return "Leakage %s%s, steady%s." % (
+                _fmt_pm(level["num"], level.get("err"), level.get("unit") or ""),
+                " at %s = %s" % (drive, si(held, unit_d)) if _number(held) and drive else "",
+                " (drift %s)" % _per_s(drift["num"], drift.get("err"), drift.get("unit") or "") if drift else "")
         return "No leakage above the noise: %s, the leakage that guards %s, stays within %s%s, so the gate holds " \
                "there; measure within that range." % (primary["y"], g["drive"] or primary.get("x") or "the gate",
                                                      "its noise (%s rms)" % noise if noise else "its noise", upto)
@@ -5337,6 +5463,13 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
                                lower, source, upper)
                 return "Set the microwave to the lower line's centre (%s%s) and run a Rabi there for its π pulse; the " \
                        "upper line is at %s (never between them)." % (lower, source, upper)
+            wider = " For its contrast, widen the sweep past the line's wings (or lower mw.power): its background is " \
+                    "extrapolated past every point here." if primary.get("no_contrast") else ""
+            pair = primary.get("pair")
+            if pair:   # one line with two hidden in it: its centre lies between them (Erik's cw_odmr_fine, W021)
+                return "Two lines (%s and %s) fit these points better than one, its centre between them: lower " \
+                       "mw.power and step finer to resolve them, then run the Rabi on one line, never between them.%s" \
+                       % (_fmt_pm(pair[0], pair[1], unit), _fmt_pm(pair[2], pair[3], unit), wider)
             leaves = primary.get("noise") if _number(primary.get("noise")) else None
             if leaves and _number(primary.get("scatter")) and primary["scatter"] > 0 and \
                     leaves > 1.5 * primary["scatter"]:   # one line that leaves structure may sit between two
@@ -5344,8 +5477,6 @@ def _next_step(primary: Optional[Dict[str, Any]], issues: List[str], trends: Seq
                        "(fit_run double_lorentzian) before choosing where to drive; never a Rabi between them." % (
                            leaves / primary["scatter"])
             centers = " or ".join(r["value"] for r in primary["results"] if r["name"].startswith("center"))
-            wider = " For its contrast, widen the sweep past the line's wings (or lower mw.power): its background is " \
-                    "extrapolated past every point here." if primary.get("no_contrast") else ""
             if odmr == "pulsed_odmr":
                 return "Use a line's center (%s) as the microwave frequency for Ramsey, Hahn echo and T1, with this " \
                        "run's π pulse.%s" % (centers, wider)

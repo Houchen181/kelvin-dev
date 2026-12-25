@@ -141,7 +141,8 @@ def test_w066_a_leakage_level_ten_times_the_noise_is_a_leakage(rt):
            "time: {every: 5, for: 120}\nmeasure: [smu.I]\nafter:\n  smu.V: 0\n  smu.output: false\n"
     out, run_id, a = ran(rt, plan)
     assert "No leakage above the noise" not in out
-    assert re.search(r"Leakage [\d.]+ ± [\d.]+ pA, steady \(drift -?[\d.]+ ± [\d.]+ fA/s\)", a["next"]), a["next"]
+    assert re.search(r"^Leakage [\d.]+ ± [\d.]+ pA( at smu.V = 3 V)?, steady \(drift -?[\d.]+ ± [\d.]+ fA/s\)\.$",
+                     a["next"]), a["next"]
 
 
 def vna_edge_rows(seed=1):
@@ -189,7 +190,9 @@ def test_w064_mei_a_microvolt_signal_on_a_one_volt_sensitivity_is_an_issue():
                     [{"key": "lockin.X", "unit": "V"}], meta)
     assert "no problems found" not in a["assessment"]
     assert any(i.startswith("lockin.X is at most 2.") and "on a 1 V sensitivity (2." in i and
-               "ppm of full scale): set lockin.sensitivity near the signal" in i for i in a["issues"]), a["issues"]
+               "ppm of full scale): set lockin.sensitivity to 5 µV, then repeat" in i
+               for i in a["issues"]), a["issues"]
+    assert a["next"] == "Set lockin.sensitivity to 5 µV, then repeat.", a["next"]
 
 
 def test_an_overloaded_lock_in_leads_the_next_step_and_no_signal_is_no_sensitivity_issue():
@@ -209,8 +212,8 @@ def test_an_overloaded_lock_in_leads_the_next_step_and_no_signal_is_no_sensitivi
 
 def test_w064_the_engine_knows_the_lock_ins_sensitivity(rt):
     """Through the engine: the sensitivity the run measured at reaches the analysis (the lock-in set to 1 V)."""
-    plan = "plan: tiny_x\nsetup: {lockin.amplitude: 0.001, lockin.sensitivity: 1}\nsweep: {smu.V: {from: 0, to: 1, step: 0.1}}\n" \
-           "measure: [lockin.X]\nafter: {lockin.amplitude: 0}\n"
+    plan = "plan: tiny_x\nsetup: {lockin.amplitude: 0.001, lockin.sensitivity: 1}\n" \
+           "sweep: {smu.V: {from: 0, to: 1, step: 0.1}}\nmeasure: [lockin.X]\nafter: {lockin.amplitude: 0}\n"
     out, run_id, a = ran(rt, plan)
     assert "no problems found" not in a["assessment"]
     assert any("sensitivity" in i for i in a["issues"]), a["issues"]
@@ -247,6 +250,10 @@ def test_sofia_a_maps_profile_peak_running_off_the_map_is_flagged():
     assert "no problems found" not in a["assessment"]
     assert "lockin.X: the peak runs off the sweep's upper end; widen smu.V past 2 V" in a["issues"], a["issues"]
     assert any(i.startswith("lockin.X is at most ") and "1 V sensitivity" in i for i in a["issues"])
+    assert a["next"] == "Set lockin.sensitivity to 20 µV, then repeat."   # the sensitivity first
+    a = analyze_run(rows, [{"key": "magnet.B", "unit": "T", "kind": "instrument"},
+                           {"key": "smu.V", "unit": "V", "kind": "instrument"}], [{"key": "lockin.X", "unit": "V"}],
+                    DONE)
     assert a["next"] == "Widen smu.V past 2 V to see the whole peak."
 
 
@@ -431,3 +438,108 @@ def test_corpus_odmr_doublet_no_rabi_at_the_centre(seed):
     for protocol in ("cw", "pulsed_odmr"):
         nxt = _next_step(s, [], protocol=protocol)
         assert "run a Rabi there" not in nxt and "Use a line's center" not in nxt
+
+
+# ================================================================== the verifier's follow-ups
+
+ERIK_CW = "plan: cw_odmr_fine\nsetup:\n  laser.emission: on\n  laser.shutter: open\n  laser.power: 1\n" \
+          "  mw.power: -5\n  mw.output: on\n  pg.protocol: cw\n  counter.integration: 0.5\n  pg.running: on\n" \
+          "sweep:\n  mw.frequency: {from: 2.845e9, to: 2.895e9, step: 0.5e6}\n" \
+          "measure: [counter.signal, counter.reference, counter.contrast]\n" \
+          "analysis: {type: cw_odmr, x: mw.frequency, signal: counter.contrast}\n" \
+          "after:\n  pg.running: off\n  mw.output: off\n  laser.shutter: closed\n  laser.emission: off\n"
+
+
+def test_w021_eriks_own_plan_never_sends_the_rabi_to_the_midpoint(rt):
+    """Erik (W021), his exact plan on the simulated lab: one 10.6 MHz Lorentzian (R² 0.948) over the strain-split
+    doublet was 'Set the microwave to a line's center (2.86997 GHz) and run a Rabi there'."""
+    out, run_id, a = ran(rt, ERIK_CW)
+    assert "run a Rabi there" not in a["next"] and "run a Rabi there" not in out
+    assert a["next"].startswith("Two lines (") and "never between them" in a["next"], a["next"]
+    assert "no problems found" not in a["assessment"]
+    c1, _, c2, _ = lead(a)["pair"]
+    assert 2.865e9 < c1 < 2.8695e9 < 2.8705e9 < c2 < 2.875e9
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_one_true_odmr_line_still_gets_its_rabi(seed):
+    """The pair check is no caveat on every line: one Lorentzian with noise keeps 'run a Rabi there'."""
+    rng = np.random.default_rng(seed)
+    f = np.linspace(2.80e9, 2.84e9, 101)
+    y = 1 - 0.1 / (1 + ((f - 2.82e9) / 3e6) ** 2) + rng.normal(0, 0.008, f.size)
+    rows = [{"t": float(i), "mw.frequency": float(x), "counter.contrast": float(z)} for i, (x, z) in
+            enumerate(zip(f, y))]
+    a = analyze_run(rows, [{"key": "mw.frequency", "unit": "Hz", "kind": "instrument"}],
+                    [{"key": "counter.contrast", "unit": ""}], dict(DONE, analysis={"type": "cw_odmr"}))
+    assert "pair" not in lead(a) and "run a Rabi there" in a["next"], a["next"]
+
+
+def test_an_overloaded_reading_heads_nothing_and_asks_no_wider_sweep():
+    """A peak's falling side under a 5 µV clip was 'key result: lockin.X has a dip at smu.V = 2.96 V' beside
+    'widen smu.V past 3 V' and the overload issue. The clip is no line, edge or headline."""
+    v = np.linspace(1.2, 3.0, 37)
+    rows = [{"t": float(i), "smu.V": float(x), "lockin.X": float(min(5e-6, 1e-6 + 8e-6 / (1 + ((x - 1.5) / 0.8) ** 2)))}
+            for i, x in enumerate(v)]
+    a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"}], [{"key": "lockin.X", "unit": "V"}],
+                    dict(DONE, full_scale={"lockin.X": [5e-6, "lockin.sensitivity"]}))
+    text = said(a)
+    assert a["headline"] is None
+    assert not re.search(r"\b(dip|peak)\b", a["assessment"]) and "widen" not in text, text
+    assert "clipped at the 5 µV full scale of lockin.sensitivity" in lead(a)["summary"]
+    assert a["next"] == "Raise lockin.sensitivity, then repeat."
+
+
+def test_the_sensitivity_leads_the_assessment_and_the_next_step_over_a_settle_issue():
+    """probe_sens_1V: a 9.7 µV peak on 1 V, its settle issue first, lost the sensitivity from the assessment, and
+    'next' called the peak well resolved."""
+    rng = np.random.default_rng(1)
+    v = np.linspace(0, 3, 31)
+    y = 1e-6 + 8.7e-6 / (1 + ((v - 1.5) / 0.8) ** 2) + rng.normal(0, 1e-8, v.size)
+    rows = [{"t": float(i), "smu.V": float(x), "lockin.X": float(z)} for i, (x, z) in enumerate(zip(v, y))]
+    a = analyze_run(rows, [{"key": "smu.V", "unit": "V", "kind": "instrument"}], [{"key": "lockin.X", "unit": "V"}],
+                    dict(DONE, full_scale={"lockin.X": [1.0, "lockin.sensitivity"]},
+                         warnings=["settle 0.3 s is under 5 × lockin.tc: settle ≥ 0.5 s"]))
+    assert "1 V sensitivity" in a["assessment"], a["assessment"]
+    assert a["next"] == "Set lockin.sensitivity to 20 µV, then repeat.", a["next"]
+
+
+def test_w064_larsens_procedure_at_the_one_volt_she_found(rt):
+    """Dr. Larsen (W064), her RvsT plan with the lock-in at 1 V as she found it: the issue, the next step fixes the
+    sensitivity first (it said 'widen tc.T_sample past 17.98 K'), and the reading is named as her chain reads it."""
+    rt.set("lockin", "sensitivity", 1)
+    plan = "plan: phys401_RvsT\npreconditions: [\"tc.T_sample < 25\"]\nsetup: {lockin.amplitude: 0.01, lockin.tc: " \
+           "0.3, tc.heater_range: medium, tc.setpoint: 18}\nsweep:\n  tc.setpoint: {ramp: [{to: 1.6}], every: 2, " \
+           "read: tc.T_sample, within: 0.05}\nmeasure: [lockin.X, lockin.Y, tc.T_sample]\n" \
+           "after: {lockin.amplitude: 0, tc.heater_range: off}\n"
+    out, run_id, a = ran(rt, plan)
+    assert "no problems found" not in a["assessment"]
+    assert re.search(r"lockin\.X is at most [\d.]+ [nµ]V on a 1 V sensitivity", a["assessment"]), a["assessment"]
+    assert re.match(r"Set lockin\.sensitivity to \d+ [nµ]V, then repeat\.$", a["next"]), a["next"]
+
+
+def test_repeats_at_one_inner_setting_are_compared_along_the_outer_loop():
+    """probe_repeat_2d: magnet.B [0, 0.5] x smu.V [3, 3, 3, 3] was 'lockin.X ... at smu.V = 3 V, 3 V, 3 V' and 'Take
+    more points across the range'; X moved 5 % with the field, unsaid."""
+    rng = np.random.default_rng(3)
+    rows, t = [], 0.0
+    for b, level in ((0.0, 2.90e-6), (0.5, 3.04e-6)):
+        for _ in range(4):
+            rows.append({"t": t, "magnet.B": b, "smu.V": 3.0, "lockin.X": level + float(rng.normal(0, 4e-9))})
+            t += 1.0
+    a = analyze_run(rows, [{"key": "magnet.B", "unit": "T", "kind": "instrument"},
+                           {"key": "smu.V", "unit": "V", "kind": "instrument"}], [{"key": "lockin.X", "unit": "V"}],
+                    DONE)
+    s = lead(a)
+    assert "4 repeats at each magnet.B" in s["summary"] and "changes by 1" in s["summary"], s["summary"]
+    assert "smu.V = 3 V, 3 V" not in said(a) and "across the range" not in a["next"]
+    assert a["next"].startswith("These are repeats at smu.V = 3 V; lockin.X changes by "), a["next"]
+    assert a["next"].endswith("sweep magnet.B over more values to tell how.")
+
+
+def test_a_scripts_own_column_named_after_a_lock_in_reading_has_its_full_scale():
+    """Mei: the sensitivity check never ran for script runs. A script's column X, read from lockin.X, is checked."""
+    from labharness.analysis import full_scales
+    lab = build_virtual_lab(seed=1)
+    got = full_scales(lab, {"lockin.sensitivity": 1.0}, {}, [{"key": "X", "unit": "V"}], ["lockin.X", "smu.V"])
+    assert got == {"X": [1.0, "lockin.sensitivity"]}
+    assert full_scales(lab, {"lockin.sensitivity": 1.0}, {}, [{"key": "X", "unit": "V"}]) == {}

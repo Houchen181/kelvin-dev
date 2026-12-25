@@ -4515,6 +4515,11 @@ class ScriptRun:
                                   drive_columns(self.rows, report.columns["axes"], self.set_values))
                 if edges:
                     known["edges"] = edges
+                from .analysis import full_scales   # the lock-in's sensitivity as it measured (assess-context)
+                scales = full_scales(self.gate.lab, self.state, getattr(self.rec, "snapshots", {}).get("start"),
+                                     report.columns["measures"], list(self.got) + list(self.read_keys))
+                if scales:
+                    known["full_scale"] = scales
                 known.update(hands_known(self.gate.lab, (getattr(self.rec, "meta", None) or {}).get("started")))
                 report.analysis = analyze_run(self.rows, report.columns["axes"], report.columns["measures"],
                                               dict(meta, **known))
