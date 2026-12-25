@@ -629,7 +629,8 @@ def test_sam_base_temperature_under_the_heater_reads_as_held_not_as_a_warm_up(tm
     first = status.splitlines()[1]
     assert "tc.setpoint" in first and "it holds the sample there, warming it no further" in first, first
     assert "tc.heater_range" in first   # the heater, on, still said as on
-    assert rt.gate.set("tc", "setpoint", 3).ok   # a warm-up: never said as held
+    # a warm-up, read while it warms (waited for, it has arrived and is held there): never said as held
+    assert rt.gate.set("tc", "setpoint", 3, wait=False).ok
     assert "warming it no further" not in rt.lab_status().splitlines()[1]
 
 
