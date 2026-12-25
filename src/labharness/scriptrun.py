@@ -103,6 +103,10 @@ NETWORK = ("requests", "urllib3", "httpx", "aiohttp", "websocket", "websockets",
 _DEVICE = re.compile(r"^(?:/dev/(?!(?:null|zero|u?random|full|stdin|stdout|stderr|tty)$|(?:fd|shm|pts)/)\S+|/sys/\S+|"
                      r"(?:\\\\|//)[.?][\\/](?![A-Za-z]:[\\/]|UNC[\\/])\S+|(?:COM[1-9][0-9]*|LPT[1-9]):?)$", re.I)
 BUILT = ("exec", "eval", "compile", "__import__", "import_module")
+# Python's builtins by name: getattr(builtins, "__imp" + "ort__") imported what reading the script never saw (Alex,
+# F256), so it counts as code put together as it runs
+BUILTINS_REACH = ("it reaches Python's builtins by name (builtins), through which it can import or run what Kelvin "
+                  "can't read ahead")
 _PLACE = re.compile(r"\{([^{}]*)\}")
 # a script named as python -m names a module: "-m nvpulse", "python -m nvpulse.cli" (its arguments go in args)
 _DASH_M = re.compile(r"^\s*(?:(?:python[\w.]*|py)(?:\.exe)?\s+(?:-[\d.]+\s+)?)?-m\s+(\S+)\s*$", re.I)
@@ -1879,7 +1883,9 @@ def _read_experiment(lab: Any, found: Found, source: str, action: str) -> None:
         if values is None:
             # "the script", never "the experiment": that is a kept VI translation (Alex, F245)
             found.open.setdefault(key, "set from values the script works out as it runs")
-            continue
+            values = used.known(key)   # and what its code sets written out, beside them (W047: a literal 6 V)
+            if not values:
+                continue
         found.drives.setdefault(key, [])
         for v in values:
             try:
@@ -1937,8 +1943,11 @@ class Prepared:
     action: str = ""          # an experiment's action this run runs ("": it has none; experiment.choose)
     live: Dict[str, Any] = field(default_factory=dict)   # an experiment's live inputs and their defaults
     # one of the lab's kept experiments (expstore): its process is fenced in its real run too (kelvin_shim._fence);
-    # "auto": a run auto mode approved of one of Kelvin's own scripts, fenced too (own: the folder it may write in)
+    # "auto": a run auto mode approved of one of Kelvin's own scripts, fenced too (own: the folder it may write in);
+    # "yes": a person's yes to a card that said its rehearsal's fence refused something: fenced as that rehearsal was
+    # (writing where its real run may), what the fence refuses ending the run (runtime._script_run)
     fenced: Any = False
+    unfenced: bool = False   # asked to run unfenced (run_script's unfenced): its card says what goes through
     title: str = ""   # what its run is called instead of its file's name (one of the lab's experiments: its name)
     # a package's module, run as python -m runs it (module_of: nvpulse.__main__ for python -m nvpulse), from home, the
     # folder above its top package; "" and None: a script, run as a file from its own folder
@@ -1978,11 +1987,17 @@ class Prepared:
             # the range its own settings give (VMAX = 2.0  # top of the sweep, V): the whole limits only when none
             # does. A read that can't tell once asked for -15 … 15 V of a 0 … 2 V sweep, and a hidden 12 V went
             # unasked under it (Alex, 2026-12-23)
+            # the values its code does set, written out, said first: a card said only "1 nA … 100 µA, anywhere within
+            # its limits" of a compliance the script sets to 1 µA (Alex, F038), and "0 … 1 V, by its setting VMAX"
+            # of a script whose own line set 6 V (Alex, W047)
+            known = [v for v in self.found.drives.get(key, []) if spec.numeric and _number(v)
+                     and spec.distance(v) > 0]   # a level, not the way back to safe
+            sets = "its code sets %s; " % ", ".join(spec.show(v) for v in sorted(set(known))[:4]) if known else ""
             told = suggested_range(lab, self, key) if spec.numeric else None
-            if told is not None:
+            if told is not None:   # (its range covers what its code sets: suggested_range takes found.drives)
                 values[key] = told[0]
-                whole[key] = "by its %s, as Kelvin's read of its code can't tell its values; more asks again" \
-                             % told[1]
+                whole[key] = "%sby its %s, as Kelvin's read of its code can't tell its values; more asks again" % (
+                    sets + "the rest " if sets else "", told[1])
                 continue
             every = _all_values(spec, inst)
             if every is None:
@@ -1990,11 +2005,6 @@ class Prepared:
                              % (key, why))
                 continue
             values[key] = every
-            # the values its code does set, said first: a card said only "1 nA … 100 µA, anywhere within its limits"
-            # of a compliance the script sets to 1 µA, and then "set to 1 nA by the run" (Alex, F038)
-            known = [v for v in self.found.drives.get(key, []) if spec.numeric and _number(v)
-                     and spec.distance(v) > 0]   # a level, not the way back to safe
-            sets = "its code sets %s; " % ", ".join(spec.show(v) for v in sorted(set(known))[:4]) if known else ""
             whole[key] = (sets + ("anywhere within its limits besides" if sets else "anywhere within its limits") +
                           ", since it is %s and no setting of the script gives its range (drives narrows it)"
                           if spec.numeric else "since it is %s") % why
@@ -2131,10 +2141,16 @@ LAB_EXPERIMENT = ("a person approves each run of a script, experiments too; auto
 # a run auto mode approved, which the fence (or Kelvin, for its stand-ins) stopped: the run ends there
 FENCE_REFUSED = ("auto mode's fence refused %s; to run it unfenced, a person approves it (turn auto mode off for this "
                  "run, or ask)")
+# a run whose card kept the fence on (its rehearsal's fence refused something), which the fence stopped
+YES_FENCE_REFUSED = ("its fence refused %s, as its card said it would (its rehearsal's fence refused it); to run it "
+                     "unfenced, run_script with unfenced: true asks a person on a card that says what goes through")
 # how a script's own process went past the stand-ins (kelvin_shim._guard), for the run's refusal
 PAST_HOW = {"socket.connect": "connects a socket of its own to %s", "socket.sendto": "sends a datagram to %s",
             "socket.sendmsg": "sends a datagram to %s", "device": "opens %s as a file",
             "visa": "opens a bare VISA session to %s"}
+# what a run a person approved unfenced did past the gate, as its record says it (ScriptRun._noted)
+PAST_NOTED = {"program": "started %s", "native": "loaded native code (%s)", "wrote": "wrote %s, outside its folders",
+              "socket": "opened a socket to %s, outside the lab"}
 
 
 @dataclass
@@ -2863,6 +2879,7 @@ class _Conn:
         self.buf = bytearray()
         self.looked = 0   # no line ends in buf before this
         self.ok = False
+        self.child = ""   # a process the script started, in words ("its child process 4242 (python iv_child.py)")
 
     def lines(self, data: bytes) -> Iterator[bytes]:
         """The lines these bytes complete, each as it ends; what follows waits for the rest of its line."""
@@ -2925,6 +2942,9 @@ class ScriptRun:
         self.unparsed: Dict[str, None] = {}  # instruments a drive command went to that the gate couldn't read
         self.opened: Dict[str, str] = {}     # lab instrument -> the address the script opened it at
         self.passed: List[str] = []          # what it opened past the gate (a person allowed it)
+        self.reached: List[str] = []         # what it did past the gate that nobody was asked about (_noted)
+        self._hellos = 0                     # its processes that said hello: after the first, a child's (Q179)
+        self._from: Optional[_Conn] = None   # the connection whose request is being answered
         self.through: List[str] = []         # makers' libraries it loaded on the way, let through with the run
         self.bye: Dict[str, Any] = {}
         self.n_commands = 0
@@ -2940,16 +2960,17 @@ class ScriptRun:
         self.first: Dict[str, str] = {}      # each setting's value in the first row it is in
         self.changed: Dict[str, None] = {}   # the settings a later row has another value of: the run's axes
         self.units: Dict[str, str] = {}      # each column's unit: its card's, or the one an experiment names
-        # an experiment's column that took the unit of the reading or setting it records (_take_unit), unless it named
-        # one (columns): that unit, or "" once two rows said two units
-        self.taken: Dict[str, str] = {}
         self.rows: List[Dict[str, Any]] = []
         # an experiment's rows are its own (kelvin's record), never Kelvin's from its settings and readings
         self.explicit = prep.found.experiment
         self.kinds: Dict[str, str] = {}             # its recorded columns, each scalar, trace, image or text
-        # each recorded column's reading or setting (kelvin's record says which, by the object: lab.get, lab.set), or
-        # None once two rows said two: its assessment reads them against the lab's interlocks and watches (_keyed)
-        self.sourced: Dict[str, Optional[str]] = {}
+        # what each reading and setting was last, as the script read or set it (lab.get; lab.set: the value asked
+        # for and the value set), and each recorded column's readings or settings it equalled in every row
+        # (_follow): its unit and its source are decided from them in one place (_column_units)
+        self.latest: Dict[str, List[Any]] = {}
+        self.follows: Dict[str, _Follow] = {}
+        self.trace_units: Dict[str, Dict[str, str]] = {}   # trace(unit=, x_unit=) as the script gave them
+        self.has_x: Set[str] = set()   # the traces it recorded with their x (trace(x=...))
         self.axes: Optional[List[str]] = None       # its axes, as it named them (kelvin's columns)
         # an experiment's live inputs, as they are now: a person or the chat changes them while it runs (set_live)
         self.live: Dict[str, Any] = dict(prep.live)
@@ -3126,9 +3147,15 @@ class ScriptRun:
         if self.explicit:   # an experiment's: the axes it named, else the first column it recorded
             scalars = [k for k, kind in self.kinds.items() if kind == "scalar"]
             axes = [k for k in (self.axes if self.axes is not None else scalars[:1]) if k in self.kinds]
-            return {"axes": [{"key": k, "unit": self.units.get(k, ""), "kind": "instrument"} for k in axes],
-                    "measures": [{"key": k, "unit": self.units.get(k, ""), "kind": kind}
-                                 for k, kind in self.kinds.items() if kind != "text" and k not in axes]}
+            decided = self._column_units()
+
+            def measure(k: str, kind: str) -> Dict[str, Any]:
+                m = {"key": k, "unit": decided.get(k, ("", "", ""))[1], "kind": kind}
+                if kind == "trace" and decided.get(k, ("", "", ""))[2]:
+                    m["x_unit"] = decided[k][2]
+                return m
+            return {"axes": [{"key": k, "unit": decided.get(k, ("", "", ""))[1], "kind": "instrument"} for k in axes],
+                    "measures": [measure(k, kind) for k, kind in self.kinds.items() if kind != "text" and k not in axes]}
 
         def unit(key: str) -> str:
             if key not in self.units:
@@ -3370,8 +3397,9 @@ class ScriptRun:
         said = ", ".join(approved) or "nothing for %s" % (key or instr)
         why = "which its run's card approved (%s), but %s" % (said, alarm) if alarm else \
             "beyond what its run's card approved (%s)" % said
-        return self.gate.asking_for("Script %s asks as it runs" % self.prep.name, "%s%s %s as it runs, %s" % (
-            self.prep.name, run, sends, why))
+        child = getattr(self._from, "child", "") if self._from is not None else ""
+        return self.gate.asking_for("Script %s asks as it runs" % self.prep.name, "%s%s%s %s as it runs, %s" % (
+            self.prep.name, run, ", through %s," % child if child else "", sends, why))
 
     def _value_words(self, name: str, param: str, value: Any) -> str:
         """A value the script sets, in its setting's unit where the lab knows it (9 V), else as it came."""
@@ -3430,6 +3458,7 @@ class ScriptRun:
                 if spec.is_drive:
                     self.touched[key] = None
                 self._note_set(key, r.value)
+                self._latest(key, _plain(r.value))
                 self._last = r.message
             elif r.ok and r.action == "read":
                 replies.append(str(r.value))
@@ -3516,6 +3545,11 @@ class ScriptRun:
                 row[key], kind = list(value.get("values") or []), "trace"
                 if value.get("x") is not None:
                     row[key + ".x"] = value["x"]
+                    self.has_x.add(key)   # an x unit means something only for a trace recorded with its x
+                said = {u: str(value[u]) for u in ("unit", "x_unit") if value.get(u) is not None}
+                if said:   # trace(unit=, x_unit=): the script's own word, as columns(units=) is
+                    self.trace_units.setdefault(key, {}).update(said)
+                self._follow(key, row[key], sources.get(key) or value.get("source"))
             elif isinstance(value, list) and value and all(isinstance(r, list) for r in value):
                 try:
                     row[key], kind = self._image(value, key, n), "image"
@@ -3524,13 +3558,11 @@ class ScriptRun:
                     raise _Refuse("not recorded: %s" % self.record_trouble, stop=True)
             elif isinstance(value, list):
                 row[key], kind = value, "trace"
+                self._follow(key, value, sources.get(key))
             else:
                 row[key], kind = value, "text" if isinstance(value, str) else "scalar"
                 if _number(value):
-                    self._take_unit(key, sources.get(key))
-                    src = sources.get(key)
-                    if isinstance(src, str) and self.sourced.setdefault(key, src) != src:
-                        self.sourced[key] = None
+                    self._follow(key, value, sources.get(key))
             self.kinds.setdefault(key, kind)
         if self.rec is not None:
             if self.record_trouble is not None:
@@ -3561,21 +3593,105 @@ class ScriptRun:
         np.save(made, np.asarray(value, dtype=float))
         return frames.keep(made, folder, key, n)
 
-    def _take_unit(self, column: str, source: Any) -> None:
-        """A recorded column's unit: the card's unit of the reading or setting whose very value it records (the
-        experiment's kelvin.record says which: lab.get's and lab.set's numbers, by the object, never by an equal value,
-        so an index beside a sweep from 0 V is never in volts); kept while later rows agree, none once two rows say
-        two units. A unit the experiment named (columns) stands."""
-        if column in self.units and column not in self.taken:   # named by the experiment
-            return
-        unit = self._unit(source) if isinstance(source, str) else ""
-        if not unit:
-            return
-        had = self.taken.get(column)
-        if had is None:
-            self.taken[column] = self.units[column] = unit
-        elif had != unit:
-            self.taken[column] = self.units[column] = ""
+    def _latest(self, key: str, *values: Any) -> None:
+        """What a reading or setting is now, as the script read or set it: what a recorded column is matched against
+        by value (_follow). A trace as a tuple."""
+        kept = [tuple(_plain(v)) if isinstance(v, (list, tuple)) else v for v in values
+                if _number(v) or (isinstance(v, (list, tuple)) and v)]
+        if kept:
+            self.latest[key] = kept
+
+    def _follow(self, column: str, value: Any, source: Any) -> None:
+        """One row of a recorded column, against the readings and settings it may record: the one kelvin.record named
+        by the object (lab.get's, lab.set's very value), else every one whose value it equals now (the setting asked
+        for or set, the reading read: float(v) after lab.set("smu.V", float(v)) is that voltage, Alex F242; a trace
+        lab.get gave, copied into a numpy array, is that trace). Kept across rows as those it equalled in every row:
+        an index that equals a sweep's 0 V in one row equals none in the next."""
+        f = self.follows.setdefault(column, _Follow())
+        if isinstance(source, str) and source:
+            keys = {source}
+            f.by_object = True
+        else:
+            v = tuple(_plain(value)) if isinstance(value, (list, tuple)) else value
+            keys = {k for k, vals in self.latest.items() if any(_same_value(v, w) for w in vals)}
+        f.keys = keys if f.keys is None else f.keys & keys
+        # a count is whole numbers (an index, a repeat's number): only equal to a sweep of whole volts, never them
+        f.whole = f.whole and _number(value) and float(value).is_integer()
+
+    def _column_units(self) -> Dict[str, Tuple[Optional[str], str, str]]:
+        """Each recorded column's reading or setting, its unit and (a trace's) x unit: (key or None, unit, x unit),
+        decided here once for the run's columns, its live view, its analysis and its checks against the lab's
+        interlocks (_keyed). The script's own word stands first (columns(units=...), "S21.x" for a trace's x;
+        trace(unit=, x_unit=)); else the reading or setting it followed in every row (_follow), with that card's unit
+        and, for a trace, its axis's unit (vna.S21: dB against Hz, as a plan's). A column that followed one only by
+        an equal value, every value a whole number, takes it only when it is named for it (V for smu.V): a count
+        (n = 0, 1, 2, 3 beside a sweep of 0, 1, 2, 3 V, repeated) is no voltage; one that followed several takes the
+        one it is named for, or their unit when they share one."""
+        out: Dict[str, Tuple[Optional[str], str, str]] = {}
+        for column in self.kinds:
+            f = self.follows.get(column)
+            key, unit = self._followed(column, f) if f is not None else (None, "")
+            given = self.trace_units.get(column, {})
+            unit = self.units.get(column, given.get("unit", unit))
+            x_unit = self.units.get(column + ".x", given.get("x_unit", self._axis_unit(key) if key else ""))
+            out[column] = (key, unit, x_unit if self.kinds.get(column) == "trace" and column in self.has_x else "")
+        return out
+
+    @staticmethod
+    def _named_for(column: str, key: str) -> bool:
+        param = key.split(".", 1)[-1]
+        return column.lower() in (key.lower(), param.lower(), key.replace(".", "_").lower())
+
+    def _followed(self, column: str, f: "_Follow") -> Tuple[Optional[str], str]:
+        """The one reading or setting a column records and its unit (_column_units): (None, "") when it is none."""
+        if not f.keys:
+            return None, ""
+        named = [k for k in sorted(f.keys) if self._named_for(column, k)]
+        if not f.by_object and not named and f.whole:
+            return None, ""   # a count or a label that only equals a setting (n = 0, 1, 2 beside 0, 1, 2 V)
+        if len(f.keys) == 1:
+            key = next(iter(f.keys))
+            return key, self._unit(key)
+        if len(named) == 1:
+            return named[0], self._unit(named[0])
+        shared = {self._unit(k) for k in f.keys}   # several, alike in every row: theirs, when they share one
+        return None, shared.pop() if len(shared) == 1 else ""
+
+    def _axis_unit(self, key: str) -> str:
+        """The unit of a trace reading's x: its card's axis (start, step or x values), as a plan's column has it."""
+        spec = self._spec_of(key)
+        if spec is None:
+            return ""
+        name = (spec.axis or spec.axis_step or (spec.x_values,))[0] if (spec.axis or spec.axis_step or
+                                                                       spec.x_values) else None
+        return self._unit("%s.%s" % (key.split(".", 1)[0], name)) if name else ""
+
+    def _no_units(self) -> List[str]:
+        """What the run's result says of its axes and traces whose unit Kelvin couldn't tell (a slope against a
+        unitless V came out in A, not A/V: Alex, W043/W044), and how the script names one."""
+        if not self.explicit:
+            return []
+        cols = self._columns()
+        out = []
+        bare = [a["key"] for a in cols.get("axes") or [] if not a.get("unit") and self.kinds.get(a["key"]) == "scalar"
+                and a["key"] not in self.units]   # one it named without a unit (columns(units={"n": ""})) has none
+        if bare:
+            out.append("%s %s no unit: Kelvin couldn't tie %s to a reading or setting the run made; columns(units={%s}) "
+                       "names %s" % (" and ".join(bare), "has" if len(bare) == 1 else "have",
+                                     "it" if len(bare) == 1 else "them", ", ".join("%r: ..." % b for b in bare),
+                                     "it" if len(bare) == 1 else "them"))
+        for m in cols.get("measures") or []:
+            if m.get("kind") != "trace":
+                continue
+            k = m["key"]
+            given = self.trace_units.get(k, {})   # what the script said, even "" (linear power), stands unsaid
+            missing = (["no unit"] if not m.get("unit") and k not in self.units and "unit" not in given else []) + (
+                ["no x unit"] if not m.get("x_unit") and k + ".x" not in self.units and "x_unit" not in given and
+                k in self.has_x else [])
+            if missing:
+                out.append("the trace %s has %s: trace(values, x=..., unit=..., x_unit=...) names %s" % (
+                    k, " and ".join(missing), "it" if len(missing) == 1 else "them"))
+        return out
 
     def _columns_named(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         axes, units = msg.get("axes"), msg.get("units")
@@ -3584,10 +3700,8 @@ class ScriptRun:
             self.stated_analysis = {k: str(stated[k]) for k in ("type", "x", "signal") if stated.get(k)}
         if axes is not None:
             self.axes = [str(a) for a in axes]
-        if isinstance(units, dict):
+        if isinstance(units, dict):   # its own word stands over a unit taken from a reading (_column_units)
             self.units.update((str(k), str(v)) for k, v in units.items())
-            for k in units:   # its own word stands over a unit taken from a reading
-                self.taken.pop(str(k), None)
         return {}
 
     # ---------------------------------------------------------------- kelvin.lab: instruments by name
@@ -3629,6 +3743,7 @@ class ScriptRun:
         if not r.ok:
             raise _Refuse(r.message, stop=r.action in STOPS)
         self.got[r.target] = None
+        self._latest(r.target, _plain(r.value))
         if _number(r.value) and r.target in self._guarding():
             got = self.guard_reads.setdefault(r.target, [])
             if len(got) < 100000:
@@ -3665,6 +3780,7 @@ class ScriptRun:
                 if spec.is_drive:
                     self.touched[r.target] = None
                 self._note_set(r.target, r.value)
+                self._latest(r.target, msg.get("value"), _plain(r.value))   # as asked for, and as set
                 self._last = r.message
             return {"value": _plain(r.value)}
         self._saw_trip(r)
@@ -3720,6 +3836,9 @@ class ScriptRun:
             return {"instrument": lab_name(self.lab, str(msg.get("address") or ""))}
         if op == "past":     # a way past the stand-ins its own process took (a raw socket, a device file, a program)
             return self._past(str(msg.get("address") or ""), str(msg.get("how") or ""), str(msg.get("why") or ""))
+        if op == "noted":    # what a run a person approved unfenced did past the gate: kept in its record
+            self._noted(str(msg.get("how") or ""), str(msg.get("what") or ""))
+            return {}
         if op == "command":
             return self._command(msg)
         if op in ("read", "read_raw", "read_bytes"):
@@ -3828,6 +3947,7 @@ class ScriptRun:
         if self.auto:
             raise _Refuse(FENCE_REFUSED % ("opening %s, outside the lab" % address))
         if kind == "socket" and _plain_host(address):
+            self._noted("socket", address)   # said in its record, never asked
             return {}   # a socket that reaches no lab instrument, in a run a person approved
         said = outside(self.lab, address)
         if kind == "visa" and _alias(address):   # never "not in this lab": it may be a lab instrument's other name
@@ -3866,6 +3986,17 @@ class ScriptRun:
         if how.startswith("socket."):
             return self._open(address, "socket")
         return self._open(address, "device" if how == "device" else "visa")
+
+    def _noted(self, how: str, what: str) -> None:
+        """What a run a person approved unfenced did past the gate, which nobody was asked about (kelvin_shim._guard:
+        a program, native code, a file outside its folders; a socket to a host outside the lab): in commands.jsonl as
+        it comes, and said in its result, its record's warnings and the lab's event log as it ends (Alex F245/F253/
+        W048: cmd.exe, a socket, kernel32 and an outside file went unrecorded, and its summary said "no problems")."""
+        said = PAST_NOTED.get(how, "%s") % str(what)[:300]
+        if said in self.reached or len(self.reached) >= 50:
+            return
+        self.reached.append(said)
+        self._write({"action": "past", "how": how, "what": str(what)[:300], "ok": True, "message": said})
 
     def _program(self, line: str, why: str) -> Dict[str, Any]:
         """A program the script starts that won't load Kelvin's stand-in (kelvin_shim._guard: a Python started with -I,
@@ -3979,13 +4110,24 @@ class ScriptRun:
             if msg.get("op") != "hello" or not hmac.compare_digest(str(msg.get("token") or ""), self.token):
                 return False
             conn.ok = True
+            # the first to say hello is the script's own process; any later one, a process it started (or forked):
+            # a card it raises names it (Q179)
+            if self._hellos:
+                argv = [str(a) for a in msg.get("argv") or []] if isinstance(msg.get("argv"), list) else []
+                conn.child = "its child process %s%s" % (msg.get("pid") or "?", " (%s)" % command_title(
+                    " ".join(argv)) if argv else "")
+            self._hellos += 1
             self._send(conn, {"id": rid, "ok": True, "opaque": list(OPAQUE), "run": self.rec_id})
             if self.stopping:
                 self._send(conn, {"op": "stop", "why": self.stopping})
             return True
+        self._from = conn
         if msg.get("op") == "fenced":   # auto mode's fence refused something in its process: the run ends there, its
-            if self.auto:               # drives back to safe as on any abort (the script hears the stop next)
-                why = FENCE_REFUSED % str(msg.get("what") or "something")[:300]
+            # drives back to safe as on any abort (the script hears the stop next); so does the fence a person's yes
+            # kept on, its card having said what its rehearsal's refused
+            if self.auto or self.prep.fenced == "yes":
+                what = str(msg.get("what") or "something")[:300]
+                why = FENCE_REFUSED % what if self.auto else YES_FENCE_REFUSED % fence_words(what)
                 if not self.failed:
                     self.failed = why
                 self._send(conn, {"id": rid, "ok": True})
@@ -4051,6 +4193,12 @@ class ScriptRun:
                        TEMP=str(run_dir), TMP=str(run_dir))   # a temporary file: in its run's folder, as run_python's
             if self.low:   # its two folders labelled: the process lowers itself to Windows' low integrity
                 env["KELVIN_LOW_INTEGRITY"] = "1"
+        elif self.prep.fenced == "yes":   # a person's yes to a card that said its rehearsal's fence refused something:
+            writes = self._real_writes()   # fenced as that rehearsal was, writing where its real run may
+            env.update(KELVIN_FENCE="yes", PYTHONDONTWRITEBYTECODE="1", MPLCONFIGDIR=str(run_dir / ".matplotlib"),
+                       KELVIN_SANDBOX=str(RUNNER), KELVIN_FENCE_WRITES=writes)
+            if writes != "*":   # a temporary file: in its run's folder, as run_python's
+                env.update(TEMP=str(run_dir), TMP=str(run_dir))
         elif self.prep.fenced:   # one of the lab's kept experiments: kelvin.lab and nothing past it, in the real run too
             env.update(KELVIN_FENCE="1", PYTHONDONTWRITEBYTECODE="1", MPLCONFIGDIR=str(run_dir / ".matplotlib"),
                        KELVIN_SANDBOX=str(RUNNER))
@@ -4061,8 +4209,9 @@ class ScriptRun:
         """Where the real run of this script may write that a rehearsal's own folder isn't, for the rehearsal to keep
         such writes in its own folder (kelvin_shim._keep_writes): "*" for one of the lab's scripts, which a person
         approves unfenced; a kept experiment's fenced run writes only in its run's folder (""); one of Kelvin's own
-        only in its kelvin_ folder, as auto mode's fence lets it."""
-        if self.prep.fenced:
+        only in its kelvin_ folder, as auto mode's fence lets it. A person's yes that kept the fence on ("yes"): as the
+        rehearsal it follows."""
+        if self.prep.fenced and self.prep.fenced != "yes":
             return ""
         if self.prep.own is not None:
             return str(self.prep.own.folder) if self.prep.own.folder is not None else ""
@@ -4292,10 +4441,15 @@ class ScriptRun:
                               self.rows, self._columns(), self.n_commands, output, files,
                               list(self.bye.get("figures") or []), left, cleanup, duration_s=duration)
         report.warnings.extend(self.told)   # readings its preflight couldn't read, said first
+        if self.rows and not self.rehearsal:   # an axis or a trace whose unit Kelvin couldn't tell, and how to name it
+            report.warnings.extend(self._no_units())
         if self.passed:
             report.warnings.append("past the gate, as a person allowed: " + ", ".join(self.passed))
         if self.through:
             report.warnings.append("past the gate, let through with the run: " + ", ".join(self.through))
+        if self.reached:   # a run a person approved unfenced: what it did that no gate saw (commands.jsonl has each)
+            report.warnings.append("past the gate, unfenced as a person approved it: " + "; ".join(self.reached))
+            gate.log.write("script_past_gate", by="script:" + prep.name, run=self.rec_id, what=list(self.reached))
         if self.bye.get("refused") and not self.rehearsal:   # a kept experiment's fence: what it refused
             report.warnings.append("its process refused: " + "; ".join(str(r) for r in self.bye["refused"]))
         if self.bye.get("restricted") and not self.rehearsal:   # Windows' low integrity, which it couldn't take
@@ -4488,7 +4642,8 @@ class ScriptRun:
     def _keyed(self) -> List[Dict[str, Any]]:
         """Its rows with each recorded column also under the reading or setting it records (sourced): an experiment's
         T=lab.get("tc.T_sample") is tc.T_sample to the lab's interlocks and watches. Kelvin's own rows are keyed so."""
-        named = {col: src for col, src in self.sourced.items() if src}
+        named = {col: src for col, (src, _, _) in self._column_units().items()
+                 if src and self.kinds.get(col) == "scalar"} if self.explicit else {}
         if not named:
             return self.rows
         return [dict(row, **{src: row[col] for col, src in named.items() if col in row and src not in row})
@@ -4536,6 +4691,10 @@ class Rehearsal:
     rows: List[Dict[str, Any]] = field(default_factory=list)
     columns: Dict[str, Any] = field(default_factory=dict)
     stop_said: str = ""      # who or what stopped the lab, when its stop ended it (approval.stop_said)
+    # what its fence refused (its process: a program, native code, a write outside its folders, an import; Kelvin: an
+    # address outside the simulated lab), in words (fence_words): every card of a run of this text says each one, and
+    # a yes to it runs fenced (runtime._fence_found; Alex F250/F255: the card said only "it failed after 2 s")
+    fenced: List[str] = field(default_factory=list)
 
 
 ENDED = {"by itself": "it ended by itself", "on Stop": "it ended on Stop", "failed": "it failed",
@@ -4605,6 +4764,10 @@ def _unread_reach(source: str, placed: Sequence[str] = ()) -> Optional[str]:
             hit = next((m for n in names for m in NETWORK if n == m or n.startswith(m + ".")), None)
             if hit:
                 found.append((node.lineno, "it uses %s, which reaches the network past the gate" % hit))
+            if any(n == "builtins" or str(n).startswith("builtins.") for n in names):
+                found.append((node.lineno, BUILTINS_REACH))
+        elif isinstance(node, ast.Name) and node.id == "__builtins__":
+            found.append((node.lineno, BUILTINS_REACH))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in said:
             text = node.value.strip()
             if len(text) < 200 and _DEVICE.match(text):
@@ -4720,8 +4883,12 @@ def auto_cover(gate: Any, prep: Prepared, grants: Dict[str, Allowed], now: bool 
         blockers += why
     if blockers:
         return False, blockers
+    # what reading it found, said as that: code put together to hide an import reads as nothing, and its fence then
+    # refuses what it reaches (check_script said "nothing in it reaches past the gate" of a script whose rehearsal's
+    # fence refused four things: Alex, W046)
     return True, (why or ["it sets no drive away from safe"]) + [
-        "it is Kelvin's own, as it saved it, and runs fenced: nothing in it reaches past the gate"]
+        "it is Kelvin's own, as it saved it, and runs fenced: Kelvin's read of it found nothing that reaches past the "
+        "gate, and its fence ends the run at anything that does"]
 
 
 def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: Any = None,
@@ -4839,8 +5006,34 @@ def rehearse(lab: Any, prep: Prepared, seconds: float = REHEARSE_S, envelope: An
         message += "; it wrote %s%s, as the real run does (the rehearsal kept %s in its own folder)" % (
             ", ".join(_short_paths(f, prep) for f in kept[:5]), " and %d more" % (len(kept) - 5) if len(kept) > 5
             else "", "it" if len(kept) == 1 else "them")
+    # what its fence refused, in words: Kelvin's own refusal of an address outside the simulated lab first (it ended
+    # the rehearsal), then each its process refused; never an import it refused as a module that isn't there (a
+    # library's optional one, Pillow's cffi: the script goes on without it, and reading it ahead judges its imports)
+    outside = [m.split(OUTSIDE_SIM, 1)[1].strip() for m in [str(job.failed or "")] if OUTSIDE_SIM in m]
+    fenced = [_short_paths(w, prep) for w in ["reaching %s, outside the lab" % o for o in outside] +
+              [fence_words(r) for r in refused if not r.startswith("import ")]]
     return Rehearsal(ended in ("by itself", "on Stop") and not problems, ended, message, lab_seconds, problems,
-                     [str(r) for r in gate.approver.requests], commands, report.rows, report.columns, said)
+                     [str(r) for r in gate.approver.requests], commands, report.rows, report.columns, said,
+                     list(dict.fromkeys(fenced)))
+
+
+OUTSIDE_SIM = "a rehearsal reaches only the simulated lab, not "
+# what a fence's audit event refuses, in the words a card says it: (its prefix, what it is)
+_FENCE_KINDS = (("_winapi.Create", "starting a program"), ("subprocess", "starting a program"),
+                ("os.system", "starting a program"), ("os.spawn", "starting a program"), ("os.exec", "starting a program"),
+                ("os.posix_spawn", "starting a program"), ("os.startfile", "starting a program"),
+                ("ctypes", "native code"), ("_ctypes", "native code"), ("socket", "the network"),
+                ("winreg", "the registry"), ("import ", ""), ("writing ", ""), ("the device", ""))
+
+
+def fence_words(what: str) -> str:
+    """One refusal of a fence (an audit event: _winapi.CreatePipe, ctypes.dlsym) as a card says it: what it is, then
+    the event ("starting a program (_winapi.CreatePipe)"); a write, an import or a device as it was said."""
+    what = str(what).strip()
+    for prefix, kind in _FENCE_KINDS:
+        if what.startswith(prefix):
+            return "%s (%s)" % (kind, what) if kind else what
+    return what
 
 
 def _short_paths(text: str, prep: Prepared) -> str:
@@ -4855,6 +5048,27 @@ def _short_paths(text: str, prep: Prepared) -> str:
 
 def _number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    """A recorded value and a reading's or setting's, the same number (to the last digits a float keeps through a
+    copy: float32, JSON) or the same trace, point for point."""
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        return isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) and a == b
+    if not (_number(a) and _number(b)):
+        return False
+    if a == b:
+        return True
+    a, b = float(a), float(b)
+    return math.isfinite(a) and math.isfinite(b) and abs(a - b) <= 1e-12 * max(abs(a), abs(b))
+
+
+@dataclass
+class _Follow:
+    """A recorded column, row by row, against the readings and settings it may record (ScriptRun._follow)."""
+    keys: Optional[Set[str]] = None   # those it equalled in every row so far (None: no row yet)
+    by_object: bool = False           # kelvin.record named one by the very object (lab.get's, lab.set's value)
+    whole: bool = True                # every value a whole number (a trace's never is)
 
 
 TRUE = ("true", "on", "yes", "1")

@@ -59,11 +59,12 @@ def _key(method, key, what="parameter", example="smu.V"):
     return key
 
 
-# The numbers lab.get gave the script and lab.set took and gave, each the very object, with the key it was of (the
-# latest per key): record() tells Kelvin which of its columns is one of them, so that column takes the reading's or
-# setting's unit. By the object, never by an equal value: an index that equals the sweep's first value (0, 0 V) is not
-# a voltage. Small ints are one object wherever they come from (enumerate's 0 is the sweep's 0), so they are never
-# marked; nor is a value only equal to one, such as lab.get("smu.I") * 1e9.
+# The numbers and traces lab.get gave the script and lab.set took and gave, each the very object, with the key it was
+# of (the latest per key): record() tells Kelvin which of its columns is one of them. Kelvin decides each column's unit
+# (scriptrun.ScriptRun._column_units): by the object first, else by the value the reading or setting had then
+# (float(v) of the v lab.set took is a voltage too: Alex, F242). Small ints are one object wherever they come from
+# (enumerate's 0 is the sweep's 0), so they are never marked here; a value only equal to one, such as
+# lab.get("smu.I") * 1e9, is neither.
 _MARKED = {}   # key -> the objects marked for it
 _IDS = {}      # id(object) -> (key, object): the object held, so its id is no other's while it is marked
 
@@ -75,6 +76,8 @@ def _markable(value):
         return not -5 <= value <= 256
     if isinstance(value, float):
         return True
+    if isinstance(value, list):   # a trace lab.get gave (vna.S21): its own object while the script holds it
+        return bool(value)
     dtype = getattr(value, "dtype", None)   # a numpy number (np.float32, np.int64): its own object
     return dtype is not None and getattr(value, "shape", None) == () and getattr(dtype, "kind", "") in ("f", "i", "u")
 
@@ -132,9 +135,19 @@ def _number(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def trace(values, x=None):
-    """A trace for record, with its x values: record(f=f, S21=trace(s21, x=freqs))."""
-    return {"kelvin": "trace", "values": _plain(values), "x": None if x is None else _plain(x)}
+def trace(values, x=None, unit=None, x_unit=None):
+    """A trace for record, with its x values and units: record(P=p, S21=trace(s21, x=freqs, x_unit="Hz")). A trace
+    lab.get gave takes its reading's unit, and its x the unit of the reading's axis (vna.S21: dB, against Hz), unless
+    unit or x_unit says otherwise."""
+    out = {"kelvin": "trace", "values": _plain(values), "x": None if x is None else _plain(x)}
+    source = _source(values)   # the very trace lab.get gave, before it is copied for the wire
+    if source is not None:
+        out["source"] = source
+    if unit is not None:
+        out["unit"] = str(unit)
+    if x_unit is not None:
+        out["x_unit"] = str(x_unit)
+    return out
 
 
 def _column(name, value):
@@ -157,14 +170,17 @@ def record(**columns):
     if "i" in columns or "t" in columns:
         raise ValueError("i and t are Kelvin's own columns")
     row = dict((k, _column(k, v)) for k, v in columns.items())
-    sources = dict((k, _source(v)) for k, v in columns.items())   # each column's unit: of the reading it is
+    # each column's reading or setting, where it is that very object (a trace(): the one it was made of); Kelvin
+    # matches the others by value
+    sources = dict((k, v.get("source") if isinstance(v, dict) and v.get("kelvin") == "trace" else _source(v))
+                   for k, v in columns.items())
     _ask("record", row=row, sources=dict((k, s) for k, s in sources.items() if s is not None))
 
 
 def columns(axes=(), units=None, analysis=None):
     """The run's axes (the columns the others are plotted against) and units: columns(axes=("V",), units={"V": "V",
-    "I": "A"}). analysis: what the run is, for its automatic analysis: {"type": "cw_odmr", "x": "f", "signal":
-    "contrast"} (the types are Kelvin's: docs/data.md)."""
+    "I": "A", "S21.x": "Hz"}) (a trace's x by its name and .x). analysis: what the run is, for its automatic analysis:
+    {"type": "cw_odmr", "x": "f", "signal": "contrast"} (the types are Kelvin's: docs/data.md)."""
     _ask("columns", axes=[str(a) for a in axes], units=dict((str(k), str(v)) for k, v in (units or {}).items()),
          analysis=dict((str(k), str(v)) for k, v in (analysis or {}).items()) or None)
 

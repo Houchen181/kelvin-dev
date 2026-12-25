@@ -29,21 +29,33 @@ class Uses:
     acts: List[str] = field(default_factory=list)                        # "stage.home"
     raw: Dict[str, List[Optional[str]]] = field(default_factory=dict)    # instrument -> commands (None: as it runs)
     unread: List[str] = field(default_factory=list)   # calls whose instrument or parameter isn't written out
+    # of a drive set both to values written out and to values worked out as it runs (sets: None), those written out:
+    # a module-level lab.set("smu.V", 6.0) beside a sweep's lab.set("smu.V", k * step) was lost, and the card said
+    # "0 … 1 V" of a script that set 6 V (Alex, W047/F251)
+    literal: Dict[str, List[Any]] = field(default_factory=dict)
 
     def add(self, other: "Uses") -> None:
         for key, values in other.sets.items():
+            known = _union(self.known(key), other.known(key))
             if key in self.sets and (self.sets[key] is None or values is None):
                 self.sets[key] = None
             elif key in self.sets:
                 self.sets[key] = _union(self.sets[key] or [], values)
             else:
                 self.sets[key] = None if values is None else list(values)
+            if self.sets[key] is None and known:
+                self.literal[key] = known
         self.gets += [k for k in other.gets if k not in self.gets]
         self.acts += [k for k in other.acts if k not in self.acts]
         for name, commands in other.raw.items():
             have = self.raw.setdefault(name, [])
             have += [c for c in commands if c not in have]
         self.unread += [u for u in other.unread if u not in self.unread]
+
+    def known(self, key: str) -> List[Any]:
+        """The values a drive is set to that are written out (or read ahead), whatever else sets it as it runs."""
+        values = self.sets.get(key)
+        return list(values) if values is not None else list(self.literal.get(key, []))
 
 
 @dataclass

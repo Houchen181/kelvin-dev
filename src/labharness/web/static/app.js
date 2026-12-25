@@ -7345,7 +7345,10 @@
   // scan (neither); the one open there with changes stays open when asked for again, and goes only when the person
   // says so. The editor comes to the screen (even in full screen); there already, its head rings (Kelvin.paneShow)
   async function openEditor(id, item) {
-    const same = !!ED.parts && ED.id === (id || null) && ED.item === (item || null);
+    // New scan (neither) is never the draft open now: one with changes is asked about (Save, Discard, Keep editing:
+    // its own way back to that draft), then a blank scan, its old message gone. New scan reopened "first IV" with its
+    // old refusal under the header "New scan" (Jordan, F005/F012/Q009)
+    const same = !!ED.parts && !!(id || item) && ED.id === (id || null) && ED.item === (item || null);
     if (same && edDirty()) { Kelvin.paneShow("edpane"); $("ed-name").focus(); return; }
     if (ED.parts && !same && edDirty() && !(await edLeave())) return;
     let d;

@@ -51,8 +51,9 @@ def test_the_code_beside_an_imported_script_is_the_persons(tmp_path, scripts):
     first = rt.library_view()["scripts"][0]["last_run"]
     assert "done" in rt.run_script(str(measure))
     card = rt.gate.approver.requests[-1]
-    assert card.items[1] == ("Beside it, changed since its last run (%s) (it may import them): helpers.py, "
-                             "units.py (new)" % first), card.items
+    # (units.py, new beside it, is none of its business: it doesn't import it, Alex F246)
+    assert card.items[1] == ("Beside it, changed since its last run (%s) (it imports them): helpers.py" % first), \
+        card.items
     assert "done" in rt.run_script(str(measure))                     # nothing changed since: nothing to say
     assert not any(line.startswith("Beside it") for line in rt.gate.approver.requests[-1].items)
     assert rundata.meta(rt._run_dir(rt.library_view()["scripts"][0]["last_run"]))["beside"]["helpers.py"]

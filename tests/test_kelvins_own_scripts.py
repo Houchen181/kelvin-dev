@@ -348,7 +348,8 @@ def test_check_script_says_what_the_card_says(lab, folder, tmp_path):
     assert lines[-1] == (
         "Auto mode is off, so the card asks a person; with it on, it would run without the card, fenced (smu.output is "
         "one step from safe; smu.V stays within 10% of the way from safe to its limit; it is Kelvin's own, as it saved "
-        "it, and runs fenced: nothing in it reaches past the gate)"), lines[-1]
+        "it, and runs fenced: Kelvin's read of it found nothing that reaches past the gate, and its fence ends the run "
+        "at anything that does)"), lines[-1]
     rt.gate.auto = True
     assert rt.check_script("kelvin_scripts/odmr_check.py").splitlines()[-1].startswith(
         "Auto mode is on: run_script runs it without the card, fenced (smu.output is one step from safe")
@@ -374,8 +375,9 @@ def test_in_auto_mode_kelvins_script_runs_fenced_without_a_card_and_the_labs_ask
     assert cards(rt) == []
     [approved] = auto_approved(rt)
     assert approved["note"].startswith("auto mode: smu.output is one step from safe; smu.V stays within 10%"), approved
-    assert approved["note"].endswith("it is Kelvin's own, as it saved it, and runs fenced: nothing in it reaches "
-                                     "past the gate")
+    assert approved["note"].endswith("it is Kelvin's own, as it saved it, and runs fenced: Kelvin's read of it found "
+                                     "nothing that reaches past the gate, and its fence ends the run at anything that "
+                                     "does")
     run_id, run_dir = last_run(rt, own(folder, "odmr_check.py"))
     assert rundata.load(run_dir, with_rows=False).meta["approved"] == "auto mode"
     assert (run_dir / "script.py").read_text(encoding="utf-8") == SWEEP

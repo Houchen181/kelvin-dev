@@ -1,8 +1,10 @@
 """MCP server: lets Claude, GPT, Gemini or any MCP client drive a lab through the safety gate.
 
     python -m labharness.agent                     # the lab set up in ~/Kelvin (lab.yaml) over stdio, with the
-                                                   # approval page; refused while the Kelvin app runs (one Kelvin
-                                                   # per computer: it holds the instruments)
+                                                   # approval page; while the Kelvin app runs (one Kelvin per
+                                                   # computer: it holds the instruments), attached to it instead
+                                                   # (attached.py: its lookups and queue, cards in the app)
+    python -m labharness.agent --home D:/Kelvin    # Kelvin's folder elsewhere (or KELVIN_HOME)
 """
 from __future__ import annotations
 
@@ -799,7 +801,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @cancellable
     def run_script(script: str = "", params: Optional[Dict[str, Any]] = None, args: Optional[List[str]] = None,
                    drives: Optional[Dict[str, Any]] = None, action: str = "", dry_run: bool = False,
-                   background: bool = False, module: str = "", python: str = "") -> str:
+                   background: bool = False, module: str = "", python: str = "", unfenced: bool = False) -> str:
         """Run one of the lab's own measurement scripts (Python or a notebook) as it is, in the lab's own Python:
         script is its path in one of the lab's scripts folders (those the person named in Settings or Set up: a file
         name is the file at the top of a folder, else the only one in their sub-folders; when two folders have it at
@@ -837,10 +839,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         one when left out). dry_run: true only rehearses an experiment on the simulated lab (nothing is sent to the
         instruments, nobody is asked; one that reaches past kelvin.lab, through ctypes, COM, a program or a maker's
         library, is not rehearsed); background: true runs it through the queue and returns at once, so set_live
-        can change its live inputs from this chat while it runs."""
+        can change its live inputs from this chat while it runs. When its rehearsal's fence refused something (a
+        program, native code, the network, a write outside its folders), its card lists each, and a yes runs it fenced
+        as the rehearsal was, what the fence refuses ending the run; unfenced: true only when the person asks for it
+        to run without the fence, its card saying what goes through. A run a person approves unfenced says, in its
+        result and record, each program it started, native library it loaded, socket it opened outside the lab and
+        file it wrote outside its folders."""
         return rt.run_script(script, params or {}, args or [], drives or {},
                              mark=lambda text: outside(rt, "a script's output", text, steers=True),
-                             action=action, dry_run=dry_run, background=background, module=module, python=python)
+                             action=action, dry_run=dry_run, background=background, module=module, python=python,
+                             unfenced=unfenced)
 
     @server.tool(annotations=ACT, structured_output=False)
     def set_live(name: str, value: Any, run: str = "") -> str:
@@ -1940,13 +1948,21 @@ def main(argv: Optional[List[str]] = None) -> None:
                          "scripts in them")
     ap.add_argument("--scripts-python", default="",
                     help="the Python that runs them (default: the first found that has what a script imports)")
+    ap.add_argument("--home", default="",
+                    help="Kelvin's folder, with the lab and its settings (default: KELVIN_HOME, else ~/Kelvin)")
     args = ap.parse_args(argv)
 
-    home = Path.home() / "Kelvin"
+    import os
+    home = Path(args.home or os.environ.get("KELVIN_HOME") or Path.home() / "Kelvin").expanduser()
     from ..desktop import _running_copy
-    if _running_copy(home / "app.json"):   # one Kelvin per computer: the app holds the lab's instruments
-        sys.exit("Kelvin: the Kelvin app is running and controls the lab; close it to work the lab over MCP, or "
-                 "ask in the app's chats")
+    if _running_copy(home / "app.json"):   # one Kelvin per computer: the app holds the lab's instruments, so this
+        from ..client import KelvinError     # server works the lab through it (attached.py), cards in the app
+        from .attached import serve
+        try:
+            serve(home, args.transport, args.mcp_port, say=lambda text: print(text, file=sys.stderr, flush=True))
+        except KelvinError as e:
+            sys.exit("Kelvin: the Kelvin app is running and holds the lab, and kelvin-mcp can't reach it: %s" % e)
+        return
     try:   # the instrument collection's cards and experiments, from the copy the app keeps (never fetched here)
         off = json.loads((home / "settings.json").read_text(encoding="utf-8")).get("collection") == "off"
     except (OSError, ValueError, AttributeError):

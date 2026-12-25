@@ -279,7 +279,8 @@ class Guard:
                 scope["kelvin"] = {"role": device["role"] if device else None, "device": device}
             elif headers.get("x-kelvin-client") and self.client is not None and path.startswith("/api/"):
                 problem = self._client_problem(headers, path, method)   # a person's own Python (labharness.client)
-                scope["kelvin"] = {"role": "client", "device": None}
+                # an agent through it (kelvin-mcp beside the app: X-Kelvin-Agent) is no person: its work is the agent's
+                scope["kelvin"] = {"role": "client", "device": None, "agent": bool(headers.get("x-kelvin-agent"))}
             else:
                 if headers.get("host") not in self.hosts:
                     problem = (403, "bad host")
@@ -337,8 +338,8 @@ def person(request: Request) -> str:
     """Who a person's request is from, as the lab's record names them: the Kelvin computer, a phone, or their own
     Python through the client API."""
     device = (request.scope.get("kelvin") or {}).get("device")
-    if role_of(request) == "client":
-        return "human (python)"
+    if role_of(request) == "client":   # kelvin-mcp beside the app asks as the agent it is, its cards the person's
+        return "agent" if (request.scope.get("kelvin") or {}).get("agent") else "human (python)"
     return "human (phone %s)" % device.get("name") if device else "human (portal)"
 
 

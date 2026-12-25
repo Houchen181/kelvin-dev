@@ -25,7 +25,8 @@ RUN_EVENTS = {"ask", "answer", "stop", "trip", "alarm", "alarm_cleared", "call_c
 # what the activity tool's kinds stand for
 GROUPS = {"approvals": {"ask", "answer"},
           "stops": {"stop", "call_cancelled", "hands_on", "hands_off", "incident", "idle_off"},
-          "runs": {"run_start", "run_end", "run_refused", "run_declined", "preflight", "queue_refused"},
+          "runs": {"run_start", "run_end", "run_refused", "run_declined", "preflight", "queue_refused",
+                   "script_past_gate"},
           "settings": {"command"},
           "alarms": {"alarm", "alarm_cleared", "trip", "watch"},
           "lab": {"lab_changed", "lab_connected", "instrument_switched", "mount", "unmount", "protection", "card",

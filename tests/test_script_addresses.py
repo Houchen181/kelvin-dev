@@ -87,8 +87,10 @@ def opener(lab, answers, auto=False):
     def ask(request):
         asked.append(request)
         return answers.pop(0)
+    noted = []   # what the run's record says it did past the gate (ScriptRun._noted: a socket outside the lab)
     return types.SimpleNamespace(lab=lab, rehearsal=False, allowed=set(), prep=types.SimpleNamespace(name="sweep.py"),
-                                 opened={}, passed=[], _ask=ask, auto=auto, allowed_ports=set()), asked
+                                 opened={}, passed=[], _ask=ask, auto=auto, allowed_ports=set(),
+                                 _noted=lambda how, what: noted.append((how, what)), noted=noted), asked
 
 
 @pytest.mark.parametrize("answers", [[True], [False]])
@@ -108,6 +110,7 @@ def test_a_socket_to_no_lab_instrument_needs_no_one(lab):
     me, asked = opener(lab, [])
     assert scriptrun.ScriptRun._open(me, "TCPIP0::10.0.0.77::5025::SOCKET", "socket") == {} and asked == []
     assert scriptrun.ScriptRun._open(me, "TCPIP0::10.0.0.9::4002::SOCKET", "socket") == {} and asked == []
+    assert [w for _, w in me.noted] == ["TCPIP0::10.0.0.77::5025::SOCKET", "TCPIP0::10.0.0.9::4002::SOCKET"]   # said
 
 
 @pytest.mark.parametrize("address", ["(1, 2, 3)", "TCPIP0::[::1::5025::SOCKET", "TCPIP0::host::SOCKET"])

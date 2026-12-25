@@ -26,7 +26,7 @@ import types
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
 import yaml
 
@@ -441,6 +441,9 @@ def _named(e: Dict[str, Any], *keys: str) -> str:
 # ("a person (portal): limits", "Kelvin's AI: instrument added" once read so, Jordan, F030). Each kind Kelvin writes
 # has its words (tests/test_r4_portal.py reads the source for them)
 EVENT_WORDS: Dict[str, Callable[[Dict[str, Any]], str]] = {
+    # a run a person approved unfenced, past the gate (scriptrun.ScriptRun._noted): what, in the activity too (Q184)
+    "script_past_gate": lambda e: "run %s went past the gate, unfenced as a person approved it: %s" % (
+        e.get("run"), "; ".join(str(w) for w in e.get("what") or []) or "?"),
     "account_removed": lambda e: "took the account %s off this computer" % (e.get("user") or "?"),
     "alarm_actions": lambda e: "after the alarm: %s" % (_listed(e.get("actions")) or "nothing done"),
     "approval_escalated": lambda e: "nobody answered at this computer, so it went to people away from it: %s" % (
@@ -12426,10 +12429,12 @@ class LabRuntime:
         return prep
 
     def _approved_run(self, path: Path) -> Optional[Tuple[str, Any]]:
-        """The latest run of a script that a person approved (not auto mode, nor the queue's yes; a run from before
-        Kelvin kept who approved was a person's: every script's run asked one), and its record (rundata.load, without
-        rows); None: none. What a card measures "changed since" from: the library's own last run moves on with every
-        run, auto mode's too (a review of 2026-11-15)."""
+        """The latest run of a script that a person approved (on its own card, or on the queue's card at its start,
+        which showed its code or what changed: "queue"; never auto mode; a run from before Kelvin kept who approved was
+        a person's: every script's run asked one), and its record (rundata.load, without rows); None: none. What a
+        card measures "changed since" from: the library's own last run moves on with every run, auto mode's too (a
+        review of 2026-11-15); a queue's card a person approved once left the next card showing changes already
+        approved there (Alex, F241)."""
         from ..scanlibrary import script_id
         try:
             runs = list(self.library.get(script_id(path)).get("runs") or [])
@@ -12440,7 +12445,7 @@ class LabRuntime:
                 rec = rundata.load(self._run_dir(run_id), with_rows=False)
             except (KeyError, OSError, ValueError):
                 continue
-            if (rec.meta or {}).get("approved", "person") == "person":
+            if (rec.meta or {}).get("approved", "person") in ("person", "queue"):
                 return run_id, rec
         return None
 
@@ -12700,13 +12705,45 @@ class LabRuntime:
         self.gate.log.write("file_saved", by="agent", path=str(target), chars=len(code),
                             kept=str(before) if before else None, tool="save_script")
         count = code.count("\n") + (0 if code.endswith("\n") else 1)
+        pinned = self._pinned_by_queue(Path(target)) if before else []
         return ("saved %s (%d line%s)%s%s. Run it with run_script (script: %s): every command it sends to a lab "
                 "instrument goes through the gate, and its card shows a person this code, or in auto mode it runs "
                 "without one, fenced (writing only in %s and its run's folder; no programs, network or native code), "
-                "when it stays within auto's ranges (check_script says which)"
+                "when it stays within auto's ranges (check_script says which)%s"
                 % (target, count, "" if count == 1 else "s",
                    "" if folders else " in Kelvin's own folder, as this lab has no scripts folder",
-                   "; the version it replaced is kept as %s" % before if before else "", target, self.SCRIPTS))
+                   "; the version it replaced is kept as %s" % before if before else "", target, self.SCRIPTS,
+                   ". The queue's %s, approved at its start by the sha256 of the file as it was, %s a person again "
+                   "when %s up, showing what changed" % (" and ".join(pinned), "asks" if len(pinned) == 1 else "ask",
+                                                          "it comes" if len(pinned) == 1 else "they come")
+                   if pinned else ""))
+
+    def _pinned_by_queue(self, saved: Path) -> List[str]:
+        """The queue's waiting script items a person approved at its start whose run that approval pins by the sha256
+        of this file (the script itself, or a module of Kelvin's it imports), "#2 iv_quick.py" each: a new version of
+        it makes each ask a person again as it starts (_queue_cover). Alex (F247/Q178): save_script said only
+        "saved", and the queued item asked again later, unannounced."""
+        import os
+        from .. import scriptrun
+        pinned = dict(self._queue_scripts)
+        if not pinned:
+            return []
+        here = os.path.normcase(str(saved.resolve()))
+        out = []
+        for n, item in enumerate(list(self.queue.items), 1):
+            if item.id not in pinned or item.status != "waiting":
+                continue
+            try:
+                path = scriptrun.locate(load_script_item(item.text).path, self._script_folders(),
+                                        self.library.chosen()).resolve()
+            except Exception:   # an item that can't be read now says so itself as it starts
+                continue
+            names = {os.path.normcase(str(path))} | {os.path.normcase(str((path.parent / k).resolve()))
+                                                     for k in (pinned[item.id].get("hashes") or {})
+                                                     if k and k != scriptrun.UNPINNED}
+            if here in names:
+                out.append("#%d %s" % (n, item.name))
+        return out
 
     def _own_scripts(self) -> Path:
         """Where Kelvin keeps its own scripts when the lab has no scripts folder: scripts/ in Kelvin's own folder (the
@@ -12804,7 +12841,7 @@ class LabRuntime:
     def run_script(self, path: str, params: Optional[Dict[str, Any]] = None, args: Optional[List[Any]] = None,
                    drives: Optional[Dict[str, Any]] = None, mark: Callable[[str], str] = lambda text: text,
                    action: str = "", dry_run: bool = False, background: bool = False, module: str = "",
-                   python: str = "") -> str:
+                   python: str = "", unfenced: bool = False) -> str:
         """Run one of the lab's scripts as it is, in the lab's Python, with every instrument command through the
         gate (scriptrun.py): one approval by a person, then its commands; a stopped or failed run sends what it drove
         back to safe. mark: how the script's own output is marked for the model (text from outside the lab).
@@ -12813,7 +12850,9 @@ class LabRuntime:
         returns at once and set_live reaches the run while it goes on. module: a module of the lab's own, run as python
         -m runs it, instead of a path. python: the Python for this run (scriptrun.python_named), else the one set in
         Settings or the one Kelvin finds. A person's Stop from the moment this is called (while it is read, waits for
-        the lab, is rehearsed, approved or starting) means it doesn't run."""
+        the lab, is rehearsed, approved or starting) means it doesn't run. unfenced: a script whose rehearsal's fence
+        refused something runs fenced after a person's yes, unless this asks otherwise; its card then says what goes
+        through (_card_facts)."""
         from .. import scriptrun
         since = self.gate.stop_generation
         try:
@@ -12821,6 +12860,10 @@ class LabRuntime:
             prep = self._prepare_script(path, params, args, drives, action=action, python=python)
         except scriptrun.ScriptError as e:
             return "script not run: %s" % e
+        prep.unfenced = bool(unfenced)
+        if unfenced and (background or dry_run):
+            return ("script not run: unfenced is for a run of its own, on its own card (not %s)"
+                    % ("a rehearsal, which is always fenced" if dry_run else "in the background, through the queue"))
         if self.gate.stop_generation != since:   # pressed while it was read (its folder walked, its Python found)
             return "script not run: %s while it was read. Ask them before trying it again." % self.stop_said()
         if dry_run:
@@ -12862,11 +12905,26 @@ class LabRuntime:
         key = self._text_key(prep)
         if rehearsal is not None:
             kept.pop(key, None)
-            # how it went, its time: what it wrote elsewhere is the rehearsal's own account, not its card's
-            kept[key] = (time.strftime("%H:%M"), str(rehearsal.message).split(": ", 1)[-1].split("; it wrote ")[0])
+            # how it went, its time: what it wrote elsewhere is the rehearsal's own account, not its card's; and what
+            # its fence refused, for every card of a run of this text (_fence_found)
+            kept[key] = (time.strftime("%H:%M"), str(rehearsal.message).split(": ", 1)[-1].split("; it wrote ")[0],
+                         list(getattr(rehearsal, "fenced", None) or []))
             while len(kept) > 50:
                 kept.pop(next(iter(kept)))
-        return kept.get(key)
+        took = kept.get(key)
+        return took[:2] if took is not None else None
+
+    def _fence_found(self, prep: Any) -> Tuple[str, List[str]]:
+        """What the fence refused in the latest rehearsal of a script's run as it would run now (run_script's dry_run,
+        the queue's), and when: decided here for every card of a run of it (_card_facts: run_script's, check_script's
+        and the queue's), for auto mode (_auto_judged: never covered) and for the run itself (_script_run: a yes keeps
+        the fence on). ("", []) when it wasn't rehearsed, or its fence refused nothing. Alex (F250/F255): the card said
+        only "it failed after 2 s of lab time" of a rehearsal whose fence refused a socket, a program, native code and
+        a write outside its folders, and the yes then ran it unfenced."""
+        took = self.__dict__.get("_rehearsals", {}).get(self._text_key(prep))
+        if took is None or len(took) < 3 or not took[2]:
+            return "", []
+        return took[0], list(took[2])
 
     def _how_long(self, prep: Any, unknown: bool = True) -> str:
         """A script's card's line on how long its run takes (each card says it: a script's said nothing, Alex
@@ -12892,6 +12950,14 @@ class LabRuntime:
         how = self._how_long(prep, unknown=not queue)
         if how:
             request.items.append(how)
+        when, fenced = self._fence_found(prep)
+        if fenced:   # every refusal its rehearsal's fence made, and what a yes does with them
+            request.items.append(
+                "Its rehearsal at %s: its fence refused %s. %s" % (when, "; ".join(fenced), (
+                    "Asked to run unfenced: a yes lets these go through, past the gate, as the script asks" if
+                    getattr(prep, "unfenced", False) else
+                    "A yes runs it fenced, as its rehearsal was: what the fence refuses ends the run (run_script "
+                    "with unfenced: true asks to run it without the fence)")))
         same = None if queue else self._same_as_last(prep)
         if same and request.title == "Run script %s?" % prep.name:   # a repeat run, said in its first line (Q181)
             request.title = "Run script %s again, the same text as run %s?" % (prep.name, same)
@@ -12980,6 +13046,10 @@ class LabRuntime:
         from .. import scriptrun
         ok, why = scriptrun.auto_cover(self.gate, prep, grants, now=now, outside=outside)
         ended = self._fence_ends().get(self._fence_key(prep)) if ok else None
+        when, fenced = self._fence_found(prep)
+        if ok and fenced:   # what its rehearsal's fence refused reaches past the gate, whatever reading it found (Q182)
+            ended = ("its rehearsal at %s: its fence refused %s, which reaches past the gate: auto mode covers only what "
+                     "the gate checks" % (when, "; ".join(fenced)))
         return (False, [ended]) if ended else (ok, why)
 
     def _changed_lines(self, prep: Any, run_id: Optional[str]) -> str:
@@ -13060,12 +13130,37 @@ class LabRuntime:
         now = prep.near
         if isinstance(then, dict):
             changed = sorted((n for n in set(then) | set(now) if then.get(n) != now.get(n)), key=str.lower)
+            hedge = "it may import them"
+            imported = None if getattr(prep, "module", "") else self._imported_beside(prep)
+            if imported is not None:   # only the files it imports, never every changed file beside it (Alex F246/F262)
+                changed, hedge = [n for n in changed if Path(n).stem in imported], "it imports them"
             if changed:
-                lines.append("%s, changed %s (it may import them): %s%s" % (
-                    "In its package" if getattr(prep, "module", "") else "Beside it", since, ", ".join(
+                lines.append("%s, changed %s (%s): %s%s" % (
+                    "In its package" if getattr(prep, "module", "") else "Beside it", since, hedge, ", ".join(
                     n + (" (new)" if n not in then else " (gone)" if n not in now else "") for n in changed[:8]),
                     " and %d more" % (len(changed) - 8) if len(changed) > 8 else ""))
         return lines
+
+    @staticmethod
+    def _imported_beside(prep: Any) -> Optional[Set[str]]:
+        """The names of the modules beside a script that it imports, followed all the way (scriptrun.local_imports,
+        and what it names in an import a file gone since would have been); None when it puts imports together as it
+        runs (__import__, a computed import_module), so any file beside it may be one."""
+        import ast
+        from .. import scriptrun
+        try:
+            tree = ast.parse(prep.source)
+            for node in ast.walk(tree):
+                f = node.func if isinstance(node, ast.Call) else None
+                name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+                if name in scriptrun.BUILT + ("run_path", "run_module") and not (
+                        name == "import_module" and node.args and isinstance(node.args[0], ast.Constant)
+                        and isinstance(node.args[0].value, str)):
+                    return None   # an import it puts together as it runs: any file beside it may be one
+            found = scriptrun.local_imports(prep.path, prep.source)[0]
+        except Exception:   # a card never fails for it: every changed file is said, as before
+            return None
+        return {p.stem for p in found} | set(scriptrun.imports(prep.source))
 
     def _script_run(self, prep: Any, mark: Callable[[str], str], extra: Optional[Dict[str, Any]] = None,
                     told: bool = True, queued: bool = False, since: Optional[int] = None,
@@ -13181,9 +13276,13 @@ class LabRuntime:
             except ValueError as e:   # its file changed while the card waited: not what the person read
                 return "script not run: %s" % e, None
             gate.log.write("experiment", by=self._person(), change="approved", name=kept.name, version=kept.number)
+        if not covered and not prep.fenced and not getattr(prep, "unfenced", False) and self._fence_found(prep)[1]:
+            prep.fenced = "yes"   # its card said its rehearsal's fence refused something: the yes keeps the fence on
         meta = self._attribute(None)
         apart = meta.pop("_apart", "")
         meta.update(extra or {})
+        if prep.fenced == "yes":
+            meta["fenced"] = "as its rehearsal was, its card having said what that fence refused"
         if kept is not None:
             meta["experiment"] = {"name": kept.name, "version": kept.number}
         # who said yes to it: a person, auto mode, or the queue's approval (a script Kelvin wrote shows, at its next
