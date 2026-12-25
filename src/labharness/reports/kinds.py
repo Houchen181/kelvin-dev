@@ -420,8 +420,8 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
     res = run_result(part)   # what every writer renders: its headline, chosen once
     bits = [d.project_name or "General", part.when + (" (%s)" % part.duration if part.duration else ""),
             "%s points" % (done if done == planned else part.points)]
-    if res.conditions:   # the sample's temperature, field and what it was held at, under its title (Mei: its report
-        bits.append("held " + res.conditions_short)   # said only setpoints 'not at safe', round 4)
+    if res.conditions:   # the sample's temperature, field and gate, each held, free or drifted (conditions.condition),
+        bits.append(res.conditions_short)   # under its title (Mei: its report said only setpoints 'not at safe')
     if part.status != "done":
         bits.append(part.status + (": " + part.reason if part.reason else ""))
     if part.people():   # the person responsible and what submitted it (provenance.operator_of)
@@ -460,7 +460,7 @@ def scan_document(part: RunPart, d: Digest, files: Iterable[str], lab: str, simu
                     "  ·  ".join(bits), _now(), lab, simulated, [], [result, conditions, timing, events], compact=True,
                     note=note, measured=part.when + (" (%s)" % part.duration if part.duration else ""),
                     source=source, byline="  ·  ".join(bits[:1] + bits[2:]),   # when: in the header's corner
-                    metrics=res.tiles(6, guards=True))
+                    metrics=res.tiles(6, guards=True), conditions=res.conditions_short)
 
 
 # ------------------------------------------------------------------ the device report

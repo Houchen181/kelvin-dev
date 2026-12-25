@@ -70,6 +70,7 @@ class RunPart:
     # its settings and readings at the start that have a unit: {key: (value, as shown, unit, a setting[, a reading's
     # noise])}, to tell repeated runs of one plan apart (result.tell_apart)
     state: Dict[str, Tuple[Any, ...]] = field(default_factory=dict)
+    swept_keys: List[str] = field(default_factory=list)   # the settings it swept: runs that swept others are apart
 
     def swept(self) -> List[Tuple[str, str]]:
         """What it swept, as every writer says it (swept_said)."""

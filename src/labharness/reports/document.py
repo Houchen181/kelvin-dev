@@ -60,6 +60,7 @@ class Document:
     byline: str = ""        # the PDF's line under the title (the subtitle, less what its header says elsewhere)
     period: str = ""        # when the data was taken (device and master reports)
     metrics: List[Tuple[str, str]] = field(default_factory=list)   # key numbers: the value, what it is
+    conditions: str = ""    # a scan's conditions (conditions.condition), on every plot's slide
 
 
 KIND_LABEL = {"scan": "Scan report", "device": "Device report", "project": "Master report"}
@@ -252,8 +253,7 @@ def _compact_pptx(doc: Document, path: Path) -> int:
                                            [lab] + ([doc.note] if doc.note else []))]
     footer = doc.source or "%s  ·  %s" % (label, doc.title)
     kicker = doc.title
-    held = next((b for b in doc.byline.split("  ·  ") if b.startswith("held ")), "")   # on every plot's slide
-    sub = "  ·  ".join(b for b in (X.measured(doc.measured), held) if b)
+    sub = "  ·  ".join(b for b in (X.measured(doc.measured), doc.conditions) if b)   # on every plot's slide
     rest = [sec for sec in sections if sec is not first]
     if len(rest) > 1 and not any(sec.charts or sec.tables or sec.code for sec in rest) and \
             sum(len(sec.facts) + len(sec.bullets) + len(sec.paras) for sec in rest) <= 10:   # one slide for the words

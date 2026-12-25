@@ -725,6 +725,8 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     else:   # a kind from a later Kelvin, with no words here: its name as words, never as a key
         text = str(kind or "event").replace("_", " ")
     by = e.get("by")
+    if kind == "trip":   # the lab's guard tripped, whoever's command it stopped: never "Kelvin's AI: ..." (Sam, W045)
+        return "%s the lab's guard: %s" % (t, text)
     return "%s %s%s" % (t, event_actor(e) + ": " if by and kind != "command" else "", text)
 
 

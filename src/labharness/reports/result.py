@@ -641,8 +641,7 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
                  hint=analysis["headline"] if "headline" in analysis else NO_HINT,
                  units={str(c.get("key")): str(c.get("unit") or "") for c in measures if isinstance(c, dict)},
                  ratios=ratios, chosen=chosen,
-                 held=conditions_held(meta.get("held"), [str(m) for m in plan.get("measure") or []
-                                                         if isinstance(m, str)] if isinstance(plan, dict) else []),
+                 held=run_conditions(rec, lab, plan, folder),
                  accepted_fit=str(accepted or ""), before=analysis.get("headline_before"))
     res.tables = res.shown(res.tables)
     head = res.headline
@@ -651,6 +650,32 @@ def of_run(folder: Path, lab: Any = None, rec: Any = None, analysis: Optional[Di
     elif head is not None and head.source != AUTO and kept:   # a fit kept or accepted heads: the automatic model's
         res.next = next_step("fit_run", kept, accepted)       # step is about a model it replaced (Lucas, round 4)
     return res
+
+
+def run_conditions(rec: Any, lab: Any, plan: Any = None, folder: Optional[Path] = None) -> List[str]:
+    """The conditions a run's pages state under its title (its temperature, field, gate, excitation), each by the one
+    rule (conditions.condition): held at a value only where it was held there; free, drifted or swept said so. Without
+    the lab to read its settings by: what its record kept, never called held (conditions_held)."""
+    from .conditions import of_record, sample_conditions
+    measured = [str(m) for m in (plan.get("measure") or []) if isinstance(m, str)] if isinstance(plan, dict) else []
+    if lab is None:
+        return conditions_held((getattr(rec, "meta", None) or {}).get("held"), measured)
+    return [c.text for c in sample_conditions(of_record(with_rows(rec, folder), lab), measured)]
+
+
+def with_rows(rec: Any, folder: Optional[Path] = None) -> Any:
+    """A record with its rows of numbers, read from its folder where it was loaded without them (what it measured
+    of a read-back is its condition, never its start's one reading)."""
+    if getattr(rec, "rows", None) or folder is None:
+        return rec
+    from types import SimpleNamespace
+    from .. import rundata
+    try:
+        cols = rundata.columns(Path(folder))
+        rows = [{k: float(a[i]) for k, a in cols.numbers.items()} for i in range(cols.n)]
+    except Exception:   # no columns to read: its snapshots alone
+        return rec
+    return SimpleNamespace(meta=rec.meta, plan_text=rec.plan_text, snapshots=rec.snapshots, rows=rows)
 
 
 def conditions_held(held: Any, measured: Sequence[str] = ()) -> List[str]:
@@ -1151,6 +1176,8 @@ class Story:
         """A key number for a result that moves with the condition: its first and last value, and what it is."""
         for name, found in self.rows:
             got = [f for f in found if f is not None]
+            if len({(f.source, f.fit) for f in got}) > 1:   # a pair of two different fits is no change of one
+                continue                                     # (Elena's two kept fits, told 'over tc': W071)
             if len(got) >= 2 and measurement(got[0]) == key:
                 first, last = got[0], got[-1]
                 unit = last.text.rsplit(" ", 1)[-1] if " " in last.text else ""
@@ -1202,10 +1229,14 @@ def across(parts: Sequence[Any], most: int = 4) -> List[Story]:
                       for i, ((_, shown), p) in enumerate(zip(story.at, group))]
         story.table = Table([short, "run"] + [name for name, _ in rows], table_rows,
                             "%s at each %s" % (", ".join(name for name, _ in rows), short))
-        for name, found in rows[:2]:   # each value against the condition
+        for n, (name, found) in enumerate(rows[:2]):   # each value against the condition
             pts = [(x, f) for (x, _), f in zip(story.at, found) if f is not None and f.value is not None]
             first = pts[0][1]
-            story.charts.append(Chart("%s %s" % (first.label, name), k, unit, first.unit,
+            # the plotted quantity by its name: a feature's position is no reading's value ('R_xx at magnet.B_actual
+            # (µT)' plotted the field of R_xx's minimum: Tomás, W009)
+            title = "%s %s" % (first.label, name) if not name.startswith("at ") else "%s at the %s %s" % (
+                name[3:], first.label, rows[n - 1][0] if n else "feature")
+            story.charts.append(Chart(title, k, unit, first.unit,
                                       [Series(name, [x for x, _ in pts], [f.value for _, f in pts])],
                                       "%s of each run against its %s (%d runs)." % (name, short, len(pts)),
                                       reading=first.reading))
@@ -1224,6 +1255,8 @@ def _overlay(group: Sequence[Any], story: Story, palette: Sequence[str], labels:
     firsts = [p.charts[0] for p in group if getattr(p, "charts", None)]
     if len(firsts) != len(group) or len({(c.title, c.x_key, c.x_unit, c.y_unit) for c in firsts}) != 1:
         return None
+    if any(sum(1 for s in c.series if not s.guide and not s.fit) > 2 for c in firsts):
+        return None   # a map's rows: one of them is no run's curve (Tomás's 2 K map drawn by its Vg = -4 V row: W013)
     short = story.condition.split(".", 1)[-1]
     series: List[Series] = []
     for k, (chart, p) in enumerate(zip(firsts, group)):

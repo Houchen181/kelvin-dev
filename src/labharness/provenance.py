@@ -201,7 +201,14 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     out.append("lab: %s (%s instruments); Kelvin %s" % (meta.get("lab") or "?", "simulated" if meta.get(
         "simulated", True) else "real", meta.get("labharness") or "?"))
     held = held_as_ran(lab, meta.get("held"), rec.plan_text) if lab is not None else meta.get("held")
-    if held:   # its ramps' rates as their legs set them, a run kept before 0.3.63's too (engine.held_as_ran)
+    if held and lab is not None:   # each by the one rule (reports.conditions): held only where it stayed there
+        from .reports.conditions import held_and_not
+        kept, other = held_and_not(run_dir, rec, lab, held)
+        if kept:   # its ramps' rates as their legs set them, a run kept before 0.3.63's too (engine.held_as_ran)
+            out.append("held while it measured: " + "; ".join(kept))
+        if other:   # a temperature nothing held, or one that moved: never "held" at its start's reading (Erik)
+            out.append("not held: " + "; ".join(other))
+    elif held:   # a lab that can't read its settings now: as kept
         out.append("held while it measured: " + "; ".join("%s %s" % kv for kv in held.items()))
     if meta.get("protection"):
         out.append("device protection while it measured: " + "; ".join(str(x) for x in meta["protection"]))

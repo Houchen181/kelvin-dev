@@ -383,7 +383,11 @@ class Collector:
         part.results = res.shown(part.results + kept_tables)   # a ratio's raw parts without their caveats, as res's
         part.preliminary = res.preliminary
         part.flag = res.flag
-        part.state = self._state(start, plan)
+        from .conditions import fixed_state, of_record, stepped
+        # only what it held fixed tells it apart from other runs and is compared across them (conditions.condition)
+        part.state = fixed_state(self._state(start, plan), of_record(rec, self.lab), plan, self.lab) \
+            if self.lab is not None and not meta.get("imported") else self._state(start, plan)
+        part.swept_keys = sorted(set(stepped(plan)))
         end = rec.snapshots.get("end") or {}
         part.conditions = self._conditions(start)
         part.away = self._away(start)
