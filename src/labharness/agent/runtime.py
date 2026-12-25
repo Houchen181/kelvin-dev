@@ -328,7 +328,8 @@ NUMBERS_ROWS = 2000   # a cited run's points a notebook entry's numbers are chec
 # protection; and a command refused (an interlock, a limit) or declined, which is a "command" like any other
 DIGEST_SAFETY = {"approval_mode", "run_refused", "run_declined", "stop", "hands_on", "hands_off", "bring_to_safe",
                  "alarm", "alarm_again", "trip", "protection", "mount", "unmount", "incident", "incident_safe",
-                 "cut_short", "idle_off", "queue_declined", "queue_refused"}
+                 "cut_short", "idle_off", "queue_declined", "queue_refused", "alarm_ack", "device_checked",
+                 "pin_wrong"}
 DIGEST_COMMANDS = ("refused", "declined")
 DIGEST_LINES = 12      # the safety events the digest shows, the latest; the rest counted
 DIGEST_VITAL = 40      # trips, alarms, refusals, stops: the digest shows every one up to this, then the first and last
@@ -337,18 +338,21 @@ DIGEST_VITAL = 40      # trips, alarms, refusals, stops: the digest shows every 
 # mode switched, Bring to safe (after a restart too), an incident and the runs it cut short (Sam's first trip of the
 # day was cut: round 4)
 DIGEST_VITAL_TYPES = {"trip", "alarm", "alarm_again", "run_refused", "stop", "hands_on", "hands_off", "approval_mode",
-                      "bring_to_safe", "incident", "incident_safe", "cut_short"}
+                      "bring_to_safe", "incident", "incident_safe", "cut_short", "pin_wrong", "run_declined",
+                      "queue_declined", "queue_refused"}
 
 
 DIGEST_FIRST = {"trip", "alarm", "alarm_again", "incident", "incident_safe", "cut_short", "hands_on", "hands_off",
-                "bring_to_safe"}   # what the digest lists first, before every refusal and approval (Sam, round 5)
+                "bring_to_safe", "alarm_ack", "device_checked"}   # listed first, before every refusal and approval (Sam,
+# round 5), with each Got it and Device checked: who signed a trip off and when (Sam, round 6, F141)
+DIGEST_ENDED = ("aborted", "stopped", "failed", "tripped")   # how a run ended that the digest never hides
 
 
 def digest_vital(e: Dict[str, Any]) -> bool:
     """A safety event the digest lists every one of (DIGEST_VITAL_TYPES), a command the gate refused too, and what a
     Stop left on (a Stop that left nothing on is routine)."""
-    return e.get("type") in DIGEST_VITAL_TYPES or (e.get("type") == "command" and e.get("action") == "refused") or \
-        (e.get("type") == "left_on" and bool(e.get("left")))
+    return e.get("type") in DIGEST_VITAL_TYPES or (e.get("type") == "command" and e.get("action") in DIGEST_COMMANDS) \
+        or (e.get("type") == "left_on" and bool(e.get("left")))
 DIGEST_APPROVALS = 8   # and the approvals beside them, the latest, in a window of their own (an alarm stays shown)
 DIGEST_WIDTH = 220     # characters of each line, cut at a word
 
@@ -738,6 +742,8 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     by = e.get("by")
     if kind == "trip":   # the lab's guard tripped, whoever's command it stopped: never "Kelvin's AI: ..." (Sam, W045)
         return "%s the lab's guard: %s" % (t, text)
+    if kind in ("alarm_ack", "device_checked"):   # their words name who: once ("Sam (portal): Sam (portal) said …")
+        return "%s %s" % (t, text)
     return "%s %s%s" % (t, event_actor(e) + ": " if by and kind != "command" else "", text)
 
 
@@ -5182,7 +5188,12 @@ class LabRuntime:
             total = sum(ended.values())
             lines.append("- %s: %d run%s (%s)" % (sample, total, "" if total == 1 else "s",
                                                    ", ".join("%d %s" % (n, s) for s, n in sorted(ended.items()))))
-            mine = [r for r in newest if (r.get("device_name") or "no sample") == sample][:DIGEST_RUNS]
+            ran = [r for r in newest if (r.get("device_name") or "no sample") == sample]
+            # every run that tripped or stopped, then the latest of the rest: the tripped one was behind '… 1 more'
+            # (Sam, round 6, F141)
+            ended_badly = [r for r in ran if str(r.get("status")) in DIGEST_ENDED]
+            rest = [r for r in ran if str(r.get("status")) not in DIGEST_ENDED][:max(0, DIGEST_RUNS - len(ended_badly))]
+            mine = [r for r in ran if any(r is m for m in ended_badly + rest)]
             for r in reversed(mine):   # oldest first, each with who ran it and what it found
                 found = self._cited_result(r)
                 who = self._run_people(r["run_id"], cards)
