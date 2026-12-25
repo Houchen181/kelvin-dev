@@ -428,6 +428,8 @@ def not_a_headline(t: Table) -> str:
     x = t.title.split(" vs ", 1)[1].rsplit(" (", 1)[0] if " vs " in t.title else ""
     if kind in ("flat", "tracking", "none", "no fit"):
         return "no signal"
+    if kind == "weak":   # scatter about a slope (claims.vet): no law, so no headline (Dr. Larsen, W065)
+        return "scatter about a slope"
     if kind == "steady" and x not in ("", "time"):   # a time series by intent may hold steady; a sweep may not
         return "no dependence on %s" % x
     from ..analysis import spread_column   # (Priya's q_loaded_err's "slope -7.1 ± 1.6"); a sigma_x or an X_noise,

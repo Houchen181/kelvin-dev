@@ -772,7 +772,7 @@ def analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name:
     the shape, "no signal" only where its structure lies within the point-to-point noise)."""
     from .claims import vet
     out = _analyze_curve(xs, ys, x_name, y_name, x_unit, y_unit, force, deadline, protocol, models, tail, cut, recipe)
-    return vet(out, xs, ys, x_unit, y_unit, force)
+    return vet(out, xs, ys, x_unit, y_unit, force, protocol)
 
 
 def _analyze_curve(xs: Sequence[float], ys: Sequence[float], x_name: str, y_name: str,
@@ -4633,6 +4633,8 @@ def _cross_check(series: List[Dict[str, Any]], ctx: Any, rows: List[Dict[str, An
     import dataclasses
     issues: List[str] = []
     units = {m["key"]: m.get("unit", "") for m in ctx.measures}
+    from .claims import agree   # one verdict on two lines for readings that share their physics (W024)
+    agree(series, ctx.families, rows, x_axis, units, ctx.protocol)
     for fam in ctx.families:
         k_lead = next((i for i, s in enumerate(series) if s["y"] == fam[0] and not s.get("group")), None)
         members = [s for s in series if s["y"] in fam[1:] and not s.get("group") and s["kind"] in ("peak", "dip")

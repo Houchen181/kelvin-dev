@@ -9,9 +9,13 @@ passes through vet() before anything reads it:
   doesn't describe the shape (residuals run, z = -5.2)"), with no parameters, no extrapolated final value, no headline;
 - a law (linear, falls exponentially, A/(1 + x/x0), a power law) is claimed only where it wins its family by AICc
   (more than DELTA) and passes the same check; otherwise the curve is told without a model;
-- two lines closer than their widths are unresolved: no centres are claimed from them, nor from a flat-bottomed dip
-  one Lorentzian misses.
-accepted() clears, after a person accepts a fit, the issues and sentences of the automatic analysis it contradicts.
+- two lines are resolved only where the data come back between them (a valley over 3σ deep), or where their spacing
+  beats their widths by twice its error: no centres are claimed from them otherwise, nor from a flat-bottomed dip one
+  Lorentzian misses; readings that share their physics take one verdict (agree);
+- a law whose shape the data don't pin (an exponent within 3σ of zero, an amplitude no larger than its error) is never
+  claimed.
+accepted() clears, after a person accepts a fit, the issues and sentences of the automatic analysis it contradicts about
+the curves it accepted.
 """
 from __future__ import annotations
 
@@ -23,7 +27,8 @@ Z_RUNS = 3.0   # residual runs below -Z_RUNS: the model misses the shape
 DELTA = 4.0    # the AICc a law must win its family by
 R2_LINE = 0.8  # a line that tells less of the curve than this is scatter about a slope, never "linear"
 _CONTRADICTED = re.compile(r"no signal above the noise|no measured column shows a signal|a possible (peak|dip)|"
-                           r"\[flat\]|shows no line above the noise|is noise-limited")
+                           r"\[flat\]|shows no line above the noise|is noise-limited|"
+                           r"(?:is|are) no result|no centre of either|doesn't describe the shape")
 
 
 def _np() -> Any:
@@ -169,8 +174,9 @@ def laws(x: Any, y: Any) -> List[Dict[str, Any]]:
         rss = float(((y - my) ** 2).sum())
         if not math.isfinite(rss):
             return
-        out.append({"law": law, "k": k, "rss": rss, "y": my, "r2": 1 - rss / tot,
-                    "params": list(zip(names, [float(v) for v in p], _errors(np, f, p, y)))})
+        params = list(zip(names, [float(v) for v in p], _errors(np, f, p, y)))
+        out.append({"law": law, "k": k, "rss": rss, "y": my, "r2": 1 - rss / tot, "params": params,
+                    "degenerate": _degenerate(law, params, reach, float(np.abs(x).max()))})
     coef, _ = _solve(np, [np.ones_like(x), x], y)
     add("line", 2, lambda p: p[0] + p[1] * x, [coef[0], coef[1]], ("intercept", "slope"))
     x0 = float(x.min())
@@ -193,9 +199,27 @@ def laws(x: Any, y: Any) -> List[Dict[str, Any]]:
     return out
 
 
+def _degenerate(law: str, params: Sequence[Tuple[str, float, Optional[float]]], reach: float, top: float) -> bool:
+    """A law whose shape the data don't pin: its shape parameter within 3σ of zero (a power law's exponent at -0.003 ±
+    0.003 is a constant plus a logarithm), its amplitude no larger than twice its error (A 967 ± 891 against c -867 ±
+    891: the two trade off), or its scale over ten times the sweep (a line, bent a hair)."""
+    shape, amp = {"exponential": ("1/e scale", "amplitude"), "saturating": ("x0", "A"),
+                  "power law": ("p", "A")}.get(law, (None, None))
+    if shape is None:
+        return False
+    p = {name: (v, e) for name, v, e in params}
+    (v, e), (a, ea) = p[shape], p[amp]
+    if e is None or ea is None or not abs(v) > 3 * e or not abs(a) > 2 * ea:
+        return True
+    return law == "exponential" and v > 10 * reach or law == "saturating" and v > 10 * top
+
+
 def choose(found: Sequence[Dict[str, Any]], y: Any, sigma: float) -> Tuple[Optional[Dict[str, Any]], str]:
     """The law that wins its family by more than DELTA in AICc and passes the goodness check: (it, ""), or (None,
-    why none can be told: the closest two, or the best's misfit)."""
+    why none can be told: the closest two, or the best's misfit). A law whose shape the data don't pin (_degenerate)
+    is never one of them."""
+    tried = ", ".join(f["law"] for f in found)
+    found = [f for f in found if not f.get("degenerate")]
     n = len(y)
     scored = sorted(((aicc(f["rss"], n, f["k"]), f) for f in found), key=lambda t: t[0])
     if not scored:
@@ -204,7 +228,7 @@ def choose(found: Sequence[Dict[str, Any]], y: Any, sigma: float) -> Tuple[Optio
     check = goodness(y, best[1]["y"], best[1]["k"], sigma)
     if not check["ok"]:
         return None, "no simple law tried (%s) describes it: the best, %s, %s" % (
-            ", ".join(f["law"] for f in found), _law_noun(best[1]["law"]), check["why"])
+            tried, _law_noun(best[1]["law"]), check["why"])
     if len(scored) > 1 and scored[1][0] - best[0] <= DELTA:
         if best[1]["k"] < scored[1][1]["k"]:   # the simpler of the two stands
             return best[1], ""
@@ -298,9 +322,10 @@ _WITHDRAWN = ("a possible", "an exponential doesn't", "a lorentzian doesn't", "a
 
 
 def vet(out: Dict[str, Any], xs: Sequence[Any], ys: Sequence[Any], x_unit: str = "", y_unit: str = "",
-        force: Optional[str] = None) -> Dict[str, Any]:
+        force: Optional[str] = None, protocol: Optional[str] = None) -> Dict[str, Any]:
     """The claims of one curve's analysis, checked: what fails its check is said as such, never as a result. out:
-    analyze_curve's, with its chosen fit in out["_claim"] ({model, y: at the points, k, fit}) where it has one."""
+    analyze_curve's, with its chosen fit in out["_claim"] ({model, y: at the points, k, fit}) where it has one;
+    protocol: the run's (a microwave line's advice names its π pulse only in a pulsed protocol)."""
     from .analysis import _clean
     claim = out.pop("_claim", None)
     if force or out.get("phase") or (claim is not None and claim["fit"].get("on_power")):
@@ -323,7 +348,7 @@ def vet(out: Dict[str, Any], xs: Sequence[Any], ys: Sequence[Any], x_unit: str =
         elif model in ("linear", "exponential", "quadratic") or (claim is None and kind == "monotonic"):
             _monotonic(out, claim, x, y, sigma, x_name, y_name, x_unit, y_unit)
         elif model in ("lorentzian", "gaussian", "double_lorentzian") and kind in ("peak", "dip"):
-            _line(out, claim, x, y, sigma, x_name, y_name, x_unit, y_unit)
+            _line(out, claim, x, y, sigma, x_name, y_name, x_unit, y_unit, protocol)
     finally:
         out.pop("_x_unit", None)
     return out
@@ -370,6 +395,10 @@ def _rise_decay(out: Dict[str, Any], x: Any, y: Any, sigma: float, x_unit: str, 
     def res(name: str, value: float, err: Optional[float], unit: str) -> None:
         out["results"].append({"name": name, "value": _fmt_pm(value, err, unit), **_numeric(value, err, unit)})
     _registry_said(out, res, f, out.get("x") or "x", out.get("y") or "y", x_unit, y_unit)
+    # its decay time first, its offset last: the first result with an error is what heads the run (a key result of
+    # "y0 (0 ± 40)e-9" for a 1.14 mm decay, Kenji)
+    first = ("tau", "A", "t0", "irf")
+    out["results"].sort(key=lambda r: first.index(r["name"]) if r["name"] in first else len(first))
     out["summary"] = out["summary"].replace(" is told best by exp_irf", " rises, then decays (exp_irf")
     out["summary"] = out["summary"].replace(" rises, then decays (exp_irf (", " rises, then decays (exp_irf: ", 1)
     out["fit"] = {"model": "exp_irf", "r2": f["r2"], "x": f["curve"]["x"], "y": f["curve"]["y"]}
@@ -396,10 +425,13 @@ def _monotonic(out: Dict[str, Any], claim: Optional[Dict[str, Any]], x: Any, y: 
     if model == "linear" and check["ok"]:
         slope = (out.get("params") or {}).get("slope")
         if r2 is not None and r2 < R2_LINE and slope and slope[1]:
-            # scatter about a slope (a quadrature channel at R² 0.51, Dr. Larsen W065): no law, no headline
-            _say(out, "%s scatters about a slope in %s of %s (%.1fσ); the scatter is most of it (R² %.2f)" % (
+            # scatter about a slope (a quadrature channel at R² 0.51, Dr. Larsen W065): no law, no headline, no line
+            # drawn as a "linear fit"
+            share = "most" if r2 < 0.5 else "%.0f %%" % (100 * (1 - r2))
+            _say(out, "%s scatters about a slope in %s of %s (%.1fσ); the scatter is %s of it (R² %.2f)" % (
                 y_name, x_name, (_fmt_pm(slope[0], slope[1], "") + " " + slope[2]).strip(),
-                abs(slope[0]) / slope[1], r2), "", "weak")
+                abs(slope[0]) / slope[1], share, r2), "", "weak")
+            out["fit"] = None
         return
     found = laws(x, y)
     if claim is not None and model == "quadratic":
@@ -429,34 +461,135 @@ def _monotonic(out: Dict[str, Any], claim: Optional[Dict[str, Any]], x: Any, y: 
     misfit = "a%s %s doesn't describe the shape (%s)" % ("n" if noun[0] in "aeiou" else "", noun, check["why"] or
                                                           "another law does better")
     out["withdrawn"] = model   # (a held read-back's settling is told from it: analyze_run)
+    if none_why.startswith("no simple law") and ": the best, %s, " % _law_noun(own or "") in none_why:
+        none_why = ""   # (its best is the model just withdrawn: the same reason twice)
     _say(out, "%s %s with %s, from %s to %s" % (y_name, _shape_words(x, y), x_name, si(float(y[0]), y_unit),
                                               si(float(y[-1]), y_unit)),
          misfit + ("; " + none_why if none_why else ""), "monotonic")
     _model_free(out, x, y, sigma, y_unit)
 
 
+def _microwave(x_name: str, x_unit: str, protocol: Optional[str]) -> str:
+    """"pulsed" or "cw" where the x axis is a microwave frequency (an ODMR line), else ""."""
+    proto = str(protocol or "").lower()
+    if not x_unit.endswith("Hz") or not ("odmr" in proto or proto == "cw" or re.match(r"mw\b|micro", x_name.lower())):
+        return ""
+    return "pulsed" if "pulsed" in proto else "cw"
+
+
+def _resolve_next(kind: str, x_name: str, x_unit: str, protocol: Optional[str]) -> str:
+    """What would resolve two overlapping lines: for a microwave line its power (and a pulsed one's π pulse), else a
+    finer step, a lower drive or a two-line fit (never a π pulse for a gate voltage's peak)."""
+    mw = _microwave(x_name, x_unit, protocol)
+    if mw:
+        return "Lower the microwave power%s to resolve the lines before taking a centre from this %s." % (
+            " (or lengthen the π pulse)" if mw == "pulsed" else "", kind)
+    return "Resolve the lines (a finer step or a lower drive) or fit two lines (fit_run double_lorentzian) before " \
+        "taking a centre from this %s." % kind
+
+
+def separation(f: Dict[str, Any]) -> Tuple[float, float, float]:
+    """(spacing, mean FWHM, the error of their difference) of a two-line fit's lines, by its covariance."""
+    v, e = f["values"], f["errors"]
+    gap, width = abs(v[5] - v[2]), 0.5 * (abs(v[3]) + abs(v[6]))
+    err = math.sqrt(e[2] ** 2 + e[5] ** 2 + 0.25 * (e[3] ** 2 + e[6] ** 2))
+    cov, norm, q = f.get("_cov"), f.get("_norm"), f.get("_p")
+    if cov is not None and norm is not None and q is not None and len(q) == 7:
+        s = 1.0 if q[5] >= q[2] else -1.0
+        g = [0.0, 0.0, -s, -0.5 if q[3] >= 0 else 0.5, 0.0, s, -0.5 if q[6] >= 0 else 0.5]
+        var = sum(g[i] * g[j] * cov[i][j] for i in range(7) for j in range(7))
+        if var >= 0:
+            err = math.sqrt(var) * norm[1]
+    return gap, width, err
+
+
+def valley(f: Dict[str, Any], x: Any, y: Any, sigma: float) -> float:
+    """How far, in σ of the point-to-point noise, the data come back between a two-line fit's centres: the mean of the
+    points about the midpoint against those about the nearer-to-the-edge centre (0 where too few points tell)."""
+    np = _np()
+    v = f["values"]
+    lo, hi = sorted((v[2], v[5]))
+    h = (hi - lo) / 4
+    if not h > 0 or not sigma > 0:
+        return 0.0
+    u = np.asarray(y, dtype=float) * (1.0 if v[1] + v[4] < 0 else -1.0)   # the lines as minima
+    x = np.asarray(x, dtype=float)
+    mid, one, two = (u[np.abs(x - at) <= h] for at in (0.5 * (lo + hi), lo, hi))
+    if not (mid.size and one.size and two.size):
+        return 0.0
+    depth = float(mid.mean()) - max(float(one.mean()), float(two.mean()))
+    return depth / (sigma * math.sqrt(1.0 / mid.size + 1.0 / min(one.size, two.size)))
+
+
+def resolved(f: Dict[str, Any], x: Any, y: Any, sigma: float) -> bool:
+    """Two fitted lines are resolved where the data come back between them: by more than 3σ, by 1.5σ where they lie
+    a FWHM apart or more, or at all where their spacing beats their mean FWHM by twice its error. Never on the fit's
+    widths alone (seed 11's pulsed ODMR, 6.29 ± 0.27 MHz apart against 6.25 MHz of width, kept two centres where its
+    data come back by -0.2σ: W024; a CW doublet at -10 dBm, 37 points, comes back by 1.8σ)."""
+    gap, width, err = separation(f)
+    back = valley(f, x, y, sigma)
+    return back > 3.0 or (gap >= width and back > 1.5) or (gap - width > 2 * err and back > 0)
+
+
+def _unresolved(out: Dict[str, Any], x: Any, y: Any, sigma: float, centre: float, flag: str, nxt: str,
+                y_unit: str, back: float) -> None:
+    from .analysis import si
+    _say(out, "%s has a %s near %s = %s: two unresolved lines" % (
+        out.get("y") or "y", out["kind"], out.get("x") or "x", si(centre, out.get("_x_unit", ""))),
+         flag, out["kind"], nxt)
+    out.pop("lines", None)
+    out["unresolved"] = back   # how far its data came back between the lines, in σ (agree)
+    _model_free(out, x, y, sigma, y_unit)
+
+
+def agree(series: List[Dict[str, Any]], families: Sequence[Sequence[str]], rows: Sequence[Dict[str, Any]],
+          x_axis: Dict[str, str], units: Dict[str, str], protocol: Optional[str] = None) -> None:
+    """Readings that share their physics (a signal and its contrast) take one verdict on two lines: where one's two
+    fitted lines are unresolved, no other's centres stand (seed 11's contrast kept "two dips" its signal called
+    unresolved, W024)."""
+    from .analysis import _clean
+    for fam in families:
+        group = [s for s in series if s.get("y") in fam and not s.get("group") and s.get("kind") in ("peak", "dip")]
+        told = next((s for s in group if s.get("unresolved") is not None), None)
+        if told is None:
+            continue
+        for s in group:
+            if s.get("lines") != 2 or s.get("unresolved"):
+                continue
+            x, y, _ = _clean([r.get(x_axis["key"]) for r in rows], [r.get(s["y"]) for r in rows])
+            if int(y.size) < 8:
+                continue
+            centres = [r["num"] for r in s.get("results") or [] if str(r.get("name")).startswith("center ")
+                       and isinstance(r.get("num"), (int, float))]
+            s["_x_unit"] = x_axis.get("unit", "")
+            try:
+                _unresolved(s, x, y, noise(y), 0.5 * (min(centres) + max(centres)) if centres else float(x.mean()),
+                            "%s, which shares its physics, shows these two lines unresolved: no centre of either is "
+                            "a result" % (told.get("name") or told["y"]),
+                            _resolve_next(s["kind"], s.get("x") or "", x_axis.get("unit", ""), protocol),
+                            units.get(s["y"], ""), told["unresolved"])
+            finally:
+                s.pop("_x_unit", None)
+
+
 def _line(out: Dict[str, Any], claim: Dict[str, Any], x: Any, y: Any, sigma: float, x_name: str, y_name: str,
-          x_unit: str, y_unit: str) -> None:
+          x_unit: str, y_unit: str, protocol: Optional[str] = None) -> None:
     """One line claimed (a Lorentzian or a Gaussian): it stands only where it describes the shape and two overlapping
     lines don't beat it clearly; a flat-bottomed dip (two unresolved lines, or one power-broadened) has no centre,
-    width or contrast of one line's (Erik's cw_odmr_fine, W020). Two lines closer than their widths have no centres
-    either (a pulsed ODMR dip's "lower line at 2.86702 GHz", W024)."""
+    width or contrast of one line's (Erik's cw_odmr_fine, W020). Two lines the data don't resolve (resolved) have no
+    centres either (a pulsed ODMR dip's "lower line at 2.86702 GHz", W024)."""
     from .analysis import fit as fit_curve, _double_starts, _fit_at, si
     np = _np()
     f = claim["fit"]
-    odmr = "Lower the microwave power (or lengthen the π pulse) to resolve the lines before taking a centre from " \
-        "this %s." % out["kind"]
+    nxt = _resolve_next(out["kind"], x_name, x_unit, protocol)
     if claim["model"] == "double_lorentzian":
-        v = f["values"]
-        gap, width = abs(v[5] - v[2]), 0.5 * (abs(v[3]) + abs(v[6]))
-        if gap >= width:
+        if resolved(f, x, y, sigma):
             return
-        _say(out, "%s has a %s near %s = %s: two unresolved lines" % (
-            y_name, out["kind"], x_name, si(0.5 * (v[2] + v[5]), x_unit)),
-             "two lines %s apart, under their %s widths, are unresolved: no centre of either is a result" % (
-                 si(gap, x_unit), si(width, x_unit)), out["kind"], odmr)
-        out.pop("lines", None)
-        _model_free(out, x, y, sigma, y_unit)
+        v = f["values"]
+        gap, width, _ = separation(f)
+        _unresolved(out, x, y, sigma, 0.5 * (v[2] + v[5]),
+                    "two lines %s apart, not resolved from their %s widths: no centre of either is a result" % (
+                        si(gap, x_unit), si(width, x_unit)), nxt, y_unit, valley(f, x, y, sigma))
         return
     k, n = claim["k"], int(y.size)
     one = aicc(float(((y - claim["y"]) ** 2).sum()), n, k)
@@ -475,10 +608,12 @@ def _line(out: Dict[str, Any], claim: Dict[str, Any], x: Any, y: Any, sigma: flo
             if flat and score < two:
                 two, pair = score, g
     if pair is not None and one - two > 2.5 * DELTA:
-        _say(out, "%s has a flat-bottomed %s near %s = %s: two unresolved lines, or one power-broadened" % (
-            y_name, out["kind"], x_name, si(float(f["values"][2]), x_unit)),
+        _say(out, "%s has a flat-%s %s near %s = %s: two unresolved lines, or one %s" % (
+            y_name, "topped" if out["kind"] == "peak" else "bottomed", out["kind"], x_name,
+            si(float(f["values"][2]), x_unit), "power-broadened" if _microwave(x_name, x_unit, protocol)
+            else "broadened"),
              "a %s doesn't describe the shape (two lines beat it by ΔAICc = %.0f): its centre, width and depth are "
-             "no result" % (claim["model"].capitalize(), one - two), out["kind"], odmr)
+             "no result" % (claim["model"].capitalize(), one - two), out["kind"], nxt)
         _model_free(out, x, y, sigma, y_unit)
         return
     check = goodness(y, claim["y"], k, sigma)
@@ -494,16 +629,25 @@ def accepted(analysis: Dict[str, Any]) -> Dict[str, Any]:
     assessment that the accepted fit contradicts ("no signal above the noise", "a possible peak", "flat") are cleared,
     so describe_run and the reports never say both (Kenji, W040)."""
     series = analysis.get("series") or []
-    taken = {s.get("y") for s in series if isinstance(s, dict) and s.get("accepted") and s.get("kind") not in
-             ("flat", "none", "no fit")}
+    taken = set()
+    for s in series:
+        if isinstance(s, dict) and s.get("accepted") and s.get("kind") not in ("flat", "none", "no fit"):
+            taken.update(str(n) for n in (s.get("y"), s.get("name")) if n)
     if not taken:
         return analysis
+    names = "|".join(re.escape(n) for n in sorted(taken, key=len, reverse=True))
+    mine = re.compile(r"\s*(?:%s)(?:[\s:\[(]|$)" % names)
+
+    def contradicted(text: str) -> bool:
+        """An issue or a sentence the accepted fit contradicts: about a curve it accepted (by its leading name), or
+        the run-wide 'no measured column shows a signal'; never one about another curve."""
+        return bool(_CONTRADICTED.search(text)) and (bool(mine.match(text)) or "no measured column" in text.lower())
     for key in ("issues", "quality"):
         if isinstance(analysis.get(key), list):
-            analysis[key] = [i for i in analysis[key] if not _CONTRADICTED.search(str(i))]
+            analysis[key] = [i for i in analysis[key] if not contradicted(str(i))]
     said = analysis.get("assessment")
     if isinstance(said, str) and _CONTRADICTED.search(said):
-        kept = [s for s in re.split(r"(?<=\.)\s+", said) if not _CONTRADICTED.search(s)]
+        kept = [s for s in re.split(r"(?<=\.)\s+", said) if not contradicted(s)]
         told = (analysis.get("accepted_said") or {}).get("assessment") or ""
         analysis["assessment"] = " ".join(([told] if told else []) + kept).strip()
     return analysis

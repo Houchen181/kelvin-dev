@@ -381,3 +381,163 @@ def test_w024_erik_pulsed_odmr_replayed():
     a = replay("lindqvist-b", "20261224-131057-pulsed_odmr_tpi90")
     assert "2.86702" not in told(a) and "lower line's centre" not in a["next"], told(a)
     assert a["headline"] is None, a["headline"]
+
+# ---------------------------------------------------------------------------- the verifier's follow-up (W024 seed 11,
+# a degenerate law, the pump-probe's key result, accept's reach, a gate peak's advice, scatter's words)
+
+VERIFIED = os.environ.get("KELVIN_W65_VERIFY", "C:/Users/xu/AppData/Local/Temp/claude/s/736409161234/scratchpad/w65/"
+                          "verify-assess-shape/home-erik/Kelvin/users/Erik/data/runs/20261225-021633-pulsed_odmr_tpi90")
+
+
+def test_w024_seed_11_pulsed_odmr_replayed_has_no_line_centres():
+    """W024 came back on harness seed 11: 'counter.contrast has two dips ... 6.29 ± 0.27 MHz apart ... FWHM 5.514 MHz
+    and 6.99 MHz', next 'Use the lower line's centre (2.86655 ± 0.00019 GHz)', while counter.signal said 'two
+    unresolved lines'. 6.29 MHz against 6.25 MHz of width is no resolution."""
+    pytest.importorskip("h5py")
+    from labharness import rundata
+    if not os.path.isdir(VERIFIED):
+        pytest.skip("the verifier's seed-11 run is not on this machine")
+    rec = rundata.load(VERIFIED)
+    a = analyze_run(rec.rows, rec.columns["axes"], rec.columns["measures"], dict(rec.meta))
+    assert "lower line" not in a["next"] and "2.86655" not in told(a), told(a)
+    assert a["headline"] is None, a["headline"]
+    assert not any(s.get("lines") == 2 for s in a["series"]), told(a)
+    assert "microwave power" in a["next"], a["next"]
+
+
+def doublet_rows(seed, ratio, w=4e6, depth=0.1, counts=1e5, n=121):
+    rng = np.random.default_rng(seed)
+    f = np.linspace(2.85e9, 2.89e9, n)
+    c = 1 - depth * (lorentz(f, 2.87e9 - ratio * w / 2, w) + lorentz(f, 2.87e9 + ratio * w / 2, w)) / 2
+    ref = rng.poisson(counts * np.ones(n)).astype(float)
+    sig = rng.poisson(counts * c).astype(float)
+    return [{"i": i, "mw.frequency": float(x), "counter.signal": a, "counter.reference": b, "counter.contrast": a / b}
+            for i, (x, a, b) in enumerate(zip(f, sig, ref))]
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("ratio", [0.5, 0.8, 1.0, 1.2, 1.5, 2.0])
+def test_doublet_resolution_never_flips_on_a_hair(ratio, seed):
+    """Two Lorentzians, gap/FWHM 0.5 to 2: centres only where the data resolve them (claims.resolved), signal and
+    contrast always say the same, lines clearly apart are always two."""
+    a = analyze_run(doublet_rows(seed, ratio), [FREQ], COUNTER, dict(DONE, protocol="cw"))
+    lines = {s["y"]: s.get("lines") for s in a["series"] if s["kind"] in ("peak", "dip")}
+    assert lines.get("counter.signal") == lines.get("counter.contrast"), (lines, told(a))
+    if ratio <= 0.5:
+        assert 2 not in lines.values(), told(a)
+    if ratio >= 1.5:
+        assert lines.get("counter.contrast") == 2, told(a)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_w024_pulsed_odmr_seed_sweep_signal_and_contrast_agree(seed):
+    """A power-broadened pulsed ODMR dip over twelve seeds: no 'lower line's centre' unless both readings resolve
+    two lines, and never one reading's two dips beside the other's unresolved ones."""
+    a = analyze_run(odmr(seed, 9e6, window=30e6, n=61, counts=3e4), [FREQ], COUNTER,
+                    dict(DONE, protocol="pulsed_odmr"))
+    lines = {s["y"]: s.get("lines") for s in a["series"] if s["kind"] in ("peak", "dip")}
+    assert (lines.get("counter.signal") == 2) == (lines.get("counter.contrast") == 2), told(a)
+    if "lower line" in a["next"]:
+        assert all(v == 2 for v in lines.values()), told(a)
+
+
+def test_agree_withdraws_a_doublet_its_sibling_calls_unresolved():
+    """claims.agree: one verdict on two lines across a family (the run-level choke point)."""
+    rows = doublet_rows(0, 2.0)
+    a = analyze_run(rows, [FREQ], COUNTER, dict(DONE, protocol="pulsed_odmr"))
+    series = [dict(s) for s in a["series"]]
+    sig = next(s for s in series if s["y"] == "counter.signal")
+    con = next(s for s in series if s["y"] == "counter.contrast")
+    assert con.get("lines") == 2
+    sig["unresolved"] = -0.2
+    claims.agree(series, [["counter.contrast", "counter.signal", "counter.reference"]], rows,
+                 FREQ, {"counter.contrast": ""}, "pulsed_odmr")
+    assert con.get("lines") is None and con.get("no_headline") and "two unresolved lines" in con["summary"], con
+    assert "π pulse" in con["misfit_next"]
+
+
+def test_degenerate_power_law_is_never_claimed():
+    """R = 100 - 3 ln T (a Kondo-like log): the power law's exponent comes out -0.003 ± 0.003, A 967 ± 891 against c
+    -867 ± 891. Its 'r goes as a power of temperature (R² 0.9999)' was a headline where the base withdrew the fit."""
+    t = np.linspace(2, 40, 60)
+    a = run1(t, noisy(4, t, lambda v: 100 - 3 * np.log(v), 0.02), x="temperature", y="r", xu="K", yu="Ω",
+             meta={"imported": ["k.csv"]}, kind="imported")
+    said = told(a)
+    assert "goes as a power" not in said and "exponent" not in said, said
+    assert a["headline"] is None, a["headline"]
+
+
+def test_degenerate_marks_an_insignificant_shape():
+    assert claims._degenerate("power law", [("c", -867.0, 891.0), ("A", 967.0, 891.0), ("p", -0.0031, 0.0029)],
+                              38.0, 40.0)
+    assert not claims._degenerate("saturating", [("c", 1.0, 2.0), ("A", 3080.0, 5.0), ("x0", 48.5, 0.2)], 290.0, 300.0)
+    assert claims._degenerate("exponential", [("final value", 1.0, 0.1), ("amplitude", 2.0, 0.1),
+                                              ("1/e scale", 500.0, 10.0)], 5.0, 5.0)
+
+
+def test_rise_decay_key_result_is_its_decay_time():
+    """Kenji's import of pp_GaAs_2026-12-17.csv: 'key result: y0 (0 ± 40)e-9' for a 1.14 mm decay. The rise-decay's
+    first result, and the run's headline, is tau."""
+    xs, ys = table(PERSONAS + "/kenji-b/olddata/pp_GaAs_2026-12-17.csv", "stage_mm", "X_scan1")
+    a = run1(xs, ys, x="stage", y="x_scan1", xu="mm", meta={"imported": ["pp.csv"]}, kind="imported")
+    s = lead(a)
+    assert "rises, then decays" in s["summary"], s["summary"]
+    assert s["results"][0]["name"] == "tau", s["results"]
+    assert a["headline"] is None or a["headline"]["result"] == "tau", a["headline"]
+
+
+def test_accept_clears_only_what_it_contradicts_about_its_own_curve():
+    """Accepting sigB's fit cleared sigA's 'a possible peak' and lockin.Y's 'no signal' too."""
+    out = claims.accepted({"series": [{"y": "sigB", "kind": "relaxation", "accepted": True},
+                                      {"y": "sigA", "kind": "flat"}],
+                           "issues": ["sigA: a possible peak at delay = 4.2 ps (4.1σ): average longer",
+                                      "lockin.Y shows no signal above the noise",
+                                      "sigB: a possible peak at delay = 1 ps (5σ)",
+                                      "no measured column shows a signal above the noise"],
+                           "assessment": "sigB shows no signal above the noise. sigA: a possible peak at delay = 4.2 "
+                                         "ps.", "accepted_said": {"assessment": "Accepted: tau 2.0 ps."}})
+    assert out["issues"] == ["sigA: a possible peak at delay = 4.2 ps (4.1σ): average longer",
+                             "lockin.Y shows no signal above the noise"], out["issues"]
+    assert out["assessment"] == "Accepted: tau 2.0 ps. sigA: a possible peak at delay = 4.2 ps.", out["assessment"]
+
+
+def test_flat_topped_gate_peak_gets_no_microwave_advice():
+    """Two overlapping Lorentzians in gate voltage: 'a flat-bottomed peak ... one power-broadened', next 'Lower the
+    microwave power (or lengthen the π pulse)'. A peak is flat-topped; a gate sweep has no microwave."""
+    v = np.linspace(0, 3, 121)
+    y = noisy(1, v, lambda u: 0.05 + 2 * (lorentz(u, 1.4, 0.5) + lorentz(u, 1.65, 0.5)), 0.005)
+    out = analyze_curve(v.tolist(), y.tolist(), "smu.V", "lockin.X", "V", "V")
+    said = out["summary"] + " " + (out.get("misfit_next") or "")
+    assert "microwave" not in said and "π pulse" not in said and "flat-bottomed peak" not in said, said
+    a = run1(v, y)
+    assert "microwave" not in a["next"] and "π pulse" not in a["next"], a["next"]
+
+
+def test_cw_odmr_advice_has_no_pi_pulse():
+    a = analyze_run(odmr(0, 3.5e6), [FREQ], COUNTER, dict(DONE, protocol="cw"))
+    if "microwave power" in a["next"]:
+        assert "π pulse" not in a["next"], a["next"]
+
+
+def test_weak_slope_words_and_no_linear_fit_or_headline():
+    """'The scatter is most of it' of a 22σ Hall slope at R² 0.72; the report's 'lockin.Y linear fit' caption and its
+    key result 'slope 2.09 ± 0.09 µV/T' beside a 'weak' series."""
+    from labharness.reports.chart import Table, not_a_headline
+    b = np.linspace(-1, 1, 201)
+    a = run1(b, noisy(9, b, lambda u: 2.1e-6 * u, 0.7e-6), x="b", y="vxy", xu="T", meta={"imported": ["h.csv"]},
+             kind="imported")
+    s = lead(a)
+    if s["kind"] == "weak":
+        r2 = float(re.search(r"R² ([\d.]+)", s["summary"]).group(1))
+        assert ("most of it" in s["summary"]) == (r2 < 0.5), s["summary"]
+        assert s.get("fit") is None and a["headline"] is None, s
+    assert not_a_headline(Table(["Quantity", "Value"], [["slope", "2.09 ± 0.09 µV/T"]], "vxy vs b (weak)"))
+
+
+def test_withdrawn_model_does_not_say_its_reason_twice():
+    """'a line doesn't describe the shape (it leaves 24.7 times the noise); no simple law tried ... the best, a line,
+    it leaves 24.7 times the noise' (Prof. Adeyemi's gate check): the reason once."""
+    v = np.linspace(0, 1.5, 16)
+    a = run1(v, 10e-6 * lorentz(v, 1.5, 1.0) + np.random.default_rng(3).normal(0, 3e-8, 16))
+    flag = lead(a)["flags"][0]
+    assert "doesn't describe the shape" in flag and flag.count("times the noise") == 1, flag
