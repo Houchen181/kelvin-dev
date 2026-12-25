@@ -10,7 +10,6 @@ time constant exactly, and for any other shape the rise time it is defined by. T
 leg's last quarter, 0.2 % of the step) unless one is given; settled means inside it from then to the leg's end."""
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -158,15 +157,40 @@ def into(analysis: Dict[str, Any], rows: Sequence[Dict[str, Any]], axes: Sequenc
         return analysis
     unit = col.get("unit", "")
     series = {"x": "t", "y": col["key"], "kind": "step response", "results": results(legs, unit), "flags": [],
-              "fit": None, "summary": sentence(legs, col["key"], unit), "legs": legs}
+              "fit": None, "summary": sentence(legs, col["key"], unit), "legs": legs, "unit": unit}
     analysis["series"] = [series] + list(analysis.get("series") or [])
     gone = "nothing was measured: the plan has no measure"
     analysis["issues"] = [i for i in analysis.get("issues") or [] if i != gone]
     said = str(analysis.get("assessment") or "").replace("Nothing was measured: the plan has no measure.", "").strip()
     analysis["assessment"] = (series["summary"] + " " + said).strip()
     if str(analysis.get("next") or "").startswith("Record at least one measured quantity"):
-        analysis["next"] = "Use the measured tau for the card's time estimate, or step again with another band."
+        analysis["next"] = "step_response gives the legs in another band (band, in %s)." % (unit or "its unit")
     return analysis
+
+
+def report_charts(rows: Sequence[Dict[str, Any]], analysis: Dict[str, Any], charts: List[Any]) -> List[Any]:
+    """Collector.run's one hook: a run with a step response leads with its read-back against time, each leg's set
+    point dashed over it. Any other run's charts come back as they were."""
+    s = next((s for s in analysis.get("series") or [] if s.get("kind") == "step response"), None)
+    if s is None or not s.get("legs"):
+        return charts
+    from .reports.chart import Chart, Series, clocked
+    key, unit = s["y"], s.get("unit", "")
+    pts = sorted((float(r["t"]), float(r[key])) for r in rows if _num(r.get("t")) and _num(r.get(key)))
+    if len(pts) < 4:
+        return charts
+    t0 = pts[0][0]
+    sx: List[Optional[float]] = []
+    sy: List[Optional[float]] = []
+    starts = [float(g["began_t"]) for g in s["legs"]] + [pts[-1][0]]
+    for g, end in zip(s["legs"], starts[1:]):
+        sx += [float(g["began_t"]) - t0, end - t0, None]
+        sy += [float(g["target"]), float(g["target"]), None]
+    chart = Chart(key, "t", "s", unit, [Series(key, [t - t0 for t, _ in pts], [y for _, y in pts]),
+                                        Series("set point", sx, sy, fit=True)],
+                  "The set point dashed; tau, settling, overshoot, rms and drift per leg in the table.",
+                  s.get("summary", ""), reading=key)
+    return [clocked(chart)] + [c for c in charts if not (c.reading == key and c.x_key == "t")]
 
 
 def of_run(folder: Path, band: Optional[float] = None) -> Tuple[List[Dict[str, Any]], str, str]:
@@ -208,8 +232,3 @@ def measured_tau(runs_dir: Path, setting: str, near: Optional[float] = None) -> 
             return vals[len(vals) // 2]
     return None
 
-
-def table(legs: Sequence[Dict[str, Any]], unit: str) -> str:
-    """The legs as text lines, for the tool's answer."""
-    return json.dumps(legs) if not legs else "\n".join(
-        "  " + sentence([g], "", unit).replace("Step response of : ", "").rstrip(".") for g in legs)

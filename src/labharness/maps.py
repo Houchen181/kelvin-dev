@@ -208,9 +208,8 @@ def map_charts(rows: Sequence[Dict[str, Any]], inner: Dict[str, Any], outer: Dic
         if fit:
             series.append(Series("fit", fit["fit"]["x"], fit["fit"]["y"], fit=True, color=color))
     at = ", ".join(axis_label(outer, y, labels).split(" = ")[-1] for y, _ in picks)
-    heat = MapChart(m["key"], inner["key"], unit_x, unit_z, series, "Colour: %s%s. %s" % (
-        m["key"], " (%s)" % unit_z if unit_z else "", said), said, reading=m["key"], xs=xs, ys=ys, z=z,
-        y_axis=outer["key"], y_axis_unit=unit_y)
+    heat = MapChart(m["key"], inner["key"], unit_x, unit_z, series, "Colour: %s. %s" % (m["key"], said), said,
+                    reading=m["key"], xs=xs, ys=ys, z=z, y_axis=outer["key"], y_axis_unit=unit_y)
     cuts = Chart("%s cuts" % m["key"], inner["key"], unit_x, unit_z, series,
                  "Cuts of the map at %s = %s." % (outer["key"], at), y_key=m["key"], reading=m["key"])
     return [heat, cuts]

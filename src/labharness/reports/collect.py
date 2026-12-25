@@ -382,6 +382,8 @@ class Collector:
         part.charts = [clocked(c) for c in chart_order(own_charts[:MAX_CHARTS] + kept_charts, res)]
         from ..maps import report_charts   # a 2-D sweep leads with its heat map and cuts (Sofia, F023)
         part.charts = report_charts(rows, cols, analysis, part.charts, d, getattr(res.headline, "reading", ""))
+        from ..stepresponse import report_charts as step_charts   # a stepped set point against time (Tom, F148)
+        part.charts = step_charts(rows, analysis, part.charts)
         part.results = res.shown(part.results + kept_tables)   # a ratio's raw parts without their caveats, as res's
         part.preliminary = res.preliminary
         part.flag = res.flag
