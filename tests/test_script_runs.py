@@ -367,9 +367,11 @@ def test_without_a_visa_library_the_lab_instruments_still_open(lab, folder, tmp_
 
 def test_an_instrument_not_in_the_lab_that_the_reading_missed_asks_when_it_opens(lab, folder, tmp_path):
     write(folder, "other.py", """
+        import sys
         import pyvisa
         rm = pyvisa.ResourceManager()
-        dev = rm.open_resource("GPIB0::%d::INSTR" % (2 + 3))   # an address worked out as it runs
+        # an address worked out as it runs ("% (2 + 3)" is read ahead since 0.3.64, as a constant)
+        dev = rm.open_resource("GPIB0::%d::INSTR" % (len(sys.argv) + 4))
         print(dev.query("*IDN?"))
     """)
     gate, request, report = run(lab, folder, tmp_path, "other.py", answers=(True, False))
@@ -406,6 +408,7 @@ def test_an_instrument_approved_up_front_is_not_asked_again_however_it_is_spelle
 
 def test_a_serial_port_approved_up_front_is_not_asked_again_however_it_is_spelled(lab, folder, tmp_path):
     write(folder, "ports.py", """
+        import sys
         import pyvisa, serial
         rm = pyvisa.ResourceManager()
         try:
@@ -417,7 +420,7 @@ def test_a_serial_port_approved_up_front_is_not_asked_again_however_it_is_spelle
         except RuntimeError as e:
             print("opened as usual:", e)
         try:
-            dev = rm.open_resource("ASRL%d::INSTR" % (4 + 5))   # COM9 again, worked out as it runs
+            dev = rm.open_resource("ASRL%d::INSTR" % (len(sys.argv) + 8))   # COM9 again, worked out as it runs
             dev.query("*IDN?")
         except RuntimeError as e:
             print("opened as usual:", e)
