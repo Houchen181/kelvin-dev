@@ -1951,6 +1951,16 @@ def _guard(link, pairing, ipc=None, note=False):
         mine = tuple(os.path.normcase(os.path.abspath(d)) for d in mine if d)
     else:
         mine = ()
+    def by_ctypes(_getframe=sys._getframe, _sep=os.sep, _norm=os.path.normcase):
+        """Is a native library loaded by ctypes itself as it is imported (windll.kernel32.GetLastError, on Windows),
+        not by anything the script asked for? Importing numpy was recorded as loading kernel32 past the gate (a
+        review of w64's records); any other load, a package's on the script's behalf too, is recorded."""
+        f = _getframe(1)
+        while f is not None:
+            if _sep + "ctypes" + _sep in _norm(f.f_code.co_filename) and f.f_code.co_name == "<module>":
+                return True
+            f = f.f_back
+        return False
 
     def tell(how, what, _link=link, _noted=noted, _busy=busy):
         key = (how, what)
@@ -1992,11 +2002,12 @@ def _guard(link, pairing, ipc=None, note=False):
              _kelvin=kelvin, _flags=write_flags, _isinstance=isinstance, _len=len, _int=int, _str=str,
              _tuple=tuple, _any=any, _getattr=getattr, _starts=_STARTS, _argv=_argv, _carry=_carry,
              _bare_python=_bare_python, _environ=os.environ, _ours=ours, _here=here, _OWN_ENV=_OWN_ENV,
-             _note=note, _tell=tell, _outside=outside):
+             _note=note, _tell=tell, _outside=outside, _by_ctypes=by_ctypes):
         if _getattr(_busy, "on", False):
             return
         if _note and event == "ctypes.dlopen":   # native code, by its library's name
-            _tell("native", _str(args[0]) if args and args[0] is not None else "the process itself")
+            if not _by_ctypes():
+                _tell("native", _str(args[0]) if args and args[0] is not None else "the process itself")
             return
         if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
             address = args[1] if _len(args) > 1 else None
