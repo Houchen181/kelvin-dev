@@ -91,7 +91,7 @@ def test_a_sigma_given_as_a_number_is_in_ys_own_unit_as_one_given_as_text(rt, tm
     for sigma in (0.0004, "0.0004"):
         _, text = datatools.fit_run(rt, run, "quadratic", x="b", y="r", x_unit="T", y_unit="Ohm",
                                     sigma=sigma, keep=False)
-        reds.append(float(re.search(r"\(reduced ([\d.e+-]+)\)", text).group(1)))
+        reds.append(float(re.search(r"\(reduced ([\d.e+-]+)[,)]", text).group(1)))   # (0.3.64: ", p = ...")
     assert reds[0] == pytest.approx(reds[1]) and reds[0] < 2, reds
 
 
@@ -320,8 +320,8 @@ def test_a_weighted_fit_says_when_its_sigma_scatter_and_how_far_its_errors_would
     r = fitting.fit(fitting.MODELS["exp_irf"](), x, mean, sigma=sem, x_unit="mm", y_unit="µV")
     text = "\n".join(fitting.fit_text(r))
     assert r["chi2_red"] > 3, r["chi2_red"]
-    assert "the errors above take the sigma as right, and scaled by √(reduced chi-squared)" in text, text
-    assert "they would be %.2g times larger" % math.sqrt(r["chi2_red"]) in text, text
+    # (0.3.64 round 7: the errors are scaled by √(reduced chi-squared), said, no longer only "would be")
+    assert "so the errors above are scaled by √(reduced chi-squared) = %.2g" % math.sqrt(r["chi2_red"]) in text, text
     assert "the sigma given scatter from point to point" in text and "a few repeats" in text, text
     # one sigma for all, or sigma that change smoothly, say neither
     r = fitting.fit(fitting.MODELS["exp_irf"](), x, mean, sigma=0.3 / math.sqrt(3), x_unit="mm", y_unit="µV")

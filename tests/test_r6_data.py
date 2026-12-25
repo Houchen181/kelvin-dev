@@ -139,7 +139,8 @@ def test_a_fit_of_the_right_model_to_white_noise_keeps_its_errors():
 def test_a_transmission_fit_that_misses_its_line_says_the_half_power_width_and_scales_its_errors():
     """Priya (F147, Q109): her own FWHM from |S21|² gave Ql 5410 where the fit said 6679 ± 45 and kept it. A line whose
     magnitude is wider than its phase says (the simulated VNA's, L08) now gives Ql from the half-power width beside
-    the model's, warns when they differ by over 10 %, and its errors are scaled for the residuals' runs."""
+    the model's, the methods side by side when they disagree (with their spread in the ±, 0.3.64 round 7), and its
+    errors are scaled for the residuals' runs."""
     f = np.linspace(FR - 5 * LW, FR + 5 * LW, 1001)
     wide = 1.4 * LW
     mag = 0.18 / np.sqrt(1 + (2 * (f - FR) / wide) ** 2)
@@ -149,7 +150,7 @@ def test_a_transmission_fit_that_misses_its_line_says_the_half_power_width_and_s
     half = next(d for d in r["derived"] if d["name"] == fitting.HALF_POWER)
     assert half["value"] == pytest.approx(QL / 1.4, rel=0.05), half
     said = " ".join(r["warnings"])
-    assert "half-power width of |S21|² gives Ql" in said and fitting.MISFIT_SCALED in said, r["warnings"]
+    assert "Ql by method:" in said and "half-power" in said and fitting.MISFIT_SCALED in said, r["warnings"]
     ql = values(r)["Ql"]
     assert r["error_scale"] > 2 and ql["error"] > 0.01 * ql["value"], (r["error_scale"], ql)   # not as if right
     text = "\n".join(fitting.fit_text(r))
@@ -169,7 +170,7 @@ def test_a_clean_transmission_line_gives_no_half_power_warning():
 
 @pytest.mark.parametrize("kind,pi,ramsey", [("", True, False), ("rabi", True, False), ("ramsey", False, True),
                                             ("hahn_echo", False, False), ("t1", False, False),
-                                            ("written_sequence", False, False)])
+                                            ("written_sequence", True, False), ("time_series", False, False)])
 def test_an_oscillations_numbers_are_named_by_its_experiment(kind, pi, ramsey):
     """W018, F117, Y037, Q091 (Erik): a Ramsey fringe's damped cosine gave 'π time for Rabi = 245.6 ± 9.0 ns', which
     the report headlined and a student would put in the next sequence. The fit's numbers follow its experiment: a
