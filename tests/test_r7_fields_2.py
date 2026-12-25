@@ -165,9 +165,12 @@ def test_f148_step_response_lands_in_the_runs_assessment_and_report(tom):
     for g in s["legs"]:
         assert g["tau"] == pytest.approx(15.0, rel=0.1)   # the simulated controller's 15 s, as Tom fitted it
         assert g["settle"] is not None and g["band"] > 0 and g["rms"] is not None
-    assert "settles into ±" in out
+    assert "settles into ±" in out and "Record at least one measured quantity" not in out
     text = pdf_text(rt._run_dir(rid) / "report.pdf")
     assert "Step response" in text and "tau" in text
+    first = rt._collector().run(rid, []).charts[0]   # the read-back against time, each leg's set point dashed
+    assert (first.reading, first.x_key, first.y_unit) == ("tc.T_sample", "t", "K")
+    assert [s.name for s in first.series] == ["tc.T_sample", "set point"] and first.series[1].ys[:2] == [10.0, 10.0]
 
 
 def test_f145_card_estimates_can_take_the_measured_tau(tom):
@@ -189,36 +192,95 @@ def test_step_response_tool_answers_with_band(tom):
 
 # ------------------------------------------------------------------ Elena: F079, F080
 
-def test_f079_f080_theory_kept_as_theory_and_compared_on_the_datas_grid(tmp_path):
-    """Elena (F079, F080): her theory file became a run analysed like data ('no problems found ... signal / noise
-    183200', listed as measured), and data minus theory with its chi² needed run_python. compare_theory keeps it as
-    theory and gives the residuals and chi² on the data's grid in one call."""
+def call(rt, *calls):
+    """Tool calls over a real MCP client session, as the persona made them: their text results."""
+    pytest.importorskip("mcp")
+    import anyio
+    from mcp import Client
+    from labharness.agent.server import build_server
+
+    async def main():
+        out = []
+        async with Client(build_server(rt)) as client:
+            for name, args in calls:
+                r = await client.call_tool(name, args)
+                out.append("\n".join(c.text for c in r.content if getattr(c, "type", "") == "text"))
+        return out
+    return anyio.run(main)
+
+
+def _elena(tmp_path, theory_unit="Ohm", scale=1.0):
+    """Elena's gate sweep (data, sigma 5 Ohm) and her theory file on a finer, wider grid, its header as she wrote it
+    (make_theory.py); the data differ from the theory by a known 5 cos(7 V)."""
     np = pytest.importorskip("numpy")
     rt = lab(tmp_path)
     data = tmp_path / "sweep.csv"
     v = np.arange(-3.0, 3.0001, 0.1)
     r = 900 + 8800 / np.sqrt(1 + ((v - 1.45) / 0.42) ** 2)
-    off = 5.0 * np.cos(7 * v)   # what the data differ from the theory by: known exactly
-    data.write_text("vg,R\n" + "\n".join("%.4f,%.6f" % (a, b + c) for a, b, c in zip(v, r, off)), encoding="utf-8")
-    out = rt.import_data(str(data), name="gate_sweep_cnp")
-    rid = re.search(r"as run (\S+):", out).group(1)
+    off = 5.0 * np.cos(7 * v)
+    data.write_text("vg (V),R (Ohm)\n" + "\n".join("%.4f,%.6f" % (a, b + c) for a, b, c in zip(v, r, off)),
+                    encoding="utf-8")
+    rid = re.search(r"as run (\S+):", rt.import_data(str(data), name="gate_sweep_cnp")).group(1)
     th = tmp_path / "theory_cnp.dat"
-    vt = np.arange(-6.0, 6.0001, 0.005)
+    vt = np.arange(-6.0, 6.0001, 0.02)
     rt_ = 900 + 8800 / np.sqrt(1 + ((vt - 1.45) / 0.42) ** 2)
-    th.write_text("# theory\n# Vg[V]\tR[Ohm]\n" + "\n".join("%.3f\t%.6f" % (a, b) for a, b in zip(vt, rt_)),
+    th.write_text("# Puddle-broadened Boltzmann theory, E. Petrova, 2026-12-20\n# V0=1.45 V, Vstar=0.42 V\n"
+                  "# Vg[V]\tR[%s]\n" % theory_unit + "\n".join("%.3f\t%.4f" % (a, b * scale) for a, b in zip(vt, rt_)),
                   encoding="utf-8")
-    _, text = theory.compare(rt, rid, str(th), x="vg", y="r", sigma="5")
-    want = float(np.sum((r + off - np.interp(v, vt, rt_)) ** 2 / 25.0))
-    got = float(re.search(r"chi² = (\S+)", text).group(1))
-    assert got == pytest.approx(want, rel=1e-3)
-    assert "61 points compared" in text and "kept as theory" in text
-    tid = re.search(r"against theory (\S+)", text).group(1)
+    want = float(np.sum((r + off - np.interp(v, vt, np.round(rt_ * scale, 4) / scale)) ** 2 / 25.0))
+    return rt, rid, th, want
+
+
+def test_f079_theory_imported_as_theory_is_never_analysed_as_data(tmp_path):
+    """Elena (F079): import_data of her theory file answered 'assessment: r has a peak ... no problems found ...
+    signal / noise 183200'. With kind theory it is kept as theory: computed, not measured, no assessment."""
+    rt, _, th, _ = _elena(tmp_path)
+    said, = call(rt, ("import_data", {"paths": str(th), "name": "theory_cnp_petrova", "kind": "theory"}))
+    assert said.startswith("kept theory_cnp.dat as run") and "marked theory: computed, not measured" in said
+    assert "assessment" not in said and "signal / noise" not in said and "no problems found" not in said
+    assert "not measured: a theory curve, computed (theory_cnp.dat)" in said and "run_python" not in said
+    tid = re.search(r"as run (\S+):", said).group(1)
     from labharness import rundata
     rec = rundata.load(rt._run_dir(tid))
     assert rec.meta["kind"] == "theory" and rec.meta["computed"]["by"] == "theory"
-    assert not (rec.analysis or {}).get("assessment")   # never analysed as data
+    assert rec.meta["source_sha256"] and not (rec.analysis or {}).get("assessment")
     part = rt._collector().run(tid, [])
-    assert "not measured" in part.badge
+    assert part.badge == "computed by theory, not measured"
+
+
+def test_f080_data_against_theory_on_another_grid_in_one_call(tmp_path):
+    """Elena (F080): data minus theory and its chi² on another grid needed run_python. compare_theory gives the
+    residuals and chi² on the data's grid, with the data's sigma, in one call, the theory kept as theory."""
+    rt, rid, th, want = _elena(tmp_path)
+    said, = call(rt, ("compare_theory", {"run_id": rid, "theory": str(th), "x": "vg", "y": "r", "sigma": "5"}))
+    assert "marked theory: computed, not measured" in said and "61 points compared" in said
+    assert float(re.search(r"chi² = (\S+)", said).group(1)) == pytest.approx(want, rel=1e-3)
+    tid = re.search(r"against theory (\S+)", said).group(1)
+    again, = call(rt, ("compare_theory", {"run_id": rid, "theory": tid, "x": "vg", "y": "r", "sigma": "5"}))
+    assert float(re.search(r"chi² = (\S+)", again).group(1)) == pytest.approx(want, rel=1e-3)
+
+
+def test_theory_in_another_unit_is_converted_to_the_datas(tmp_path):
+    rt, rid, th, want = _elena(tmp_path, "kOhm", 1e-3)
+    _, text = theory.compare(rt, rid, str(th), x="vg", y="r", sigma="5")
+    assert float(re.search(r"chi² = (\S+)", text).group(1)) == pytest.approx(want, rel=1e-3)
+
+
+def test_theory_file_in_kelvins_own_folder_is_refused(tmp_path):
+    """Safety: compare_theory and import_data kind theory read a file as import_data does, never one in Kelvin's own
+    folders (the config, the accounts, the chats) nor one that may hold sign-ins."""
+    rt, rid, _, _ = _elena(tmp_path)
+    own = Path(rt.data_dir) / "theory_inside.dat"
+    own.write_text("0 1\n1 2\n2 3\n", encoding="utf-8")
+    assert rt._unreadable(str(own), importing=True)   # what import_data refuses
+    said = call(rt, ("compare_theory", {"run_id": rid, "theory": str(own), "x": "vg", "y": "r"}),
+                ("import_data", {"paths": str(own), "kind": "theory"}))
+    assert said[0].startswith("not compared: ") and "Kelvin's own folder" in said[0]
+    assert said[1].startswith("not imported: ") and "Kelvin's own folder" in said[1]
+    secret = tmp_path / "credentials.json"
+    secret.write_text("0 1\n1 2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="sign-ins"):
+        theory.import_file(rt, str(secret))
 
 
 # ------------------------------------------------------------------ truth corpus: step legs
@@ -353,9 +415,3 @@ def test_corpus_theory_chi2_on_another_grid(dgrid, tgrid, sigma):
     assert res["chi2_n"] == pytest.approx(res["chi2"] / res["n"])
     assert res["rms"] == pytest.approx(math.sqrt(sum(e * e for _, e in inside) / len(inside)), rel=1e-9)
     assert theory.chi2(x, y, tx, [line(v) for v in tx])["chi2"] is None   # no sigma: no chi²
-
-
-def test_corpus_theory_file_reads_comments_and_tabs(tmp_path):
-    p = tmp_path / "t.dat"
-    p.write_text("# a theory\n# Vg[V]\tR[Ohm]\n0.0\t1.0\n0.5\t2.0\n1.0\t3.5\n", encoding="utf-8")
-    assert theory.read_curve(p) == ([0.0, 0.5, 1.0], [1.0, 2.0, 3.5])

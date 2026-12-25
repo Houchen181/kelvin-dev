@@ -1632,9 +1632,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
     def compare_theory(run_id: str, theory: str, x: str, y: str, sigma: Optional[str] = None,
                        theory_x: str = "", theory_y: str = "", name: str = "") -> List[Any]:
         """Data against a theory curve in one call: theory is a file of two columns (x, value), kept as a theory
-        run (computed, not measured; never analysed as data), or a run already kept (then theory_x, theory_y name its
-        columns). The theory is interpolated onto the data's x; returns the overlay, the residuals' rms and chi²
-        with sigma (the data's: a column or one number)."""
+        run (computed, not measured; never analysed as data), or a theory run already kept (theory_x, theory_y: its
+        columns, else its own). The theory is interpolated onto the data's x in the data's unit; returns the overlay,
+        the residuals' rms and chi² with sigma (the data's: a column or one number)."""
         from .. import theory as th
         try:
             png, text = th.compare(rt, run_id, theory, x, y, sigma, theory_x, theory_y, name)
@@ -1691,7 +1691,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @cancellable
     def import_data(paths: str, name: str = "", x: str = "", rename: Optional[Dict[str, str]] = None,
                     analysis: Optional[Dict[str, str]] = None, pair_on: str = "", keep_copy: bool = True,
-                    date_order: str = "") -> str:
+                    date_order: str = "", kind: str = "") -> str:
         """Make data Kelvin didn't measure into a run, so the run tools work on it (describe_run, get_run_data,
         compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits): another program's tables
         (CSV, TSV, text, Excel .xlsx; dates become seconds, text columns are left out; a long x, y, value table of a
@@ -1712,7 +1712,14 @@ def build_server(rt: LabRuntime) -> MCPServer:
         written (the reply says how they were read, and when it had to guess). Each file's SHA-256 and the times its
         dates say it was measured are kept, with a copy of it beside the run (keep_copy: false for none); a file
         imported before is said, with its run. Only numbers are read. Data files a person attaches in the chat are
-        imported as they attach them."""
+        imported as they attach them. kind: theory keeps a computed curve as theory, never measured nor analysed
+        (compare_theory compares it with data)."""
+        if kind.strip().lower() == "theory":   # theory.py
+            from .. import theory as th
+            try:
+                return th.import_file(rt, paths, name, x)["text"]
+            except ValueError as e:
+                return "not imported: %s" % e
         return rt.import_data(paths, name, x, rename, analysis, pair_on, keep_copy, date_order)
 
     @server.tool(annotations=ACT, structured_output=False)

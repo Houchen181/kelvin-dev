@@ -6,32 +6,10 @@ Elena's theory curve became a 'run' analysed like data ('no problems found, sign
 'Measured' time, and comparing it with her gate sweep on another grid needed run_python (round 6, F079, F080)."""
 from __future__ import annotations
 
-import hashlib
-import math
-import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 THEORY = "theory: computed, not measured"
-
-
-def read_curve(path: Path) -> Tuple[List[float], List[float]]:
-    """A two-column text file's numbers (x, theory): comments (#, %) and lines without two numbers skipped."""
-    xs: List[float] = []
-    ys: List[float] = []
-    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.split("#", 1)[0].split("%", 1)[0].strip()
-        parts = [p for p in re.split(r"[\s,;]+", line) if p]
-        try:
-            x, y = float(parts[0]), float(parts[1])
-        except (IndexError, ValueError):
-            continue
-        if math.isfinite(x) and math.isfinite(y):
-            xs.append(x)
-            ys.append(y)
-    if len(xs) < 2:
-        raise ValueError("%s has fewer than two rows of two numbers" % Path(path).name)
-    return xs, ys
 
 
 def chi2(x: Sequence[float], y: Sequence[float], tx: Sequence[float], ty: Sequence[float],
@@ -62,31 +40,46 @@ def chi2(x: Sequence[float], y: Sequence[float], tx: Sequence[float], ty: Sequen
     return out
 
 
-def keep(rt: Any, xs: Sequence[float], ys: Sequence[float], x_name: str, x_unit: str, y_name: str, y_unit: str,
-         name: str, source: str, digest: str) -> str:
-    """The theory curve as a run of its own marked theory (meta kind theory, computed by theory, never simulated
-    nor measured), with no automatic analysis: reports badge it 'computed by theory, not measured'. Returns its id."""
-    plan_name = re.sub(r"[^\w.-]+", "_", name.strip())[:48] or "theory"
-    rec = rt.engine.store.create(plan_name, {"plan": plan_name, "theory": source}, "import",
-                                 rt.attribution.get("folder"))
-    by = "agent" if rt._actor_now() else "human"
-    rec.meta["imported_by"] = by
-    rec.meta.update(lab=THEORY, simulated=False, kind="theory", imported=["theory %s" % source],
-                    computed={"by": "theory", "source": source, "sha256": digest, "code": [], "from_runs": []})
-    rec.set_columns({"axes": [{"key": x_name, "unit": x_unit, "kind": "imported"}],
-                     "measures": [{"key": y_name, "unit": y_unit, "kind": "scalar"}]})
-    for i, (x, y) in enumerate(zip(xs, ys)):
-        rec.add({"i": i, x_name: x, y_name: y})
-    rec.finish(status="done", reason=None, points=len(xs), planned_points=len(xs), duration_s=None,
-               warnings=["theory: %s, computed, not measured" % source], imported_at=rec.meta.get("started"),
-               imported=["theory %s" % source])
-    rt.gate.log.write("run_imported", by=by, run=rec.run_id, files=1, uuid=rec.meta.get("uuid"),
-                      sha256=digest, theory=source)
+def import_file(rt: Any, paths: Any, name: str = "", x: str = "") -> Dict[str, Any]:
+    """A curve file kept as theory (import_data with kind theory, and compare_theory given a file): read and recorded
+    as any import is (its SHA-256, a copy beside it, the chat's marks: runtime._imported), marked computed by theory,
+    never measured, and not analysed as data. Returns {text, run, x, y} (x, y: its columns). ValueError: not kept."""
+    from .imports import DataError
+    files = [str(p).strip().strip('"') for p in (paths if isinstance(paths, (list, tuple)) else
+                                                 str(paths or "").split(";")) if str(p).strip()]
+    if len(files) != 1:
+        raise ValueError("a theory is one file of two columns: give its full path")
+    refused = rt._unreadable(files[0], importing=True)   # Kelvin's own folders and files of sign-ins, as import_data
+    if refused:
+        raise ValueError(refused)
     try:
-        rt.catalog.add(rec.path)
-    except Exception:
-        pass   # the catalog finds it at its next look
-    return rec.run_id
+        table, sources = rt._assembled([(files[0], Path(files[0]).name)], x)
+    except (DataError, OSError) as e:
+        raise ValueError(str(getattr(e, "strerror", None) or e))
+    if not table.columns or table.outer or table.frames:
+        raise ValueError("%s is no curve: a theory is x and one value per x" % Path(files[0]).name)
+    table.fits = False   # computed: never fitted nor assessed as if measured
+    source = Path(files[0]).name
+    meta = {"kind": "theory", "computed": {"by": "theory", "source": source, "code": [], "from_runs": []}}
+    done = rt._do("importing data", lambda: rt._imported(table, files, name or Path(files[0]).stem,
+                                                        rt.gate.operator, meta=meta, sources=sources))
+    if isinstance(done, str):   # the lab's lock or an error, in words
+        raise ValueError(done)
+    lines = [ln for ln in done["text"].splitlines() if not ln.startswith("fits: none made by themselves")]
+    lines[0] = lines[0].replace("imported", "kept", 1) + "; marked " + THEORY
+    return {"text": "\n".join(lines), "run": done["run"], "x": table.x_key, "y": next(iter(table.columns))}
+
+
+def _in(q: Any, unit: str) -> List[float]:
+    """A theory column's values in the data's unit (Ω from kOhm, V from mV); as they are where either has none."""
+    from . import units
+    scale, offset = 1.0, 0.0
+    if unit and q.unit and not units.same(q.unit, unit):
+        try:
+            scale, offset = units.converter(q.unit, unit)
+        except units.UnitError:
+            raise ValueError("the theory is in %s and the data in %s, which don't convert" % (q.unit, unit))
+    return [float(v) * scale + offset for v in q.values]
 
 
 def compare(rt: Any, run_id: str, theory: str, x: str = "", y: str = "", sigma: Any = None, theory_x: str = "",
@@ -106,26 +99,29 @@ def compare(rt: Any, run_id: str, theory: str, x: str = "", y: str = "", sigma: 
             sig = [float(sigma)] * len(list(yq.values))
         except (TypeError, ValueError):
             sig = [float(v) for v in src.quantity(str(sigma)).values]
-    path = Path(str(theory))
-    if path.suffix and path.is_file():
-        tx, ty = read_curve(path)
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        tid = keep(rt, tx, ty, theory_x or x, xq.unit or "", theory_y or "theory", yq.unit or "",
-                   name or path.stem, path.name, digest)
-        tx_name, ty_name, made = theory_x or x, theory_y or "theory", True
-    else:
-        tsrc = datatools.Source(rt, str(theory))
-        tid = tsrc.run_id
-        tx_name, ty_name, made = theory_x or x, theory_y, False
-        if not ty_name:
-            raise datatools.ToolError("give theory_y: the theory run's column")
-        tx = [float(v) for v in tsrc.quantity(tx_name).values]
-        ty = [float(v) for v in tsrc.quantity(ty_name).values]
+    path = Path(str(theory).strip().strip('"'))
+    kept = ""
+    if path.suffix and (path.is_file() or path.is_absolute()):   # a file: kept as theory first (import_file)
+        try:
+            made = import_file(rt, str(path), name)
+        except ValueError as e:
+            raise datatools.ToolError(str(e))
+        tid, kept = made["run"], made["text"].splitlines()[0]
+        tx_name, ty_name = theory_x or made["x"], theory_y or made["y"]
+    else:   # a run already kept: its own x and first value unless named
+        cols = datatools.Source(rt, str(theory)).cols
+        tid = datatools.run_id_of(rt, str(theory))
+        tx_name = theory_x or next((a["key"] for a in cols.get("axes") or []), x)
+        ty_name = theory_y or next((m["key"] for m in cols.get("measures") or [] if not m.get("clock")), "")
+    tsrc = datatools.Source(rt, tid)
+    txq, tyq = tsrc.quantity(tx_name), tsrc.quantity(ty_name)
+    tx, ty = _in(txq, xq.unit or ""), _in(tyq, yq.unit or "")
     res = chi2([float(v) for v in xq.values], [float(v) for v in yq.values], tx, ty, sig)
     from .cards import si
     yu = yq.unit or ""
-    lines = ["%s against theory %s%s, on the data's %s (the theory interpolated there; no free parameters):" % (
-        src.run_id, tid, " (kept as theory: computed, not measured)" if made else "", x)]
+    lines = ([kept] if kept else []) + [
+        "%s against theory %s on the data's %s (the theory interpolated there; no free parameters):" % (
+            src.run_id, tid, x)]
     if not res["n"]:
         lines.append("no data point lies inside the theory's %s range" % x)
         return None, "\n".join(lines)
@@ -139,10 +135,10 @@ def compare(rt: Any, run_id: str, theory: str, x: str = "", y: str = "", sigma: 
                                                               si(res["worst_x"], xq.unit or "")))
     png = None
     try:
-        png, _ = datatools.plot_runs(rt, curves=[{"run": src.run_id, "x": x, "y": y, "label": "data",
-                                                  "style": "points"},
-                                                 {"run": tid, "x": tx_name, "y": ty_name, "label": "theory",
-                                                  "style": "line"}], title="%s: data and theory" % y)
+        both = {"unit": yu} if yu else {}
+        png, _ = datatools.plot_runs(rt, curves=[dict(both, run=src.run_id, x=x, y=y, label="data", style="points"),
+                                                 dict(both, run=tid, x=tx_name, y=ty_name, label="theory",
+                                                      style="line")], title="%s: data and theory" % y)
     except Exception:   # the numbers stand without the figure
         png = None
     return png, "\n".join(lines)
