@@ -376,6 +376,20 @@ def test_corpus_map_peak_cuts_and_chart(inner, outer, x0):
     assert len(cuts.series) <= maps.MAX_CUTS
 
 
+@pytest.mark.parametrize("n_rows,leads", [(3, False), (8, False), (9, True), (11, True)])
+def test_corpus_report_leads_with_the_map_where_lines_cant_show_every_row(n_rows, leads):
+    """More rows than the report overlays as lines (8): the heat map leads; fewer: every row drawn, with its fit."""
+    from labharness.reports.chart import Chart, Series
+    xs, ys = _axis(-2, 2, 0.1), [round(-1 + 2 * k / (n_rows - 1), 10) for k in range(n_rows)]
+    rows = [{"B": y, "V": x, "X": 1 + x * x + y} for y in ys for x in xs]
+    cols = {"axes": [{"key": "B", "unit": "T"}, {"key": "V", "unit": "V"}],
+            "measures": [{"key": "X", "unit": "V", "kind": "scalar"}]}
+    lines = [Chart("X", "V", "V", "V", [Series("B = %g T" % y, xs, xs) for y in ys], reading="X")]
+    out = maps.report_charts(rows, cols, {}, lines, None, "X")
+    assert isinstance(out[0], maps.MapChart) == leads
+    assert (out == lines) == (not leads)
+
+
 def test_corpus_map_draws_in_pdf_and_pptx(tmp_path):
     """A heat map goes through both writers: cells filled, its colour bar, no error."""
     from labharness.reports import pdf as P

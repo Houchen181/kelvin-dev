@@ -217,14 +217,18 @@ def map_charts(rows: Sequence[Dict[str, Any]], inner: Dict[str, Any], outer: Dic
 
 def report_charts(rows: Sequence[Dict[str, Any]], cols: Optional[Dict[str, Any]], analysis: Dict[str, Any],
                   charts: List[Chart], folder: Optional[Path] = None, reading: str = "") -> List[Chart]:
-    """A run's report charts, led by its map where it swept two axes (Collector.run's one hook): the heat map of its
-    main reading (reading: its headline's, else the first chart's) and its cuts, in place of that reading's rows
-    overlaid as lines. Any other run's charts come back as they were."""
+    """A run's report charts, led by its map where it swept two axes, more rows than the report overlays as lines
+    (Collector.run's one hook): the heat map of its main reading (reading: its headline's, else the first chart's) and
+    its cuts, in place of that reading's rows. Any other run's charts come back as they were: a few rows are drawn
+    every one, with its fit."""
+    from .reports.collect import MAX_GROUPS
     if not cols or not rows:
         return charts
     axes = [a for a in cols.get("axes") or [] if a.get("kind") != "repeat"]
     scalars = [m for m in cols.get("measures") or [] if m.get("kind") not in ("trace", "image")]
     if len(axes) != 2 or not scalars:
+        return charts
+    if len({r.get(axes[0]["key"]) for r in rows if _num(r.get(axes[0]["key"]))}) <= MAX_GROUPS:
         return charts
     by_key = {m["key"]: m for m in scalars}
     first = next((c.reading for c in charts if c.reading in by_key), "")
