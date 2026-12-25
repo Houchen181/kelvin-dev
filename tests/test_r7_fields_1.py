@@ -50,20 +50,30 @@ def test_f021_priya_power_sweep_to_table_figure_report_and_eln_in_one_call(rt):
     run = ran(rt, POWER_SWEEP)
     png, text = resonators.power_sweep(rt, run, fix={"line_dB": -8, "T": 0.02})
     assert png and png[:4] == b"\x89PNG"
-    assert "8 powers" in text and "power | n | fr | Ql | Qi | Qc | flags" in text, text
+    assert "8 powers" in text and "power (dBm) | n | fr | Ql | Qi | Qc | flags" in text, text
     # the -80 dBm row is the noisy one (the simulated VNA's noise grows as the power falls): flagged, out of the trend
     row80 = next(line for line in text.splitlines() if line.strip().startswith("-80 |"))
     assert "noisy" in row80, row80
     saved = re.search(r"saved \(journal style, log n axis, error bars\): (.+)", text).group(1).split("; ")
     assert any(s.endswith(".csv") for s in saved) and any(s.endswith(".pdf") for s in saved)
     csv = Path(next(s for s in saved if s.endswith(".csv"))).read_text(encoding="utf-8").splitlines()
-    assert csv[0].startswith("run,power (dBm),n,n_err,fr,fr_err,Ql,Ql_err,Qi,Qi_err,Qc,Qc_err,in trend"), csv[0]
+    assert csv[0].startswith("run,power (dBm),n,n_err,fr (Hz),fr_err (Hz),Ql,Ql_err,Qi,Qi_err,Qc,Qc_err,in trend"), \
+        csv[0]
     assert any(",no," in line and "noisy" in line for line in csv[1:]), csv
+    # fr to the digits it has, in Hz: never '4e+09' (the verifier's finding)
+    fr = csv[2].split(",")[4]
+    assert "e" not in fr and len(fr.replace(".", "")) >= 8 and abs(float(fr) - 4e9) < 1e6, csv[2]
     # the report and the ELN: the table and the chart on a log n axis
     part = rt._collector().run(run, [])
     table = next(t for t in part.results if t.title.startswith("Power sweep"))
     assert table.header[:6] == ["vna.power (dBm)", "n", "fr", "Ql", "Qi", "Qc"], table.header
     assert any("noisy" in r[-1] for r in table.rows)
+    # the paper table's flags column is each row's short reason; the fit's warnings live in the CSV
+    assert {r[-1] for r in table.rows} <= {"in trend", "noisy", "fit failed", "no better than a flat line", "no Qi",
+                                           "Qi undetermined", "no photon number"} | {
+        "; ".join(c) for c in [("noisy", "Qi undetermined"), ("noisy", "no better than a flat line")]}, table.rows
+    lead = next(c.summary for c in part.charts if c.x_key == "photon number n")
+    assert all(len(d.replace(".", "").strip("0")) <= 3 for d in re.findall(r"\d[\d.]*", lead.split("(")[0])), lead
     chart = next(c for c in part.charts if c.x_key == "photon number n")
     assert chart.x_log and all(x > 0 for x in chart.series[0].xs)
     from labharness.reports.chart import layout
@@ -104,7 +114,9 @@ def test_tomas_magnetoresistance_symmetrised_in_one_call(rt):
     assert "up and down sweeps paired at B and -B" in text, text
     part = rt._collector().run(run, [])
     t = next(t for t in part.results if t.title.startswith("Magnetoresistance"))
-    assert t.header == ["B (T)", "R_sym (V)", "R_anti (V)", "MR (%)"]
+    # a voltage is named as what it is, never 'R' (lockin.X in V is no resistance)
+    assert t.header == ["B (T)", "lockin.X sym (V)", "lockin.X anti (V)", "MR (%)"]
+    assert "lockin.X(0) = " in text and "R(0)" not in text, text
 
 
 def test_mei_density_from_the_devices_gate_and_what_is_needed_without_it(rt):
@@ -123,8 +135,99 @@ def test_mei_density_from_the_devices_gate_and_what_is_needed_without_it(rt):
     assert png and abs(v0 - 1.5) < 3 * err and "doping is" in text and "(holes)" in text, text
     # the simulated peak is no graphene: its slopes give no mobility, said so rather than "(6 ± 1148)e5"
     assert "eps0·3.4/25 nm" in text and "field-effect mobility electrons undetermined" in text, text
+    assert "slope of sigma over |n| = " in text, text
     part = rt._collector().run(run, [])
     assert any(c.x_key == "carrier density n" for c in part.charts)
+
+
+def test_report_pdf_draws_the_qi_of_n_chart_on_a_log_axis():
+    """Verifier (high): report.pdf drew 'Qi vs photon number n' on linear ticks '10000 20000', every point against
+    the left edge, under a caption saying 'log n axis': the PDF's own plot() never read Chart.x_log."""
+    from labharness.reports import pdf
+    from labharness.reports.chart import Chart, Series
+    chart = Chart("Qi", "photon number n", "", "", [Series("Qi", [11.2, 80.0, 700.0, 5000.0, 28445.0],
+                                                           [1.47e4, 1.6e4, 1.8e4, 1.9e4, 2.0e4])], x_log=True)
+    drawn = []
+    c = pdf.Canvas()
+    c.text = lambda x, y, s, *a, **k: drawn.append((x, s))
+    dots = []
+    c.dots = lambda pts, *a, **k: dots.extend(pts)
+    pdf.plot(c, chart, 0, 0, 300)
+    labels = [s for _, s in drawn if re.fullmatch(r"1e\+\d+|10*", s)]
+    assert labels == ["10", "100", "1000", "10000", "100000"], drawn
+    xs = sorted(x for x, _ in dots)
+    gaps = [b - a for a, b in zip(xs, xs[1:])]
+    assert min(gaps) > 0.3 * max(gaps), xs   # evenly spread over the decades, not crammed at the left edge
+
+
+TWO_GATES = ("plan: MR_two_gates\nsetup: {lockin.amplitude: 0.1, smu.output: true}\nsweep:\n  smu.V: [0, 1.5]\n"
+             "  magnet.B: {from: -1, to: 1, step: 0.1}\nmeasure: [lockin.X]\nafter: {smu.V: 0, magnet.B: 0}\n")
+
+
+def test_mr_on_a_2d_run_gives_one_result_per_row_of_the_other_axis(rt):
+    """Verifier (high): a field swept at two gates was flattened into one sweep: 'MR 3.203 % at -1 T, R(0) =
+    9.69 kΩ' blended from both rows, while the Vg = 0 row alone has about 20 % MR."""
+    run = ran(rt, TWO_GATES)
+    png, text = fieldtables.magnetoresistance(rt, run, y="lockin.X")
+    first, second = text.splitlines()[:2]
+    assert first.startswith("lockin.X at smu.V = 0 V: MR "), text
+    assert second.startswith("lockin.X at smu.V = 1.5 V: MR "), text
+    mr0 = float(re.search(r"MR ([\d.]+) % at ", first).group(1))
+    assert abs(mr0 - 20) < 1.0, text
+    part = rt._collector().run(run, [])
+    t = next(t for t in part.results if t.title.startswith("Magnetoresistance"))
+    assert t.header[0] == "row" and {r[0] for r in t.rows} == {"smu.V = 0 V", "smu.V = 1.5 V"}
+    chart = next(c for c in part.charts if c.title == "MR")
+    assert [s.name for s in chart.series] == ["smu.V = 0 V", "smu.V = 1.5 V"]
+
+
+def test_density_and_leakage_on_a_2d_run_split_by_the_other_axis(rt):
+    """The same flattening in the density and leakage tools: one result per row of the outer axis."""
+    run = ran(rt, "plan: dirac_two_fields\nsweep:\n  magnet.B: [0, 0.5]\n  smu.V: {from: -4, to: 4, step: 0.2}\n"
+                  "measure: [lockin.X, smu.I]\n")
+    _, text = fieldtables.carrier_density(rt, run, x="smu.V", y="lockin.X / unit(10, 'nA')", c_g=1.2e-3)
+    assert "at magnet.B = 0 T: charge neutrality" in text and "at magnet.B = 500 mT: charge neutrality" in text, text
+    _, text = fieldtables.leakage_table(rt, run, at=2.0, x="smu.V", y="smu.I")
+    assert "leakage at 2 V (magnet.B = 0 T): " in text and "leakage at 2 V (magnet.B = 500 mT): " in text, text
+
+
+def test_power_sweep_refuses_an_outer_axis_that_is_no_power(rt):
+    """Verifier (high): an IF-bandwidth sweep was reported as '7 powers', its Hz under 'power (dBm)', and a TLS fit
+    tried on a constant photon number. Now one line, and nothing kept."""
+    run = ran(rt, "plan: ifbw_sweep_4GHz\nsetup: {vna.f_center: 4.0e9, vna.f_span: 6e6, vna.points: 401, "
+                  "vna.averages: 5, vna.power: -30, vna.rf: on}\nsweep:\n  vna.ifbw: {from: 200, to: 2000, step: 600}"
+                  "\nmeasure: [vna.S21, vna.S21_phase]\n")
+    with pytest.raises(fieldtables.FieldError) as e:
+        resonators.power_sweep(rt, run, fix={"line_dB": -8})
+    assert "steps vna.ifbw" in str(e.value) and "not the drive power" in str(e.value), e.value
+    assert "power_sweep" not in fieldtables.kept(rt._run_dir(run))
+
+
+def test_power_sweep_without_line_dB_says_what_is_needed_and_keeps_nothing(rt):
+    """Verifier (medium): without line_dB every row said 'no Qi; no photon number', the reply blamed the row count,
+    still said 'saved (journal style ...)' for an empty figure, and replaced the run's good kept result."""
+    rt.measurement_chain(chain={"excitation": {"source": "vna.power", "form": "power", "attenuation_dB": 76}})
+    run = ran(rt, POWER_SWEEP)
+    resonators.power_sweep(rt, run, fix={"line_dB": -8})
+    folder = rt._run_dir(run)
+    before = fieldtables.kept(folder)["power_sweep"]
+    with pytest.raises(fieldtables.FieldError) as e:
+        resonators.power_sweep(rt, run, name="noline")
+    assert str(e.value) == resonators.NO_LINE
+    assert fieldtables.kept(folder)["power_sweep"] == before
+    from labharness import fitting
+    assert not [f for f in fitting.stored(folder) if str(f.get("name", "")).startswith("noline")]
+
+
+def test_default_reading_is_the_one_the_chain_names(rt):
+    """Verifier (low): with no y, MR took lockin.X ('R(0) = 29 µV') and carrier_density refused ('lockin.X is in
+    'V', not a resistance') though the chain names R_xx."""
+    rt.measurement_chain(chain={"excitation": {"source": "lockin.amplitude", "form": "rms", "series_resistor": 1e7},
+                                "readings": {"lockin.X": {"gain": 1, "name": "R_xx"}}})
+    run = ran(rt, "plan: MR_loop\nsetup: {lockin.amplitude: 0.1}\nsweep:\n  magnet.B: {from: -1, to: 1, step: 0.1, "
+                  "back: true}\nmeasure: [lockin.X]\n")
+    _, text = fieldtables.magnetoresistance(rt, run)
+    assert text.startswith("R_xx: MR ") and "R(0) = " in text and "Ω" in text.splitlines()[0], text
 
 
 def test_the_tools_are_listed_and_deferred_in_the_portal():
@@ -263,3 +366,39 @@ def test_report_chart_log_axis_keeps_linear_charts_as_they_were():
     m = lambda t, f: len(t) * f * 0.5  # noqa: E731
     assert [lab for _, lab in layout(lin, 300, 200, m).x_ticks][:2] == ["1.0", "1.5"]
     assert [lab for _, lab in layout(log, 300, 200, m).x_ticks] == ["0.1", "1", "10", "100", "1000"]
+
+
+@pytest.mark.parametrize("lo,hi", [(-7, 7), (-3, 10), (-12, 4)])
+def test_corpus_mobility_is_symmetric_for_a_symmetric_device_whatever_the_range(lo, hi):
+    """Verifier (medium): a symmetric device swept -7..7 V about a CNP at 1.5 V came out electrons 1938, holes 767:
+    each side's slope was taken over its own outer half. The same |n| window on both sides gives the same number."""
+    c_g, v0, aspect, mu_cm2 = 1.2e-3, 1.5, 2.5, 3000
+    vg = np.linspace(lo, hi, 281)
+    n = c_g * (vg - v0) / E
+    r = aspect / (E * mu_cm2 * 1e-4 * np.sqrt(2e15 ** 2 + n ** 2))
+    p = fieldtables.density_parts(vg, r, c_g, aspect)
+    e, h = p["mu"]["electrons"][0], p["mu"]["holes"][0]
+    assert abs(e - h) / h < 0.02, (e, h)
+    lo_n, hi_n = p["mu_window"]
+    assert hi_n == pytest.approx(2 * lo_n) and hi_n <= 1.01 * min(abs(c_g * (lo - v0)), abs(c_g * (hi - v0))) / E * 1e-4
+
+
+@pytest.mark.parametrize("loop", [[0, 10, 0], [-3, 3, -3]])
+def test_corpus_leakage_at_the_turning_voltage_is_the_turn(loop):
+    """Verifier (low): at a sweep's turning voltage every point was labelled 'down' (a point took its next step's
+    way), so the end of the way up read as the way down."""
+    a, b, c = loop
+    sweep = np.r_[np.linspace(a, b, 11), np.linspace(b, c, 11)[1:]]
+    v = np.tile(sweep, 3)
+    rep = np.repeat([1, 2, 3], sweep.size)
+    p = fieldtables.leakage_parts(v, 1e-12 * v, float(b), rep)
+    assert p["stats"]["turn"]["n"] == 3 and p["stats"]["up"]["n"] == 0 and p["stats"]["down"]["n"] == 0
+    w = fieldtables.ways(sweep)
+    assert w[0] == 1 and w[10] == 0 and w[-1] == -1 and set(w[1:10]) == {1} and set(w[11:]) == {-1}
+
+
+def test_corpus_mr_loop_keeps_its_apex_in_both_branches():
+    b = np.r_[np.linspace(-1, 1, 21), np.linspace(1, -1, 21)[1:]]
+    p = fieldtables.mr_parts(b, 100 * (1 + 0.2 * b ** 2))
+    assert max(p["B"]) == pytest.approx(1.0) and min(p["B"]) == pytest.approx(-1.0) and p["loop"]
+    assert abs(p["mr_max"] - 20) < 1e-6

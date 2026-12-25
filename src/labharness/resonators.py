@@ -15,6 +15,8 @@ from .fieldtables import FieldError, _g, keep, save_files
 
 TREND_MIN = 4      # clean rows from which the TLS fit of Qi against n is made
 LOOSE = 0.5        # a Qi whose error is over this share of its value says nothing of the trend
+POWER_UNITS = ("dBm", "dBW", "W", "mW", "µW", "uW", "nW", "pW")
+NO_LINE = "Qi needs the line's |S21| without the resonator: give fix line_dB (a thru calibration, in dB)"
 
 
 def _np() -> Any:
@@ -91,6 +93,20 @@ def sweep_rows(fits: List[Dict[str, Any]], powers: List[Optional[float]], noise:
     return rows
 
 
+def power_axis(src: Any, x: str) -> Tuple[str, str]:
+    """The axis a sweep's rows step and its unit, when it is the drive power (the chain's excitation, or in dBm or W);
+    any other (an IF bandwidth, a field) refused in one line: its rows are no powers and give no Qi(n)."""
+    axis = next((a for a in src.axes if a != x), "")
+    unit = src.units.get(axis, "") if axis else ""
+    exc = ((src.rec.meta or {}).get("chain") or {}).get("excitation") or {}
+    if axis and (unit in POWER_UNITS or axis == exc.get("source")):
+        return axis, unit
+    if not axis:
+        raise FieldError("%s steps nothing between its traces: a power sweep steps the drive power" % src.run_id)
+    raise FieldError("%s steps %s%s, not the drive power: a power sweep steps the power (dBm or W)" % (
+        src.run_id, axis, " (%s)" % unit if unit else ""))
+
+
 def _noise_db(np: Any, y: Any, unit: str) -> Optional[float]:
     from .analysis import noise_estimate
     y = np.asarray(y, dtype=float)
@@ -114,6 +130,7 @@ def power_sweep(rt: Any, run_id: Any = "last", model: str = "", y: str = "", pha
     csv_rows: List[List[Any]] = []
     colors = plotting.colors_for(max(1, len(ids)))
     every: List[Tuple[str, List[Dict[str, Any]], Optional[Dict[str, Any]]]] = []
+    p_unit = ""
     for k, rid in enumerate(ids):
         try:
             picked = datatools.pick(rt, rid, "", y, "", None, "outer", "", one=False, tool="resonator_power_sweep")
@@ -122,6 +139,8 @@ def power_sweep(rt: Any, run_id: Any = "last", model: str = "", y: str = "", pha
         src = picked.src
         if len(picked.pieces) < 2:
             raise FieldError("%s has %d trace: a power sweep has one per power" % (src.run_id, len(picked.pieces)))
+        axis, unit = power_axis(src, picked.xn)
+        p_unit = p_unit or unit
         ph = phase or next((m["key"] for m in src.cols.get("measures") or []
                             if m["key"] == picked.yn + "_phase"), "")
         mdl = model
@@ -130,6 +149,8 @@ def power_sweep(rt: Any, run_id: Any = "last", model: str = "", y: str = "", pha
             mag = np.asarray(mid.y, dtype=float)
             mag = 10 ** (mag / 20) if picked.yu in ("dB", "dBm") else np.abs(mag)
             mdl = "transmission_resonator" if fitting.peak_or_dip(mag, mid.x) > 0 else "resonator"
+        if mdl == "transmission_resonator" and "line_dB" not in fix:
+            raise FieldError(NO_LINE)
         base = fitting.fit_name(name or "power sweep")
         try:
             _, text = datatools.fit_run(rt, src.run_id, mdl, "", picked.yn, "", None, None, fix or None, None, None,
@@ -138,7 +159,6 @@ def power_sweep(rt: Any, run_id: Any = "last", model: str = "", y: str = "", pha
             raise FieldError("%s: %s" % (src.run_id, e))
         stored = {f.get("spec", {}).get("row"): f for f in fitting.stored(src.folder)
                   if str(f.get("name", "")).startswith(base + " @ ")}
-        axis = next((a for a in src.axes if a != picked.xn), "")
         fits, powers, noise = [], [], []
         for piece in picked.pieces:
             fit = stored.get(piece.row)
@@ -151,6 +171,9 @@ def power_sweep(rt: Any, run_id: Any = "last", model: str = "", y: str = "", pha
         rows = sweep_rows(fits, powers, noise)
         if not rows:
             raise FieldError("%s: no row could be fitted:\n%s" % (src.run_id, text[:600]))
+        if not any(r["Qi"][0] for r in rows):   # nothing to keep: the run's earlier result stays as it was
+            raise FieldError("%s: no row gives a Qi%s" % (src.run_id, ": " + NO_LINE.split(": ", 1)[1]
+                                                          if "line_dB" in text else ""))
         clean = [r for r in rows if not r["flags"]]
         frs = [r["fr"][0] * fitting.HERTZ.get(r["x_unit"], 1.0) for r in clean if r["fr"][0]]
         law = tls_fit([r["n"][0] for r in clean], [r["Qi"][0] for r in clean], [r["Qi"][1] for r in clean],
@@ -169,36 +192,46 @@ def power_sweep(rt: Any, run_id: Any = "last", model: str = "", y: str = "", pha
             gx = list(np.geomspace(min(xs), max(xs), 120))
             gy = fitting.MODELS["tls"]().f(np.asarray(gx), {p["name"]: p["value"] for p in law["params"]})
             curves.append(plotting.Curve(gx, list(gy), "TLS fit", colors[k], "fit"))
-        csv_rows += [[src.run_id, _g(r["power"]), _g(r["n"][0]), _g(r["n"][1]), _g(r["fr"][0]), _g(r["fr"][1]),
-                      _g(r["Ql"][0]), _g(r["Ql"][1]), _g(r["Qi"][0]), _g(r["Qi"][1]), _g(r["Qc"][0]), _g(r["Qc"][1]),
-                      "no" if r["flags"] else "yes", "; ".join(r["flags"] + r["warnings"])] for r in rows]
-        out_lines += _said(src.run_id, rows, law, axis)
-        _keep_run(rt, src, rows, law, axis)
+        csv_rows += [[src.run_id, _g(r["power"]), _g(r["n"][0]), _g(r["n"][1]), _hz(r["fr"][0], r["x_unit"]),
+                      _hz(r["fr"][1], r["x_unit"]), _g(r["Ql"][0]), _g(r["Ql"][1]), _g(r["Qi"][0]), _g(r["Qi"][1]),
+                      _g(r["Qc"][0]), _g(r["Qc"][1]), "no" if r["flags"] else "yes",
+                      "; ".join(r["flags"] + r["warnings"])] for r in rows]
+        out_lines += _said(src.run_id, rows, law, unit)
+        _keep_run(rt, src, rows, law, axis, unit)
     fig = plotting.Figure([plotting.Panel(curves, fitting.PHOTONS, "", "Q_{i}", "", x_log=True)],
                           "Qi against photon number" + ("" if len(ids) > 1 else ": %s" % ids[0]),
                           style=plotting.style_of("journal"))
-    header = ["run", "power (dBm)", "n", "n_err", "fr", "fr_err", "Ql", "Ql_err", "Qi", "Qi_err", "Qc", "Qc_err",
-              "in trend", "flags and warnings"]
+    header = ["run", "power (%s)" % p_unit if p_unit else "power", "n", "n_err", "fr (Hz)", "fr_err (Hz)", "Ql",
+              "Ql_err", "Qi", "Qi_err", "Qc", "Qc_err", "in trend", "flags and warnings"]
     saved = save_files(rt, "%s-Qi_vs_n" % ("_".join(i.split("-", 2)[-1] for i in ids[:3])), fig, csv_rows, header)
     out_lines += ["saved (journal style, log n axis, error bars): " + "; ".join(saved),
                   "kept for each run's report and ELN"]
     return plotting.to_png(fig), "\n".join(out_lines)
 
 
-def _row_cells(r: Dict[str, Any]) -> List[str]:
+def _hz(v: Optional[float], unit: str) -> str:
+    """A frequency in Hz to the digits it has (a 4 GHz resonance's 4.0000012e9, never '4e+09')."""
+    from .fitting import HERTZ
+    return "" if v is None else "%.10g" % (v * HERTZ.get(unit, 1.0))
+
+
+def _row_cells(r: Dict[str, Any], short: bool = True) -> List[str]:
+    """A row as the report's table (short: each flag's reason alone) or the reply (each flag in full) shows it; its
+    fit's warnings go to the CSV."""
     from .fitting import fmt
 
     def f(pair: Tuple[Optional[float], Optional[float]], unit: str = "") -> str:
         return fmt(pair[0], pair[1], unit) if pair[0] is not None else "-"
+    flags = [w.split(" (")[0] for w in r["flags"]] if short else r["flags"]
     return [_g(r["power"]), f(r["n"]), f(r["fr"], r["x_unit"]), f(r["Ql"]), f(r["Qi"]), f(r["Qc"]),
-            "; ".join(r["flags"] + r["warnings"]) or "in trend"]
+            "; ".join(flags) or "in trend"]
 
 
-def _said(run_id: str, rows: List[Dict[str, Any]], law: Optional[Dict[str, Any]], axis: str) -> List[str]:
+def _said(run_id: str, rows: List[Dict[str, Any]], law: Optional[Dict[str, Any]], unit: str) -> List[str]:
     from . import fitting
     lines = ["%s: %d powers, %d in the Qi(n) trend" % (run_id, len(rows), sum(not r["flags"] for r in rows)),
-             "  power | n | fr | Ql | Qi | Qc | flags"]
-    lines += ["  " + " | ".join(_row_cells(r)) for r in rows]
+             "  power%s | n | fr | Ql | Qi | Qc | flags" % (" (%s)" % unit if unit else "")]
+    lines += ["  " + " | ".join(_row_cells(r, short=False)) for r in rows]
     if law is None:
         lines.append("no TLS fit: it needs %d clean rows or more" % TREND_MIN)
     else:
@@ -206,15 +239,24 @@ def _said(run_id: str, rows: List[Dict[str, Any]], law: Optional[Dict[str, Any]]
     return lines
 
 
-def _keep_run(rt: Any, src: Any, rows: List[Dict[str, Any]], law: Optional[Dict[str, Any]], axis: str) -> None:
+def _r3(v: float) -> str:
+    """A number to three significant digits as a summary says it (14700, 11.2, 0.0512)."""
+    if not v:
+        return "0"
+    digits = 2 - int(math.floor(math.log10(abs(v))))
+    r = round(v, digits)
+    return "%.*f" % (max(digits, 0), r) if abs(r) < 1e6 else "%.2e" % r
+
+
+def _keep_run(rt: Any, src: Any, rows: List[Dict[str, Any]], law: Optional[Dict[str, Any]], axis: str,
+              unit: str) -> None:
     from . import fitting
-    header = ["%s (dBm)" % (axis or "power"), "n", "fr", "Ql", "Qi", "Qc", "flags"]
+    header = ["%s (%s)" % (axis, unit) if unit else axis, "n", "fr", "Ql", "Qi", "Qc", "flags"]
     clean = [r for r in rows if not r["flags"]]
     series = [{"name": "Qi", "xs": [r["n"][0] for r in clean], "ys": [r["Qi"][0] for r in clean]}]
     summary = "Qi from %s to %s over n = %s to %s (%d clean rows of %d)" % (
-        fitting.fmt(min(r["Qi"][0] for r in clean), None, ""), fitting.fmt(max(r["Qi"][0] for r in clean), None, ""),
-        fitting.fmt(min(r["n"][0] for r in clean), None, ""), fitting.fmt(max(r["n"][0] for r in clean), None, ""),
-        len(clean), len(rows)) if clean else "no clean row"
+        _r3(min(r["Qi"][0] for r in clean)), _r3(max(r["Qi"][0] for r in clean)), _r3(min(r["n"][0] for r in clean)),
+        _r3(max(r["n"][0] for r in clean)), len(clean), len(rows)) if clean else "no clean row"
     if law is not None and not law.get("failed"):
         np = _np()
         xs = series[0]["xs"]

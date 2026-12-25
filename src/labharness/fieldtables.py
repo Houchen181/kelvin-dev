@@ -47,16 +47,29 @@ def _fmt(v: Optional[float], e: Optional[float] = None, unit: str = "") -> str:
 
 # ------------------------------------------------------------------ magnetoresistance
 
-def _branches(b: Any) -> Tuple[Any, Any]:
-    """The points of a field sweep going up and coming down (by the sign of each step; a point takes its next
-    step's way, the last its previous)."""
+def ways(v: Any) -> Any:
+    """Each point's sweep direction: +1 up, -1 down, 0 at a turn (it came one way and leaves the other: the top of
+    -3 -> 3 -> -3); the first point goes the way it leaves, the last the way it came, a repeated value the way before
+    it."""
     np = _np()
-    d = np.diff(b)
-    way = np.sign(np.r_[d, d[-1:]]) if d.size else np.zeros_like(b)
-    for i in range(way.size):   # a repeated field (a step of 0) goes the way of its neighbour
-        if way[i] == 0:
-            way[i] = way[i - 1] if i else 1
-    return way > 0, way < 0
+    d = np.sign(np.diff(np.asarray(v, dtype=float)))
+    if not d.size:
+        return np.ones(len(v))
+    nz = np.flatnonzero(d)
+    if not nz.size:
+        return np.ones(len(v))
+    d[:nz[0]] = d[nz[0]]
+    for k in range(nz[0] + 1, d.size):   # a step of 0 goes the way of the one before it
+        if d[k] == 0:
+            d[k] = d[k - 1]
+    came, leaves = np.r_[d[:1], d], np.r_[d, d[-1:]]
+    return np.where(came == leaves, came, 0.0)
+
+
+def _branches(b: Any) -> Tuple[Any, Any]:
+    """The points of a field sweep going up and coming down; a turning point is in both."""
+    way = ways(b)
+    return way >= 0, way <= 0
 
 
 def _interp(x: Any, y: Any, at: Any) -> Any:
@@ -153,7 +166,8 @@ def density_parts(vg: Sequence[float], r: Sequence[float], c_g: float, aspect: O
     """A gate sweep in a 2D material's terms: the charge-neutrality point V_CNP (the resistance peak), the density
     n = C_g (Vg - V_CNP)/e at each point (cm⁻², electrons positive), the doping at Vg = 0, and with the channel's L/W
     (aspect) the field-effect mobility mu = |d(sigma)/dVg|/C_g on each side, sigma = aspect/R, from a line over the
-    outer half of that side."""
+    same |n| window on both sides (half to all of the |n| both reach, mu_window), so a sweep that reaches further on
+    one side doesn't make a symmetric device look asymmetric."""
     np = _np()
     vg, r = np.asarray(vg, dtype=float), np.asarray(r, dtype=float)
     ok = np.isfinite(vg) & np.isfinite(r) & (r > 0)
@@ -166,19 +180,27 @@ def density_parts(vg: Sequence[float], r: Sequence[float], c_g: float, aspect: O
            "n_at_0": -c_g * v0 / E * 1e-4, "n_at_0_err": c_g * v0_err / E * 1e-4 if math.isfinite(v0_err) else None,
            "C_g": c_g, "aspect": aspect, "mu": {}}
     if aspect:
-        sigma = aspect / r
-        for side, mask in (("electrons", vg > v0), ("holes", vg < v0)):
-            xs, ys = vg[mask], sigma[mask]
-            if xs.size < 6:
-                continue
-            far = np.abs(xs - v0) >= np.abs(xs - v0).max() / 2
-            s, s_err = _slope(np, xs[far], ys[far])
-            if math.isfinite(s):
-                out["mu"][side] = (abs(s) / c_g * 1e4, s_err / c_g * 1e4, int(far.sum()))
+        sigma, dn = aspect / r, np.abs(n)
+        sides = [(side, mask) for side, mask in (("electrons", vg > v0), ("holes", vg < v0)) if mask.sum() >= 6]
+        if sides:
+            reach = min(float(dn[mask].max()) for _, mask in sides)
+            out["mu_window"] = (reach / 2, reach)
+            for side, mask in sides:
+                m = mask & (dn >= reach / 2) & (dn <= reach)
+                s, s_err = _slope(np, vg[m], sigma[m])
+                if math.isfinite(s):
+                    out["mu"][side] = (abs(s) / c_g * 1e4, s_err / c_g * 1e4, int(m.sum()))
     return out
 
 
 # ------------------------------------------------------------------ leakage at a voltage across repeats
+
+DIRECTIONS = ((1, "up"), (-1, "down"), (0, "turn"))   # ways()'s codes and their names
+
+
+def way_name(w: float) -> str:
+    return "up" if w > 0 else "down" if w < 0 else "turn"
+
 
 def leakage_parts(v: Sequence[float], i: Sequence[float], at: float, repeat: Optional[Sequence[float]] = None,
                   tol: Optional[float] = None, compliance: Optional[float] = None,
@@ -200,19 +222,14 @@ def leakage_parts(v: Sequence[float], i: Sequence[float], at: float, repeat: Opt
     way = np.zeros_like(v)
     for r in np.unique(rep):
         m = np.flatnonzero(rep == r)
-        d = np.diff(v[m])
-        w = np.sign(np.r_[d, d[-1:]]) if d.size else np.ones(1)
-        for k in range(w.size):
-            if w[k] == 0:
-                w[k] = w[k - 1] if k else 1
-        way[m] = w
+        way[m] = ways(v[m])
     clipped = np.abs(i) >= 0.98 * abs(compliance) if compliance else np.zeros_like(v, dtype=bool)
     near = np.abs(v - at) <= tol
     if not near.any():
         raise FieldError("no point within %s of %s" % (_fmt(tol, None, "V"), _fmt(at, None, "V")))
     sweeps: List[Dict[str, Any]] = []
     for r in np.unique(rep[near]):
-        for w, name in ((1, "up"), (-1, "down")):
+        for w, name in DIRECTIONS:
             m = near & (rep == r) & (way == w)
             if not m.any():
                 continue
@@ -229,7 +246,7 @@ def leakage_parts(v: Sequence[float], i: Sequence[float], at: float, repeat: Opt
                 "sem": sd / math.sqrt(a.size) if a.size > 1 else float("nan"), "min": float(a.min()),
                 "max": float(a.max())}
     groups = {name: stats([s["I"] for s in sweeps if s["I"] is not None and (name == "all" or s["direction"] == name)])
-              for name in ("up", "down", "all")}
+              for name in ("up", "down", "turn", "all")}
     return {"at": float(at), "tol": tol, "sweeps": sweeps, "stats": groups, "area_cm2": area_cm2,
             "compliance": compliance, "clipped": int(clipped.sum()), "V": v.tolist(), "I": i.tolist(),
             "repeat": rep.tolist(), "way": way.tolist()}
@@ -378,13 +395,49 @@ def _column(src: Any, name: str, what: str) -> Tuple[Any, str, str]:
                                                                      ", ".join(dict.fromkeys(have))))
 
 
-def _reading(src: Any, y: str, x: str) -> str:
+def _converts(unit: str, to: str) -> bool:
+    from . import units
+    try:
+        units.factor(unit or "", to)
+    except Exception:
+        return False
+    return bool(unit)
+
+
+def _reading(src: Any, y: str, x: str, want: str = "") -> str:
+    """The reading a tool takes without a y: the first in `want`'s unit (Ω, A), the measurement chain's own (R_xx)
+    before the raw ones (lockin.X), else the first raw reading."""
     if y:
         return y
-    for m in src.cols.get("measures") or []:
-        if m.get("kind", "scalar") == "scalar" and m["key"] != x and m["key"] in src.table.numbers:
-            return m["key"]
+    raw = [m["key"] for m in src.cols.get("measures") or []
+           if m.get("kind", "scalar") == "scalar" and m["key"] != x and m["key"] in src.table.numbers]
+    named = [k for k in src.units if k in src.table.numbers and k not in raw and k not in src.axes
+             and k not in ("t", "i", "repeat", x)]
+    hit = next((k for k in named + raw if want and _converts(src.units.get(k, ""), want)), None)
+    if hit or raw:
+        return hit or raw[0]
     raise FieldError("say which reading (y)")
+
+
+def _groups(src: Any, x: str) -> List[Tuple[str, Any]]:
+    """The run's points split by its other swept axes (a field swept at each of two gates: two groups), each with
+    its label ("smu.V = 1.5 V"); one group, unlabelled, where nothing else was swept. x not swept itself (a field's
+    read-back) stands for the innermost axis."""
+    np = _np()
+    every = np.ones(src.table.n, dtype=bool)
+    axes = [a for a in src.axes if a in src.table.numbers]
+    others = [a for a in axes if a != x] if x in axes else axes[:-1]
+    if not others:
+        return [("", every)]
+    keys = np.column_stack([np.round(np.asarray(src.table.number(a), dtype=float), 9) for a in others])
+    seen: List[Tuple[float, ...]] = []
+    for k in map(tuple, keys.tolist()):
+        if k not in seen:
+            seen.append(k)
+    if len(seen) == 1:
+        return [("", every)]
+    return [(", ".join("%s = %s" % (a, _fmt(v, None, src.units.get(a, ""))) for a, v in zip(others, k)),
+             np.all(keys == np.asarray(k), axis=1)) for k in seen]
 
 
 def _in_ohm(values: Any, unit: str, name: str) -> Any:
@@ -398,40 +451,59 @@ def _in_ohm(values: Any, unit: str, name: str) -> Any:
 
 def magnetoresistance(rt: Any, run_id: str = "last", x: str = "", y: str = "", hall: bool = False
                       ) -> Tuple[Optional[bytes], str]:
-    """The magnetoresistance tool: MR % and R_sym against B (R_anti for a Hall reading), a figure, a CSV, kept for
-    the run's report."""
+    """The magnetoresistance tool: MR % and R_sym against B (R_anti for a Hall reading), one per row of the run's
+    other swept axes (a gate), a figure, a CSV, kept for the run's report."""
     from . import plotting
+    from .fitting import fmt
     src = _source(rt, run_id)
     x = x or next((a for a in src.axes if "B" in a.split(".")[-1] or "field" in a.lower()), src.axes[0] if src.axes
                   else "")
     b, xn, xu = _column(src, x, "x")
-    yn = _reading(src, y, xn)
+    yn = _reading(src, y, xn, "Ω")
     r, yn, yu = _column(src, yn, "y")
     hall = hall or "xy" in yn.lower()
-    try:
-        p = mr_parts(b, r, hall)
-    except FieldError as e:
-        raise FieldError("%s: %s" % (src.run_id, e))
-    from .fitting import fmt
-    way = "its up and down sweeps paired at B and -B" if p["loop"] else "one sweep, paired at B and -B"
-    if hall:
-        lead = "%s antisymmetrised (%s): %s at %s" % (yn, way, fmt(p["anti_max"], None, yu), fmt(p["B_max"], None, xu))
-    else:
-        lead = "%s: MR %s at %s, R(0) = %s (symmetrised, %s)" % (
-            yn, fmt(p["mr_max"], None, "%"), fmt(p["B_max"], None, xu), fmt(p["R0"], None, yu), way)
-    header = ["B (%s)" % xu, "R_sym (%s)" % yu, "R_anti (%s)" % yu, "MR (%)"]
-    rows = [[_g(bv), _g(s), _g(a), _g(m)] for bv, s, a, m in zip(p["B"], p["sym"], p["anti"], p["mr"])]
-    ys, yname = (p["anti"], "%s antisymmetric" % yn) if hall else (p["mr"], "MR")
-    fig = plotting.Figure([plotting.Panel([plotting.Curve(p["B"], ys, yname, plotting.colors_for(1)[0], "both")],
-                                          xn, xu, yname, yu if hall else "%")], "%s: %s" % (src.run_id, yname))
+    ohm = _converts(yu, "Ω")
+    sym, anti, at0 = ("R_sym", "R_anti", "R(0)") if ohm else ("%s sym" % yn, "%s anti" % yn, "%s(0)" % yn)
+    groups = _groups(src, xn)
+    leads, rows, series, curves, ways_said = [], [], [], [], []
+    colors = plotting.colors_for(len(groups))
+    for k, (label, m) in enumerate(groups):
+        name = "%s at %s" % (yn, label) if label else yn
+        try:
+            p = mr_parts(b[m], r[m], hall)
+        except FieldError as e:
+            if len(groups) == 1:
+                raise FieldError("%s: %s" % (src.run_id, e))
+            leads.append("%s: %s" % (name, e))
+            continue
+        way = "its up and down sweeps paired at B and -B" if p["loop"] else "one sweep, paired at B and -B"
+        ways_said.append(way)
+        if hall:
+            leads.append("%s antisymmetrised (%s): %s at %s" % (name, way, fmt(p["anti_max"], None, yu),
+                                                                 fmt(p["B_max"], None, xu)))
+        else:
+            leads.append("%s: MR %s at %s, %s = %s (symmetrised, %s)" % (
+                name, fmt(p["mr_max"], None, "%"), fmt(p["B_max"], None, xu), at0, fmt(p["R0"], None, yu), way))
+        ys = p["anti"] if hall else p["mr"]
+        rows += [([label] if len(groups) > 1 else []) + [_g(bv), _g(sv), _g(av), _g(mv)]
+                 for bv, sv, av, mv in zip(p["B"], p["sym"], p["anti"], p["mr"])]
+        series.append({"name": label or ("%s antisymmetric" % yn if hall else "MR"), "xs": p["B"], "ys": ys})
+        curves.append(plotting.Curve(p["B"], ys, label or series[-1]["name"], colors[k], "both"))
+    if not series:
+        raise FieldError("%s: %s" % (src.run_id, "; ".join(leads)))
+    yname = "%s antisymmetric" % yn if hall else "MR"
+    header = (["row"] if len(groups) > 1 else []) + ["B (%s)" % xu, "%s (%s)" % (sym, yu), "%s (%s)" % (anti, yu),
+                                                     "MR (%)"]
+    fig = plotting.Figure([plotting.Panel(curves, xn, xu, yname, yu if hall else "%")], "%s: %s" % (src.run_id, yname))
     saved = save_files(rt, "%s-%s" % (src.run_id, "Rxy_anti" if hall else "MR"), fig, rows, header)
+    lead = "; ".join(leads)
+    way = ways_said[0] if len(set(ways_said)) == 1 else "each row's sweeps paired at B and -B"
     table = {"title": "Magnetoresistance of %s: %s" % (yn, way), "header": header, "rows": _sampled(rows)}
-    chart = {"title": yname, "x": xn, "x_unit": xu, "y_unit": yu if hall else "%",
-             "series": [{"name": yname, "xs": p["B"], "ys": ys}], "summary": lead}
+    chart = {"title": yname, "x": xn, "x_unit": xu, "y_unit": yu if hall else "%", "series": series, "summary": lead}
     keep(src.folder, "mr", {"table": table, "chart": chart, "lead": lead, "files": saved})
     _report_again(rt, src.run_id)
-    lines = [lead, "MR % = (R_sym(B) - R_sym(0))/R_sym(0); R_sym(B) = (R_up(B) + R_down(-B))/2, R_anti(B) = "
-             "(R_up(B) - R_down(-B))/2", "saved: " + "; ".join(saved), "kept for the run's report and ELN"]
+    lines = leads + ["MR % = (R_sym(B) - R_sym(0))/R_sym(0); R_sym(B) = (R_up(B) + R_down(-B))/2, R_anti(B) = "
+                     "(R_up(B) - R_down(-B))/2", "saved: " + "; ".join(saved), "kept for the run's report and ELN"]
     return plotting.to_png(fig), "\n".join(lines)
 
 
@@ -455,14 +527,14 @@ def carrier_density(rt: Any, run_id: str = "last", x: str = "", y: str = "", c_g
                     t_ox_nm: Optional[float] = None, eps_r: Optional[float] = None, aspect: Optional[float] = None
                     ) -> Tuple[Optional[bytes], str]:
     """The carrier-density tool: R against n = C_g (Vg - V_CNP)/e, the doping at zero gate, the field-effect
-    mobility on each side with L/W; C_g as given, else from the device's gate dielectric and thickness."""
-    from . import plotting
+    mobility on each side with L/W, one per row of the run's other swept axes; C_g as given, else from the device's
+    gate dielectric and thickness."""
+    from . import plotting, units
     src = _source(rt, run_id)
-    x = x or (src.axes[0] if src.axes else "")
+    x = x or (src.axes[-1] if src.axes else "")
     vg, xn, xu = _column(src, x, "x")
-    yn = _reading(src, y, xn)
+    yn = _reading(src, y, xn, "Ω")
     r, yn, yu = _column(src, yn, "y")
-    from . import units
     try:
         vg = vg * units.factor(xu or "V", "V")
     except Exception:
@@ -473,50 +545,70 @@ def carrier_density(rt: Any, run_id: str = "last", x: str = "", y: str = "", c_g
         raise FieldError(how)
     r = _in_ohm(r, yu, yn)
     aspect = aspect or dev.get("aspect")
-    p = density_parts(vg, r, c, aspect)
-    side = "holes" if p["n_at_0"] < 0 else "electrons"
-    lead = "%s: charge neutrality at Vg = %s; at Vg = 0 the doping is %s (%s)" % (
-        yn, _fmt(p["V_CNP"], p["V_CNP_err"], "V"), _fmt(abs(p["n_at_0"]), p["n_at_0_err"], "cm⁻²"), side)
-    mu = ["%s %s" % (k, _fmt(v[0], v[1], "cm²/(V·s)") if v[1] <= LOOSE * v[0] else "undetermined (no straight "
-                     "slope)") for k, v in p["mu"].items()]
-    rows = [["V_CNP", _fmt(p["V_CNP"], p["V_CNP_err"], "V")],
-            ["doping at Vg = 0", "%s (%s)" % (_fmt(abs(p["n_at_0"]), p["n_at_0_err"], "cm⁻²"), side)],
-            ["C_g", _fmt(c, None, "F/m²")]]
-    rows += [["field-effect mobility, %s" % k, m.split(" ", 1)[1]] for k, m in zip(p["mu"], mu)]
+    groups = _groups(src, xn)
+    leads, rows, data, series, curves = [], [], [], [], []
+    colors = plotting.colors_for(len(groups))
+    for k, (label, m) in enumerate(groups):
+        name = "%s at %s" % (yn, label) if label else yn
+        try:
+            p = density_parts(vg[m], r[m], c, aspect)
+        except FieldError as e:
+            if len(groups) == 1:
+                raise
+            leads.append("%s: %s" % (name, e))
+            continue
+        side = "holes" if p["n_at_0"] < 0 else "electrons"
+        doping = "%s (%s)" % (_fmt(abs(p["n_at_0"]), p["n_at_0_err"], "cm⁻²"), side)
+        lead = "%s: charge neutrality at Vg = %s; at Vg = 0 the doping is %s" % (
+            name, _fmt(p["V_CNP"], p["V_CNP_err"], "V"), doping)
+        mu = [(kind, _fmt(v[0], v[1], "cm²/(V·s)") if v[1] <= LOOSE * v[0] else "undetermined (no straight slope)")
+              for kind, v in p["mu"].items()]
+        if mu:
+            lo, hi = p["mu_window"]
+            lead += "; field-effect mobility %s (slope of sigma over |n| = %s to %s)" % (
+                ", ".join("%s %s" % km for km in mu), _fmt(lo, None, "cm⁻²"), _fmt(hi, None, "cm⁻²"))
+        leads.append(lead)
+        pre = [label] if len(groups) > 1 else []
+        rows += [pre + ["V_CNP", _fmt(p["V_CNP"], p["V_CNP_err"], "V")], pre + ["doping at Vg = 0", doping]]
+        rows += [pre + ["field-effect mobility, %s" % kind, v] for kind, v in mu]
+        data += [pre + [_g(a), _g(b), _g(cc)] for a, b, cc in zip(p["Vg"], p["n"], p["R"])]
+        series.append({"name": label or yn, "xs": p["n"], "ys": p["R"]})
+        curves.append(plotting.Curve(p["n"], p["R"], label or yn, colors[k], "both"))
+    if not series:
+        raise FieldError("%s: %s" % (src.run_id, "; ".join(leads)))
+    pre = ["row"] if len(groups) > 1 else []
+    rows.append(([""] if pre else []) + ["C_g", _fmt(c, None, "F/m²")])
     said = [how]
     if aspect:
-        said.append("mobility mu = |d(sigma)/dVg|/C_g, sigma = %g/R, a line over the outer half of each side" % aspect)
-        lead += "; field-effect mobility " + ", ".join(mu) if mu else ""
+        said.append("mobility mu = |d(sigma)/dVg|/C_g, sigma = %g/R, a line over the same |n| on both sides" % aspect)
     else:
         said.append("mobility needs the channel's L/W: give aspect")
-    nn = p["n"]
-    fig = plotting.Figure([plotting.Panel([plotting.Curve(nn, p["R"], yn, plotting.colors_for(1)[0], "both")],
-                                          "carrier density n", "cm⁻²", yn, "Ω")], "%s: %s against n" % (src.run_id, yn))
-    header = ["Vg (V)", "n (cm^-2)", "R (Ohm)"]
-    data = [[_g(a), _g(b), _g(cc)] for a, b, cc in zip(p["Vg"], nn, p["R"])]
-    saved = save_files(rt, "%s-density" % src.run_id, fig, data, header)
-    table = {"title": "Carrier density of %s: n = C_g (Vg - V_CNP)/e (%s)" % (yn, how), "header": ["Quantity",
-             "Value"], "rows": rows}
-    chart = {"title": yn, "x": "carrier density n", "x_unit": "cm⁻²", "y_unit": "Ω",
-             "series": [{"name": yn, "xs": nn, "ys": p["R"]}], "summary": lead}
+    fig = plotting.Figure([plotting.Panel(curves, "carrier density n", "cm⁻²", yn, "Ω")],
+                          "%s: %s against n" % (src.run_id, yn))
+    saved = save_files(rt, "%s-density" % src.run_id, fig, data, pre + ["Vg (V)", "n (cm^-2)", "R (Ohm)"])
+    lead = "; ".join(leads)
+    table = {"title": "Carrier density of %s: n = C_g (Vg - V_CNP)/e (%s)" % (yn, how),
+             "header": pre + ["Quantity", "Value"], "rows": rows}
+    chart = {"title": yn, "x": "carrier density n", "x_unit": "cm⁻²", "y_unit": "Ω", "series": series,
+             "summary": lead}
     keep(src.folder, "density", {"table": table, "chart": chart, "lead": lead, "files": saved})
     _report_again(rt, src.run_id)
-    return plotting.to_png(fig), "\n".join([lead] + said + ["saved: " + "; ".join(saved),
-                                                             "kept for the run's report and ELN"])
+    return plotting.to_png(fig), "\n".join(leads + said + ["saved: " + "; ".join(saved),
+                                                            "kept for the run's report and ELN"])
 
 
 def leakage_table(rt: Any, run_id: str = "last", at: Optional[float] = None, x: str = "", y: str = "",
                   tol: Optional[float] = None, area_cm2: Optional[float] = None) -> Tuple[Optional[bytes], str]:
     """The leakage tool: the current at a voltage in each repeat and direction, its mean and spread, current density
-    with the device's area, points at compliance flagged; a log |I| figure and a CSV with a direction column."""
-    from . import plotting
+    with the device's area, points at compliance flagged, one per row of the run's other swept axes; a log |I| figure
+    and a CSV with a direction column."""
+    from . import plotting, units
     np = _np()
     src = _source(rt, run_id)
-    x = x or (src.axes[0] if src.axes else "")
+    x = x or (src.axes[-1] if src.axes else "")
     v, xn, xu = _column(src, x, "x")
-    yn = _reading(src, y, xn)
+    yn = _reading(src, y, xn, "A")
     i, yn, yu = _column(src, yn, "y")
-    from . import units
     try:
         i = i * units.factor(yu or "A", "A")
         v = v * units.factor(xu or "V", "V")
@@ -524,7 +616,7 @@ def leakage_table(rt: Any, run_id: str = "last", at: Optional[float] = None, x: 
         raise FieldError("leakage needs a voltage x and a current y (%s in %r, %s in %r)" % (xn, xu, yn, yu))
     if at is None:
         at = float(np.nanmax(np.abs(v))) * (1 if np.nanmax(v) >= -np.nanmin(v) else -1)
-    rep = src.table.number("repeat") if "repeat" in src.table.numbers else None
+    rep = src.table.number("repeat") if "repeat" in src.table.numbers else np.ones_like(v)
     setup = ((src.rec.meta or {}).get("setup") or {}) if isinstance((src.rec.meta or {}).get("setup"), dict) else {}
     comp = None
     for k, val in setup.items():
@@ -534,47 +626,68 @@ def leakage_table(rt: Any, run_id: str = "last", at: Optional[float] = None, x: 
         comp = _plan_compliance(src, xn)
     dev = declared(src.rec.meta or {}, xn)
     area = area_cm2 or dev.get("area_cm2")
-    p = leakage_parts(v, i, float(at), rep, tol, comp, area)
-    st = p["stats"]["all"]
-    if not st.get("n"):
-        raise FieldError("every point at %s is at the source's compliance: no leakage to give" % _fmt(at, None, "V"))
-    lead = "leakage at %s: %s mean, spread (sd) %s over %d sweep%s" % (
-        _fmt(at, None, "V"), _fmt(st["mean"], None, "A"), _fmt(st["sd"], None, "A"), st["n"],
-        "" if st["n"] == 1 else "s")
-    if area:
-        lead += "; %s" % _fmt(st["mean"] / area, None, "A/cm²")
-    header = ["Sweeps", "n", "mean I", "sd", "sem", "min", "max"] + (["mean J"] if area else [])
-    rows = []
-    for name in ("all", "up", "down"):
-        s = p["stats"][name]
-        if not s.get("n"):
+    groups = _groups(src, xn)
+    many = len(groups) > 1
+    leads, rows, warn, csv_rows, series, parts = [], [], [], [], [], []
+    for label, m in groups:
+        try:
+            p = leakage_parts(v[m], i[m], float(at), rep[m], tol, comp, area)
+        except FieldError as e:
+            if not many:
+                raise
+            leads.append("%s: %s" % (label, e))
             continue
-        row = [name, str(s["n"])] + [_fmt(s[k], None, "A") for k in ("mean", "sd", "sem", "min", "max")]
+        st = p["stats"]["all"]
+        where = " (%s)" % label if label else ""
+        if not st.get("n"):
+            leads.append("every point at %s%s is at the source's compliance: no leakage to give" % (
+                _fmt(at, None, "V"), where))
+            continue
+        lead = "leakage at %s%s: %s mean, spread (sd) %s over %d sweep%s" % (
+            _fmt(at, None, "V"), where, _fmt(st["mean"], None, "A"), _fmt(st["sd"], None, "A"), st["n"],
+            "" if st["n"] == 1 else "s")
         if area:
-            row.append(_fmt(s["mean"] / area, None, "A/cm²"))
-        rows.append(row)
-    warn = []
-    if p["clipped"]:
-        warn.append("%d point%s at the source's compliance (%s), left out" % (
-            p["clipped"], "" if p["clipped"] == 1 else "s", _fmt(comp, None, "A")))
+            lead += "; %s" % _fmt(st["mean"] / area, None, "A/cm²")
+        leads.append(lead)
+        for name in ("all", "up", "down", "turn"):
+            s_ = p["stats"][name]
+            if not s_.get("n"):
+                continue
+            row = ["%s: %s" % (label, name) if many else name, str(s_["n"])] + [
+                _fmt(s_[k], None, "A") for k in ("mean", "sd", "sem", "min", "max")]
+            if area:
+                row.append(_fmt(s_["mean"] / area, None, "A/cm²"))
+            rows.append(row)
+        if p["clipped"]:
+            warn.append("%d point%s%s at the source's compliance (%s), left out" % (
+                p["clipped"], "" if p["clipped"] == 1 else "s", where, _fmt(comp, None, "A")))
+        csv_rows += [([label] if many else []) + [_g(a), _g(b), way_name(w), str(int(r)),
+                                                  "yes" if comp and abs(b) >= 0.98 * abs(comp) else ""]
+                     for a, b, w, r in zip(p["V"], p["I"], p["way"], p["repeat"])]
+        parts.append((label, p))
+    if not parts:
+        raise FieldError("; ".join(leads))
+    header = ["Sweeps", "n", "mean I", "sd", "sem", "min", "max"] + (["mean J"] if area else [])
     said = ["area: %s" % (dev.get("area_said") or _fmt(area, None, "cm²")) if area else
             "current density needs the device's area: give area_cm2"]
-    fig = _log_figure(np, plotting, p, xn, src.run_id)
-    csv_rows = [[_g(a), _g(b), "up" if w > 0 else "down", str(int(r)),
-                 "yes" if comp and abs(b) >= 0.98 * abs(comp) else ""]
-                for a, b, w, r in zip(p["V"], p["I"], p["way"], p["repeat"])]
+    fig = _log_figure(plotting, parts, xn, src.run_id)
     saved = save_files(rt, "%s-leakage" % src.run_id, fig, csv_rows,
-                       ["V (V)", "I (A)", "direction", "repeat", "at compliance"])
+                       (["row"] if many else []) + ["V (V)", "I (A)", "direction", "repeat", "at compliance"])
+    lead = "; ".join(leads)
     table = {"title": "Leakage at %s (points within %s), each repeat and direction" % (
-        _fmt(at, None, "V"), _fmt(p["tol"], None, "V")), "header": header, "rows": rows, "warnings": warn}
+        _fmt(at, None, "V"), _fmt(parts[0][1]["tol"], None, "V")), "header": header, "rows": rows, "warnings": warn}
+    for label, p in parts:
+        many_reps = len(set(p["repeat"])) > 1
+        for (r, d), (xs, ys) in _by_sweep(p).items():
+            name = " ".join(w for w in (label, ("repeat %d" % r) if many_reps else "", d) if w)
+            series.append({"name": name, "xs": xs, "ys": ys})
     chart = {"title": "log |I|", "x": xn, "x_unit": "V", "y_unit": "", "caption": "log10 of |I| in A",
-             "series": [{"name": ("%s %s" % (("repeat %d" % r) if len(set(p["repeat"])) > 1 else "", d)).strip(),
-                         "xs": xs, "ys": ys} for (r, d), (xs, ys) in _by_sweep(np, p).items()],
-             "summary": lead}
+             "series": series, "summary": lead}
     keep(src.folder, "leakage", {"table": table, "chart": chart, "lead": lead, "files": saved})
     _report_again(rt, src.run_id)
-    return plotting.to_png(fig), "\n".join([lead] + [r[0] + ": " + ", ".join(r[2:4]) for r in rows[1:]] + warn +
-                                           said + ["saved: " + "; ".join(saved), "kept for the run's report and ELN"])
+    per_way = [r[0] + ": " + ", ".join(r[2:4]) for r in rows if not r[0].endswith("all")]
+    return plotting.to_png(fig), "\n".join(leads + per_way + warn + said + [
+        "saved: " + "; ".join(saved), "kept for the run's report and ELN"])
 
 
 def _plan_compliance(src: Any, xn: str) -> Optional[float]:
@@ -589,29 +702,24 @@ def _plan_compliance(src: Any, xn: str) -> Optional[float]:
     return None
 
 
-def _by_sweep(np: Any, p: Dict[str, Any]) -> Dict[Tuple[int, str], Tuple[List[float], List[float]]]:
-    """log10 |I| against V for each repeat and direction (a zero current left out)."""
+def _by_sweep(p: Dict[str, Any], log: bool = True) -> Dict[Tuple[int, str], Tuple[List[float], List[float]]]:
+    """log10 |I| (log: else |I|) against V for each repeat and direction (a zero current left out; a turning point
+    ends the way up and starts the way down)."""
     out: Dict[Tuple[int, str], Tuple[List[float], List[float]]] = {}
     for v, i, r, w in zip(p["V"], p["I"], p["repeat"], p["way"]):
         if i == 0:
             continue
-        key = (int(r), "up" if w > 0 else "down")
-        xs, ys = out.setdefault(key, ([], []))
-        xs.append(v)
-        ys.append(math.log10(abs(i)))
+        for name in ([way_name(w)] if w else ["up", "down"]):
+            xs, ys = out.setdefault((int(r), name), ([], []))
+            xs.append(v)
+            ys.append(math.log10(abs(i)) if log else abs(i))
     return out
 
 
-def _log_figure(np: Any, plotting: Any, p: Dict[str, Any], xn: str, run_id: str) -> Any:
-    groups: Dict[Tuple[int, str], Tuple[List[float], List[float]]] = {}
-    for v, i, r, w in zip(p["V"], p["I"], p["repeat"], p["way"]):
-        if i == 0:
-            continue
-        xs, ys = groups.setdefault((int(r), "up" if w > 0 else "down"), ([], []))
-        xs.append(v)
-        ys.append(abs(i))
+def _log_figure(plotting: Any, parts: List[Tuple[str, Dict[str, Any]]], xn: str, run_id: str) -> Any:
+    groups = [(label, key, xy) for label, p in parts for key, xy in sorted(_by_sweep(p, log=False).items())]
     colors = plotting.colors_for(max(1, len(groups)))
-    many = len({k[0] for k in groups}) > 1
-    curves = [plotting.Curve(xs, ys, ("repeat %d %s" % (r, d)) if many else d, colors[k], "both")
-              for k, ((r, d), (xs, ys)) in enumerate(sorted(groups.items()))]
+    reps = len({(label, key[0]) for label, key, _ in groups}) > len(parts)
+    curves = [plotting.Curve(xs, ys, " ".join(w for w in (label, ("repeat %d" % r) if reps else "", d) if w),
+                             colors[k], "both") for k, (label, (r, d), (xs, ys)) in enumerate(groups)]
     return plotting.Figure([plotting.Panel(curves, xn, "V", "|I|", "A", y_log=True)], "%s: log |I|" % run_id)
