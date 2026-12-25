@@ -343,8 +343,8 @@ DIGEST_VITAL_TYPES = {"trip", "alarm", "alarm_again", "run_refused", "stop", "ha
 
 
 DIGEST_FIRST = {"trip", "alarm", "alarm_again", "incident", "incident_safe", "cut_short", "hands_on", "hands_off",
-                "bring_to_safe", "alarm_ack", "device_checked"}   # listed first, before every refusal and approval (Sam,
-# round 5), with each Got it and Device checked: who signed a trip off and when (Sam, round 6, F141)
+                "bring_to_safe", "alarm_ack", "device_checked"}   # listed first, before every refusal and approval
+# (Sam, round 5), with each Got it and Device checked: who signed a trip off and when (Sam, round 6, F141)
 DIGEST_ENDED = ("aborted", "stopped", "failed", "tripped")   # how a run ended that the digest never hides
 
 
@@ -1171,7 +1171,7 @@ _VIEWER: "contextvars.ContextVar[Optional[Viewer]]" = contextvars.ContextVar("ke
 # the person acting on this thread where they signed in on a surface of its own (the MCP approval page:
 # LabRuntime.signed_in_as); None: the portal's signed-in person (LabRuntime.user)
 _PERSON: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("kelvin_person", default=None)
-# what a lab owner's PIN is given for on this thread, and from where (LabRuntime.pin_for): a wrong one's record says both
+# what a lab owner's PIN is given for on this thread, and from where (LabRuntime.pin_for): a wrong one's record says it
 _PIN_FOR: "contextvars.ContextVar[Tuple[str, str]]" = contextvars.ContextVar("kelvin_pin_for", default=("", ""))
 
 
@@ -16074,7 +16074,8 @@ class LabRuntime:
         if not fits:
             return "no report: no device %r (devices: %s)" % (device, ", ".join(sorted(found)) or "none yet")
         if len(fits) > 1:
-            return "no report: %r fits %d devices: %s; give its full name" % (device, len(fits), ", ".join(sorted(fits)))
+            return "no report: %r fits %d devices: %s; give its full name" % (device, len(fits),
+                                                                              ", ".join(sorted(fits)))
         projects = found[fits[0]]
         where = project if project in projects or len(projects) != 1 else next(iter(projects))
         return fits[0], where

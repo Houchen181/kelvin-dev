@@ -1,8 +1,8 @@
 """0.3.64 gap pass, governance: the record a PI and a safety officer can audit. A person's reason with their answer
 reaches whoever asked and every record; each run's report says how it was approved (auto mode, who turned it on, the
 project envelope in effect); the digest lists what tripped, its sign-offs and every refusal and decline first, never
-behind "… 1 more"; a wrong lab owner's PIN is kept with who and for what, never the PIN; a device is found by its short
-name; a theory curve is labelled theory and never measured. Each test names its persona and item (round 6)."""
+behind "… 1 more"; a wrong lab owner's PIN is kept with who and for what, never the PIN; a device is found by its
+short name; a theory curve is labelled theory and never measured. Each test names its persona and item (round 6)."""
 import re
 import threading
 import time
