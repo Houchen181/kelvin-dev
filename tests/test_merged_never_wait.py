@@ -682,11 +682,12 @@ def test_bring_to_safe_never_waits_a_whole_call_on_a_bus_another_call_wedged(tmp
 
 
 OPENS_ANOTHER = """
+import sys
 import time
 import pyvisa
 rm = pyvisa.ResourceManager()
 time.sleep(0.5)
-dev = rm.open_resource("GPIB0::%d::INSTR" % (2 + 3))   # an address worked out as it runs: asked when it opens
+dev = rm.open_resource("GPIB0::%d::INSTR" % (len(sys.argv) + 4))   # worked out as it runs: asked as it opens
 print(dev.query("*IDN?"))
 """
 
