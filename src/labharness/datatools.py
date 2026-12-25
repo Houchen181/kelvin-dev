@@ -1079,8 +1079,11 @@ def fit_run(rt: Any, run_id: Any = "last", model: str = "", x: str = "", y: str 
         lines.append("not kept: " + why if why else _keep_fit(rt, src, m, result, name, _spec(ask, picked, pts, notes)))
     # an H field in Oe fitted in T is μ0H, named so on its axis as plot_runs names it (Ngozi, F200)
     x_shown = "μ0·%s" % xn if picked.xu and x_unit and units.via_mu0(picked.xu, x_unit) else xn
-    return _fit_picture(m, result, x_label or x_shown, y_label or yn, src.run_id, lines, given=given), \
-        "\n".join(lines)
+    # values taken in a unit by assume_unit: its picture says "assumed", as plot_runs' does (Kenji, 'Lock-in X (V)')
+    guess = tuple(ask.assume and assumed_as(own, g or a) for own, g, a in (
+        (picked.xu, given[0], ask.x_unit), (picked.yu, given[1], ask.y_unit)))
+    return _fit_picture(m, result, x_label or x_shown, y_label or yn, src.run_id, lines, given=given,
+                        assumed=guess), "\n".join(lines)
 
 
 def _asked(ask: _Ask) -> Tuple[str, ...]:
@@ -1198,9 +1201,11 @@ def _spec(ask: _Ask, picked: Picked, pts: _Points, notes: List[str]) -> Dict[str
 
 
 def _fit_picture(m: Any, result: Dict[str, Any], xn: str, yn: str, run: str, lines: List[str],
-                 log_x: bool = False, given: Tuple[Optional[str], Optional[str]] = (None, None)) -> Optional[bytes]:
+                 log_x: bool = False, given: Tuple[Optional[str], Optional[str]] = (None, None),
+                 assumed: Tuple[bool, bool] = (False, False)) -> Optional[bytes]:
     """The fit drawn over its points with its residuals; the numbers stand without it (said in lines). given: the
-    units fit_run's x_label and y_label are drawn in (_label_units), None where the label is no person's own."""
+    units fit_run's x_label and y_label are drawn in (_label_units), None where the label is no person's own.
+    assumed: an axis in its unit only by assume_unit, whose title says so, as plot_runs' does (assumed_as)."""
     from . import fitting, plotting
     try:
         drawn = dict(result, **{k + "_unit": u for k, u in zip("xy", given) if u})   # a label's taken as it is
@@ -1209,6 +1214,7 @@ def _fit_picture(m: Any, result: Dict[str, Any], xn: str, yn: str, run: str, lin
             x_given=given[0] is not None, y_given=given[1] is not None)
         for panel in fig.panels:
             panel.x_log = log_x
+            panel.x_assumed, panel.y_assumed = assumed
         return plotting.to_png(fig)
     except Exception as e:
         lines.append("(no picture: %s)" % e)
@@ -2004,16 +2010,27 @@ def _onto(src: Source, fitted: str, shown: str, axis: str, name: str) -> Tuple[f
     if not fitted or fitted == shown:
         return 1.0, 0.0
     np = _np()
-    try:
-        a, b = src.quantity(shown).values, src.quantity(fitted).values
-    except ToolError:
-        a = b = None
-    if a is not None:
+    # an average's columns, each to each: x_v * 1e6 of three scans is a multiple of their fit's x_v (Kenji, F014)
+    pairs = list(zip(_split_group(shown), _split_group(fitted)))
+    if len(pairs) != len(_split_group(fitted)) or len(_split_group(shown)) != len(pairs):
+        pairs = []
+    found = set()
+    for one_shown, one_fitted in pairs:
+        try:
+            a, b = src.quantity(one_shown).values, src.quantity(one_fitted).values
+        except ToolError:
+            break
         ok = np.isfinite(a) & np.isfinite(b)
-        if ok.sum() >= 2 and float(np.ptp(b[ok])) > 0:
-            k, c = np.polyfit(b[ok], a[ok], 1)
-            if float(np.max(np.abs(a[ok] - (k * b[ok] + c)))) <= 1e-6 * float(np.max(np.abs(a[ok]))):
-                return float(k), float(c)
+        if ok.sum() < 2 or float(np.ptp(b[ok])) <= 0:
+            break
+        k, c = np.polyfit(b[ok], a[ok], 1)
+        if float(np.max(np.abs(a[ok] - (k * b[ok] + c)))) > 1e-6 * float(np.max(np.abs(a[ok]))):
+            break
+        top = float(np.max(np.abs(a[ok])))
+        found.add((float("%.6g" % k), float("%.6g" % c) if abs(c) > 1e-6 * top else 0.0))
+    else:
+        if len(found) == 1:
+            return found.pop()
     raise ToolError("%s was fitted on %s = %s, not %s: draw it on a curve of %s (or a multiple of it)" % (
         name, axis, fitted, shown, fitted))
 
@@ -2394,11 +2411,12 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         ys_seen.append(hy)
         units_x.append(hux)
         units_y.append(huy)
-    x_log, y_log = _log_axes(real, drawn, x_log, y_log, units_y, ys_seen, notes, heat_map)
+    logs_asked = (x_log, y_log)   # the record keeps them as asked: rebuild_figure makes the same choice (|I|, log)
+    x_log, y_log, y_title = _log_axes(real, drawn, x_log, y_log, units_y, ys_seen, notes, heat_map, y_label)
     lim = lambda r: tuple((list(r) + [None, None])[:2]) if r else None   # noqa: E731
     # several curves' names side by side, never " / ": "(a + b + c) / 3 / scan1.x" read as a division (Kenji)
     panel = plotting.Panel(drawn, x_label or "; ".join(dict.fromkeys(xs_seen)), units_x[0] if units_x else x_unit,
-                           y_label or "; ".join(dict.fromkeys(ys_seen)), units_y[0] if units_y else "",
+                           y_title or "; ".join(dict.fromkeys(ys_seen)), units_y[0] if units_y else "",
                            bool(x_log), bool(y_log), lim(x_range), lim(y_range), heat, x_fixed=fixed["x"],
                            y_fixed=fixed["y"], x_given=bool(x_label), y_given=bool(y_label),
                            x_assumed=guessed["x"], y_assumed=guessed["y"])
@@ -2449,7 +2467,8 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
         saved.append(str(path))
     actor = getattr(rt, "_actor_now", None)
     spec = {"curves": asked or None, "title": title, "x_label": x_label, "y_label": y_label, "x_unit": x_unit,
-            "y_unit": y_unit, "x_log": x_log, "y_log": y_log, "x_range": list(x_range) if x_range else None,
+            "y_unit": y_unit, "x_log": logs_asked[0], "y_log": logs_asked[1],
+            "x_range": list(x_range) if x_range else None,
             "y_range": list(y_range) if y_range else None, "heat_map": heat, "formats": formats, "name": name,
             "assume_unit": (sorted(assume_unit) if isinstance(assume_unit, frozenset) else True) if assume_unit
             else None, "style": look.name if look.inches else None,
@@ -2474,14 +2493,16 @@ def plot_runs(rt: Any, curves: Optional[List[Dict[str, Any]]] = None, title: str
 
 
 def _log_axes(real: List[Any], drawn: List[Any], x_log: Any, y_log: Any, units_y: List[str], ys_seen: List[str],
-              notes: List[str], heat_map: Any) -> Tuple[bool, bool]:
+              notes: List[str], heat_map: Any, y_label: str = "") -> Tuple[bool, bool, str]:
     """plot_runs' log axes: as asked, and where not asked, x on a log axis for a log-spaced sweep (10 Hz to 1 MHz drawn
     linear: Jordan), y beside it where its values are all above zero over two decades, and a current over three
-    decades on a log axis, as |I| where it passes through zero (Ravi's diode). ys_seen: y's names, |I| where taken."""
+    decades on a log axis, as |I| where it passes through zero (Ravi's diode). ys_seen: y's names, |I| where taken.
+    (x_log, y_log, y's title: y_label, as |Gate current| (A) where its values were taken absolute: 'Gate current'
+    over flipped signs said what they weren't, review of 0.3.64)."""
     from . import plotting
     np = _np()
     if heat_map or not real:
-        return bool(x_log), bool(y_log)
+        return bool(x_log), bool(y_log), y_label
     auto_x = x_log is None and all(plotting.log_spaced(c.xs) for c in real)
     if auto_x:
         notes.append("x on a log axis: its sweep is log-spaced (x_log: false draws it linear)")
@@ -2496,12 +2517,22 @@ def _log_axes(real: List[Any], drawn: List[Any], x_log: Any, y_log: Any, units_y
                 notes.append("y drawn as |%s| on a log axis: it spans %d decades through zero (y_log: false draws "
                              "it as it is)" % ("; ".join(n.strip("|") for n in ys_seen), int(min(
                                  plotting.decades(v) for v in ys))))
+                y_label = _absolute(y_label)
             else:
                 notes.append("y on a log axis: it spans decades (y_log: false draws it linear)")
-            return bool(x_log) or auto_x, True
+            return bool(x_log) or auto_x, True, y_label
         if auto_x and all(np.isfinite(v).any() and np.nanmin(v) > 0 and plotting.decades(v) >= 2 for v in ys):
-            return True, True
-    return bool(x_log) or auto_x, bool(y_log)
+            return True, True, y_label
+    return bool(x_log) or auto_x, bool(y_log), y_label
+
+
+def _absolute(label: str) -> str:
+    """A label over absolute values: |Gate current| (A), its unit kept outside the bars; "" stays ""."""
+    label = str(label or "").strip()
+    if not label or label.startswith("|"):
+        return label
+    m = re.match(r"^(.*?\S)\s*([(\[][^()\[\]]*[)\]])$", label)
+    return "|%s| %s" % (m.group(1), m.group(2)) if m else "|%s|" % label
 
 
 def _current(unit: Any) -> bool:

@@ -806,6 +806,26 @@ def _either(a: Any, b: Any) -> Any:
     raise _Unknown("a sum of %s and %s" % (a.text() or "?", b.text() or "?"))
 
 
+def _rezeroed(a: Any, b: Any, minus: bool) -> Any:
+    """A temperature moved to another scale's zero by hand: °C + 273.15 is in K, K - 273.15 in °C (temperature +
+    273.15 on a °C column, read as °C, was converted to K again: ZnO drawn at 746 K, Ngozi c15). °F + 459.67 (in °R,
+    which Kelvin doesn't have) is no unit it can tell. None for any other sum."""
+    if isinstance(a, _Number) == isinstance(b, _Number):
+        return None
+    number, unit = (a, b) if isinstance(a, _Number) else (b, a)
+    shift = -number.value if minus and unit is a else number.value
+    if minus and unit is b:   # 273.15 - T is no temperature on any scale
+        return None
+    name = unit.text() or ""
+    if name in ("°C", "degC") and abs(shift - 273.15) < 0.2:
+        return parse("K")
+    if name == "K" and abs(shift + 273.15) < 0.2:
+        return parse("°C")
+    if name in ("°F", "degF") and abs(shift - 459.67) < 0.2:
+        raise _Unknown("°F + 459.67, in °R (write the column alone: Kelvin converts °F to K)")
+    return None
+
+
 def _product_of(a: Any, b: Any, divide: bool) -> Any:
     if isinstance(a, _Number) and isinstance(b, _Number):
         return _Number(a.value / b.value if divide else a.value * b.value)
@@ -868,7 +888,7 @@ def _walk(node: Any, unit_of: Callable[[str], str]) -> Any:
         if isinstance(node.op, (ast.Add, ast.Sub)):
             if isinstance(a, _Number) and isinstance(b, _Number):
                 return _Number(a.value + b.value if isinstance(node.op, ast.Add) else a.value - b.value)
-            return _either(a, b)
+            return _rezeroed(a, b, isinstance(node.op, ast.Sub)) or _either(a, b)
         if isinstance(node.op, (ast.Mult, ast.Div)):
             divide = isinstance(node.op, ast.Div)
             if _mean(node, a, b, divide):   # (s0.x + … + s9.x) / 10 is a mean, in V, however many it averages
@@ -958,7 +978,7 @@ def model_units(formula: str, params: Sequence[str], x_unit: Optional[str], y_un
         tree = ast.parse(str(formula or "").strip(), mode="eval")
     except SyntaxError:
         return {}
-    names = list(params) + ([x_name] if x_unit is None else [])
+    names = list(params) + ([x_name] if x_unit is None else []) + [_bare(n) for n in ast.walk(tree) if _bare(n)]
     hard: List[Tuple[Dict[str, Fraction], Dict[str, Fraction]]] = []   # (multiples, atoms): sum = atoms
     soft: List[Tuple[Dict[str, Fraction], Dict[str, Fraction]]] = []   # 1 + a*x**2: a*x**2 has no unit, if it can be
     _COLUMNS.units = dict(columns or {})   # (read by _shape, this thread's alone)
@@ -981,7 +1001,17 @@ def model_units(formula: str, params: Sequence[str], x_unit: Optional[str], y_un
         if _solve(kept + [c], names) is not None:
             kept.append(c)
     found = _solve(kept, names) or {}
-    return {p: Unit(found[p]).text() or "" for p in params if p in found}
+    return {p: Unit(found[p]).text() or "" for p in params if p in found and _scale_kept(found[p])}
+
+
+def _scale_kept(atoms: Dict[str, Fraction]) -> bool:
+    """Whether a parameter's unit keeps a temperature scale with its own zero (°C, °F) whole: Ω/°C or a peak at 25 °C,
+    never J·°C/K or °C² (an additive scale in a product means nothing)."""
+    scaled = [k for k in atoms if _name(k) in _TEMPERATURE and _TEMPERATURE[_name(k)][1]]
+    if not scaled:
+        return True
+    others = [k for k in atoms if k not in scaled and temperature(k)]
+    return len(scaled) == 1 and not others and abs(atoms[scaled[0]]) == 1
 
 
 _COLUMNS = threading.local()   # model_units' columns' units, while _shape walks its form
@@ -1056,6 +1086,9 @@ def _shape(node: Any, names: set, x_name: str, x_unit: Optional[str], hard: List
                 return other
             hard.append(_equal(a, b))
             return a
+        if isinstance(node.op, (ast.Mult, ast.Div)):   # 8.617e-5*x over a temperature: a constant whose unit
+            a = _hidden(node.left, a, b)                  # isn't written (eV/K), so Ea/(8.617e-5*x) fixes no unit
+            b = _hidden(node.right, b, a)                 # of Ea's: it read 150 mK (Ngozi, c07)
         if isinstance(node.op, ast.Mult):
             return _added(a, b) if a is not None or b is not None else None
         if isinstance(node.op, ast.Div):
@@ -1090,6 +1123,28 @@ def _shape(node: Any, names: set, x_name: str, x_unit: Optional[str], hard: List
         if node.func.id in ("abs", "floor", "ceil", "round"):
             return arg
     raise _Unknown(type(node).__name__)
+
+
+def _bare(node: Any) -> str:
+    """A number in a model that may be a constant written without its unit (8.617333262e-5, not 2 or 0.5): its name
+    among model_units' unknowns, "" for any other node."""
+    if not isinstance(node, ast.Constant) or isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+        return ""
+    v = abs(float(node.value))
+    simple = Fraction(v).limit_denominator(12)
+    if v == 0 or (abs(float(simple) - v) < 1e-9 * v and 1e-3 <= v <= 1e3) or v in (1e3, 1e6, 1e9, 1e-3, 1e-6, 1e-9):
+        return ""
+    return "·%d_%d" % (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+
+
+def _hidden(node: Any, form: _Form, other: _Form) -> _Form:
+    """A bare constant's form beside a temperature's: an unknown unit of its own (eV/K), never none."""
+    name = _bare(node)
+    if not name or form is not None or other is None:
+        return form
+    if not any(temperature(k) for k in other[0]):
+        return form
+    return {}, {name: Fraction(1)}
 
 
 def _number(node: Any) -> float:

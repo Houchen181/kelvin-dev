@@ -351,7 +351,8 @@ def test_corpus_drawn_values_and_label_agree_or_refuse(corpus_rt, drawn, corpus_
 HEADERS = [("X_V", "x_v", "V"), ("Y (V)", "y", "V"), ("delay_ps", "delay", "ps"), ("T(°C)", "temperature", "°C"),
            ("stage_mm", "stage", "mm"), ("T (K)", "temperature", "K"), ("T(degC)", "temperature", "°C"),
            ("T [C]", "temperature", "°C"), ("Y_V", "y_v", "V"), ("lockin_X_V", "lockin_x", "V"),
-           ("Q (C)", "q", "C"), ("X_scan1", "x_scan1", "")]
+           ("Q (C)", "q", "C"), ("X_scan1", "x_scan1", ""), ("x_v", "x_v", "V"), ("y_v", "y_v", "V"),
+           ("T_C", "temperature", "°C"), ("Q_C", "q_c", "")]
 
 
 @pytest.mark.parametrize("header, key, unit", HEADERS)
@@ -383,3 +384,143 @@ def test_a_refusal_names_the_unit_a_column_name_says(rt, tmp_path):
         datatools.plot_runs(rt, [{"run": run_id, "x": "delay_ps", "y": "sig"}], x_unit="ps")
     assert 'unit(delay_ps, "ps")' in str(e.value) and 'unit(delay_ps, "s")' not in str(e.value)
     assert datatools._unit_hint("lockin.X of 20261224-120004-bare", "µV") == ("lockin.X", "V")
+
+
+# ------------------------------------------------------------------ the verifier's follow-up (0.3.64)
+
+def _rt_file(tmp_path, name="rt.csv"):
+    p = tmp_path / name
+    p.write_text("temperature (K),r (Ohm)\n" + "".join("%d,%d\n" % (t, 1000 + t) for t in range(2, 40)),
+                 encoding="utf-8")
+    return p
+
+
+def test_a_rename_never_relabels_a_known_unit(rt, tmp_path):
+    """A rename carrying a unit overwrote a header's unit without converting: R(T) read as R in tesla (1.002 kT),
+    'r (V)' read 1 kV, and '(°C)' over K drew 2 K at 2 °C. Over a known unit it converts or refuses; R(T) is a name."""
+    p = _rt_file(tmp_path)
+    assert "isn't a name a column can have" in rt.import_data(str(p), rename={"r": "R(T)"})
+    out = rt.import_data(str(p), rename={"r": "r (V)"})
+    assert out.startswith("not imported") and "r is in Ω by its header, which can't be shown in V" in out
+    out = rt.import_data(str(p), rename={"temperature": "(°C)", "r": "(mOhm)"})
+    assert out.startswith("imported "), out
+    assert "r converted from Ω to mΩ, as rename says" in out
+    assert "temperature converted from K to °C, as rename says" in out
+    src = datatools.Source(rt, re.search(r" as run (\S+): ", out).group(1))
+    assert np.allclose(src.table.number("r")[:2], [1002e3, 1003e3])
+    assert np.allclose(src.table.number("temperature")[:2], [2 - 273.15, 3 - 273.15])
+    bare = tmp_path / "bare.csv"
+    bare.write_text("t_s,sig\n" + "".join("%d,%g\n" % (i, 1e-6 * i) for i in range(10)), encoding="utf-8")
+    out = rt.import_data(str(bare), rename={"sig": "(V)"})
+    assert "sig in V, as rename says" in out
+
+
+def test_a_temperature_converted_by_hand_is_never_converted_again(rt, tmp_path, drawn):
+    """Ngozi c15: 'temperature + 273.15' on a °C column was read as °C and converted to K again (ZnO at 746 K)."""
+    out = rt.import_data(str(_jena(tmp_path)))
+    run = re.search(r" as run (\S+): ", out).group(1)
+    for kw in ({"x_unit": "K"}, {"x_label": "T (K)"}, {"x_unit": "K", "assume_unit": ["x"]}):
+        _, text = datatools.plot_runs(rt, [{"run": run, "x": "temperature + 273.15", "y": "r"}], **kw)
+        xs = np.asarray(drawn[-1].panels[0].curves[0].xs, dtype=float)
+        assert np.isclose(xs.min(), 298.15) and np.isclose(xs.max(), 298.15 + 145), (kw, xs.min(), xs.max())
+        assert "converted from °C" not in text
+    from labharness import units
+    assert units.of("temperature + 273.15", {"temperature": "°C"}.__getitem__) == "K"
+    assert units.of("tk - 273.15", {"tk": "K"}.__getitem__) == "°C"
+    assert units.of("temperature - 0.3", {"temperature": "°C"}.__getitem__) == "°C"
+
+
+def test_an_arrhenius_energy_is_never_a_temperature():
+    """Ngozi c07, c08: Ea in A*exp(Ea/(8.617e-5*x)) was given x's unit: 150 mK, or 0.150 °C."""
+    from labharness import units
+    for xu in ("K", "°C"):
+        found = units.model_units("A*exp(Ea/(8.617333262e-5*x))", ["A", "Ea"], xu, "Ohm")
+        assert found == {"A": "Ω"}, found
+        assert "Ea" not in units.model_units("A*exp(-Ea/(kB*x))", ["A", "Ea"], xu, "Ohm") or xu == "K"
+    assert units.model_units("a + b*x", ["a", "b"], "°C", "Ohm") == {"a": "Ω", "b": "Ω/°C"}
+    assert units.model_units("a*exp(-x/tau) + c", ["a", "tau", "c"], "s", "V") == {"a": "V", "tau": "s", "c": "V"}
+
+
+def test_abs_I_under_a_label_says_abs_and_rebuilds_the_same(rt, drawn):
+    """A current through zero drawn as |I| kept the label 'Gate current (A)' over flipped signs; its rebuild drew
+    another figure (signed, log, the negative half left out)."""
+    v = np.linspace(-3, 3, 61)
+    run = _sweep_run(rt, "gate", v, 1e-12 * np.sinh(4 * v), xu="V", yu="A")
+    _, text = datatools.plot_runs(rt, [{"run": run, "x": "f", "y": "smu.I"}], y_label="Gate current (A)")
+    p = drawn[-1].panels[0]
+    assert p.y_log and p.y_label == "|Gate current| (A)" and len(p.curves[0].ys) == 61
+    assert "Plot: |Gate current| (A" in text
+    record = re.search(r"its record: (\S+)\.json", text).group(1)
+    _, again = datatools.rebuild_figure(rt, record)
+    q = drawn[-1].panels[0]
+    assert q.y_log and q.y_label == "|Gate current| (A)", again
+    assert np.allclose(np.asarray(q.curves[0].ys, dtype=float), np.asarray(p.curves[0].ys, dtype=float))
+
+
+def test_a_utf16_text_named_xls_is_read(rt, tmp_path):
+    """Excel's 'Unicode Text' save named .xls (UTF-16 with its BOM) was called an Excel 97-2003 workbook."""
+    text = "temperature (K)\tr (Ohm)\r\n" + "".join("%d\t%d\r\n" % (t, 1000 + t) for t in range(2, 30))
+    p = tmp_path / "u16.xls"
+    p.write_bytes(b"\xff\xfe" + text.encode("utf-16-le"))
+    out = rt.import_data(str(p))
+    assert out.startswith("imported "), out
+    junk = tmp_path / "junk.xls"
+    junk.write_bytes(bytes(range(256)) * 4)
+    out = rt.import_data(str(junk))
+    assert "Excel 97-2003" not in out and "neither an Excel workbook nor a table" in out
+
+
+def test_a_folder_makes_one_run_of_a_file_saved_twice_and_an_x_asked_imports_again(rt, tmp_path):
+    """Ngozi c24: a folder's .txt and its byte-identical .xls became two runs; a folder imported again with x
+    answered 'nothing new' and dropped the x asked."""
+    folder = tmp_path / "legacy"
+    folder.mkdir()
+    text = "time (s)\ttemperature (K)\tresistance (Ohm)\n" + "".join(
+        "%d\t%.1f\t%d\n" % (i, 300 - 5 * i, 400 + 7 * i) for i in range(30))
+    for name in ("warmup.txt", "warmup.xls"):
+        (folder / name).write_text(text, encoding="utf-8")
+    out = rt.import_data(str(folder))
+    assert out.count("imported warmup") == 1, out
+    assert re.search(r"warmup\.(txt|xls) is the same file as warmup\.(txt|xls)", out)
+    again = rt.import_data(str(folder), x="temperature")
+    assert not again.startswith("nothing new") and "x: temperature" in again, again
+    assert rt.import_data(str(folder)).startswith("nothing new")
+
+
+def test_F014_a_fit_on_an_average_draws_on_a_multiple_of_its_curve(rt, tmp_path, drawn):
+    """Kenji a, pl2: a fit kept on the average of three x_v columns was refused over x_v * 1e6, the refusal inviting
+    'a multiple of it' while refusing exactly that."""
+    paths = []
+    for k in (1, 2, 3):
+        p = tmp_path / ("pp_scan%d.csv" % k)
+        p.write_text(_kenji_scan(k), encoding="utf-8")
+        paths.append(str(p))
+    out = rt.import_data(";".join(paths), name="GaAs_QW07", x="position_mm")
+    run = re.search(r" as run (\S+): ", out).group(1)
+    group = "pp_scan1.x_v, pp_scan2.x_v, pp_scan3.x_v"
+    datatools.fit_run(rt, run, "a*exp(-(x - 12.3)/tau) + c", y=group, average=True, x_range=[12.7, 27],
+                      start={"a": 1.7e-6, "tau": 1.8, "c": 0.0}, name="avg3")
+    times = ", ".join("pp_scan%d.x_v * 1e6" % k for k in (1, 2, 3))
+    _, text = datatools.plot_runs(rt, [{"run": run, "y": times, "average": True, "fit": "avg3"}])
+    fit = drawn[-1].panels[0].curves[1:]   # the dashed fit beside the averaged points
+    assert fit and 1.0 < np.nanmax(np.asarray(fit[0].ys, dtype=float)) < 2.5, text
+
+
+def test_fit_run_picture_says_assumed_as_plot_runs_does(rt, tmp_path, drawn):
+    """Kenji b, b_fit2: values taken in V by assume_unit were titled 'Lock-in X (V)' as fact in fit_run's picture."""
+    rows = ["stage_mm,X_scan1"] + ["%.4f,%.6e" % (21.75 + 0.15 * i, 4e-6 * np.exp(-0.2 * i) + 1e-8 * (i % 3))
+                                   for i in range(30)]
+    run = imported(rt, tmp_path, "pp_b.csv", "\n".join(rows) + "\n")
+    datatools.fit_run(rt, run, "exponential", y="x_scan1", y_unit="V", assume_unit=True, keep=False,
+                      y_label="Lock-in X (V)")
+    assert drawn[-1].panels[0].y_assumed and not drawn[-1].panels[0].x_assumed
+
+
+def test_pdf_writes_parallel_and_ell_never_as_question_marks():
+    """The PNG drew ∥ and ℓ; the PDF of the same label printed '?'."""
+    fig = plotting.Figure([plotting.Panel([plotting.Curve([0, 1, 2], [0, 1, 4], "E ∥ c, ℓ = 2")], "x", "", "y", "")],
+                          "")
+    pdf = plotting.to_pdf(fig)
+    body = __import__("zlib").decompress(re.search(rb"stream\n(.*?)\nendstream", pdf[pdf.find(b"/FlateDecode >>"):],
+                                                   re.S).group(1))
+    assert b"||" in body and b"(?)" not in body and b" ?" not in body

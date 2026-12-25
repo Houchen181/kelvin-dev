@@ -1158,7 +1158,9 @@ def to_svg(fig: Figure) -> bytes:
 
 # the math a label writes that Helvetica's WinAnsi lacks, as the Symbol font's codes: a true minus, exp ⊗ IRF (Kenji)
 PDF_MATH = {MINUS: b"-", "⊗": b"\\304", "⊕": b"\\305", "∝": b"\\265", "≡": b"\\272", "∼": b"~", "∈": b"\\316",
-            "∆": b"D", "∂": b"\\266", "∇": b"\\321"}
+            "∆": b"D", "∂": b"\\266", "∇": b"\\321", "⁄": b"\\244"}
+# glyphs neither Helvetica's WinAnsi nor Symbol has, in plain letters: '?' otherwise
+PDF_PLAIN = {ord("∥"): "||", ord("ℓ"): "l", ord("∓"): "-/+"}
 
 
 def to_pdf(fig: Figure) -> bytes:
@@ -1229,6 +1231,7 @@ def to_pdf(fig: Figure) -> bytes:
             body.append(("q %s 0 0 %s %s %s cm /Im%d Do Q" % (n(w), n(-h), n(x), n(y + h), len(images))).encode())
         elif kind == "text":
             x, y, text, size, color, align, bold = op[1:8]
+            text = str(text).translate(PDF_PLAIN)
             up = len(op) > 8 and bool(op[8])
             face = "bold" if bold else "regular"
             width = helvetica(text, size, face)
