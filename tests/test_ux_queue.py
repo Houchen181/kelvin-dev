@@ -327,8 +327,8 @@ def test_a_range_the_agent_gave_is_shown_beside_what_kelvins_read_found(lab, fol
     write(folder, "leak.py", LEAK)
     text, grants = card(lab, folder, "leak.py", drives={"smu.V": [0, 0.5]})
     # (0.3.64: the literal outside the range named, W062)
-    assert "smu.V: now 0 V, the script uses 0 … 500 mV, as asked (drives); its code also sets 9 V, outside it: each " \
-           "asks again as it is sent" in text, text
+    assert "smu.V: now 0 V, the script uses 0 … 500 mV, as asked (drives); its code also sets 9 V, outside it: " \
+           "each asks again as it is sent" in text, text
     assert grants["smu.V"].hi == 0.5
     write(folder, "open.py", OPEN)   # its comprehension is read now (0.3.64, W059): within the range asked
     text, _ = card(lab, folder, "open.py", drives={"smu.V": [0, 3]})

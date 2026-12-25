@@ -2154,8 +2154,8 @@ PAST_HOW = {"socket.connect": "connects a socket of its own to %s", "socket.send
             "visa": "opens a bare VISA session to %s"}
 # what a run a person approved unfenced did past the gate, as its record says it (ScriptRun._noted)
 PAST_NOTED = {"program": "started %s", "native": "loaded native code (%s)", "wrote": "wrote %s, outside its folders",
-              "socket": "opened a socket to %s, outside the lab",
-              "opened": "opened %s, outside the lab"}
+              "socket": "tried to connect to %s, outside the lab",   # (as it connects: its outcome is unknown)
+              "opened": "tried to open %s, outside the lab"}
 
 
 @dataclass
@@ -2511,7 +2511,8 @@ def _given_words(lab: Any, prep: Prepared, key: str) -> str:
     if out:   # each named; a sweep's many, by their span
         nums = sorted({v for v in out if _number(v)})
         said = Allowed.of(spec, nums).show(spec) if len(nums) > 4 else ", ".join(spec.show(v) for v in nums or out)
-        return "as asked (drives); its code also sets %s, outside it: each asks again as it is sent" % said
+        return "as asked (drives); its code also sets %s%s, outside it: each asks again as it is sent" % (
+            said, ", and values it works out as it runs" if key in prep.found.open else "")
     if key in prep.found.open:
         return "as asked (drives); what its code works out as it runs asks again beyond it"
     return "as asked (drives)"
@@ -4855,6 +4856,23 @@ def reaches(source: str, placed: Sequence[str] = ()) -> List[str]:
     said = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}   # a docstring, or a string on its own
     os_names = {"os"} | {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
                          if a.name == "os"}
+    # import_module and __import__ by any name (from importlib import import_module as im), and the modules that
+    # hold them (import importlib as il): getattr(importlib, "import_" + "module") reached it unseen
+    importers = {"import_module": "import_module", "__import__": "__import__"}
+    holders: Set[str] = set()
+    sockets = False   # socket written out: a connect whose address it works out as it runs is said (_socket_to)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and not n.level and n.module in ("importlib", "builtins"):
+            importers.update((a.asname or a.name, a.name) for a in n.names if a.name in ("import_module", "__import__"))
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                top = a.name.partition(".")[0]
+                if top in ("importlib", "builtins"):
+                    holders.add(a.asname if a.asname and a.name == top else top)
+                sockets = sockets or top in ("socket", "_socket")
+        if isinstance(n, ast.ImportFrom) and not n.level and n.module in ("socket", "_socket"):
+            sockets = True
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     found: List[Tuple[int, str]] = []
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
@@ -4880,7 +4898,9 @@ def reaches(source: str, placed: Sequence[str] = ()) -> List[str]:
             if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in os_names and \
                     (fn in PROGRAMS or fn.startswith(("spawn", "exec"))):
                 found.append((line, "it calls os.%s, which starts a program" % fn))
-            elif fn in ("import_module", "__import__") and (isinstance(f, ast.Name) or isinstance(f.value, ast.Name)):
+            elif isinstance(f, ast.Name) and f.id in importers or isinstance(f, ast.Attribute) and \
+                    fn in ("import_module", "__import__"):
+                fn = importers.get(fn, fn)
                 kw = {k.arg: k.value for k in node.keywords if k.arg}
                 name, built = name_of(node.args[0] if node.args else kw.get("name"))
                 does = _module_does(name) if name else None
@@ -4892,6 +4912,19 @@ def reaches(source: str, placed: Sequence[str] = ()) -> List[str]:
                         name.partition(".")[0], " by a name it builds as it runs" if built else "", does)))
             elif fn in ("exec", "eval", "compile") and isinstance(f, ast.Name):
                 found.append((line, "it runs code it puts together as it runs (%s)" % fn))
+            elif fn == "getattr" and isinstance(f, ast.Name) and node.args and \
+                    isinstance(node.args[0], ast.Name) and node.args[0].id in holders:
+                found.append((line, "it reaches %s by getattr, so it may import anything past the gate" % (
+                    node.args[0].id)))
+            if sockets and fn in ("connect", "connect_ex", "create_connection", "sendto"):
+                at = node.args[1] if fn == "sendto" and len(node.args) > 1 else node.args[0] if node.args else None
+                if at is not None and not _socket_to(at, values, once):
+                    found.append((line, "it opens a socket to an address it works out as it runs"))
+        elif isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in called and isinstance(node.ctx, ast.Load) \
+                and (node.id in importers if isinstance(node, ast.Name) else
+                     node.attr in ("import_module", "__import__")):   # f = importlib.import_module; f(name)
+            found.append((line, "it uses %s in a way Kelvin can't follow, so it may import anything past the gate"
+                          % importers.get(node.id if isinstance(node, ast.Name) else node.attr, "import_module")))
         elif isinstance(node, ast.Name) and node.id == "__builtins__":
             found.append((line, BUILTINS_REACH))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in said:
@@ -4911,6 +4944,18 @@ def reaches(source: str, placed: Sequence[str] = ()) -> List[str]:
     return out
 
 
+def _socket_to(node: ast.AST, values: Any, once: Dict[str, ast.AST]) -> bool:
+    """Can a socket's address be read off the page ((HOST, 5025) of constants), as the survey reads it?"""
+    if isinstance(node, ast.Name) and node.id in once:
+        node = once[node.id]
+    if not isinstance(node, ast.Tuple) or len(node.elts) < 2:
+        return False
+    host, port = node.elts[0], node.elts[1]
+    host = once.get(host.id, host) if isinstance(host, ast.Name) else host
+    port = once.get(port.id, port) if isinstance(port, ast.Name) else port
+    return values.text(host)[1] and values.number(port) is not None
+
+
 def _past_line(prep: Prepared) -> Optional[str]:
     """The card's one line of what the code it approves reaches past the gate (reaches), its own and the lab's
     modules it imports beside it; None when nothing does. Programs it starts written out are said by found.notes
@@ -4923,12 +4968,11 @@ def _past_line(prep: Prepared) -> Optional[str]:
         except Exception:
             continue
     texts, _ = _texts(prep)
-    noted = bool(_programs(prep.source))
+    noted = ["it %s %s," % (verb, p) for p in _programs(prep.source) for verb in ("imports", "calls")]
     items: List[str] = []
     for k, text in enumerate(texts):
         for item in reaches(text, placed):
-            if noted and k == 0 and ("which starts programs" in item or "which starts a program" in item) and \
-                    "by a name it builds" not in item:
+            if k == 0 and any(n in item for n in noted):   # (subprocess, os.system: said by found.notes already)
                 continue
             items.append(item if k == 0 else "a module it imports beside it, " + item)
     if not items:
@@ -4998,14 +5042,18 @@ def _no_grant_words(gate: Any, prep: Prepared, grants: Dict[str, Allowed]) -> Li
         away = [v for v in vals if spec.is_drive and spec.distance(v) > 0]
         if not away:
             continue
-        said = "%s up to %s" % (key, spec.show(max(away, key=spec.distance)))
+        top = max(away, key=spec.distance)
+        said = ("%s up to %s" if _number(top) else "%s %s") % (key, spec.show(top))   # (vna.rf on, not "up to on")
         if envelope is not None and inst.trust == "envelope" and all(envelope.covers(key, v) for v in away):
             inside.append(said)
         else:
             nearer.append(said)
     out = ["it sets %s, %s" % (", ".join(inside), ENVELOPE_SAID)] if inside else []
     out += ["it sets %s, no farther from safe than it is now" % ", ".join(nearer)] if nearer else []
-    return out or ["it sets no drive away from safe"]
+    return out or [NO_DRIVE_AWAY]
+
+
+NO_DRIVE_AWAY = "it sets no drive away from safe"
 
 
 def auto_cover(gate: Any, prep: Prepared, grants: Dict[str, Allowed], now: bool = True,
@@ -5051,7 +5099,10 @@ def auto_cover(gate: Any, prep: Prepared, grants: Dict[str, Allowed], now: bool 
             placed.add(canonical(a))
         except Exception:
             continue
-    unread_reach = next((w for w in (_unread_reach(t, placed) for t in texts) if w), None)
+    # what the card says reaches past the gate, in its words (reaches): an import whose name it builds was said
+    # "can't read ahead" here beside a card that read it (a review of 0.3.64), and an alias of import_module not at all
+    reach = None if past else next((r[0].partition(": ")[2] for r in (reaches(t, placed) for t in texts) if r), None)
+    unread_reach = reach or next((w for w in (_unread_reach(t, placed) for t in texts) if w), None)
     if unread_reach:
         blockers.append(unread_reach + ": auto mode covers only what the gate checks")
     blockers += ["it does %s, which drives the sample: a person starts that" % a for a in found.actions]
@@ -5065,7 +5116,8 @@ def auto_cover(gate: Any, prep: Prepared, grants: Dict[str, Allowed], now: bool 
     # what reading it found, said as that: code put together to hide an import reads as nothing, and its fence then
     # refuses what it reaches (check_script said "nothing in it reaches past the gate" of a script whose rehearsal's
     # fence refused four things: Alex, W046)
-    return True, (why or _no_grant_words(gate, prep, grants)) + [
+    sets = _no_grant_words(gate, prep, grants)   # (a drive inside the envelope is said beside the granted ones)
+    return True, (why + [w for w in sets if w != NO_DRIVE_AWAY] if why else sets) + [
         "it is Kelvin's own, as it saved it, and runs fenced: Kelvin's read of it found nothing that reaches past the "
         "gate, and its fence ends the run at anything that does"]
 

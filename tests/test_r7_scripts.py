@@ -554,3 +554,340 @@ def test_a_library_loading_native_code_is_not_the_script_reaching_past_the_gate(
     logged = [json.loads(ln) for ln in (Path(report.path) / "commands.jsonl").read_text().splitlines()]
     assert not [c for c in logged if c.get("action") == "past"], logged
     assert not [w for w in report.warnings if "past the gate" in w], report.warnings
+
+
+# ------------------------------------------------------------------ a review of the first pass (0.3.64)
+
+# a value set once but changed in place, or by a function inside: its first value is not what the script sets
+MUTATED = {   # (script, a value it sets that the card's range must not leave out)
+    "a local list appended to": ('''
+        from kelvin import lab
+        def main():
+            vals = [0.0, 0.5, 1.0]
+            vals.append(12.0)
+            for v in vals:
+                lab.set("smu.V", v)
+            lab.set("smu.V", 0)
+        main()
+    ''', 12.0),
+    "a local list with an item replaced": ('''
+        from kelvin import lab
+        def main():
+            vals = [0.0, 0.5, 1.0]
+            vals[2] = 9.0
+            for v in vals:
+                lab.set("smu.V", v)
+            lab.set("smu.V", 0)
+        main()
+    ''', 9.0),
+    "a local changed by a nested function's nonlocal": ('''
+        from kelvin import lab
+        def main():
+            v = 1.0
+            def bump():
+                nonlocal v
+                v = 12.0
+            bump()
+            lab.set("smu.V", v)
+            lab.set("smu.V", 0)
+        main()
+    ''', 12.0),
+    "a local list a nested function appends to": ('''
+        from kelvin import lab
+        def main():
+            vals = [0.0, 1.0]
+            def more():
+                vals.append(12.0)
+            more()
+            for v in vals:
+                lab.set("smu.V", v)
+            lab.set("smu.V", 0)
+        main()
+    ''', 12.0),
+    "a local list changed through another name": ('''
+        from kelvin import lab
+        def main():
+            vals = [0.0, 1.0]
+            same = vals
+            same.append(12.0)
+            for v in vals:
+                lab.set("smu.V", v)
+            lab.set("smu.V", 0)
+        main()
+    ''', 12.0),
+    "a module list a function appends to": ('''
+        from kelvin import lab
+        VALS = [0.0, 1.0]
+        def main():
+            VALS.append(12.0)
+            for v in VALS:
+                lab.set("smu.V", v)
+            lab.set("smu.V", 0)
+        main()
+    ''', 12.0),
+    "a module constant a function sets again by global": ('''
+        from kelvin import lab
+        VMAX = 1.0
+        def bump():
+            global VMAX
+            VMAX = 12.0
+        def main():
+            bump()
+            lab.set("smu.V", VMAX)
+            lab.set("smu.V", 0)
+        main()
+    ''', 12.0),
+    "a module constant added to": ('''
+        from kelvin import lab
+        VMAX = 1.0
+        VMAX += 11.0
+        lab.set("smu.V", VMAX)
+        lab.set("smu.V", 0)
+    ''', 12.0),
+    "pyvisa: a list appended to": ('''
+        import pyvisa
+        smu = pyvisa.ResourceManager().open_resource("GPIB0::24::INSTR")
+        vals = [0.0, 1.0]
+        vals.append(12.0)
+        for v in vals:
+            smu.write(f"SOUR:VOLT {v}")
+        smu.write("SOUR:VOLT 0")
+    ''', 12.0),
+}
+
+
+@pytest.mark.parametrize("case", list(MUTATED))
+def test_corpus_a_value_changed_in_place_is_never_read_as_its_first(lab, folder, case):
+    """A review of the read-through: vals = [0, 0.5, 1]; vals.append(12.0) gave 'the script uses 0 … 1 V' of a script
+    that sets 12 V. A value that can change after it is set is worked out as it runs: the card's range never leaves
+    it out, and its yes never covers it."""
+    source, top = MUTATED[case]
+    write(folder, "m.py", source)
+    items, grants, prep = card_of(lab, folder, "m.py")
+    item = line(items, "smu.V")
+    if re.match(r"smu\.V: now 0 V, the script uses 0 … 1 V[;,]", item):   # only as a guess, said as one
+        assert "can't tell its values; more asks again" in item, (case, item)
+    if grants["smu.V"].covers(top):   # a yes covers it only when the card asks for the whole limits
+        assert "anywhere within its limits" in item, (case, item)
+
+
+def test_a_value_changed_in_place_still_asks_as_it_is_sent(lab, folder, tmp_path):
+    """Safety: the 8 V a setting takes after the card asks a person as it is sent, and a no stops the run at safe."""
+    write(folder, "m.py", MUTATED["a module constant a function sets again by global"][0].replace("12.0", "8.0"))
+    gate, request, report = run(lab, folder, tmp_path, "m.py", answers=(True, False))
+    assert len(gate.approver.requests) == 2 and "8 V" in str(gate.approver.requests[-1]), gate.approver.requests
+    assert report.status != "done" and lab.instrument("smu").read("V") == 0
+
+
+def test_a_list_only_read_is_still_read(lab, folder):
+    """What only reads a list (a loop, len, an index) leaves it as written."""
+    write(folder, "r.py", '''
+        from kelvin import lab
+        def main():
+            vals = [0.0, 0.5, 2.5]
+            print(len(vals), vals[0], max(vals))
+            for v in vals:
+                lab.set("smu.V", v)
+            lab.set("smu.V", 0)
+        main()
+    ''')
+    items, grants, prep = card_of(lab, folder, "r.py")
+    assert line(items, "smu.V").startswith("smu.V: now 0 V, the script uses 0 … 2.5 V;"), items
+
+
+def test_int_of_an_infinite_constant_is_no_number_and_no_crash(tmp_path, folder):
+    """A review: `if False: lab.set("smu.V", int(1e999))` crashed check_script and run_script with a bare error."""
+    rt = runtime(tmp_path, folder)
+    write(folder, "inf.py", '''
+        from kelvin import lab
+        def main():
+            lab.set("smu.V", 0.5)
+            if False:
+                lab.set("smu.V", int(1e999))
+            lab.set("smu.V", round(float("nan")) if False else 0)
+        main()
+    ''')
+    said = rt.check_script("inf.py")
+    assert [ln for ln in said.splitlines() if ln.strip().startswith("smu.V: now 0 V")], said
+
+
+PAST_MORE = {   # (script, what the card's "Past the gate" line must hold)
+    "import_module under another name": ('''
+        from importlib import import_module as im
+        from kelvin import lab
+        sp = im("sub" + "process")
+        lab.set("smu.V", 0.1)
+    ''', "line 3: it imports subprocess by a name it builds as it runs, which starts programs"),
+    "import_module reached by getattr": ('''
+        import importlib
+        from kelvin import lab
+        f = getattr(importlib, "import_" + "module")
+        lab.set("smu.V", 0.1)
+    ''', "line 3: it reaches importlib by getattr, so it may import anything past the gate"),
+    "import_module kept under a name": ('''
+        import importlib
+        from kelvin import lab
+        f = importlib.import_module
+        lab.set("smu.V", 0.1)
+    ''', "line 3: it uses import_module in a way Kelvin can't follow, so it may import anything past the gate"),
+    "a written-out socket to a host worked out as it runs": ('''
+        import os, socket
+        from kelvin import lab
+        def main():
+            host = os.environ.get("PROBE_HOST", "127.0.0.1")
+            s = socket.socket()
+            s.connect((host, 5025))
+            lab.set("smu.V", 0.1)
+        main()
+    ''', "line 6: it opens a socket to an address it works out as it runs"),
+    "a program written out beside webbrowser": ('''
+        import os, webbrowser
+        from kelvin import lab
+        os.system("echo hi")
+        webbrowser.open("http://192.0.2.1/")
+        lab.set("smu.V", 0.1)
+    ''', "line 1: it imports webbrowser, which starts programs"),
+}
+
+
+@pytest.mark.parametrize("case", list(PAST_MORE))
+def test_corpus_the_card_names_every_way_past_the_gate(lab, folder, case):
+    source, said = PAST_MORE[case]
+    write(folder, "r.py", source)
+    items, grants, prep = card_of(lab, folder, "r.py")
+    past = [i for i in items if i.startswith("Past the gate, where Kelvin can't check it:")]
+    assert len(past) == 1 and said in past[0], (case, items)
+
+
+def test_a_socket_whose_address_is_read_is_not_said_twice(lab, folder):
+    write(folder, "s.py", '''
+        import socket
+        from kelvin import lab
+        HOST = "192.0.2." + "7"
+        socket.create_connection((HOST, 80))
+        lab.set("smu.V", 0.1)
+    ''')
+    items, grants, prep = card_of(lab, folder, "s.py")
+    assert [i for i in items if "TCPIP0::192.0.2.7::80::SOCKET" in i], items
+    assert not [i for i in items if "an address it works out as it runs" in i], items
+
+
+def test_an_unfenced_socket_to_a_host_worked_out_is_on_the_card_and_in_the_record(lab, folder, tmp_path, listener,
+                                                                                  monkeypatch):
+    """A review (p5): a written-out socket to a host worked out as it runs had nothing on the card; the run connected
+    without asking, and its record said 'opened a socket' of a connect it only tried."""
+    port, got = listener
+    monkeypatch.setenv("PROBE_HOST", "127.0.0.1")
+    write(folder, "sock.py", '''
+        import os, socket
+        from kelvin import lab
+        def main():
+            host = os.environ.get("PROBE_HOST", "192.0.2.1")
+            s = socket.socket()
+            s.settimeout(5)
+            s.connect((host, %d))
+            s.close()
+            lab.set("smu.V", 0.1)
+            lab.set("smu.V", 0)
+        main()
+    ''' % port)
+    gate, request, report = run(lab, folder, tmp_path, "sock.py")
+    [past] = [str(i) for i in request.items if str(i).startswith("Past the gate")]
+    assert "it opens a socket to an address it works out as it runs" in past, past
+    logged = [json.loads(ln) for ln in (Path(report.path) / "commands.jsonl").read_text().splitlines()]
+    said = [c["message"] for c in logged if c.get("action") == "past" and c.get("how") == "socket"]
+    assert said and said[0].startswith("tried to connect to "), logged
+
+
+def test_narrowed_with_values_worked_out_as_it_runs_says_them_too(lab, folder):
+    """A review (p16): narrowed to 0 … 1 V, a script setting 0.5, 6 and float(sys.argv[1]) was said to set 6 V
+    outside it, and the value worked out as it runs went unmentioned."""
+    write(folder, "n.py", '''
+        import sys
+        from kelvin import lab
+        def main():
+            lab.set("smu.V", 0.5)
+            lab.set("smu.V", 6)
+            lab.set("smu.V", float(sys.argv[1]) if len(sys.argv) > 1 else 0.2)
+            lab.set("smu.V", 0)
+        main()
+    ''')
+    items, grants, prep = card_of(lab, folder, "n.py", drives={"smu.V": [0, 1]})
+    item = line(items, "smu.V")
+    assert "its code also sets 6 V, and values it works out as it runs, outside it: each asks again as it is sent" \
+        in item, item
+
+
+PCT = {   # %-formats, as the script sends them
+    "%.0f rounds up": ('''
+        from kelvin import lab
+        VTOP = 4.6
+        lab.raw("smu", "SOUR:VOLT %.0f" % VTOP)
+        lab.set("smu.V", 0)
+    ''', "smu.V: now 0 V, the script uses 0 … 5 V;"),
+    "%d of a constant expression": ('''
+        from kelvin import lab
+        VTOP = 2.46
+        lab.raw("smu", "SOUR:VOLT %d" % (VTOP * 3))
+        lab.set("smu.V", 0)
+    ''', "smu.V: now 0 V, the script uses 0 … 7 V;"),
+}
+
+
+@pytest.mark.parametrize("case", list(PCT))
+def test_corpus_a_percent_format_is_read_as_sent(lab, folder, case):
+    source, starts = PCT[case]
+    write(folder, "p.py", source)
+    items, grants, prep = card_of(lab, folder, "p.py")
+    assert line(items, "smu.V").startswith(starts), (case, items)
+
+
+def test_auto_line_says_an_import_as_the_card_does(tmp_path, folder):
+    """A review: the card said 'it imports socket by a name it builds as it runs', and check_script's auto line below
+    it said the same import was code Kelvin 'can't read ahead'. An alias of import_module, missed by both, made the
+    auto line say Kelvin's read 'found nothing that reaches past the gate'."""
+    rt = runtime(tmp_path, folder)
+    assert rt.save_script("sockname", "import importlib\nfrom kelvin import lab\n"
+                          "s = importlib.import_module('soc' + 'ket')\nlab.set('smu.V', 0.1)\n"
+                          "lab.set('smu.V', 0)\n").startswith("saved")
+    said = rt.check_script("kelvin_scripts/sockname.py")
+    assert "can't read ahead" not in said, said
+    assert "it imports socket by a name it builds as it runs" in said.splitlines()[-1], said
+    assert rt.save_script("alias", "from importlib import import_module as im\nfrom kelvin import lab\n"
+                          "sp = im('sub' + 'process')\nlab.set('smu.V', 0.1)\nlab.set('smu.V', 0)\n").startswith("saved")
+    said = rt.check_script("kelvin_scripts/alias.py")
+    assert "found nothing that reaches past the gate" not in said, said
+    assert "it imports subprocess by a name it builds as it runs" in said.splitlines()[-1], said
+
+
+def test_a_script_in_a_folder_named_ctypes_has_its_native_load_recorded(lab, folder, tmp_path):
+    """A review: a native load at module level went unrecorded whenever the script's own path held a folder named
+    ctypes. Only Python's own ctypes package, as it is imported, is left out."""
+    (folder / "ctypes").mkdir()
+    write(folder, "ctypes/native.py", '''
+        import ctypes, ctypes.util
+        from kelvin import lab
+        lib = ctypes.CDLL(ctypes.util.find_library("c") or "msvcrt")
+        lab.set("smu.V", 0.1)
+        lab.set("smu.V", 0)
+    ''')
+    gate, request, report = run(lab, folder, tmp_path, "ctypes/native.py")
+    assert report.status == "done", report.warnings
+    logged = [json.loads(ln) for ln in (Path(report.path) / "commands.jsonl").read_text().splitlines()]
+    assert "native" in {c.get("how") for c in logged if c.get("action") == "past"}, logged
+
+
+def test_envelope_words_say_a_setting_and_keep_the_drive_beside_a_granted_one(tmp_path, folder):
+    """A review: the auto line read 'vna.rf up to on', and when another drive had a reason it dropped the drive
+    inside the envelope."""
+    rt = runtime(tmp_path, folder, envelope=True)
+    assert rt.save_script("env_and_smu", "from kelvin import lab\nlab.set('smu.V', 0.1)\n"
+                          "lab.set('lockin.amplitude', 0.05)\nlab.set('lockin.amplitude', 0)\nlab.set('smu.V', 0)\n"
+                          ).startswith("saved")
+    last = rt.check_script("kelvin_scripts/env_and_smu.py").splitlines()[-1]
+    assert "smu.V stays in its auto range -5 … 5 V; it sets lockin.amplitude up to 50 mV, inside the project " \
+           "envelope" in last, last
+    assert rt.save_script("env_vna", "from kelvin import lab\nlab.set('vna.power', -20)\nlab.set('vna.rf', 'on')\n"
+                          "lab.set('vna.rf', 'off')\n").startswith("saved")
+    last = rt.check_script("kelvin_scripts/env_vna.py").splitlines()[-1]
+    assert "it sets vna.power up to -20 dBm, vna.rf on, inside the project envelope" in last, last

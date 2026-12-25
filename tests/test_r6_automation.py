@@ -525,7 +525,7 @@ def test_alexs_fence_probe_unfenced_says_what_went_past_the_gate(tmp_path, folde
     run_id = re.search(r"(\d{8}-\d{6}-fence_probe\.py)", said).group(1)
     [past] = [w for w in rundata.load(rt._run_dir(run_id), with_rows=False).meta["warnings"]
               if w.startswith("past the gate, unfenced as a person approved it: ")]
-    for what in ("wrote %s, outside its folders" % out, "opened a socket to ", "started ", "loaded native code ("):
+    for what in ("wrote %s, outside its folders" % out, "tried to connect to ", "started ", "loaded native code ("):
         assert what in past, (what, past)
     assert past[len("past the gate, "):] in said, said
     logged = [json.loads(ln) for ln in (rt._run_dir(run_id) / "commands.jsonl").read_text().splitlines()]

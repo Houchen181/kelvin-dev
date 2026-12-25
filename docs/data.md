@@ -204,12 +204,16 @@ Ask Kelvin to run one of your lab's scripts ("run sweep.py with VMAX at 2") and 
 
 A script Kelvin runs (one of your lab's, one of Kelvin's own, or one of the lab's experiments) can reach the instruments through Kelvin, by their names in the lab, instead of opening them itself: `from kelvin import lab, record`. Every call goes through the safety gate, as the portal's do. Nothing to install: Kelvin puts `kelvin` in place as the script starts (Python 3.6 or later).
 
+Each call with an example, and what a script's card says of it: [scripts.md](scripts.md).
+
 | Call | What it does |
 |---|---|
 | `lab.get(key)` | A reading or a setting, read now: `lab.get("lockin.X")`. A trace (`vna.S21`) comes as a list, one number per point. |
 | `lab.set(key, value, wait=True)` | A setting or a drive changed, checked against the limits, ramped and watched: `lab.set("smu.V", 0.5)`. `wait`: until it gets there. It returns the value set. |
 | `lab.do(key)` | One of the card's named actions: `lab.do("stage.home")`. The instrument's reply, or `None`. |
 | `lab.raw(instrument, command)` | A command no setting of the card covers, by the instrument's lab name: `lab.raw("smu", "SYST:BEEP")`. A query's reply, or `None`. |
+| `lab.address(name)` | The instrument's address in this lab, for a script that opens it itself with pyvisa or pyserial: `pyvisa.ResourceManager().open_resource(lab.address("smu"))`. What it sends there goes through the gate. |
+| `lab.instruments()` | Every instrument of the lab, by name, with its address: `{"smu": "GPIB0::24::INSTR", ...}`. |
 | `record(**columns)` | One row of the run's data, its columns in the order given: `record(V=v, I=lab.get("smu.I"))`. A column is a number, text, a list of numbers (a trace) or a list of lists (an image). The first column is the run's x, unless `columns` names the axes. `i` and `t` are Kelvin's own. |
 | `trace(values, x=None)` | A trace with its x values, for `record`: `record(power=p, S21=trace(s21, x=freqs))`. |
 | `columns(axes=(), units=None, analysis=None)` | The run's axes, units and what it is, for its automatic analysis: `columns(axes=("V",), units={"I": "A"})`; `analysis={"type": "cw_odmr", "x": "f", "signal": "contrast"}`. |

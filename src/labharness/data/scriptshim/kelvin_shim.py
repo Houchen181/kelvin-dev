@@ -1951,14 +1951,25 @@ def _guard(link, pairing, ipc=None, note=False):
         mine = tuple(os.path.normcase(os.path.abspath(d)) for d in mine if d)
     else:
         mine = ()
-    def by_ctypes(_getframe=sys._getframe, _sep=os.sep, _norm=os.path.normcase):
-        """Is a native library loaded by ctypes itself as it is imported (windll.kernel32.GetLastError, on Windows),
-        not by anything the script asked for? Importing numpy was recorded as loading kernel32 past the gate (a
-        review of w64's records); any other load, a package's on the script's behalf too, is recorded."""
+    try:   # Python's own ctypes package, found without importing it
+        import importlib.util
+        spec = importlib.util.find_spec("ctypes")
+        ctypes_dir = os.path.normcase(os.path.dirname(os.path.abspath(spec.origin))) if spec and spec.origin else None
+    except Exception:
+        ctypes_dir = None
+
+    def by_ctypes(_getframe=sys._getframe, _norm=os.path.normcase, _dir=os.path.dirname, _abs=os.path.abspath,
+                  _ctypes=ctypes_dir):
+        """Is a native library loaded by Python's ctypes package itself as it is imported (windll.kernel32 on
+        Windows), not by anything the script asked for? Importing numpy was recorded as loading kernel32 past the gate
+        (a review of w64's records). Only the module being imported when it loads counts, and only if it is ctypes'
+        own file: a script in a folder named ctypes loaded winmm unrecorded (a review of 0.3.64)."""
+        if _ctypes is None:
+            return False
         f = _getframe(1)
         while f is not None:
-            if _sep + "ctypes" + _sep in _norm(f.f_code.co_filename) and f.f_code.co_name == "<module>":
-                return True
+            if f.f_code.co_name == "<module>":
+                return _norm(_dir(_abs(f.f_code.co_filename))) == _ctypes
             f = f.f_back
         return False
 
