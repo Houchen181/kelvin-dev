@@ -486,7 +486,8 @@ def test_the_pin_and_approver_prompts_open_with_a_capital_and_ask_the_owner(tmp_
     trainee-approval prompt was a bare name and password with no way to ask; a Run the lock refused had no Ask."""
     JS, _between, _node, _scope = node_helpers()
     pin = _between(JS, "  function askPin(why, label, owner) {", "  // With the lab's roles")
-    approver = _between(JS, "  function askApprover(why, names, pinSet, owner) {", "  async function ownerPinState()")
+    approver = _between(JS, "  function askApprover(why, names, pinSet, owner, changed, request) {",
+                        "  async function ownerPinState()")
     assert 'h("p", {}, sentence(why))' in pin and "askOwnerButton(owner, why)" in pin
     assert 'h("p", {}, sentence(why))' in approver and "askOwnerButton(owner, why)" in approver
     assert "data.owner" in _between(JS, "  async function api(path, opts = {}) {", "  async function answerLater(")

@@ -91,11 +91,17 @@ def checklist(runtime: Any, settings: Any, home: Any) -> List[Dict[str, Any]]:
         given = roles.all()
         operators = sorted(n for n, r in given.items() if r == "operator")
         owners = sorted(n for n, r in given.items() if r == "owner")
+        # the procedures the owner pre-approved for trainees run on their own yes (LabRoles.preapprove: F010)
+        sops = roles.sops() if hasattr(roles, "sops") else {}
+        pre = " Trainees run %s alone, as written." % ", ".join(
+            "%s v%s" % (n, v.get("version")) for n, v in sorted(sops.items())) if sops else ""
         item("roles", "Someone to confirm a trainee's yes", bool(operators),
-             "Operators: %s; the owner%s too." % (", ".join(operators), " (%s)" % ", ".join(owners) if owners else "")
+             "Operators: %s; the owner%s too.%s" % (", ".join(operators), " (%s)" % ", ".join(owners) if owners else "",
+                                                     pre)
              if operators else
-             "No operator yet: every trainee's yes waits for %s. Settings → Instruments → Lab roles: make a postdoc "
-             "or a staff scientist an operator." % (" or ".join(owners) + ", the owner" if owners else "the owner"),
+             "No operator yet: %s trainee's yes waits for %s.%s Settings → Instruments → Lab roles: make a postdoc "
+             "or a staff scientist an operator." % ("a" if sops else "every",
+                                                   " or ".join(owners) + ", the owner" if owners else "the owner", pre),
              "pin")
 
     try:   # with its own token (Settings → Phone), or through the Kelvin hub

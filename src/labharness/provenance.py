@@ -564,7 +564,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     signed-in person, where they answered, or Kelvin's AI, a queue or a plan. who: only events whose actor matches
     (a name, agent, human, phone...); kinds: groups (approvals, stops, runs, settings, alarms, lab, people,
     computer) or event types, comma-separated. hidden(event): unshared work the reader may not see, left out and
-    counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
+    counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T, 20 values), unless
     kinds asks for settings alone: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22), and
     asking for approvals, stops, lab, people and settings gave her 118 events, most of them one sweep's steps."""
     from .agent.approval import event_actor
@@ -784,21 +784,23 @@ def _number(v: Any) -> bool:
 
 def _steps_line(group: Sequence[Dict[str, Any]], partial: bool = False) -> str:
     """A run's commands in one line: each drive from where it began, by each turn, to where it ended, in how many
-    steps; its readings counted; the reasons once: "magnet.B 0 T → 2 T in 20 steps (plan approval)", "smu.V 0 V → -1
-    V → 1 V in 21 steps; 42 readings (smu.I, lockin.X) (queue approval, toward safe)", "smu.output off → on → off".
+    values; its readings counted; the reasons once: "magnet.B 0 T → 2 T, 20 values (plan approval)", "smu.V 0 V → -1
+    V → 1 V, 21 values; 42 readings (smu.I, lockin.X) (queue approval, toward safe)", "smu.output off → on → off".
     partial: its first steps came before the events read, so each drive is said from "…" and its counts as its
-    latest ("smu.V … 667 mV → 2 V in its latest 200 steps")."""
+    latest ("smu.V … 667 mV → 2 V, its latest 200 values")."""
     sets: Dict[str, List[Tuple[Dict[str, Any], Any]]] = {}
     reads: Dict[str, int] = {}
     reasons: List[str] = []
     other: List[str] = []
     same: List[str] = []
+    held: Dict[str, Any] = {}   # a drive already at a value the run asked for (its first point, often)
     for e in group:
         if e.get("action") == "read":
             reads[str(e.get("target"))] = reads.get(str(e.get("target")), 0) + 1
             continue
         if e.get("action") == "no-change":
             same.append(str(e.get("message") or ""))
+            held.setdefault(str(e.get("target")), e.get("value"))
             continue
         m = _STEP.match(str(e.get("message") or ""))
         if m is None:
@@ -828,8 +830,15 @@ def _steps_line(group: Sequence[Dict[str, Any]], partial: bool = False) -> str:
                 continue
             way.append((v, shown))
         text = "%s %s%s" % (first.group(1), "… " if partial else "", " → ".join(s for _, s in way))
-        parts.append(text + (" in %s%d steps" % ("its latest " if partial else "", len(steps))
-                             if numeric and len(steps) > 1 else ""))
+        # how many values it took: "in 25 steps" of a 25-point sweep read as 25 steps, which is 26 points (W007); a
+        # set to the value just set (a setup's start, then the sweep's first point) is no value of its own, and a
+        # first point it was already at is one
+        values = [e.get("value") for e, _ in steps]
+        key = str(steps[0][0].get("target") or first.group(1))
+        if not partial and key in held and held[key] == steps[0][0].get("before"):
+            values.insert(0, held[key])
+        n = 1 + sum(1 for k in range(1, len(values)) if values[k] != values[k - 1])
+        parts.append(text + (", %s%d values" % ("its latest " if partial else "", n) if numeric and n > 1 else ""))
     parts += other
     if not parts and not reads:
         parts += same

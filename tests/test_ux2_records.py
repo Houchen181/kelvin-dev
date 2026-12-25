@@ -381,7 +381,7 @@ def test_activity_keeps_a_sweeps_steps_one_line_unless_settings_alone_are_asked(
     mixed = rt.activity(since="today", kinds="approvals,stops,lab,people,settings")
     # whose steps, as the Lab panel says them: "plan gate", never the record's "plan:gate" (0.3.63)
     steps = [line for line in mixed.splitlines() if "smu.V" in line and "→" in line and "plan gate:" in line]
-    assert len(steps) == 1 and "smu.V 0 V → 500 mV in 5 steps" in steps[0], mixed
+    assert len(steps) == 1 and "smu.V 0 V → 500 mV, 6 values" in steps[0], mixed
     assert any("Run plan gate:" in line and "approved; asked by Kelvin's AI" in line
                for line in mixed.splitlines()), mixed
     every = rt.activity(since="today", kinds="settings")

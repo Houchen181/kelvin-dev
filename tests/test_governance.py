@@ -609,7 +609,8 @@ def test_the_portal_asks_who_confirms_and_shows_the_history_and_the_roles():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
     page = (STATIC / "index.html").read_text(encoding="utf-8")
     # with Ask <owner> beside it, as the PIN prompt has (0.3.64: Jordan Q014)
-    assert "function askApprover(why, names, pinSet, owner)" in js and "data.approver && opts.body" in js
+    assert "function askApprover(why, names, pinSet, owner, changed, request)" in js
+    assert "data.approver && opts.body" in js
     assert 'if (e.status === 409) { card.close("Already closed", false); return; }' in js   # one not confirmed stays open
     for id_ in ("history-dialog", "history-list", "lab-history", "roles-box", "roles-list", "owner-notify-mine",
                 "lab-change-why"):

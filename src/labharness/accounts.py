@@ -444,9 +444,23 @@ WHERE: Dict[str, str] = {
 }
 
 
-def may(what: str, role: Optional[str]) -> str:
-    """What a person of this role may do of what (MAY); role None: the lab has no roles, everyone as an operator."""
-    return MAY[what].get(role or "operator", "no")
+# what the owner may hand to operators, once, with the PIN (LabRoles.delegate): auto mode is bounded by the gate (its
+# ranges, the limits, interlocks, guards and Hands on the sample all still refuse what they refuse), so an operator
+# turns it on without the PIN each time (Alex F069, Tomás F149, F336)
+DELEGABLE = {"auto": "operators turn on auto mode (small moves and fenced script runs, within the gate) without the "
+                     "lab owner's PIN"}
+
+
+def may(what: str, role: Optional[str], delegated: Any = ()) -> str:
+    """What a person of this role may do of what (MAY); role None: the lab has no roles, everyone as an operator.
+    delegated: what the owner handed to operators (LabRoles.delegated): "pin" becomes "yes" for an operator."""
+    said = MAY[what].get(role or "operator", "no")
+    return "yes" if said == "pin" and role == "operator" and what in DELEGABLE and what in (delegated or ()) else said
+
+
+def sop_fingerprint(text: str) -> str:
+    """A procedure version's text as the owner pre-approved it: any edit, even of a version's own file, is another."""
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:16]
 
 
 def pin_refusal(why: Optional[str], roles: Any) -> Optional[str]:
@@ -604,6 +618,9 @@ class LabRoles:
             data = self._data()
             data.update(roles=out, accounts=ids, on=bool(out), changed=time.strftime("%Y-%m-%dT%H:%M:%S"),
                         by=signed_in or None)
+            if not out:   # roles off: what the owner handed on goes too, never back on its own with the roles
+                data.pop("delegated", None)
+                data.pop("sops", None)
             self._write(data)
         return out
 
@@ -626,6 +643,65 @@ class LabRoles:
             except OSError:   # still in the file, but the account it was kept with is gone: it counts for nobody
                 pass
         return role if theirs and role in ROLES else None
+
+    # ------------------------------------------------------------------ what the owner hands on, once, with the PIN
+
+    def delegated(self) -> Dict[str, Any]:
+        """What the owner handed to operators (DELEGABLE), each with who and when; {} without roles."""
+        if not self.on:
+            return {}
+        given = self._data().get("delegated")
+        return {k: v for k, v in given.items() if k in DELEGABLE} if isinstance(given, dict) else {}
+
+    def delegate(self, what: str, on: bool, owner: Optional[OwnerPin], pin: Any, signed_in: Optional[str]) -> None:
+        """Hand what (DELEGABLE) to operators, or take it back: the owner, signed in, with the PIN (_may_change)."""
+        if what not in DELEGABLE:
+            raise ValueError("what the owner may hand to operators is %s, not %r" % (", ".join(DELEGABLE), what))
+        if not self.on:
+            raise ValueError("Give people roles first: this hands something to the lab's operators.")
+        self._may_change(owner, pin, signed_in)
+        with self._lock:
+            data = self._data()
+            given = data.get("delegated") if isinstance(data.get("delegated"), dict) else {}
+            if on:
+                given[what] = {"by": signed_in or None, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            else:
+                given.pop(what, None)
+            data["delegated"] = given
+            self._write(data)
+
+    def sops(self) -> Dict[str, Any]:
+        """The procedure versions the owner pre-approved for trainees: {procedure name: {version, text (its
+        fingerprint), by, at}}; {} without roles."""
+        if not self.on:
+            return {}
+        given = self._data().get("sops")
+        return {str(k): v for k, v in given.items() if isinstance(v, dict)} if isinstance(given, dict) else {}
+
+    def preapprove(self, name: str, version: int, text: Optional[str], owner: Optional[OwnerPin], pin: Any,
+                   signed_in: Optional[str]) -> None:
+        """Pre-approve one version of a saved procedure for trainees (text None: take it back): a trainee's own yes
+        then runs its steps as written; a step with any change still needs an operator. The owner, with the PIN."""
+        if not self.on:
+            raise ValueError("Give people roles first: a pre-approved procedure is for the lab's trainees.")
+        self._may_change(owner, pin, signed_in)
+        with self._lock:
+            data = self._data()
+            given = data.get("sops") if isinstance(data.get("sops"), dict) else {}
+            if text is None:
+                given.pop(name, None)
+            else:
+                given[name] = {"version": int(version), "text": sop_fingerprint(text), "by": signed_in or None,
+                               "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            data["sops"] = given
+            self._write(data)
+
+    def sop_preapproved(self, name: str, version: int, text: str) -> Optional[Dict[str, Any]]:
+        """The owner's pre-approval of this very version of a procedure (its text unchanged), or None."""
+        given = self.sops().get(name)
+        if given and int(given.get("version") or 0) == int(version) and given.get("text") == sop_fingerprint(text):
+            return given
+        return None
 
     # ------------------------------------------------------------------ a trainee's yes, confirmed
 

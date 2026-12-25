@@ -179,11 +179,14 @@ def allowed_text(e: Dict[str, Any]) -> str:
 def who_text(who: Dict[str, Any]) -> str:
     """A person who answered, in words: their account (when people sign in) and where they answered from, e.g.
     "Ada (phone Pixel 7)" or "a person (portal)"; with roles, who confirmed a trainee's yes: "Ada (portal) with
-    Ben (operator)" or "... with the lab owner's PIN"."""
+    Ben (operator)" or "... with the lab owner's PIN", or a procedure the owner pre-approved: "Cy (portal), pre-approved
+    by Ada (procedure p v1)" (it read "with None (operator)": round 7)."""
     where = ", ".join(str(x) for x in (who.get("channel"), who.get("device")) if x)
     text = "%s%s" % (who.get("account") or "a person", " (%s)" % where if where else "")
     vouched = who.get("vouched")
-    if isinstance(vouched, dict):
+    if isinstance(vouched, dict) and vouched.get("sop"):
+        text += ", pre-approved by %s (procedure %s)" % (vouched.get("by") or "the lab owner", vouched["sop"])
+    elif isinstance(vouched, dict):
         text += " with %s" % ("the lab owner's PIN" if vouched.get("pin") else "%s (%s)" % (
             vouched.get("account"), vouched.get("role") or "operator"))
     return text

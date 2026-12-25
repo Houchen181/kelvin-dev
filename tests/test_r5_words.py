@@ -491,7 +491,8 @@ const did = [];
 $("model").value = "";
 """ + _scope(code, {"$": "$", "h": "(t, a, ...k) => { const e = document.createElement(t); e.title = a.title; e.append(...k.map(String)); return e; }",
                     "paneShow": "(p) => did.push('pane ' + p)", "openLabSetup": "() => did.push('setup')",
-                    "openHelp": "(q) => did.push('help ' + q)", "sendMessage": "(t) => did.push('send ' + t)"},
+                    "openHelp": "(q) => did.push('help ' + q)", "sendMessage": "(t) => did.push('send ' + t)",
+                    "openEditor": "() => did.push('editor')", "toast": "(t) => did.push('toast ' + t)"},
                 ["renderSuggestions"]) + """
 const out = {};
 k.renderSuggestions();
@@ -507,8 +508,9 @@ for (const b of [...$("suggestions").children]) b.click();
 out.trainee = did.splice(0);
 console.log(JSON.stringify(out));
 """)
-    assert out["none"][0] == "pane labpanel" and out["none"][1] == "setup" and out["none"][3] == "pane runpane"
-    assert out["none"][2].startswith("send Help me plan an experiment")      # a plan needs the model
+    assert out["none"][0] == "pane labpanel" and out["none"][1] == "setup" and out["none"][4] == "pane runpane"
+    # a plan: a new scan to fill in, and one line on what the chat needs (it sent a message nobody answered: round 7)
+    assert out["none"][2] == "editor" and out["none"][3].startswith("toast A new scan to fill in")
     assert out["model"] == ["send What is on, and is anything away from safe?"]
     assert "help Your first week as a trainee" in out["trainee"] and "setup" not in out["trainee"]
 
@@ -1105,8 +1107,9 @@ console.log(JSON.stringify({
   both: k.rangeStep({ from: "0 V", to: "1 V", points: 5 }), mixed: k.rangeStep({ from: "0 mV", to: "1 V", points: 5 }),
   count: k.rangeCount(0, "1 V", "0.1 V"), countPlain: k.rangeCount(0, 2, 0.1), countMixed: k.rangeCount(0, "1 V", "1 mV") }));
 """)
-    assert out == {"unit": "0.1 V", "plain": 0.1, "both": "0.25 V", "mixed": None, "count": 11, "countPlain": 21,
-                   "countMixed": None}
+    # prefixes of one unit convert as plans.py converts them (round 7, W004: "0 mV" to "1 V" showed no step)
+    assert out == {"unit": "0.1 V", "plain": 0.1, "both": "0.25 V", "mixed": "250 mV", "count": 11, "countPlain": 21,
+                   "countMixed": 1001}
     pick = _between(JS, "  function edPick(key, what, pick, label, opts) {", "  function edPicked(f, how) {")
     assert "|| (what === \"read\" ? null : list.find((q) => q.drive && !q.choices))" in pick
     rt = runtime(tmp_path)

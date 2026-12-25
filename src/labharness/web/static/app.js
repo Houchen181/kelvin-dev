@@ -130,8 +130,10 @@
           if (pin) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, { pin }) }));
         }
         if (res.status === 403 && data && data.approver && opts.body) {   // a trainee's yes: an operator confirms it
-          const given = await askApprover(msg, data.approvers || [], data.pin_set, data.owner);
-          if (given) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, given) }));
+          const given = await askApprover(msg, data.approvers || [], data.pin_set, data.owner, data.changed, data.request);
+          // asked the owner instead: what the ask did is said, never the refusal it answered (round 7)
+          if (given && given.asked) msg = given.asked;
+          else if (given) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, given) }));
         }
         const err = new Error(msg);
         err.data = data;
@@ -201,7 +203,9 @@
   }
   // With the lab's roles (accounts.py LabRoles), a trainee's yes on a request needs an operator or the owner to
   // confirm it here: their name and their account's password, or the owner's PIN. {approver} or {pin}; "" cancels.
-  function askApprover(why, names, pinSet, owner) {
+  // changed: what the trainee changed of a procedure's step, said first (Dr. Larsen, F076); request: the card, whose
+  // Ask <owner> to confirm tells them and leaves it waiting for their name and password here: {asked: what it did}
+  function askApprover(why, names, pinSet, owner, changed, request) {
     return new Promise((resolve) => {
       const who = h("select", { "aria-label": "Who confirms" },
         ...names.map((n) => h("option", { value: n }, n)),
@@ -211,8 +215,10 @@
       who.addEventListener("change", label);
       label();
       const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
-      const form = h("form", { class: "pin-form" }, h("p", {}, sentence(why)), who, secret,
-        h("div", { class: "pin-actions" }, askOwnerButton(owner, why), cancel,
+      const confirm = request && owner ? h("button", { class: "btn", type: "button" }, "Ask " + String(owner).split(",")[0] + " to confirm") : null;
+      const form = h("form", { class: "pin-form" }, changed ? h("p", { class: "changed" }, h("b", {}, changed)) : null,
+        h("p", {}, sentence(why)), who, secret,
+        h("div", { class: "pin-actions" }, confirm || askOwnerButton(owner, why), cancel,
           h("button", { class: "btn primary", type: "submit" }, "Approve")));
       const dlg = h("dialog", { class: "pin-dialog" }, form);
       document.body.append(dlg);
@@ -222,6 +228,11 @@
         const value = secret.value;
         if (!value) return;
         done(who.value ? { approver: { name: who.value, password: value } } : { pin: value.trim() });
+      });
+      if (confirm) confirm.addEventListener("click", async () => {   // the card waits for them; this dialog goes
+        confirm.disabled = true;
+        try { const r = await api("/api/approvals/" + encodeURIComponent(request) + "/ask", { body: {} }); done({ asked: sentence(r.message) + "." }); }
+        catch (e) { toast(e.message); confirm.disabled = false; }
       });
       cancel.addEventListener("click", () => done(""));
       dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(""); });
@@ -267,6 +278,7 @@
     if (!$("roles-list").children.length) rolesFill();
     $("roles-list").disabled = !r.pin;   // greyed without a PIN, the reason its tip
     $("roles-list").title = r.pin ? "" : "Roles need the lab owner's PIN";
+    rolesHand(r);
     $("owner-notify-state").textContent = r.owner_notify.length
       ? "To " + r.owner_notify.join(" and ") + ", and the list in the app."
       : "Only to the list in the app.";
@@ -284,6 +296,30 @@
     }));
     $("roles-list").hidden = !people.length;
     settingsFilled(["roles"]);   // as saved: nothing waits until a pick changes
+  }
+  // what the owner hands on, once, with the PIN: auto mode to operators, a saved procedure to trainees (governance.py
+  // delegate, preapprove). Each takes effect at once; the gate still refuses what it refuses (Alex, Tomás, Dr. Larsen)
+  function rolesHand(r) {
+    $("roles-hand").hidden = !r.on;
+    if (!r.on) return;
+    const owner = r.my_role === "owner";
+    const auto = !!(r.delegated || {}).auto;
+    $("roles-auto").dataset.on = auto ? "1" : "";
+    $("roles-auto").textContent = auto ? "Take back" : "Allow without the PIN";
+    $("roles-auto-state").textContent = auto ? "Operators turn it on without the PIN, within the gate." : "Operators need the PIN.";
+    $("roles-auto").disabled = !owner;
+    // each saved procedure, with its button: Pre-approve (its latest version), or Take back once it is
+    const sops = r.sops || {}, names = [...new Set([...(r.procedures || []), ...Object.keys(sops)])];
+    $("roles-sops").replaceChildren(...(names.length ? names.map((n) => {
+      const v = sops[n], b = h("button", { class: "link soft", type: "button", disabled: !owner }, v ? "Take back" : "Pre-approve");
+      b.addEventListener("click", () => rolesSend("/api/roles/sop", { procedure: n, on: !v },
+        n + (v ? " is no longer pre-approved." : " is pre-approved for trainees.")));
+      return h("li", {}, n + (v ? " v" + v.version + ", pre-approved" + (v.by ? " by " + v.by : "") : "") + " ", b);
+    }) : [h("li", { class: "hint" }, "No saved procedures yet.")]));
+  }
+  async function rolesSend(path, body, done) {
+    try { await api(path, { body }); toast(done); } catch (e) { toast(e.message); }
+    rolesState();
   }
   // the roles picked, as Save sends them ({name: role}, a person with no role left out); none without people to pick for
   function rolesPicked() {
@@ -1223,6 +1259,7 @@
     }
     return tab;
   }
+  const HIST = { busy: false, live: false };   // the Scan's past runs (scanHistory): asked for now, a run live
   function setTabStatus(tab, status) {
     tab.status = status;
     liveDots();
@@ -1231,6 +1268,8 @@
   // Scan while the Sequence is shown
   function liveDots() {
     const live = [...RUNS.tabs.values()].some((t) => t.status === "running");
+    if (HIST.live && !live) scanHistory();   // a run ended: it heads the Scan's past runs
+    HIST.live = live;
     $("runs-dot").hidden = !live;
     $("toggle-runs").classList.toggle("run-live", live);
     $("open-scan").classList.toggle("live", live);
@@ -1279,7 +1318,24 @@
     for (const t of RUNS.tabs.values()) t.body.hidden = t !== active;
     $("scan-idle").hidden = !!active;
     if (view === "schedule") loadQueue();
+    else scanHistory();
     seqSight();
+  }
+  // the Scan's past runs, newest first, beside the scan editor: each opens as the Scan or Analysis shows a run; all
+  // of them in Analysis. Finished runs were only in Analysis' dataset menu and the Sequence (Jordan, F095, F098)
+  async function scanHistory() {
+    if (!RUNS.open || RUNS.view !== "scan" || HIST.busy) return;
+    HIST.busy = true;
+    let runs = [];
+    try { runs = (await api("/api/runs?limit=6&chat=" + encodeURIComponent(S.chatId || ""))).runs || []; }
+    catch (e) { runs = []; }
+    finally { HIST.busy = false; }
+    $("scan-history").hidden = !runs.length;
+    $("scan-history-list").replaceChildren(...runs.map((r) => {
+      const b = h("button", { class: "link soft", type: "button" }, anRunLabel(r));
+      b.addEventListener("click", () => openRun(r.run_id, r.plan));
+      return h("li", {}, b);
+    }));
   }
   // seq.js told what of it is in sight (the pane open on the Sequence, or on the Scan and its functions), and what to
   // say there (message)
@@ -2055,6 +2111,7 @@
     $("open-scan").addEventListener("click", () => showView("scan"));
     $("open-schedule").addEventListener("click", () => showView("schedule"));
     $("scan-wait-lab").addEventListener("click", () => paneShow("labpanel"));
+    $("scan-history-all").addEventListener("click", openRunList);
     $("runs-seg").addEventListener("keydown", runsSegKeys);
     $("scans-filter").addEventListener("input", renderScans);
     $("scans-import").addEventListener("click", importScript);
@@ -2953,7 +3010,10 @@
     const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), where = whereTag(ev.where);
     const list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("hand"), text, where);
-    const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, list,
+    // first under its title: what the trainee changed of a procedure's step, and who asked the owner to confirm it
+    // (runtime.sop_card, confirm_ask): the TA confirming a student's yes wasn't told the SOP changed (Dr. Larsen, F076)
+    const marks = [ev.changed, ev.asked].filter(Boolean).map((t) => h("p", { class: "approval-changed" }, h("b", {}, t)));
+    const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, ...marks, list,
       ...approvalFigures(ev.figures), lessonsOf(ev), fixRow, actions);
     localizeCard(ev, { title: text, list, where });
     // when it declines itself, by the clock: its seconds left as the server said them, from when the card was drawn.
@@ -5772,8 +5832,12 @@
       badge.textContent = String(s.pending.length);
       badge.hidden = !s.pending.length;
       scanWaits(s.pending.filter((p) => PANEL.loose.has(p.id)));
-      // a request no conversation shows: the Lab panel to the screen, even in full screen; there already, its head rings
-      if (fresh) Kelvin.paneShow("labpanel");
+      // a request no conversation shows: the Lab panel to the screen, even in full screen; there already, its head rings.
+      // Where it would put away a pane open beside it, a line says so instead: a card closed the Runs pane Jordan was
+      // working in (F095, F260). The Scan says it too (scanWaits), and the Lab button counts it
+      if (fresh && !FULL.length && openPanes().some((id) => id !== "labpanel") && !fitsBeside("labpanel")) {
+        toast("A card waits for your yes in the Lab panel ›", () => paneShow("labpanel"));
+      } else if (fresh) Kelvin.paneShow("labpanel");
     });
     part("the approval mode", () => { showMode(s.approval_mode, s.approval_rule); });
     part("the alarms", () => { renderAlerts(s.alarms, s.incident); });
@@ -7435,7 +7499,12 @@
     const name = ED.parts.name || "this scan", save = !$("ed-save").disabled;
     const said = await Kelvin.askYes("Save your changes to " + name + "?",
       save ? { ok: "Save", alt: "Discard", altDanger: true, cancel: "Keep editing" } : { ok: "Discard", cancel: "Keep editing", danger: true });
-    if (said === "alt" || (said === true && !save)) return true;
+    if (said === "alt" || (said === true && !save)) {   // Discard: its changes go, never asked about again (Jordan, F039)
+      ED.parts = JSON.parse(ED.base);
+      ED.vars = new WeakSet();
+      renderEditor();
+      return true;
+    }
     if (said !== true) return false;
     await edSave(false);
     return !edDirty();   // a refusal keeps it open, said under it
@@ -7454,23 +7523,38 @@
   const edShow = (v) => (v == null ? "" : v === true ? "on" : v === false ? "off" : String(v));
   const edList = (s) => String(s).split(",").map((t) => t.trim()).filter((t) => t !== "").map(edParse);
   const edNum = (v) => typeof v === "number" && isFinite(v);
-  // values typed with their unit or without, in one unit: their numbers and that unit ("1 V" and 0 → [1, 0], "V");
-  // null where one isn't a number or two units differ (plans.py converts those). Step stayed empty once "to" read
-  // "1 V", where a plain 2 gave it (Jordan, F273, Q019)
-  function edQty(...vs) {
-    let unit = "";
-    const nums = vs.map((v) => {
-      if (edNum(v)) return v;
-      const m = typeof v === "string" ? v.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*([^\d\s.+-][^\s]*)$/i) : null;
-      if (!m || (unit && unit !== m[2])) return null;
-      unit = m[2];
-      return Number(m[1]);
-    });
-    return nums.every((x) => x !== null && isFinite(x)) ? { nums, unit } : null;
+  // values typed with their unit or without, as numbers in one unit, as plans.py takes them (with_units): `unit`, the
+  // setting's own, where there is one (a plain number is in it), else the first unit written; "1 kHz" in Hz is 1000,
+  // "250 fs" beside "-2 ps" is 0.25. null where one isn't a number or its unit isn't of the same kind. The step of
+  // 10 to "1 kHz" in 25 points read "0.375 kHz", the 10 taken as kHz (Jordan, W004); "0 mV" to "1 V" read nothing
+  const ED_BASES = ["V", "A", "Hz", "W", "s", "Ω", "T", "K", "F", "H", "S", "m", "g", "J", "N", "Pa", "Wb", "eV", "mol",
+                    "G", "Oe", "rad", "deg", "bar", "Torr", "cps", "counts"];
+  const ED_PREFIX = { f: -15, p: -12, n: -9, "µ": -6, u: -6, "μ": -6, m: -3, k: 3, M: 6, G: 9, T: 12 };
+  function edSplitUnit(u) {   // [power of ten, the unit it prefixes] (mV → [-3, "V"]); null for one without prefixes
+    if (ED_BASES.includes(u)) return [0, u];
+    if (u.length > 1 && Object.prototype.hasOwnProperty.call(ED_PREFIX, u[0]) && ED_BASES.includes(u.slice(1))) return [ED_PREFIX[u[0]], u.slice(1)];
+    return u === "cm" ? [-2, "m"] : null;
   }
+  function edQtyIn(unit, vs) {
+    const parsed = vs.map((v) => {
+      if (edNum(v)) return { x: v, u: "" };
+      const m = typeof v === "string" ? v.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*([^\d\s.+-][^\s]*)$/i) : null;
+      return m ? { x: Number(m[1]), u: m[2] } : null;
+    });
+    if (parsed.some((p) => p === null || !isFinite(p.x))) return null;
+    const own = unit || (parsed.find((p) => p.u) || { u: "" }).u;
+    const nums = parsed.map((p) => {
+      if (!p.u || p.u === own) return p.x;
+      const a = edSplitUnit(p.u), b = edSplitUnit(own);
+      return a && b && a[1] === b[1] ? Number((p.x * Math.pow(10, a[0] - b[0])).toPrecision(12)) : null;
+    });
+    return nums.every((x) => x !== null) ? { nums, unit: own } : null;
+  }
+  const edQty = (...vs) => edQtyIn("", vs);
+  const edUnitOf = (loop) => (typeof ED !== "undefined" && ED.unitOf && loop && ED.unitOf.get(loop.key)) || "";
   // a range's points as plans.py counts them: from, from ± step, … and `to` itself
-  function rangeCount(a, b, step) {
-    const q = edQty(a, b, step);
+  function rangeCount(a, b, step, unit) {
+    const q = edQtyIn(unit || "", [a, b, step]);
     if (!q || q.nums[2] === 0) return null;
     [a, b, step] = q.nums;
     const n = Math.floor(Math.abs(b - a) / Math.abs(step) + 1e-9);
@@ -7478,15 +7562,20 @@
     const last = a + (b >= a ? 1 : -1) * Math.abs(step) * n;
     return n + 1 + (Math.abs(last - b) <= Math.max(1e-9 * Math.max(Math.abs(last), Math.abs(b)), 1e-12) ? 0 : 1);
   }
-  const rangeStep = (loop) => {   // in the unit "to" or "from" was typed in, where one was
-    const q = edQty(loop.from, loop.to);
+  // the step the plan takes, (to - from) / (points - 1), in the setting's unit; a log sweep's, the factor from one
+  // point to the next ("×1.21"), as it has no one step
+  const rangeStep = (loop) => {
+    const q = edQtyIn(edUnitOf(loop), [loop.from, loop.to]);
     if (!q || !Number.isInteger(loop.points) || loop.points < 2) return null;
-    const step = Number((Math.abs(q.nums[1] - q.nums[0]) / (loop.points - 1)).toPrecision(6));
-    return q.unit ? step + " " + q.unit : step;
+    const [a, b] = q.nums;
+    if (loop.log) return a > 0 && b > 0 ? "×" + Number(Math.pow(b / a, 1 / (loop.points - 1)).toPrecision(4)) : null;
+    const step = Number((Math.abs(b - a) / (loop.points - 1)).toPrecision(6));
+    const unit = /^dB\S/.test(q.unit) ? "dB" : q.unit;   // two levels in dBm are apart in dB
+    return unit ? step + " " + unit : step;
   };
   function loopCount(loop) {   // points along a loop, there and back counted; a ramp's: the check's estimate
     let n = null;
-    if (loop.mode === "range") n = loop.by === "points" ? (Number.isInteger(loop.points) ? loop.points : null) : rangeCount(loop.from, loop.to, loop.step);
+    if (loop.mode === "range") n = loop.by === "points" ? (Number.isInteger(loop.points) ? loop.points : null) : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop));
     else if (loop.mode === "values") n = (loop.values || []).length;
     else {
       const c = ED.check && ED.check.counts ? ED.check.counts[loop.key] : null;
@@ -7501,7 +7590,7 @@
     if (loop.mode === "values") return (loop.values || []).slice();
     if (loop.mode === "ramp") return (loop.legs || []).map((l) => l.to).filter((v) => v != null);
     const a = loop.from, b = loop.to, round = (x) => Number(x.toPrecision(10));
-    const n = loop.by === "points" ? loop.points : rangeCount(a, b, loop.step);
+    const n = loop.by === "points" ? loop.points : rangeCount(a, b, loop.step, edUnitOf(loop));
     if (!Number.isInteger(n) || n < 1 || n > 200 || !edNum(a) || !edNum(b)) return [];
     if (loop.by !== "points") {   // from, from ± step, … and `to` itself where the steps miss it
       const s = (b >= a ? 1 : -1) * Math.abs(loop.step);
@@ -7789,7 +7878,7 @@
     return [h("div", { class: "ed-chan ed-with" }, pick, x), h("div", { class: "ed-line ed-vals" }, ...vals)];
   }
   function withStep(loop, row) {   // a setting's step, moving from → to over its loop's points
-    const n = loop.mode === "values" ? (loop.values || []).length : loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step);
+    const n = loop.mode === "values" ? (loop.values || []).length : loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop));
     if (!row || !edNum(row.from) || !edNum(row.to) || !Number.isInteger(n) || n < 2) return "";
     return "step " + Number((Math.abs(row.to - row.from) / (n - 1)).toPrecision(4));
   }
@@ -7830,11 +7919,11 @@
     const to = edBox("to", loop.to, (v) => { loop.to = v; follow(); }, "", { class: "ed-in ed-short", "aria-label": name + ": to", "data-f": f + "-to" });
     const step = edBox("step", loop.by === "points" ? rangeStep(loop) : loop.step, (v) => { loop.step = v; loop.by = "step"; follow(); }, "",
       { class: "ed-in ed-short", "aria-label": name + ": step", "data-f": f + "-step", disabled: fixed.has("step") || !!loop.log, title: loop.log ? "A log sweep is given by its points" : null });
-    const pts = edBox("points", loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step), (v) => { loop.points = v; loop.by = "points"; follow(); }, "",
+    const pts = edBox("points", loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop)), (v) => { loop.points = v; loop.by = "points"; follow(); }, "",
       { class: "ed-in ed-short", inputmode: "numeric", "aria-label": name + ": points", "data-f": f + "-pts" });
     function follow() {
       if (document.activeElement !== step.input) step.input.value = edShow(loop.by === "points" ? rangeStep(loop) : loop.step);
-      if (document.activeElement !== pts.input) pts.input.value = edShow(loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step));
+      if (document.activeElement !== pts.input) pts.input.value = edShow(loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop)));
       changed();
     }
     return [h("div", { class: "ed-line ed-vals" }, from, to, step, pts)];
@@ -7853,7 +7942,7 @@
       { "aria-label": name + ": there and back", "data-f": f + "-back" });
     const log = loop.mode !== "range" ? null : edCheckBox("log", loop.log, (on) => {
       loop.log = on;
-      if (on && loop.by !== "points") Object.assign(loop, { points: rangeCount(loop.from, loop.to, loop.step) || 2, by: "points" });
+      if (on && loop.by !== "points") Object.assign(loop, { points: rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop)) || 2, by: "points" });
       ED.focus = f + "-log";
       edChanged(true);
     }, { "aria-label": name + ": log spaced", "data-f": f + "-log" });
@@ -11025,12 +11114,14 @@
   }
 
   // the start screen's starters: each a message for Kelvin, and where the portal answers it itself while no model is
-  // set ("Check the lab" with no model opened Settings → Models, not the Lab panel: Jordan, F269). A trainee's are a
+  // set ("Check the lab" with no model opened Settings → Models, not the Lab panel: Jordan, F269); each does something
+  // visible then (Plan an experiment did nothing: a new scan opens, and a toast says what the chat needs). A trainee's are a
   // trainee's: setting up the instruments is the owner's (the role comes with the checklist: labops.checklist)
   const SUGGESTIONS = [
     ["Check the lab", "What is on, and is anything away from safe?", () => paneShow("labpanel")],
     ["Set up my instruments", "Find the instruments connected to this computer and set them up.", () => openLabSetup()],
-    ["Plan an experiment", "Help me plan an experiment: ask me what I want to find out, then propose a plan."],
+    ["Plan an experiment", "Help me plan an experiment: ask me what I want to find out, then propose a plan.",
+      () => { openEditor(); toast("A new scan to fill in: Kelvin plans with you once a model is set (Settings → Models)."); }],
     ["Look at my data", "Plot my latest run and tell me what you see.", () => paneShow("runpane")],
   ];
   const TRAINEE_SUGGESTIONS = [SUGGESTIONS[0],
@@ -11373,6 +11464,10 @@
     $("owner-pin-set").addEventListener("click", () => ownerPinChange(false));
     $("owner-pin-remove").addEventListener("click", () => ownerPinChange(true));
     $("owner-notify-mine").addEventListener("click", () => ownerNotify("mine"));
+    $("roles-auto").addEventListener("click", (e) => {
+      const on = !e.currentTarget.dataset.on;
+      rolesSend("/api/roles/delegate", { what: "auto", on }, on ? "Operators may turn on auto mode without the PIN." : "Auto mode takes the PIN again.");
+    });
     $("owner-notify-off").addEventListener("click", () => ownerNotify("off"));
     for (const id of ["history-open", "lab-history"]) $(id).addEventListener("click", openHistory);
     for (const id of ["history-subject", "history-who", "history-safety"]) $(id).addEventListener("change", loadHistory);
