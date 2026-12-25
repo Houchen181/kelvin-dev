@@ -39,7 +39,7 @@ measure: [vna.S21]
 after: { vna.rf: off }
 ```
 
-3. **Approve.** One card shows `vna.power` with its range and the time. A change inside the project envelope goes ahead without one, and the card says so ([The project envelope](safety.md#the-project-envelope)).
+3. **Approve** the card if one asks: it shows `vna.power` with its range and the time. Inside the project envelope none does ([The project envelope](safety.md#the-project-envelope)).
 4. **The result.** Each power's trace is a row of the run. Ask for the `resonator` fit for Qi and Qc at each power ([Fits](data.md#fits-figures-files-and-python)).
 5. **From your own script,** a whole trace at each step: [The script API](data.md#the-script-api).
 

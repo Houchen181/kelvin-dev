@@ -26,7 +26,7 @@ import re
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 HERE = Path(__file__).resolve().parent
 MAP = HERE / "data" / "portal.md"
@@ -333,6 +333,9 @@ ASKS: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("safety.md", "Its instrument has no alarm nobody has said Got it to"): (
         "can auto mode drive a gate again after it tripped and someone said Got it",
         "keep auto mode off a drive that tripped"),
+    # "How do I mark my imported theory curve as computed?": only what run_python wrote is marked computed (Elena)
+    ("data.md", "What `run_python` worked out"): (
+        "mark an imported curve as theory or computed, not measured", "import a calculated or simulated curve"),
     ("data.md", "Signal / noise"): ("how is signal to noise defined", "what is the noise of a peak fit"),
     ("data.md", "Fits (`fit_run`)"): (
         "fit a graphene gate sweep for the mobility and what the graphene model needs",
@@ -546,7 +549,10 @@ class _Unit(NamedTuple):
     section: bool = False   # a small section whole (not a passage, or a list with its introduction)
 
 
-_END = re.compile(r"[.!?](?:\*\*|\*|\)|\"|”)?(?=\s+[A-Z`*(\"“\[]|\s*$)")
+# a sentence's end: never a title's or a Latin abbreviation's full stop ("Prof. Adeyemi" is one name; help said
+# "- Adeyemi, the lab's owner, changes it" as a line of its own: review of 0.3.64)
+_END = re.compile(r"(?<!\bProf)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bSt)(?<!\bvs)(?<!\bcf)(?<!\be\.g)(?<!\bi\.e)"
+                  r"[.!?](?:\*\*|\*|\)|\"|”)?(?=\s+[A-Z`*(\"“\[]|\s*$)")
 
 
 def _first_sentence(text: str) -> str:
@@ -865,7 +871,7 @@ def answer(question: str, limit: int = 4, kit: Optional[Iterable[str]] = None,
     if not found:
         return None
     top, lead, idf = found[0]
-    if _IMPORT.search(str(question or "")):   # an import question: the import section, whatever else its words find
+    if _imports(question):   # an import question: the import section, whatever else its words find
         lead = next((u for u in units if u.where == IMPORTS and not u.section), lead)   # (Ngozi, F113)
     got = _lead(parts, lead, idf)
     got["line"] = _line(got["text"], idf)
@@ -1129,14 +1135,16 @@ _SIGNAL = re.compile(r"\b(?:no|zero|flat|weak|lost|missing|tiny)\s+(?:signal|dat
                      r"\b(?:signal|reading|lock-?in)\b[^.?!]{0,40}\b(?:is|stays|reads?|shows?)\s+(?:zero|0|nothing|"
                      r"only noise|noise|flat)\b|\bonly (?:measures? |reads? )?noise\b|\bnothing above the noise\b",
                      re.I)
-SIGNAL = ["No signal: lab_status first. Is the excitation above 0 and the output on? A level marked (not applied) "
-          "never reaches the sample.",
-          "The lock-in's sensitivity and time constant are in lab_status too: a range far above the signal reads "
-          "only noise.",
+# what any instrument's no signal asks first: its drive (the excitation) and the output switch, in lab_status; a VNA's
+# -30 dBm is a drive below 0 (review of 0.3.64: "above 0" was a lock-in's word for every instrument)
+SIGNAL = ["No signal: lab_status first. Is the drive (the excitation) set and its output on (output, rf, emission)? "
+          "A level marked (not applied) never reaches the sample.",
           "measurement_chain says how the sample is wired: which reading is its signal and what excites it; a card "
           "warns when a plan reads it with the excitation at 0.",
           "health_check <instrument> says whether the instrument answers as it should (" + SHOWS["health_check"][0]
           + ")."]
+LOCKIN = ("The lock-in's sensitivity and time constant are in lab_status too: a range far above the signal reads only "
+          "noise.")
 # a question about the lab as it is now: lab_status has the answer, the documentation only how it works
 _NOW = re.compile(r"\b(right now|currently|at the moment|at present)\b", re.I)
 _IS_ON = re.compile(r"^\s*(is|are)\b[^?]*\b(on|off|running|locked|mounted|set)( now| yet)?\s*(\?|$)", re.I)
@@ -1144,10 +1152,37 @@ _IS_ON = re.compile(r"^\s*(is|are)\b[^?]*\b(on|off|running|locked|mounted|set)( 
 _HOW_TO = re.compile(r"\b(a way|any way|possible|how (do|does|can|could|would|should|to)|can (i|we|you|kelvin)|"
                      r"could (i|we|you|kelvin)|(ok|okay|safe|allowed) to)\b", re.I)
 NOW = "lab_status says how the lab is now: auto mode, Hands on the sample, alarms, what is on."
+# "Can a trainee change the lock-in amplitude without a card if it is inside the project envelope?": what goes ahead
+# without asking, the envelope's or auto mode's line, never the roles table's row of a card (review of 0.3.64: help said
+# "Trainee: no" for a change the gate let through with no card)
+_UNASKED = re.compile(r"(?=.*\b(?:envelope|trust|auto[ -]mode|auto)\b).*(?:\bwithout (?:a |an |any |me |my |the )?"
+                      r"(?:card|asking|approval|approving|confirm\w*|yes)|\bneeds? (?:a |an |any )?(?:card|approval)\b|"
+                      r"\bno card\b)", re.I | re.S)
+_GOES = re.compile(r"\bwithout asking\b|\bgoes ahead\b|\bback to asking\b", re.I)
+# a sentence a reply never opens with: one whose "it" or "this" is in the sentence before ("Once it is set, ...")
+_PRONOUN = re.compile(r"^\W*(?:it|its|it's|this|that|these|those|they|them|their|then|there|here|so|once it|both)\b",
+                      re.I)
 # "How do I bring in data files from another lab (CSV with dates, European decimal commas)?": the import section
 # (Ngozi, F113)
-_IMPORT = re.compile(r"\b(?:import|bring in|bring over|read in|load)\b[^.?!]{0,80}\b(?:files?|data|csv|tsv|xlsx|excel|"
-                     r"exports?|logs?)\b|\bdata from (?:another|other)\b|\bfiles? from (?:another|other)\b", re.I)
+_IMPORT = re.compile(r"\b(?:import(?:ed|ing|s)?|bring in|bring over|read in|load)\b[^.?!]{0,80}\b(?:files?|data|csv|"
+                     r"tsv|xlsx|excel|exports?|logs?)\b|\bdata from (?:another|other)\b|"
+                     r"\bfiles? from (?:another|other)\b", re.I)
+# ... but only of data from outside Kelvin: "load my run's data into my own Python with h5py" is a run of its own
+# (review of 0.3.64: both were told to import them)
+_OUTSIDE = re.compile(r"\b(?:another|other|different|third-party)\b|\bexport(?:s|ed)?\b|\b(?:csv|tsv|xlsx|excel|txt|"
+                      r"dat|origin|igor|labview|ppms|spreadsheet)\b|\bfiles?\b|\bimport(?:ed|ing|s)?\b", re.I)
+_OWN_RUN = re.compile(r"\brun'?s data\b|\bdata of (?:a|an|my|our|the|this|that) (?:kelvin )?run\b|"
+                      r"\bkelvin(?:'s)? runs?\b|\brun\.h5\b|\bh5py\b|\b(?:my|our|this|that) runs? (?:into|in|with)\b",
+                      re.I)
+
+
+def _imports(question: str) -> bool:
+    """A question of bringing data from outside Kelvin in (the import section), never of reading Kelvin's own runs."""
+    q = str(question or "")
+    return bool(_IMPORT.search(q) and _OUTSIDE.search(q) and not _OWN_RUN.search(q))
+
+
+
 IMPORTS = "data.md › Plans, data and reports › Your data › Data from other programs"
 IMPORT = ('In a chat say "import these files" (or attach them with the paperclip): import_data makes each a run you '
           'fit and plot like your own.')
@@ -1155,8 +1190,11 @@ IMPORT = ('In a chat say "import these files" (or attach them with the paperclip
 _WHERE = re.compile(r"\bwhere\b|\bwhich (?:button|menu|tab|pane|panel|page|setting)\b|\bclick\b", re.I)
 _HOW = re.compile(r"\bhow (?:do|can|could|should|would) (?:i|we|you)\b|\bhow to\b", re.I)
 # a sentence that says where in the portal: a path (Settings → Instruments) or a place's bold name with where it is
-_PATH = re.compile(r"→|\b(?:in|under|beside|on|from|at the (?:top|bottom|foot) of) the \*\*|\(in the \w+|"
-                   r"\bin the portal \(|\b(?:under the message box|next to the model picker)\b", re.I)
+# (an arrow between names: "[-5, 5] → [-150, 150]" is a limit widened, no place: review of 0.3.64)
+_PATH = re.compile(r"(?-i:(?:\*\*|\b[A-Z][\w…']*)\s*→\s*(?:\*\*|[A-Z]))|"
+                   r"\b(?:in|under|beside|on|from|at the (?:top|bottom|foot) of) the \*\*|\(in the \w+|"
+                   r"\bin the portal \(|\b(?:under the message box|next to the model picker|under the top bar|"
+                   r"in the notice row)\b", re.I)
 ROLES = "safety.md › Safety › The rules › Lab roles"
 # a question's words for a row of the roles table: an interlock or a watch is the lab config's, a yes is a request's
 ROW_WORDS = {"interlock": "config", "interlocks": "config", "watch": "config", "watches": "config", "guard": "config",
@@ -1164,7 +1202,8 @@ ROW_WORDS = {"interlock": "config", "interlocks": "config", "watch": "config", "
              "confirm": "request", "confirming": "request", "card": "request", "cards": "request", "widen": "limits",
              "raise": "limits",
              "narrow": "limits", "protect": "protection", "lift": "protection", "auto": "auto", "unlock": "unlock",
-             "terminal": "terminal", "role": "roles", "roles": "roles", "notification": "hears", "pin": ""}
+             "terminal": "terminal", "role": "roles", "roles": "roles", "notification": "hears", "pin": "",
+             "script": "request", "scripts": "request", "plan": "request", "plans": "request", "queue": "request"}
 # a question of who may: a modal beside who, a role or I ("Can I raise my device's gate limit above 9 V?"); "who set
 # it?" asks who did, which the record has, and "I need to measure up to 40 K" is what they want, not who may
 _MAY = re.compile(r"\b(?:who|students?|trainees?|operators?|owners?|postdocs?|phd)\b[^.?!]{0,30}?\b"
@@ -1205,12 +1244,42 @@ def _row_words(text: str, asked: bool = True) -> Set[str]:
     return {_stem(w) for w in words} - {_stem(w) for w in _ROW_STOP}
 
 
-def _roles_said(question: str) -> List[str]:
+# a row's words that alone pick no row: "change the lock-in amplitude without a card" is no question of the limits' row
+# or a request's (review of 0.3.64)
+_ROW_WEAK = {"change", "card", "run", "set", "turn", "make"}
+
+
+def _cells_said(what: str, names: Sequence[str], cells: Sequence[str]) -> str:
+    """A table's row in one line, each cell with its column's name, equal cells together: "Turn on auto mode —
+    Trainee: no; operator and owner: with the PIN." (a row without names: "What — a; b")."""
+    groups: List[Tuple[List[str], str]] = []
+    for name, cell in zip(list(names) + [""] * len(cells), cells):
+        if groups and groups[-1][1] == cell and name:
+            groups[-1][0].append(name.lower())
+        else:
+            groups.append(([name.lower()] if name else [], cell))
+    said = "; ".join(("%s: %s" % (", ".join(g[:-1]) + " and " + g[-1] if len(g) > 1 else g[0], cell)) if g else cell
+                     for g, cell in groups if cell)
+    said = said[:1].upper() + said[1:]
+    return "%s — %s" % (what[:1].upper() + what[1:], said) if said else what
+
+
+def _lab_state(here: str) -> str:
+    """The lab's state of who may (LabRuntime.who_here's words): "nopin", "noroles", or "roles" (the table as written,
+    also where nothing says otherwise)."""
+    if re.search(r"\bno lab owner's PIN is set\b", str(here or "")):
+        return "nopin"
+    return "noroles" if re.search(r"\bthere are no roles\b", str(here or "")) else "roles"
+
+
+def _roles_said(question: str, here: str = "") -> List[str]:
     """For a question of who may, or of what a trainee may: the roles table's rows it asks about, a line each, as the
-    table says them ("Turn on auto mode — trainee: no; operator and owner: with the PIN."). The table is the one
+    table says them ("Turn on auto mode — Trainee: no; operator and owner: with the PIN."). The table is the one
     Kelvin goes by (accounts.MAY); a trainee who learnt the PIN still can't widen the lab, which the PIN rule alone
-    never said (Prof. Adeyemi, F304)."""
-    q = str(question or "")
+    never said (Prof. Adeyemi, F304). here (LabRuntime.who_here, _lab_state): without roles whoever has the PIN is
+    the owner, so a row says the owner's cell alone; with no PIN set a row the PIN guards holds for no one, and here,
+    the lab as it is, is said instead ("anyone at this computer widens limits"; review of 0.3.64)."""
+    q, state = str(question or ""), _lab_state(here)
     if not _MAY.search(q):
         return []
     rows = _role_rows()
@@ -1221,51 +1290,107 @@ def _roles_said(question: str) -> List[str]:
     asking = [(said[k - 1] + " " + s if k and re.search(r"\b(?:it|that|this|them)\W*$", s, re.I) else s)
               for k, s in enumerate(said) if _MAY.search(s)]
     parts = [p for s in asking for p in re.split(r",?\s+(?:or|and)\s+", s)]   # each thing asked, its row:
+    weak = {_stem(w) for w in _ROW_WEAK}
     for part in sorted(parts, key=lambda p: not _MAY.search(p)):   # what is asked of whom first
         asked = _row_words(part)
-        scored = sorted(((len(asked & _row_words(what, False)), -k) for k, (what, _) in enumerate(rows)),
-                        reverse=True)
-        if scored and scored[0][0] and -scored[0][1] not in picked:
-            picked.append(-scored[0][1])
-    out = []
-    for what, cells in [rows[k] for k in picked[:2]]:
-        names = ("trainee", "operator", "owner")
-        groups: List[Tuple[List[str], str]] = []
-        for name, cell in zip(names, cells):
-            if groups and groups[-1][1] == cell:
-                groups[-1][0].append(name)
-            else:
-                groups.append(([name], cell))
-        said = "; ".join("%s: %s" % (" and ".join(g), cell) for g, cell in groups)
-        out.append("%s — %s." % (what[0].upper() + what[1:], said[0].upper() + said[1:]))
+        scored = sorted(((len((asked & _row_words(what, False)) - weak), len(asked & _row_words(what, False)), -k)
+                         for k, (what, _) in enumerate(rows)), reverse=True)
+        if scored and scored[0][0] and -scored[0][2] not in picked:
+            picked.append(-scored[0][2])
+    chosen = [rows[k] for k in picked[:2]]
+    if state == "nopin" and any("PIN" in cells[2] for _, cells in chosen):
+        return [here]
+    if state != "roles":   # no roles: everyone is as the owner is, with the PIN for what it guards
+        return ["%s." % _cells_said(what, (), cells[2:]) for what, cells in chosen]
+    return ["%s." % _cells_said(what, ("Trainee", "operator", "owner"), cells) for what, cells in chosen]
+
+
+# a task's place, as refusals say it (accounts.WHERE), by the words of the task: what a button there is called
+_WHERE_OF = (("unlock", r"\bunlock"), ("roles", r"\b(?:roles?|operators?|trainees?)\b"),
+             ("auto", r"\bauto[ -]?mode\b"), ("protect", r"\bprotect|\bprotection\b|\bdevice'?s?\b"),
+             ("config", r"\b(?:interlocks?|watch(?:es)?|guards?|lab config|rates?)\b"),
+             ("widen", r"\blimits?\b"))
+_WHERE_MARK = {"widen": "Limits…", "protect": "Protect this device…|Change…", "config": "Set up…",
+               "auto": "approval mode|Auto for low risk", "unlock": "Unlock…", "roles": "Lab roles"}
+
+
+def _where_key(text: str) -> str:
+    """The accounts.WHERE key of a task in words ("raise the laser power limit": widen), "" for none."""
+    return next((k for k, pat in _WHERE_OF if re.search(pat, str(text or ""), re.I)), "")
+
+
+def _where_said(key: str) -> str:
+    """accounts.WHERE[key] as a reply's line: "In the portal: Limits… in Lab → Set up…."."""
+    from .accounts import WHERE
+    said = re.sub(r"^(?:with|in) ", "", WHERE[key]) if key in WHERE else ""
+    return ("In the portal: %s" % said) + ("" if said.endswith(("…", ".")) else ".") if said else ""
+
+
+def _row_where(row: str, question: str) -> str:
+    """The WHERE key of what a row of the roles table is done, by the question's words for the "Change limits" row:
+    "Who can change the interlock and how?" said who may and never where (Tomás, F331). "" for a row with no place."""
+    return ("auto" if row.startswith("Turn on auto mode") else "unlock" if row.startswith("Unlock") else
+            "roles" if row.startswith("Change the roles") else "" if not row.startswith("Change limits") else
+            (_where_key(re.sub(r"\b(?:roles?|operators?|trainees?|unlock\w*|auto[ -]?mode)\b", "", question))
+             or "config"))
+
+
+# an italic example inside a sentence ("*approved by Cy (portal) with Ben (operator) at 14:02:11*"): a sentence never
+# ends inside one, so no line of a reply is half an example naming the docs' people as this lab's
+_ITALIC = re.compile(r"(?<![*\w])\*(?!\*)[^*\n]+?(?<!\*)\*(?![*\w])")
+
+
+def _table_said(rows: List[str]) -> List[str]:
+    """A markdown table's rows, a line each with its columns' names (_cells_said); its header row and a row said
+    before left out."""
+    # a row's cells: split at each | outside `code` ("Cells are split at tabs, commas, `|` or spaces")
+    cells = [[c.strip() for c in re.split(r"(?<!\\)\|(?=(?:[^`]*`[^`]*`)*[^`]*$)", r.strip().strip("|"))] for r in rows]
+    cells = [c for c in cells if c and any(x.strip() for x in c)]
+    names: Sequence[str] = ()
+    if len(cells) >= 2 and all(set(x) <= set("-: ") for x in cells[1]):   # a header, then its rule
+        names, cells = [n.replace("**", "") for n in cells[0][1:]], cells[2:]
+    out: List[str] = []
+    for c in cells:
+        if all(set(x) <= set("-: ") for x in c) or not c[0]:
+            continue
+        # a cell of several sentences, a line each ("Tables: CSV — decimal commas ..."); a table of two columns needs
+        # no column's name
+        line = _cells_said(c[0], names if len(c) > 2 else (), c[1:]) if len(c) > 1 else c[0]
+        what, _, rest = line.partition(" — ")
+        for said in ([what + " — " + x for x in _sentences(rest)] or [line]) if len(c) == 2 else [line]:
+            if said not in out:
+                out.append(said)
     return out
 
 
 def _sentences(text: str) -> List[str]:
-    """A passage's statements, in order: each list item's and paragraph's sentences, each table row as its cells
-    ("What — Read as"), code left out."""
+    """A passage's statements, in order: each list item's and paragraph's sentences, each table row as one line with
+    its columns' names ("What — Trainee: no; operator and owner: with the PIN"), code left out."""
     prose = re.sub(r"```.*?```", " ", str(text), flags=re.S)
     out: List[str] = []
-    for block in re.split(r"\n\s*\n|\n(?=\s*(?:- |\d+\. |\|))", prose):
-        block = block.strip()
-        if not block or re.match(r"^\|?[\s|:-]+\|?$", block):
-            continue
-        if block.startswith("|"):
-            cells = [c.strip() for c in block.strip("|").split("|") if c.strip()]
-            if cells and not set("".join(cells)) <= set("-: "):
-                rest = [s for c in cells[1:] for s in _sentences(c)] or [""]
-                out += [(cells[0] + " — " + s).rstrip(" —") for s in rest]
-            continue
-        body = re.sub(r"^\s*(?:- |\d+\. )", "", block).replace("\n", " ")
-        start = 0
-        for m in list(_END.finditer(body)) + [None]:
-            end = m.end() if m else len(body)
-            said = body[start:end].strip()
-            start = end
-            if len(said) >= 3:
-                out.append(said)
-            if m is None:
-                break
+    for block in re.split(r"\n\s*\n|\n(?=\s*(?:- |\d+\. ))", prose):
+        runs: List[Tuple[bool, List[str]]] = []
+        for line in block.strip().splitlines():   # a table, and the prose around it, each on its own
+            table = line.strip().startswith("|")
+            if runs and runs[-1][0] == table:
+                runs[-1][1].append(line)
+            else:
+                runs.append((table, [line]))
+        for table, got in runs:
+            if table:
+                out += [s for s in _table_said(got) if s not in out]
+                continue
+            body = re.sub(r"^\s*(?:- |\d+\. )", "", "\n".join(got).strip()).replace("\n", " ")
+            inside = [m.span() for m in _ITALIC.finditer(body)]
+            start = 0
+            for m in [m for m in _END.finditer(body) if not any(a < m.start() < b - 1 for a, b in inside)] + [None]:
+                end = m.end() if m else len(body)
+                said = body[start:end].strip()
+                start = end
+                if len(said) >= 3:
+                    out.append(said)
+                if m is None:
+                    break
     return out
 
 
@@ -1280,10 +1405,20 @@ def _bearing(sentence: str, idf: Dict[str, float]) -> float:
     return sum(weight for w, weight in idf.items() if any(t == w or len(w) >= 5 and t.startswith(w) for t in words))
 
 
+# a sentence of who may, never a place, though it names one in passing ("**Who may widen the lab:** until a lab
+# owner's PIN is set (Settings → **Instruments**), anyone ..." was "where do I unlock Hands on the sample": review of
+# 0.3.64)
+_WHO_LEAD = re.compile(r"^\W*(?:who\b|whoever\b|until a\b|anyone\b|only an?\b|what a trainee\b)", re.I)
+
+
+def _is_place(sentence: str) -> bool:
+    return bool(_PATH.search(sentence)) and not _WHO_LEAD.search(sentence)
+
+
 def _paths() -> List[Tuple[str, str]]:
-    """Every sentence of the documentation and the map that says where in the portal (_PATH), with its where."""
+    """Every sentence of the documentation and the map that says where in the portal (_is_place), with its where."""
     if "paths" not in _READ:
-        _READ["paths"] = [(s, p.where) for p in _parsed() for s in _sentences(p.text) if _PATH.search(s)]
+        _READ["paths"] = [(s, p.where) for p in _parsed() for s in _sentences(p.text) if _is_place(s)]
     return list(_READ["paths"])
 
 
@@ -1291,6 +1426,12 @@ def _paths() -> List[Tuple[str, str]]:
 # (its details, a setpoint above 25 K, are what the place is for, not where it is)
 _TASK = re.compile(r"\b(?:where|how) (?:do|can|could|should|would) (?:i|we|you) (.+?)"
                    r"(?:\s+(?:so|so that|to make|for|because|when|if|while|without)\b|[,?;:]|$)", re.I)
+
+
+def _task(question: str) -> str:
+    """What a question of where or how asks to do (_TASK), "" for none."""
+    m = _TASK.search(str(question or ""))
+    return m.group(1) if m else ""
 
 
 def _place(question: str, idf: Dict[str, float], text: str = "", share: float = 0.2, title: str = "") -> str:
@@ -1305,7 +1446,8 @@ def _place(question: str, idf: Dict[str, float], text: str = "", share: float = 
         return ""   # "how do I set it up": no task to find a place for anywhere
     task = set() if vague else set(_weights(m.group(1)))
     idf = {w: v for w, v in idf.items() if w in task} or idf
-    pool = [(s, "") for s in _sentences(text) if _PATH.search(s) or title and "**" in s] if text else _paths()
+    pool = [(s, "") for s in _sentences(text) if _is_place(s) or title and "**" in s and not _WHO_LEAD.search(s)] \
+        if text else _paths()
     best, said = 0.0, ""
     for s, where in pool:   # a long sentence names more words for being long: counted for less
         got = (_bearing(s, idf) + 0.5 * _bearing(where, idf)) / (1 + len(s) / 600)
@@ -1341,6 +1483,20 @@ def _rules_of(question: str, instruments: Iterable[str]) -> List[str]:
                                         "it" if len(named) == 1 else "them")]
 
 
+def _unasked(text: str, idf: Dict[str, float]) -> str:
+    """The line that says what goes ahead without asking (the envelope's, auto mode's), in text if it has one, else in
+    the documentation, by its bearing on the question."""
+    def goes(said: List[str]) -> List[str]:   # a line whose "them" is the sentence before's, with it
+        return [(said[k - 1] + " " + s if k and re.search(r"\binside (?:them|it)\b", s) else s)
+                for k, s in enumerate(said) if _GOES.search(s)]
+    pool = goes(_sentences(text))
+    if not pool:
+        if "goes" not in _READ:
+            _READ["goes"] = [s for p in _parsed() for s in goes(_sentences(p.text))]
+        pool = list(_READ["goes"])
+    return max(pool, key=lambda s: (_bearing(s, idf) / (1 + len(s) / 300), -len(s)), default="")
+
+
 def reply(question: str, limit: int = 4, instruments: Iterable[str] = (), kit: Optional[Iterable[str]] = None,
           here: str = "") -> Dict[str, Any]:
     """kelvin_help's answer in its parts, decided in one place: first, the one line a person acts on (a tool, a place in
@@ -1354,32 +1510,49 @@ def reply(question: str, limit: int = 4, instruments: Iterable[str] = (), kit: O
         return {}
     found = _found(q, lab, False)
     idf = found[0][2] if found else {w: 1.0 for w in _weights(q)}
-    forced = got["where"] == IMPORTS and _IMPORT.search(q)
+    forced = got["where"] == IMPORTS and _imports(q)
     notes: List[str] = []
-    roles = _roles_said(q)
+    unasked = bool(_UNASKED.search(q))
+    roles = [] if unasked else _roles_said(q, here)
     where = bool(_WHERE.search(q)) and not _about_now(q)
     how = bool(_HOW.search(q))
     # where in the portal: anywhere for a question of where, else in the passage that answers or, said plainly, anywhere
     mapped = got["title"] if got["where"].startswith("the portal's map") else ""   # a place's own point first
     place = (_place(q, idf, got["text"], 0.45, mapped) or _place(q, idf)) if where else (
         _place(q, idf, got["text"]) or _place(q, idf, share=0.45)) if how else ""
-    if place and (where or how):   # the place first, who may after it
+    if forced:   # an import question, whatever its words of where, of no data or of who
+        first = IMPORT
+    elif (where or how) and roles and (lambda k: k and not (place and re.search(_WHERE_MARK[k], place)))(
+            next((k for k in (_row_where(r, q) for r in roles) if k), "")):
+        # how to do what a row says, and who may: the row's own place (as refusals say it) first, the rows after it;
+        # "How do I raise the device's limit, and who has to approve it?" got the history's line (Ravi, F134)
+        first = _where_said(next(k for k in (_row_where(r, q) for r in roles) if k))
+        notes = roles[:2]
+    elif place and (where or how):   # the place first, who may after it
         first, notes = "In the portal: " + re.sub(r"^\s*(?:- |\d+\. )", "", place), roles[:2]
     elif _SAMPLE_NOW.search(q) or re.search(r"\bhow do i know\b[^?]*\b(?:protected|safe|okay|ok)\b", q, re.I):
         first, notes = SAMPLE[0], SAMPLE[1:]
-    elif _SIGNAL.search(q):
-        first, notes = SIGNAL[0], SIGNAL[1:]
-    elif roles:
+    elif _SIGNAL.search(q):   # the lock-in's own line only for a lock-in
+        first, notes = SIGNAL[0], ([LOCKIN] if re.search(r"\block-?in\b", q, re.I) else []) + SIGNAL[1:]
+    elif unasked and not _about_now(q):
+        first = _unasked(got["text"], idf)
+    elif roles:   # who may, then where it is done (a question of how or where), then this lab's people
         first, notes = roles[0], roles[1:]
+        if re.search(r"\b(?:how|where)\b", q, re.I):
+            notes += [_where_said(k) for k in dict.fromkeys(_row_where(r, q) for r in roles if r != here) if k][:1]
     elif _about_now(q):
         first = NOW
-    elif forced:
-        first = IMPORT
-    else:   # the passage's line that bears most on the question: never an example quoted for the chat
-        said = [s for s in _sentences(got["text"]) if not s.startswith(('"', "“", "*"))]
-        best = max(said, key=lambda s: _bearing(s, idf), default="")
+    elif (where or how) and _where_key(_task(q)) not in ("", "config") and \
+            not re.match(r"(?:know|tell|check|see|find out)\b", _task(q)):   # (a watch has Lab → Watches too)
+        first = _where_said(_where_key(_task(q)))   # no passage says where to do it: the task's place (accounts.WHERE)
+    else:   # the passage's line that bears most on the question: never an example quoted for the chat, nor a line
+        # whose "it" is in the line before; of "how do I mark it as computed", the line that says its task (Elena)
+        said = [s for s in _sentences(got["text"]) if not s.startswith(('"', "“", "*")) and not _PRONOUN.match(s)]
+        task = {w: v for w, v in idf.items() if w in set(_weights(_task(q)))}
+        best = max(said, key=lambda s: (_bearing(s, task), _bearing(s, idf)), default="")
         first = best if best and _bearing(best, idf) > 0 else (_sentences(got["text"]) or [got["title"]])[0]
-    notes += ([here] if here and "who" in _kinds(q) else []) + _rules_of(q, instruments)
+    who = roles or "who" in _kinds(q)   # this lab's people beside who may, once
+    notes += ([here] if here and who and here != first and here not in notes else []) + _rules_of(q, instruments)
     # the other half of a two-part question, by its line that bears most on it (none beside a checklist)
     also = [a for a in got.get("also") or [] if a["ref"] != got["ref"]][:0 if first in (SAMPLE[0], SIGNAL[0]) else 1]
     room = max(1, REPLY_LINES - len(notes) - len(also))

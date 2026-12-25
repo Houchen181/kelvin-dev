@@ -1,4 +1,5 @@
 Change limits, the lab config, a card's limits or review; roll them back; lift or change a device's protection — Trainee: no; operator and owner: with the PIN.
+- In the portal: Lab → Set up… (the lab config).
 - describe_instrument (each of tc, laser) has this lab's own rules for them: limits, guards, interlocks, the lab watches on them and its auto range.
 [safety.md › Safety › Watches and notifications] What a lab watch stops
 - [safety.md › Safety › The rules › Lab roles] — A lab with an owner's PIN can give people roles: owner, operator and trainee (Settings →…

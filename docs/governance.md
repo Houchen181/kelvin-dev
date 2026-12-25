@@ -23,7 +23,7 @@ Give roles in **Lab roles**, under the PIN. Anyone without a role is a trainee. 
 
 ## Envelopes
 
-An envelope is a file of ranges for a project (`lockin.amplitude: [0, 0.1]`). A change inside it goes ahead without a card, on instruments the lab config marks `trust: envelope`. You decide which instruments trust one; their limits still hold. A card says "inside the project envelope" when one let a change through. Details: [The project envelope](safety.md#the-project-envelope).
+An envelope is a file of ranges for a project (`lockin.amplitude: [0, 0.1]`). A change inside an envelope goes ahead without a card, on instruments the lab config marks `trust: envelope`. You decide which instruments trust one; their limits still hold. A card says "inside the project envelope" when one let a change through. Details: [The project envelope](safety.md#the-project-envelope).
 
 ## Auto mode
 
@@ -31,7 +31,7 @@ An envelope is a file of ranges for a project (`lockin.amplitude: [0, 0.1]`). A 
 
 ## Delegation
 
-- **Make an operator** before students work alone: an operator confirms a trainee's yes at the card. With no operator, every trainee's yes waits for you, and `lab_status` says so.
+- **Make an operator** (Settings → **Instruments** → **Lab roles**) before students work alone: an operator confirms a trainee's yes at the card. With no operator, every trainee's yes waits for you, and `lab_status` says so.
 - **A queue for the night:** an operator who approves it at the card before leaving covers its plans and scripts for that run.
 - **Kelvin's AI never approves**, unlocks, widens or changes a protection, the mode or the roles.
 

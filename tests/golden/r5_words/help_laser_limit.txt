@@ -1,4 +1,5 @@
-Change limits, the lab config, a card's limits or review; roll them back; lift or change a device's protection — Trainee: no; operator and owner: with the PIN.
+In the portal: Limits… in Lab → Set up…
+- Change limits, the lab config, a card's limits or review; roll them back; lift or change a device's protection — Trainee: no; operator and owner: with the PIN.
 - describe_instrument laser has this lab's own rules for laser: limits, guards, interlocks, the lab watches on it and its auto range.
 [safety.md › Safety › The rules › The lab owner's PIN]
 - [governance.md › For the PI: who may do what] — One page for the lab's owner.
