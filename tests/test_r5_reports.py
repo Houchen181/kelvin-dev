@@ -519,7 +519,9 @@ def test_every_slide_and_run_page_states_the_conditions_held_and_carries_the_cav
     run = ran(rt, MR8)
     gate = ran(rt, GOOD)
     res = R.of_run(rt._run_dir(run), rt.lab)
-    assert "smu.V 1.5 V" in res.held and any("setpoint 8 K" in h for h in res.held), res.held
+    # held at its read-back's mean where the heater held it there (0.3.64, records IV: never the set point alone)
+    assert "smu.V 1.5 V" in res.held and any(re.match(r"tc\.T_sample held at (7\.9\d*|8(\.0+)?) K$", h)
+                                             for h in res.held), res.held
     assert res.caveats and "had not settled" in res.caveats[0], res.caveats
     rt.write_scan_report(run, "both")
     outputs = {"scan.pdf": pdf_text(rt._run_dir(run) / "report.pdf"),
