@@ -497,7 +497,8 @@ def test_a_runs_card_says_a_field_still_coming_down_outside_the_run(tmp_path):
     note = "Meanwhile, outside this run: magnet.B is still on its way to 0 T, its safe value (magnet.B_actual "
     assert "note: " + note in rt.validate(DIRAC)
     assert rt.run(DIRAC).startswith("declined")
-    assert any(i.startswith(note) for i in rt.gate.approver.requests[1].items), rt.gate.approver.requests[1]
+    card = rt.gate.approver.requests[1]   # shown, or in its details (brief_card: at most 5 lines shown)
+    assert any(i.startswith(note) for i in card.items + card.details), card
 
 
 def test_a_set_point_that_got_there_is_not_said(tmp_path):

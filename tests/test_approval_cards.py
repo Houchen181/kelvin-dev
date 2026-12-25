@@ -92,7 +92,8 @@ def test_an_instrument_ramp_shows_the_rate_read_from_the_instrument(lab, make_en
     assert approver.requests[1].title.endswith("~20.0 min")
     r = gate.set("magnet", "B", 1)                          # a person's own change: the same rate, read now
     assert r.action == "declined"
-    assert "magnet.B 0 T → 1 T; at 0.25 T/min (magnet.rate, read now), ~4.0 min" in card(approver, 2), card(approver, 2)
+    assert "magnet.B 0 T → 1 T: under an interlock; at 0.25 T/min (magnet.rate, read now), ~4.0 min" in \
+        card(approver, 2), card(approver, 2)   # its risk after its move (brief_card)
 
 
 def test_an_output_on_card_says_what_it_applies_and_how_the_instrument_is_set(lab, make_gate):

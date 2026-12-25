@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 
-from ..gate import ApprovalRequest, Approver
+from ..gate import ApprovalRequest, Approver, brief_card
 
 UI_HTML = (Path(__file__).parent / "ui.html").read_bytes()
 MAX_BODY = 16 * 1024
@@ -262,6 +262,7 @@ class WebApprover(Approver):
         except Exception:
             notes = []   # a note never stands in the way of the card
         request.items.extend(n for n in notes if n not in request.items)
+        brief_card(request)   # still short with its notes: what doesn't fit moves to its details
 
     def approve(self, request: ApprovalRequest) -> bool:
         self._annotate(request)
@@ -282,7 +283,8 @@ class WebApprover(Approver):
             self._seq += 1
             now = time.time()
             entry = {"id": "r%d-%s" % (self._seq, self._run), "title": request.title, "items": list(request.items),
-                     "created": now, "expires": now + self.timeout, "answer": None, "by": None,
+                     "details": list(getattr(request, "details", None) or []), "created": now,
+                     "expires": now + self.timeout, "answer": None, "by": None,
                      "thread": threading.get_ident(), "where": where, "lessons": lessons,
                      "figures": list(getattr(request, "figures", None) or []),   # a generator's timing, drawn
                      "fixes": list(getattr(request, "fixes", None) or []),   # what a person can fix from it
@@ -294,7 +296,8 @@ class WebApprover(Approver):
                 return False
             self._pending[entry["id"]] = entry
             self._cv.notify_all()
-        public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "seconds_left": int(self.timeout),
+        public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "details": entry["details"],
+                  "seconds_left": int(self.timeout),
                   "where": where, "lessons": lessons, "figures": entry["figures"], "fixes": _fix_labels(entry)}
         if unshared:
             public["unshared"] = True
@@ -360,10 +363,12 @@ class WebApprover(Approver):
             self._seq += 1
             now = time.time()
             entry = {"id": "a%d-%s" % (self._seq, self._run), "title": request.title, "items": list(request.items),
-                     "created": now, "decided": now, "answer": True, "by": "auto mode", "reasons": list(reasons),
+                     "details": list(getattr(request, "details", None) or []), "created": now, "decided": now,
+                     "answer": True, "by": "auto mode", "reasons": list(reasons),
                      "unshared": unshared}
             self._history.appendleft(entry)
-        public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "auto": True,
+        public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "details": entry["details"],
+                  "auto": True,
                   "reasons": entry["reasons"], "figures": list(getattr(request, "figures", None) or [])}
         if unshared:
             public["unshared"] = True
@@ -460,7 +465,7 @@ class WebApprover(Approver):
     def pending_list(self) -> List[Dict[str, Any]]:
         with self._cv:
             now = time.time()
-            return [dict({"id": e["id"], "title": e["title"], "items": e["items"],
+            return [dict({"id": e["id"], "title": e["title"], "items": e["items"], "details": e.get("details") or [],
                           "seconds_left": max(0, int(e["expires"] - now)), "where": e.get("where"),
                           "escalated": bool(e.get("escalated")), "lessons": e.get("lessons") or [],
                           "figures": e.get("figures") or [], "fixes": _fix_labels(e)},
@@ -471,7 +476,7 @@ class WebApprover(Approver):
         """The latest answered requests, newest first: by id, so a page closes the card it still shows of one answered
         elsewhere (a phone, another window) with its answer."""
         with self._cv:
-            return [dict({"id": e["id"], "title": e["title"], "items": e["items"],
+            return [dict({"id": e["id"], "title": e["title"], "items": e["items"], "details": e.get("details") or [],
                           "answer": "approved" if e["answer"] else "declined",
                           "by": who_text(e["who"]) if e.get("who") else e["by"], "where": e.get("where"),
                           "at": time.strftime("%H:%M:%S", time.localtime(e["decided"]))},

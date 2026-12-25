@@ -2895,6 +2895,9 @@
     return (items || []).map((i) => h("li", {}, String(i).includes("\n") ? h("pre", { class: "approval-code" }, i)
       : peopleText(i, seen)));
   };
+  // what a card says below its short part (gate.brief_card): every fact kept, shown collapsed until opened
+  const approvalDetails = (details, seen) => (details && details.length ? h("details", { class: "approval-details" },
+    h("summary", { class: "muted small" }, "More (" + details.length + ")"), h("ul", {}, ...approvalItems(details, seen))) : null);
   const approvalTitle = (title, seen) => peopleText(title, seen);   // "while magnet.B ramps": a key in full, first
   // a request's pictures (a pulse generator's timing): an SVG shown as an image, which can't run anything; its lines
   // above say the same numbers
@@ -2906,7 +2909,7 @@
     const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("check"), text);
     const el = h("div", { class: "approval done auto", role: "group", "aria-label": ev.title }, title, list,
-      ...approvalFigures(ev.figures),
+      approvalDetails(ev.details, seen), ...approvalFigures(ev.figures),
       h("div", { class: "approval-actions" }, h("span", { class: "verdict auto" }, cardSay("Auto-approved")),
         h("span", { class: "muted small" }, (ev.reasons || []).join("; "))));
     foldable(el, title);
@@ -3014,6 +3017,7 @@
     // (runtime.sop_card, confirm_ask): the TA confirming a student's yes wasn't told the SOP changed (Dr. Larsen, F076)
     const marks = [ev.changed, ev.asked].filter(Boolean).map((t) => h("p", { class: "approval-changed" }, h("b", {}, t)));
     const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, ...marks, list,
+      approvalDetails(ev.details, seen),
       ...approvalFigures(ev.figures), lessonsOf(ev), fixRow, actions);
     localizeCard(ev, { title: text, list, where });
     // when it declines itself, by the clock: its seconds left as the server said them, from when the card was drawn.

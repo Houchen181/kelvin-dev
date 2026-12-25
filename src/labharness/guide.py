@@ -1611,8 +1611,22 @@ def _about_now(question: str) -> bool:
     return bool(_NOW.search(question) or _IS_ON.search(question) and not _HOW_TO.search(question))
 
 
+# a question of the envelope in force, or of a change that went ahead with no card (Dr. Larsen, F011)
+_ENVELOPE_Q = re.compile(r"\benvelope\b|without (?:a |any )?(?:card|asking|approval)|\bno card\b", re.I)
+ENVELOPE_CHANGE = ("the owner changes it: an instrument leaves it with trust: ask in Lab → Set up… (the owner's PIN); "
+                   "its ranges and not_for_trainees are in the envelope file the server was started with")
+
+
+def envelope_line(envelope: str) -> str:
+    """The envelope in force, for a question of it: what it lets through and who set it, and how the owner changes
+    it; or that none is active."""
+    if not envelope:
+        return "No project envelope is active: every drive change away from safe asks a person (or auto mode)."
+    return "Active now: %s. %s%s." % (envelope, ENVELOPE_CHANGE[0].upper(), ENVELOPE_CHANGE[1:])
+
+
 def search(question: str, limit: int = 4, instruments: Iterable[str] = (),
-           kit: Optional[Iterable[str]] = None, here: str = "") -> str:
+           kit: Optional[Iterable[str]] = None, here: str = "", envelope: Optional[str] = None) -> str:
     """kelvin_help: the one line a person acts on, a few lines of the passage that answers, and where the whole is
     (reply); a pointer's line asked back gives that passage whole. instruments: the lab's names, so a question that
     names one is pointed to its own rules (describe_instrument); kit: what they are (kit()). here: who is who in this
@@ -1625,6 +1639,9 @@ def search(question: str, limit: int = 4, instruments: Iterable[str] = (),
     back = whole(question)
     if back is not None:
         return _said(back)
+    if envelope is not None and _ENVELOPE_Q.search(str(question)):   # the one in force first (envelope: the gate's)
+        rest = search(question, limit, instruments, kit, here)
+        return envelope_line(envelope) + "\n\n" + rest
     got = reply(question, limit, instruments, kit, here)
     if not got:
         now = [NOW] if _about_now(str(question)) else []
