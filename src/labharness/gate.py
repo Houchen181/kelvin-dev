@@ -1648,7 +1648,7 @@ class SafetyGate:
             room = (edge - near) if op in ("<", "<=") else (near - edge)
             margin = max(INTERLOCK_MARGIN * abs(edge), slack)
             heat = self._heat_on(lock.require.key, inst.name)
-            if heat:   # another heat source on the same reading: overshoot is likelier (Sam, F006, F022: 45 mW of laser)
+            if heat:   # another heat source on the same reading: overshoot likelier (Sam F006, F022: 45 mW of laser)
                 margin *= 2
             if room <= margin:
                 rspec = self.lab.resolve(lock.require.key)[1]
