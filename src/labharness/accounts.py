@@ -618,6 +618,9 @@ class LabRoles:
             data = self._data()
             data.update(roles=out, accounts=ids, on=bool(out), changed=time.strftime("%Y-%m-%dT%H:%M:%S"),
                         by=signed_in or None)
+            if not out:   # roles off: what the owner handed on goes too, never back on its own with the roles
+                data.pop("delegated", None)
+                data.pop("sops", None)
             self._write(data)
         return out
 

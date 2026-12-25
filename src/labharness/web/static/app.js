@@ -131,7 +131,9 @@
         }
         if (res.status === 403 && data && data.approver && opts.body) {   // a trainee's yes: an operator confirms it
           const given = await askApprover(msg, data.approvers || [], data.pin_set, data.owner, data.changed, data.request);
-          if (given) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, given) }));
+          // asked the owner instead: what the ask did is said, never the refusal it answered (round 7)
+          if (given && given.asked) msg = given.asked;
+          else if (given) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, given) }));
         }
         const err = new Error(msg);
         err.data = data;
@@ -202,7 +204,7 @@
   // With the lab's roles (accounts.py LabRoles), a trainee's yes on a request needs an operator or the owner to
   // confirm it here: their name and their account's password, or the owner's PIN. {approver} or {pin}; "" cancels.
   // changed: what the trainee changed of a procedure's step, said first (Dr. Larsen, F076); request: the card, whose
-  // Ask <owner> to confirm leaves it waiting for them to approve from their own signed-in portal, no PIN typed here
+  // Ask <owner> to confirm tells them and leaves it waiting for their name and password here: {asked: what it did}
   function askApprover(why, names, pinSet, owner, changed, request) {
     return new Promise((resolve) => {
       const who = h("select", { "aria-label": "Who confirms" },
@@ -229,7 +231,7 @@
       });
       if (confirm) confirm.addEventListener("click", async () => {   // the card waits for them; this dialog goes
         confirm.disabled = true;
-        try { const r = await api("/api/approvals/" + encodeURIComponent(request) + "/ask", { body: {} }); toast(sentence(r.message) + "."); done(""); }
+        try { const r = await api("/api/approvals/" + encodeURIComponent(request) + "/ask", { body: {} }); done({ asked: sentence(r.message) + "." }); }
         catch (e) { toast(e.message); confirm.disabled = false; }
       });
       cancel.addEventListener("click", () => done(""));
@@ -7495,7 +7497,12 @@
     const name = ED.parts.name || "this scan", save = !$("ed-save").disabled;
     const said = await Kelvin.askYes("Save your changes to " + name + "?",
       save ? { ok: "Save", alt: "Discard", altDanger: true, cancel: "Keep editing" } : { ok: "Discard", cancel: "Keep editing", danger: true });
-    if (said === "alt" || (said === true && !save)) return true;
+    if (said === "alt" || (said === true && !save)) {   // Discard: its changes go, never asked about again (Jordan, F039)
+      ED.parts = JSON.parse(ED.base);
+      ED.vars = new WeakSet();
+      renderEditor();
+      return true;
+    }
     if (said !== true) return false;
     await edSave(false);
     return !edDirty();   // a refusal keeps it open, said under it
@@ -7561,7 +7568,8 @@
     const [a, b] = q.nums;
     if (loop.log) return a > 0 && b > 0 ? "×" + Number(Math.pow(b / a, 1 / (loop.points - 1)).toPrecision(4)) : null;
     const step = Number((Math.abs(b - a) / (loop.points - 1)).toPrecision(6));
-    return q.unit ? step + " " + q.unit : step;
+    const unit = /^dB\S/.test(q.unit) ? "dB" : q.unit;   // two levels in dBm are apart in dB
+    return unit ? step + " " + unit : step;
   };
   function loopCount(loop) {   // points along a loop, there and back counted; a ramp's: the check's estimate
     let n = null;

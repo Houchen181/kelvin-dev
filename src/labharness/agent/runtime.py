@@ -450,8 +450,8 @@ EVENT_WORDS: Dict[str, Callable[[Dict[str, Any]], str]] = {
         e.get("run"), "; ".join(str(w) for w in e.get("what") or []) or "?"),
     "account_removed": lambda e: "took the account %s off this computer" % (e.get("user") or "?"),
     # what the owner hands on, with the PIN (web/governance.py delegate, preapprove)
-    "lab_delegate": lambda e: "%s operators turning on auto mode without the PIN" % (
-        "let" if e.get("on") else "stopped"),
+    "lab_delegate": lambda e: "%s operators turn on auto mode without the PIN" % (
+        "let" if e.get("on") else "no longer let"),
     "sop_preapproved": lambda e: "pre-approved procedure %s v%s for trainees" % (e.get("procedure"), e.get("version"))
     if e.get("version") else "took back the pre-approval of procedure %s" % e.get("procedure"),
     "alarm_actions": lambda e: "after the alarm: %s" % (_listed(e.get("actions")) or "nothing done"),
@@ -7005,8 +7005,7 @@ class LabRuntime:
         who = closed(operators_named(self.roles) if MAY[what]["operator"] != "no" else owner)
         said = "%s %s %s, with the lab owner's PIN (ask %s)" % (who, verb, where, owner)
         if what in self.delegated():   # handed to operators by the owner, once (accounts.DELEGABLE)
-            said = "%s %s %s; operators need no PIN for it (the owner allowed it), the owner's PIN otherwise" % (
-                who, verb, where)
+            said = "%s %s %s, operators without the PIN (the owner allows it)" % (who, verb, where)
         if self.may(what) == "no" and self.person():   # the reader's own part: never "ask for the PIN" to a trainee
             said += "; %s, a trainee here, can't, PIN or not" % self.person()
         return said
@@ -7109,7 +7108,13 @@ class LabRuntime:
         if sop and sop.get("pre") and not sop.get("changed"):   # the owner's pre-approval stands in for the operator
             return {"sop": "%s v%s" % (sop["name"], sop["version"]), "by": sop["pre"].get("by")}
         given = approver if isinstance(approver, dict) else {}
-        return self.roles.vouch(self.accounts, self.owner, given.get("name"), given.get("password"), pin)
+        try:
+            return self.roles.vouch(self.accounts, self.owner, given.get("name"), given.get("password"), pin)
+        except PermissionError as e:   # a pre-approved step changed: the trainee is told what (Dr. Larsen, F076)
+            if not (sop and sop.get("pre")) or given.get("name") or pin:   # a wrong password is said as it is
+                raise
+            raise type(e)("this step changes %s v%s, pre-approved as written (%s), so %s" % (
+                sop["name"], sop["version"], "; ".join(sop["changed"]), e)) from None
 
     @property
     def _sop_open(self) -> Dict[str, Dict[str, Any]]:
@@ -7125,8 +7130,9 @@ class LabRuntime:
 
     def confirm_ask(self, request_id: str, by: str) -> str:
         """A trainee's Ask <owner> to confirm on a waiting card: the card stays open for the owner (or an operator),
-        who confirms it from their own signed-in portal; nobody types a PIN at the trainee's computer. Says how the
-        ask reached them."""
+        who confirms it at the card with their own name and password (or signed in on the approval page); the
+        trainee types no PIN. Signing in to the portal as the owner is no way to it: it declines open cards, and is
+        refused while Kelvin is busy (round 7). Says how the ask reached them."""
         title = getattr(self.approver, "title_of", lambda _: None)(request_id)
         if title is None:
             raise KeyError("that card is no longer open")
@@ -7134,8 +7140,8 @@ class LabRuntime:
         self.confirm_asks[request_id] = {"by": asker, "at": datetime.now().strftime("%H:%M")}
         sop = self.sop_card(title) or {}
         changed = "; they changed: %s" % "; ".join(sop["changed"]) if sop.get("changed") else ""
-        return self.ask_owner("confirm %s's yes on the waiting card \"%s\"%s. Open Kelvin signed in as yourself "
-                              "and approve it there" % (asker, str(title)[:160], changed), by)
+        return self.ask_owner("confirm %s's yes on the waiting card \"%s\"%s: Approve on it, then your name and "
+                              "password" % (asker, str(title)[:160], changed), by)
 
     @property
     def confirm_asks(self) -> Dict[str, Dict[str, Any]]:

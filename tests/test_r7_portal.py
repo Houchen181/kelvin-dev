@@ -86,6 +86,8 @@ STEPS = [
     (0, 100, 3, True, "", None),                            # a log sweep can't start at 0: no factor
     (0, "1 kg", 3, False, "V", None),                       # another kind of unit: nothing, not a wrong number
     (0, 1, 1, False, "V", None),                            # one point has no step
+    (-60, -10, 6, False, "dBm", "10 dB"),                   # two levels in dBm are 10 dB apart, not 10 dBm
+    ("-20 dBV", 0, 3, False, "dBV", "10 dB"),
 ]
 
 
@@ -372,9 +374,11 @@ def test_auto_mode_handed_to_an_operator_is_still_bounded_by_the_gate(portal):
     assert r.status_code == 403 and "PIN" in r.json()["error"] and not runtime.gate.auto
 
 
-def test_a_trainee_asks_the_owner_to_confirm_from_their_own_portal(portal):
-    """Jordan: 'A way to call the PI to a waiting card from the page.' The trainee's Ask leaves the card open for the
-    owner, who approves it signed in as themselves: no PIN typed at the trainee's computer."""
+def test_a_trainee_asks_the_owner_to_confirm_a_waiting_card(portal):
+    """Jordan: 'A way to call the PI to a waiting card from the page.' The trainee's Ask tells the owner and leaves the
+    card open; the owner approves it at the card with their own name and password: no PIN typed by the trainee. It
+    told the owner to 'Open Kelvin signed in as yourself', which declines the card, or is refused while Kelvin is busy
+    (round 7)."""
     client, h, runtime = portal
     sign_in(client, h, "Cy")
     t, entry, out = run_step(runtime, {"sweep.smu.V.to": 0.2})
@@ -382,17 +386,150 @@ def test_a_trainee_asks_the_owner_to_confirm_from_their_own_portal(portal):
     assert r.status_code == 403 and r.json()["request"] == entry["id"]
     r = client.post("/api/approvals/%s/ask" % entry["id"], headers=h, json={})
     assert r.status_code == 200 and "Ada" in r.json()["message"], r.text
+    asked = [e for e in runtime.gate.log.events() if e["type"] == "ask_owner"][-1]["what"]
+    assert "signed in as yourself" not in asked and asked.endswith("Approve on it, then your name and password"), asked
     assert runtime.approver.wait_for_pending(timeout=1)["id"] == entry["id"]   # still waiting, for the owner
     card = next(p for p in client.get("/api/state", headers=h).json()["pending"] if p["id"] == entry["id"])
     assert card["asked"].startswith("Cy said yes and asked Ada, the lab's owner, to confirm"), card
     assert card["changed"] == "The trainee changed: sweep.smu.V.to: 0.3 → 0.2"
-    with runtime.signed_in_as("Ada"):                                   # the owner's own sign-in, where they answer
-        assert runtime.answer(entry["id"], True, "human (portal)")      # their own yes: no PIN, no password
+    r = client.post("/api/approvals/" + entry["id"], headers=h, json={"approve": True})
+    assert r.status_code == 403                                         # the ask approved nothing
+    r = client.post("/api/approvals/" + entry["id"], headers=h,          # the owner, at the card
+                    json={"approve": True, "approver": {"name": "Ada", "password": "ada-pass"}})
+    assert r.status_code == 200, r.text
     t.join(30)
     assert "declined" not in out["r"]
     answer = [e for e in runtime.gate.log.events() if e["type"] == "answer"][-1]
-    assert answer["account"] == "Ada" and not answer.get("vouched")
+    assert answer["account"] == "Cy" and answer["vouched"] == {"account": "Ada", "role": "owner"}
+    assert runtime.approver.history_list()[-1]["by"] == "Cy (portal) with Ada (owner)"
     assert client.post("/api/approvals/nope/ask", headers=h, json={}).status_code == 409
+
+
+def test_the_owner_signed_in_on_the_approval_page_confirms_on_their_own_yes(portal):
+    """The approval page's own sign-in (kelvin-mcp's): the owner's yes there is their own, no PIN, no password."""
+    client, h, runtime = portal
+    sign_in(client, h, "Cy")
+    t, entry, out = run_step(runtime, {"sweep.smu.V.to": 0.2})
+    with runtime.signed_in_as("Ada"):
+        assert runtime.answer(entry["id"], True, "human", "approval page")
+    t.join(30)
+    answer = [e for e in runtime.gate.log.events() if e["type"] == "answer"][-1]
+    assert answer["account"] == "Ada" and not answer.get("vouched")
+
+
+def test_after_ask_the_trainee_reads_what_the_ask_did_not_the_refusal():
+    """Jordan: after Ask Prof. Adeyemi to confirm, the toast was the 403 refusal ('a trainee's yes needs an operator
+    or Prof. Adeyemi…'), not the ask's result. askApprover resolves with what the ask did, and api() says that."""
+    approver = _between(JS, "  function askApprover(why, names, pinSet, owner, changed, request) {", "\n  }\n")
+    assert 'done({ asked: sentence(r.message) + "." })' in approver and "toast(sentence(r.message)" not in approver
+    branch = _between(JS, "if (res.status === 403 && data && data.approver && opts.body) {", "        const err")
+    assert "if (given && given.asked) msg = given.asked;" in branch
+    assert "else if (given) return api(" in branch
+
+
+def test_a_pre_approved_steps_record_names_whose_pre_approval_it_ran_on(portal):
+    """Dr. Larsen: the record of a trainee's pre-approved step read 'approved by Sam Student (portal) with None
+    (operator)'. The card's history, the answer's Activity line and the run's approval say whose pre-approval."""
+    from labharness.agent.approval import who_text
+    assert who_text({"account": "Cy", "channel": "portal", "vouched": {"sop": "p v1", "by": "Ada"}}) == \
+        "Cy (portal), pre-approved by Ada (procedure p v1)"
+    assert who_text({"account": "Cy", "channel": "portal", "vouched": {"account": "Ben", "role": "operator"}}) == \
+        "Cy (portal) with Ben (operator)"                               # an operator's confirm: as before
+    client, h, runtime = portal
+    client.post("/api/roles/sop", headers=h, json={"procedure": "phys401-RvsT", "pin": "2468"})
+    sign_in(client, h, "Cy")
+    t, entry, out = run_step(runtime)
+    assert client.post("/api/approvals/" + entry["id"], headers=h, json={"approve": True}).status_code == 200
+    t.join(30)
+    said = "Cy (portal), pre-approved by Ada (procedure phys401-RvsT v1)"
+    assert runtime.approver.history_list()[-1]["by"] == said
+    lines = provenance.activity(runtime.gate.log.events())
+    assert "4 points: approved by %s at " % said in lines, lines
+    assert "None" not in lines, lines
+    assert "smu.V 0 V → 300 mV, 4 values" in lines, lines             # its first point, 0 V, it was already at
+
+
+def test_a_changed_step_says_the_change_first_on_the_card_and_to_the_trainee(portal):
+    """F076: the card's deviation line was its last item, and the trainee's refusal said nothing of the change. The
+    change is the card's first line (the phone, the approval page and the history read the same items) and the
+    trainee is told their change is why the pre-approval doesn't cover it."""
+    client, h, runtime = portal
+    client.post("/api/roles/sop", headers=h, json={"procedure": "phys401-RvsT", "pin": "2468"})
+    sign_in(client, h, "Cy")
+    t, entry, out = run_step(runtime, {"sweep.smu.V.to": 0.2})
+    assert entry["items"][0] == "Deviations from procedure phys401-RvsT v1's step sweep: sweep.smu.V.to: 0.3 → 0.2", \
+        entry["items"]
+    r = client.post("/api/approvals/" + entry["id"], headers=h, json={"approve": True})
+    assert r.status_code == 403, r.text
+    assert r.json()["error"].startswith("this step changes phys401-RvsT v1, pre-approved as written (sweep.smu.V.to: "
+                                        "0.3 → 0.2), so a trainee's yes needs an operator (Ben) or Ada"), r.json()
+    r = client.post("/api/approvals/" + entry["id"], headers=h,
+                    json={"approve": True, "approver": {"name": "Ben", "password": "wrong"}})
+    assert r.status_code == 403 and "this step changes" not in r.json()["error"]   # a wrong password, as it is
+    r = client.post("/api/approvals/" + entry["id"], headers=h,
+                    json={"approve": True, "approver": {"name": "Ben", "password": "ben-pass"}})
+    assert r.status_code == 200, r.text
+    t.join(30)
+
+
+def test_a_step_as_written_keeps_its_procedure_line_last(portal):
+    client, h, runtime = portal
+    t, entry, out = run_step(runtime)
+    assert entry["items"][-1] == "As written in procedure phys401-RvsT v1's step sweep", entry["items"]
+    client.post("/api/approvals/" + entry["id"], headers=h, json={"approve": False})
+    t.join(30)
+
+
+LARSEN = ("Can a trainee (a student) run a saved measurement on their own, without me confirming each yes? I will not "
+          "be in the room for every run.")
+
+
+def test_kelvin_help_on_a_trainee_alone_says_the_pre_approval():
+    """F010: Dr. Larsen's question returned the roles table, a trainee's yes 'with an operator or the owner, at the
+    card', and auto mode 'with the PIN' for operators, though she could pre-approve a procedure and hand auto mode
+    on."""
+    from labharness import guide
+    said = guide.search(LARSEN).split("See also")[0]
+    assert "alone for a procedure the owner pre-approved, as written" in said, said
+    assert "| Turn on auto mode | no | with the PIN, or without once the owner allows it | with the PIN |" in said
+
+
+def test_new_scan_after_discard_asks_nothing_again():
+    """F039/F092: closed with Discard, the editor's draft still counted as changed, and New scan asked 'Save your
+    changes to scan?' again for it."""
+    leave = _between(JS, "  async function edLeave() {", "\n  }\n")
+    discard = leave[leave.index('if (said === "alt"'):leave.index("if (said !== true) return false;")]
+    assert "ED.parts = JSON.parse(ED.base);" in discard and "return true;" in discard
+
+
+def test_roles_off_and_on_again_bring_back_nothing_handed_on(tmp_path):
+    acc, pin, roles = accounts_with_roles(tmp_path)
+    pin.set("2468")
+    roles.set({"Ada": "owner", "Ben": "operator"}, pin, "2468", "Ada", acc)
+    roles.delegate("auto", True, pin, "2468", "Ada")
+    roles.preapprove("x", 1, "text", pin, "2468", "Ada")
+    roles.set({}, pin, "2468", "Ada", acc)
+    roles.set({"Ada": "owner", "Ben": "operator"}, pin, "2468", "Ada", acc)
+    assert roles.delegated() == {} and roles.sops() == {} and not roles.sop_preapproved("x", 1, "text")
+    assert may("auto", "operator", roles.delegated()) == "pin"
+
+
+def test_the_hand_over_reads_in_plain_words():
+    from labharness.agent.runtime import EVENT_WORDS
+    assert EVENT_WORDS["lab_delegate"]({"on": True}) == "let operators turn on auto mode without the PIN"
+    assert EVENT_WORDS["lab_delegate"]({"on": False}) == "no longer let operators turn on auto mode without the PIN"
+
+
+def test_a_sweep_whose_setup_sets_its_start_counts_its_points():
+    """A 25-point sweep whose setup first sets the start value read '26 values'."""
+    values = [10 + (1000 - 10) * i / 24 for i in range(25)]
+    group, before = [], 1000.0
+    for v in [10.0] + values:
+        group.append({"action": "set", "target": "lockin.frequency", "before": before, "value": v,
+                      "message": "lockin.frequency %s Hz → %s Hz (plan approval)" % (before, v)})
+        before = v
+    line = provenance._steps_line(group)
+    assert ", 25 values" in line, line
 
 
 def test_whose_yes_a_trainees_waits_for_is_said_from_one_place(portal):

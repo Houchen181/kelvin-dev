@@ -1639,11 +1639,13 @@ class RunEngine:
             proc = (meta or {}).get("procedure") if isinstance((meta or {}).get("procedure"), dict) else None
             title = "Run plan %s%s: %s" % (plan.name, " (step %s of procedure %s v%s)" % (
                 proc.get("step"), proc.get("name"), proc.get("version")) if proc else "", self.shape(plan))
-            if proc:   # an SOP's step says so, and what of it this run changes (Hana, F277, Q198)
+            if proc:   # an SOP's step says so, and what of it this run changes (Hana, F277, Q198): a change first,
+                # so whoever confirms it reads it before the rest, on every surface (Dr. Larsen, F076)
                 dev = proc.get("deviations") or []
-                items = list(items) + ["%s procedure %s v%s's step %s%s" % (
+                said = ["%s procedure %s v%s's step %s%s" % (
                     "Deviations from" if dev else "As written in", proc.get("name"), proc.get("version"),
                     proc.get("step"), ": " + "; ".join(str(d) for d in dev) if dev else "")]
+                items = said + list(items) if dev else list(items) + said
             if sim is not None and not sim.ok:   # what its dry run met, on a line of its own: a title once carried the
                 # whole abort narrative, 600 characters (Sam, F132)
                 title += "; its dry run stopped early (see below)"

@@ -286,8 +286,8 @@ A lab with an owner's PIN can give people roles: **owner**, **operator** and **t
 | | Trainee | Operator | Owner |
 |---|---|---|---|
 | Read, measure, run what needs no yes; protect a device; Stop, decline, **Hands on the sample** | yes | yes | yes |
-| Say yes to a request: a drive away from safe, a run, a queue, anything Kelvin asks a person | with an operator or the owner, at the card | yes | yes |
-| Turn on auto mode | no | with the PIN | with the PIN |
+| Say yes to a request: a drive away from safe, a run, a queue, anything Kelvin asks a person | with an operator or the owner, at the card; alone for a procedure the owner pre-approved, as written | yes | yes |
+| Turn on auto mode | no | with the PIN, or without once the owner allows it | with the PIN |
 | Change limits, the lab config, a card's limits or review; roll them back; lift or change a device's protection | no | with the PIN | with the PIN |
 | Unlock **Hands on the sample** | their own lock; another's with the PIN | their own lock; another's with the PIN | their own lock; another's with the PIN |
 | Open the Terminal | no (unless `terminal: everyone`) | yes | yes |
@@ -299,7 +299,7 @@ A lab with an owner's PIN can give people roles: **owner**, **operator** and **t
 - **A trainee's yes, confirmed.** When a trainee approves, the card asks who confirms: an operator or the owner picks their name and types their own account's password, or the owner types the PIN. An account without a password can't confirm, since anyone could give its name. Five wrong tries lock it for five minutes. The record and the reports name both: *approved by Cy (portal) with Ben (operator) at 14:02:11*. A no is anyone's. A trainee's phone can decline but not approve; a queue an operator approved at the card before leaving runs the night on that one approval.
 - **What a trainee can't do at all**, PIN or not: an operator or the owner signs in to do it, and the refusal names them. A trainee who learnt the PIN still can't widen the lab.
 - **No operator yet:** then a trainee's yes waits for the owner, but for a pre-approved procedure; `lab_status` and the roles in Settings say so, so the owner can name one before students work alone.
-- **Ask the owner to confirm.** A trainee's **Ask … to confirm** leaves the card waiting for the owner, who approves it signed in as themselves.
+- **Ask the owner to confirm.** A trainee's **Ask … to confirm** tells the owner and leaves the card waiting: the owner approves it there with their name and password.
 - **Pre-approved procedures.** The owner can pre-approve a saved procedure's latest version (Lab roles, with the PIN): a trainee's own yes runs its steps as written; a changed step needs an operator, and its card starts with *The trainee changed: …*.
 - **Auto mode for operators.** The owner can let operators turn it on without the PIN (Lab roles, with the PIN); the gate still bounds it.
 - **Auto mode** goes back to asking when anyone signs in, and when the owner makes the person signed in a trainee.

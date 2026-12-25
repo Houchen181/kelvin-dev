@@ -4349,8 +4349,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         return "%s changed: %s" % (who, "; ".join(sop["changed"]))
 
     async def confirm_ask(request: Request) -> Response:
-        """POST: a trainee's Ask <owner> to confirm a waiting card: it stays open for the owner, who approves it from
-        their own signed-in portal (runtime.confirm_ask). Changes nothing else."""
+        """POST: a trainee's Ask <owner> to confirm a waiting card: the owner is told, and the card stays open for
+        their name and password at it (runtime.confirm_ask). Changes nothing else."""
         try:
             said = await asyncio.to_thread(runtime.confirm_ask, request.path_params["request_id"], person(request))
         except KeyError as e:

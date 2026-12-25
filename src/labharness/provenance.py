@@ -784,12 +784,14 @@ def _steps_line(group: Sequence[Dict[str, Any]], partial: bool = False) -> str:
     reasons: List[str] = []
     other: List[str] = []
     same: List[str] = []
+    held: Dict[str, Any] = {}   # a drive already at a value the run asked for (its first point, often)
     for e in group:
         if e.get("action") == "read":
             reads[str(e.get("target"))] = reads.get(str(e.get("target")), 0) + 1
             continue
         if e.get("action") == "no-change":
             same.append(str(e.get("message") or ""))
+            held.setdefault(str(e.get("target")), e.get("value"))
             continue
         m = _STEP.match(str(e.get("message") or ""))
         if m is None:
@@ -819,9 +821,15 @@ def _steps_line(group: Sequence[Dict[str, Any]], partial: bool = False) -> str:
                 continue
             way.append((v, shown))
         text = "%s %s%s" % (first.group(1), "… " if partial else "", " → ".join(s for _, s in way))
-        # how many values it set: "in 25 steps" of a 25-point sweep read as 25 steps, which is 26 points (W007)
-        parts.append(text + (", %s%d values" % ("its latest " if partial else "", len(steps))
-                             if numeric and len(steps) > 1 else ""))
+        # how many values it took: "in 25 steps" of a 25-point sweep read as 25 steps, which is 26 points (W007); a
+        # set to the value just set (a setup's start, then the sweep's first point) is no value of its own, and a
+        # first point it was already at is one
+        values = [e.get("value") for e, _ in steps]
+        key = str(steps[0][0].get("target") or first.group(1))
+        if not partial and key in held and held[key] == steps[0][0].get("before"):
+            values.insert(0, held[key])
+        n = 1 + sum(1 for k in range(1, len(values)) if values[k] != values[k - 1])
+        parts.append(text + (", %s%d values" % ("its latest " if partial else "", n) if numeric and n > 1 else ""))
     parts += other
     if not parts and not reads:
         parts += same
