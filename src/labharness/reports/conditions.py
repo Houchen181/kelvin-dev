@@ -108,6 +108,28 @@ def applied(lab: Any, setting: str, values: Dict[str, Any]) -> bool:
         return False
 
 
+def predates_setup(start: Dict[str, Any], end: Dict[str, Any], setup: Dict[str, Any]) -> Set[str]:
+    """The settings whose start-of-run value predates the run's setup: on an instrument its setup set, one it did not
+    set itself that changed by the run's end (vna.f_start when the setup set f_center and f_span). Where the lab was
+    before the run, they are no condition of it (Priya's 3.99 GHz for a run at 3.997 GHz)."""
+    out: Set[str] = set()
+    for name in {str(k).split(".", 1)[0] for k in setup}:
+        a, b = start.get(name), end.get(name)
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            continue
+        for param, v in a.items():
+            key = "%s.%s" % (name, param)
+            w = b.get(param)
+            if key in setup or w is None:
+                continue
+            if _number(v) and _number(w):
+                if abs(float(v) - float(w)) > 1e-9 * max(abs(float(v)), abs(float(w)), 1e-30):
+                    out.add(key)
+            elif v != w:
+                out.add(key)
+    return out
+
+
 def _column(rows: Sequence[Dict[str, Any]], key: str) -> List[float]:
     return [float(r[key]) for r in rows or () if _number(r.get(key)) and not r.get("stabilizing")]
 
@@ -142,7 +164,8 @@ def condition(lab: Any, key: str, plan: Dict[str, Any], rows: Sequence[Dict[str,
         return Condition(reading, SWEPT, text, unit=unit, setting=setting)
     if setting == reading:   # a setting with no read-back: as set, where it reaches the sample
         v = measuring.get(rspec.name)
-        if v is None or isinstance(v, (list, dict)) or not applied(lab, setting, measuring):
+        if v is None or isinstance(v, (list, dict)) or not applied(lab, setting, measuring) or \
+                setting in predates_setup(start, end, setup):
             return None
         shown = str(held[setting]) if held and setting in held else \
             rspec.show_set(v) if setting in setup else rspec.show(v)
@@ -237,26 +260,57 @@ def sample_conditions(conds: Sequence[Condition], measured: Sequence[str] = ()) 
     return [c for _, c in sorted(out, key=lambda t: t[0])]
 
 
-def held_and_not(folder: Any, rec: Any, lab: Any, held: Dict[str, Any]) -> Tuple[List[str], List[str]]:
-    """A run's provenance in two lists: what it held ("tc.T_sample 2.000 K", "smu.V 1.5 V") and what it did not
-    ("tc.T_sample free (20.57 K → 1.98 K)"); what it swept its sweep says."""
+def held_split(folder: Any, rec: Any, lab: Any, held: Dict[str, Any]) -> Tuple[Dict[str, str], List[str]]:
+    """A run's settings in two: what it held ({tc.T_sample: "2.000 K", smu.V: "1.5 V"}) and what it did not
+    ("tc.T_sample free (20.57 K → 1.98 K)"); a set point it never applied (a heater off, an RF off) in neither, and
+    what it swept its sweep says. What run_provenance and describe_run state as held, by the one rule."""
     from .result import with_rows
     meta = getattr(rec, "meta", None) or {}
     drifted = meta.get("drifted") if isinstance(meta.get("drifted"), dict) else {}
     keys = list(held) + list(drifted) + [str(k) for k in (meta.get("setup") or {})]
     conds = of_record(with_rows(rec, folder), lab, keys, held)
-    kept = ["%s %s" % (c.key, c.shown) for c in conds if c.fixed]
+    kept = {c.key: c.shown for c in conds if c.fixed}
     other = [c.text for c in conds if c.how in (FREE, DRIFTED, MEASURED)]
     return kept, other
 
 
+def held_and_not(folder: Any, rec: Any, lab: Any, held: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """held_split as run_provenance lists it: ["tc.T_sample 2.000 K", ...], ["tc.T_sample free (...)"]."""
+    kept, other = held_split(folder, rec, lab, held)
+    return ["%s %s" % kv for kv in kept.items()], other
+
+
+def card_held(card: Dict[str, Any], folder: Any, rec: Any, lab: Any) -> Dict[str, Any]:
+    """A run's card (rundata.card) with its held settings by the one rule (held_split) and what it did not hold
+    right after them: describe_run's 'held' listed a heater-off set point and a free temperature's start reading
+    (Sam's 20.04 K, Erik's 1.761 K: W047, W026)."""
+    if not card.get("held") or lab is None:
+        return card
+    try:
+        kept, other = held_split(folder, rec, lab, card["held"])
+    except Exception:   # a record this lab can't read now: as kept
+        return card
+    out: Dict[str, Any] = {}
+    for k, v in card.items():
+        if k != "held":
+            out[k] = v
+            continue
+        if kept:
+            out["held"] = kept
+        if other:
+            out["not held"] = other
+    return out
+
+
 def fixed_state(state: Dict[str, Tuple[Any, ...]], conds: Sequence[Condition], plan: Dict[str, Any],
-                lab: Any) -> Dict[str, Tuple[Any, ...]]:
+                lab: Any, stale: Iterable[str] = ()) -> Dict[str, Tuple[Any, ...]]:
     """A run's settings and readings at its start (Collector._state: {key: (value, shown, unit, a setting[, noise])})
     as runs may be compared by: only what it held fixed (conditions): never what it swept (where the stage happened
     to be before a sweep of it: Kenji), a set point it did not apply (Bring to safe's 0 K: Erik), nor a temperature
-    or field it did not hold; a held one at its measured mean, never its start's reading (Tomás's 1.996 K)."""
+    or field it did not hold, nor a setting whose start's value predates its setup (stale: predates_setup); a held
+    one at its measured mean, never its start's reading (Tomás's 1.996 K)."""
     moving: Set[str] = set(stepped(plan))
+    stale = set(stale)
     for key in list(moving):
         reading, setting = _subject(lab, key)
         moving |= {reading, setting} - {""}
@@ -271,6 +325,8 @@ def fixed_state(state: Dict[str, Tuple[Any, ...]], conds: Sequence[Condition], p
         if key in moving or (c is not None and not c.fixed):
             continue
         setting = len(v) > 3 and bool(v[3])
+        if setting and key in stale:
+            continue
         if c is None and not setting and v[2] in ("K", "T"):   # a temperature or field no condition says was held
             continue
         if c is not None and c.how == HELD and key == c.key and c.value is not None:

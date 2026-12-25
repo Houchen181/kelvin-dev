@@ -181,6 +181,15 @@ def test_w047_w026_a_set_point_not_applied_is_free_in_every_record(tmp_path):
         assert "not held: tc.T_sample free" in prov, prov
         text = pdf_of(rt, rt.make_report(runs=[run], title="leak"))
         assert "held tc.setpoint" not in text and "T_sample free" in text, text[:1500]
+        # describe_run, which the AI reads and repeats, says it by the same rule (verifier of 0.3.64)
+        card = rt.describe_run(run).split("plan as run:")[0]
+        held = card.split("held:", 1)[1].split("not held:")[0] if "\nheld:" in card else ""
+        assert "20.04" not in held and "T_sample" not in held, card
+        assert "not held:" in card and "tc.T_sample free" in card, card
+        # the ELN heads them as conditions, never 'Held:' before a free temperature
+        from labharness.eln import run_markdown
+        md = "\n".join(run_markdown(part, [], {}))
+        assert "Held:" not in md and "Conditions: " in md and "T_sample free" in md, md
     finally:
         rt.close_instruments(5)
 
@@ -267,3 +276,73 @@ def test_w001_w006_a_declined_card_of_a_scan_that_never_ran_is_in_no_later_runs_
               {"type": "run_start", "wall": "2026-12-24T12:55:10.095", "run": "r1"}]
     meta = {"run_id": "r1", "started": "2026-12-24T12:55:10.028", "queue": {"item": "x", "position": 1}}
     assert run_cards(meta, "watch fridge", events) == (None, None)
+
+
+def test_a_setting_read_before_its_setup_is_no_condition(vlab):
+    """Priya (verifier of 0.3.64): two runs whose setups set vna.f_center and f_span were told apart by vna.f_start
+    as read before the setup (3.99 GHz, then 3.997 GHz). A setting the setup changed through another one, read at the
+    start, is neither a condition nor what runs are told apart by."""
+    start = snap(vna__f_start=3.99e9, vna__f_center=4e9, vna__f_span=2e7)
+    end = snap(vna__f_start=3.997e9, vna__f_center=4e9, vna__f_span=6e6)
+    setup = {"vna.f_center": 4e9, "vna.f_span": 6e6}
+    assert "vna.f_start" in C.predates_setup(start, end, setup)
+    assert "vna.power" not in C.predates_setup(start, end, setup)
+    rec = record("plan: p\nsetup: {vna.f_center: 4.0e9, vna.f_span: 6.0e6}\nsweep: {vna.power: {from: -80, to: -20, "
+                 "step: 10}}\nmeasure: [vna.S21]\n", [], start, end, {"vna.f_start": "3.99 GHz"}, setup)
+    assert all(c.key != "vna.f_start" for c in C.of_record(rec, vlab))
+    state = {"vna.f_start": (3.99e9, "3.99 GHz", "Hz", True, 0.0), "vna.f_center": (4e9, "4 GHz", "Hz", True, 0.0),
+             "tc.T_sample": (1.6, "1.6 K", "K", False, 0.05)}
+    got = C.fixed_state(state, C.of_record(rec, vlab), {"sweep": {"vna.power": {}}}, vlab,
+                        C.predates_setup(start, end, setup))
+    assert set(got) == {"vna.f_center"}, got
+
+
+def _mr_runs(rt, at):
+    plan = ("plan: MRg_%s\nsetup: {tc.heater_range: medium, tc.setpoint: %g, smu.output: on, smu.V: %g, "
+            "lockin.amplitude: 0.1}\nsweep: {magnet.B: {from: -1, to: 1, step: 0.2}}\nsettle: 1\n"
+            "measure: [lockin.X, tc.T_sample]\n")
+    return [ran(rt, plan % (name, t, v)) for name, t, v in at]
+
+
+def test_tomas_runs_at_another_gate_are_labelled_and_never_one_trend(tmp_path):
+    """Tomás (blocker, W014; verifier of 0.3.64): MRg_2K and MRg_4K at smu.V 0 V and MRg_9K at 2 V made one T trend
+    ('20.0 -> 26.0 % change ... over T_sample 2 K to 9 K (3 runs)'), the 9 K run labelled '(T_sample 9 K)' alone.
+    Runs that differ in a gate their plans set are labelled by it, and a trend is drawn only among runs set alike."""
+    from labharness.reports.result import across, tell_apart
+    rt = lab(tmp_path)
+    try:
+        runs = _mr_runs(rt, (("2K", 2, 0), ("4K", 4, 0), ("9K", 9, 2)))
+        c = rt._collector()
+        parts = [c.run(r, []) for r in runs]
+        labels = tell_apart(parts)
+        assert "smu.V 2 V" in labels[runs[2]] and "smu.V 0 V" in labels[runs[0]], labels
+        stories = across(parts)
+        assert stories, labels
+        for story in stories:
+            assert runs[2] not in story.runs or len(story.runs) == 1, (story.runs, story.span)
+            assert story.within == "smu.V 0 V" and "smu.V 0 V" in story.span, story.span
+            # a feature's position all within its error of 0 (the field of the minimum) is no trend (W009)
+            assert not any(name.startswith("at ") for name, _ in story.rows), story.rows
+        text = pdf_of(rt, rt.make_report(runs=runs, title="gate and T"))
+        assert "to 9 K (3 runs)" not in text and "smu.V 2 V" in text, text[:2000]
+    finally:
+        rt.close_instruments(5)
+
+
+def test_erik_runs_of_two_protocols_are_told_apart_by_it(tmp_path):
+    """Erik (W022): cw_odmr_m12 (pg.protocol cw, -12 dBm) and podmr_m6 (pulsed_odmr, -6 dBm) were labelled by power
+    alone, so their width difference read as a power effect. Both settings label them and no trend joins them."""
+    from labharness.reports.result import across, tell_apart
+    rt = lab(tmp_path)
+    try:
+        plan = ("plan: %s\nsetup: {pg.protocol: %s, mw.power: %g}\nsweep: {mw.frequency: {from: 2.86e9, to: 2.88e9, "
+                "step: 4e6}}\nmeasure: [counter.rate]\n")
+        runs = [ran(rt, plan % ("cw_odmr_m12", "cw", -12)), ran(rt, plan % ("podmr_m6", "pulsed_odmr", -6))]
+        c = rt._collector()
+        parts = [c.run(r, []) for r in runs]
+        labels = tell_apart(parts)
+        assert "protocol cw" in labels[runs[0]] and "protocol pulsed_odmr" in labels[runs[1]], labels
+        assert "-12 dBm" in labels[runs[0]], labels
+        assert not across(parts), [s.span for s in across(parts)]
+    finally:
+        rt.close_instruments(5)

@@ -1108,7 +1108,8 @@ def tell_apart(parts: Sequence[Any]) -> Dict[str, str]:
             continue
         k = differing(group)
         if k:
-            out.update(_labels(group, k))
+            # a gate beside a T series: each run says both (Tomás's 9 K run at 2 V)
+            out.update(_labels(group, k, apart_by(group, k)))
             continue
         by: Dict[str, List[Any]] = {}
         for p in group:   # nothing differs: runs of one plan by when they ran (other plans' names tell them apart)
@@ -1127,15 +1128,40 @@ def tell_apart(parts: Sequence[Any]) -> Dict[str, str]:
     return out
 
 
-def _labels(group: Sequence[Any], k: str) -> Dict[str, str]:
-    """Each run of a group by the condition that tells them apart ("setpoint 2 K"); a run at a value another of them
-    was at too (a T series' repeat at 2 K) by when it ran besides ("setpoint 2 K, at 22:40"), else by its id."""
+def apart_by(group: Sequence[Any], k: str) -> List[str]:
+    """The settings besides k that every run's own plan set and that differ between them (a gate voltage beside a
+    T series, a protocol beside an MW power): runs apart by one are labelled by it and never one trend (across)."""
+    states = [getattr(p, "state", None) or {} for p in group]
+    own, _ = _set_by_plan(group)
+    inst, unit = k.split(".", 1)[0], states[0][k][2] if k in states[0] else ""
+    out = []
+    for key in sorted(x for x in own if "." in x):   # an instrument's setting; a script's own knobs tell runs apart
+        got = [s.get(key) for s in states]            # by the first that differs (differing)
+        if key == k or any(g is None or not (len(g) > 3 and g[3]) for g in got):
+            continue
+        if key.split(".", 1)[0] == inst and got[0][2] == unit:   # k's own set point (tc.setpoint beside T_sample)
+            continue
+        if len({str(g[1]) for g in got}) > 1:
+            out.append(key)
+    return out
+
+
+def _said(p: Any, key: str) -> str:
+    """A setting as a label says it: "protocol cw", "smu.V 2 V" (never "V 2 V")."""
+    short = key.split(".", 1)[-1]
+    return "%s %s" % (key if short == p.state[key][2] else short, p.state[key][1])
+
+
+def _labels(group: Sequence[Any], k: str, also: Sequence[str] = ()) -> Dict[str, str]:
+    """Each run of a group by the condition that tells them apart ("setpoint 2 K") and the other settings they differ
+    in (also: apart_by, "smu.V 2 V"); a run at values another of them was at too (a T series' repeat at 2 K) by when it
+    ran besides ("setpoint 2 K, at 22:40"), else by its id."""
     short = k.split(".", 1)[-1]
     out: Dict[str, str] = {}
     for p in group:
         shown = str(p.state[k][1])
-        same = [q for q in group if str(q.state[k][1]) == shown]
-        label = "%s %s" % (short, shown)
+        same = [q for q in group if all(str(q.state[a][1]) == str(p.state[a][1]) for a in [k] + list(also))]
+        label = ", ".join(["%s %s" % (short, shown)] + [_said(p, a) for a in also])
         if len(same) > 1:
             at = str(getattr(p, "at", "") or "")
             days = {str(getattr(q, "at", "") or "")[:10] for q in same}
@@ -1161,16 +1187,18 @@ class Story:
     table: Optional[Table] = None
     charts: List[Chart] = field(default_factory=list)   # the values against the condition, then the overlay
     overlaid: bool = False               # its last chart draws every run's curve
+    within: str = ""                     # what else its runs were all set at, where other runs were not ("smu.V 0 V")
 
     @property
     def title(self) -> str:
-        return "%s against %s" % (", ".join(name for name, _ in self.rows[:2]) or "the runs",
-                                  self.condition.split(".", 1)[-1])
+        return "%s against %s%s" % (", ".join(name for name, _ in self.rows[:2]) or "the runs",
+                                    self.condition.split(".", 1)[-1], ", " + self.within if self.within else "")
 
     @property
     def span(self) -> str:
-        """The condition's range as said: "T_sample 2.00 K to 8.00 K"."""
-        return "%s %s to %s" % (self.condition.split(".", 1)[-1], self.at[0][1], self.at[-1][1])
+        """The condition's range as said: "T_sample 2.00 K to 8.00 K", and what else its runs were all set at."""
+        return "%s %s to %s%s" % (self.condition.split(".", 1)[-1], self.at[0][1], self.at[-1][1],
+                                  ", " + self.within if self.within else "")
 
     def tile(self, key: Tuple[str, str, str, str, int]) -> Optional[Tuple[str, str]]:
         """A key number for a result that moves with the condition: its first and last value, and what it is."""
@@ -1193,7 +1221,6 @@ def across(parts: Sequence[Any], most: int = 4) -> List[Story]:
     (differing), its results that at least two of them found (their RunResults' heads: never a stopped, flagged or
     questioned run's number), the condition ascending. Decided here for the runs report's 'Across runs', its slides and
     its key numbers."""
-    from .chart import PALETTE
     out: List[Story] = []
     for group in measurements(parts):
         if len(group) < 2:
@@ -1201,51 +1228,73 @@ def across(parts: Sequence[Any], most: int = 4) -> List[Story]:
         k = told_against(group)
         if not k or not all(isinstance(p.state[k][0], (int, float)) for p in group):
             continue
-        group = sorted(group, key=lambda p: float(p.state[k][0]))
-        results = [run_result(p) for p in group]
-        keys: List[Tuple[str, str, str, str, int]] = []
-        names: Dict[Tuple[str, str, str, str, int], str] = {}
-        for res in results:
-            for f in res.heads:
-                if f.weight < 0 or f.name in numbers.SECONDARY or f.value is None:
-                    continue
-                key = measurement(f)
-                if key not in keys:
-                    keys.append(key)
-                    names[key] = f.name
-        rows = []
-        for key in keys:
-            found = [next((f for f in res.heads if measurement(f) == key and f.weight >= 0), None) for res in results]
-            if sum(f is not None for f in found) >= 2:
-                rows.append((names[key], found))
-        if not rows:
-            continue
-        rows = rows[:most]
-        unit = str(group[0].state[k][2])
-        story = Story(condition=k, unit=unit, runs=[p.run_id for p in group], plans=[p.plan for p in group],
-                      at=[(float(p.state[k][0]), str(p.state[k][1])) for p in group], rows=rows)
-        short = k.split(".", 1)[-1]
-        table_rows = [[shown, p.plan] + [found[i].text if found[i] is not None else "—" for _, found in rows]
-                      for i, ((_, shown), p) in enumerate(zip(story.at, group))]
-        story.table = Table([short, "run"] + [name for name, _ in rows], table_rows,
-                            "%s at each %s" % (", ".join(name for name, _ in rows), short))
-        for n, (name, found) in enumerate(rows[:2]):   # each value against the condition
-            pts = [(x, f) for (x, _), f in zip(story.at, found) if f is not None and f.value is not None]
-            first = pts[0][1]
-            # the plotted quantity by its name: a feature's position is no reading's value ('R_xx at magnet.B_actual
-            # (µT)' plotted the field of R_xx's minimum: Tomás, W009)
-            title = "%s %s" % (first.label, name) if not name.startswith("at ") else "%s at the %s %s" % (
-                name[3:], first.label, rows[n - 1][0] if n else "feature")
-            story.charts.append(Chart(title, k, unit, first.unit,
-                                      [Series(name, [x for x, _ in pts], [f.value for _, f in pts])],
-                                      "%s of each run against its %s (%d runs)." % (name, short, len(pts)),
-                                      reading=first.reading))
-        overlay = _overlay(group, story, PALETTE, _labels(group, k))
-        if overlay is not None:
-            story.charts.append(overlay)
-            story.overlaid = True
-        out.append(story)
+        # runs apart by another setting each one's plan set (a gate) are a trend only among those set alike, each
+        # labelled by it; never one trend of rows at different gates (Tomás's 2 V run in a 0 V T series)
+        also = apart_by(group, k)
+        alike: Dict[Tuple[str, ...], List[Any]] = {}
+        for p in group:
+            alike.setdefault(tuple(str(p.state[a][1]) for a in also), []).append(p)
+        for same in alike.values():
+            if len(same) > 1 and len({str(p.state[k][1]) for p in same}) > 1:
+                story = _story(same, k, most, ", ".join(_said(same[0], a) for a in also))
+                if story is not None:
+                    out.append(story)
     return out
+
+
+def _story(group: Sequence[Any], k: str, most: int, within: str) -> Optional[Story]:
+    """One story of runs of one measurement against k (across)."""
+    from .chart import PALETTE
+    group = sorted(group, key=lambda p: float(p.state[k][0]))
+    results = [run_result(p) for p in group]
+    keys: List[Tuple[str, str, str, str, int]] = []
+    names: Dict[Tuple[str, str, str, str, int], str] = {}
+    for res in results:
+        for f in res.heads:
+            if f.weight < 0 or f.name in numbers.SECONDARY or f.value is None:
+                continue
+            key = measurement(f)
+            if key not in keys:
+                keys.append(key)
+                names[key] = f.name
+    rows = []
+    for key in keys:
+        found = [next((f for f in res.heads if measurement(f) == key and f.weight >= 0), None) for res in results]
+        if sum(f is not None for f in found) >= 2:
+            rows.append((names[key], found))
+    # a feature's position no run found away from 0 (the field of R_xx's minimum, ±20 µT each) is noise, never
+    # a trend against the condition (Tomás, W009)
+    rows = [(name, found) for name, found in rows if not (name.startswith("at ") and all(
+        f is None or (f.value is not None and f.error is not None and abs(f.value) <= 2 * f.error)
+        for f in found))]
+    if not rows:
+        return None
+    rows = rows[:most]
+    unit = str(group[0].state[k][2])
+    story = Story(condition=k, unit=unit, runs=[p.run_id for p in group], plans=[p.plan for p in group],
+                  at=[(float(p.state[k][0]), str(p.state[k][1])) for p in group], rows=rows, within=within)
+    short = k.split(".", 1)[-1]
+    table_rows = [[shown, p.plan] + [found[i].text if found[i] is not None else "—" for _, found in rows]
+                  for i, ((_, shown), p) in enumerate(zip(story.at, group))]
+    story.table = Table([short, "run"] + [name for name, _ in rows], table_rows,
+                        "%s at each %s" % (", ".join(name for name, _ in rows), short))
+    for n, (name, found) in enumerate(rows[:2]):   # each value against the condition
+        pts = [(x, f) for (x, _), f in zip(story.at, found) if f is not None and f.value is not None]
+        first = pts[0][1]
+        # the plotted quantity by its name: a feature's position is no reading's value ('R_xx at magnet.B_actual
+        # (µT)' plotted the field of R_xx's minimum: Tomás, W009)
+        title = "%s %s" % (first.label, name) if not name.startswith("at ") else "%s at the %s %s" % (
+            name[3:], first.label, rows[n - 1][0] if n else "feature")
+        story.charts.append(Chart(title, k, unit, first.unit,
+                                  [Series(name, [x for x, _ in pts], [f.value for _, f in pts])],
+                                  "%s of each run against its %s (%d runs%s)." % (
+                                      name, short, len(pts), ", " + within if within else ""),
+                                  reading=first.reading))
+    overlay = _overlay(group, story, PALETTE, _labels(group, k))
+    if overlay is not None:
+        story.charts.append(overlay)
+        story.overlaid = True
+    return story
 
 
 def _overlay(group: Sequence[Any], story: Story, palette: Sequence[str], labels: Dict[str, str]) -> Optional[Chart]:
