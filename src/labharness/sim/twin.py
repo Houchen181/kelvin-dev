@@ -283,8 +283,11 @@ class Twin:
                 continue
             rate = self._ramp_rate(spec)
             step = math.inf if rate is None else rate * dt
-            self.state[spec.readback] = (target if abs(target - actual) <= step
-                                         else actual + math.copysign(step, target - actual))
+            now = target if abs(target - actual) <= step else actual + math.copysign(step, target - actual)
+            # a ramp taken in many steps adds up their float error: MultiVu's field ramped -0.5 → 0 T at B_rate read
+            # -1.35e-16 T (CI, 2026-12-25). Within 1e-12 of the ramp's span it is at its set point.
+            span = spec.limits[1] - spec.limits[0] if spec.limits else max(abs(target), abs(actual))
+            self.state[spec.readback] = target if abs(target - now) <= 1e-12 * span else now
 
     def _ramp_rate(self, spec: ParamSpec) -> Optional[float]:
         """Units per second: the value of the card's rate parameter, else its max_rate; None (at once) for neither."""

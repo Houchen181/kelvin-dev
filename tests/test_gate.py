@@ -223,7 +223,7 @@ def test_instrument_kelvin_added_asks_even_inside_the_envelope_and_in_auto_mode(
     gate.auto = True                                                        # a person turned auto mode on
     assert gate.auto_verdict(lockin, lockin.spec("amplitude"), [0.01])[0]   # low-risk on a reviewed instrument
     r = gate.set("lockin", "amplitude", 0.01)
-    assert r.action == "declined" and "nothing on lockin is automatic" in approver.requests[1].items[-1]
+    assert r.action == "declined" and "nothing on lockin is automatic" in str(approver.requests[1])   # its risk first
     items, grants, problems = gate.plan_approval({"lockin.amplitude": [0.0, 0.01]})
     assert not problems and "isn't sure about lockin" in items[0] and "lockin.amplitude" in grants
     assert gate.auto_plan(grants, type("Sim", (), {"ok": True})()) == (False, [
@@ -233,7 +233,9 @@ def test_instrument_kelvin_added_asks_even_inside_the_envelope_and_in_auto_mode(
     with gate.preapproved(grants):                                          # the person approved the plan
         assert "plan approval" in gate.set("lockin", "amplitude", 0.01).message
     lockin.config.added_by = ""                                             # a person reviewed the limits
-    assert gate.set("lockin", "amplitude", 0.02).message.endswith("(inside the project envelope: the ranges this project lets go ahead without asking)")
+    assert gate.set("lockin", "amplitude", 0.02).message.endswith(
+        "(inside the project envelope: the ranges this project lets go ahead without asking, set by Prof. Adeyemi on "
+        "24 Dec 2026)")
     assert len(approver.requests) == 2
 
 

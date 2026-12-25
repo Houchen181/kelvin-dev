@@ -364,6 +364,11 @@
           <p id="scan-idle" class="scan-idle">Nothing running</p>
         </section>
         <div id="scan-fns" class="scan-fns"></div>
+        <!-- the runs before, newest first, each opening as the Scan or Analysis shows a run (Jordan, F098) -->
+        <section id="scan-history" class="scan-history" aria-labelledby="scan-history-h" data-region="run-history" hidden>
+          <h3 id="scan-history-h">Past runs <button id="scan-history-all" class="link soft" type="button">All in Analysis</button></h3>
+          <ul id="scan-history-list"></ul>
+        </section>
       </div>
       <!-- the Sequence (seq.js): the blocks and Start; a step typed, or any item as written -->
       <div id="seq-view" class="seq-view" role="tabpanel" aria-labelledby="open-schedule" hidden>
@@ -480,7 +485,7 @@
     </header>
     <div id="ed-body" class="pane-body ed-body" data-region="editor">
       <div id="ed-plan" class="ed-plan" hidden>
-        <pre id="ed-plan-text"></pre>
+        <pre id="ed-plan-text" data-region="plan-text"></pre>
         <button id="ed-copy" class="btn small" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg><span>Copy</span></button>
       </div>
       <div class="ed-line">
@@ -531,6 +536,8 @@
     </div>
     <footer class="ed-foot">
       <ul id="ed-problems" class="ed-problems"></ul>
+      <!-- before Run: whether it asks a person's yes, and who confirms a trainee's (runtime.run_asks_said: Jordan Q013) -->
+      <p id="ed-asks" class="hint ed-asks" hidden></p>
       <div class="ed-state"><span id="ed-status" class="ed-status" role="status"></span><span id="ed-msg" class="ed-msg" role="status"></span></div>
       <div class="ed-actions">
         <button id="ed-queue" class="btn small primary" type="button" title="Last in the sequence">Add to sequence</button>
@@ -707,6 +714,8 @@
           </div>
           <div id="account-field" class="field" hidden>
             <div class="field-row"><span class="field-label">Your account</span><span id="account-status" class="hint"></span></div>
+            <!-- your role in the lab and what it lets you do (runtime.role_view): it was only under Lab roles -->
+            <div id="account-role" class="hint" hidden></div>
             <span id="account-hint" class="hint"></span>
             <div class="key-row pw-row"><input id="pw-old" type="password" autocomplete="current-password" placeholder="Current password" enterkeyhint="next"><input id="pw-new" type="password" autocomplete="new-password" placeholder="New password (empty: none)"><button id="pw-change" class="btn small" type="button">Change</button></div>
             <div class="chatgpt-row"><a id="account-hub-link" class="link soft" target="_blank" rel="noopener noreferrer" hidden>Your account on the Kelvin hub</a><span id="account-hub-text" class="hint"></span><button id="account-hub-edit" class="link soft" type="button">change</button></div>
@@ -853,6 +862,16 @@
             <fieldset id="roles-list" name="roles" class="roles-list" aria-label="Lab roles" hidden></fieldset>
             <span id="roles-msg" class="hint bad" role="status"></span>
             <span class="hint">No role: trainee. An operator or the owner confirms a trainee's yes. Only the owner changes roles (with the PIN).</span>
+            <!-- what the owner hands on, once, with the PIN (accounts.DELEGABLE, LabRoles.preapprove): buttons, each
+                 taking effect at once (Lab roles' Save does not wait for them) -->
+            <div id="roles-hand" class="roles-hand" hidden>
+              <div class="field-row"><span class="field-label">Auto mode for operators</span>
+                <span class="field-actions"><span id="roles-auto-state" class="hint"></span>
+                <button id="roles-auto" class="btn small" type="button">Allow without the PIN</button></span></div>
+              <div class="field-row"><span class="field-label">Procedures trainees may run alone</span></div>
+              <ul id="roles-sops" class="roles-sops" aria-label="Saved procedures"></ul>
+              <span class="hint">A pre-approved procedure runs on a trainee's own yes, as written. Any change to it needs an operator, and the card says what changed.</span>
+            </div>
           </div>
           <div class="field">
             <div class="field-row"><span class="field-label">Safety changes go to the owner</span>

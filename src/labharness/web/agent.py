@@ -518,14 +518,16 @@ DEFERRED = {
     "a lab notebook (ELN) record of a run or a day": ["export_eln"],
     "checking that the records and runs are as they were written": ["verify_records"],
     "samples: what each is, what it came from, its history": ["update_sample", "sample_history"],
-    "the lab's procedures (SOPs): keeping, running and following them": ["save_procedure", "procedures",
-                                                                         "run_procedure_step", "procedure_status"],
+    "the lab's procedures (SOPs): keeping, running and following them, and a one-page handout of one": [
+        "save_procedure", "procedures", "run_procedure_step", "procedure_status", "procedure_handout"],
     "writing and reading the lab notebook's entries": ["write_entry", "notebook"],
     "drawing a saved figure again from its raw data": ["rebuild_figure"],
     "packaging runs for a repository or another ELN (RO-Crate)": ["export_crate"],
     "a digest of what the record shows over days": ["digest"],
     "a second copy of the records in another folder (backup)": ["backup_records"],
     "correcting when an imported run was measured (its date order)": ["redate_import"],
+    "a field's own result: resonator power sweeps (Qi against n), magnetoresistance, carrier density and mobility, "
+    "leakage at a voltage": ["resonator_power_sweep", "magnetoresistance", "carrier_density", "leakage_table"],
 }
 DEFERRED_NAMES = {n for names in DEFERRED.values() for n in names}
 MAX_FOUND = 10
@@ -571,10 +573,14 @@ OFF_LAB = LOOKUPS | READINGS | BESIDE_THE_LAB | {"find_tools", "remember", "wake
                                                  "save_paper", "make_report", "write_file", "save_script",
                                                  "measurement_chain",
                                                  "record_step", "annotate", "update_sample", "save_procedure",
+                                                 "procedure_handout",   # reads the lab, writes one page
                                                  "write_entry", "export_crate", "backup_records"}
 OFF_LAB |= {"export_eln"}   # reads kept runs and the record, writes its own folder (eln.py)
 # the analysis tools read kept runs and write only their own results (datatools.py): side by side, never the lab
-ANALYSIS = {"fit_run", "plot_runs", "export_run", "run_python"}
+ANALYSIS = {"fit_run", "plot_runs", "export_run", "run_python", "resonator_power_sweep", "magnetoresistance",
+            "carrier_density", "leakage_table"}
+ANALYSIS |= {"step_response", "compare_theory"}   # stepresponse.py, theory.py
+OFF_LAB |= {"set_conversion"}   # a column's declared conversion (datatools.py): writes the lab's conversions.json
 LOOKUPS |= ANALYSIS
 OFF_LAB |= ANALYSIS
 # the portal's own readers: the team chat, and the Analysis pane's work on kept runs

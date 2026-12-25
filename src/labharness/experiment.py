@@ -12,10 +12,11 @@ runs) is said, and the gate checks every command as it is sent anyway."""
 from __future__ import annotations
 
 import ast
+import copy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set
 
-from .scripts import _Values, _unparse
+from .scripts import _Values, _unparse, changed_in_place
 
 API = "kelvin"
 CALLS = ("set", "get", "do", "raw")
@@ -29,21 +30,33 @@ class Uses:
     acts: List[str] = field(default_factory=list)                        # "stage.home"
     raw: Dict[str, List[Optional[str]]] = field(default_factory=dict)    # instrument -> commands (None: as it runs)
     unread: List[str] = field(default_factory=list)   # calls whose instrument or parameter isn't written out
+    # of a drive set both to values written out and to values worked out as it runs (sets: None), those written out:
+    # a module-level lab.set("smu.V", 6.0) beside a sweep's lab.set("smu.V", k * step) was lost, and the card said
+    # "0 … 1 V" of a script that set 6 V (Alex, W047/F251)
+    literal: Dict[str, List[Any]] = field(default_factory=dict)
 
     def add(self, other: "Uses") -> None:
         for key, values in other.sets.items():
+            known = _union(self.known(key), other.known(key))
             if key in self.sets and (self.sets[key] is None or values is None):
                 self.sets[key] = None
             elif key in self.sets:
                 self.sets[key] = _union(self.sets[key] or [], values)
             else:
                 self.sets[key] = None if values is None else list(values)
+            if self.sets[key] is None and known:
+                self.literal[key] = known
         self.gets += [k for k in other.gets if k not in self.gets]
         self.acts += [k for k in other.acts if k not in self.acts]
         for name, commands in other.raw.items():
             have = self.raw.setdefault(name, [])
             have += [c for c in commands if c not in have]
         self.unread += [u for u in other.unread if u not in self.unread]
+
+    def known(self, key: str) -> List[Any]:
+        """The values a drive is set to that are written out (or read ahead), whatever else sets it as it runs."""
+        values = self.sets.get(key)
+        return list(values) if values is not None else list(self.literal.get(key, []))
 
 
 @dataclass
@@ -96,19 +109,101 @@ class _Reader(ast.NodeVisitor):
     set reads ahead: loop variables are known inside their loop only, and a function's own names (its parameters, what
     it assigns) are worked out as it runs."""
 
-    def __init__(self, names: _Names, values: _Values, functions: Set[str], local: Set[str]):
+    def __init__(self, names: _Names, values: _Values, functions: Set[str], local: Set[str],
+                 once: Optional[Dict[str, ast.AST]] = None):
         self.names, self.values, self.functions, self.local = names, values, functions, local
+        self.once = once or {}   # the function's names set once, to what (_once): read through
         self.uses = Uses()
         self.refs: List[str] = []
         self.loops: List[Dict[str, List[float]]] = []
+
+    def _through(self, node: ast.AST) -> ast.AST:
+        """The expression with each of the function's names set once replaced by what it is set to (v = VMAX * k /
+        (N - 1)), so a set of v reads as the sweep it is (Alex, W059: "can't tell its values" of such a sweep)."""
+        if not self.once:
+            return node
+        once = self.once
+
+        class Put(ast.NodeTransformer):
+            def visit_Name(self, n: ast.Name) -> ast.AST:
+                if isinstance(n.ctx, ast.Load) and n.id in once:
+                    return copy.deepcopy(once[n.id])
+                return n
+        out = copy.deepcopy(node)
+        for _ in range(4):   # a name set from another (top = 2 * v; v = VMAX * k), a few deep
+            if not any(isinstance(n, ast.Name) and n.id in once for n in ast.walk(out)):
+                break
+            out = Put().visit(out)
+        return out
+
+    def _text(self, node: Optional[ast.AST]) -> List[Optional[str]]:
+        """A key's or a command's text, read ahead: one per value of the loop it changes with ([None]: worked out as
+        it runs)."""
+        if node is None:
+            return [None]
+        node = self._through(node)
+        names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+        loops = {n: self._bound(n) for n in names if self._bound(n) is not None}
+        if any(n in self.local and n not in loops for n in names) or len(loops) > 1:
+            return [None]
+        if not loops:
+            text, ok = self.values.text(node)
+            return [text if ok else None]
+        (var, xs), = loops.items()
+        missing = object()
+        before = self.values.known.get(var, missing)
+        out: List[Optional[str]] = []
+        try:
+            for x in xs:
+                self.values.known[var] = x
+                text, ok = self.values.text(node)
+                if not ok:
+                    return [None]
+                if text not in out:
+                    out.append(text)
+        finally:
+            if before is missing:
+                self.values.known.pop(var, None)
+            else:
+                self.values.known[var] = before
+        return out
 
     def visit_Name(self, node: ast.Name) -> None:
         if isinstance(node.ctx, ast.Load) and node.id in self.functions and node.id not in self.refs:
             self.refs.append(node.id)
 
+    def _series(self, node: ast.AST) -> List[float]:
+        """A loop's values, read ahead: those values.series reads, and a list comprehension over them ([VMAX * i / 4
+        for i in range(5)]); [] when they are worked out as it runs."""
+        node = self._through(node)
+        if isinstance(node, ast.ListComp) and len(node.generators) == 1 and not node.generators[0].ifs and \
+                isinstance(node.generators[0].target, ast.Name):
+            var = node.generators[0].target.id
+            names = {n.id for n in ast.walk(node.elt) if isinstance(n, ast.Name)} - {var}
+            xs = self.values.series(node.generators[0].iter)[1]
+            if not xs or any(n in self.local and self._bound(n) is None for n in names):
+                return []
+            missing = object()
+            before = self.values.known.get(var, missing)
+            out: List[float] = []
+            try:
+                for x in xs:
+                    self.values.known[var] = x
+                    v = self.values.number(node.elt)
+                    if v is None:
+                        return []
+                    out.append(v)
+            finally:
+                if before is missing:
+                    self.values.known.pop(var, None)
+                else:
+                    self.values.known[var] = before
+            return out
+        return self.values.series(node)[1]
+
     def visit_For(self, node: ast.For) -> None:
         self.visit(node.iter)
-        _, vals = self.values.series(node.iter)
+        vals = self._series(node.iter)
         bound = {node.target.id: vals} if vals and isinstance(node.target, ast.Name) else {}
         self.loops.append(bound)
         for stmt in node.body:
@@ -133,18 +228,18 @@ class _Reader(ast.NodeVisitor):
         if f.attr == "raw":
             inst = args[0] if args else kw.get("instrument")
             cmd = args[1] if len(args) > 1 else kw.get("command")
-            name, ok = self.values.text(inst)
-            if not ok or not name:
+            names = self._text(inst)
+            if len(names) != 1 or not names[0]:
                 return self._unread(node)
-            text, known = self.values.text(cmd)
-            have = self.uses.raw.setdefault(name, [])
-            entry = text if known else None
-            if entry not in have:
-                have.append(entry)
+            have = self.uses.raw.setdefault(names[0], [])
+            for entry in self._text(cmd):
+                if entry not in have:
+                    have.append(entry)
             return
-        key, ok = self.values.text(args[0] if args else kw.get("key"))
-        if not ok or not key:
+        keys = self._text(args[0] if args else kw.get("key"))
+        if len(keys) != 1 or not keys[0]:
             return self._unread(node)
+        key = keys[0]
         if f.attr == "get":
             if key not in self.uses.gets:
                 self.uses.gets.append(key)
@@ -166,6 +261,9 @@ class _Reader(ast.NodeVisitor):
         """The values a set's value takes, read ahead; None when they are worked out as it runs."""
         if node is None:
             return None
+        if isinstance(node, ast.Constant) and isinstance(node.value, (bool, str)):
+            return [node.value]
+        node = self._through(node)
         if isinstance(node, ast.Constant) and isinstance(node.value, (bool, str)):
             return [node.value]
         names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
@@ -211,15 +309,96 @@ def _known(tree: ast.Module) -> _Values:
             if not isinstance(t, ast.Name):
                 continue
             num = values.number(value)
+            values.known.pop(t.id, None)   # set again to what can't be read: no longer what it was
             if num is not None:
                 values.known[t.id] = num
-            elif isinstance(value, ast.Constant) and isinstance(value.value, str):
-                values.known[t.id] = value.value
             elif isinstance(value, (ast.List, ast.Tuple)):
                 nums = [values.number(e) for e in value.elts]
                 if nums and None not in nums:
                     values.known[t.id] = [float(n) for n in nums]
+            else:   # a string: written out, an f-string of constants, "a" + "b", " ".join([..])
+                text, ok = values.text(value)
+                if ok:
+                    values.known[t.id] = text
+    # set some other way too (VMAX += 10, global VMAX in a function, a top-level for or if), or a list changed in
+    # place (VALS.append(12)): what it is as the script runs, not what it was first set to
+    assigned = {id(t) for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))
+                for t in (n.targets if isinstance(n, ast.Assign) else [n.target])}
+    rebound: Set[str] = set()
+    todo: List[ast.AST] = list(tree.body)
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            rebound |= {name for g in ast.walk(n) if isinstance(g, ast.Global) for name in g.names}
+            continue
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load) and id(n) not in assigned:
+            rebound.add(n.id)
+        todo.extend(ast.iter_child_nodes(n))
+    changed = changed_in_place(tree)
+    for name in list(values.known):
+        if name in rebound or isinstance(values.known[name], list) and name in changed:
+            del values.known[name]
     return values
+
+
+# what a value set once may be read through as without a list or a dict it could be changed through (_once)
+_FIXED_CALLS = {"float", "int", "abs", "round", "min", "max", "str", "len", "bool"}
+_TEXT_CALLS = {"join", "format", "upper", "lower", "strip", "replace"}
+
+
+def _fixed(node: ast.AST) -> bool:
+    """Is this value a number or a text that nothing can change in place (2 * VMAX, f"SOUR:VOLT {v}"), not a list, a
+    dict, or another name it may share one with?"""
+    if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
+        return False
+    todo = [node]
+    while todo:
+        n = todo.pop()
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _TEXT_CALLS and \
+                isinstance(n.func.value, ast.Constant) and isinstance(n.func.value.value, str):
+            continue   # "".join(["sm", "u.", "V"]), "{}".format(v): a new text
+        if isinstance(n, (ast.List, ast.ListComp, ast.Dict, ast.DictComp, ast.Set, ast.SetComp, ast.GeneratorExp,
+                          ast.Lambda, ast.Attribute, ast.Await, ast.Yield, ast.YieldFrom)):
+            return False
+        if isinstance(n, ast.Call) and not (isinstance(n.func, ast.Name) and n.func.id in _FIXED_CALLS):
+            return False
+        todo.extend(ast.iter_child_nodes(n))
+    return True
+
+
+def _once(fn: ast.AST) -> Dict[str, ast.AST]:
+    """A function's own names it sets exactly once, by name = value, each to what it is set to: never a parameter, a
+    loop's target, +=, a name a function inside it declares nonlocal, or a list or a dict changed in place
+    (vals.append(12), vals[2] = 9: changed_in_place), which as it runs is not what it was first set to."""
+    a = fn.args
+    params = {x.arg for x in list(getattr(a, "posonlyargs", [])) + a.args + a.kwonlyargs}
+    params |= {x.arg for x in (a.vararg, a.kwarg) if x is not None}
+    count: Dict[str, int] = {}
+    value: Dict[str, ast.AST] = {}
+    todo = list(fn.body)
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            count[getattr(n, "name", "")] = 99
+            for g in ast.walk(n):   # its own names are its own, but one it declares nonlocal is this function's
+                if isinstance(g, ast.Nonlocal):
+                    count.update((name, 99) for name in g.names)
+            continue
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            count[n.id] = count.get(n.id, 0) + 1
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            for name in n.names:
+                count[name] = 99
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            count[n.name] = 99
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            count.update(((x.asname or x.name).partition(".")[0], 99) for x in n.names)
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            value[n.targets[0].id] = n.value
+        todo.extend(ast.iter_child_nodes(n))
+    changed = changed_in_place(fn)
+    return {k: v for k, v in value.items() if count.get(k) == 1 and k not in params and
+            (_fixed(v) or k not in changed)}
 
 
 def _locals(fn: ast.AST) -> Set[str]:
@@ -267,7 +446,7 @@ def read(source: str) -> Experiment:
 
     found: List[Dict[str, Any]] = []
     for fn_name, fn in functions.items():
-        reader = _Reader(names, values, set(functions), _locals(fn))
+        reader = _Reader(names, values, set(functions), _locals(fn), _once(fn))
         for stmt in fn.body:
             reader.visit(stmt)
         exp.scopes[fn_name], exp.refs[fn_name] = reader.uses, reader.refs

@@ -87,8 +87,8 @@ def test_dry_runs_wait_out_the_ramps_an_instrument_makes():
         "cryo.T_set": {"values": [2], "stabilize": {"read": "cryo.T", "within": 0.02, "for": 60}},
         "cryo.B_set": {"from": -1, "to": 1, "step": 0.5}}, "measure": ["lockin.X", "cryo.B", "cryo.T"],
         "after": {"cryo.B_set": 0}})
-    assert report.ok, report.message                # MultiVu's card gives no rate: the field is there at once
-    assert [row["cryo.B"] for row in report.rows] == [-1, -0.5, 0, 0.5, 1]
+    assert report.ok, report.message                # the field ramps at the card's B_rate, and is where it was set
+    assert [row["cryo.B"] for row in report.rows] == [-1, -0.5, 0, 0.5, 1]   # (0 T, not a float's -1.4e-16)
     assert all(row["cryo.T"] == 2 for row in report.rows)
 
     lab = sim_lab({"scan": {"card": "pi/gcs-piezo", "vars": {"axis": "1"}, "limits": {"position": [0, 100]}}})

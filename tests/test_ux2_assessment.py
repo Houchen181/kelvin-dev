@@ -171,8 +171,9 @@ def test_a_clear_odmr_dip_in_the_count_rate_is_never_steady(seed):
     text = " ".join([rate["summary"]] + rate["flags"] + a["issues"])
     assert "possible" not in text and "noise-limited" not in text and "Q" not in rate["params"], text
     # (the two lines under the dip are two dips where the points resolve them: CW ODMR always tries a doublet, 0.3.62)
-    assert a["assessment"].startswith(("counter.contrast has a dip", "counter.contrast has two dips")), \
-        a["assessment"]
+    # (0.3.64: or one flat-bottomed dip, where two overlapping lines beat one and neither is resolved)
+    assert a["assessment"].startswith(("counter.contrast has a dip", "counter.contrast has two dips",
+                                       "counter.contrast has a flat-bottomed dip")), a["assessment"]
 
 
 def test_a_physical_resonance_is_still_a_lorentzian_with_its_q():
@@ -277,7 +278,9 @@ def test_a_gate_breakdown_is_never_asked_for_a_finer_step_and_a_settling_thermom
     assert "use a step" not in text and "check range or sensitivity" not in text and "Refine" not in nxt, text
     assert nxt.startswith("smu.V tripped at 12") and "check the device before going further" in nxt, nxt
     thermo = next(s for s in a["series"] if s["y"] == "tc.T_sample")
-    assert thermo["kind"] == "relaxation" and "the read-back of tc.setpoint" in " ".join(a["issues"]), a["issues"]
+    # its heater off: free, never "the read-back of tc.setpoint, which the run held" (0.3.64 runtruth, W048)
+    assert thermo["kind"] == "relaxation" and "nothing held it (tc.heater_range off)" in " ".join(a["issues"]) and \
+        "the read-back of tc.setpoint" not in " ".join(a["issues"]), a["issues"]
     # the scan report's key numbers are the leakage's, never the thermometer's
     from labharness.agent.runtime import event_line
     from labharness.reports import Collector

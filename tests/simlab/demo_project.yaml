@@ -5,3 +5,5 @@ envelope:
   lockin.amplitude: [0, 0.1]
   vna.power: [-90, -10]
   vna.rf: [on, off]
+set_by: Prof. Adeyemi
+set_on: 2026-12-24

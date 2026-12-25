@@ -80,8 +80,11 @@ def past_kelvin(log):
 
 
 def commands(report):
+    """What its commands.jsonl says it sent to the instruments (not what it did past the gate, action "past": a
+    program it started, kept there since 0.3.64)."""
     path = Path(report.path) / "commands.jsonl"
-    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    return [e for e in (json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip())
+            if e.get("action") != "past"]
 
 
 def said(report):

@@ -57,14 +57,17 @@ def test_the_cards_kelvin_asks_most_read_in_chinese(tmp_path):
         assert shown["where"] == "真实硬件"
     first = cardlang.card(asked[0].title, asked[0].items, None, ZH)
     assert first["title"] == "批准 smu 的驱动变更？"
-    assert re.fullmatch(r"smu\.V：0 V → 3 V；斜坡速率 0\.5 V/s（约 6 s）；若 \|smu\.I\| > 1 nA（实验室的保护，当前 \S+ fA） 则停止；"
-                        r"smu\.output 为 off，所以 smu\.V 不会作用到样品上", first["items"][0]), first["items"][0]
+    # its move, then its risk (gate.brief_card), then how it moves
+    assert re.fullmatch(r"smu\.V：0 V → 3 V：smu\.output 为 off，所以 smu\.V 不会作用到样品上；斜坡速率 0\.5 V/s（约 6 s）；"
+                        r"若 \|smu\.I\| > 1 nA（实验室的保护，当前 \S+ fA） 则停止", first["items"][0]), first["items"][0]
     plan = next(r for r in asked if r.title.startswith("Run plan"))
-    text = "\n".join(cardlang.card(plan.title, plan.items, None, ZH)["items"])
-    assert cardlang.line(plan.title, ZH, title=True) == "运行计划 cool_and_sweep：5 个点，至少约 13 s"
+    text = "\n".join(cardlang.card(plan.title, plan.items + plan.details, None, ZH)["items"])   # shown and details
+    took = re.search(r"at least ~(\d+ s)$", plan.title)   # its estimate, as the card works it out (0.3.64: 14 s)
+    assert took and cardlang.line(plan.title, ZH, title=True) == "运行计划 cool_and_sweep：5 个点，至少约 " + took.group(1), \
+        plan.title
     assert "tc.setpoint：现为 20 K，计划用到 4 K，朝向其安全值" in text   # cooling, toward safe, is on it too
     assert "结束时保持：tc.setpoint 4 K、smu.output on 和 smu.compliance_I 1 µA；回到安全值：smu.V 0 V" in text
-    assert "约 13 s 中未计入：tc.setpoint 的斜坡（它的仪器卡没有给出 Kelvin 能读取的速率）" in text
+    assert "约 %s 中未计入：tc.setpoint 的斜坡（它的仪器卡没有给出 Kelvin 能读取的速率）" % took.group(1) in text, text
 
 
 def test_a_translation_that_would_lose_a_number_shows_the_english(monkeypatch):
@@ -128,7 +131,8 @@ def test_the_portal_and_the_phone_show_the_card_translated_and_the_record_keeps_
         pending = client.get("/api/state", headers=headers).json()["pending"]
         assert pending[0]["title"] == "Approve drive change on smu?"          # the card as Kelvin wrote it
         assert pending[0]["shown"]["title"] == "批准 smu 的驱动变更？"        # and as this person reads it
-        assert pending[0]["shown"]["items"][0].startswith("smu.V：0 V → 3 V；斜坡速率 0.5 V/s")
+        first = pending[0]["shown"]["items"][0]   # its move, then its risk (gate.brief_card), translated too
+        assert first.startswith("smu.V：0 V → 3 V：smu.output 为 off，所以 smu.V 不会作用到样品上；斜坡速率 0.5 V/s"), first
         r = client.post("/api/cardtext", json={"title": entry["title"], "items": entry["items"],
                                                "where": entry["where"]}, headers=headers).json()
         assert r["title"] == "批准 smu 的驱动变更？" and r["where"] == "模拟器" and r["language"] == ZH

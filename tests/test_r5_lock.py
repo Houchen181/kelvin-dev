@@ -283,15 +283,15 @@ def test_every_refusal_that_needs_the_owner_names_them(tmp_path):
         "Lab → Set up…, with the lab owner's PIN (ask Prof. Adeyemi, the lab's owner))" in r.message, r.message
     rt.hands_on("human (portal)")
     r = rt.gate.set("smu", "V", 0.5)
-    assert not r.ok and "Wei Zhang, who locked it, unlocks it in the Lab panel; anyone else needs the lab owner's " \
-        "PIN (ask Prof. Adeyemi, the lab's owner)" in r.message
+    assert not r.ok and "Wei Zhang, who locked it, unlocks it with Unlock… under the portal's top bar; anyone else " \
+        "needs the lab owner's PIN (ask Prof. Adeyemi, the lab's owner)" in r.message   # 0.3.64: where it is (F007)
     assert "every drive stays at safe" not in r.message and "nothing moves away from safe until" in r.message
     with pytest.raises(PermissionError, match="ask Prof. Adeyemi, the lab's owner, to type it here. Without it, a "
                                               "plan or the queue asks once"):
         rt.set_approval_mode("auto", "human (portal)")
     status = rt.lab_status()
     assert "HANDS ON THE SAMPLE: Wei Zhang (portal) has hands on the sample" in status
-    assert "until Wei Zhang, who locked it, unlocks it in the Lab panel" in status
+    assert "until Wei Zhang, who locked it, unlocks it with Unlock… under the portal's top bar" in status
 
 
 def test_a_trainee_refusal_names_the_operators_and_the_owner(tmp_path):
@@ -338,8 +338,8 @@ def test_a_lock_from_before_a_restart_says_only_the_pin_unlocks_it(tmp_path):
     rt.hands_on("human (portal)", page="tab-a")
     rt.session = "after a restart"   # the lock is kept (keep_hands), the session is the new run's
     said = rt.unlock_said()
-    assert said.startswith("the lab owner's PIN unlocks it in the Lab panel (ask the lab owner): it was locked "
-                           "before Kelvin restarted") and "whoever locked it" not in said
+    assert said.startswith("the lab owner's PIN unlocks it with Unlock… under the portal's top bar (ask the lab "
+                           "owner): it was locked before Kelvin restarted") and "whoever locked it" not in said
     assert "it was locked before Kelvin restarted" in rt.lab_status()
     with pytest.raises(PermissionError) as e:
         rt.hands_off("human (portal)", page="tab-a")
@@ -374,8 +374,8 @@ def test_jordan_locks_and_unlocks_hands_on_the_sample_himself(tmp_path):
     with client:
         assert client.post("/api/owner-pin", json={"pin": "2468"}, headers=h).json() == {"set": True}
         state = client.get("/api/state", headers=h).json()
-        assert state["hands_confirm"] and state["hands_rule"].startswith("whoever locks it unlocks it in the Lab panel;"
-                                                                         " anyone else needs the lab owner's PIN")
+        assert state["hands_confirm"] and state["hands_rule"].startswith(
+            "whoever locks it unlocks it with Unlock… under the portal's top bar; anyone else needs the lab owner's PIN")
         assert client.post("/api/hands", json={"on": True}, headers=h).status_code == 200
         assert "session" not in client.get("/api/state", headers=h).json()["hands_on"]
         r = client.post("/api/hands", json={"on": False}, headers=h)          # the one who locked it: no PIN
@@ -544,12 +544,13 @@ def test_the_watch_form_takes_a_unit_and_says_when_a_threshold_can_never_be_cros
     the toast said only "Watching lockin.R."."""
     rt = runtime(tmp_path)
     rt.lab_status()
-    view = rt.add_watch("lockin.R", "10 mV", None, 0, source="person", lab_wide=True)
+    # the simulated lock-in starts at 2 mV full scale, as a real one measuring nV does (0.3.64): 1 mV is in range
+    view = rt.add_watch("lockin.R", "1 mV", None, 0, source="person", lab_wide=True)
     # its rule in the threshold's own prefix, as every watch's rule is written since 0.3.63's figures (units.si)
-    assert view["above"] == pytest.approx(0.01) and view["rule"] == "lockin.R above 10 mV", view["rule"]
-    assert view["said"].startswith("Watching lockin.R above 10 mV (it reads ") and not view["warnings"], view["said"]
+    assert view["above"] == pytest.approx(0.001) and view["rule"] == "lockin.R above 1 mV", view["rule"]
+    assert view["said"].startswith("Watching lockin.R above 1 mV (it reads ") and not view["warnings"], view["said"]
     view = rt.add_watch("lockin.R", "1", None, 0, source="person", lab_wide=True)
-    assert view["warnings"] == ["lockin.sensitivity is 1 V, its full scale: a reading there overloads, so this may "
+    assert view["warnings"] == ["lockin.sensitivity is 2 mV, its full scale: a reading there overloads, so this may "
                                 "never fire."]
     view = rt.add_watch("tc.T_sample", None, "0.005", 0, source="person", lab_wide=True)
     assert "It can never go below 5 mK: tc.T_sample reads at least 10 mK." in view["warnings"]
@@ -670,7 +671,7 @@ def test_help_on_unlocking_says_who_may_and_the_pin(tmp_path):
     refused the unlock without the owner's PIN."""
     from labharness import guide
     said = guide.search("how do I unlock hands on the sample")
-    assert "whoever locked it" in said and "owner's PIN" in said, said
+    assert "the person who locked it unlocks it without the PIN" in said and "owner's PIN" in said, said
     text = (Path(guide.__file__).resolve().parents[2] / "docs" / "safety.md").read_text(encoding="utf-8")
     assert "hands_unlock: owner" in text and "terminal: everyone" in text and "stop_run: drives" in text
 
@@ -715,7 +716,7 @@ def test_every_pin_refusal_names_the_owner_on_every_route(tmp_path):
                                               r"the lab's owner: their name and password"):
         rt.vouched(None, None)
     with pytest.raises(PermissionError, match=r"that is not the lab owner's PIN \(Prof\. Adeyemi, the lab's owner, "
-                                              r"has it\)"):
+                                              r"has it; 4 more wrong tries lock it for 5 minutes\)"):   # Q066
         rt.vouched(None, "1111")
     with pytest.raises(PermissionError, match=r"this needs the lab owner's PIN: ask Prof\. Adeyemi, the lab's owner, "
                                               r"to type it here"):

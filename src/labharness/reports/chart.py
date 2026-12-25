@@ -47,6 +47,9 @@ class Chart:
     summary: str = ""          # the plot's own result in words, rounded (a slide shows it beside the plot)
     y_key: str = ""            # the y axis's quantity where the title names something else (a kept fit: R_xx)
     reading: str = ""          # the column it draws (lockin.X under R_xx): what the run's result orders it by
+    x_log: bool = False        # x on a log axis (a resonator's Qi against photon number: fieldtables), x > 0 only
+    y_log: bool = False        # y on a log axis (log_axes: values over decades), drawn as |y| where y_abs
+    y_abs: bool = False        # y drawn as its magnitude: a current through zero, on a log axis (log |I|)
 
 
 def y_title(chart: Chart, unit: str) -> str:
@@ -217,9 +220,105 @@ def clipped(text: str, width: float, measure: Callable[[str], float]) -> str:
     return text[:lo].rstrip() + "…"
 
 
+Drawn = List[Tuple[Series, List[Optional[Point]]]]
+
+
+def _cv(v: Sequence[float]) -> float:
+    m = sum(v) / len(v)
+    return math.sqrt(sum((a - m) ** 2 for a in v) / len(v)) / abs(m) if m else math.inf
+
+
+def _log_spaced(xs: Sequence[float]) -> bool:
+    """Swept in equal ratios over two decades or more (10 Hz to 1 kHz in 21 steps), not in equal steps."""
+    u = sorted(set(xs))
+    if len(u) < 4 or u[0] <= 0 or u[-1] / u[0] < 100:
+        return False
+    lin = [b - a for a, b in zip(u, u[1:])]
+    lg = [math.log10(b / a) for a, b in zip(u, u[1:])]
+    return _cv(lg) < 0.5 * _cv(lin)
+
+
+def _spans_decades(ys: Sequence[float], n: float = 3.0) -> bool:
+    """Its bulk (10th to 90th percentile of |y|) spans n decades or more: a point at a zero crossing is no reason."""
+    a = sorted(abs(y) for y in ys if y)
+    if len(a) < 4 or len(a) < 0.8 * len(ys):
+        return False
+    lo, hi = a[len(a) // 10], a[min(len(a) - 1, (9 * len(a)) // 10)]
+    return lo > 0 and math.log10(hi / lo) >= n
+
+
+def _current(unit: str) -> bool:
+    return bool(re.fullmatch(r"[fpnµμmk]?A", (unit or "").strip()))
+
+
+def log_axes(chart: Chart) -> Chart:
+    """The one rule every report chart is drawn by (PDF, PowerPoint, ELN): x on a log axis where it was swept in equal
+    ratios over two decades or more (a 10 Hz to 1 kHz sweep, Jordan), y where its values span three decades or more,
+    all of one sign, or a current through zero as |I| (Ravi). A chart that says so already (x_log) stays so; a heat
+    map, a chart in dB or a guide's line keeps its axes."""
+    if getattr(chart, "z", None):
+        return chart
+    pts = [(x, y, s.fit) for s in chart.series if not s.guide for x, y in zip(s.xs, s.ys) if _finite(x) and _finite(y)]
+    xs = [x for x, _, _ in pts]
+    ys = [y for _, y, fit in pts if not fit]
+    x_log = chart.x_log or (bool(xs) and not chart.x_unit.startswith("dB") and _log_spaced(xs))
+    y_log, y_abs = chart.y_log, chart.y_abs
+    if not y_log and ys and not chart.y_unit.startswith("dB") and _spans_decades(ys):
+        if all(y > 0 for y in ys):
+            y_log = True
+        elif _current(chart.y_unit) or all(y < 0 for y in ys):
+            y_log = y_abs = True
+    if (x_log, y_log, y_abs) == (chart.x_log, chart.y_log, chart.y_abs):
+        return chart
+    return replace(chart, x_log=x_log, y_log=y_log, y_abs=y_abs)
+
+
+def y_quantity(chart: Chart, name: str) -> str:
+    """The y axis's quantity as drawn: |I| where its magnitude is."""
+    return "|%s|" % name if chart.y_abs and name else name
+
+
+def log_x(chart: Chart, data: Drawn) -> Drawn:
+    """A log chart's points at log10 x and log10 y (|y| where y_abs; x or y <= 0 left out), as every writer draws them
+    (layout, the PDF's plot)."""
+    if not chart.x_log and not chart.y_log:
+        return data
+
+    def one(p: Optional[Point]) -> Optional[Point]:
+        if not p:
+            return None
+        x, y = p
+        if chart.x_log:
+            if x <= 0:
+                return None
+            x = math.log10(x)
+        if chart.y_log:
+            y = abs(y) if chart.y_abs else y
+            if y <= 0:
+                return None
+            y = math.log10(y)
+        return x, y
+    return [(s, [one(p) for p in pts]) for s, pts in data]
+
+
+def _decade(k: float) -> str:
+    return "%g" % 10 ** k if -4 <= k <= 5 else "1e%d" % k
+
+
+def decades(x_lo: float, x_hi: float) -> Tuple[List[float], float, float, List[str]]:
+    """A log axis's ticks at the decades (in log10 x), its range widened to them, and their labels (1e-9 past 10⁵
+    or under 10⁻⁴); every other decade where there are more than eight."""
+    xt = [float(k) for k in range(math.floor(x_lo), math.ceil(x_hi) + 1)]
+    if len(xt) > 9:
+        xt = [k for k in xt if (k - xt[0]) % 2 == 0] + ([xt[-1] + 1] if (xt[-1] - xt[0]) % 2 else [])
+    return xt, min(x_lo, xt[0]), max(x_hi, xt[-1]), [_decade(k) for k in xt]
+
+
 def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], float], font: float = 8.0) -> Geometry:
     """Place everything inside a w x h frame whose top-left corner is (0, 0)."""
-    data = [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)]) for s in chart.series]
+    chart = log_axes(chart)
+    data = log_x(chart, [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)])
+                          for s in chart.series])
     xs = [p[0] for _, pts in data for p in pts if p]
     ys = [p[1] for _, pts in data for p in pts if p]
     if not xs:
@@ -233,6 +332,11 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
     x_factor, x_shown = scale_of(xt or [x_lo, x_hi], chart.x_unit)
     y_labels = tick_labels(yt, y_factor)
     x_labels = tick_labels(xt, x_factor) if len(xt) > 1 else ["%g" % (v / x_factor) for v in xt]
+    if chart.x_log:
+        xt, x_lo, x_hi, x_labels = decades(x_lo, x_hi)
+    if chart.y_log:
+        yt, _, _, y_labels = decades(min(ys), max(ys))
+        y_shown = chart.y_unit
 
     multi = len([s for s in chart.series if not s.fit and not s.guide]) > 1
     colors = []
@@ -249,7 +353,8 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
             k += 1
 
     # the y axis's words at the top, the x axis's under it: one too long for the plot reads "y (unit)", in full under it
-    quantity = "%s: %s" % (chart.title, chart.y_key) if chart.y_key and chart.y_key != chart.title else chart.title
+    quantity = y_quantity(chart, "%s: %s" % (chart.title, chart.y_key) if chart.y_key and chart.y_key != chart.title
+                          else chart.title)
     x_caption, title, note = axis_names((chart.x_key, x_shown), (quantity, y_shown), w * 0.9, w,
                                         lambda t: measure(t, font * 1.15))
     top = font * 1.8
@@ -371,7 +476,10 @@ SPREAD_WHY = "an uncertainty or noise column"
 # the automatic analysis' names of a result fit_run names otherwise: a decay's 1/e scale is its tau, a peak's centre
 # its x0 (an automatic accept of scan 1's "1/e over" and a later accept of the average's tau were two results)
 SAME_RESULT = {"1/e over": "tau", "time constant τ": "tau", "time constant": "tau", "τ": "tau", "x0": "center",
-               "centre": "center"}
+               "centre": "center", "x1": "center 1", "x2": "center 2", "fr": "center", "f": "frequency",
+               "Isat": "I_sat", "Psat": "P_sat", "Ql": "Q loaded"}
+# a line's position, whichever fit names it: what a kept fit's line is set against the analysis' line centre by
+POSITIONS = ("center", "center 1", "center 2")
 
 
 def result_name(name: str) -> str:
@@ -380,6 +488,28 @@ def result_name(name: str) -> str:
     by the name fit_run gives it (SAME_RESULT)."""
     bare = re.sub(r"\s*\(.*\)$", "", str(name)).strip()
     return SAME_RESULT.get(bare, bare)
+
+
+def result_names(name: str) -> List[str]:
+    """What a result is (result_name), and where a recipe's name stands before a fit's parameter ("detuning (f)",
+    collect.kept_lead), what that parameter is too."""
+    inner = re.search(r"\((\w+)\)$", str(name).strip())
+    return list(dict.fromkeys([result_name(name)] + ([result_name(inner.group(1))] if inner else [])))
+
+
+def one_result(a: str, b: str) -> bool:
+    """Whether two results' names say one result, decided here for every reader that asks whether one result is
+    another's (an accept that replaces another: collect.standing; a fit kept beside the accepted result: result.build):
+    by any of their result_names, so a kept fit's lead named by its run's recipe ("decay time (tau)") is the tau an
+    accepted 1/e scale gives (Kenji's two taus came back once kept fits were so named: review)."""
+    return bool(set(result_names(a)) & set(result_names(b)))
+
+
+def same_result(a: str, b: str) -> bool:
+    """Whether two results' names say one result: by result_names, or one the other's more particular form ('π time
+    for Rabi' is a π time; 'Qi' no Q)."""
+    return one_result(a, b) or any(x.startswith(y + " ") or y.startswith(x + " ")
+                                   for x in result_names(a) for y in result_names(b))
 
 
 def warned(text: str) -> str:
@@ -403,6 +533,8 @@ def not_a_headline(t: Table) -> str:
     x = t.title.split(" vs ", 1)[1].rsplit(" (", 1)[0] if " vs " in t.title else ""
     if kind in ("flat", "tracking", "none", "no fit"):
         return "no signal"
+    if kind == "weak":   # scatter about a slope (claims.vet): no law, so no headline (Dr. Larsen, W065)
+        return "scatter about a slope"
     if kind == "steady" and x not in ("", "time"):   # a time series by intent may hold steady; a sweep may not
         return "no dependence on %s" % x
     from ..analysis import spread_column   # (Priya's q_loaded_err's "slope -7.1 ± 1.6"); a sigma_x or an X_noise,
@@ -418,18 +550,32 @@ def quantities(t: Table) -> List[str]:
     return list(dict.fromkeys(q for q in (table_key(t), shown) if q))
 
 
-def questioned(issues: Sequence[str], used: Sequence[str], quantity: Union[str, Sequence[str]]) -> bool:
+ABOUT = re.compile(r"([\w.]+)(?: \(([^()]*)\))?:")   # an issue's reading, and the row of a map it is of
+
+
+def row_of(t: Table) -> str:
+    """The row of a map a kept fit is of, by the name fit_run gives a row's fit ("pwr @ vna.power = -20 dBm"); ""
+    for a fit of the whole run."""
+    return t.kept.split(" @ ", 1)[1] if t.kept and " @ " in t.kept else ""
+
+
+def questioned(issues: Sequence[str], used: Sequence[str], quantity: Union[str, Sequence[str]],
+               row: str = "") -> bool:
     """Whether a run's own issues question a result of this quantity (or any of these names of it: quantities): one
     about it ("lockin.X: the peak reaches the edge of the sweep", "R_xx: ..."), or one about no reading in particular
     that names its instrument's settings ("settle 0 s is under 5 × lockin.tc": every reading lags). An issue about
-    another reading ("counter.rate: a possible dip") or an imported file ("scan1.csv: ...") questions nothing else.
-    used: the instruments the run's plan names."""
+    another reading ("counter.rate: a possible dip", "vna.S21_phase (vna.power = -40 dBm): ...") or an imported file
+    ("scan1.csv: ...") questions nothing else; one about a row of a map ("vna.S21 (P = -80): ...") nothing of another
+    row (row: the result's; a phase row's edge barred Priya's whole power sweep, round 5). used: the instruments the
+    run's plan names."""
     names = [quantity] if isinstance(quantity, str) else list(quantity)
     insts = {n.split(".")[0] for n in names if "." in n and n.split(".")[0] in used}
     mine = re.compile(r"(?<![\w.])(%s)\.\w" % "|".join(re.escape(i) for i in sorted(insts))) if insts else None
     for issue in issues:
-        about = re.match(r"([\w.]+):", issue)
+        about = ABOUT.match(issue)
         if about and about.group(1) in names:
+            if row and about.group(2) and about.group(2) != row:
+                continue
             return True
         if about and "." in about.group(1):
             continue
@@ -459,7 +605,8 @@ def headline_picks(tables: Sequence[Table], guards: Sequence[str] = (), settling
     '0 T' filled the master report's Devices compared)."""
     if status != "done" or flag in ("bad", "check"):
         return []
-    return [p for p in _weighed(tables, guards, settling) if not questioned(issues, used, quantities(p[4]))]
+    return [p for p in _weighed(tables, guards, settling)
+            if not questioned(issues, used, quantities(p[4]), row_of(p[4]))]
 
 
 def key_result(heads: Sequence[Tuple[str, str, str, float]], assessment: str, ended: str = "", flag: str = "") -> str:

@@ -187,7 +187,7 @@ def test_a_db_lines_sigma_goes_into_power_and_its_kept_fit_is_drawn_in_db(tmp_pa
         db = clean + np.random.default_rng(seed).normal(0, 0.05, f.size)
         _, text = datatools.fit_run(None, "", "lorentzian", x_values=f.tolist(), y_values=db.tolist(), x_unit="Hz",
                                     y_unit="dB", sigma=0.05)
-        reduced.append(float(text.split("(reduced ")[1].split(")")[0]))
+        reduced.append(float(text.split("(reduced ")[1].split(")")[0].split(",")[0]))   # (0.3.64: ", p = ...")
         w = next(ln for ln in text.splitlines() if ln.strip().startswith("fwhm =")).split("=")[1].split()
         scale = {"kHz": 1.0, "MHz": 1e3}[w[3]]   # "998.1 ± 3.6 kHz" or "1.0003 ± 0.0036 MHz", in kHz
         widths.append(float(w[0]) * scale)

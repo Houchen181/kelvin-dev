@@ -9,10 +9,12 @@ import asyncio
 import os
 from typing import Any, Callable, Dict, List, Optional
 
+import yaml
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from ..accounts import DELEGABLE
 from ..accounts import ROLES as LAB_ROLES
 from ..agent.approval import actor_text
 from .. import carddraft
@@ -170,9 +172,74 @@ def routes(runtime: Any, settings: Any, accounts: Any, needs_owner: Callable[...
                 "accounts": accounts is not None, "pin": bool(runtime.owner is not None and runtime.owner.is_set),
                 "me": runtime.user, "my_role": runtime.role(), "owner_notify": where,
                 "roles_list": list(LAB_ROLES),
-                # said to the owner before trainees work unsupervised: with no operator, every yes waits for them
-                "note": "No one is an operator: every trainee's yes waits for the owner." if roles and
-                "operator" not in roles.values() else ""}
+                # said to the owner before trainees work unsupervised: whose yes a trainee's waits for, one generator
+                "note": sentence(runtime.trainee_wait_said()) if roles else "",
+                # what the owner handed to operators, and the procedures pre-approved for trainees (both: the owner,
+                # once, with the PIN)
+                "delegated": runtime.delegated(), "delegable": dict(DELEGABLE),
+                "sops": runtime.roles.sops() if runtime.roles is not None else {},
+                "procedures": procedure_names()}
+
+    def procedure_names() -> List[str]:
+        try:
+            return runtime._procedures().names()
+        except Exception:   # no procedures folder: none to pre-approve
+            return []
+
+    def sentence(text: str) -> str:
+        return text[:1].upper() + text[1:] + "." if text else ""
+
+    async def delegate(request: Request) -> Response:
+        """POST {what: "auto", on, pin}: the owner hands auto mode to operators, or takes it back: once, with the PIN,
+        signed in. The gate still bounds auto mode (its ranges, limits, interlocks, Hands on the sample)."""
+        if runtime.roles is None:
+            return error(404, "This Kelvin keeps no lab roles.")
+        body = await request.json()
+        what, on = str(body.get("what") or ""), bool(body.get("on"))
+        try:
+            await asyncio.to_thread(runtime.roles.delegate, what, on, runtime.owner, body.get("pin"), runtime.user)
+        except PermissionError as e:
+            return error(403, str(e), **({"pin": True} if "PIN" in str(e) else {}))
+        except ValueError as e:
+            return error(400, str(e))
+        by = person(request)
+        runtime.gate.log.write("lab_delegate", by=by, account=runtime.user, what=what, on=on)
+        await asyncio.to_thread(runtime.audit_event, "%s: %s" % (
+            "handed to operators" if on else "taken back from operators", DELEGABLE[what]), by, "", not on)
+        auto = runtime.auto_by
+        if not on and what == "auto" and runtime.gate.auto and auto and len(auto) > 3 and auto[3]:
+            await asyncio.to_thread(runtime.set_approval_mode, "ask", "lab roles")   # on by the hand-over: off
+        return JSONResponse(roles_data())
+
+    async def preapprove(request: Request) -> Response:
+        """POST {procedure, on, pin}: the owner pre-approves the latest version of a saved procedure for trainees (on
+        false: takes it back). A trainee's own yes then runs its steps as written; any change still needs an
+        operator. Once, with the PIN, signed in."""
+        if runtime.roles is None:
+            return error(404, "This Kelvin keeps no lab roles.")
+        body = await request.json()
+        name, on = str(body.get("procedure") or "").strip(), bool(body.get("on", True))
+        text, n = None, 0
+        if on:
+            try:
+                text, n = runtime._procedures().text(name)
+                name = str(yaml.safe_load(text).get("procedure") or name).strip()
+            except (KeyError, ValueError, AttributeError) as e:
+                return error(400, str(e.args[0] if e.args else e))
+        try:
+            await asyncio.to_thread(runtime.roles.preapprove, name, n, text, runtime.owner, body.get("pin"),
+                                    runtime.user)
+        except PermissionError as e:
+            return error(403, str(e), **({"pin": True} if "PIN" in str(e) else {}))
+        except ValueError as e:
+            return error(400, str(e))
+        by = person(request)
+        runtime.gate.log.write("sop_preapproved", by=by, account=runtime.user, procedure=name,
+                               version=n if on else None)
+        await asyncio.to_thread(runtime.audit_event, "procedure %s %s" % (
+            name, "v%d pre-approved for trainees" % n if on else "no longer pre-approved for trainees"), by, "",
+            not on)
+        return JSONResponse(roles_data())
 
     async def roles_view(request: Request) -> Response:
         """GET: the lab's roles: each account on this computer with its role (an account the owner gave none is a
@@ -237,4 +304,6 @@ def routes(runtime: Any, settings: Any, accounts: Any, needs_owner: Callable[...
         Route("/api/config/rollback", rollback, methods=["POST"]),
         Route("/api/roles", roles_view, methods=["GET", "POST"]),
         Route("/api/roles/notify", owner_notify, methods=["POST"]),
+        Route("/api/roles/delegate", delegate, methods=["POST"]),
+        Route("/api/roles/sop", preapprove, methods=["POST"]),
     ]

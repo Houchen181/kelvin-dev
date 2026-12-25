@@ -249,7 +249,8 @@ def pdf_pages(path: Any) -> List[str]:
     try:
         from pypdf import PdfReader
     except ImportError:
-        raise RuntimeError("reading PDF manuals needs pypdf: pip install pypdf")
+        from .words import needs_package
+        raise RuntimeError(needs_package("reading PDF manuals", "pypdf", "pypdf"))
     import io
     logging.getLogger("pypdf").setLevel(logging.ERROR)   # font warnings about makers' PDFs are not the user's concern
     reader = PdfReader(io.BytesIO(path) if isinstance(path, (bytes, bytearray)) else str(path))

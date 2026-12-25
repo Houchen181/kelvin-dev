@@ -111,15 +111,15 @@ def test_data_put_in_the_data_folders_runs_and_a_folder_of_it_come_in(tmp_path):
     out = rt.import_data(str(pasted / "spectrum.csv"))
     assert out.startswith("imported spectrum.csv as run "), out
     out = rt.import_data(str(pasted), "PL D2")                      # the folder: a run each (0.3.63)
-    assert out.startswith("2 runs from 2 files") and "imported silicon.csv as run " in out, out
+    assert out.startswith("1 run from 2 files") and "imported silicon.csv as run " in out, out
     assert "not imported: notes.docx (not a data file Kelvin reads)" in out   # named, never left out unsaid
-    assert "already imported: spectrum.csv is the file of run" in out
+    assert "already imported, by its SHA-256: spectrum.csv is run " in out   # never a second run of it (0.3.64)
     mixed = pasted.parent / "#004-PL_DeviceD3"
     mixed.mkdir()
     (mixed / "spectrum.csv").write_text(table, encoding="utf-8")
     (mixed / "wider.csv").write_text(table.replace("920", "930"), encoding="utf-8")
-    out = rt.import_data(str(mixed))                                 # a run each
-    assert out.startswith("2 runs from 2 files"), out
+    out = rt.import_data(str(mixed))                                 # a run each, but the file a run holds
+    assert out.startswith("1 run from 2 files") and "spectrum.csv is run " in out, out
     out = rt.import_data("%s;%s" % (mixed / "spectrum.csv", mixed / "wider.csv"))   # named together: one run
     assert "x values differ" in out, out
     kept = rt.data_dir / "runs" / rt.runs_index(1)[0]["run_id"]      # Kelvin's own run, in the same runs folder

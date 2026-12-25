@@ -33,7 +33,7 @@ import stat
 import struct
 import zlib
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -86,6 +86,27 @@ class Table:
     day: Optional[str] = None            # the day it was measured, where its file gives that alone (EC-Lab's .mpr)
 
 
+def converted(table: Table, conversions: Sequence[Any]) -> Table:
+    """An import's x as this lab declared it (units.conversion_for: a stage's position in mm as a delay in ps): the
+    converted values its x, so its automatic fit, plots, reports and exports are in ps; the file's column kept beside
+    it, never a reading. Any other table as it was (Kenji: tau 1.78 mm, an expression in every call)."""
+    from . import units
+    c = units.conversion_for(table.x_key, table.x_unit, conversions)
+    if c is None or table.frames or c.key in table.columns or not table.x:
+        return table
+    old, unit = table.x_key, table.x_unit
+    table.columns = dict([(old, (unit, list(table.x)))] + list(table.columns.items()))
+    table.clocks = list(table.clocks) + [old]   # kept as a column, never a reading to fit or plot
+    table.x, table.x_key, table.x_unit = c.apply(list(table.x)), c.key, c.unit
+    said = "x: %s, as this lab declared it; %s (%s) kept as a column" % (c.words(), old, unit)
+    lead = [i for i, line in enumerate(table.lead) if str(line).startswith("x: ")]
+    if lead:   # the reply's x line says the delay, never the position it was asked by
+        table.lead[lead[0]] = said
+    else:
+        table.lead = [said] + list(table.lead)
+    return table
+
+
 def key_of(text: Any, fallback: str) -> str:
     """A column's name as compute takes it: letters, digits and _, starting with a letter, at most 40 long."""
     key = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", str(text or "").strip())).strip("_").lower()[:40]
@@ -122,11 +143,16 @@ UNITS = {"s", "ms", "us", "µs", "ns", "min", "h", "sec", "secs", "V", "mV", "uV
          "nm", "W", "mW", "uW", "µW", "dB", "dBm", "a.u.", "au", "arb.u.", "counts", "cps", "Pa", "kPa", "mbar", "bar",
          "Torr", "Ah", "mAh", "A.h", "mA.h", "Wh", "mWh", "W.h", "mW.h", "F", "mF", "uF", "µF", "nF", "pF", "µF-2",
          "Ohm.cm", "Ohm.cm²", "mS/cm", "V/s", "mV/s", "A/cm²", "mA/cm²", "cm²", "cm^2", "g", "mg", "eV", "meV",
-         "L", "mL", "ppm", "1/s"}
+         "L", "mL", "ppm", "1/s", "ps", "fs", "pW", "nW", "fW", "pm", "THz", "nT", "µT", "uT", "nV", "pV", "fA",
+         "GOhm", "mHz", "ks"}
+# an SI prefix a header's unit after an _ may carry (delay_ps, power_nW: _prefixed), and the units it may prefix; never
+# P, E or T (a temp_PT is no petatesla), a THz the one T kept (UNITS)
+_PREFIXES = "fpnuµmkMG"
+_PREFIXED = {"s", "V", "A", "W", "Hz", "m", "K", "T", "Ω", "F", "S", "g", "Pa", "eV", "J"}
 _SAME = {"sec": "s", "secs": "s", "seconds": "s", "ohm": "Ohm", "ohms": "Ohm", "Ω": "Ohm", "°": "deg",
          "degree": "deg", "degrees": "deg", "Deg": "deg", "mA.h": "mAh", "A.h": "Ah", "W.h": "Wh", "mW.h": "mWh",
          "cm^2": "cm²", "us": "µs", "uV": "µV", "uA": "µA", "uS": "µS", "um": "µm", "uW": "µW", "uF": "µF",
-         "au": "a.u."}
+         "au": "a.u.", "degC": "°C", "℃": "°C", "degF": "°F", "deg C": "°C"}
 _UNIT_TEXT = re.compile(r"^[A-Za-zµ°%Ω²³·.\-/^*0-9]{1,12}$")
 # a unit after the column's name, as BioLogic writes them ("Ewe/V", "Q charge/discharge/mA.h"), longest first
 _SLASHED = sorted(UNITS, key=len, reverse=True)
@@ -135,7 +161,8 @@ _SLASHED = sorted(UNITS, key=len, reverse=True)
 _UNDERSCORED = re.compile(r"^(.+?)_+([A-Za-zµΩ]{1,4})$")
 # a one-letter unit after an _ is more often a symbol's index (R_s a sheet resistance, n_s a sheet density, V_T a
 # threshold voltage, f_T, R_K, rho_s): it is read after the symbol it is the unit of (B_T, T_K, t_s, P_W), or after a
-# word (heater_W, sample_K, lockin_X_V), never T after a word, a temperature's symbol too (sample_T, mxc_T)
+# word (heater_W, sample_K, lockin_X_V), never T after a word, a temperature's symbol too (sample_T, mxc_T). (A lock-in's
+# X_V stays x_v: read as X in V it would be the column x, which an expression reads as its x values)
 _SYMBOL_UNIT = {"B": "T", "T": "K", "t": "s", "P": "W"}
 _GREEK = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "omicron",
           "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega"}
@@ -150,8 +177,21 @@ def unit_of(text: Any) -> str:
     return _SAME.get(text, text)
 
 
+_TEMPERATURE_NAME = re.compile(r"^(t|temp|temperature|temperatur|.*_temp|.*_t)$", re.I)
+# a lock-in's outputs: X_V is X in volts, kept as x_v (x alone is what an expression reads as its x values)
+_CHANNELS = {"X", "Y", "R"}
+
+
 def split_unit(title: Any) -> Tuple[str, str]:
-    """A column's header as (name, unit): "Wavelength (nm)", "I [nA]" and "Ewe/V" carry their units."""
+    """A column's header as (name, unit): "Wavelength (nm)", "I [nA]", "Ewe/V", delay_ps and a lock-in's X_V carry
+    their units; a temperature's C is °C ("T [C]"), never coulombs."""
+    name, unit = _split_unit(title)
+    if unit == "C" and _TEMPERATURE_NAME.match(name.strip()):
+        unit = "°C"
+    return name, unit
+
+
+def _split_unit(title: Any) -> Tuple[str, str]:
     title = str(title or "").strip()
     m = UNIT.match(title)
     if m and unit_of(m.group(2)):
@@ -160,9 +200,22 @@ def split_unit(title: Any) -> Tuple[str, str]:
         if title.endswith("/" + u) and len(title) > len(u) + 1:
             return title[:-len(u) - 1].strip(), unit_of(u)
     tail = _UNDERSCORED.match(title) if m is None else None
+    if tail and tail.group(2).upper() == "V" and tail.group(1).upper() in _CHANNELS:   # x_v as X_V (Kenji, F014)
+        return title, "V"
+    if tail and tail.group(2) == "C" and _TEMPERATURE_NAME.match(tail.group(1)):   # T_C as T [C]: °C
+        return tail.group(1), "°C"
     if tail and _unit_after(tail.group(1), tail.group(2)):
         return tail.group(1), unit_of(tail.group(2))
     return (m.group(1).strip() if m else title), ""
+
+
+def _prefixed(unit: str) -> bool:
+    """Whether a header's last part is an SI unit with a prefix a lab writes (_PREFIXES, _PREFIXED): delay_ps, power_nW
+    and field_nT are in ps, nW and nT. UNITS had ns but no ps, so an ultrafast lab's delay_ps imported "(no unit)" and
+    its decay went unseen (Kenji, F157, F181)."""
+    from .units import _name, split
+    parts = split(_name(unit))
+    return parts is not None and len(unit) > 1 and unit[0] in _PREFIXES and parts[1] in _PREFIXED
 
 
 def _unit_after(name: str, unit: str) -> bool:
@@ -170,7 +223,7 @@ def _unit_after(name: str, unit: str) -> bool:
     symbol it is the unit of (B_T), or after a word of three letters or more that isn't a Greek letter's name, and
     never T there (_SYMBOL_UNIT). A single A, C or G is more often a name's (R_A)."""
     from .units import _name, split
-    if unit not in UNITS or split(_name(unit_of(unit))) is None:
+    if not (unit in UNITS or _prefixed(unit)) or split(_name(unit_of(unit))) is None:
         return False
     if len(unit) > 1 or _SYMBOL_UNIT.get(name) == unit:
         return True
@@ -540,6 +593,11 @@ def _read(p: Path) -> Table:
         return arrays.read_npz(p)
     if suffix in (".xlsx", ".xlsm"):
         return read_xlsx(p)
+    if suffix == ".xls" and not head.startswith(b"\xd0\xcf\x11\xe0"):   # no workbook by its bytes (Ngozi, W053)
+        if _text_like(head):   # an old program's tab-separated text, or Excel's "Unicode Text", named .xls
+            return read_table(p)
+        raise DataError("%s is named .xls, but its bytes are neither an Excel workbook nor a table Kelvin can read"
+                        % p.name)
     if suffix == ".xls":
         raise DataError("%s is an Excel 97-2003 workbook (.xls), which Kelvin doesn't read: save it as .xlsx or CSV "
                         "in Excel, then import that" % p.name)
@@ -552,6 +610,22 @@ def _read(p: Path) -> Table:
                   ".opj", ".opju"):
         raise DataError("%s: Kelvin imports %s" % (p.name, WHAT))
     return read_table(p)
+
+
+def _text_like(head: bytes) -> bool:
+    """Whether a file's first bytes are text (bytes without NUL, or UTF-16 after its BOM; never an Excel 97-2003
+    compound file): read as a table whatever its name says."""
+    if not head or head.startswith(b"\xd0\xcf\x11\xe0"):
+        return False
+    for bom, codec in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"), (b"\xef\xbb\xbf", "utf-8")):
+        if head.startswith(bom):   # UTF-16 text, as Excel saves "Unicode Text"
+            body = head[len(bom):]
+            text = body[:len(body) - len(body) % 2].decode(codec, errors="replace") if codec != "utf-8" else \
+                body.decode(codec, errors="replace")
+            return sum(ch < "\t" or "\r" < ch < " " for ch in text) < 3
+    if b"\x00" in head:
+        return False
+    return sum(b < 9 or 13 < b < 32 for b in head) < 3
 
 
 def takes(name: Any, data: bytes) -> bool:
@@ -579,6 +653,38 @@ def may_be_data(p: Path) -> bool:
     except OSError:
         return True
     return takes(p.name, head) or head[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" not in head
+
+
+_TOKENS = re.compile(r"[\s,;\t]+")
+
+
+def notes_only(p: Path) -> bool:
+    """Whether a text file in a folder is notes in words, no table: fewer than three of its lines (in its first 64 kB)
+    are numbers in the main (two or more, half its words or more). A TRUTH.txt of three lines of prose beside a lab's
+    logs became a run of its own, a date in its words its clock (Ngozi, F214). A table, a maker's file, any file
+    other than text: False (read as data)."""
+    if p.suffix.lower() not in (".txt", "") or p.suffix.lower() in NOT_DATA:
+        return False
+    try:
+        with open(p, "rb") as f:
+            raw = f.read(65536)
+        text = text_of(raw, p.name)
+    except (OSError, DataError):
+        return False
+    rows = 0
+    worded = 0
+    for line in text.splitlines():
+        words = [w for w in _TOKENS.split(line.strip()) if w]
+        if not words:
+            continue
+        numbers = sum(1 for w in words if number_of(w) is not None)
+        if numbers >= 2 and numbers * 2 >= len(words):
+            rows += 1
+            if rows >= 3:
+                return False
+        elif any(c.isalpha() for c in line):
+            worded += 1
+    return worded > 0
 
 
 # ------------------------------------------------------------------ tables
@@ -1230,6 +1336,24 @@ def series(kind: Any) -> bool:
     return bool(_SERIES.match(str(kind or "")))
 
 
+# what an analysis type written as y(x) names as its x (R(T): a temperature), or by its word
+_TYPED_X = {"T": "temperature", "B": "magnetic_field", "H": "magnetic_field", "f": "frequency",
+            "λ": "wavelength", "lambda": "wavelength", "V": "voltage", "Vg": "voltage", "I": "current"}
+_TYPED_WORDS = (("magnetoresistance", "magnetic_field"), ("hall", "magnetic_field"), ("cooldown", "temperature"),
+                ("warm", "temperature"))
+
+
+def typed_x(kind: Any) -> str:
+    """The quantity an import's analysis type says its x is (rundata.quantity_of's words): R(T) a temperature, R(B)
+    and magnetoresistance a field; "" when it says none."""
+    text = str(kind or "").strip()
+    m = re.search(r"\(\s*([A-Za-zλ_]+)\s*\)\s*$", text)
+    if m:
+        return _TYPED_X.get(m.group(1), "")   # as written: R(t) is against time, R(T) a temperature
+    low = text.lower()
+    return next((q for w, q in _TYPED_WORDS if w in low), "")
+
+
 def _cols(n: int, t: Table) -> List[_Col]:
     prefix = t.name + "."
     return [_Col(n, k[len(prefix):] if k.startswith(prefix) else k, u, list(v), clock=k == t.clock)
@@ -1381,15 +1505,17 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
         return x, first.outer, [c for n, t in enumerate(tables) for c in _cols(n, t)], notes, "x"
     if any(t.outer for t in tables):
         raise DataError("2-D scans are paired only on their own axes: import them one at a time")
-    want = how.lower()
+    wants = _pair_columns(how, tables)
+    want = wants[0]
     picked: List[Tuple[str, List[float], List[_Col]]] = []   # each file's pair column: (unit, values, its others)
     for n, t in enumerate(tables):
         cols = [_Col(n, t.x_key, t.x_unit, list(t.x), clock=_timed(t))] + _cols(n, t)
-        hit = [c for c in cols if c.short.lower() == want]
+        hit = [c for c in cols if c.short.lower() == wants[n]]
         if not hit:
             raise DataError("pair_on: %s has no column %s (its columns: %s)" % (
-                t.name, how, ", ".join(c.short for c in cols)))
+                t.name, wants[n], ", ".join(c.short for c in cols)))
         picked.append((hit[0].unit, hit[0].values, [c for c in cols if c is not hit[0]]))
+    how = next(c.short for c in [_Col(0, first.x_key, first.x_unit, [])] + _cols(0, first) if c.short.lower() == want)
     unit, base, out = picked[0][0], picked[0][1], list(picked[0][2])
     said = []
     for n, (u, values, cols) in enumerate(picked[1:], 1):
@@ -1424,6 +1550,54 @@ def _pair(tables: List[Table], pair_on: str) -> Tuple[Tuple[str, str, List[float
     return (hit.short, unit, list(base)), None, out, notes, hit.short
 
 
+def new_files(read: List[Tuple[str, Any, Dict[str, Any]]], known: Dict[str, List[Tuple[str, str]]]
+              ) -> Tuple[List[Tuple[str, Any, Dict[str, Any]]], List[str]]:
+    """A folder's files read (path, table, source) less those a run already holds, by their SHA-256 (known: its first
+    16 characters to (run, when)), and those named with their run: a folder imported after its files made a second
+    run of each (Ngozi, c24). In the folder itself only one file saved twice under one name (warmup.txt and its
+    byte-identical warmup.xls) is one: two files of their own that happen to hold the same bytes (a logger's ch1.csv
+    and ch2.csv) are both imported, side by side when they started together."""
+    fresh, again = [], []
+    seen: Dict[Tuple[str, str], str] = {}   # this folder's own copies, by (SHA-256, name without its extension)
+    for item in read:
+        sha = str(item[2].get("sha256") or "")[:16]
+        runs = known.get(sha) or [] if sha else []
+        twice = (sha, Path(item[0]).stem.lower())
+        if runs:
+            again.append("%s is run %s" % (Path(item[0]).name, runs[-1][0]))
+        elif sha and twice in seen:
+            again.append("%s is the same file as %s" % (Path(item[0]).name, seen[twice]))
+        else:
+            fresh.append(item)
+            if sha:
+                seen[twice] = Path(item[0]).name
+    return fresh, again
+
+
+def _pair_columns(how: str, tables: List[Table]) -> List[str]:
+    """pair_on's column in each file: one name for all ("temperature"), or one per file, in order ("temperature;
+    sample_temp") or by file ("laba.csv: temperature; labb.csv: sample_temp"): two labs name one thermometer
+    differently (Ngozi)."""
+    parts = [p.strip() for p in re.split(r"[;,]", how) if p.strip()]
+    if len(parts) <= 1 and ":" not in how:
+        return [how.strip().lower()] * len(tables)
+    by_file = {}
+    for p in parts:
+        if ":" in p:
+            f, c = p.rsplit(":", 1)
+            by_file[key_of(Path(f.strip()).stem, "_")] = c.strip().lower()
+    if by_file:
+        out = [by_file.get(t.name.lower(), by_file.get(key_of(t.name, "_"), "")) for t in tables]
+        missing = [t.name for t, c in zip(tables, out) if not c]
+        if missing:
+            raise DataError("pair_on names no column for %s" % ", ".join(missing))
+        return out
+    if len(parts) != len(tables):
+        raise DataError("pair_on names %d columns for %d files: one, or one for each file in order" % (
+            len(parts), len(tables)))
+    return [p.lower() for p in parts]
+
+
 def _sweeps(c: _Col) -> bool:
     """Whether a column moves strictly one way through a log and is of a quantity a sweep moves (a temperature as a
     cryostat cools, a field ramped): what was swept, not read, beside the file's clock."""
@@ -1444,6 +1618,10 @@ def _renames(rename: Any) -> Dict[str, str]:
     from . import expr
     out = {str(k).strip(): str(v).strip() for k, v in rename.items()}
     for old, new in out.items():
+        name, unit = rename_unit(new)
+        if unit and not name:   # {"x_scan1": "(V)"}: its unit set at import, its name kept
+            continue
+        new = name
         if not _NAME.match(new) or new in ("i", "t") or any(keyword.iskeyword(p) for p in new.split(".")) \
                 or ("." not in new and (new in expr.CONSTANTS or new in expr._POINT_FUNCS or new == "col")):
             raise DataError("rename: %r isn't a name a column can have: letters, digits and _, starting with a letter "
@@ -1452,8 +1630,76 @@ def _renames(rename: Any) -> Dict[str, str]:
     return out
 
 
+def rename_unit(new: Any) -> Tuple[str, str]:
+    """A rename's new name and the unit it sets: "X2 (V)" and "(V)" set V, set off from the name; "R(T)" is a name,
+    never R in tesla. ("R(T)", "") for one that sets none."""
+    new = str(new or "").strip()
+    if not new.endswith((")", "]")):
+        return new, ""
+    name, unit = split_unit(new)
+    if not unit or (name.strip() and not re.search(r"\s[(\[][^()\[\]]*[)\]]$", new)):
+        return new, ""
+    return name.strip(), unit
+
+
+def _set_unit(name: str, own: str, values: List[float], unit: str, notes: List[str]
+              ) -> Tuple[List[float], str]:
+    """A column's values and unit once a rename set its unit: taken in it where it had none, converted where it had one
+    (Ω to mΩ, K to °C), refused where its unit can't be shown in it. A rename over a known unit relabelled it without
+    converting: r (Ohm) renamed 'r (V)' read 1 kV (review of 0.3.64). The unit set is said."""
+    from . import units
+    if not own or units.same(own, unit):
+        if not own:
+            notes.append("%s in %s, as rename says" % (name, units.spelled(unit)))
+        return values, unit
+    try:
+        scale, offset = units.converter(own, unit)
+    except (units.UnitError, ValueError, ZeroDivisionError):
+        raise DataError("rename: %s is in %s by its header, which can't be shown in %s: rename it without a unit, or "
+                        "with one %s converts to" % (name, units.spelled(own), units.spelled(unit),
+                                                     units.spelled(own)))
+    notes.append("%s converted from %s to %s, as rename says" % (name, units.spelled(own), units.spelled(unit)))
+    return [v * scale + offset for v in values], unit
+
+
+def _paired_names(tables: List[Table], renames: Dict[str, str], pair_on: str
+                  ) -> Tuple[List[Table], Dict[str, str], Dict[str, str]]:
+    """A rename to the name pair_on gives, applied to each file before they are paired: two labs' thermometers
+    (sample_temp beside temperature) pair once one is renamed, as the person asked. pair_on looked for the name before
+    rename ran, and refused (Ngozi, F226). (the files, the renames left for after, what was renamed: {file.old: new})."""
+    want = str(pair_on or "").strip().lower()
+    early = {old: new for old, new in renames.items() if want and new.lower() == want}
+    if not early:
+        return tables, renames, {}
+    out: List[Table] = []
+    done: Dict[str, str] = {}
+    used = set()
+    for t in tables:
+        prefix = t.name + "."
+        for old, new in early.items():
+            said = old.strip().lower()
+            short = said[len(prefix):] if said.startswith(prefix.lower()) else said
+            if "." in short and not said.startswith(prefix.lower()):   # another file's column
+                continue
+            shorts = {(k[len(prefix):] if k.startswith(prefix) else k).lower(): k for k in [t.x_key] + list(t.columns)}
+            hits = {shorts[s] for s in (short, column_key(split_unit(old)[0], "_").lower()) if s in shorts}
+            if len(hits) != 1 or want in shorts:   # none, or the file has the name already
+                continue
+            k = hits.pop()
+            named = (prefix + new) if k.startswith(prefix) else new
+            if k == t.x_key:
+                t = replace(t, x_key=named)
+            else:
+                t = replace(t, columns={(named if c == k else c): v for c, v in t.columns.items()},
+                            clock=named if t.clock == k else t.clock)
+            done["%s.%s" % (t.name, k[len(prefix):] if k.startswith(prefix) else k)] = new
+            used.add(old)
+        out.append(t)
+    return out, {k: v for k, v in renames.items() if k not in used}, done
+
+
 def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str = "",
-             time_series: bool = False, analysis_x: str = "") -> Table:
+             time_series: bool = False, analysis_x: str = "", analysis_type: str = "") -> Table:
     """An import's table, the one place its columns get their names and its x: import_data, a file attached in a chat
     and Special Measure's runs alike.
     - several files side by side: _pair;
@@ -1469,8 +1715,9 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
     DataError: not imported, saying why."""
     if not tables:
         raise DataError("no file to import")
-    first = tables[0]
     renames = _renames(rename)
+    tables, renames, early = _paired_names(tables, renames, pair_on)
+    first = tables[0]
     (xk, xu, xv), outer, cols, notes, paired = _pair(tables, pair_on)
     if xk in ("i", "t"):   # an x named I (a current) or T (a temperature) keeps its numbers under another name
         xk = "x_" + xk
@@ -1515,15 +1762,21 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
                 c.name for c in hits)))
         raise DataError("%s: no column %s (x is %s; the columns: %s)" % (what, name, xk, ", ".join(
             c.name for c in cols) or "none"))
-    renamed: Dict[str, str] = {}
+    renamed: Dict[str, str] = dict(early)
     for old, new in renames.items():
         c = find(old, "rename")
+        new, unit = rename_unit(new)   # "X2 (V)", "(V)": a unit set
+        new = new or (xk if c is None else c.name)
         if c is None:
-            renamed[xk] = new
+            if unit:
+                xv, xu = _set_unit(xk, xu, list(xv), unit, notes)
+            renamed[xk] = new if not unit else "%s (%s)" % (new, unit)
             clock = new if clock == xk else clock
             xk = own_x = new
         else:
-            renamed[c.name] = new
+            if unit:
+                c.values, c.unit = _set_unit(c.name, c.unit, list(c.values), unit, notes)
+            renamed[c.name] = new if not unit else "%s (%s)" % (new, unit)
             clock = new if clock == c.name else clock
             c.name = new
     finals = [xk] + [c.name for c in cols] + ([outer[0]] if outer else [])
@@ -1548,10 +1801,17 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
         # (a maker's record, a cycler's or a potentiostat's, runs on its time: its voltage rising is no sweep)
         readings = [c for c in cols if not c.clock and not counts_rows(c.values, c.short)]
         moving = [c for c in readings if _sweeps(c)]
+        told = typed_x(analysis_type)
+        if told and len(moving) > 1:   # R(T) says which of them: the measured voltage moving with R is no axis
+            # (with R(T) and no x, an import asked "which column is x?" of temperature and u: Ngozi, F218)
+            from .rundata import quantity_of
+            typed = [c for c in moving if quantity_of(c.short, c.unit) == told]
+            if len(typed) == 1:
+                moving, how = typed, "typed"
         # one reading alone that moves one way is what the log followed through time (a discharge V(t), a heat
         # pulse's T(t)): x stays the clock, or the clock was all the analysis had ('time falls exponentially with v')
-        if len(moving) == 1 and len(readings) > 1:
-            chosen, how = moving[0], "inferred"
+        if len(moving) == 1 and (len(readings) > 1 or how == "typed"):
+            chosen, how = moving[0], "typed" if how == "typed" else "inferred"
         elif len(moving) > 1:
             lead.append("which column is x? It is the file's clock, %s (s), for now, and %s each move one way through "
                         "it: import it again with x (one of them), or with analysis type 'time series' to keep the "
@@ -1565,10 +1825,12 @@ def assemble(tables: List[Table], x: str = "", rename: Any = None, pair_on: str 
         if how == "asked":
             lead.append("x: %s%s, as asked%s" % (chosen.name, " (%s)" % chosen.unit if chosen.unit else "", kept))
         else:
-            lead.append("x: %s%s, which moves one way through the file, from %g to %g%s%s. Say x, or analysis "
+            lead.append("x: %s%s, which moves one way through the file, from %g to %g%s%s%s. Say x, or analysis "
                         "type 'time series', to import it on another" % (
                             chosen.name, " (%s)" % chosen.unit if chosen.unit else "", lo, hi,
-                            " " + chosen.unit if chosen.unit else "", kept))
+                            " " + chosen.unit if chosen.unit else "",
+                            ", as analysis type %s says" % analysis_type if how == "typed" else "", kept))
+            how = "inferred"   # (the record's word for an x Kelvin chose)
         if len(ok) < len(chosen.values):   # a point without an x is no point of the run
             gone = len(chosen.values) - len(ok)
             notes.append("%d row%s without a %s left out" % (gone, "" if gone == 1 else "s", chosen.name))

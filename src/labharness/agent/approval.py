@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 
-from ..gate import ApprovalRequest, Approver
+from ..gate import ApprovalRequest, Approver, brief_card
 
 UI_HTML = (Path(__file__).parent / "ui.html").read_bytes()
 MAX_BODY = 16 * 1024
@@ -74,14 +74,28 @@ def names_account(e: Dict[str, Any]) -> bool:
     return bool(e.get("account")) and by_person(e.get("by"))
 
 
-def done_by(by: Any, account: Any = None) -> str:
+def done_by(by: Any, account: Any = None, ai: Any = None) -> str:
     """Who did something, in words, with the signed-in person it was done for: "Ada" (a person's own), "Kelvin's AI
-    for Ada", "Kelvin's AI", "a person (portal)". A sample's page read "mounted by agent", a fit's stamp "kept by
-    agent for ada" (2026-12-23)."""
+    for Ada", "Kelvin's AI", "a person (portal)"; ai: the AI the record kept with it (its model: ai_text). A sample's
+    page read "mounted by agent", a fit's stamp "kept by agent for ada" (2026-12-23)."""
     said = actor_text(by)
+    if said == AI and ai:
+        said = ai_text(ai)
     if not account:
         return said
     return str(account) if said == "?" or said.startswith("a person") else "%s for %s" % (said, account)
+
+
+MCP_AGENT = "an agent over MCP"   # the AI kelvin-mcp's other clients are, as the record keeps it (its model unknown)
+
+
+def ai_text(ai: Any) -> str:
+    """The AI a record kept (its {model, chat}), in words: "Kelvin's AI", with its model where Kelvin knows it
+    ("Kelvin's AI (claude-sonnet-4)"); an agent over MCP is Kelvin's AI too, whose model Kelvin doesn't know. The one
+    name every record gives it: the notebook said "by Kelvin (an agent over MCP)" above versions "by Kelvin's AI for Mei
+    Chen", and the crate named it "#ai-an agent over MCP" beside provenance's "Kelvin's AI" (round 5, F035, F270)."""
+    model = str(ai.get("model") or "") if isinstance(ai, dict) else ""
+    return AI if not model or model == MCP_AGENT else "%s (%s)" % (AI, model)
 
 
 def stop_said(gate: Any) -> str:
@@ -165,11 +179,14 @@ def allowed_text(e: Dict[str, Any]) -> str:
 def who_text(who: Dict[str, Any]) -> str:
     """A person who answered, in words: their account (when people sign in) and where they answered from, e.g.
     "Ada (phone Pixel 7)" or "a person (portal)"; with roles, who confirmed a trainee's yes: "Ada (portal) with
-    Ben (operator)" or "... with the lab owner's PIN"."""
+    Ben (operator)" or "... with the lab owner's PIN", or a procedure the owner pre-approved: "Cy (portal), pre-approved
+    by Ada (procedure p v1)" (it read "with None (operator)": round 7)."""
     where = ", ".join(str(x) for x in (who.get("channel"), who.get("device")) if x)
     text = "%s%s" % (who.get("account") or "a person", " (%s)" % where if where else "")
     vouched = who.get("vouched")
-    if isinstance(vouched, dict):
+    if isinstance(vouched, dict) and vouched.get("sop"):
+        text += ", pre-approved by %s (procedure %s)" % (vouched.get("by") or "the lab owner", vouched["sop"])
+    elif isinstance(vouched, dict):
         text += " with %s" % ("the lab owner's PIN" if vouched.get("pin") else "%s (%s)" % (
             vouched.get("account"), vouched.get("role") or "operator"))
     return text
@@ -245,6 +262,7 @@ class WebApprover(Approver):
         except Exception:
             notes = []   # a note never stands in the way of the card
         request.items.extend(n for n in notes if n not in request.items)
+        brief_card(request)   # still short with its notes: what doesn't fit moves to its details
 
     def approve(self, request: ApprovalRequest) -> bool:
         self._annotate(request)
@@ -265,7 +283,8 @@ class WebApprover(Approver):
             self._seq += 1
             now = time.time()
             entry = {"id": "r%d-%s" % (self._seq, self._run), "title": request.title, "items": list(request.items),
-                     "created": now, "expires": now + self.timeout, "answer": None, "by": None,
+                     "details": list(getattr(request, "details", None) or []), "created": now,
+                     "expires": now + self.timeout, "answer": None, "by": None,
                      "thread": threading.get_ident(), "where": where, "lessons": lessons,
                      "figures": list(getattr(request, "figures", None) or []),   # a generator's timing, drawn
                      "fixes": list(getattr(request, "fixes", None) or []),   # what a person can fix from it
@@ -277,7 +296,8 @@ class WebApprover(Approver):
                 return False
             self._pending[entry["id"]] = entry
             self._cv.notify_all()
-        public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "seconds_left": int(self.timeout),
+        public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "details": entry["details"],
+                  "seconds_left": int(self.timeout),
                   "where": where, "lessons": lessons, "figures": entry["figures"], "fixes": _fix_labels(entry)}
         if unshared:
             public["unshared"] = True
@@ -343,10 +363,12 @@ class WebApprover(Approver):
             self._seq += 1
             now = time.time()
             entry = {"id": "a%d-%s" % (self._seq, self._run), "title": request.title, "items": list(request.items),
-                     "created": now, "decided": now, "answer": True, "by": "auto mode", "reasons": list(reasons),
+                     "details": list(getattr(request, "details", None) or []), "created": now, "decided": now,
+                     "answer": True, "by": "auto mode", "reasons": list(reasons),
                      "unshared": unshared}
             self._history.appendleft(entry)
-        public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "auto": True,
+        public = {"id": entry["id"], "title": entry["title"], "items": entry["items"], "details": entry["details"],
+                  "auto": True,
                   "reasons": entry["reasons"], "figures": list(getattr(request, "figures", None) or [])}
         if unshared:
             public["unshared"] = True
@@ -443,7 +465,7 @@ class WebApprover(Approver):
     def pending_list(self) -> List[Dict[str, Any]]:
         with self._cv:
             now = time.time()
-            return [dict({"id": e["id"], "title": e["title"], "items": e["items"],
+            return [dict({"id": e["id"], "title": e["title"], "items": e["items"], "details": e.get("details") or [],
                           "seconds_left": max(0, int(e["expires"] - now)), "where": e.get("where"),
                           "escalated": bool(e.get("escalated")), "lessons": e.get("lessons") or [],
                           "figures": e.get("figures") or [], "fixes": _fix_labels(e)},
@@ -454,7 +476,7 @@ class WebApprover(Approver):
         """The latest answered requests, newest first: by id, so a page closes the card it still shows of one answered
         elsewhere (a phone, another window) with its answer."""
         with self._cv:
-            return [dict({"id": e["id"], "title": e["title"], "items": e["items"],
+            return [dict({"id": e["id"], "title": e["title"], "items": e["items"], "details": e.get("details") or [],
                           "answer": "approved" if e["answer"] else "declined",
                           "by": who_text(e["who"]) if e.get("who") else e["by"], "where": e.get("where"),
                           "at": time.strftime("%H:%M:%S", time.localtime(e["decided"]))},
@@ -464,11 +486,27 @@ class WebApprover(Approver):
 
 
 class ApprovalServer:
-    """Serves the approval page and its small JSON API on 127.0.0.1."""
+    """Serves the approval page and its small JSON API on 127.0.0.1.
+
+    In a lab with roles a person signs in on the page (an account of this computer, with its password), each browser
+    tab on its own: their answers and their change of the approval mode are theirs, by their own role, as in the
+    portal (runtime.signed_in_as). An operator's yes needs no owner's PIN; a trainee's needs an operator or the owner
+    at the card; nobody signed in is a trainee. Every yes took the owner's PIN here, nobody signing in (Alex, F244,
+    F259; the owner's decision for 0.3.64, reversible)."""
+    TRIES = 5            # wrong passwords before the page's sign-in locks for a while
+    LOCKED_S = 300.0
 
     def __init__(self, runtime: Any, port: int = 8765):
         self.runtime = runtime
         self.token = secrets.token_urlsafe(24)
+        self.people: Dict[str, str] = {}   # each tab's sign-in key: the account signed in there
+        self._wrong: List[float] = []
+        self._people_lock = threading.Lock()
+        if getattr(runtime, "accounts", None) is None and getattr(runtime, "lab_memory_dir", None):
+            # kelvin-mcp's runtime is wired with no accounts (wiring.wire: nobody signed in): the page's sign-in, and
+            # an operator's password confirming a trainee's yes, need this computer's (Kelvin's own folder's)
+            from ..accounts import Accounts
+            runtime.accounts = Accounts(runtime.lab_memory_dir)
         handler = self._handler()
         try:
             self.httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
@@ -486,6 +524,85 @@ class ApprovalServer:
     def stop(self) -> None:
         self.httpd.shutdown()
         self.httpd.server_close()
+
+    # ------------------------------------------------------------------ who answers here: a person's own sign-in
+
+    def roles_on(self) -> bool:
+        roles = getattr(self.runtime, "roles", None)
+        try:
+            return roles is not None and bool(roles.on)
+        except Exception:
+            return False
+
+    def person(self, key: Any) -> Optional[str]:
+        """The account signed in on the tab with this sign-in key, if any (one taken off the computer since: none)."""
+        with self._people_lock:
+            name = self.people.get(str(key or "")) if key else None
+        book = getattr(self.runtime, "accounts", None)
+        if name and book is not None:
+            try:
+                return book.find(name)["name"]
+            except KeyError:
+                return None
+        return name
+
+    def signin(self, name: Any, password: Any) -> Dict[str, Any]:
+        """A person signs in on this tab: an account of this computer, by its password; an account without one can't
+        (anyone could give its name). Wrong tries lock it for a while, as the portal's confirm does. The approval mode
+        goes back to asking, as at the portal's sign-in: one person's auto mode is not another's. {session, name,
+        role}; PermissionError says why not."""
+        from ..accounts import tries_left
+        book = getattr(self.runtime, "accounts", None)
+        name = " ".join(str(name or "").split())
+        with self._people_lock:
+            now = time.monotonic()
+            self._wrong = [t for t in self._wrong if now - t < self.LOCKED_S]
+            if len(self._wrong) >= self.TRIES:
+                raise PermissionError("too many wrong passwords: try again in %d minutes" % max(
+                    1, round((self.LOCKED_S - (now - self._wrong[0])) / 60)))
+        try:
+            account = book.find(name) if book is not None and name else None
+        except KeyError:
+            account = None
+        if account is None:
+            raise PermissionError("there is no account %r on this computer (people make theirs in the Kelvin app)"
+                                  % name if name else "give your name and password")
+        if not account.get("hash"):
+            raise PermissionError("%s has no password on this computer, so Kelvin can't tell it is them: set one in "
+                                  "the Kelvin app's Settings → Account first" % account["name"])
+        if not book.matches(account["name"], str(password or "")):
+            with self._people_lock:
+                self._wrong.append(time.monotonic())
+                left = self.TRIES - len(self._wrong)
+            raise PermissionError("that is not %s's password (%s)" % (account["name"], tries_left(left, self.LOCKED_S)))
+        key = secrets.token_urlsafe(18)
+        with self._people_lock:
+            self._wrong.clear()
+            self.people[key] = account["name"]
+        self._back_to_asking("sign-in (approval page)")
+        self.runtime.gate.log.write("signed_in", user=account["name"], channel="approval page")
+        roles = getattr(self.runtime, "roles", None)
+        return {"session": key, "name": account["name"], "role": roles.role(account["name"]) if roles else None}
+
+    def signout(self, key: Any) -> None:
+        with self._people_lock:
+            name = self.people.pop(str(key or ""), None)
+        if name:
+            self._back_to_asking("sign-out (approval page)")
+            self.runtime.gate.log.write("signed_out", user=name, channel="approval page")
+
+    def _back_to_asking(self, by: str) -> None:
+        gate = self.runtime.gate
+        if gate.auto:
+            gate.auto = False
+            gate.log.write("approval_mode", by=by, mode="ask")
+
+    def who(self, key: Any) -> Dict[str, Any]:
+        """For the page: whether the lab has roles, and who is signed in on this tab with their role."""
+        name = self.person(key)
+        roles = getattr(self.runtime, "roles", None)
+        return {"roles": self.roles_on(), "person": {"name": name, "role": roles.role(name) if roles else None}
+                if name else None}
 
     def _handler(self):
         server = self
@@ -523,8 +640,30 @@ class ApprovalServer:
                 if path == "/api/state":
                     if not self._authorized():
                         return self._json(401, {"error": "missing or wrong access key"})
-                    return self._json(200, server.runtime.ui_state())
+                    return self._json(200, dict(server.runtime.ui_state(),
+                                                **server.who(self.headers.get("X-Kelvin-Person"))))
                 self._json(404, {"error": "not found"})
+
+            def _signed_in(self) -> Any:
+                """This tab's person (signin), for runtime.signed_in_as: their own role decides."""
+                return server.runtime.signed_in_as(server.person(self.headers.get("X-Kelvin-Person")))
+
+            def _refused(self, e: Exception) -> None:
+                """403 for an answer refused: a trainee's yes asks who confirms it (an operator's or the owner's name
+                and password, or the owner's PIN: approver), anything else the owner's PIN (pin)."""
+                rt = server.runtime
+                body: Dict[str, Any] = {"error": str(e), "owner": rt.owner_said() if hasattr(rt, "owner_said") else ""}
+                try:
+                    trainee = rt.role() == "trainee"
+                except Exception:
+                    trainee = False
+                if trainee and type(e).__name__ != "NoOwnerPin":
+                    body.update(approver=True, approvers=rt.roles.approvers(),
+                                pin_set=bool(rt.owner is not None and rt.owner.is_set),
+                                signin=server.roles_on() and not server.person(self.headers.get("X-Kelvin-Person")))
+                else:
+                    body["pin"] = True
+                self._json(403, body)
 
             def do_POST(self) -> None:
                 try:  # read the body first: answering before it is read can abort the connection
@@ -546,29 +685,45 @@ class ApprovalServer:
                         raise ValueError
                 except ValueError:
                     return self._json(400, {"error": "bad request"})
+                if self.path == "/api/signin":   # a person's own sign-in on this tab (ApprovalServer.signin)
+                    try:
+                        return self._json(200, server.signin(body.get("name"), body.get("password")))
+                    except PermissionError as e:
+                        return self._json(403, {"error": str(e)})
+                if self.path == "/api/signout":
+                    server.signout(self.headers.get("X-Kelvin-Person"))
+                    return self._json(200, {"ok": True})
                 if self.path == "/api/answer":
                     answer = getattr(server.runtime, "answer", None)
-                    try:   # nobody signs in here: with roles, a yes takes the owner's PIN (accounts.LabRoles)
-                        ok = answer(str(body.get("id")), bool(body.get("approve")), "human (approval page)",
-                                    "approval page", pin=body.get("pin"), reason=str(body.get("reason") or "")) \
-                            if answer else \
-                            server.runtime.approver.answer(str(body.get("id")), bool(body.get("approve")))
-                    except PermissionError as e:
-                        return self._json(403, {"error": str(e), "pin": True})
+                    # as the person signed in on this tab, by their own role (nobody: a trainee, whose yes an
+                    # operator or the owner confirms, accounts.LabRoles); a trainee's confirm comes as approver
+                    approver = body.get("approver") if isinstance(body.get("approver"), dict) else None
+                    with self._signed_in():
+                        try:
+                            ok = answer(str(body.get("id")), bool(body.get("approve")), "human (approval page)",
+                                        "approval page", approver=approver, pin=body.get("pin"),
+                                        reason=str(body.get("reason") or "")) if answer else \
+                                server.runtime.approver.answer(str(body.get("id")), bool(body.get("approve")))
+                        except PermissionError as e:
+                            return self._refused(e)
                     return self._json(200 if ok else 409, {"ok": ok})
                 if self.path == "/api/mode":
-                    try:
-                        return self._json(200, server.runtime.set_approval_mode(str(body.get("mode")),
-                                                                               "human (approval page)",
-                                                                               pin=body.get("pin")))
-                    except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin), or the lab's roles; or
-                        # none set (accounts.NoOwnerPin): said, no PIN asked for
-                        said = type(e).__name__ in ("RoleRefused", "NoOwnerPin")
-                        return self._json(403, {"error": str(e)} if said else {"error": str(e), "pin": True})
-                    except ValueError as e:
-                        return self._json(400, {"error": str(e)})
-                if self.path == "/api/stop":
-                    return self._json(200, {"ok": True, "declined": server.runtime.stop(by="human (approval page)")})
+                    with self._signed_in():
+                        try:
+                            return self._json(200, server.runtime.set_approval_mode(str(body.get("mode")),
+                                                                                   "human (approval page)",
+                                                                                   pin=body.get("pin")))
+                        except PermissionError as e:   # the lab owner's PIN (accounts.OwnerPin), or the lab's roles;
+                            # or none set (accounts.NoOwnerPin): said, no PIN asked for
+                            said = type(e).__name__ in ("RoleRefused", "NoOwnerPin")
+                            return self._json(403, {"error": str(e)} if said else {"error": str(e), "pin": True})
+                        except ValueError as e:
+                            return self._json(400, {"error": str(e)})
+                if self.path == "/api/stop":   # anyone's, signed in or not; the record names the one who is
+                    with self._signed_in():   # with the person's reason, when the page sends one (Q060)
+                        declined = server.runtime.stop(by="human (approval page)",
+                                                       reason=str(body.get("reason") or ""))
+                    return self._json(200, {"ok": True, "declined": declined})
                 self._json(404, {"error": "not found"})
 
         return Handler

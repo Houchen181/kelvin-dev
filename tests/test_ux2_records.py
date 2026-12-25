@@ -110,8 +110,9 @@ def test_a_reading_a_plans_setup_changed_is_no_condition_read_before_it():
     engine = RunEngine(SafetyGate(lab, ScriptedApprover([])))
     plan = load_plan("plan: warm\nsetup: {tc.setpoint: 10}\nsweep: {smu.V: {from: 0, to: 1, step: 1}}\n"
                      "measure: [smu.I]\n")
-    start = {"tc": {"setpoint": 1.6, "T_sample": 1.6}, "magnet": {"B": 0.0, "B_actual": 0.0}}
-    measuring = {"tc": {"setpoint": 10.0, "T_sample": 1.6}, "magnet": {"B": 0.0, "B_actual": 0.0}}
+    start = {"tc": {"setpoint": 1.6, "T_sample": 1.6, "heater_range": "medium"}, "magnet": {"B": 0.0, "B_actual": 0.0}}
+    measuring = {"tc": {"setpoint": 10.0, "T_sample": 1.6, "heater_range": "medium"},
+                 "magnet": {"B": 0.0, "B_actual": 0.0}}
     held = engine.held(plan, measuring, start)
     assert "tc.T_sample" not in held and "magnet.B_actual" in held and "tc.setpoint" in held, held
     end = {"tc": {"setpoint": 10.0, "T_sample": 10.0}, "magnet": {"B": 0.0, "B_actual": 0.0004}}
@@ -206,8 +207,9 @@ def test_a_drive_the_setup_set_is_held_as_it_was_set():
     engine = RunEngine(SafetyGate(build_virtual_lab(seed=1), ScriptedApprover([])))
     plan = load_plan("plan: held_gate\nsetup: {smu.output: true, smu.V: 1.23456}\nsweep: {lockin.amplitude: {from: "
                      "0.001, to: 0.003, step: 0.001}}\nmeasure: [smu.I]\n")
-    start = {"smu": {"V": 0.0, "output": False}, "tc": {"setpoint": 1.23456, "T_sample": 1.6}}
-    measuring = {"smu": {"V": 1.23456, "output": True}, "tc": {"setpoint": 1.23456, "T_sample": 1.6}}
+    start = {"smu": {"V": 0.0, "output": False}, "tc": {"setpoint": 1.23456, "T_sample": 1.6, "heater_range": "low"}}
+    measuring = {"smu": {"V": 1.23456, "output": True},
+                 "tc": {"setpoint": 1.23456, "T_sample": 1.6, "heater_range": "low"}}
     held = engine.held(plan, measuring, start)
     assert held["smu.V"] == "1.23456 V" and held["smu.output"] == "on", held
     assert held["tc.setpoint"] == "1.23456 K", held   # read back, a setting: every digit it holds (0.3.63, W026)
@@ -381,7 +383,7 @@ def test_activity_keeps_a_sweeps_steps_one_line_unless_settings_alone_are_asked(
     mixed = rt.activity(since="today", kinds="approvals,stops,lab,people,settings")
     # whose steps, as the Lab panel says them: "plan gate", never the record's "plan:gate" (0.3.63)
     steps = [line for line in mixed.splitlines() if "smu.V" in line and "→" in line and "plan gate:" in line]
-    assert len(steps) == 1 and "smu.V 0 V → 500 mV in 5 steps" in steps[0], mixed
+    assert len(steps) == 1 and "smu.V 0 V → 500 mV, 6 values" in steps[0], mixed
     assert any("Run plan gate:" in line and "approved; asked by Kelvin's AI" in line
                for line in mixed.splitlines()), mixed
     every = rt.activity(since="today", kinds="settings")

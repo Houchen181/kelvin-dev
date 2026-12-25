@@ -3,6 +3,6 @@ assessment: lockin X (lockin.X) rises as magnet Field (magnet.B_actual)² from #
   Only # points over magnet Field # T to # mT (it went # mT/min): too few to read a shape from, and a fast ramp may run ahead of the sample; ramp slower or measure more often.
 next: The response is quadratic in magnet Field; next, see how its curvature changes with a second parameter.
 key result: change at magnet Field = # mT # %
-lockin X [quadratic]: minimum # ± # µV; at magnet Field # ± # mT; curvature (# ± #)e-# V/T²; change at magnet Field = # mT # %
+lockin X [quadratic]: minimum # ± # µV; at magnet Field # ± # mT; curvature (half of d²y/dx²) (# ± #)e-# V/T²; change at magnet Field = # mT # %
 saved in <folder>: run.h5 (every point, trace, setting and fit) and report.pdf and report.pptx (made automatically; use make_report only for another selection or wording)
 rows: get_run_data(run_id='<run>-mr_ramp')

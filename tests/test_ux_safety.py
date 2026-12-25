@@ -323,8 +323,8 @@ def test_a_raw_chain_whose_parts_each_ask_is_one_card_and_goes_whole_on_its_yes(
     assert lab.read("smu", "V") == 1 and lab.read("smu", "output") is True
     [card] = approver.requests
     assert card.title == "Send this chain to smu?", card.title
-    assert card.items[0] == "'OUTP ON;:SOUR:VOLT 1': its 2 parts go in order on this one yes; declined, nothing of " \
-                            "it is sent"
+    assert card.items[0] == "'OUTP ON;:SOUR:VOLT 1': smu.output off → on, then smu.V 0 V → 1 V, in order on one " \
+                            "yes: reaches the sample; declined, nothing of it is sent", card.items[0]
     assert card.items[1].startswith("'OUTP ON': smu.output off → on") and \
         card.items[2].startswith("'SOUR:VOLT 1': smu.V 0 V → 1 V"), card.items
     assert "(approved on its chain's card)" in r.message
@@ -621,7 +621,7 @@ def test_a_shutters_card_says_what_reaches_the_sample_through_it(lab, make_gate)
     lab.instruments["laser"].backend.state.update(emission=True, power=20.0, shutter=False)
     assert gate.set("laser", "shutter", True).action == "declined"
     assert approver.requests[-1].items[0] == \
-        "laser.shutter closed → open; laser.emission is on, so laser.power 20 mW reaches the sample"
+        "laser.shutter closed → open: laser.emission is on, so laser.power 20 mW reaches the sample"
 
 
 # ------------------------------------------------------------------- S16. describe_instrument says the lab's rules
@@ -653,5 +653,9 @@ def test_a_watchs_alarm_says_it_stopped_a_plan_only_when_one_ran(tmp_path):
         rt.monitor.tick()
     [alarm] = rt.monitor.active()
     assert alarm.actions[0] == "nothing was running to stop", alarm.actions
-    rt.monitor.in_use = lambda name: True                         # work has the lab: a run, a queue item, a ramp
+    rt.monitor.in_use = lambda name: True                         # work has the lab: a queue between items, a ramp
+    # with no plan's approval in force it names no plan (Sam, W036: a raw change's ramp was "the running plan")
+    assert rt.monitor._stopped_words() == "stopped the work under way (no plan was running)"
+    rt.gate._asked = {}                                           # a run, a queue item or a script under its approval
     assert rt.monitor._stopped_words() == "stopped the running plan"
+    rt.gate._asked = None

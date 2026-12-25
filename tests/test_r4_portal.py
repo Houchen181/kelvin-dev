@@ -97,7 +97,8 @@ def test_the_portal_puts_in_the_labels_words_decides_and_nothing_more(tmp_path):
                 + _scope(code, {"S": "S", "PANEL": "PANEL"}, ["peopleText"])
                 + "console.log(JSON.stringify(%s.map((t) => k.peopleText(t))));" % json.dumps(texts))
     assert out == [words.people(t, LABELS) for t in texts]
-    for use in ('toast("Locked: nothing moves away from safe; " + peopleText(r.lines.join("; ")))',
+    for use in ('toastAccount("Locked: nothing moves away from safe.", r.lines);',   # its lines through peopleText
+                "const all = (lines || []).map((l) => peopleText(String(l)));",
                 "h(\"span\", {}, who + peopleText(m[2]))", '$("ed-msg").textContent = peopleText(edPlain(text));',
                 "\n      : peopleText(i, seen)));"):   # every card, in English or the reader's language
         assert use in JS, use
@@ -393,7 +394,7 @@ def test_the_restart_cards_bring_to_safe_is_one_line_and_its_text_is_said_in_lab
     assert lines[0].endswith("a person (portal): Bring the outputs to safe, after the restart: " + "; ".join(steps))
     assert not any("(safe state)" in x for x in lines[1:]) and "incident" not in lines[0], lines
     card = _between(JS, "  function incidentCard(i) {", "  const hhmm = ")
-    assert "toast(peopleText(r.lines.join(\"; \")))" in card and "h(\"span\", {}, peopleText(l, seen))" in card
+    assert 'toastAccount("Done.", r.lines)' in card and "h(\"span\", {}, peopleText(l, seen))" in card
     for said in ('toast(peopleText(r.message || "Stopped."))', "toast(peopleText(r.said))",
                  'toast(peopleText(r.watches.join(" ")))'):
         assert said in JS, said
@@ -452,11 +453,11 @@ def test_a_runs_and_a_scripts_steps_are_one_line_with_their_readings_counted():
     started = {"wall": "2026-12-23T10:20:39.6", "type": "run_start", "by": "agent", "run": "r1"}   # before its steps
     script = [started] + _steps("script:gate_leak.py", [0.2, 0.4, 0.6, 0.8, 1.0, 0.0], reads=("smu.I", "lockin.X"))
     lines = provenance.panel_lines(script)
-    assert lines[0] == ("10:20:39 script gate_leak.py: smu.V 0 V → 1 V → 0 V in 6 steps; 12 readings (smu.I, lockin.X) "
+    assert lines[0] == ("10:20:39 script gate_leak.py: smu.V 0 V → 1 V → 0 V, 6 values; 12 readings (smu.I, lockin.X) "
                         "(queue approval, toward safe)") and len(lines) == 2, lines
     plan = [started] + _steps("plan:first IV", [-1.0, -0.5, 0.0, 0.5, 1.0])
     assert provenance.panel_lines(plan)[0] == \
-        "10:20:39 plan first IV: smu.V 0 V → -1 V → 1 V in 5 steps (queue approval, toward safe)"
+        "10:20:39 plan first IV: smu.V 0 V → -1 V → 1 V, 5 values (queue approval, toward safe)"
     said = provenance.activity(script, since="2026-12-23T00:00", until="2026-12-23T23:00")
     assert len([x for x in said.splitlines() if "smu.V" in x]) == 1, said
 
@@ -469,16 +470,16 @@ def test_a_run_that_began_before_the_events_read_says_its_latest_steps():
     steps = _steps("plan:X", [k / 150 for k in range(1, 301)], reads=("smu.I",))
     window = steps[-200:]                                                     # the latest 200 events
     [line] = provenance.panel_lines(window)
-    assert re.match(r"10:20:39 plan X: smu\.V … 1\.333 V → 2 V in its latest 100 steps; its latest 100 readings "
+    assert re.match(r"10:20:39 plan X: smu\.V … 1\.333 V → 2 V, its latest 100 values; its latest 100 readings "
                     r"\(smu\.I\)", line), line
     whole = [{"wall": "2026-12-23T10:20:39.6", "type": "run_start", "by": "agent", "run": "r1"}] + steps
-    assert provenance.panel_lines(whole)[0].startswith("10:20:39 plan X: smu.V 0 V → 2 V in 300 steps; 300 readings")
+    assert provenance.panel_lines(whole)[0].startswith("10:20:39 plan X: smu.V 0 V → 2 V, 300 values; 300 readings")
     # the activity tool: the steps before since are the same run's
     early = [dict(e, wall="2026-12-23T09:59:00") for e in steps[:100]]            # its first 50 steps
     said = provenance.activity(early + steps[100:], since="2026-12-23T10:00", until="2026-12-23T23:00")
-    assert ": smu.V … 333.3 mV → 2 V in its latest 250 steps" in said, said
+    assert ": smu.V … 333.3 mV → 2 V, its latest 250 values" in said, said
     said = provenance.activity(steps, since="2026-12-23T10:00", until="2026-12-23T23:00")
-    assert "smu.V 0 V → 2 V in 300 steps" in said and "…" not in said, said
+    assert "smu.V 0 V → 2 V, 300 values" in said and "…" not in said, said
     assert "provenance.window_lines(events)" in (Path(labharness.__file__).parent / "web" / "app.py").read_text(
         encoding="utf-8")                                                     # the lab's instrument log too
 
@@ -553,11 +554,13 @@ def test_an_output_going_on_says_what_it_applies_in_whole_sentences(tmp_path):
 
 
 def test_the_project_envelope_is_said_in_words_where_it_lets_a_change_go_ahead(lab, make_gate):
-    """Mei (F113): 'lockin.amplitude 0 V -> 100 mV (inside the project envelope)': jargon with nothing to say what."""
+    """Mei (F113): 'lockin.amplitude 0 V -> 100 mV (inside the project envelope)': jargon with nothing to say what.
+    Since 0.3.64 it names who set the envelope too (gate.envelope_by: Alex, Mei and Dr. Larsen met one nobody named)."""
     gate, approver = make_gate([])
     r = gate.set("vna", "rf", True)
     assert r.ok and not approver.requests, r.message
-    assert r.message.endswith("(inside the project envelope: the ranges this project lets go ahead without asking)")
+    assert re.search(r"\(inside the project envelope: the ranges this project lets go ahead without asking, (set by "
+                     r"[^()]+|who set it isn't recorded[^()]*)\)$", r.message), r.message
 
 
 def test_a_plan_cards_line_says_what_the_project_envelope_is_too(make_engine):
@@ -568,10 +571,14 @@ def test_a_plan_cards_line_says_what_the_project_envelope_is_too(make_engine):
     engine, gate, approver = make_engine([False])
     engine.run({"plan": "env", "setup": {"lockin.amplitude": 0.05, "smu.output": True},
                 "sweep": {"smu.V": {"from": 0, "to": 1, "step": 0.5}}, "measure": ["lockin.X"]})
-    [line] = [i for i in approver.requests[0].items if i.startswith("lockin.amplitude:")]
-    assert line.startswith("lockin.amplitude: now 0 V, plan uses 50 mV, " + ENVELOPE_SAID + "; ramp "), line
-    assert cardlang.line(line, "zh-Hans").startswith(
-        "lockin.amplitude：现为 0 V，计划用到 50 mV，在项目允许范围内（该项目无需询问即可进行的范围）；斜坡速率 "), cardlang.line(line, "zh-Hans")
+    [line] = [i for i in approver.requests[0].items + approver.requests[0].details
+              if i.startswith("lockin.amplitude:")]
+    # and who set it, since 0.3.64 (gate.envelope_by), in her language too
+    assert re.match(re.escape("lockin.amplitude: now 0 V, plan uses 50 mV, " + ENVELOPE_SAID) +
+                    r"(, set by [^;]+|, who set it isn't recorded[^;]*)?; ramp ", line), line
+    shown = cardlang.line(line, "zh-Hans")
+    assert re.match(r"lockin\.amplitude：现为 0 V，计划用到 50 mV，在项目允许范围内（该项目无需询问即可进行的范围(，[^）]+)?）"
+                    r"；斜坡速率 ", shown), shown
 
 
 # ================================================================== F058, F098, F108, F112: refusals

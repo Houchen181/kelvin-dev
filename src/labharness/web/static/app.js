@@ -130,8 +130,10 @@
           if (pin) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, { pin }) }));
         }
         if (res.status === 403 && data && data.approver && opts.body) {   // a trainee's yes: an operator confirms it
-          const given = await askApprover(msg, data.approvers || [], data.pin_set);
-          if (given) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, given) }));
+          const given = await askApprover(msg, data.approvers || [], data.pin_set, data.owner, data.changed, data.request);
+          // asked the owner instead: what the ask did is said, never the refusal it answered (round 7)
+          if (given && given.asked) msg = given.asked;
+          else if (given) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, given) }));
         }
         const err = new Error(msg);
         err.data = data;
@@ -165,19 +167,29 @@
   // the lab owner's PIN (accounts.py OwnerPin), for what widens Kelvin's reach: limits, the lab config, auto mode,
   // unlocking Hands on the sample. "" when the person cancels. owner: the lab owner as the server names them ("Prof.
   // Adeyemi, the lab's owner"): an Ask button tells them, for a person without the PIN (Jordan, F095)
+  // Ask <owner>: tells the lab owner a person needs them for this (what), where they hear of safety changes, and says
+  // how it reached them; changes nothing. On the PIN prompt, the trainee-approval prompt and a Run the lock refused
+  // (Jordan Q002, Q014: a trainee stuck at a bare password field)
+  function askOwnerButton(owner, what) {
+    if (!owner) return null;
+    const ask = h("button", { class: "btn", type: "button", title: "Tell the owner you need them for this, "
+      + "where they hear of safety changes" }, "Ask " + String(owner).split(",")[0]);
+    ask.addEventListener("click", async () => {
+      ask.disabled = true;
+      try { const r = await api("/api/owner/ask", { body: { what } }); toast(r.message ? r.message[0].toUpperCase() + r.message.slice(1) + "." : "Asked."); }
+      catch (e) { toast(e.message); ask.disabled = false; }
+    });
+    return ask;
+  }
+  const sentence = (s) => { s = String(s || ""); return s.charAt(0).toUpperCase() + s.slice(1); };   // the server's words open lower-case
   function askPin(why, label, owner) {
     return new Promise((resolve) => {
       const input = h("input", { type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12",
                                  "aria-label": label || "Lab owner's PIN" });
       const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
-      const ask = owner ? h("button", { class: "btn", type: "button", title: "Tell the owner you need them for this, "
-        + "where they hear of safety changes" }, "Ask " + String(owner).split(",")[0]) : null;
-      if (ask) ask.addEventListener("click", async () => {
-        ask.disabled = true;
-        try { const r = await api("/api/owner/ask", { body: { what: why } }); toast(r.message ? r.message[0].toUpperCase() + r.message.slice(1) + "." : "Asked."); }
-        catch (e) { toast(e.message); ask.disabled = false; }
-      });
-      const form = h("form", { class: "pin-form" }, h("p", {}, why), input,
+      const ask = askOwnerButton(owner, why);
+      // the refusal opens the prompt with a capital ("this needs the lab owner's PIN" read raw: Jordan Q003)
+      const form = h("form", { class: "pin-form" }, h("p", {}, sentence(why)), input,
         h("div", { class: "pin-actions" }, ask, cancel, h("button", { class: "btn primary", type: "submit" }, "OK")));
       const dlg = h("dialog", { class: "pin-dialog" }, form);
       document.body.append(dlg);
@@ -191,7 +203,9 @@
   }
   // With the lab's roles (accounts.py LabRoles), a trainee's yes on a request needs an operator or the owner to
   // confirm it here: their name and their account's password, or the owner's PIN. {approver} or {pin}; "" cancels.
-  function askApprover(why, names, pinSet) {
+  // changed: what the trainee changed of a procedure's step, said first (Dr. Larsen, F076); request: the card, whose
+  // Ask <owner> to confirm tells them and leaves it waiting for their name and password here: {asked: what it did}
+  function askApprover(why, names, pinSet, owner, changed, request) {
     return new Promise((resolve) => {
       const who = h("select", { "aria-label": "Who confirms" },
         ...names.map((n) => h("option", { value: n }, n)),
@@ -201,8 +215,11 @@
       who.addEventListener("change", label);
       label();
       const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
-      const form = h("form", { class: "pin-form" }, h("p", {}, why), who, secret,
-        h("div", { class: "pin-actions" }, cancel, h("button", { class: "btn primary", type: "submit" }, "Approve")));
+      const confirm = request && owner ? h("button", { class: "btn", type: "button" }, "Ask " + String(owner).split(",")[0] + " to confirm") : null;
+      const form = h("form", { class: "pin-form" }, changed ? h("p", { class: "changed" }, h("b", {}, changed)) : null,
+        h("p", {}, sentence(why)), who, secret,
+        h("div", { class: "pin-actions" }, confirm || askOwnerButton(owner, why), cancel,
+          h("button", { class: "btn primary", type: "submit" }, "Approve")));
       const dlg = h("dialog", { class: "pin-dialog" }, form);
       document.body.append(dlg);
       const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
@@ -211,6 +228,11 @@
         const value = secret.value;
         if (!value) return;
         done(who.value ? { approver: { name: who.value, password: value } } : { pin: value.trim() });
+      });
+      if (confirm) confirm.addEventListener("click", async () => {   // the card waits for them; this dialog goes
+        confirm.disabled = true;
+        try { const r = await api("/api/approvals/" + encodeURIComponent(request) + "/ask", { body: {} }); done({ asked: sentence(r.message) + "." }); }
+        catch (e) { toast(e.message); confirm.disabled = false; }
       });
       cancel.addEventListener("click", () => done(""));
       dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(""); });
@@ -256,6 +278,7 @@
     if (!$("roles-list").children.length) rolesFill();
     $("roles-list").disabled = !r.pin;   // greyed without a PIN, the reason its tip
     $("roles-list").title = r.pin ? "" : "Roles need the lab owner's PIN";
+    rolesHand(r);
     $("owner-notify-state").textContent = r.owner_notify.length
       ? "To " + r.owner_notify.join(" and ") + ", and the list in the app."
       : "Only to the list in the app.";
@@ -273,6 +296,30 @@
     }));
     $("roles-list").hidden = !people.length;
     settingsFilled(["roles"]);   // as saved: nothing waits until a pick changes
+  }
+  // what the owner hands on, once, with the PIN: auto mode to operators, a saved procedure to trainees (governance.py
+  // delegate, preapprove). Each takes effect at once; the gate still refuses what it refuses (Alex, Tomás, Dr. Larsen)
+  function rolesHand(r) {
+    $("roles-hand").hidden = !r.on;
+    if (!r.on) return;
+    const owner = r.my_role === "owner";
+    const auto = !!(r.delegated || {}).auto;
+    $("roles-auto").dataset.on = auto ? "1" : "";
+    $("roles-auto").textContent = auto ? "Take back" : "Allow without the PIN";
+    $("roles-auto-state").textContent = auto ? "Operators turn it on without the PIN, within the gate." : "Operators need the PIN.";
+    $("roles-auto").disabled = !owner;
+    // each saved procedure, with its button: Pre-approve (its latest version), or Take back once it is
+    const sops = r.sops || {}, names = [...new Set([...(r.procedures || []), ...Object.keys(sops)])];
+    $("roles-sops").replaceChildren(...(names.length ? names.map((n) => {
+      const v = sops[n], b = h("button", { class: "link soft", type: "button", disabled: !owner }, v ? "Take back" : "Pre-approve");
+      b.addEventListener("click", () => rolesSend("/api/roles/sop", { procedure: n, on: !v },
+        n + (v ? " is no longer pre-approved." : " is pre-approved for trainees.")));
+      return h("li", {}, n + (v ? " v" + v.version + ", pre-approved" + (v.by ? " by " + v.by : "") : "") + " ", b);
+    }) : [h("li", { class: "hint" }, "No saved procedures yet.")]));
+  }
+  async function rolesSend(path, body, done) {
+    try { await api(path, { body }); toast(done); } catch (e) { toast(e.message); }
+    rolesState();
   }
   // the roles picked, as Save sends them ({name: role}, a person with no role left out); none without people to pick for
   function rolesPicked() {
@@ -642,6 +689,9 @@
     $("account-name").textContent = a.user.name;
     $("account-status").textContent = a.user.central ? a.user.email + " · Kelvin account"
       : a.user.name + (a.user.password ? " · password set" : " · no password");
+    // your role in the lab, and what it lets you do, from the server's one table (accounts.MAY: Jordan F015, Q005)
+    $("account-role").hidden = !a.role;
+    $("account-role").textContent = a.role ? "Your role in this lab: " + a.role.role + ". " + a.role.said : "";
     $("pw-old").hidden = !a.user.password && !a.user.central;
     $("pw-new").placeholder = a.user.central ? "New password (8 characters or more)" : "New password (empty: none)";
     $("account-hub-link").hidden = !(a.user.central && a.account_url);
@@ -707,16 +757,30 @@
   }
 
   let toastTimer = null;
-  function toast(text, onClick) {   // onClick: what a click on it does (open the chat it is about)
+  function toast(text, onClick, ms) {   // onClick: what a click on it does (open the chat it is about); ms: how long
     let t = document.querySelector(".toast");
     if (!t) { t = h("div", { class: "toast", role: "status" }); document.body.append(t); watchToast(); }
     t.textContent = text;
     t.classList.toggle("link", !!onClick);
+    t.classList.toggle("lines", String(text).includes("\n"));   // an account's details, a line each
     try { placeToast(t); } catch (e) { t.removeAttribute("style"); }   // else where app.css puts it: the window's foot
     t.onclick = onClick ? () => { t.classList.remove("show"); onClick(); } : null;
     t.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove("show"), onClick ? 8000 : 4000);
+    toastTimer = setTimeout(() => t.classList.remove("show"), ms || (onClick ? 8000 : 4000));
+  }
+  // what an act did, in one line, the whole account a click away (Details): Hands on the sample toasted every step it
+  // took as one run-on paragraph of six lines (Jordan, F009, F032, Q007). A line that says something is still away
+  // from safe, or wasn't done, stays in the one line: a warning never waits behind Details
+  const WARNS = /\bstill\b|can't|couldn't|cannot|not done|failed|refused|didn't|isn't|wasn't/i;
+  function toastAccount(head, lines) {
+    const all = (lines || []).map((l) => peopleText(String(l)));
+    const warn = all.filter((l) => WARNS.test(l));
+    // each a sentence: a key stays as written (smu.V, never "Smu.V"), and one that ends in "." gets no second
+    const said = (l) => (/^[a-z]\w*[._]\w/.test(l) ? l : l.charAt(0).toUpperCase() + l.slice(1)).replace(/[.\s]+$/, "");
+    const short = head + (warn.length ? " " + warn.map(said).join(". ") + "." : "");
+    if (all.length <= warn.length) { toast(short); return; }
+    toast(short + " Details ›", () => toast(all.join("\n"), null, 20000));
   }
   // where a toast stands: just above the message box, or above what opens over it (the wake bar, the slash or Compare
   // menu), centred on the main column; on Home above the main column's foot (the terminal's top, when it shows there);
@@ -767,10 +831,18 @@
       links.push(url);
       return "\u0001" + (links.length - 1) + "\u0001" + text + "\u0001\u0001";
     });
+    // a link of Kelvin's documentation to one of its sections ("[The rules](#the-rules)", "[Lab roles](safety.md#lab-
+    // roles)") opens that section in Help (docLink): Help showed it as raw markdown (Jordan, F019, F033)
+    s = s.replace(/\[([^\]]+)\]\(((?:\.\/)?[\w.-]+\.md(?:#[\w-]+)?|#[\w-]+)\)/g, (_, text, link) => {
+      links.push("#help:" + link.replace(/^\.\//, ""));
+      return "\u0001" + (links.length - 1) + "\u0001" + text + "\u0001\u0001";
+    });
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
     s = s.replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, "$1<em>$2</em>");
-    s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => '<a href="' + links[+i] + '" target="_blank" rel="noopener noreferrer">')
+    s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => links[+i].startsWith("#help:")
+      ? '<a href="#" class="doc-link" data-help="' + links[+i].slice(6) + '">'
+      : '<a href="' + links[+i] + '" target="_blank" rel="noopener noreferrer">')
       .replace(/\u0001\u0001/g, "</a>");
     return s.replace(/\u0000(\d+)\u0000/g, (_, i) => "<code>" + esc(codes[+i]) + "</code>");
   }
@@ -1187,6 +1259,7 @@
     }
     return tab;
   }
+  const HIST = { busy: false, live: false };   // the Scan's past runs (scanHistory): asked for now, a run live
   function setTabStatus(tab, status) {
     tab.status = status;
     liveDots();
@@ -1195,6 +1268,8 @@
   // Scan while the Sequence is shown
   function liveDots() {
     const live = [...RUNS.tabs.values()].some((t) => t.status === "running");
+    if (HIST.live && !live) scanHistory();   // a run ended: it heads the Scan's past runs
+    HIST.live = live;
     $("runs-dot").hidden = !live;
     $("toggle-runs").classList.toggle("run-live", live);
     $("open-scan").classList.toggle("live", live);
@@ -1243,7 +1318,24 @@
     for (const t of RUNS.tabs.values()) t.body.hidden = t !== active;
     $("scan-idle").hidden = !!active;
     if (view === "schedule") loadQueue();
+    else scanHistory();
     seqSight();
+  }
+  // the Scan's past runs, newest first, beside the scan editor: each opens as the Scan or Analysis shows a run; all
+  // of them in Analysis. Finished runs were only in Analysis' dataset menu and the Sequence (Jordan, F095, F098)
+  async function scanHistory() {
+    if (!RUNS.open || RUNS.view !== "scan" || HIST.busy) return;
+    HIST.busy = true;
+    let runs = [];
+    try { runs = (await api("/api/runs?limit=6&chat=" + encodeURIComponent(S.chatId || ""))).runs || []; }
+    catch (e) { runs = []; }
+    finally { HIST.busy = false; }
+    $("scan-history").hidden = !runs.length;
+    $("scan-history-list").replaceChildren(...runs.map((r) => {
+      const b = h("button", { class: "link soft", type: "button" }, anRunLabel(r));
+      b.addEventListener("click", () => openRun(r.run_id, r.plan));
+      return h("li", {}, b);
+    }));
   }
   // seq.js told what of it is in sight (the pane open on the Sequence, or on the Scan and its functions), and what to
   // say there (message)
@@ -2019,6 +2111,7 @@
     $("open-scan").addEventListener("click", () => showView("scan"));
     $("open-schedule").addEventListener("click", () => showView("schedule"));
     $("scan-wait-lab").addEventListener("click", () => paneShow("labpanel"));
+    $("scan-history-all").addEventListener("click", openRunList);
     $("runs-seg").addEventListener("keydown", runsSegKeys);
     $("scans-filter").addEventListener("input", renderScans);
     $("scans-import").addEventListener("click", importScript);
@@ -2469,7 +2562,7 @@
     try {
       const r = await api("/api/hands", { body: { on: true, page: HANDS_PAGE } });
       showHands(r.hands_on);
-      toast("Locked: nothing moves away from safe; " + peopleText(r.lines.join("; ")));
+      toastAccount("Locked: nothing moves away from safe.", r.lines);
     } catch (e) { toast(e.message); }
     finally { $("hands-on").disabled = false; }
     pollState();
@@ -2485,7 +2578,7 @@
   }
   async function bringToSafe() {   // a person's press is the approval: every instrument to its declared safe values
     $("lab-safe").disabled = true;   // no dialog: a browser can suppress one, and this only ever moves toward safe
-    try { const r = await api("/api/safe", { body: {} }); toast(peopleText(r.lines.join("; "))); }
+    try { const r = await api("/api/safe", { body: {} }); toastAccount("Brought to safe.", r.lines); }
     catch (e) { toast(e.message); }
     finally { $("lab-safe").disabled = false; }
     pollState();
@@ -2503,7 +2596,7 @@
       showHands(r.hands_on);
       MOUNT.key = "x";
       showMounted(r.mounted);
-      toast("Unlocked." + (r.lines.length ? " " + peopleText(r.lines.join("; ")) : ""));
+      toastAccount("Unlocked.", r.lines);
     } catch (e) {
       $("hands-msg").textContent = e.message;
       $("hands-unlock").disabled = false;
@@ -2802,6 +2895,9 @@
     return (items || []).map((i) => h("li", {}, String(i).includes("\n") ? h("pre", { class: "approval-code" }, i)
       : peopleText(i, seen)));
   };
+  // what a card says below its short part (gate.brief_card): every fact kept, shown collapsed until opened
+  const approvalDetails = (details, seen) => (details && details.length ? h("details", { class: "approval-details" },
+    h("summary", { class: "muted small" }, "More (" + details.length + ")"), h("ul", {}, ...approvalItems(details, seen))) : null);
   const approvalTitle = (title, seen) => peopleText(title, seen);   // "while magnet.B ramps": a key in full, first
   // a request's pictures (a pulse generator's timing): an SVG shown as an image, which can't run anything; its lines
   // above say the same numbers
@@ -2813,7 +2909,7 @@
     const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("check"), text);
     const el = h("div", { class: "approval done auto", role: "group", "aria-label": ev.title }, title, list,
-      ...approvalFigures(ev.figures),
+      approvalDetails(ev.details, seen), ...approvalFigures(ev.figures),
       h("div", { class: "approval-actions" }, h("span", { class: "verdict auto" }, cardSay("Auto-approved")),
         h("span", { class: "muted small" }, (ev.reasons || []).join("; "))));
     foldable(el, title);
@@ -2917,7 +3013,11 @@
     const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), where = whereTag(ev.where);
     const list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("hand"), text, where);
-    const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, list,
+    // first under its title: what the trainee changed of a procedure's step, and who asked the owner to confirm it
+    // (runtime.sop_card, confirm_ask): the TA confirming a student's yes wasn't told the SOP changed (Dr. Larsen, F076)
+    const marks = [ev.changed, ev.asked].filter(Boolean).map((t) => h("p", { class: "approval-changed" }, h("b", {}, t)));
+    const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, ...marks, list,
+      approvalDetails(ev.details, seen),
       ...approvalFigures(ev.figures), lessonsOf(ev), fixRow, actions);
     localizeCard(ev, { title: text, list, where });
     // when it declines itself, by the clock: its seconds left as the server said them, from when the card was drawn.
@@ -5342,9 +5442,21 @@
     const state = inst.state === "unavailable" ? "not connected" : inst.enabled === false ? "disconnected from Kelvin"
       : inst.state === "error" ? "not responding" : inst.state === "active" ? inst.active + " away from safe" : "safe";
     // the headline says what it is: a laser's row led with "1.455 uW" while its emission was off, its label only in
-    // the tooltip, so it read as the laser's own power (Jordan, F271, Q018)
-    return { hv, hu, hl: head ? head.label : "", tip: inst.model + " · " + state + (head ? " · " + head.label + " " + head.value : "") };
+    // the tooltip, so it read as the laser's own power (Jordan, F271, Q018); and with every drive at safe, what holds it
+    // there ("Emission off", runtime._at_safe_said) on the row itself, with what the reading is then (W006, Q021)
+    const safe = inst.state === "safe" && inst.enabled !== false ? inst.at_safe || "" : "";
+    const note = safe && head && head.note ? head.note : "";
+    return { hv, hu, hl: head ? head.label : "", safe, note, noise: /^below 0/.test(note),
+      tip: inst.model + " · " + (safe ? "at safe: " + safe : state) + (head ? " · " + head.label + " " + head.value + (note ? " (" + note + ")" : "") : "") };
   }
+  // the headline cell's parts, as the row is drawn and as each poll writes it in place: the in-place write once kept
+  // only the value and its unit, so the label ("Detected power") went at the first poll after the row was drawn
+  function headKids(inst) {
+    const { hv, hu, hl, safe, noise } = instHead(inst);
+    return [safe ? h("span", { class: "tag-armed tag-safe" }, safe) : null, hl && hv ? h("span", { class: "hl" }, hl + " ") : null,
+      noise ? h("span", { class: "noise" }, hv) : hv, hu ? h("span", { class: "hu" }, hu) : null].filter((k) => k !== null && k !== "");
+  }
+  const kidsText = (kids) => kids.map((k) => (typeof k === "string" ? k : k.textContent)).join("");
   // everything else a row draws: it is drawn again only when this changes, so a press on it is not lost to a redraw
   function rowSig(inst) {
     const open = OPEN.has(inst.name), rn = PANEL.rename && PANEL.rename.name === inst.name ? PANEL.rename : null;
@@ -5355,7 +5467,7 @@
   }
   function instrumentRow(inst) {
     const open = OPEN.has(inst.name);
-    const { hv, hu, hl, tip } = instHead(inst);
+    const { tip } = instHead(inst);
     const off = inst.enabled === false;
     const missing = inst.state === "unavailable";   // could not be connected (its package, the instrument itself)
     const chev = icon("chev"); chev.classList.add("chev");
@@ -5367,7 +5479,7 @@
       h("span", { class: "inst-icon" }, icon(ICONS[inst.kind] ? inst.kind : "instrument")),
       h("span", { class: "inst-id" }, inst.name),
       h("span", { class: "inst-model" }, inst.model),
-      h("span", { class: "inst-headline" }, hl && hv ? h("span", { class: "hl" }, hl + " ") : null, hv, hu ? h("span", { class: "hu" }, hu) : null),
+      h("span", { class: "inst-headline" }, ...headKids(inst)),
       count, chev);
     row.addEventListener("click", () => {
       if (open) OPEN.delete(inst.name); else { OPEN.add(inst.name); FRESH.add(inst.name); pollState(); }
@@ -5542,9 +5654,10 @@
         PANEL.rows.set(inst.name, { el, sig });
         return el;
       }
-      const { hv, hu, tip } = instHead(inst), btn = kept.el.querySelector(".inst-row"), line = btn.querySelector(".inst-headline");
+      const { tip } = instHead(inst), btn = kept.el.querySelector(".inst-row"), line = btn.querySelector(".inst-headline");
       if (btn.title !== tip) btn.title = tip;
-      if (line.textContent !== hv + hu) line.replaceChildren(hv, ...(hu ? [h("span", { class: "hu" }, hu)] : []));
+      const kids = headKids(inst);
+      if (line.textContent !== kidsText(kids)) line.replaceChildren(...kids);
       return kept.el;
     });
     const order = shown.map((i) => i.name).join("\n");
@@ -5723,8 +5836,12 @@
       badge.textContent = String(s.pending.length);
       badge.hidden = !s.pending.length;
       scanWaits(s.pending.filter((p) => PANEL.loose.has(p.id)));
-      // a request no conversation shows: the Lab panel to the screen, even in full screen; there already, its head rings
-      if (fresh) Kelvin.paneShow("labpanel");
+      // a request no conversation shows: the Lab panel to the screen, even in full screen; there already, its head rings.
+      // Where it would put away a pane open beside it, a line says so instead: a card closed the Runs pane Jordan was
+      // working in (F095, F260). The Scan says it too (scanWaits), and the Lab button counts it
+      if (fresh && !FULL.length && openPanes().some((id) => id !== "labpanel") && !fitsBeside("labpanel")) {
+        toast("A card waits for your yes in the Lab panel ›", () => paneShow("labpanel"));
+      } else if (fresh) Kelvin.paneShow("labpanel");
     });
     part("the approval mode", () => { showMode(s.approval_mode, s.approval_rule); });
     part("the alarms", () => { renderAlerts(s.alarms, s.incident); });
@@ -5777,6 +5894,7 @@
     part("hands on the sample", () => {
       PROT.rule = s.hands_rule || "";   // who may unlock (runtime.unlock_said), said before locking and while locked
       PROT.confirm = !!s.hands_confirm;
+      PROT.owner = s.owner || "";   // for Ask beside a refusal that needs them (refusedAsk)
       showHands(s.hands_on); showRestore(s.restore_offer);
     });
     PROT.busy = s.busy;
@@ -5789,7 +5907,7 @@
       const b = h("button", { class: "btn small" + (primary ? " primary" : ""), type: "button", "data-k": action }, label);
       b.addEventListener("click", async () => {   // waits until the lab's state is back (the card may then be gone)
         b.disabled = true;
-        try { const r = await api("/api/incident", { body: { action } }); if (r.lines) toast(peopleText(r.lines.join("; "))); }
+        try { const r = await api("/api/incident", { body: { action } }); if (r.lines) toastAccount("Done.", r.lines); }
         catch (e) { toast(e.message); }
         await pollState();
         b.disabled = false;
@@ -6936,6 +7054,17 @@
   function scansSay(text, bad) {
     $("scans-msg").textContent = text;
     $("scans-msg").classList.toggle("bad", !!bad);
+    refusedAsk($("scans-msg"), bad && text);
+  }
+  // a Run refused for Hands on the sample, with the owner's PIN set: Ask <owner> beside it, as the PIN prompt has,
+  // for whoever didn't lock it (the refusal says who did: Jordan Q002). Gone with the next message
+  function refusedAsk(box, text) {
+    const old = box.nextElementSibling;
+    if (old && old.classList.contains("refused-ask")) old.remove();
+    if (!text || !PROT.owner || !/hands on the sample/i.test(text)) return;
+    const ask = askOwnerButton(PROT.owner, "unlock Hands on the sample: " + text);
+    ask.classList.add("small", "refused-ask");
+    box.after(ask);
   }
   async function scansOp(body) {
     try {
@@ -7306,7 +7435,10 @@
   // scan (neither); the one open there with changes stays open when asked for again, and goes only when the person
   // says so. The editor comes to the screen (even in full screen); there already, its head rings (Kelvin.paneShow)
   async function openEditor(id, item) {
-    const same = !!ED.parts && ED.id === (id || null) && ED.item === (item || null);
+    // New scan (neither) is never the draft open now: one with changes is asked about (Save, Discard, Keep editing:
+    // its own way back to that draft), then a blank scan, its old message gone. New scan reopened "first IV" with its
+    // old refusal under the header "New scan" (Jordan, F005/F012/Q009)
+    const same = !!ED.parts && !!(id || item) && ED.id === (id || null) && ED.item === (item || null);
     if (same && edDirty()) { Kelvin.paneShow("edpane"); $("ed-name").focus(); return; }
     if (ED.parts && !same && edDirty() && !(await edLeave())) return;
     let d;
@@ -7371,7 +7503,12 @@
     const name = ED.parts.name || "this scan", save = !$("ed-save").disabled;
     const said = await Kelvin.askYes("Save your changes to " + name + "?",
       save ? { ok: "Save", alt: "Discard", altDanger: true, cancel: "Keep editing" } : { ok: "Discard", cancel: "Keep editing", danger: true });
-    if (said === "alt" || (said === true && !save)) return true;
+    if (said === "alt" || (said === true && !save)) {   // Discard: its changes go, never asked about again (Jordan, F039)
+      ED.parts = JSON.parse(ED.base);
+      ED.vars = new WeakSet();
+      renderEditor();
+      return true;
+    }
     if (said !== true) return false;
     await edSave(false);
     return !edDirty();   // a refusal keeps it open, said under it
@@ -7390,23 +7527,38 @@
   const edShow = (v) => (v == null ? "" : v === true ? "on" : v === false ? "off" : String(v));
   const edList = (s) => String(s).split(",").map((t) => t.trim()).filter((t) => t !== "").map(edParse);
   const edNum = (v) => typeof v === "number" && isFinite(v);
-  // values typed with their unit or without, in one unit: their numbers and that unit ("1 V" and 0 → [1, 0], "V");
-  // null where one isn't a number or two units differ (plans.py converts those). Step stayed empty once "to" read
-  // "1 V", where a plain 2 gave it (Jordan, F273, Q019)
-  function edQty(...vs) {
-    let unit = "";
-    const nums = vs.map((v) => {
-      if (edNum(v)) return v;
-      const m = typeof v === "string" ? v.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*([^\d\s.+-][^\s]*)$/i) : null;
-      if (!m || (unit && unit !== m[2])) return null;
-      unit = m[2];
-      return Number(m[1]);
-    });
-    return nums.every((x) => x !== null && isFinite(x)) ? { nums, unit } : null;
+  // values typed with their unit or without, as numbers in one unit, as plans.py takes them (with_units): `unit`, the
+  // setting's own, where there is one (a plain number is in it), else the first unit written; "1 kHz" in Hz is 1000,
+  // "250 fs" beside "-2 ps" is 0.25. null where one isn't a number or its unit isn't of the same kind. The step of
+  // 10 to "1 kHz" in 25 points read "0.375 kHz", the 10 taken as kHz (Jordan, W004); "0 mV" to "1 V" read nothing
+  const ED_BASES = ["V", "A", "Hz", "W", "s", "Ω", "T", "K", "F", "H", "S", "m", "g", "J", "N", "Pa", "Wb", "eV", "mol",
+                    "G", "Oe", "rad", "deg", "bar", "Torr", "cps", "counts"];
+  const ED_PREFIX = { f: -15, p: -12, n: -9, "µ": -6, u: -6, "μ": -6, m: -3, k: 3, M: 6, G: 9, T: 12 };
+  function edSplitUnit(u) {   // [power of ten, the unit it prefixes] (mV → [-3, "V"]); null for one without prefixes
+    if (ED_BASES.includes(u)) return [0, u];
+    if (u.length > 1 && Object.prototype.hasOwnProperty.call(ED_PREFIX, u[0]) && ED_BASES.includes(u.slice(1))) return [ED_PREFIX[u[0]], u.slice(1)];
+    return u === "cm" ? [-2, "m"] : null;
   }
+  function edQtyIn(unit, vs) {
+    const parsed = vs.map((v) => {
+      if (edNum(v)) return { x: v, u: "" };
+      const m = typeof v === "string" ? v.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*([^\d\s.+-][^\s]*)$/i) : null;
+      return m ? { x: Number(m[1]), u: m[2] } : null;
+    });
+    if (parsed.some((p) => p === null || !isFinite(p.x))) return null;
+    const own = unit || (parsed.find((p) => p.u) || { u: "" }).u;
+    const nums = parsed.map((p) => {
+      if (!p.u || p.u === own) return p.x;
+      const a = edSplitUnit(p.u), b = edSplitUnit(own);
+      return a && b && a[1] === b[1] ? Number((p.x * Math.pow(10, a[0] - b[0])).toPrecision(12)) : null;
+    });
+    return nums.every((x) => x !== null) ? { nums, unit: own } : null;
+  }
+  const edQty = (...vs) => edQtyIn("", vs);
+  const edUnitOf = (loop) => (typeof ED !== "undefined" && ED.unitOf && loop && ED.unitOf.get(loop.key)) || "";
   // a range's points as plans.py counts them: from, from ± step, … and `to` itself
-  function rangeCount(a, b, step) {
-    const q = edQty(a, b, step);
+  function rangeCount(a, b, step, unit) {
+    const q = edQtyIn(unit || "", [a, b, step]);
     if (!q || q.nums[2] === 0) return null;
     [a, b, step] = q.nums;
     const n = Math.floor(Math.abs(b - a) / Math.abs(step) + 1e-9);
@@ -7414,15 +7566,20 @@
     const last = a + (b >= a ? 1 : -1) * Math.abs(step) * n;
     return n + 1 + (Math.abs(last - b) <= Math.max(1e-9 * Math.max(Math.abs(last), Math.abs(b)), 1e-12) ? 0 : 1);
   }
-  const rangeStep = (loop) => {   // in the unit "to" or "from" was typed in, where one was
-    const q = edQty(loop.from, loop.to);
+  // the step the plan takes, (to - from) / (points - 1), in the setting's unit; a log sweep's, the factor from one
+  // point to the next ("×1.21"), as it has no one step
+  const rangeStep = (loop) => {
+    const q = edQtyIn(edUnitOf(loop), [loop.from, loop.to]);
     if (!q || !Number.isInteger(loop.points) || loop.points < 2) return null;
-    const step = Number((Math.abs(q.nums[1] - q.nums[0]) / (loop.points - 1)).toPrecision(6));
-    return q.unit ? step + " " + q.unit : step;
+    const [a, b] = q.nums;
+    if (loop.log) return a > 0 && b > 0 ? "×" + Number(Math.pow(b / a, 1 / (loop.points - 1)).toPrecision(4)) : null;
+    const step = Number((Math.abs(b - a) / (loop.points - 1)).toPrecision(6));
+    const unit = /^dB\S/.test(q.unit) ? "dB" : q.unit;   // two levels in dBm are apart in dB
+    return unit ? step + " " + unit : step;
   };
   function loopCount(loop) {   // points along a loop, there and back counted; a ramp's: the check's estimate
     let n = null;
-    if (loop.mode === "range") n = loop.by === "points" ? (Number.isInteger(loop.points) ? loop.points : null) : rangeCount(loop.from, loop.to, loop.step);
+    if (loop.mode === "range") n = loop.by === "points" ? (Number.isInteger(loop.points) ? loop.points : null) : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop));
     else if (loop.mode === "values") n = (loop.values || []).length;
     else {
       const c = ED.check && ED.check.counts ? ED.check.counts[loop.key] : null;
@@ -7437,7 +7594,7 @@
     if (loop.mode === "values") return (loop.values || []).slice();
     if (loop.mode === "ramp") return (loop.legs || []).map((l) => l.to).filter((v) => v != null);
     const a = loop.from, b = loop.to, round = (x) => Number(x.toPrecision(10));
-    const n = loop.by === "points" ? loop.points : rangeCount(a, b, loop.step);
+    const n = loop.by === "points" ? loop.points : rangeCount(a, b, loop.step, edUnitOf(loop));
     if (!Number.isInteger(n) || n < 1 || n > 200 || !edNum(a) || !edNum(b)) return [];
     if (loop.by !== "points") {   // from, from ± step, … and `to` itself where the steps miss it
       const s = (b >= a ? 1 : -1) * Math.abs(loop.step);
@@ -7725,7 +7882,7 @@
     return [h("div", { class: "ed-chan ed-with" }, pick, x), h("div", { class: "ed-line ed-vals" }, ...vals)];
   }
   function withStep(loop, row) {   // a setting's step, moving from → to over its loop's points
-    const n = loop.mode === "values" ? (loop.values || []).length : loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step);
+    const n = loop.mode === "values" ? (loop.values || []).length : loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop));
     if (!row || !edNum(row.from) || !edNum(row.to) || !Number.isInteger(n) || n < 2) return "";
     return "step " + Number((Math.abs(row.to - row.from) / (n - 1)).toPrecision(4));
   }
@@ -7766,11 +7923,11 @@
     const to = edBox("to", loop.to, (v) => { loop.to = v; follow(); }, "", { class: "ed-in ed-short", "aria-label": name + ": to", "data-f": f + "-to" });
     const step = edBox("step", loop.by === "points" ? rangeStep(loop) : loop.step, (v) => { loop.step = v; loop.by = "step"; follow(); }, "",
       { class: "ed-in ed-short", "aria-label": name + ": step", "data-f": f + "-step", disabled: fixed.has("step") || !!loop.log, title: loop.log ? "A log sweep is given by its points" : null });
-    const pts = edBox("points", loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step), (v) => { loop.points = v; loop.by = "points"; follow(); }, "",
+    const pts = edBox("points", loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop)), (v) => { loop.points = v; loop.by = "points"; follow(); }, "",
       { class: "ed-in ed-short", inputmode: "numeric", "aria-label": name + ": points", "data-f": f + "-pts" });
     function follow() {
       if (document.activeElement !== step.input) step.input.value = edShow(loop.by === "points" ? rangeStep(loop) : loop.step);
-      if (document.activeElement !== pts.input) pts.input.value = edShow(loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step));
+      if (document.activeElement !== pts.input) pts.input.value = edShow(loop.by === "points" ? loop.points : rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop)));
       changed();
     }
     return [h("div", { class: "ed-line ed-vals" }, from, to, step, pts)];
@@ -7789,7 +7946,7 @@
       { "aria-label": name + ": there and back", "data-f": f + "-back" });
     const log = loop.mode !== "range" ? null : edCheckBox("log", loop.log, (on) => {
       loop.log = on;
-      if (on && loop.by !== "points") Object.assign(loop, { points: rangeCount(loop.from, loop.to, loop.step) || 2, by: "points" });
+      if (on && loop.by !== "points") Object.assign(loop, { points: rangeCount(loop.from, loop.to, loop.step, edUnitOf(loop)) || 2, by: "points" });
       ED.focus = f + "-log";
       edChanged(true);
     }, { "aria-label": name + ": log spaced", "data-f": f + "-log" });
@@ -8027,6 +8184,9 @@
     }
     const lines = (list) => list.map((t) => h("li", t === "Choose what it changes." ? { class: "ed-todo" } : {}, t));
     $("ed-problems").replaceChildren(...lines(rest));
+    // whether Run asks a person's yes, and who confirms a trainee's, before it is pressed (Jordan Q013)
+    $("ed-asks").hidden = !(c.loads && c.asks);
+    $("ed-asks").textContent = c.loads && c.asks ? peopleText(sentence(c.asks)) + "." : "";
     for (const li of $("ed-loops").children) {   // each card's own, and its points (a ramp's: the check's estimate)
       const list = li.querySelector(".ed-loop-problems"), loop = loops[li.dataset.i], seen = (c.seen || [])[li.dataset.i];
       let said = (mine.get(li.dataset.i) || []).filter((t) => edStill(loop, seen, t));
@@ -8036,6 +8196,13 @@
         if (box && bad.includes(k)) box.setAttribute("aria-invalid", "true"); else if (box) box.removeAttribute("aria-invalid");
       }
       if (bad.length) said = said.map((t) => (!t.includes(ED_NEEDS) ? t : bad.map((k) => edBoxSays(loop, k, unit)).join("; ")));
+      if (li.dataset.i === "time") {   // a time series' box its check names (time.for: must be ...), marked too (Jordan, F026)
+        for (const k of ["every", "for", "points"]) {
+          const box = li.querySelector('[data-f="t-' + k + '"]');
+          if (box && said.some((t) => t.startsWith("time." + k + ":"))) box.setAttribute("aria-invalid", "true");
+          else if (box) box.removeAttribute("aria-invalid");
+        }
+      }
       if (list) list.replaceChildren(...lines(said));
       const count = li.querySelector(".ed-count");
       if (count && loop && li.dataset.i !== "time") count.textContent = loopCount(loop);
@@ -8057,6 +8224,7 @@
   function edSay(text, bad) {
     $("ed-msg").textContent = peopleText(edPlain(text));
     $("ed-msg").classList.toggle("bad", !!bad);
+    refusedAsk($("ed-msg"), bad && text);
   }
   // the scan the editor now edits: the entry it was saved as (the one it came from stays in the library; a queue item
   // stays as it was), as it was sent
@@ -9501,6 +9669,21 @@
     const q = $("help-q").value.trim();
     if (q) helpShow("q=" + encodeURIComponent(q));
   }
+  // a link of the documentation (inline's data-help), in Help or a chat, opens its section in Help (guide.anchored);
+  // one with no document of its own ("#the-rules") is in the document of the Help passage it stands in
+  function docLink(a) {
+    const link = a.dataset.help || "";
+    const passage = a.closest(".help-passage"), head = passage ? passage.querySelector(".muted") : null;
+    const doc = link.startsWith("#") && head ? head.textContent.split(" › ")[0] : "";
+    openHelp();
+    helpShow("anchor=" + encodeURIComponent(link) + (doc ? "&doc=" + encodeURIComponent(doc) : ""), a.textContent);
+  }
+  document.addEventListener("click", (e) => {   // first (capture): its "#" never reaches the page's own address
+    const a = e.target && e.target.closest ? e.target.closest("a.doc-link[data-help]") : null;
+    if (!a) return;
+    e.preventDefault();
+    docLink(a);
+  }, true);
 
   // ------------------------------------------------------------------ settings
   function fillModels(select, groups, selected, allowEmpty) {
@@ -10531,11 +10714,11 @@
     const me = NB.data.me, mine = e.signs.filter((s) => s.account === me);
     const status = { draft: ["Draft", "line"], signed: ["Signed", "ok"], witnessed: ["Witnessed", "ok"],
                      amended: ["Amended", "warn"], altered: ["Changed since it was kept", "bad"] }[e.status] || [e.status, "line"];
-    const by = e.ai ? "Kelvin" : (e.account || "a person");   // its model in the tooltip, as answers say Kelvin
+    // who wrote it, as the notebook tool and every record name it (notebook.written_by): "Kelvin's AI for Mei Chen"
+    const by = e.written_by || e.account || "a person";
     const signers = e.signs.filter((s) => s.version >= (e.amends || 0)).map((s) => (s.role === "witness" ? "witness " : "") + s.account);
     const meta = h("div", { class: "nb-meta" }, h("span", { class: "chip " + status[1] }, status[0]),
-      h("span", { title: e.ai ? "Drafted by Kelvin with " + e.ai.model : null },
-        by + " · " + nbWhen(e.at) + (e.version > 1 ? " · v" + e.version : "")),
+      h("span", null, by + " · " + nbWhen(e.at) + (e.version > 1 ? " · v" + e.version : "")),
       signers.length ? h("span", null, "✓ " + signers.join(", ")) : null);
     const check = e.check && e.check.checked ? (e.check.missing.length
       ? h("span", { class: "chip warn", title: "Not in the records it cites: " + e.check.missing.join(", ") },
@@ -10935,12 +11118,14 @@
   }
 
   // the start screen's starters: each a message for Kelvin, and where the portal answers it itself while no model is
-  // set ("Check the lab" with no model opened Settings → Models, not the Lab panel: Jordan, F269). A trainee's are a
+  // set ("Check the lab" with no model opened Settings → Models, not the Lab panel: Jordan, F269); each does something
+  // visible then (Plan an experiment did nothing: a new scan opens, and a toast says what the chat needs). A trainee's are a
   // trainee's: setting up the instruments is the owner's (the role comes with the checklist: labops.checklist)
   const SUGGESTIONS = [
     ["Check the lab", "What is on, and is anything away from safe?", () => paneShow("labpanel")],
     ["Set up my instruments", "Find the instruments connected to this computer and set them up.", () => openLabSetup()],
-    ["Plan an experiment", "Help me plan an experiment: ask me what I want to find out, then propose a plan."],
+    ["Plan an experiment", "Help me plan an experiment: ask me what I want to find out, then propose a plan.",
+      () => { openEditor(); toast("A new scan to fill in: Kelvin plans with you once a model is set (Settings → Models)."); }],
     ["Look at my data", "Plot my latest run and tell me what you see.", () => paneShow("runpane")],
   ];
   const TRAINEE_SUGGESTIONS = [SUGGESTIONS[0],
@@ -11283,6 +11468,10 @@
     $("owner-pin-set").addEventListener("click", () => ownerPinChange(false));
     $("owner-pin-remove").addEventListener("click", () => ownerPinChange(true));
     $("owner-notify-mine").addEventListener("click", () => ownerNotify("mine"));
+    $("roles-auto").addEventListener("click", (e) => {
+      const on = !e.currentTarget.dataset.on;
+      rolesSend("/api/roles/delegate", { what: "auto", on }, on ? "Operators may turn on auto mode without the PIN." : "Auto mode takes the PIN again.");
+    });
     $("owner-notify-off").addEventListener("click", () => ownerNotify("off"));
     for (const id of ["history-open", "lab-history"]) $(id).addEventListener("click", openHistory);
     for (const id of ["history-subject", "history-who", "history-safety"]) $(id).addEventListener("change", loadHistory);

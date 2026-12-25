@@ -210,7 +210,7 @@ def test_the_activity_view_gives_a_ramps_steps_one_line(rt):
     assert "done" in rt.run("plan: field\nsweep: {magnet.B: {from: 0, to: 0.5, step: 0.1}}\nmeasure: [lockin.X]\n")
     said = rt.activity(since="today")
     steps = [line for line in said.splitlines() if "magnet.B" in line and "→" in line]
-    assert len(steps) == 1 and "magnet.B 0 T → 500 mT in 5 steps" in steps[0], said
+    assert len(steps) == 1 and "magnet.B 0 T → 500 mT, 6 values" in steps[0], said
     every = rt.activity(since="today", kinds="settings")
     assert len([line for line in every.splitlines() if "magnet.B" in line and "→" in line]) == 5, every
 
@@ -314,8 +314,9 @@ def test_a_grouped_table_fills_a_result_at_the_other_sign_and_says_the_rows_it_c
                             {"name": "change at magnet.B = %s2 T" % sign, "num": 80.0 + v, "unit": "%"}]}
     series = [group(v, "-" if v % 2 else "") for v in range(MAX_GROUPS + 2)]
     (table,) = Collector._results(None, {"series": series})
-    assert table.header == ["", "minimum", "change at magnet.B = 2 T"], table.header
-    assert table.rows[1][2] == "81.0 % (magnet.B = -2 T)" and all(r[2] for r in table.rows[:MAX_GROUPS])
+    # a parabola's change across the sweep first, as it heads (0.3.64: each row's own main result before the rest)
+    assert table.header == ["", "change at magnet.B = 2 T", "minimum"], table.header
+    assert table.rows[1][1] == "81.0 % (magnet.B = -2 T)" and all(r[1] for r in table.rows[:MAX_GROUPS])
     # the rows it leaves out named, the first and the last row kept (Tomás's last gate value, round 4)
     assert table.rows[-1][0] == "… 2 more: smu.V = 2 V, smu.V = 7 V (run.h5 has them)", table.rows[-1]
     assert len(table.rows) == MAX_GROUPS + 1 and table.rows[MAX_GROUPS - 1][0] == "smu.V = %d V" % (MAX_GROUPS + 1)
@@ -487,9 +488,12 @@ def test_the_digest_cites_a_runs_key_result_as_reports_pick_it_and_lists_a_refus
     assert rt.set("smu", "V", 1000).startswith("refused")
     said = rt.digest("7d")
     field, gate = rt.pick_runs(last=2)
-    assert "[run:%s] field, done: 20.0 %% change at magnet.B = 1 T, lockin.X" % field in said, said
+    # who ran it too (provenance.people_said: nobody signed in, so what submitted it), then its key result
+    assert "[run:%s] field, done, submitted by Kelvin's AI: 20.0 %% change at magnet.B = 1 T, lockin.X" % field \
+        in said, said
     # the centre with the ± and the digits its uncertainty sets (the owner, 2026-12-23), as reports write it
-    assert re.search(r"\[run:%s\] gate, done: 1\.\d{4,6} ± 0\.0000\d+ V center, lockin\.X" % gate, said), said
+    assert re.search(r"\[run:%s\] gate, done, submitted by Kelvin's AI: 1\.\d{4,6} ± 0\.0000\d+ V center, lockin\.X"
+                     % gate, said), said
     safety = said.split("- safety and approvals:")[1]
     assert "refused: smu.V 1 kV (1000 V) is outside" in safety, said
 

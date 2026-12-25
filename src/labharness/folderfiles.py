@@ -607,7 +607,8 @@ def _pdf(target: Path, shown: str, pages: Any, start: int, figures: bool,
     try:
         from pypdf import PdfReader, PdfWriter
     except ImportError:
-        raise FolderError("reading PDFs needs pypdf, which comes with the Kelvin app (from source: pip install pypdf)")
+        from .words import needs_package
+        raise FolderError(needs_package("reading PDFs", "pypdf", "pypdf"))
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     try:
         reader = PdfReader(str(target))

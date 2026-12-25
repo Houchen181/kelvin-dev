@@ -17,6 +17,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -83,6 +84,9 @@ class RunContext:
     families: List[List[str]] = field(default_factory=list)            # readings sharing physics, the lead first
     guards: Set[str] = field(default_factory=set)
     held: Dict[str, str] = field(default_factory=dict)                 # {read-back: the setting the run held}
+    # {read-back: {setting, value, tol, applied, switch}}: each set point as the run measured (engine.setpoints),
+    # for the condition rule (reports/conditions.py): held only applied and within its tolerance
+    setpoints: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     protocol: Optional[str] = None
     sequence: str = ""                          # a written pulse sequence the run played
     period: bool = False                        # its swept time changes the sequence's period (its parts follow it)
@@ -96,6 +100,9 @@ class RunContext:
     partial: bool = False
     cut: Optional[Dict[str, Any]] = None        # analysis.cut_short's, decided once
     previous: Optional[Dict[str, Any]] = None   # the run of the same readings before it: {run_id, per_point_s, noise}
+    peak: Optional[Dict[str, Any]] = None       # a peak a recent run of the device found (recent_peak)
+    material: str = ""                          # the sample's material, where its record says (sample_material)
+    key: str = ""                               # the result its plan declares its key (analysis: {key: R at base})
 
     @property
     def recipe(self) -> recipes.Recipe:
@@ -109,17 +116,17 @@ class RunContext:
                 "ratios": {k: list(v) for k, v in self.ratios.items()}, "families": [list(f) for f in self.families],
                 "protocol": self.protocol, "sequence": self.sequence or None, "period": self.period,
                 "repeat": self.repeat, "sampled": self.sampled, "imported": self.imported, "partial": self.partial,
-                "signal": self.signal or None,
+                "signal": self.signal or None, "material": self.material or None, "key": self.key or None,
                 "previous": dict(self.previous) if isinstance(self.previous, dict) else None}
 
 
 def stated(meta: Optional[Dict[str, Any]]) -> Dict[str, str]:
-    """The run's own word on its analysis ({type, x, signal}), as a plan's `analysis:`, a script's
+    """The run's own word on its analysis ({type, x, signal, key}), as a plan's `analysis:`, a script's
     columns(analysis=...) or an import states it; {} for none (a stored analysis' result is no statement)."""
     a = (meta or {}).get("analysis")
     if not isinstance(a, dict) or "series" in a:
         return {}
-    return {k: str(a[k]) for k in ("type", "x", "signal") if isinstance(a.get(k), str) and a[k].strip()}
+    return {k: str(a[k]) for k in ("type", "x", "signal", "key") if isinstance(a.get(k), str) and a[k].strip()}
 
 
 def _match(name: str, keys: Sequence[str]) -> Optional[str]:
@@ -273,7 +280,10 @@ def _infer(ctx: RunContext, measures: List[Dict[str, Any]], meta: Dict[str, Any]
         return "written_sequence", "the run played the written sequence %s, whose waits follow %s" % (
             ctx.sequence, xk)
     traces = [m for m in measures if m.get("kind") == "trace"]
-    if traces and all(recipes.db_along_hz(m.get("x_unit"), m.get("unit")) for m in traces):
+    # a phase measured beside the dB trace (S21_phase in deg) is the same resonator's: never one that makes it generic
+    from .analysis import phase_period
+    lines = [m for m in traces if not phase_period(m["key"], m.get("unit"), m.get("x_unit"))]
+    if lines and all(recipes.db_along_hz(m.get("x_unit"), m.get("unit")) for m in lines):
         swept = ctx.axes[-1] if ctx.axes else None
         if swept is not None and quantity(swept.get("unit")) == "power":
             return "resonator_power", "traces in dB along frequency at each %s" % swept["key"]
@@ -348,7 +358,9 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
     ctx = RunContext(imported=bool(meta.get("imported")) or any(a.get("kind") == "imported" for a in axes),
                      protocol=meta.get("protocol") if isinstance(meta.get("protocol"), str) else None,
                      guards=set(meta.get("guards") or []), signal=told.get("signal", ""),
-                     previous=meta.get("previous") if isinstance(meta.get("previous"), dict) else None)
+                     previous=meta.get("previous") if isinstance(meta.get("previous"), dict) else None,
+                     material=str(meta.get("material") or ""), key=told.get("key", ""),
+                     peak=meta.get("recent_peak") if isinstance(meta.get("recent_peak"), dict) else None)
     ctx.repeat = any(a.get("key") == "repeat" or a.get("kind") == "repeat" for a in axes)
     real = [dict(a) for a in axes if a.get("key") != "repeat" and a.get("kind") != "repeat"]
     ctx.planned = [dict(a) for a in real]
@@ -362,10 +374,11 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
     measured = readbacks.get(x["key"]) if x is not None and not told.get("x") and not meta.get("imported") else None
     if measured and quantity(x.get("unit")) == "temperature" and ctx.outer is None and \
             any(m["key"] == measured and m.get("kind", "scalar") == "scalar" for m in measures) and \
-            _follows(rows, x["key"], measured):
+            any(m["key"] != measured for m in measures) and _follows(rows, x["key"], measured):
         # a temperature set point's sweep is told against the temperature the sample reached, which the run measured
         # (R(T) is R against T, never against what was asked for: Wei's "R_xx is linear in tc.setpoint"), as a plan's
-        # analysis: {x: tc.T_sample} says
+        # analysis: {x: tc.T_sample} says; a run that measured only that temperature is a step response, told against
+        # time (analysis.step_legs: Tom's steps were "nothing was measured")
         want = measured
         notes.append("told against %s, the temperature %s reached" % (measured, x["key"]))
     if ctx.imported and ctx.outer is None and x is not None and clock(x["key"], x.get("unit")):
@@ -420,11 +433,16 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
     ctx.ratios = _ratios(rows, measures) if rows else {}
     swept_keys = {a["key"] for a in real + ctx.planned} | {c["key"] for c in moved}
     ctx.held = {rb: s for s, rb in readbacks.items() if s not in swept_keys and rb not in swept_keys}
+    points = meta.get("setpoints") if isinstance(meta.get("setpoints"), dict) else {}
+    ctx.setpoints = {rb: dict(v) for rb, v in points.items() if rb in ctx.held and isinstance(v, dict)}
     columns = [m["key"] for m in measures] + [a["key"] for a in real]
     ctx.roles = _roles(measures, ctx.ratios, ctx.guards, readbacks, ctx.held, x["key"] if x else "", columns)
     if ctx.clock:
         ctx.roles[ctx.clock] = "clock"
     ctx.families = _families(measures, ctx.ratios, ctx.roles)
+    if told.get("type") and told["type"] not in recipes.RECIPES:   # a type stated by its title ("R(T)": Ngozi)
+        titled = {r.title.lower(): r.name for r in recipes.RECIPES.values()}
+        told["type"] = titled.get(told["type"].strip().lower(), told["type"])
     if told.get("type") in recipes.RECIPES:
         ctx.type, ctx.stated = told["type"], True
         notes.append("stated by the run (analysis: type: %s)" % told["type"])
@@ -440,6 +458,22 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
         if rows else None
     ctx.partial = bool(ctx.cut and ctx.cut.get("truncated"))
     return ctx
+
+
+def sample_material(data_dir: Any, meta: Optional[Dict[str, Any]]) -> str:
+    """The material of the sample a run measured, from the lab's sample records by the run's device ("" where none is
+    recorded): what a gate sweep's peak may be called (a Dirac point only on a Dirac material: analysis._headline)."""
+    meta = meta or {}
+    name = str(meta.get("device_name") or meta.get("device") or "")
+    if not name or data_dir is None:
+        return ""
+    try:   # (a convenience: never in an analysis' way)
+        from .samples import SampleBook
+        device = meta.get("device")
+        _, found = SampleBook(data_dir).find(str(device) if device and str(device) != name else None, name)
+    except Exception:   # no sample book, or one that can't be read now
+        return ""
+    return str((found or {}).get("material") or "")
 
 
 def _whose(meta: Dict[str, Any]) -> Dict[str, Any]:
@@ -531,4 +565,50 @@ def previous_run(runs_dir: Any, run_id: str, axes: Sequence[Dict[str, Any]], mea
         if not noise or not isinstance(points, (int, float)) or not points or not isinstance(took, (int, float)):
             return None
         return {"run_id": name, "per_point_s": float(took) / float(points), "noise": noise}
+    return None
+
+
+RECENT_S = 3 * 3600   # how far back a peak of the device's still tells what a sweep near it shows
+
+
+def recent_peak(runs_dir: Any, run_id: str, axes: Sequence[Dict[str, Any]], meta: Optional[Dict[str, Any]] = None,
+                sees: Optional[Callable[[Dict[str, Any]], bool]] = None) -> Optional[Dict[str, Any]]:
+    """The peak (or dip) a run of the same device found along the same x in the last hours: {run_id, at (HH:MM), x,
+    y, center, width, unit}; None for none. A sweep over part of it is judged against it (analysis._peak_flank): Prof.
+    Adeyemi's flank, measured minutes after the full peak, was "linear; extend the range"."""
+    from . import rundata
+    meta = meta or {}
+    x = next((a.get("key") for a in reversed(list(axes)) if a.get("key") != "repeat"), None)
+    device = str(meta.get("device") or meta.get("device_name") or "")
+    try:
+        mine = datetime.strptime(run_id[:15], "%Y%m%d-%H%M%S")
+        folder = Path(runs_dir)
+        names = sorted((d.name for d in folder.iterdir() if d.is_dir() and d.name != run_id and
+                        d.name[:15] <= run_id[:15]), reverse=True)
+    except (OSError, TypeError, ValueError):
+        return None
+    for name in names[:PREVIOUS_LOOKED * 2]:
+        try:
+            then = datetime.strptime(name[:15], "%Y%m%d-%H%M%S")
+            if (mine - then).total_seconds() > RECENT_S:
+                return None
+            rec = rundata.load(folder / name, with_rows=False)
+        except Exception:   # a folder that is no run, or one that can't be read now
+            continue
+        his = str(rec.meta.get("device") or rec.meta.get("device_name") or "")
+        if (device or his) and his != device or rec.meta.get("status") != "done":
+            continue
+        if not _shown_beside(rec.meta, meta) or (sees is not None and not sees(rec.meta)):
+            continue
+        for s in (rec.analysis or {}).get("series") or []:
+            if s.get("x") != x or s.get("kind") not in ("peak", "dip") or s.get("group"):
+                continue
+            got = {str(r.get("name")): r for r in s.get("results") or [] if isinstance(r.get("num"), (int, float))}
+            centre = got.get("center")
+            width = next((got[k] for k in got if k.startswith(("FWHM", "width", "HWHM"))), None)
+            if centre is None or width is None or not width["num"]:
+                continue
+            return {"run_id": name, "at": then.strftime("%H:%M"), "x": x, "y": s.get("name") or s.get("y"),
+                    "readings": [s.get("y"), s.get("name")], "kind": s["kind"], "center": float(centre["num"]),
+                    "width": abs(float(width["num"])), "unit": str(centre.get("unit") or "")}
     return None

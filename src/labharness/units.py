@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import math
 import re
+import threading
 from fractions import Fraction
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -47,7 +48,7 @@ _OF = {"min": (60.0, "s"), "h": (3600.0, "s"), "d": (86400.0, "s"), "G": (1e-4, 
        "deg": (math.pi / 180.0, "rad")}
 _H = {"Oe"}   # an H field: shown in T or G it is μ0H
 LOG = ("dB", "dBm", "dBc", "dBV", "dBW")   # levels in decibels: logarithmic, never converted linearly
-_SPELLED = {"ohm": "Ω", "Ohm": "Ω", "ohms": "Ω", "Ohms": "Ω", "Ω": "Ω"}
+_SPELLED = {"ohm": "Ω", "Ohm": "Ω", "ohms": "Ω", "Ohms": "Ω", "Ω": "Ω", "degC": "°C", "℃": "°C", "degF": "°F"}
 _SUPER = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
 _SUPER_OF = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 # the physical constants an expression may use (expr.CONSTANTS), with their units
@@ -225,9 +226,26 @@ def converter(unit_from: str, unit_to: str) -> Tuple[float, float]:
     return factor(unit_from, unit_to), 0.0
 
 
+def temperature(unit: Any) -> bool:
+    """Whether a unit is a temperature (K, mK, °C, degF): one never taken in another unit as it is, since 25 °C is
+    not 25 K (Ngozi, W054)."""
+    name = _name(str(unit or "").strip())
+    if name in _TEMPERATURE:
+        return True
+    try:
+        factor(name, "K")
+    except (UnitError, ValueError, ZeroDivisionError):
+        return False
+    return bool(name)
+
+
 def spelled(unit: Optional[str]) -> str:
-    """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people type them, are Ω, kΩ and µV."""
-    return _name(str(unit or ""))
+    """A unit as Kelvin writes it: Ohm, kOhm and uV, as files and people type them, are Ω, kΩ and µV, in a compound
+    unit too (Ohm/K² is Ω/K²: a reply's 'curvature 0.0042 ± 0.0000019 Ohm/K²' beside a table's Ω, Ngozi Q169)."""
+    text = str(unit or "")
+    if not re.search(r"[/·*⋅ ()]", text):
+        return _name(text)
+    return re.sub(r"[A-Za-zµμ]+", lambda m: _name(m.group(0)), text)
 
 
 def via_mu0(unit_from: str, unit_to: str) -> bool:
@@ -326,12 +344,13 @@ def label_claims(label: Any) -> Optional[str]:
 
 
 def _takes(unit: Any, named: str) -> bool:
-    """Whether values in unit can be drawn under a label in named: converted, or as they are where they have no unit
-    of their own (or none Kelvin can tell: the label is the person's word) or the label's is arbitrary."""
+    """Whether values in unit can be drawn under a label in named: converted (a temperature in °C under K with its
+    zero), or, where they have no unit of their own or none Kelvin can tell, under the label's word (a tool asks
+    assume_unit for that: datatools.conversion), or the label's is arbitrary."""
     if unit is _ANY or not unit or arbitrary(named):
         return True
     try:
-        factor(str(unit), named)
+        converter(str(unit), named)
     except (UnitError, ValueError, ZeroDivisionError):
         return False
     return True
@@ -787,6 +806,26 @@ def _either(a: Any, b: Any) -> Any:
     raise _Unknown("a sum of %s and %s" % (a.text() or "?", b.text() or "?"))
 
 
+def _rezeroed(a: Any, b: Any, minus: bool) -> Any:
+    """A temperature moved to another scale's zero by hand: °C + 273.15 is in K, K - 273.15 in °C (temperature +
+    273.15 on a °C column, read as °C, was converted to K again: ZnO drawn at 746 K, Ngozi c15). °F + 459.67 (in °R,
+    which Kelvin doesn't have) is no unit it can tell. None for any other sum."""
+    if isinstance(a, _Number) == isinstance(b, _Number):
+        return None
+    number, unit = (a, b) if isinstance(a, _Number) else (b, a)
+    shift = -number.value if minus and unit is a else number.value
+    if minus and unit is b:   # 273.15 - T is no temperature on any scale
+        return None
+    name = unit.text() or ""
+    if name in ("°C", "degC") and abs(shift - 273.15) < 0.2:
+        return parse("K")
+    if name == "K" and abs(shift + 273.15) < 0.2:
+        return parse("°C")
+    if name in ("°F", "degF") and abs(shift - 459.67) < 0.2:
+        raise _Unknown("°F + 459.67, in °R (write the column alone: Kelvin converts °F to K)")
+    return None
+
+
 def _product_of(a: Any, b: Any, divide: bool) -> Any:
     if isinstance(a, _Number) and isinstance(b, _Number):
         return _Number(a.value / b.value if divide else a.value * b.value)
@@ -849,7 +888,7 @@ def _walk(node: Any, unit_of: Callable[[str], str]) -> Any:
         if isinstance(node.op, (ast.Add, ast.Sub)):
             if isinstance(a, _Number) and isinstance(b, _Number):
                 return _Number(a.value + b.value if isinstance(node.op, ast.Add) else a.value - b.value)
-            return _either(a, b)
+            return _rezeroed(a, b, isinstance(node.op, ast.Sub)) or _either(a, b)
         if isinstance(node.op, (ast.Mult, ast.Div)):
             divide = isinstance(node.op, ast.Div)
             if _mean(node, a, b, divide):   # (s0.x + … + s9.x) / 10 is a mean, in V, however many it averages
@@ -900,7 +939,7 @@ def _call(name: str, nodes: Sequence[Any], unit_of: Callable[[str], str]) -> Any
     if not args:
         raise _Unknown("%s() of nothing" % name)
     first = args[0]
-    if name in _SAME or name in ("smooth", "clip"):
+    if name in _SAME or name in ("smooth", "clip", "unwrap"):
         return first
     if name in _PLAIN:
         return ONE
@@ -930,20 +969,25 @@ _DIMENSIONLESS_ARG = {"exp", "log", "log10", "sin", "cos", "tan", "arcsin", "arc
 
 
 def model_units(formula: str, params: Sequence[str], x_unit: Optional[str], y_unit: Optional[str],
-                x_name: str = "x") -> Dict[str, str]:
+                x_name: str = "x", columns: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """The units of a model's parameters where its form fixes them (a*exp(-x/tau) + c: a and c in y's unit, tau in
-    x's; R0*(1 + a*x**2): a in 1/x²). The rest are left out, never guessed."""
+    x's; R0*(1 + a*x**2): a in 1/x²). The rest are left out, never guessed. columns: the units of the run's columns
+    the model reads (tc.T_sample in K, or col("name")): a model that read one gave no parameter a unit, bg = 999.97 ±
+    0.39 beside 'bg = 968.47 ± 0.72 Ω' without it (Prof. Haines, F341); one not given leaves the form unknown."""
     try:
         tree = ast.parse(str(formula or "").strip(), mode="eval")
     except SyntaxError:
         return {}
-    names = list(params) + ([x_name] if x_unit is None else [])
+    names = list(params) + ([x_name] if x_unit is None else []) + [_bare(n) for n in ast.walk(tree) if _bare(n)]
     hard: List[Tuple[Dict[str, Fraction], Dict[str, Fraction]]] = []   # (multiples, atoms): sum = atoms
     soft: List[Tuple[Dict[str, Fraction], Dict[str, Fraction]]] = []   # 1 + a*x**2: a*x**2 has no unit, if it can be
+    _COLUMNS.units = dict(columns or {})   # (read by _shape, this thread's alone)
     try:
         root = _shape(tree.body, set(names), x_name, x_unit, hard, soft)
     except (_Unknown, RecursionError, ValueError, ZeroDivisionError):
         return {}
+    finally:
+        _COLUMNS.units = {}
     if root is not None and y_unit is not None:
         level = _equal(root, (parse(y_unit).atoms, {}))
         # a level in decibels as 10*log10(...) is a ratio's logarithm, which no multiple of the parameters' units
@@ -957,7 +1001,28 @@ def model_units(formula: str, params: Sequence[str], x_unit: Optional[str], y_un
         if _solve(kept + [c], names) is not None:
             kept.append(c)
     found = _solve(kept, names) or {}
-    return {p: Unit(found[p]).text() or "" for p in params if p in found}
+    return {p: Unit(found[p]).text() or "" for p in params if p in found and _scale_kept(found[p])}
+
+
+def _scale_kept(atoms: Dict[str, Fraction]) -> bool:
+    """Whether a parameter's unit keeps a temperature scale with its own zero (°C, °F) whole: Ω/°C or a peak at 25 °C,
+    never J·°C/K or °C² (an additive scale in a product means nothing)."""
+    scaled = [k for k in atoms if _name(k) in _TEMPERATURE and _TEMPERATURE[_name(k)][1]]
+    if not scaled:
+        return True
+    others = [k for k in atoms if k not in scaled and temperature(k)]
+    return len(scaled) == 1 and not others and abs(atoms[scaled[0]]) == 1
+
+
+_COLUMNS = threading.local()   # model_units' columns' units, while _shape walks its form
+
+
+def _column_form(name: str) -> Optional[Tuple[Dict[str, Fraction], Dict[str, Fraction]]]:
+    """A run's column in a model's form, by the unit model_units was given for it; None for one it wasn't."""
+    known = getattr(_COLUMNS, "units", None) or {}
+    if name not in known:
+        return None
+    return dict(parse(known[name]).atoms), {}
 
 
 def _equal(a: Tuple[Dict[str, Fraction], Dict[str, Fraction]],
@@ -1001,6 +1066,9 @@ def _shape(node: Any, names: set, x_name: str, x_unit: Optional[str], hard: List
             return {}, {name: Fraction(1)}
         if name in (x_name, "x"):
             return dict(parse(x_unit).atoms), {}
+        column = _column_form(name)
+        if column is not None:
+            return column
         if name in CONSTANTS and len(name) > 1:
             return dict(parse(CONSTANTS[name]).atoms), {}
         if name in expr.CONSTANTS and len(name) > 1:   # pi
@@ -1018,6 +1086,9 @@ def _shape(node: Any, names: set, x_name: str, x_unit: Optional[str], hard: List
                 return other
             hard.append(_equal(a, b))
             return a
+        if isinstance(node.op, (ast.Mult, ast.Div)):   # 8.617e-5*x over a temperature: a constant whose unit
+            a = _hidden(node.left, a, b)                  # isn't written (eV/K), so Ea/(8.617e-5*x) fixes no unit
+            b = _hidden(node.right, b, a)                 # of Ea's: it read 150 mK (Ngozi, c07)
         if isinstance(node.op, ast.Mult):
             return _added(a, b) if a is not None or b is not None else None
         if isinstance(node.op, ast.Div):
@@ -1035,6 +1106,12 @@ def _shape(node: Any, names: set, x_name: str, x_unit: Optional[str], hard: List
                     hard.append(_equal(part, _NOTHING))
             return _NOTHING
         raise _Unknown("an operator")
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "col" and \
+            len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+        column = _column_form(node.args[0].value)   # col("name"): the run's column, by its unit
+        if column is None:
+            raise _Unknown(node.args[0].value)
+        return column
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1 and not node.keywords:
         arg = walk(node.args[0])
         if node.func.id in _DIMENSIONLESS_ARG:
@@ -1046,6 +1123,28 @@ def _shape(node: Any, names: set, x_name: str, x_unit: Optional[str], hard: List
         if node.func.id in ("abs", "floor", "ceil", "round"):
             return arg
     raise _Unknown(type(node).__name__)
+
+
+def _bare(node: Any) -> str:
+    """A number in a model that may be a constant written without its unit (8.617333262e-5, not 2 or 0.5): its name
+    among model_units' unknowns, "" for any other node."""
+    if not isinstance(node, ast.Constant) or isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+        return ""
+    v = abs(float(node.value))
+    simple = Fraction(v).limit_denominator(12)
+    if v == 0 or (abs(float(simple) - v) < 1e-9 * v and 1e-3 <= v <= 1e3) or v in (1e3, 1e6, 1e9, 1e-3, 1e-6, 1e-9):
+        return ""
+    return "·%d_%d" % (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+
+
+def _hidden(node: Any, form: _Form, other: _Form) -> _Form:
+    """A bare constant's form beside a temperature's: an unknown unit of its own (eV/K), never none."""
+    name = _bare(node)
+    if not name or form is not None or other is None:
+        return form
+    if not any(temperature(k) for k in other[0]):
+        return form
+    return {}, {name: Fraction(1)}
 
 
 def _number(node: Any) -> float:
@@ -1084,3 +1183,104 @@ def _solve(rows: List[Tuple[Dict[str, Fraction], Dict[str, Fraction]]], names: S
         return None
     return {names[col]: m[i][1] for i, col in enumerate(pivots)
             if all(not m[i][0][j] for j in range(len(names)) if j != col)}
+
+
+# ------------------------------------------------------------------ a column's conversion, declared once
+
+LIGHT_PS_PER_MM = 1e9 / 299792458.0   # light's time over 1 mm of path: 3.33564 ps
+_AMOUNT = re.compile(r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(.*?)\s*$")
+
+
+class Conversion(NamedTuple):
+    """A column's values as another quantity, declared once (an instrument card's convert:, or set_conversion):
+    to = (source - t0) * per. A delay stage's position in mm as a delay in ps: t0 the position at zero delay, per the
+    ps per mm (light's 3.336 ps/mm a pass, twice that double pass: Kenji's 6.671)."""
+    source: str           # the column it converts: stage.position
+    name: str             # the quantity it gives: delay
+    unit: str             # in: ps
+    source_unit: str      # the column's unit: mm
+    t0: float             # the column's value at zero, in source_unit
+    per: float            # unit per source_unit, every pass counted
+
+    @property
+    def key(self) -> str:
+        """The converted column's key: stage.delay beside stage.position, delay beside an import's position."""
+        head = self.source.rsplit(".", 1)
+        return "%s.%s" % (head[0], self.name) if len(head) == 2 else self.name
+
+    def apply(self, value: Any) -> Any:
+        if isinstance(value, (list, tuple)):
+            return [self.apply(v) for v in value]
+        if value is None or isinstance(value, bool):
+            return value
+        try:
+            return (value - self.t0) * self.per
+        except TypeError:
+            return value
+
+    def words(self) -> str:
+        """'delay (ps) = (stage.position - 12.3 mm) × 6.671 ps/mm'."""
+        return "%s (%s) = (%s - %g %s) × %.4g %s/%s" % (self.name, self.unit, self.source, self.t0, self.source_unit,
+                                                        self.per, self.unit, self.source_unit)
+
+    def spec(self) -> Dict[str, Any]:
+        return {"to": self.name, "unit": self.unit, "from_unit": self.source_unit, "t0": self.t0, "per": self.per}
+
+
+def _amount(v: Any, unit: str, what: str) -> float:
+    """A number, or a number and its unit ('12.3 mm', '6.6713 ps/mm'), in unit."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    m = _AMOUNT.match(str(v or ""))
+    if not m:
+        raise UnitError("%s: %r is not a number" % (what, v))
+    said = m.group(2)
+    return float(m.group(1)) * (factor(said, unit) if said and unit and not same(said, unit) else 1.0)
+
+
+def conversion(source: str, spec: Any, source_unit: str = "") -> Conversion:
+    """A Conversion from what a card or set_conversion says: {to: delay, unit: ps, t0: 12.3 mm, per: 6.6713 ps/mm}
+    or {..., passes: 2} (per then light's 3.336 ps/mm a pass, for a length to a time)."""
+    if not isinstance(spec, dict):
+        raise UnitError("a conversion is {to, unit, t0, per or passes}")
+    name = str(spec.get("to") or "").strip()
+    unit = spelled(str(spec.get("unit") or "").strip())
+    src_unit = spelled(str(spec.get("from_unit") or source_unit or "").strip())
+    if not name or not re.fullmatch(r"[A-Za-z_]\w*", name):
+        raise UnitError("a conversion needs its quantity's name in to: (delay)")
+    if not unit or not known(unit):
+        raise UnitError("a conversion needs a unit it gives (unit: ps)")
+    t0 = _amount(spec.get("t0", 0.0), src_unit, "t0")
+    if spec.get("per") not in (None, ""):
+        per_text = spec["per"]
+        per = _amount(per_text, "", "per")
+        said = _AMOUNT.match(str(per_text)).group(2) if isinstance(per_text, str) else ""
+        if said:   # ps/mm: in the unit asked per the column's
+            per *= factor(said, "%s/%s" % (unit, src_unit)) if src_unit else 1.0
+    else:
+        passes = float(spec.get("passes") or 1)
+        try:
+            per = LIGHT_PS_PER_MM * factor("ps/mm", "%s/%s" % (unit, src_unit)) * passes
+        except (UnitError, ValueError):
+            raise UnitError("say per: (ps/mm); passes alone works for a length to a time")
+    if not per or not math.isfinite(per):
+        raise UnitError("per must be a number other than 0")
+    return Conversion(source, name, unit, src_unit, t0, per)
+
+
+def conversion_for(key: str, unit: str, declared: Sequence[Conversion]) -> Optional[Conversion]:
+    """The declared conversion of a column: its own key's (stage.position), else the one whose last part names it
+    (an import's position, in a length), its t0 taken into the column's unit."""
+    if not key:
+        return None
+    tail = key.rsplit(".", 1)[-1]
+    for c in list(declared):
+        if c.source == key or (c.source.rsplit(".", 1)[-1] == tail and "." not in key):
+            if unit and c.source_unit and not same(unit, c.source_unit):
+                try:
+                    k = factor(unit, c.source_unit)
+                except (UnitError, ValueError):
+                    continue
+                return Conversion(key, c.name, c.unit, unit, c.t0 / k, c.per * k)
+            return Conversion(key, c.name, c.unit, unit or c.source_unit, c.t0, c.per) if c.source != key else c
+    return None

@@ -190,6 +190,9 @@ class Slide:
         return height
 
     def chart(self, chart: Chart, x: float, y: float, w: float, h: float, font: float = 10) -> None:
+        if getattr(chart, "z", None):   # a heat map (maps.MapChart)
+            from ..maps import draw_pptx
+            return draw_pptx(self, chart, x, y, w, h, font)
         geo = layout(chart, w, h, measure, font)
         self._groups.append([])
         draw_chart(self, geo, x, y)
@@ -477,17 +480,18 @@ def _by_instrument(drives: List[str]) -> List[str]:
 def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[Slide]:
     """A run's slides: each plot with its result beside it (the run's first plot also says what to do next), more
     plots together, then its conditions. apart: what tells it from the deck's other runs of its plan."""
-    from .result import run_result
+    from .result import for_people, run_result
     res = run_result(run)
     slides: List[Slide] = []
     kicker = "  ·  ".join(b for b in (run.plan, apart, run.device, run.badge) if b)
     # the conditions it held on every one of its slides (T, field, gate): a slide was known only by its plan's name
     sub = "  ·  ".join(b for b in (measured(run.when, run.duration), "%s points" % run.points,
-                                   "held " + res.conditions if res.conditions else "",
+                                   res.conditions,
                                    run.status if run.status != "done" else "") if b)
     src = "Run %s%s" % (run.run_id, "  ·  " + footer if footer else "")
     alert = "Stopped, preliminary: " + run.reason if run.reason and run.status != "done" else ""
-    next_step: List[Para] = [[("Next: ", {"bold": True}), (_clip(run.next, 200), {"color": MUTED})]] if run.next else []
+    step = for_people(run.next)   # for people: never the chat's tool calls (Okafor, round 5)
+    next_step: List[Para] = [[("Next: ", {"bold": True}), (_clip(step, 200), {"color": MUTED})]] if step else []
     tables = list(run.results)
     if not run.charts:
         s = Slide()
@@ -540,9 +544,10 @@ def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[
     right: List[Para] = [[("At the start", {"bold": True, "color": MUTED})]]
     right += [[(inst + "  ", {"bold": True}), (_clip(vals, 140), {})] for inst, vals in run.conditions
               if not run.used or inst in run.used][:9]   # the instruments it used or left changed
-    if run.events:
+    if run.approvals():   # its approval mode first, as every report lists them: whole, its dry run's time at its end
         right.append([("Approvals and alarms", {"bold": True, "color": MUTED})])
-        right += [[(t + "  ", {"color": MUTED}), (_clip(text, 110), {})] for t, text in run.events[:6]]
+        right += [[(t + "  ", {"color": MUTED}), (_clip(text, 110 if k or not run.mode else 180), {})]
+                  for k, (t, text) in enumerate(run.approvals()[:6])]
     s.text(490, y, SLIDE_W - M - 490, SLIDE_H - y - 40, right, 11, space=3, shrink=True, name="Instruments")
     slides.append(s)
     return slides

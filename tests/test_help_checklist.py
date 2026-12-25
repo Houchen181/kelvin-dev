@@ -25,7 +25,7 @@ def test_help_finds_the_passages_people_read_and_whole_sections():
     assert {"doc": "Using Kelvin", "title": "Terminal", "where": "portal.md › Terminal"} in topics
     assert "Windows PowerShell" in guide.section("portal.md › Terminal")
     assert guide.section("nowhere.md › Terminal") == "" and guide.section("portal.md › No such heading") == ""
-    assert guide.search("review a draft card").startswith("[the portal's map")   # kelvin_help, as before
+    assert "\n\n[the portal's map › " in guide.search("review a draft card")   # kelvin_help, its pointer line
 
 
 @pytest.fixture

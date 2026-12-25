@@ -385,7 +385,7 @@ def test_a_refused_run_is_recorded_as_refused_never_as_queued_or_preflight_by_th
         rt.hands_on("human (portal)")
         with pytest.raises(ValueError) as refused:
             rt.queue_run_now([GATE], by="human (portal)")
-        assert "the queue did not start" in str(refused.value)
+        assert "gate_sweep did not start" in str(refused.value)   # a Run's own scan by name (0.3.64, test_r6_words)
         events = rt.gate.log.events()
         assert not [e for e in events if e["type"] == "queue_add"], events
         assert not [e for e in events if e["type"] == "preflight" and e.get("by") == "agent"]

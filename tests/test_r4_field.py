@@ -119,8 +119,9 @@ def test_without_the_lines_transmission_a_transmission_fit_gives_ql_and_says_wha
 def test_a_peak_above_the_lines_own_transmission_is_said_and_gives_no_qi():
     z, _ = inline(2e4, 1e4, line_db=-20.0)
     r = fitting.fit(fitting.s21_model("transmission_resonator", True), F, z, fix={"line_dB": -40.0}, x_unit="Hz")
-    assert math.isinf(derived(r, "Qi")["value"]) and any("at or above the line's own transmission" in w
-                                                         for w in r["warnings"]), r["warnings"]
+    # (0.3.64 round 7, W027: no Qi = inf printed; none of Qi, Qc, the insertion loss, and why)
+    assert derived(r, "Qi") is None and derived(r, "Qc") is None and any(
+        "no Qi, Qc or insertion loss: a passive resonator can't give these" in w for w in r["warnings"]), r["warnings"]
 
 
 def test_a_known_value_is_given_never_fitted():

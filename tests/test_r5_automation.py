@@ -192,10 +192,11 @@ def test_a_runs_card_says_it_runs_alone_not_that_it_pauses(tmp_path):
     rt.queue_add(PLAN.format(name="my_first_IV"), by="human")
     with pytest.raises(ValueError):
         rt.queue_run_now([PLAN.format(name="temperature_log")])
-    items = keep.requests[0].items
+    # the whole card: its 5 lines shown and its details (gate.brief_card)
+    items = keep.requests[0].items + keep.requests[0].details
     assert "A Run: only this runs; the items after it wait for Start" in items, items
     assert not any(i.startswith("The queue pauses after") for i in items), items
-    assert items[-1].startswith("This approval covers what this Run runs;"), items
+    assert any(i.startswith("This approval covers what this Run runs;") for i in items), items
 
 
 def test_the_ais_run_script_in_the_background_is_never_said_as_a_persons_run(tmp_path, folder):
@@ -211,7 +212,8 @@ def test_the_ais_run_script_in_the_background_is_never_said_as_a_persons_run(tmp
     finish(rt)
     item = next(i for i in rt.queue.items if i.name == "simple.py")
     assert item.status == "done" and item.alone, (item.status, item.message)
-    card = night.requests[0].items
+    # the whole card: its 5 lines shown and its details (gate.brief_card)
+    card = night.requests[0].items + night.requests[0].details
     assert "A run on its own by Kelvin's AI (run_script): only this runs; the items after it wait for Start" in card, \
         card
     assert not any("A Run" in i or "this Run" in i for i in card), card
@@ -293,13 +295,14 @@ def test_a_queue_card_timed_by_its_dry_run_says_one_time(tmp_path, folder):
     rt.queue_add("step: settle\nwait: 120")
     rt.queue_add("script: simple.py")
     assert rt.queue_start().startswith("declined")
-    assert any(i.startswith("Not in the ~") and "simple.py" in i for i in asked[-1].items), asked[-1].items
+    whole = asked[-1].items + asked[-1].details   # the whole card: its lines shown and its details (gate.brief_card)
+    assert any(i.startswith("Not in the ~") and "simple.py" in i for i in whole), whole
     dry = rt.queue_start(dry_run=True)
     took = dry.split("would take ")[1].split(" of lab time")[0]
     assert rt.queue_start().startswith("declined")
     card = asked[-1]
     assert ", %s by its dry run at " % took in card.title, (card.title, took)
-    assert not any(i.startswith("Not in ") for i in card.items), card.items
+    assert not any(i.startswith("Not in ") for i in card.items + card.details), str(card)
 
 
 def test_a_queue_card_says_what_a_script_cant_read_now(scripted):

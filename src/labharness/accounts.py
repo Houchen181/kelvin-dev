@@ -31,7 +31,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 ITERATIONS = 200_000
 NAME = re.compile(r"^[^\x00-\x1f/\\:*?\"<>|]{1,40}$")
@@ -278,6 +278,18 @@ class Accounts:
         return self.home / account["data"] if account.get("data") else self.dir(account) / "data"
 
 
+WRONG_PIN = "that is not the lab owner's PIN"
+
+
+def tries_left(left: int, locked_s: float) -> str:
+    """The wrong tries left before a PIN or a password locks for a while, in words."""
+    minutes = "%d minutes" % max(1, round(locked_s / 60))
+    if left <= 0:
+        return "too many wrong tries: it is locked for %s now" % minutes
+    return "%d more wrong %s lock%s it for %s" % (left, "try" if left == 1 else "tries", "s" if left == 1 else "",
+                                                 minutes)
+
+
 class OwnerPin:
     """The lab owner's PIN, optional, kept on this computer (~/Kelvin/owner.json, a salted hash). Once it is set, a
     person gives it to widen what Kelvin may do with the instruments: change limits or the lab config (its interlocks
@@ -291,6 +303,9 @@ class OwnerPin:
         self.path = Path(home) / "owner.json"
         self._wrong: List[float] = []
         self._lock = threading.Lock()
+        # told of each wrong or locked-out try, never the PIN: (wrong or locked, tries left). The record keeps it
+        # (LabRuntime._pin_failed); Sam's wrong PIN at auto mode left no trace (round 6, F315)
+        self.failed: Optional[Callable[[str, int], None]] = None
 
     def _data(self) -> Dict[str, Any]:
         try:
@@ -312,15 +327,25 @@ class OwnerPin:
             now = time.monotonic()
             self._wrong = [t for t in self._wrong if now - t < self.LOCKED_S]
             if len(self._wrong) >= self.TRIES:
-                return "too many wrong PINs: try again in %d minutes" % max(1, round((self.LOCKED_S - (now - self._wrong[0])) / 60))
-            if not pin:
+                why, kind = "too many wrong PINs: try again in %d minutes" % max(1, round(
+                    (self.LOCKED_S - (now - self._wrong[0])) / 60)), "locked"
+            elif not pin:
                 return NEEDS_PIN
-            given = _hash(str(pin), bytes.fromhex(data["salt"]), int(data.get("iterations") or ITERATIONS))
-            if hmac.compare_digest(given, data["hash"]):
-                self._wrong.clear()
-                return None
-            self._wrong.append(now)
-            return "that is not the lab owner's PIN"
+            else:
+                given = _hash(str(pin), bytes.fromhex(data["salt"]), int(data.get("iterations") or ITERATIONS))
+                if hmac.compare_digest(given, data["hash"]):
+                    self._wrong.clear()
+                    return None
+                self._wrong.append(now)
+                # how many tries are left before the lock, said before it comes (Adeyemi, Q066)
+                why, kind = "%s (%s)" % (WRONG_PIN, tries_left(self.TRIES - len(self._wrong), self.LOCKED_S)), "wrong"
+            left = max(0, self.TRIES - len(self._wrong))
+        if pin and self.failed is not None:   # outside the lock: the record may take a moment
+            try:
+                self.failed(kind, left)
+            except Exception:   # a record that can't be written never changes the answer
+                pass
+        return why
 
     def set(self, new: Any, old: Any = None) -> None:
         """Set, change or (new empty) remove the PIN; once one is set, only with it. ValueError says why not."""
@@ -403,6 +428,53 @@ def operators_named(roles: Any) -> str:
     return "%s or %s" % ("an operator (%s)" % ", ".join(ops) if ops else "an operator", owner_named(roles))
 
 
+# Who may do what, by role: the one table every refusal, prompt and lab_status line names people from (safety.md's Lab
+# roles table says it in words). "yes": as they are; "pin": with the lab owner's PIN, once one is set; "confirm": with
+# an operator or the owner at the card; "own": their own lock without the PIN, another's with it; "no": not at all, PIN
+# or not. Without roles everyone is as an operator. A trainee was told "Unlock requires the lab owner's PIN" as if they
+# could give it, and "it can't be changed" of a protection an operator changes with the PIN (Jordan W004, Mei W008)
+MAY: Dict[str, Dict[str, str]] = {
+    "approve": {"owner": "yes", "operator": "yes", "trainee": "confirm"},
+    "widen": {"owner": "pin", "operator": "pin", "trainee": "no"},
+    "protect": {"owner": "pin", "operator": "pin", "trainee": "no"},
+    "config": {"owner": "pin", "operator": "pin", "trainee": "no"},
+    "auto": {"owner": "pin", "operator": "pin", "trainee": "no"},
+    "unlock": {"owner": "own", "operator": "own", "trainee": "own"},
+    "lock": {"owner": "yes", "operator": "yes", "trainee": "yes"},
+    "terminal": {"owner": "yes", "operator": "yes", "trainee": "no"},
+    "roles": {"owner": "pin", "operator": "no", "trainee": "no"},
+}
+# where in the portal each is done, as the refusals say it (the Lab panel itself only says Locked: the one Unlock… is
+# in the notice row, Jordan F007)
+WHERE: Dict[str, str] = {
+    "widen": "with Limits… in Lab → Set up…",
+    "protect": "with Change… beside the device's protection, under Sample in the Lab panel",
+    "config": "in Lab → Set up… (the lab config)",
+    "auto": "with the approval mode under the message box",
+    "unlock": "with Unlock… under the portal's top bar",
+    "roles": "in Settings → Instruments → Lab roles",
+}
+
+
+# what the owner may hand to operators, once, with the PIN (LabRoles.delegate): auto mode is bounded by the gate (its
+# ranges, the limits, interlocks, guards and Hands on the sample all still refuse what they refuse), so an operator
+# turns it on without the PIN each time (Alex F069, Tomás F149, F336)
+DELEGABLE = {"auto": "operators turn on auto mode (small moves and fenced script runs, within the gate) without the "
+                     "lab owner's PIN"}
+
+
+def may(what: str, role: Optional[str], delegated: Any = ()) -> str:
+    """What a person of this role may do of what (MAY); role None: the lab has no roles, everyone as an operator.
+    delegated: what the owner handed to operators (LabRoles.delegated): "pin" becomes "yes" for an operator."""
+    said = MAY[what].get(role or "operator", "no")
+    return "yes" if said == "pin" and role == "operator" and what in DELEGABLE and what in (delegated or ()) else said
+
+
+def sop_fingerprint(text: str) -> str:
+    """A procedure version's text as the owner pre-approved it: any edit, even of a version's own file, is another."""
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:16]
+
+
 def pin_refusal(why: Optional[str], roles: Any) -> Optional[str]:
     """A refusal of OwnerPin.check, naming the owner and what to do without the PIN: ask them. One said so already
     stays as it is, so whoever passes it on may name the owner again without saying it twice."""
@@ -410,8 +482,9 @@ def pin_refusal(why: Optional[str], roles: Any) -> Optional[str]:
         return why
     if why == NEEDS_PIN:
         return "%s: ask %s to type it here" % (NEEDS_PIN, closed(owner_named(roles)))
-    if why == "that is not the lab owner's PIN":
-        return "%s (%s has it)" % (why, closed(owner_named(roles)))
+    m = re.fullmatch(re.escape(WRONG_PIN) + r"(?: \(((?:\d+ more|too many) wrong tr[^()]*)\))?", why)
+    if m:   # the owner named, with the tries left (OwnerPin.check)
+        return "%s (%s has it%s)" % (WRONG_PIN, closed(owner_named(roles)), "; " + m.group(1) if m.group(1) else "")
     return why
 
 
@@ -426,8 +499,8 @@ class LabRoles:
     - limits, the lab config, the cards' limits and reviews, rolling the config back and auto mode are not for a
       trainee at all, PIN or not: an operator or the owner signs in to do them;
     - only an owner, signed in and with the PIN, changes the roles and where the owner hears of safety changes.
-    Whoever the owner gave no role (an account made later) is a trainee, and so is a person Kelvin can't name (its
-    approval page as an MCP server, where nobody signs in). A role is kept with the account it was given to
+    Whoever the owner gave no role (an account made later) is a trainee, and so is a person Kelvin can't name (nobody
+    signed in on the MCP approval page, where a person signs in to answer by their own role: ApprovalServer). A role is kept with the account it was given to
     (Accounts.ident): it goes when that account is taken off this computer, and a later account with the same name
     never has it; the roles stay on until the owner takes them away. The PIN must be set for roles, and stays while
     they are on. Not a wall: whoever can edit this computer's files can delete roles.json, and the lab's record shows
@@ -557,6 +630,9 @@ class LabRoles:
             data = self._data()
             data.update(roles=out, accounts=ids, on=bool(out), changed=time.strftime("%Y-%m-%dT%H:%M:%S"),
                         by=signed_in or None)
+            if not out:   # roles off: what the owner handed on goes too, never back on its own with the roles
+                data.pop("delegated", None)
+                data.pop("sops", None)
             self._write(data)
         return out
 
@@ -579,6 +655,65 @@ class LabRoles:
             except OSError:   # still in the file, but the account it was kept with is gone: it counts for nobody
                 pass
         return role if theirs and role in ROLES else None
+
+    # ------------------------------------------------------------------ what the owner hands on, once, with the PIN
+
+    def delegated(self) -> Dict[str, Any]:
+        """What the owner handed to operators (DELEGABLE), each with who and when; {} without roles."""
+        if not self.on:
+            return {}
+        given = self._data().get("delegated")
+        return {k: v for k, v in given.items() if k in DELEGABLE} if isinstance(given, dict) else {}
+
+    def delegate(self, what: str, on: bool, owner: Optional[OwnerPin], pin: Any, signed_in: Optional[str]) -> None:
+        """Hand what (DELEGABLE) to operators, or take it back: the owner, signed in, with the PIN (_may_change)."""
+        if what not in DELEGABLE:
+            raise ValueError("what the owner may hand to operators is %s, not %r" % (", ".join(DELEGABLE), what))
+        if not self.on:
+            raise ValueError("Give people roles first: this hands something to the lab's operators.")
+        self._may_change(owner, pin, signed_in)
+        with self._lock:
+            data = self._data()
+            given = data.get("delegated") if isinstance(data.get("delegated"), dict) else {}
+            if on:
+                given[what] = {"by": signed_in or None, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            else:
+                given.pop(what, None)
+            data["delegated"] = given
+            self._write(data)
+
+    def sops(self) -> Dict[str, Any]:
+        """The procedure versions the owner pre-approved for trainees: {procedure name: {version, text (its
+        fingerprint), by, at}}; {} without roles."""
+        if not self.on:
+            return {}
+        given = self._data().get("sops")
+        return {str(k): v for k, v in given.items() if isinstance(v, dict)} if isinstance(given, dict) else {}
+
+    def preapprove(self, name: str, version: int, text: Optional[str], owner: Optional[OwnerPin], pin: Any,
+                   signed_in: Optional[str]) -> None:
+        """Pre-approve one version of a saved procedure for trainees (text None: take it back): a trainee's own yes
+        then runs its steps as written; a step with any change still needs an operator. The owner, with the PIN."""
+        if not self.on:
+            raise ValueError("Give people roles first: a pre-approved procedure is for the lab's trainees.")
+        self._may_change(owner, pin, signed_in)
+        with self._lock:
+            data = self._data()
+            given = data.get("sops") if isinstance(data.get("sops"), dict) else {}
+            if text is None:
+                given.pop(name, None)
+            else:
+                given[name] = {"version": int(version), "text": sop_fingerprint(text), "by": signed_in or None,
+                               "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            data["sops"] = given
+            self._write(data)
+
+    def sop_preapproved(self, name: str, version: int, text: str) -> Optional[Dict[str, Any]]:
+        """The owner's pre-approval of this very version of a procedure (its text unchanged), or None."""
+        given = self.sops().get(name)
+        if given and int(given.get("version") or 0) == int(version) and given.get("text") == sop_fingerprint(text):
+            return given
+        return None
 
     # ------------------------------------------------------------------ a trainee's yes, confirmed
 
@@ -617,15 +752,17 @@ class LabRoles:
             raise PermissionError("%s has no password on this computer, so Kelvin can't tell it is them: they set "
                                   "one in Settings, Account (or the owner gives the PIN)" % account["name"])
         if not accounts.matches(account["name"], str(password or "")):
-            self._wrong_try()
-            raise PermissionError("that is not %s's password" % account["name"])
+            left = self._wrong_try()
+            raise PermissionError("that is not %s's password (%s)" % (account["name"], tries_left(left, self.LOCKED_S)))
         with self._lock:
             self._wrong.clear()
         return {"account": account["name"], "role": role}
 
-    def _wrong_try(self) -> None:
+    def _wrong_try(self) -> int:
+        """A wrong password or name counted; the tries left before the lock."""
         with self._lock:
             self._wrong.append(time.monotonic())
+            return self.TRIES - len(self._wrong)
 
     # ------------------------------------------------------------------ where the owner hears of safety changes
 

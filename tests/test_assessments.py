@@ -357,7 +357,8 @@ def test_a_peak_in_a_few_points_is_a_peak_not_a_line_that_passes_for_noise():
     for n in (6, 20):   # residuals that are noise: a line, as before
         x = np.linspace(0, 2, n)
         s = analyze_curve(x.tolist(), (1 + 0.5 * x + rng.normal(0, 0.4, n)).tolist(), "smu.V", "dmm.I", "V", "A")
-        assert s["kind"] == "linear" and s["fit"]["r2"] < 0.9, s["summary"]
+        # (0.3.64: under R² 0.8 a slope in scatter is told as such, "weak", never "linear": Dr. Larsen W065)
+        assert s["kind"] in ("linear", "weak") and (s["kind"] == "weak" or s["fit"]["r2"] < 0.9), s["summary"]
 
 
 def test_a_long_steady_traces_slow_wander_is_no_shape_and_a_real_bend_still_is():
@@ -377,7 +378,8 @@ def test_a_long_steady_traces_slow_wander_is_no_shape_and_a_real_bend_still_is()
     walk = np.cumsum(rng.normal(0, 1, t.size))
     y = 1e-6 * (1 + 0.01 * (rng.normal(0, 1, t.size) + 0.4 * (walk - walk.mean()) / walk.std()))
     s = analyze_curve(t.tolist(), y.tolist(), "time", "lockin.X", "s", "V")
-    assert s["kind"] == "linear", s["summary"]   # a slope with its error, R² 0.0x: not "relaxes exponentially"
+    # a slope with its error, R² 0.0x: not "relaxes exponentially" (0.3.64: scatter about it, "weak", not "linear")
+    assert s["kind"] in ("linear", "weak"), s["summary"]
     t = np.arange(2000) * 0.5
     rng = np.random.default_rng(1004)
     white = rng.normal(0, 1, t.size)

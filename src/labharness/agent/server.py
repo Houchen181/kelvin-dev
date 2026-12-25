@@ -1,8 +1,10 @@
 """MCP server: lets Claude, GPT, Gemini or any MCP client drive a lab through the safety gate.
 
     python -m labharness.agent                     # the lab set up in ~/Kelvin (lab.yaml) over stdio, with the
-                                                   # approval page; refused while the Kelvin app runs (one Kelvin
-                                                   # per computer: it holds the instruments)
+                                                   # approval page; while the Kelvin app runs (one Kelvin per
+                                                   # computer: it holds the instruments), attached to it instead
+                                                   # (attached.py: its lookups and queue, cards in the app)
+    python -m labharness.agent --home D:/Kelvin    # Kelvin's folder elsewhere (or KELVIN_HOME)
 """
 from __future__ import annotations
 
@@ -470,7 +472,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
                 with rt.client_call(token):
                     if token.cancelled:
                         return "not run: the client cancelled this call"
-                    return fn(*args, **kwargs)
+                    rt.gate.heard()   # an earlier call's on this thread are not this one's
+                    out = fn(*args, **kwargs)
+                    said = rt.gate.heard()   # a person's reason with their yes, said back as a decline's is
+                    return out + "".join("\n" + n for n in said) if said and isinstance(out, str) else out
             try:
                 return await anyio.to_thread.run_sync(work, abandon_on_cancel=True)
             except anyio.get_cancelled_exc_class():
@@ -484,10 +489,12 @@ def build_server(rt: LabRuntime) -> MCPServer:
         person approves, changes an instrument's limits, marks an instrument Kelvin added or a draft card reviewed,
         protects a device, sets up instruments, queues runs, keeps skills; what auto mode allows; quick starts (a first
         gate sweep with a lock-in, the lab's own scripts, a lab set up by its PI). Look it up before telling a person
-        where to click. It answers with the one passage that fits best, whole, then a few See also lines: one of those
-        lines asked back gives that passage whole. A question naming one of the lab's instruments is pointed to
-        describe_instrument first, which has this lab's own rules for it."""
-        return guide.search(question, instruments=list(rt.lab.instruments), kit=guide.kit(rt.lab))
+        where to click. It answers with the one line to act on (a tool, where to click, or who may), a few lines of the
+        passage that fits best and its [line], which asked back gives that passage whole. A question naming one of
+        the lab's instruments is pointed to describe_instrument first, which has this lab's own rules for it; one of
+        who may do something is told this lab's owner and operators by name first."""
+        return guide.search(question, instruments=list(rt.lab.instruments), kit=guide.kit(rt.lab),
+                            here=rt.who_here(), envelope=rt.gate.envelope_said())
 
     @server.tool(annotations=READ, structured_output=False)
     def lab_status(detail: bool = False) -> str:
@@ -573,9 +580,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
     def set_value(instrument: str, parameter: str, value: float | bool | str) -> str:
         """Set one parameter. Measurement settings apply at once. Drive increases wait for human
         approval (unless inside the project envelope), then ramp at a safe rate while guards are watched. A set point
-        the instrument ramps to by itself (temperature, field, a stage) returns only once its reading gets there,
-        which can take an hour, with nothing measured meanwhile: to measure on the way, run a plan with a ramp:
-        sweep."""
+        the instrument ramps to by itself (temperature, field, a stage) returns only once its reading gets there and
+        settles (within a quarter of its card's tolerance, or within it and no longer getting closer; the reply says
+        where it reads), which can take an hour, with nothing measured meanwhile: to measure on the way, run a plan
+        with a ramp: sweep."""
         return rt.set(instrument, parameter, value) + rt.lab_notes_at_use([instrument])
 
     @server.tool(annotations=ACT, structured_output=False)
@@ -799,7 +807,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @cancellable
     def run_script(script: str = "", params: Optional[Dict[str, Any]] = None, args: Optional[List[str]] = None,
                    drives: Optional[Dict[str, Any]] = None, action: str = "", dry_run: bool = False,
-                   background: bool = False, module: str = "", python: str = "") -> str:
+                   background: bool = False, module: str = "", python: str = "", unfenced: bool = False) -> str:
         """Run one of the lab's own measurement scripts (Python or a notebook) as it is, in the lab's own Python:
         script is its path in one of the lab's scripts folders (those the person named in Settings or Set up: a file
         name is the file at the top of a folder, else the only one in their sub-folders; when two folders have it at
@@ -837,10 +845,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         one when left out). dry_run: true only rehearses an experiment on the simulated lab (nothing is sent to the
         instruments, nobody is asked; one that reaches past kelvin.lab, through ctypes, COM, a program or a maker's
         library, is not rehearsed); background: true runs it through the queue and returns at once, so set_live
-        can change its live inputs from this chat while it runs."""
+        can change its live inputs from this chat while it runs. When its rehearsal's fence refused something (a
+        program, native code, the network, a write outside its folders), its card lists each, and a yes runs it fenced
+        as the rehearsal was, what the fence refuses ending the run; unfenced: true only when the person asks for it
+        to run without the fence, its card saying what goes through. A run a person approves unfenced says, in its
+        result and record, each program it started, native library it loaded, socket it opened outside the lab and
+        file it wrote outside its folders."""
         return rt.run_script(script, params or {}, args or [], drives or {},
                              mark=lambda text: outside(rt, "a script's output", text, steers=True),
-                             action=action, dry_run=dry_run, background=background, module=module, python=python)
+                             action=action, dry_run=dry_run, background=background, module=module, python=python,
+                             unfenced=unfenced)
 
     @server.tool(annotations=ACT, structured_output=False)
     def set_live(name: str, value: Any, run: str = "") -> str:
@@ -1457,8 +1471,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "transmission_resonator (inline, a peak; y: its magnitude, dB or linear): fix line_dB (the line's own "
         "|S21| without the resonator) for a transmission resonator's Qi and Qc; the photon number comes from the "
         "run's power and its measurement chain's attenuation_dB (or fix power_dBm, attenuation_dB). each_row: the "
-        "model fitted to every row (a power sweep's traces), a line each, with Qi against the photon number and its "
-        "tls fit (fix T: the sample's temperature, for it). graphene: fix C_g (the gate's capacitance per area, in "
+        "model fitted to every row (a power sweep's traces), a line each with its warnings, with Qi against the photon "
+        "number and its tls fit (fix T: the sample's temperature, for it); the rows' results are kept as a run of "
+        "their own (<name>_rows: Ql, Ql_err...), which plot_runs, export_run and fit_run take. graphene: fix C_g (the gate's capacitance per area, in "
         "F/m²: 1.21e-4 for 285 nm of SiO2) and aspect (length/width). average: the points averaged at each x, per "
         "value of the "
         "other swept axes (a repeated sweep's repeats; several runs, run_id 'a, b'; several columns, y 'a, b'), "
@@ -1468,8 +1483,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         "from), which reports and notebook entries cite as [run:<id>]; the same values and name again are that run, "
         "its fit replaced. x_unit, "
         "y_unit: their units; for a run's columns, the units to fit them in (converted: mT asked as T is divided by "
-        "1000; an expression has the unit its columns give it, (a + b) / 2 of V columns in V, and a number may carry "
-        "its own: vxy / unit(100, 'uA') is in kΩ); a unit Kelvin can't "
+        "1000, °C asked as K adds 273.15; an expression has the unit its columns give it, (a + b) / 2 of V columns in "
+        "V, and a number may carry its own: vxy / unit(100, 'uA') is in kΩ, unit(x, 'V') a column with none); a unit "
+        "asked of values with no unit, or one Kelvin can't "
         "tell, or one an expression can't be shown in (converted by hand: lockin.X / 100 / 1e-8 in Ohm), is refused "
         "unless assume_unit: true takes the values in it as they are; a fit of y whose unit can't be told gives its "
         "parameters no unit. where on a trace picks its row. A resonance "
@@ -1494,9 +1510,60 @@ def build_server(rt: LabRuntime) -> MCPServer:
             return ["not fitted: %s" % e]
         return [Image(data=png, format="png"), text] if png else [text]
 
+    # ---- a field's own result in one call (resonators.py, fieldtables.py): kept for the run's report and ELN
+    def _field(make: Any) -> List[Any]:
+        from .. import fieldtables
+        try:
+            png, text = make()
+        except (fieldtables.FieldError, datatools.ToolError) as e:
+            return ["not made: %s" % e]
+        return [Image(data=png, format="png"), text] if png else [text]
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def resonator_power_sweep(run_id: str = "last", model: str = "", y: str = "", phase: str = "",
+                              fix: Optional[Dict[str, float]] = None, name: str = "", tls: bool = True) -> List[Any]:
+        """A resonator power sweep to its paper result in one call: each power's trace fitted (fit_run each_row;
+        model transmission_resonator or resonator, chosen by peak or dip), a table of power, photon number n, fr, Ql,
+        Qi, Qc with errors and each row's warnings, noisy or failed rows flagged and kept out of the trend, a journal
+        figure of Qi against n (log x, error bars, the TLS fit; run_id 'a, b' overlays runs) and a CSV, all kept for
+        the run's report and ELN. fix: as fit_run's (line_dB for a transmission resonator's Qi; T, the sample's
+        temperature, for the TLS fit)."""
+        from .. import resonators
+        return _field(lambda: resonators.power_sweep(rt, run_id, model, y, phase, fix, name, tls))
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def magnetoresistance(run_id: str = "last", x: str = "", y: str = "", hall: bool = False) -> List[Any]:
+        """A field sweep's magnetoresistance in one call: MR % = (R(B) - R(0))/R(0) on R_xx symmetrised over its up
+        and down sweeps (R_sym(B) = (R_up(B) + R_down(-B))/2), or R_xy antisymmetrised (hall: true, or a y named
+        xy); a table, a figure and a CSV, kept for the run's report and ELN. x: the field (default: the swept B)."""
+        from .. import fieldtables
+        return _field(lambda: fieldtables.magnetoresistance(rt, run_id, x, y, hall))
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def carrier_density(run_id: str = "last", x: str = "", y: str = "", c_g: Optional[float] = None,
+                        t_ox_nm: Optional[float] = None, eps_r: Optional[float] = None,
+                        aspect: Optional[float] = None) -> List[Any]:
+        """A gate sweep of a 2D material in its own terms: R against carrier density n = C_g (Vg - V_CNP)/e, the
+        charge-neutrality point and the doping at zero gate, and with the channel's L/W (aspect) the field-effect
+        mobility of each side from the slope of sigma against Vg. C_g in F/m², else t_ox_nm and eps_r, else the
+        mounted device's gate dielectric and thickness. Kept for the run's report and ELN, with a CSV."""
+        from .. import fieldtables
+        return _field(lambda: fieldtables.carrier_density(rt, run_id, x, y, c_g, t_ox_nm, eps_r, aspect))
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def leakage_table(run_id: str = "last", at: Optional[float] = None, x: str = "", y: str = "",
+                      tol: Optional[float] = None, area_cm2: Optional[float] = None) -> List[Any]:
+        """Leakage at a voltage across a sweep's repeats in one call: the current at `at` (V; default the largest
+        |V|) in each repeat and direction, mean, sd, sem, min and max per direction and overall, current density with
+        the device's area (area_cm2, or the device's name: 100x100 um), points at the source's compliance flagged and
+        left out; a log |I| figure and a CSV with direction and compliance columns, kept for the report and ELN."""
+        from .. import fieldtables
+        return _field(lambda: fieldtables.leakage_table(rt, run_id, at, x, y, tol, area_cm2))
+
     @server.tool(annotations=ACT, structured_output=False)
     def plot_runs(curves: Optional[List[Dict[str, Any]]] = None, title: str = "", x_label: str = "",
-                  y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: bool = False, y_log: bool = False,
+                  y_label: str = "", x_unit: str = "", y_unit: str = "", x_log: Optional[bool] = None,
+                  y_log: Optional[bool] = None,
                   x_range: Optional[List[Optional[float]]] = None, y_range: Optional[List[Optional[float]]] = None,
                   heat_map: Optional[Dict[str, Any]] = None, formats: Optional[List[str]] = None,
                   name: str = "", assume_unit: Union[bool, str, List[str]] = False, style: str = "",
@@ -1513,12 +1580,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         standard error as error bars: a repeated sweep's repeats; several runs, run a list; several columns, y 'a,
         b'), color (blue, red, black... or #hex), marker (o s ^ v d x +), marker_size, open (hollow markers),
         line_width, fit_label (the fit's legend), fit_params (its values in the legend), fit_color (dark by default;
-        'curve' for its curve's)}]. Several curves
-        overlay; x_unit converts x (V to mV, Oe to T as μ0H); a label ending in a unit, 'Delay (ps)', is kept as
-        given and its axis drawn in that unit (values in another unit need assume_unit for that axis, else it is
-        refused); labels take T_{c}, m^{2}, μ0 lowered or raised; x_log, y_log: log axes; x_range, y_range: [low,
-        high] (y scales to the points inside x_range). A unit Kelvin can't tell, or one a values' own can't be shown
-        in (converted by hand), is refused unless assume_unit draws the values in it as they are. heat_map: {run, x,
+        'curve' for its curve's), on_top (drawn over the other curves), marker_every (a marker on every n-th
+        point)}]. Several curves
+        overlay; x_unit converts x (V to mV, Oe to T as μ0H, °C to K); a label ending in a unit, 'Delay (ps)', is kept
+        as given and its axis drawn in that unit (values in another unit need assume_unit for that axis, else it is
+        refused); labels take T_{c}, m^{2}, μ0 lowered or raised, and $...$ math ($Q_\\mathrm{i}$); x_log, y_log: log
+        axes (unsaid: a log-spaced sweep's x, and a current over decades as |I|, are drawn on log axes);
+        x_range, y_range: [low, high] (y scales to the points inside x_range). A unit asked of values with no
+        unit (unit, y_unit, x_unit or a label's), one Kelvin can't tell, or one a values' own can't be shown in
+        (converted by hand), is refused unless assume_unit draws the values in it as they are, or their unit is
+        written in the expression (unit(scan1_x, 'V'), which converts). heat_map: {run, x,
         y, z, where, unit, log, assume_unit (z is its y)}: a value over two swept axes as color, or a trace (z:
         vna.S21) against the column it was swept with (y: vna.power), its own frequency across. style (the whole
         figure's, not a curve's): journal (for a paper: 3.4 in wide, 8 pt black text, no grid, thin lines, y title
@@ -1582,19 +1653,61 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return [Image(data=png, format="png"), text] if png else [text]
 
     @server.tool(annotations=ACT, structured_output=False)
+    def set_conversion(column: str, to: str = "", unit: str = "", t0: str = "0", per: str = "", passes: float = 0,
+                       remove: bool = False) -> str:
+        """Declare once how a column reads as another quantity, then every fit, plot, import, report, export and
+        approval card shows it beside the column: a delay stage's position as a delay, column stage.position, to
+        delay, unit ps, t0 '12.3 mm' (the position at zero delay), per '6.6713 ps/mm' or passes 2 (light's 3.336
+        ps/mm a pass). An import's column of the same name (position, in mm) takes it too. remove: true drops it."""
+        try:
+            return datatools.set_conversion(rt, column, to, unit, t0, per or None, passes or None, remove)
+        except datatools.ToolError as e:
+            return "not set: %s" % e
+
+    @server.tool(annotations=ACT, structured_output=False)
     def export_run(run_id: str = "last", format: str = "csv",   # noqa: A002 - the tool's own word
                    bom: bool = True) -> str:
         """Write a run's data as files other programs open, by code (every digit kept): csv (data.csv with every
         point, and one CSV per trace; bom: false leaves out the UTF-8 mark Excel needs for µ and Ω, for readers that
         trip on it), xlsx (Excel: the points, each trace and the run on sheets), npz (NumPy: every column, trace and
         camera frame as arrays) or touchstone (.s1p/.s2p for scikit-rf and resonator fitters: each S-parameter trace
-        with its phase, a file per point; parameters not measured written 0 and said). They go in the run's folder;
+        with its phase, a file per point; parameters not measured written 0 and said), netcdf (a 2-D sweep on its
+        grid as map.nc) or grid (map_<reading>.csv with map.json); a map keeps its settings after setup. They go in
+        the run's folder;
         the person can also download them from the run's tab in the Runs pane. Say where they went; never copy data
         out through the chat."""
         try:
             return datatools.export_run(rt, run_id, format, bom)
         except datatools.ToolError as e:
             return "not exported: %s" % e
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def step_response(run_id: str = "last", band: Optional[float] = None) -> str:
+        """A run that stepped a set point (a temperature controller's ramp legs), leg by leg: tau (time to 63 % of
+        the step), when it settles into a band (band: ± in the read-back's unit; else stated), overshoot, and the
+        rms and drift once settled. Runs that step a set point get this in their assessment and report already."""
+        from .. import stepresponse
+        try:
+            legs, key, unit = stepresponse.of_run(rt._run_dir(datatools.run_id_of(rt, run_id)), band)
+        except KeyError as e:
+            return "no step response: %s" % (e.args[0] if e.args else e)
+        if not legs:
+            return "no step response: the run stepped no set point it read back"
+        return stepresponse.sentence(legs, key, unit)
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def compare_theory(run_id: str, theory: str, x: str, y: str, sigma: Optional[str] = None,
+                       theory_x: str = "", theory_y: str = "", name: str = "") -> List[Any]:
+        """Data against a theory curve in one call: theory is a file of two columns (x, value), kept as a theory
+        run (computed, not measured; never analysed as data), or a theory run already kept (theory_x, theory_y: its
+        columns, else its own). The theory is interpolated onto the data's x in the data's unit; returns the overlay,
+        the residuals' rms and chi² with sigma (the data's: a column or one number)."""
+        from .. import theory as th
+        try:
+            png, text = th.compare(rt, run_id, theory, x, y, sigma, theory_x, theory_y, name)
+        except (datatools.ToolError, ValueError, KeyError) as e:
+            return ["not compared: %s" % (e.args[0] if e.args else e)]
+        return [Image(data=png, format="png"), text] if png else [text]
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
@@ -1645,7 +1758,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @cancellable
     def import_data(paths: str, name: str = "", x: str = "", rename: Optional[Dict[str, str]] = None,
                     analysis: Optional[Dict[str, str]] = None, pair_on: str = "", keep_copy: bool = True,
-                    date_order: str = "") -> str:
+                    date_order: str = "", kind: str = "") -> str:
         """Make data Kelvin didn't measure into a run, so the run tools work on it (describe_run, get_run_data,
         compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits): another program's tables
         (CSV, TSV, text, Excel .xlsx; dates become seconds, text columns are left out; a long x, y, value table of a
@@ -1666,7 +1779,17 @@ def build_server(rt: LabRuntime) -> MCPServer:
         written (the reply says how they were read, and when it had to guess). Each file's SHA-256 and the times its
         dates say it was measured are kept, with a copy of it beside the run (keep_copy: false for none); a file
         imported before is said, with its run. Only numbers are read. Data files a person attaches in the chat are
-        imported as they attach them."""
+        imported as they attach them. kind: theory keeps a computed curve as theory, never measured nor analysed
+        (compare_theory compares it with data), as is one file whose name says theory unless kind is data."""
+        from .. import theory as th
+        if kind.strip().lower() == "theory" or (not kind.strip() and th.named_theory(paths)):   # its name says theory
+            if kind.strip().lower() != "theory":   # (kind data: imported as measured)
+                kind = "named"
+            try:
+                said = th.import_file(rt, paths, name, x)["text"]
+            except ValueError as e:
+                return "not imported: %s" % e
+            return said + ("\n(its name says theory; kind: data imports it as measured)" if kind == "named" else "")
         return rt.import_data(paths, name, x, rename, analysis, pair_on, keep_copy, date_order)
 
     @server.tool(annotations=ACT, structured_output=False)
@@ -1680,8 +1803,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @server.tool(annotations=READ, structured_output=False)
     def describe_run(run_id: str) -> str:
         """One run in brief, before reading its numbers: what it swept and measured (units, ranges, quantities), the
-        conditions held, the fitted results with uncertainties, the assessment and issues, the plan as it ran and
-        its files. Every setting at its start and end, its approvals and who gave them: run_provenance."""
+        conditions held, the fitted results with uncertainties (the automatic analysis', then each fit kept with it),
+        the assessment and issues, the plan as it ran and its files. Every setting at its start and end, its approvals
+        and who gave them: run_provenance."""
         return rt.describe_run(run_id)
 
     @server.tool(annotations=READ, structured_output=False)
@@ -1722,8 +1846,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
 
     @server.tool(annotations=READ, structured_output=False)
     def recent_events(n: int = 20, about: str = "") -> str:
-        """The last n entries of the lab's event log (commands, approvals, trips, runs). about: only the entries
-        that mention it, e.g. an instrument's name to see what it was sent and answered, or a run's id."""
+        """The last n entries of the lab's event log (commands, approvals, trips, runs), a run's steps in a row as one
+        line. about: only the entries that mention it, each command its own line, e.g. an instrument's name to see
+        what it was sent and answered, or a run's id."""
         return rt.events(n, about)
 
     @server.tool(annotations=READ, structured_output=False)
@@ -1790,6 +1915,13 @@ def build_server(rt: LabRuntime) -> MCPServer:
         plan, by their path in it ({"sweep.smu.V.to": 3}); each is kept as a deviation. Its expect is then checked
         on the run's data. A step by hand: record_step with procedure and step, once the person has done it."""
         return rt.run_procedure_step(procedure, step, changes)
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def procedure_handout(procedure: str, version: int = 0) -> str:
+        """A saved procedure on one printed page for a student, as a PDF and its markdown in the data folder's
+        reports/handouts: each step and who does it, this lab's limits for what the steps set, who confirms a yes
+        (the lab's roles), and what to do if something trips. version: 0 for the latest. Changes nothing."""
+        return rt.procedure_handout(procedure, version)
 
     @server.tool(annotations=READ, structured_output=False)
     def procedure_status(procedure: str, sample: str = "") -> str:
@@ -1940,13 +2072,21 @@ def main(argv: Optional[List[str]] = None) -> None:
                          "scripts in them")
     ap.add_argument("--scripts-python", default="",
                     help="the Python that runs them (default: the first found that has what a script imports)")
+    ap.add_argument("--home", default="",
+                    help="Kelvin's folder, with the lab and its settings (default: KELVIN_HOME, else ~/Kelvin)")
     args = ap.parse_args(argv)
 
-    home = Path.home() / "Kelvin"
+    import os
+    home = Path(args.home or os.environ.get("KELVIN_HOME") or Path.home() / "Kelvin").expanduser()
     from ..desktop import _running_copy
-    if _running_copy(home / "app.json"):   # one Kelvin per computer: the app holds the lab's instruments
-        sys.exit("Kelvin: the Kelvin app is running and controls the lab; close it to work the lab over MCP, or "
-                 "ask in the app's chats")
+    if _running_copy(home / "app.json"):   # one Kelvin per computer: the app holds the lab's instruments, so this
+        from ..client import KelvinError     # server works the lab through it (attached.py), cards in the app
+        from .attached import serve
+        try:
+            serve(home, args.transport, args.mcp_port, say=lambda text: print(text, file=sys.stderr, flush=True))
+        except KelvinError as e:
+            sys.exit("Kelvin: the Kelvin app is running and holds the lab, and kelvin-mcp can't reach it: %s" % e)
+        return
     try:   # the instrument collection's cards and experiments, from the copy the app keeps (never fetched here)
         off = json.loads((home / "settings.json").read_text(encoding="utf-8")).get("collection") == "off"
     except (OSError, ValueError, AttributeError):

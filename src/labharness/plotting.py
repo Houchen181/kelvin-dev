@@ -41,6 +41,9 @@ class Curve:
     hollow: bool = False           # open markers: two curves' points that overlap stay readable (Ngozi's films)
     size: float = 0.0              # a marker's radius in the figure's units (0: the style's)
     width: float = 0.0             # its line's stroke (0: the style's)
+    top: bool = False              # drawn over the other curves (a clean reference over noisy ones: Priya, F156)
+    every: int = 1                 # a marker on every n-th point (its line through them all: Ngozi, Q159)
+    keyed: bool = False            # a fit named as asked (fit_label): its own legend entry, never merged into "fits"
 
 
 @dataclass
@@ -72,6 +75,8 @@ class Panel:
     y_fixed: bool = False
     x_given: bool = False          # the label is the person's own: one that names its unit is kept as given, its axis
     y_given: bool = False          # drawn in that unit (axis)
+    x_assumed: bool = False        # its values are in its unit only by assume_unit: its title says "assumed"
+    y_assumed: bool = False
 
 
 @dataclass(frozen=True)
@@ -240,10 +245,48 @@ def decade(v: float) -> str:
 
 _SUPER = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 MINUS = "\u2212"
-_SUBSCRIPT = dict(zip("₀₁₂₃₄₅₆₇₈₉", "0123456789"))
-# what a label writes lowered or raised: x_{0}, x^{2}, a subscript digit (₀), μ0 as μ₀ (μ0·field, μ0H: Ngozi)
-_MARKUP = re.compile(r"_\{([^{}]*)\}|\^\{([^{}]*)\}|(?<=[µμ])(0)(?!\d)|([₀₁₂₃₄₅₆₇₈₉]+)")
+# Unicode's subscripts, digits and letters (Qᵢ, Tₙ), drawn lowered as their letters: the figure's font has no glyph
+# for ᵢ, which every format drew as "?" under a caption that said Qᵢ (Priya, F143)
+_SUBSCRIPT = dict(zip("₀₁₂₃₄₅₆₇₈₉ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼᵣᵤᵥ", "0123456789aeoxhklmnpstijruv"))
+_SUPER_LETTERS = dict(zip("ⁱⁿ", "in"))
+# what a label writes lowered or raised: x_{0}, x^{2}, a subscript digit or letter (₀, ᵢ), a superscript letter (ⁿ),
+# μ0 as μ₀ (μ0·field, μ0H: Ngozi)
+_MARKUP = re.compile(r"_\{([^{}]*)\}|\^\{([^{}]*)\}|(?<=[µμ])(0)(?!\d)|([%s]+)|([%s]+)" % (
+    "".join(_SUBSCRIPT), "".join(_SUPER_LETTERS)))
 SMALL = 0.7   # a lowered or raised run's size, of the text's
+# brackets the figure's fonts lack, drawn as the nearest they have: ⟨n⟩ read "?n?" in the PNG and PDF (Priya, F143)
+_NEAREST = {"⟨": "<", "⟩": ">", "〈": "<", "〉": ">", "ʹ": "'", "′": "'", "″": '"'}
+_NEAREST_OF = str.maketrans(_NEAREST)
+# a label's math as people write it for matplotlib ($Q_\mathrm{i}$, $\langle n \rangle$): its commands as the
+# characters they stand for, its sub- and superscripts as markup; drawn literally, "$\langle n \rangle$" stood on a
+# paper's axis (Priya, F144)
+_TEX = {"langle": "⟨", "rangle": "⟩", "cdot": "·", "times": "×", "pm": "±", "circ": "°", "infty": "∞", "sqrt": "√",
+        "approx": "≈", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "propto": "∝", "partial": "∂",
+        "nabla": "∇", "sum": "∑", "int": "∫", "mu": "µ", "AA": "Å", "degree": "°", "prime": "'", "%": "%",
+        "rightarrow": "→", "to": "→", "leftarrow": "←", "uparrow": "↑", "downarrow": "↓", "hbar": "ħ",
+        "odot": "⊙", "otimes": "⊗", "oplus": "⊕", "equiv": "≡", "sim": "∼", "in": "∈"}
+_GREEK_NAMES = dict(zip(["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+                         "lambda", "nu", "xi", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega",
+                         "Gamma", "Delta", "Theta", "Lambda", "Xi", "Pi", "Sigma", "Phi", "Psi", "Omega"],
+                        "αβγδεζηθικλνξπρστυφχψωΓΔΘΛΞΠΣΦΨΩ"))
+_TEX.update(_GREEK_NAMES)
+_TEX_SPACE = re.compile(r"\\[,;:! ]")
+_TEX_FONT = re.compile(r"\\(?:mathrm|mathit|mathbf|mathsf|text|textrm|textit|operatorname|rm|it)\s*\{([^{}]*)\}")
+_TEX_WORD = re.compile(r"\\([A-Za-z]+|%)")
+_TEX_ONE = re.compile(r"([_^])([^{\s\\])")
+
+
+def _math(text: str) -> str:
+    """A label's $...$ as Kelvin draws it: \\mathrm{i} as i, \\langle as ⟨, \\alpha as α, x_i as x_{i}; a command it
+    doesn't know is left as written (the caption says it: unshown)."""
+    def one(m: Any) -> str:   # math ignores its spaces; \, and text's words keep theirs (\x00 until the end)
+        s = _TEX_SPACE.sub("\x00", m.group(1))
+        s = _TEX_FONT.sub(lambda g: g.group(1).replace(" ", "\x00"), s)
+        s = _TEX_WORD.sub(lambda w: _TEX[w.group(1)] if w.group(1) in _TEX else w.group(0) + "\x00", s)
+        s = _TEX_ONE.sub(r"\1{\2}", s.replace(" ", ""))
+        s = re.sub(r"(?<![_^])\{([^{}]*)\}", r"\1", s)   # a group's braces, never a sub- or superscript's
+        return s.replace("\x00", " ").strip()
+    return re.sub(r"\$([^$]*)\$", one, str(text))
 
 
 def minus(labels: Sequence[str]) -> List[str]:
@@ -256,8 +299,9 @@ def markup(text: str) -> str:
     """A label as its person wrote it, with T_c, V_g, m^2 or Hz^0.5 read as T_{c}, V_{g}, m^{2} and Hz^{0.5}: one
     letter, or a number, after _ or ^ at a word's end (a column's name keeps its underscores: x_scan_1 stays, unless it
     is a label given). Its unit reads as before (units: m^{2} is m^2); a power's decimals stay raised with it
-    ("Hz^{0}.5" was drawn Hz⁰.5)."""
-    text = re.sub(r"(?<=[^\W\d_])_([A-Za-z0-9])(?![\w{])", r"_{\1}", str(text))
+    ("Hz^{0}.5" was drawn Hz⁰.5). Math between $ signs is read as its characters and markup (_math)."""
+    text = _math(str(text)) if "$" in str(text) else str(text)
+    text = re.sub(r"(?<=[^\W\d_])_([A-Za-z0-9])(?![\w{])", r"_{\1}", text)
     return re.sub(r"\^(-?\d+(?:\.\d+)?|[A-Za-z])(?![\w{]|\.\d)", r"^{\1}", text)
 
 
@@ -269,11 +313,13 @@ def runs(text: str) -> List[Tuple[str, int]]:
     for m in _MARKUP.finditer(str(text)):
         if m.start() > at:
             out.append((text[at:m.start()], 0))
-        sub, sup, mu, digits = m.groups()
+        sub, sup, mu, digits, letters = m.groups()
         if sup is not None and sup and all(c in "0123456789-+" for c in sup):
             out.append((sup.translate(_SUPER).replace("+", "⁺"), 0))
         elif sup is not None:
             out.append((sup, 1))
+        elif letters is not None:
+            out.append(("".join(_SUPER_LETTERS[c] for c in letters), 1))
         else:
             out.append((sub if sub is not None else mu if mu is not None else
                         "".join(_SUBSCRIPT[c] for c in digits), -1))
@@ -310,7 +356,7 @@ def _put(ops: List[Tuple[Any, ...]], x: float, y: float, text: str, size: float,
          bold: bool = False, up: bool = False) -> None:
     """Text into the layout, its lowered and raised runs each a text of its own (runs); up: turned to read upward
     from (x, y), its baseline along the line x (a y axis's title along it)."""
-    parts = runs(text)
+    parts = [(t.translate(_NEAREST_OF), s) for t, s in runs(text)]
     if len(parts) == 1 and parts[0][1] == 0:
         ops.append(("text", x, y, parts[0][0], size, color, align, bold) + ((True,) if up else ()))
         return
@@ -331,21 +377,66 @@ def _titled(label: str, unit: str, kept: bool = False) -> str:
     return label if not unit or kept else "%s (%s)" % (label, unit)
 
 
+def _assumed(title: str) -> str:
+    """An axis title whose unit was taken by assume_unit, saying so: "ΔX (µV)" is "ΔX (µV, assumed)"."""
+    if title.endswith((")", "]")):
+        return title[:-1] + ", assumed" + title[-1]
+    return title + " (assumed)" if title else title
+
+
 def axis(values: Sequence[float], unit: str, label: str, log: bool,
          limits: Optional[Tuple[Optional[float], Optional[float]]] = None, pad: bool = False, n: int = 5,
-         fixed: bool = False, given: bool = False) -> Axis:
+         fixed: bool = False, given: bool = False, assumed: bool = False) -> Axis:
+    """An axis (_axis), its title saying its unit is assumed where assume_unit took the values in it."""
+    a = _axis(values, unit, label, log, limits, pad, n, fixed, given)
+    if assumed:
+        a.title = _assumed(a.title)
+        a.said = _assumed(a.said) if a.said else a.said
+    return a
+
+
+def log_spaced(values: Any) -> bool:
+    """Whether a sweep's values are log-spaced over two decades or more (10 Hz to 1 MHz in 26 steps): drawn on a log
+    axis unless asked otherwise (Jordan)."""
+    np = _np()
+    v = np.unique(np.asarray(values, dtype=float).ravel())
+    v = v[np.isfinite(v)]
+    if v.size < 5 or v[0] <= 0 or v[-1] / v[0] < 100:
+        return False
+    steps = np.diff(np.log10(v))
+    return bool(np.std(steps) < 0.25 * np.mean(steps))
+
+
+def decades(values: Any) -> float:
+    """How many decades the size of nonzero values spans (its 2nd to 98th percentile): a current through zero over
+    eight of them is drawn as log |I| (Ravi)."""
+    np = _np()
+    v = np.abs(np.asarray(values, dtype=float).ravel())
+    v = v[np.isfinite(v) & (v > 0)]
+    if v.size < 5:
+        return 0.0
+    lo, hi = np.percentile(v, [2, 98])
+    return float(np.log10(hi / lo)) if lo > 0 else 0.0
+
+
+def _axis(values: Sequence[float], unit: str, label: str, log: bool,
+          limits: Optional[Tuple[Optional[float], Optional[float]]] = None, pad: bool = False, n: int = 5,
+          fixed: bool = False, given: bool = False) -> Axis:
     """An axis over these values: round ticks, one SI prefix for all of them (µV, not a mix), or decades. A label
     given (not a column's name) that names its unit ("Delay (ps)", "Signal (uV rms)", units.label_unit) is kept as
     given, its axis drawn in that unit (the values converted; as they are where they have no unit of their own, or the
     label's is a.u.). Any other gets the values' unit after it, whatever brackets it ends in ("X (lock-in) (µV)"):
     never raw volts under a title that says no unit (0.3.61's review)."""
-    from .units import arbitrary, factor as unit_factor, label_unit
+    from .units import UnitError, arbitrary, factor as unit_factor, label_unit
     np = _np()
     own = label_unit(label, unit or "") if given else None   # the unit the label names for these values
-    kept = own is not None
     told = (1.0, "")   # values with no unit of their own, or in a.u.: as they are, under the label's word
     if own and unit and not arbitrary(own):
-        told = (1.0 / unit_factor(unit, own), own)   # values in unit, ticks in the label's: its divisor
+        try:
+            told = (1.0 / unit_factor(unit, own), own)   # values in unit, ticks in the label's: its divisor
+        except UnitError:   # a scale with another zero (°C under K) is converted by its tool, never by a divisor
+            own = None
+    kept = own is not None
     unit = unit or ""
     v = np.asarray([x for x in values if x is not None], dtype=float)
     v = v[np.isfinite(v) & ((v > 0) if log else True)]
@@ -490,9 +581,11 @@ def layout(fig: Figure) -> Tuple[List[Tuple[Any, ...]], List[str]]:
     f = st.font
     m = f / FONT
     top = 10.0 * m
-    if fig.title:
-        _put(ops, 12 * m, top + f * 1.2, fig.title, f * 1.15, st.title_ink, "left", True)
-        top += f * 2.0
+    if fig.title:   # wrapped at its words to the figure's width, never cut at its edge (Adeyemi, Lucas: F094, F284)
+        rows = _title_rows(fig.title, (fig.width - 24 * m) * 0.9, f * 1.15)   # (bold runs a tenth wider)
+        for k, row in enumerate(rows):
+            _put(ops, 12 * m, top + f * 1.2 + k * f * 1.35, row, f * 1.15, st.title_ink, "left", True)
+        top += f * 2.0 + (len(rows) - 1) * f * 1.35
     total = sum(p.weight for p in fig.panels) or 1.0
     avail = fig.height - top - 8 * m
     heights = [avail * p.weight / total for p in fig.panels]
@@ -507,7 +600,21 @@ def layout(fig: Figure) -> Tuple[List[Tuple[Any, ...]], List[str]]:
         caption += _panel(np, ops, panel, 12.0 * m, y0, fig.width - 24.0 * m, h, n == len(fig.panels) - 1, gutter,
                           st)
         y0 += h
+    lost = unshown(ops)
+    if lost:   # said, never a "?" left for the eye to find under a caption that names the glyph (Priya, F143)
+        caption.append("the figure's font has no %s: drawn as ?" % " ".join(lost))
+    commands = sorted(set(re.findall(r"\\[A-Za-z]+", " ".join(str(op[3]) for op in ops if op[0] == "text"))))
+    if commands:   # math Kelvin doesn't read (_math) stays as written, and is said (F144)
+        caption.append("%s is no math Kelvin draws: written as it is" % ", ".join(commands))
     return ops, caption + fig.notes
+
+
+def unshown(ops: Sequence[Tuple[Any, ...]]) -> str:
+    """The characters of a figure's text its font has no glyph for (drawn as "?" in the PNG)."""
+    from .pictures import _char, _face
+    face = _face(False)
+    return "".join(dict.fromkeys(ch for op in ops if op[0] == "text" for ch in str(op[3])
+                                 if ch != "?" and _char(ch, face) == "?"))
 
 
 def _axes(np: Any, p: Panel, h: float, st: Style = Style()) -> Tuple[Axis, Axis]:
@@ -530,7 +637,9 @@ def _axes(np: Any, p: Panel, h: float, st: Style = Style()) -> Tuple[Axis, Axis]
         if c.yerr is not None:
             e = np.asarray(c.yerr, dtype=float).ravel()
             if e.size == ys.size:
-                ys_all += (ys - e)[inside].tolist() + (ys + e)[inside].tolist()
+                # a log axis over the points and their upper ends: one lower end just above zero stretched it to
+                # 10⁻⁶ (Kenji, F158); its bars are cut at its bottom
+                ys_all += ([] if p.y_log else (ys - e)[inside].tolist()) + (ys + e)[inside].tolist()
         ys_all += ys[inside].tolist()
     heat = p.heat
     if heat is not None:
@@ -539,9 +648,10 @@ def _axes(np: Any, p: Panel, h: float, st: Style = Style()) -> Tuple[Axis, Axis]
         dy = float(np.median(np.abs(np.diff(hy)))) / 2 if hy.size > 1 else 0.5
         xs_all += [float(hx.min()) - dx, float(hx.max()) + dx]
         ys_all += [float(hy.min()) - dy, float(hy.max()) + dy]
-    ax = axis(xs_all, p.x_unit, p.x_label, p.x_log, p.x_range, fixed=p.x_fixed, given=p.x_given)
+    ax = axis(xs_all, p.x_unit, p.x_label, p.x_log, p.x_range, fixed=p.x_fixed, given=p.x_given,
+              assumed=p.x_assumed)
     ay = axis(ys_all, p.y_unit, p.y_label, p.y_log, p.y_range, pad=heat is None,
-              n=max(2, min(5, int(h / (f * 4.5)))), fixed=p.y_fixed, given=p.y_given)
+              n=max(2, min(5, int(h / (f * 4.5)))), fixed=p.y_fixed, given=p.y_given, assumed=p.y_assumed)
     return ax, ay
 
 
@@ -556,19 +666,21 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
     legend: List[Tuple[str, str, str]] = []
     named = [c for c in p.curves if c.label and c.style != "fit"]
     fits = [c for c in p.curves if c.label and c.style == "fit"]
-    # fits over several curves, each in its curve's color or all in the fit's dark color, which none of the curves has
-    # (a kept fit in its curve's colour vanished into that curve's points: Kenji, round 3): one dashed "fit(s)" in
-    # that color says them all, as the reports' legends do (a kept fit's name beside each curve ran the legend to two
-    # rows: Ngozi); the caption names each
-    dark = bool(fits) and all(f.color == FIT for f in fits)
-    own = len(named) > 1 and fits and (dark or all(f.color and any(f.color == c.color for c in named) for f in fits))
+    # fits over several curves in the fit's dark color, which none of the curves has (a kept fit in its curve's colour
+    # vanished into that curve's points: Kenji, round 3): one dashed "fit(s)" says them all, as the reports' legends do
+    # (a kept fit's name beside each curve ran the legend to two rows: Ngozi); the caption names each. A fit told apart
+    # by its colour (fit_color) or named as asked (fit_label) has its own entry: all merged into one grey "fits", a
+    # paper's legend couldn't say which fit was which (Ngozi, F220, Q159)
+    merged = [f for f in fits if f.color == FIT and not f.keyed]
+    own = len(named) > 1 and bool(merged)
     if len(named) > MAX_LEGEND:
         legend = [(named[0].label, named[0].color, "line", None), ("…", ink, "none", None),
                   (named[-1].label, named[-1].color, "line", None)]
     else:
-        legend = [(c.label, c.color, c.style, c) for c in p.curves if c.label and not (own and c.style == "fit")]
+        legend = [(c.label, c.color, c.style, c) for c in p.curves
+                  if c.label and not (own and any(c is f for f in merged))]
     if own:
-        legend.append(("fits" if len(fits) > 1 else "fit", FIT if dark else ink, "fit", None))
+        legend.append(("fits" if len(merged) > 1 else "fit", FIT, "fit", None))
     m = f / FONT   # the screen figure's lengths, in this style's
     y = y0 + 4 * m
 
@@ -645,7 +757,9 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
         ops.append(("line", [(bl + bw, bt), (bl + bw, bt + bh)], frame, st.edge, False))
     # the data first, every fit after them, dark and dashed: a fit is never under a later curve's points (Kenji's
     # mean, F108; Ngozi's films, F124, F202), and its dashes' gaps leave the points under it to be seen (Mei, F286)
-    for c in [c for c in p.curves if c.style != "fit"] + [c for c in p.curves if c.style == "fit"]:
+    # a curve asked on top (on_top) after the other curves' points, before the fits
+    for c in [c for c in p.curves if c.style != "fit" and not c.top] + \
+            [c for c in p.curves if c.style != "fit" and c.top] + [c for c in p.curves if c.style == "fit"]:
         color = c.color or INK
         line = c.style in ("line", "both", "fit")
         segs = _segments(np, c.xs, c.ys, ax, ay, box, line)
@@ -655,32 +769,99 @@ def _panel(np: Any, ops: List[Tuple[Any, ...]], p: Panel, x0: float, y0: float, 
                 ops.append(("line", seg, color, stroke, c.style == "fit"))
         pts = [pt for seg in segs for pt in seg]
         if c.style in ("points", "both") or (c.style == "line" and len(pts) <= 40):
+            pts = pts[::max(1, int(c.every))]   # every n-th, as asked (marker_every)
             _marks(ops, pts, color, c, st.dot if c.style != "points" or len(pts) < 400 else st.dot * 1.6 / 2.6, st)
         if c.yerr is not None:
             x = np.asarray(c.xs, dtype=float)
             yv = np.asarray(c.ys, dtype=float)
             e = np.asarray(c.yerr, dtype=float)
             ok = np.isfinite(x) & np.isfinite(yv) & np.isfinite(e)
+            # a point's bar only where the point is in the axes (its x inside them, on a log axis above zero), cut at
+            # their edges, its cap only where its end is inside: bars of points left of x_range stood beside the y
+            # axis, and a log axis's lower ends below zero ran off it (Kenji, F158)
+            span_x = (ax.hi - ax.lo) * 1e-9
+            with np.errstate(invalid="ignore"):
+                ok &= (x >= ax.lo - span_x) & (x <= ax.hi + span_x)
+                if ax.log:
+                    ok &= x > 0
+                if ay.log:
+                    ok &= yv > 0
             if ok.sum() <= 400:
                 cap = 3 * m
+                y_top, y_bottom = bt, bt + bh
                 for xi, yi, ei in zip(x[ok], yv[ok], e[ok]):
                     px = float(ax.at(xi, bl, bw))
-                    lo, hi = float(ay.at(yi - ei, bt + bh, -bh)), float(ay.at(yi + ei, bt + bh, -bh))
-                    if math.isfinite(lo) and math.isfinite(hi):
-                        ops.append(("line", [(px, lo), (px, hi)], color, st.line * 0.6, False))
-                        ops.append(("line", [(px - cap, lo), (px + cap, lo)], color, st.line * 0.6, False))
-                        ops.append(("line", [(px - cap, hi), (px + cap, hi)], color, st.line * 0.6, False))
-    if legend and st.legend == "inside":   # in the plot's top right corner, on white, each entry a row
+                    low = yi - ei
+                    lo = y_bottom if ay.log and low <= 0 else float(ay.at(low, bt + bh, -bh))
+                    hi = float(ay.at(yi + ei, bt + bh, -bh))
+                    if not (math.isfinite(lo) and math.isfinite(hi)):
+                        continue
+                    a, b = min(max(lo, y_top), y_bottom), min(max(hi, y_top), y_bottom)
+                    if a == b:
+                        continue
+                    ops.append(("line", [(px, a), (px, b)], color, st.line * 0.6, False))
+                    for end, at in ((lo, a), (hi, b)):
+                        if end == at and not (ay.log and end == y_bottom and low <= 0):
+                            ops.append(("line", [(px - cap, at), (px + cap, at)], color, st.line * 0.6, False))
+    if legend and st.legend == "inside":   # in the plot's corner with fewest points, on white, each entry a row
         rows = [(plain(name), color, style, c) for name, color, style, c in legend]
         width = f * 2.6 + max(_measure(name, f * 0.9) for name, _, _, _ in rows) + f * 0.6
-        lx, ly = bl + bw - width - f * 0.4, bt + f * 0.4
-        ops.append(("rect", lx, ly, width, f * 1.3 * len(rows) + f * 0.4, "ffffff"))
+        tall = f * 1.3 * len(rows) + f * 0.4
+        lx, ly, hidden = _legend_corner(np, p.curves, ax, ay, (bl, bt, bw, bh), width, tall, f * 0.4)
+        if hidden:   # said, never left for the eye to miss (Priya)
+            lines.append("the legend sits over %d point%s in every corner (legend: above keeps it off them)" % (
+                hidden, "" if hidden == 1 else "s"))
+        ops.append(("rect", lx, ly, width, tall, "ffffff"))
         for k, ((_, color, style, c), (name, _, _, _)) in enumerate(zip(rows, legend)):
             yy = ly + f * 0.2 + f * 1.3 * k
             key_sample(lx + f * 0.3, yy + f * 0.6, color, style, c)
             _put(ops, lx + f * 2.5, yy + f * 0.95, name, f * 0.9, ink, "left")
     lines.insert(0, _panel_caption(np, p, ax, ay))
     return lines
+
+
+def _legend_corner(np: Any, curves: Sequence[Curve], ax: Axis, ay: Axis, box: Tuple[float, float, float, float],
+                   width: float, tall: float, pad: float) -> Tuple[float, float, int]:
+    """Where a legend inside the plot goes: the corner (top right, top left, bottom right, bottom left) over the fewest
+    of its curves' points, so it never hides data where a corner is free (a legend at the top right hid Priya's
+    points there). (left, top, the points it still covers)."""
+    bl, bt, bw, bh = box
+    corners = [(bl + bw - width - pad, bt + pad), (bl + pad, bt + pad), (bl + bw - width - pad, bt + bh - tall - pad),
+               (bl + pad, bt + bh - tall - pad)]
+    pts = []
+    for c in curves:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            px = np.asarray(ax.at(np.asarray(c.xs, dtype=float).ravel(), bl, bw), dtype=float)
+            py = np.asarray(ay.at(np.asarray(c.ys, dtype=float).ravel(), bt + bh, -bh), dtype=float)
+        if px.shape == py.shape:
+            pts.append((px, py))
+    best = None
+    for lx, ly in corners:
+        n = 0
+        for px, py in pts:
+            with np.errstate(invalid="ignore"):
+                n += int(np.sum((px >= lx - pad) & (px <= lx + width + pad) & (py >= ly - pad) &
+                                (py <= ly + tall + pad)))
+        if best is None or n < best[2]:
+            best = (lx, ly, n)
+        if n == 0:
+            break
+    return best if best is not None else (corners[0][0], corners[0][1], 0)
+
+
+def _title_rows(text: str, width: float, size: float) -> List[str]:
+    """A figure's title as rows that fit width, broken between its words (a word wider than the row on its own)."""
+    if _measure(plain(text), size) <= width:
+        return [text]
+    rows, row = [], ""
+    for word in str(text).split(" "):
+        trial = (row + " " + word) if row else word
+        if row and _measure(plain(trial), size) > width:
+            rows.append(row)
+            row = word
+        else:
+            row = trial
+    return rows + [row] if row else rows
 
 
 def _wrapped(text: str, width: float, size: float) -> List[str]:
@@ -797,6 +978,8 @@ def _panel_caption(np: Any, p: Panel, ax: Axis, ay: Axis) -> str:
         xs = np.concatenate([np.asarray(c.xs, dtype=float).ravel() for c in real])
         ys = np.concatenate([np.asarray(c.ys, dtype=float).ravel() for c in real])
         ok = np.isfinite(xs) & np.isfinite(ys)
+        with np.errstate(invalid="ignore"):   # a log axis's range of what it draws: "y from -0.0186 µV" on one (F158)
+            ok &= (xs > 0 if p.x_log else True) & (ys > 0 if p.y_log else True)
         sides = [(k, v, [None if e is None else float(e) for e in (list(r or []) + [None, None])[:2]])
                  for k, v, r in (("x", xs, p.x_range), ("y", ys, p.y_range))]
         with np.errstate(invalid="ignore"):   # the points in the window asked for, where one was
@@ -974,10 +1157,18 @@ def to_svg(fig: Figure) -> bytes:
     return "\n".join(out).encode("utf-8")
 
 
+# the math a label writes that Helvetica's WinAnsi lacks, as the Symbol font's codes: a true minus, exp ⊗ IRF (Kenji)
+PDF_MATH = {MINUS: b"-", "⊗": b"\\304", "⊕": b"\\305", "∝": b"\\265", "≡": b"\\272", "∼": b"~", "∈": b"\\316",
+            "∆": b"D", "∂": b"\\266", "∇": b"\\321", "⁄": b"\\244"}
+# glyphs neither Helvetica's WinAnsi nor Symbol has, in plain letters: '?' otherwise
+PDF_PLAIN = {ord("∥"): "||", ord("ℓ"): "l", ord("∓"): "-/+"}
+
+
 def to_pdf(fig: Figure) -> bytes:
     """One page the figure's size (scaled to PDF_SCALE): vector lines and Helvetica text (Greek letters Symbol's); a
     heat map as an image."""
-    from .reports.pdf import SYMBOL, _esc as pdf_esc, _parts, _show, encode, measure as helvetica
+    from .reports.pdf import (DRAWN_FONT, SYMBOL, _esc as pdf_esc, _parts, _show, drawn_font, encode,
+                              measure as helvetica)
     ops, caption = layout(fig)
     s = 1.0 if fig.style.inches else PDF_SCALE   # a print style is laid out in points already
     pw, ph = fig.width * s, fig.height * s
@@ -1042,6 +1233,7 @@ def to_pdf(fig: Figure) -> bytes:
             body.append(("q %s 0 0 %s %s %s cm /Im%d Do Q" % (n(w), n(-h), n(x), n(y + h), len(images))).encode())
         elif kind == "text":
             x, y, text, size, color, align, bold = op[1:8]
+            text = str(text).translate(PDF_PLAIN)
             up = len(op) > 8 and bool(op[8])
             face = "bold" if bold else "regular"
             width = helvetica(text, size, face)
@@ -1052,8 +1244,9 @@ def to_pdf(fig: Figure) -> bytes:
                 x -= shift
             # text upright again inside the flipped frame (turned to read upward: 0 -1 -1 0); a true minus is the
             # Symbol font's, which Helvetica's WinAnsi lacks (a hyphen read as one: Ngozi)
-            pieces = re.split("(%s)" % MINUS, text)
-            runs_ = b" ".join(b"/%s %s Tf (-) Tj" % (SYMBOL.encode(), n(size).encode()) if piece == MINUS else
+            pieces = re.split("([%s])" % "".join(PDF_MATH), text)
+            runs_ = b" ".join(b"/%s %s Tf (%s) Tj" % (SYMBOL.encode(), n(size).encode(), PDF_MATH[piece])
+                              if piece in PDF_MATH else
                               b" ".join(_show(code, data, raised, size) for code, data, raised in _parts(piece, face))
                               for piece in pieces if piece)
             body.append(b"BT " + rgb(color).encode() + (b" rg 0 -1 -1 0 " if up else b" rg 1 0 0 -1 ") +
@@ -1068,6 +1261,7 @@ def to_pdf(fig: Figure) -> bytes:
     f1 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     f2 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
     greek = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>")   # its own encoding: D is Delta
+    drawn = add(b"") if any(b"/%s " % DRAWN_FONT.encode() in op for op in body) else 0   # ħ, ⊙ drawn: pdf.py
     xobjects = []
     for i, pix in enumerate(images, 1):
         a = _np().ascontiguousarray(pix, dtype=_np().uint8)
@@ -1080,8 +1274,11 @@ def to_pdf(fig: Figure) -> bytes:
     content = zlib.compress(b"\n".join(body))
     stream = add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(content) + content + b"\nendstream")
     page = add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources << /Font << /F1 %d 0 R /F2 %d 0 R "
-               b"/%s %d 0 R >> /XObject << %s >> >> /Contents %d 0 R >>" % (
-                   pages, n(pw).encode(), n(ph).encode(), f1, f2, SYMBOL.encode(), greek, b" ".join(xobjects), stream))
+               b"/%s %d 0 R%s >> /XObject << %s >> >> /Contents %d 0 R >>" % (
+                   pages, n(pw).encode(), n(ph).encode(), f1, f2, SYMBOL.encode(), greek,
+                   b" /%s %d 0 R" % (DRAWN_FONT.encode(), drawn) if drawn else b"", b" ".join(xobjects), stream))
+    if drawn:
+        objects[drawn - 1] = drawn_font(add)
     objects[catalog - 1] = b"<< /Type /Catalog /Pages %d 0 R >>" % pages
     objects[pages - 1] = b"<< /Type /Pages /Kids [%d 0 R] /Count 1 >>" % page
     info = add(b"<< /Title (" + pdf_esc(encode(fig.title or "Kelvin figure")) + b") /Creator (Kelvin) /CreationDate (D:"

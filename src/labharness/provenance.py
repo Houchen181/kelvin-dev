@@ -19,13 +19,17 @@ from . import chain as chains
 from . import rundata
 
 PLAN_LINES = 60   # a longer plan is cut here: the whole is in run.h5 (/plan)
-# what run_provenance reads of the lab record: approvals, stops, trips and alarms
+# what run_provenance lists of the lab record while a run ran: approvals, stops, trips and alarms
 RUN_EVENTS = {"ask", "answer", "stop", "trip", "alarm", "alarm_cleared", "call_cancelled", "hands_on"}
+# and what it reads besides: where one run's or one queue's cards end (run_cards), who turned auto mode on, who
+# imported it
+READS = RUN_EVENTS | {"run_start", "queue_end", "approval_mode", "run_imported"}
 
 # what the activity tool's kinds stand for
 GROUPS = {"approvals": {"ask", "answer"},
           "stops": {"stop", "call_cancelled", "hands_on", "hands_off", "incident", "idle_off"},
-          "runs": {"run_start", "run_end", "run_refused", "run_declined", "preflight", "queue_refused"},
+          "runs": {"run_start", "run_end", "run_refused", "run_declined", "preflight", "queue_refused",
+                   "script_past_gate"},
           "settings": {"command"},
           "alarms": {"alarm", "alarm_cleared", "trip", "watch"},
           "lab": {"lab_changed", "lab_connected", "instrument_switched", "mount", "unmount", "protection", "card",
@@ -65,6 +69,8 @@ def imported_lines(meta: Dict[str, Any], full: bool = False) -> List[str]:
         out.append("not measured: the values given to fit_run (x_values, y_values), kept with their fit, from %s%s" % (
             "run%s %s" % ("" if len(runs) == 1 else "s", ", ".join(runs)) if runs else "no run named",
             "; SIMULATED DATA: %s %s simulated" % (", ".join(sim), "was" if len(sim) == 1 else "were") if sim else ""))
+    elif computed is not None and computed.get("by") == "theory":   # a theory curve (theory.py), never run_python's
+        out.append("not measured: a theory curve, computed (%s)" % (computed.get("source") or "its file"))
     elif computed is not None:
         code = [c for c in computed.get("code") or [] if isinstance(c, dict)]
         runs = computed.get("from_runs") or []
@@ -112,10 +118,10 @@ def imported_lines(meta: Dict[str, Any], full: bool = False) -> List[str]:
     return out
 
 
-def _imported_provenance(run_dir: Path, rec: Any, files: Iterable[str]) -> str:
-    """An imported run's provenance: where it came from (imported_lines), who imported it, how it was read, and what
-    the import noted. No conditions, chain or approvals: an import touches no instrument."""
-    from .agent.approval import actor_text
+def _imported_provenance(run_dir: Path, rec: Any, files: Iterable[str], events: Sequence[Dict[str, Any]] = ()) -> str:
+    """An imported run's provenance: where it came from (imported_lines), who measured it (not recorded: operator_of)
+    and who imported it (importer_of), how it was read, and what the import noted. No conditions, chain or approvals:
+    an import touches no instrument."""
     meta = rec.meta
     computed = isinstance(meta.get("computed"), dict)
     out = ["run %s: %s, %s (%s)" % (run_dir.name, meta.get("plan") or "?", meta.get("status") or "unfinished",
@@ -123,9 +129,8 @@ def _imported_provenance(run_dir: Path, rec: Any, files: Iterable[str]) -> str:
                                     "imported from another program's files: Kelvin didn't measure it")]
     out += imported_lines(meta, full=True)
     out.append("points: %s" % meta.get("points", "?"))
-    who = [("imported by", actor_text(meta["operator"]) if meta.get("operator") not in (None, "import") else None),
-           ("signed-in person", meta.get("user")), ("project", meta.get("project_name")),
-           ("device", meta.get("device_name"))]
+    who = [("operator", operator_of(meta)[0]), ("kept by" if computed else "imported by", importer_of(meta, events)),
+           ("project", meta.get("project_name")), ("device", meta.get("device_name"))]
     if any(v for _, v in who):
         out.append("; ".join("%s %s" % (k, v) for k, v in who if v))
     out.append("lab: %s (%s); Kelvin %s" % (meta.get("lab") or "imported", "SIMULATED DATA" if meta.get("simulated")
@@ -166,7 +171,7 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
     rec = rundata.load(run_dir, with_rows=False)   # its record without its points: quick for any size of run
     meta = rec.meta
     if meta.get("imported"):
-        return _imported_provenance(run_dir, rec, files)
+        return _imported_provenance(run_dir, rec, files, events)
     try:
         plan = yaml.safe_load(rec.plan_text) or {}
     except yaml.YAMLError:
@@ -189,13 +194,23 @@ def run_provenance(run_dir: Path, lab: Any, events: Sequence[Dict[str, Any]],
            ("signed-in person", meta.get("user") if str(meta.get("user") or "") not in operator else None),
            ("project", meta.get("project_name")), ("device", meta.get("device_name"))]
     out.append("; ".join("%s %s" % (k, v) for k, v in who if v))
+    mode = mode_lines(meta)   # auto mode or asking as it began, who turned auto mode on, a dry run first (F090)
+    if mode:
+        out.append("approval mode as it began: " + "; ".join(mode))
     q = meta.get("queue")
     if isinstance(q, dict):
         out.append("queue item %s%s" % (q.get("position", "?"), ": " + q["note"] if q.get("note") else ""))
     out.append("lab: %s (%s instruments); Kelvin %s" % (meta.get("lab") or "?", "simulated" if meta.get(
         "simulated", True) else "real", meta.get("labharness") or "?"))
     held = held_as_ran(lab, meta.get("held"), rec.plan_text) if lab is not None else meta.get("held")
-    if held:   # its ramps' rates as their legs set them, a run kept before 0.3.63's too (engine.held_as_ran)
+    if held and lab is not None:   # each by the one rule (reports.conditions): held only where it stayed there
+        from .reports.conditions import held_and_not
+        kept, other = held_and_not(run_dir, rec, lab, held)
+        if kept:   # its ramps' rates as their legs set them, a run kept before 0.3.63's too (engine.held_as_ran)
+            out.append("held while it measured: " + "; ".join(kept))
+        if other:   # a temperature nothing held, or one that moved: never "held" at its start's reading (Erik)
+            out.append("not held: " + "; ".join(other))
+    elif held:   # a lab that can't read its settings now: as kept
         out.append("held while it measured: " + "; ".join("%s %s" % kv for kv in held.items()))
     if meta.get("protection"):
         out.append("device protection while it measured: " + "; ".join(str(x) for x in meta["protection"]))
@@ -296,12 +311,24 @@ def unasked_said(meta: Dict[str, Any], lab: Any = None) -> str:
         "no card was asked for; what it changed:"
 
 
+def let_start(e: Dict[str, Any]) -> bool:
+    """Whether a card's answer let what it asked for go ahead (approved, or auto mode's yes): only such a card ever
+    covered a run. A declined one stopped it there."""
+    return str(e.get("answer") or "").endswith("approved")
+
+
 def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
               ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    """(the run's own card, its queue's), each None when there is none: its own a plan's card or a script's, asked in
-    the 15 minutes before it started, and for a queue item only one the queue asked after the queue's yes; its
-    queue's, the last before it started. Its provenance and its reports credit these alike: a queued run's report
-    once credited the card of a direct run of the same plan, before the queue (Sam, review 2026-12-22)."""
+    """(the run's own card, its queue's), each None when there is none: the one rule every record credits a run's
+    approval by (run_provenance, its reports, the ELN, the crate). A card covered a run only when its answer let it
+    start (let_start). Its own: a plan's card or a script's, asked in the 15 minutes before it started and after any
+    other run started (an earlier run's card was that run's), and for a queue item only one the queue asked after the
+    queue's yes; its queue's: the last before it started, since the last queue that ended before it (a queue that
+    ended took its card with it). A queued run's report once credited the card of a direct run of the same plan (Sam,
+    review 2026-12-22); Jordan's fridge check and delay scan, queued with no card, each carried the queue card he had
+    declined minutes before (round 5, F017). One pass over the record: a digest asks it of every run it cites (each
+    scan of the whole record once cost a digest seconds on a long one: review of 0.3.64); card_events gives it only the
+    events it reads."""
     t0 = str(meta.get("started") or "")
     if not t0:
         return None, None
@@ -310,13 +337,30 @@ def run_cards(meta: Dict[str, Any], name: str, events: Sequence[Dict[str, Any]]
     except ValueError:
         before = t0
     queued = isinstance(meta.get("queue"), dict)
-    queue = [e for e in events if e.get("type") == "ask" and str(e.get("wall", "")) <= t0
+    ended, asked = "", []   # the last queue that ended before it started; the cards before it that let work start
+    for e in events:
+        wall, kind = str(e.get("wall", "")), e.get("type")
+        if wall > t0:
+            continue
+        if kind == "ask" and let_start(e):
+            asked.append(e)
+        elif kind == "run_start" and before < wall < t0 and e.get("run") != meta.get("run_id"):
+            before = wall   # an earlier run's card was that run's
+        elif kind == "queue_end" and queued and wall > ended:
+            ended = wall
+    queue = [e for e in asked if ended <= str(e.get("wall", ""))
              and str(e.get("request", "")).startswith("Run the queue")] if queued else []
     titles = ("Run plan %s:" % name,) + (("Run script %s?" % name,) if meta.get("script") else ())
-    own = [e for e in events if e.get("type") == "ask" and before <= str(e.get("wall", "")) <= t0
+    own = [e for e in asked if before <= str(e.get("wall", ""))
            and str(e.get("request", "")).startswith(titles)   # a queue item's, asked by the queue after its yes
            and (not queued or "queue" in str(e.get("by") or "") and (not queue or e["wall"] >= queue[-1]["wall"]))]
     return (own[-1] if own else None), (queue[-1] if queue else None)
+
+
+def card_events(events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The events of a record a run's cards and people are read by (READS), taken once for the many runs a digest,
+    a crate or a report reads them for: never every command of every sweep, for each run (review of 0.3.64)."""
+    return [e for e in events if e.get("type") in READS]
 
 
 def operator_of(meta: Dict[str, Any], own: Optional[Dict[str, Any]] = None,
@@ -325,9 +369,14 @@ def operator_of(meta: Dict[str, Any], own: Optional[Dict[str, Any]] = None,
     run's people by. The operator is the person responsible: whoever approved its card (its own, else its queue's),
     else the person who started it, else the person signed in when it ran; never Kelvin's AI, which is said as what
     submitted it (Prof. Adeyemi's ELN read "Operator: Kelvin's AI" above her own approval, 2026-12-23). "" for a
-    submitter that is the operator, and "not recorded (nobody was signed in)" for an operator nobody can name."""
+    submitter that is the operator, and "not recorded (nobody was signed in)" for an operator nobody can name. An
+    imported run was measured by someone Kelvin never saw: its operator is not recorded, and whoever imported it is its
+    importer (importer_of), never its operator; a computed run has none. Ngozi's partner lab's warm-up log read
+    "Operator: import", then "Operator: Ngozi Okafor" (round 5, W042)."""
     from .agent.approval import actor_text, note_parts
     from .eventlog import by_person
+    if meta.get("imported"):
+        return (COMPUTED_OPERATOR if isinstance(meta.get("computed"), dict) else IMPORTED_OPERATOR), ""
     started, user = meta.get("operator"), meta.get("user")
     person = by_person(started)
     approved = next((p[1] for p in (note_parts(c.get("note")) for c in (own, queue) if c) if p and p[0] == "approved"),
@@ -345,10 +394,68 @@ def operator_account(meta: Dict[str, Any], own: Optional[Dict[str, Any]] = None,
                      queue: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """The run's operator (operator_of) by their account, for a record that names people as entities (the RO-Crate's
     Person); None when nobody can be named, and never Kelvin's AI. The crate named a Person "agent" for the AI's run,
-    and "human (portal)" for a person's (review of 0.3.63)."""
+    and "human (portal)" for a person's (review of 0.3.63); an import's importer as the Person who measured it."""
     from .agent.approval import who_account
+    if meta.get("imported"):   # measured by someone Kelvin never saw, or computed
+        return None
     operator, user = operator_of(meta, own, queue)[0], str(meta.get("user") or "")
     return user if user and operator == user else who_account(operator)
+
+
+def people_said(meta: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> str:
+    """Who a run's line in a list names, short, by the one rule (operator_of, importer_of): "by Ada (portal)", "by Ada
+    via Kelvin's AI", "imported by Kelvin's AI for Ngozi", "" where nobody can be named. The digest's run lines named
+    nobody (Prof. Adeyemi, round 5, Q078)."""
+    importer = importer_of(meta, events)
+    if importer:
+        return "%s by %s" % ("kept" if isinstance(meta.get("computed"), dict) else "imported",
+                             importer.rsplit(", ", 1)[0])
+    operator, submitted = operator_of(meta, *run_cards(meta, str(meta.get("plan") or ""), events))
+    if operator.startswith("not recorded"):
+        return "submitted by %s" % submitted if submitted else ""
+    return "by %s%s" % (operator, " via %s" % submitted if submitted else "")
+
+
+def mode_lines(meta: Dict[str, Any]) -> List[str]:
+    """How a run was approved as it began, as its record keeps it (runtime._mode_meta), in words: the approval mode,
+    with who turned auto mode on, and the latest dry run of the same plan or script before it (its own, or its queue's),
+    gone right or not. run_provenance, the ELN and its reports say them. [] for a run kept before Kelvin kept them
+    (0.3.64), and an import's."""
+    out = []
+    mode = meta.get("approval_mode") if isinstance(meta.get("approval_mode"), dict) else {}
+    if mode.get("mode") == "auto":
+        out.append("auto mode%s" % (" (%s)" % mode["on"] if mode.get("on") else ""))
+    elif mode.get("mode") == "ask":
+        out.append("ask (a person approves every drive increase; auto mode was off)")
+    if meta.get("envelope"):   # what went ahead with no card, and who set it (Adeyemi, Sam, round 6)
+        out.append(str(meta["envelope"]))
+    dry = meta.get("dry_run") if isinstance(meta.get("dry_run"), dict) else {}
+    if dry:
+        out.append("a dry run of this %s at %s %s" % ("script" if meta.get("script") else "plan", _when(dry.get("at")),
+                                                      "went through" if dry.get("ok") else
+                                                      "did not go through: %s" % (dry.get("said") or "?")))
+    return out
+
+
+IMPORTED_OPERATOR = "not recorded (measured elsewhere: Kelvin imported its file)"
+COMPUTED_OPERATOR = "none (computed, not measured)"
+
+
+def importer_of(meta: Dict[str, Any], events: Sequence[Dict[str, Any]] = ()) -> str:
+    """Who imported an imported run (or kept a computed one), and when, in words: "Kelvin's AI for Ngozi Okafor,
+    2026-12-24 02:58:46" (approval.done_by, the one rule for an act done for a person); "" for a run Kelvin measured.
+    From the record's imported_by (0.3.64 on), else its run_imported event, else the person signed in then."""
+    from .agent.approval import done_by
+    if not meta.get("imported"):
+        return ""
+    by, account = meta.get("imported_by"), meta.get("user")
+    if not by:
+        said = next((e for e in reversed(list(events)) if e.get("type") == "run_imported"
+                     and e.get("run") == meta.get("run_id")), None)
+        if said is not None:
+            by, account = said.get("by"), account or said.get("account")
+    who = done_by(by, account) if by or account else "not recorded"
+    return "%s, %s" % (who, _when(meta.get("imported_at") or meta.get("started")))
 
 
 def _run_events(meta: Dict[str, Any], plan: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> List[str]:
@@ -459,7 +566,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     signed-in person, where they answered, or Kelvin's AI, a queue or a plan. who: only events whose actor matches
     (a name, agent, human, phone...); kinds: groups (approvals, stops, runs, settings, alarms, lab, people,
     computer) or event types, comma-separated. hidden(event): unshared work the reader may not see, left out and
-    counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
+    counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T, 20 values), unless
     kinds asks for settings alone: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22), and
     asking for approvals, stops, lab, people and settings gave her 118 events, most of them one sweep's steps."""
     from .agent.approval import event_actor
@@ -559,7 +666,8 @@ def _run_by(by: Any, account: Any = None) -> str:
     return actor_text(by, account)
 
 
-def together(events: Sequence[Dict[str, Any]], steps: bool = True) -> List[List[Dict[str, Any]]]:
+def together(events: Sequence[Dict[str, Any]], steps: bool = True,
+             taken: Optional[List[Dict[str, Any]]] = None) -> List[List[Dict[str, Any]]]:
     """The record's events as people read them, one line per decision: a plan's or a script's commands in a row (its
     readings between its steps too) are one group; a person's answer and the card's own record of it are one (the
     card's line, which says who asked and what it allowed), with the queue's start declined or approved by it, and a
@@ -568,7 +676,8 @@ def together(events: Sequence[Dict[str, Any]], steps: bool = True) -> List[List[
     Decline read as three lines, and every 100 mV step of a sweep as its own (Jordan, Alex, 2026-12-23). Every view of
     the record reads it so: Activity, the Lab panel, the lab log, the ELN's day record, recent_events (Hana's ELN and
     Tomás's recent_events still listed each approval twice, 2026-12-23). steps: False keeps each command its own line
-    (recent_events, read for what an instrument was sent), the decisions still one line each."""
+    (recent_events, read for what an instrument was sent), the decisions still one line each. taken: the stops an
+    account took as its own are added to it (the digest lists every other stop: one rule for which stop is whose)."""
     out: List[List[Dict[str, Any]]] = []
     for g in (_steps_together(events) if steps else [[e] for e in events]):
         e = g[0]
@@ -595,7 +704,9 @@ def together(events: Sequence[Dict[str, Any]], steps: bool = True) -> List[List[
                 out.pop()
             if out and len(out[-1]) == 1 and out[-1][0].get("type") == "stop" and \
                     out[-1][0].get("by") == e.get("by") and not out[-1][0].get("declined") and _near(out[-1][0], e):
-                out.pop()   # the stop it made as it began: its own line says it stopped what ran
+                stop = out.pop()   # the stop it made as it began: its own line says it stopped what ran
+                if taken is not None:
+                    taken += stop
         out.append(g)
     return out
 
@@ -634,14 +745,14 @@ def group_line(group: Sequence[Dict[str, Any]], line: Optional[Callable[[Dict[st
     if e.get("type") == "command" and str(e.get("by") or "").startswith(("plan:", "script:", "abort:")):
         return "%s %s: %s%s" % (t, _run_by(e.get("by")), "… " if partial else "", e.get("message", ""))
     if e.get("type") == "ask":
-        from .gate import card_said
+        from .gate import auto_clause, card_said
         title, item = card_said(e.get("request"))
         parts = note_parts(e.get("note"))   # who answered, how, and what they added (a fix first, their reason)
         if parts:
             answer, who, _, rest = parts
             asker = event_actor(e)
-            return "%s %s %s: %s%s%s%s" % (t, who, answer, title, " " + item if item else "",
-                                           " (asked by %s)" % asker if asker != who else "", rest)
+            return "%s %s %s: %s%s%s%s%s" % (t, who, answer, title, " " + item if item else "",
+                                             " (asked by %s)" % asker if asker != who else "", rest, auto_clause(e))
     return line(e)
 
 
@@ -675,21 +786,23 @@ def _number(v: Any) -> bool:
 
 def _steps_line(group: Sequence[Dict[str, Any]], partial: bool = False) -> str:
     """A run's commands in one line: each drive from where it began, by each turn, to where it ended, in how many
-    steps; its readings counted; the reasons once: "magnet.B 0 T → 2 T in 20 steps (plan approval)", "smu.V 0 V → -1
-    V → 1 V in 21 steps; 42 readings (smu.I, lockin.X) (queue approval, toward safe)", "smu.output off → on → off".
+    values; its readings counted; the reasons once: "magnet.B 0 T → 2 T, 20 values (plan approval)", "smu.V 0 V → -1
+    V → 1 V, 21 values; 42 readings (smu.I, lockin.X) (queue approval, toward safe)", "smu.output off → on → off".
     partial: its first steps came before the events read, so each drive is said from "…" and its counts as its
-    latest ("smu.V … 667 mV → 2 V in its latest 200 steps")."""
+    latest ("smu.V … 667 mV → 2 V, its latest 200 values")."""
     sets: Dict[str, List[Tuple[Dict[str, Any], Any]]] = {}
     reads: Dict[str, int] = {}
     reasons: List[str] = []
     other: List[str] = []
     same: List[str] = []
+    held: Dict[str, Any] = {}   # a drive already at a value the run asked for (its first point, often)
     for e in group:
         if e.get("action") == "read":
             reads[str(e.get("target"))] = reads.get(str(e.get("target")), 0) + 1
             continue
         if e.get("action") == "no-change":
             same.append(str(e.get("message") or ""))
+            held.setdefault(str(e.get("target")), e.get("value"))
             continue
         m = _STEP.match(str(e.get("message") or ""))
         if m is None:
@@ -719,8 +832,15 @@ def _steps_line(group: Sequence[Dict[str, Any]], partial: bool = False) -> str:
                 continue
             way.append((v, shown))
         text = "%s %s%s" % (first.group(1), "… " if partial else "", " → ".join(s for _, s in way))
-        parts.append(text + (" in %s%d steps" % ("its latest " if partial else "", len(steps))
-                             if numeric and len(steps) > 1 else ""))
+        # how many values it took: "in 25 steps" of a 25-point sweep read as 25 steps, which is 26 points (W007); a
+        # set to the value just set (a setup's start, then the sweep's first point) is no value of its own, and a
+        # first point it was already at is one
+        values = [e.get("value") for e, _ in steps]
+        key = str(steps[0][0].get("target") or first.group(1))
+        if not partial and key in held and held[key] == steps[0][0].get("before"):
+            values.insert(0, held[key])
+        n = 1 + sum(1 for k in range(1, len(values)) if values[k] != values[k - 1])
+        parts.append(text + (", %s%d values" % ("its latest " if partial else "", n) if numeric and n > 1 else ""))
     parts += other
     if not parts and not reads:
         parts += same

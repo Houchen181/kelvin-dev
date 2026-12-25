@@ -68,7 +68,7 @@ def test_kelvin_help_answers_the_researchers_questions():
     assert not any(f.startswith("[safety.md › Safety › Watches and notifications]") for f in first), first  # garbled
     assert not any("Where a limit comes from" in f or "Writing a card" in f for f in first), first          # replies
     stop = guide.search("what happens when I press Stop: does the magnet hold its field, and what about interlocks")
-    assert stop.startswith("[safety.md › Safety › The rules]") and "stop" in stop.lower()[:300]
+    assert "\n\n[safety.md › Safety › The rules" in stop and "stop" in stop.lower()[:300]
 
 
 def test_where_a_person_approves_is_the_lab_panels_point_whole(monkeypatch):
@@ -77,19 +77,20 @@ def test_where_a_person_approves_is_the_lab_panels_point_whole(monkeypatch):
     lab = "[the portal's map › Where things are in Kelvin's portal › The Lab panel]\n- The **Lab** panel:\n"
     for q in ("where do I approve a request", "where are approval requests shown",
               "where does the person approve a request"):
-        found = guide.search(q)
-        assert found.startswith(lab), (q, found[:120])
-        assert "requests waiting for a person, with **Approve** and **Decline**" in found.split("\n\n")[0]
+        found = guide.search(q)   # 0.3.64: the place first, in the Lab panel's own words, then its pointer line
+        assert found.startswith("In the portal: The Lab panel: requests waiting for a person, with **Approve** and "
+                                "**Decline**"), (q, found[:120])
+        assert "\n\n" + lab.split("\n")[0] + "\n" in found
     assert guide._stem("approval") == guide._stem("approve") == guide._stem("approvals") == "approv"
     assert guide._stem("refusal") == guide._stem("refused") and guide._stem("portal") == "portal" and \
         guide._stem("signal") == "signal"
-    point = guide.search("where do I add a watch").split("\n\n")[0]
-    assert point.startswith(lab) and "\n  - **Watches**, with **Add…**" in point                        # whole
+    assert guide.search("where do I add a watch").startswith("In the portal: The Lab panel: **Watches**, with **Add…**")
+    point = guide.search(lab.split("\n")[0]).split("\n\n")[0]   # its pointer line asked back: the point whole
+    assert point.startswith(lab) and "\n  - **Watches**, with **Add…**" in point
     assert point.endswith("(everyone's: the lab's instrument log).")
-    # a point longer than kelvin_help gives (MAX_PASSAGE) keeps the line that matched, cut between its lines
+    # a point longer than kelvin_help gives (MAX_PASSAGE) keeps the line that matched: 0.3.64, its first line
     monkeypatch.setattr(guide, "MAX_PASSAGE", 700)
-    point = guide.search("where do I add a watch").split("\n\n")[0]
-    assert "\n  - **Watches**, with **Add…**" in point and len(point) < len(lab) + 700 + 10, point
+    assert "**Watches**, with **Add…**" in guide.search("where do I add a watch").split("\n")[0]
 
 
 def test_a_question_about_the_lab_now_is_sent_to_lab_status():
@@ -97,12 +98,12 @@ def test_a_question_about_the_lab_now_is_sent_to_lab_status():
     assert found.startswith("lab_status says how the lab is now")
     assert found.split("\n\n")[1].startswith("[safety.md › Safety › The rules › Auto mode]")   # not Settings → Models
     assert guide.search("are the outputs on?").startswith("lab_status says")
-    assert guide.search("what does auto mode allow").startswith("[safety.md › Safety › The rules › Auto mode]")
-    assert guide.search("how do I turn auto mode on").startswith("[")                  # how it works: the docs alone
-    assert guide.search("Is there a way to set limits?").startswith("[")
+    assert "\n\n[safety.md › Safety › The rules › Auto mode]\n" in guide.search("what does auto mode allow")
+    for how in ("how do I turn auto mode on", "Is there a way to set limits?"):   # how it works: the docs alone
+        assert "lab_status" not in guide.search(how).split("\n\n")[0], how
     for how_to in ("Is there a way to keep the gate on?", "is it possible to leave the laser on",
                    "is it safe to leave the magnet on?", "Is there any way the queue keeps running?"):
-        assert guide.search(how_to).startswith("["), how_to                        # how it works, not how it is
+        assert not guide.search(how_to).startswith("lab_status"), how_to           # how it works, not how it is
     assert guide.search("Is the magnet on right now?").startswith("lab_status says")
     assert guide.search("Is the laser on, and how long has it been on?").startswith("lab_status says")
 
@@ -139,8 +140,8 @@ def test_the_plan_format_has_variables_and_sets_and_says_what_on_abort_does(runt
     example = re.search(r"sweep: (\{delay_ps: \{.*?\}\}), sets: (\{.*?\}) /", text)
     plan = "plan: delay\nsweep: %s\nsets: %s\nmeasure: [lockin.X]\n" % example.groups()
     assert runtime.validate(plan).startswith("ok: delay, 105 points")       # the example runs on a stage in mm
-    found = re.split(r"\n\n(?=\[)", guide.search("how do I sweep the delay stage in ps"))[0]
-    assert "a variable of the plan's own" in found and "delay_ps" in found  # kelvin_help finds it too
+    found = guide.search("how do I sweep the delay stage in ps")   # kelvin_help finds it too: its line first
+    assert found.startswith("A pump-probe delay swept in picoseconds") and "delay_ps" in found.split("\n")[0]
 
 
 # ------------------------------------------------------------------ H-gov: lab_status says who may widen the lab
@@ -208,16 +209,19 @@ def test_the_quick_starts_are_where_people_and_kelvin_help_look(runtime):
     spec = (DOCS.parent / "packaging" / "kelvin.spec").read_text(encoding="utf-8")
     assert all('"%s"' % name in spec for name in guide.DOCS)                   # the app carries what Help reads
     assert [t["title"] for t in guide.topics() if t["where"].startswith("quickstart.md")] == [
-        "A first gate sweep with a lock-in", "Your own Python scripts", "Setting up a lab as its PI",
-        "Your first week as a trainee"]   # 0.3.63: a trainee's (Jordan, Q003)
-    assert len(quick.splitlines()) < 60                                          # short: the other pages have the rest
+        "A first gate sweep with a lock-in", "A first resonator measurement (VNA)", "A scan from the page",
+        "Your own Python scripts",
+        "Setting up a lab as its PI", "Your first week as a trainee"]   # 0.3.63: a trainee's (Jordan, Q003); 0.3.64:
+    #                                                                     a scan without the chat (Jordan, F023)
+    assert len(quick.splitlines()) < 95   # short: the other pages have the rest (0.3.64: a VNA quick start too)
     plan = re.search(r"```yaml\n(.*?)```", quick, re.S).group(1)
     assert runtime.validate(plan).startswith("ok: gate_sweep, 201 points")      # the example is a plan that loads
-    first = lambda q: re.split(r"\n\n(?=\[)", guide.search(q))[0]               # noqa: E731
-    assert first("how do I measure a graphene device with a lock-in and a gate").startswith(
+    # 0.3.64: the passage's pointer, after the line
+    led = lambda q: re.split(r"\n\n(?=\[)", guide.search(q))[1]  # noqa: E731
+    assert led("how do I measure a graphene device with a lock-in and a gate").startswith(
         "[quickstart.md › Quick starts › A first gate sweep with a lock-in]")
     # 0.3.63: the passage on a script queued overnight leads, the quick start among its pointers (Alex, F083)
-    overnight = guide.search("how do I make my script queue-safe overnight")
+    overnight = led("how do I make my script queue-safe overnight")
     assert overnight.startswith("[data.md › Plans, data and reports › The queue] A script item is approved")
     assert "[quickstart.md › Quick starts › Your own Python scripts]" in guide.search(
         "how do I run my own Python scripts, and queue one overnight")
@@ -325,7 +329,7 @@ def test_w5_what_run_or_add_to_sequence_was_refused_for_never_says_none(tmp_path
 const ED = { parts: { setup: [{ key: "smu.output", value: null }], loops: [] }, id: null };
 const api = async () => { throw new Error("not added: setup: output needs on/off, got None"); };
 """ + _scope(code, {"$": "$", "ED": "ED", "api": "api", "busyWhile": "(keys, work) => work()", "edDirty": "() => true",
-                    "peopleText": "(t) => t",
+                    "peopleText": "(t) => t", "refusedAsk": "() => {}",   # Ask <owner> beside a lock's refusal
                     "edSaved": "() => {}", "queueFromState": "() => {}", "renderQueue": "() => {}",
                     "showScan": "() => {}", "pollState": "() => {}"}, ["edRun", "edSay"]) + """
 const out = {};
@@ -363,7 +367,10 @@ console.log(JSON.stringify({ before, after: $("ed-msg").textContent, bad: $("ed-
 @needs_node
 def test_w4_the_hands_on_toast_names_settings_as_the_lab_panel_does(tmp_path):
     """The toast read "Locked. Smu.compliance_I 100 µA → 1 nA (safe state); …": a raw key, capitalised."""
-    code = _between(JS, "  // Kelvin's lines with each instrument.parameter", "  function openUnlock() {")
+    # 0.3.64: the toast is one line, its account a click away (toastAccount, test_r6_words): the account still says
+    # each setting by its label
+    code = _between(JS, "  const WARNS = ", "  // where a toast stands:") + _between(
+        JS, "  // Kelvin's lines with each instrument.parameter", "  function openUnlock() {")
     out = _node(tmp_path, MORE_DOM + """
 const toasts = [];
 const PANEL = { instruments: [{ name: "smu", drives: [{ name: "V", label: "Voltage" }, { name: "compliance_I", label: "Compliance" }],
@@ -371,19 +378,23 @@ const PANEL = { instruments: [{ name: "smu", drives: [{ name: "V", label: "Volta
 const lines = ["smu.compliance_I 100 µA → 1 nA (safe state)", "vna.power -10 dBm → -90 dBm (safe state)",
                "held where they are, nothing on them moves until you unlock: stage"];
 const api = async () => ({ hands_on: { by: "human (portal)" }, lines });
-""" + _scope(code, {"$": "$", "api": "api", "toast": "(t) => toasts.push(t)", "showHands": "() => {}",
-                    "pollState": "() => {}", "PANEL": "PANEL", "S": "{}", "PROT": "{}"}, ["handsOn", "peopleText"]) + """
+""" + _scope(code, {"$": "$", "api": "api", "toast": "(t, f) => { toasts.push(t); if (f) f(); }",
+                    "showHands": "() => {}", "pollState": "() => {}", "PANEL": "PANEL", "S": "{}", "PROT": "{}"},
+             ["handsOn", "peopleText"]) + """
 await k.handsOn();
-console.log(JSON.stringify({ toast: toasts[0], other: k.peopleText("lockin.X and smu.V 1 V → 0 V, 2 s; e.g. 1.5 V") }));
+console.log(JSON.stringify({ toast: toasts[0], details: toasts[1],
+                             other: k.peopleText("lockin.X and smu.V 1 V → 0 V, 2 s; e.g. 1.5 V") }));
 """)
     # each setting by its label, its key beside it once (words.py's rule, 0.3.62: Jordan, F030); 0.3.63: never "until
     # you unlock", as who unlocks is the server's to say (runtime.unlock_said)
-    assert out["toast"] == ("Locked: nothing moves away from safe; smu Compliance (smu.compliance_I) 100 µA → "
-                            "1 nA (safe state); vna Power (vna.power) -10 dBm → -90 dBm (safe state); held where they "
-                            "are, nothing on them moves until you unlock: stage")
+    assert out["toast"] == "Locked: nothing moves away from safe. Details ›"
+    assert out["details"] == ("smu Compliance (smu.compliance_I) 100 µA → 1 nA (safe state)\nvna Power (vna.power) -10 "
+                              "dBm → -90 dBm (safe state)\nheld where they are, nothing on them moves until you unlock: "
+                              "stage")
     assert out["other"] == "lockin.X and smu Voltage (smu.V) 1 V → 0 V, 2 s; e.g. 1.5 V"   # one the panel doesn't show stays
-    # Bring to safe's and Unlock's too, and every other toast of Kelvin's lines (the restart card's, Set them back's)
-    assert JS.count("peopleText(r.lines.join") == JS.count("r.lines.join") >= 3
+    # Bring to safe's and Unlock's too (toastAccount), and every other toast of Kelvin's lines (Set them back's)
+    assert JS.count("peopleText(r.lines.join") == JS.count("r.lines.join") >= 1
+    assert "const all = (lines || []).map((l) => peopleText(String(l)));" in JS and JS.count("toastAccount(") >= 5
 
 
 def test_w7_the_lab_header_counts_drives_away_from_safe_not_active():

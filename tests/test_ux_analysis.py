@@ -381,9 +381,11 @@ def test_an_odmr_dip_is_a_lorentzian_told_by_its_linewidth_and_contrast_not_a_q(
                     [{"key": "counter.contrast", "unit": "", "kind": "scalar"}],
                     {"status": "done", "points": 61, "protocol": "cw"})
     (s,) = a["series"]
-    assert s["kind"] == "dip" and s["fit"]["model"] in ("lorentzian", "double_lorentzian"), s["summary"]
+    # (0.3.64: two lines 4 MHz apart and wider than that are one flat-bottomed dip: no line's centre or width)
+    flat = s["fit"] is None and "flat-bottomed" in s["summary"]
+    assert s["kind"] == "dip" and (flat or s["fit"]["model"] in ("lorentzian", "double_lorentzian")), s["summary"]
     assert "Q" not in s["summary"] and not any(r["name"].startswith("Q") for r in s["results"]), s["summary"]
-    if s["fit"]["model"] == "lorentzian":
+    if not flat and s["fit"]["model"] == "lorentzian":
         share = next(r for r in s["results"] if r["name"] == "contrast")
         assert share["unit"] == "%" and share["num"] == pytest.approx(10, abs=2.5)
         assert "contrast" in s["summary"]

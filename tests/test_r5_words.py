@@ -105,7 +105,8 @@ EVERYDAY = [
     ("how do I email a report to my PI?", "hub.md › The Kelvin hub › Accounts and labs › Email"),
     ("how do I push my data to the hub?", "hub.md"),
     ("how do I edit a plan in the scan editor?", None),
-    ("who changed the lab config yesterday?", "safety.md › Safety › The rules › The lab config's history"),
+    ("who changed the lab config yesterday?", ("safety.md › Safety › The rules › The lab config's history",
+                                                "governance.md › For the PI: who may do what › Reading the record")),
 ]
 WHO_MAY = GOVERNED + ("the portal's map › Where things are in Kelvin's portal › The lab's owner and roles",
                       "portal.md › Using Kelvin › Signing in › Lab roles", "safety.md › Safety › Watches and notif")
@@ -124,8 +125,8 @@ def test_an_everyday_question_in_peoples_words_is_not_read_as_who_may(question, 
     for people in (False, True):
         got = guide.answer(question, 4, VIRTUAL, people=people)["where"]
         assert not got.startswith(WHO_MAY), (people, got)
-        if where:
-            assert got.startswith(where), (people, got)
+        if where:   # 0.3.64: the PI's page has the record too
+            assert got.startswith(where if isinstance(where, str) else tuple(where)), (people, got)
 
 
 def test_peoples_words_are_the_documentations_in_a_question_about_that():
@@ -207,7 +208,7 @@ def test_a_long_passage_comes_with_its_line_that_answers():
                        VIRTUAL)
     assert "`graphene`" in got["line"] and "C_g" in got["line"] and "F/m²" in got["line"]
     said = guide.search("what does the graphene model need for the mobility", kit=VIRTUAL)
-    assert (guide.LINE % "") in said and said.startswith("[")                   # a reply still opens with its pointer
+    assert "`graphene`" in said.split("\n")[0] and "\n\n[" in said        # 0.3.64: the line first, then its pointer
     short = guide.answer("what does Bring to safe do", 4, VIRTUAL)
     assert short["line"] == ""                                                  # a short passage is its own line
     js = _between(JS, "  async function helpShow(query, where) {", "  function helpSearch() {")
@@ -220,9 +221,9 @@ def test_the_docs_say_where_the_line_and_unlock_are_as_kelvin_has_them():
     puts the line after the passage (guide._said; only the portal shows it first); the trainee quick start said
     "Unlock in the Lab panel", where the Lab panel only says Locked and the one Unlock… is in the notice row."""
     said = guide.search("what does the graphene model need for the mobility", kit=VIRTUAL)
-    assert said.index("`graphene`") < said.index(guide.LINE % "")             # the passage, then its line
+    assert said.index("`graphene`") < said.index("\n\n[")                     # 0.3.64: its line, then its pointer
     agents = (DOCS / "agents.md").read_text(encoding="utf-8")
-    assert "A long passage is followed by its line that answers the question" in agents
+    assert "It answers with the one line to act on first" in agents
     assert "comes after its line" not in agents
     week = (DOCS / "quickstart.md").read_text(encoding="utf-8").split("## Your first week as a trainee\n", 1)[1]
     assert "**Unlock…**, in the notice row under the top bar, ends it" in week and "in the Lab panel ends it" not in week
@@ -255,7 +256,7 @@ def test_a_question_about_my_sample_now_goes_to_lab_status_and_its_history():
     mounting and protecting it first) and leads with what a trip or an alarm does."""
     said = guide.search("is my sample okay? the gate tripped earlier", instruments=NAMES, kit=VIRTUAL)
     parts = reply(said)
-    assert parts["before"] == [guide.SAMPLE]
+    assert parts["before"][0].startswith(guide.SAMPLE[0])   # 0.3.64: lab_status shows the protection (W008)
     assert parts["ref"].startswith("[safety.md › Safety › In short] After an alarm, a person looks first")
 
 
@@ -278,7 +279,8 @@ JOURNEYS = {
         "that?", ("data.md › Plans, data and reports › The queue",), ["A script item is approved at the queue's start"]),
     "Alex, MCP while the app runs (F083)": (
         "connect Claude Code over MCP while the Kelvin app is already running the lab",
-        ("agents.md › Other AI agents (MCP) › Running the server",), ["won't start while the Kelvin app is running"]),
+        # it attaches to the app now (0.3.64, Aisha F325, Alex Q188)
+        ("agents.md › Other AI agents (MCP) › Running the server",), ["it attaches to the app instead"]),
     "Jordan, unlock (F098, Q010)": ("how do I unlock hands on the sample", (PIN,), ["unlocking **Hands on the sample**"]),
     "Jordan, what a trainee may do (F098, Y003)": (
         "what can a trainee do", (ROLES, "quickstart.md › Quick starts › Your first week as a trainee"), ["trainee"]),
@@ -335,7 +337,8 @@ def test_round_4_help_questions_lead_with_the_passage_that_answers(who):
     said = guide.search(question, instruments=NAMES, kit=VIRTUAL)
     got = guide.answer(question, 4, VIRTUAL)
     assert any(got["where"].startswith(w) for w in wheres), (who, got["where"])
-    assert all(s in said for s in shown), (who, said[:600])
+    whole = guide.search(reply(said)["ref"])   # 0.3.64: a few lines, and the pointer that gives the passage whole
+    assert all(s in said or s in whole for s in shown), (who, said[:600])
     for name in ("LightField", "M Squared", "Spin experiments (NV centers)"):
         assert name not in reply(said)["ref"], (who, name)
 
@@ -488,7 +491,8 @@ const did = [];
 $("model").value = "";
 """ + _scope(code, {"$": "$", "h": "(t, a, ...k) => { const e = document.createElement(t); e.title = a.title; e.append(...k.map(String)); return e; }",
                     "paneShow": "(p) => did.push('pane ' + p)", "openLabSetup": "() => did.push('setup')",
-                    "openHelp": "(q) => did.push('help ' + q)", "sendMessage": "(t) => did.push('send ' + t)"},
+                    "openHelp": "(q) => did.push('help ' + q)", "sendMessage": "(t) => did.push('send ' + t)",
+                    "openEditor": "() => did.push('editor')", "toast": "(t) => did.push('toast ' + t)"},
                 ["renderSuggestions"]) + """
 const out = {};
 k.renderSuggestions();
@@ -504,8 +508,9 @@ for (const b of [...$("suggestions").children]) b.click();
 out.trainee = did.splice(0);
 console.log(JSON.stringify(out));
 """)
-    assert out["none"][0] == "pane labpanel" and out["none"][1] == "setup" and out["none"][3] == "pane runpane"
-    assert out["none"][2].startswith("send Help me plan an experiment")      # a plan needs the model
+    assert out["none"][0] == "pane labpanel" and out["none"][1] == "setup" and out["none"][4] == "pane runpane"
+    # a plan: a new scan to fill in, and one line on what the chat needs (it sent a message nobody answered: round 7)
+    assert out["none"][2] == "editor" and out["none"][3].startswith("toast A new scan to fill in")
     assert out["model"] == ["send What is on, and is anything away from safe?"]
     assert "help Your first week as a trainee" in out["trainee"] and "setup" not in out["trainee"]
 
@@ -571,7 +576,7 @@ const inst = { name: "laser", model: "Virtual CW Laser", state: "safe", enabled:
 console.log(JSON.stringify(k.instHead(inst)));
 """)
     assert out["hl"] == "Detected power" and out["hv"] == "1.455" and out["hu"] == "µW"
-    assert 'hl && hv ? h("span", { class: "hl" }, hl + " ") : null, hv,' in JS
+    assert 'hl && hv ? h("span", { class: "hl" }, hl + " ") : null,' in JS   # drawn, and written in place (headKids)
 
 
 # ================================================================== how a message reads: the matrix of what people read
@@ -774,7 +779,9 @@ def test_a_card_in_the_readers_language_keeps_the_style_a_person_reads(matrix):
         shown = "\n".join([said["title"]] + said["items"])
         assert words.lint(shown, names, card=True) == [], (name, shown)
         assert "project demo" not in shown and "（safe_actions）" not in "\n".join(got["items"]), (name, shown)
-    [line] = [i for i in matrix["card: outside the envelope"][0].split("\n") if "project envelope" in i]
+    # the card's first line names its risk now ("…: outside the project envelope", gate.brief_card): the envelope's own
+    [line] = [i for i in matrix["card: outside the envelope"][0].split("\n")
+              if i.startswith("outside the project envelope")]
     envelope = cardlang.line(line, "zh-Hans")
     assert envelope.startswith("超出项目“demo”") and "so a person approves it" not in envelope, envelope
     for use in ("      parts.title.textContent = approvalTitle(c.title, seen);\n"
@@ -970,7 +977,8 @@ def test_the_experiment_guide_says_who_switches_the_collection_on(tmp_path):
     finally:
         rt.close_instruments(5)
     assert "A person switches it on in the portal: Settings → Instruments → Use the collection" in said
-    assert "kelvin_help has how spin experiments run" in said
+    # since 0.3.64 what kelvin_help has for the very query (test_r6_words): here, the spin experiments' passage
+    assert "Meanwhile kelvin_help has [instruments.md › Instruments › Spin experiments (NV centers)]" in said, said
 
 
 def test_the_card_search_says_who_switches_the_collection_on_too(tmp_path):
@@ -1101,8 +1109,9 @@ console.log(JSON.stringify({
   both: k.rangeStep({ from: "0 V", to: "1 V", points: 5 }), mixed: k.rangeStep({ from: "0 mV", to: "1 V", points: 5 }),
   count: k.rangeCount(0, "1 V", "0.1 V"), countPlain: k.rangeCount(0, 2, 0.1), countMixed: k.rangeCount(0, "1 V", "1 mV") }));
 """)
-    assert out == {"unit": "0.1 V", "plain": 0.1, "both": "0.25 V", "mixed": None, "count": 11, "countPlain": 21,
-                   "countMixed": None}
+    # prefixes of one unit convert as plans.py converts them (round 7, W004: "0 mV" to "1 V" showed no step)
+    assert out == {"unit": "0.1 V", "plain": 0.1, "both": "0.25 V", "mixed": "250 mV", "count": 11, "countPlain": 21,
+                   "countMixed": 1001}
     pick = _between(JS, "  function edPick(key, what, pick, label, opts) {", "  function edPicked(f, how) {")
     assert "|| (what === \"read\" ? null : list.find((q) => q.drive && !q.choices))" in pick
     rt = runtime(tmp_path)

@@ -66,7 +66,10 @@ def _text(item):
 class Kelvin(object):
     """The Kelvin on this computer, for the person signed in to it."""
 
-    def __init__(self, url=None, key=None, home=None, timeout=60.0):
+    def __init__(self, url=None, key=None, home=None, timeout=60.0, agent=""):
+        """agent: an agent asks through it, not the person (kelvin-mcp beside the app: "mcp"): the lab's record
+        says the agent did what it asks, and its cards still wait in the portal for the person signed in there."""
+        self.agent = str(agent or "")
         home = _home(home)
         if url is None:
             url = os.environ.get("KELVIN_URL")
@@ -88,8 +91,10 @@ class Kelvin(object):
 
     def _call(self, method, path, body=None, raw=False):
         data = None if body is None else json.dumps(body).encode("utf-8")
-        request = urllib.request.Request(self.url + path, data=data, method=method,
-                                         headers={"X-Kelvin-Client": self.key, "Content-Type": "application/json"})
+        headers = {"X-Kelvin-Client": self.key, "Content-Type": "application/json"}
+        if self.agent:
+            headers["X-Kelvin-Agent"] = self.agent
+        request = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as r:
                 status, payload = r.status, r.read()
@@ -104,8 +109,9 @@ class Kelvin(object):
             answer = json.loads(payload.decode("utf-8") or "{}")
         except ValueError:
             answer = {"error": payload.decode("utf-8", "replace")[:300]}
-        if status >= 400:
-            raise KelvinError(str(answer.get("error") or answer) if isinstance(answer, dict) else str(answer), status)
+        if status >= 400:   # (a lookup that failed says why in its text)
+            raise KelvinError(str(answer.get("error") or answer.get("text") or answer) if isinstance(answer, dict)
+                              else str(answer), status)
         return status, answer
 
     def _settled(self, status, answer, timeout=None, every=1.0):
@@ -228,6 +234,16 @@ class Kelvin(object):
         answer's text. One that changes the lab isn't here: run, add and start are."""
         answer = self._call("POST", "/api/tools/%s" % name, {"args": args})[1]
         return answer.get("text", "")
+
+    def call_tool(self, name, args=None):
+        """One of the lookups' whole answer, {ok, text, images: [base64 PNG]}: one that failed has ok false and its
+        own words, as an MCP tool's error (kelvin-mcp beside the app)."""
+        try:
+            return self._call("POST", "/api/tools/%s" % name, {"args": dict(args or {})})[1]
+        except KelvinError as e:
+            if e.status == 400:
+                return {"ok": False, "text": str(e), "images": []}
+            raise
 
     def pictures(self, name, **args):
         """As tool, for one that draws (look_at, plot_runs): its pictures, as PNG bytes."""

@@ -50,8 +50,11 @@ SCHEMA_TEXT = """runs: one row per finished run. run_id, plan (its name), status
   like with like: datetime(started) >= datetime('now', 'localtime', '-1 hour'), or started >= date('now',
   'localtime') for whole days; never a bare 'now', which is UTC), duration_s, points, planned_points,
   project and project_name, device and device_name (the sample), lab, simulated (1 for a lab of simulated instruments),
-  operator, user, swept and measured (comma-separated column keys), assessment (the run's result in words: the
-  automatic analysis' verdict, after the fit a person kept or accepted where one heads the run, as its reports say it),
+  operator (what started it, as the record keeps it: agent is Kelvin's AI, human (...) a person, import an imported
+  run, whose operator is not recorded; run_provenance names the people), user (who was signed in), swept and measured
+  (comma-separated column keys), assessment (the run's result in words: the automatic analysis' verdict, after the
+  fit a person kept or accepted where one heads the run, or after the words of an accept that stands, as its reports
+  say it),
   reason (why it stopped early), card (the run's card as JSON: json_extract(card, '$.held') and so on), marks
   (whose work it is, as JSON: the chat that started it, and incognito, unshared, rules, confidential), uuid (the
   run's own id, kept in its file wherever the file goes), sha256 (run.h5's seal: its SHA-256 as it was kept; empty for
@@ -81,7 +84,8 @@ MARKS = ("chat", "incognito", "unshared", "unpublished", "confidential", "rules"
 # under them too, held at a ramp's legs' rate (held): runs kept before still said "lockin.X: height ... kΩ" and
 # "magnet.rate 0.2 T/min" for a 0.5 T/min ramp in query_runs, and a query of R_xx missed results indexed under
 # lockin.X (review of 0.3.63)
-CARDS = 1
+CARDS = 2   # 2: a theory curve's card says theory, its values computed, never measured (Elena, W070); and held
+#   by the one conditions rule, a heater-off set point not held (W048)
 _lock = threading.Lock()
 
 
@@ -110,18 +114,19 @@ def _num(v: Any) -> Optional[float]:
 
 def _told(folder: Path, rec: Any, analysis: Dict[str, Any]) -> Optional[str]:
     """A run's assessment as the catalog keeps it: its automatic analysis' verdict, and where a fit a person kept or
-    accepted heads the run, its reports' Result (RunResult.told), so find_runs says what the reports say. Worked out
-    only for a run with an accept or a later analysis (derived.h5): every other run's is its analysis' own."""
+    accepted heads the run, or an accept stands (RunResult.retold), its reports' Result (RunResult.told), so find_runs
+    says what the reports say. Worked out only for a run with an accept or a later analysis (derived.h5): every other
+    run's is its analysis' own."""
     said = analysis.get("assessment")
     accepted = any(isinstance(s, dict) and isinstance(s.get("accepted"), dict) for s in analysis.get("series") or [])
     if not accepted and not (Path(folder) / rundata.DERIVED).exists():
         return said
     try:
-        from .reports.result import AUTO, of_run
+        from .reports.result import of_run
         res = of_run(folder, None, rec, analysis)
     except Exception:   # a run whose result can't be worked out now: its analysis' own words
         return said
-    return res.told if res.headline is not None and res.headline.source != AUTO else said
+    return res.told if res.retold else said
 
 
 def _time(text: str, end: bool) -> str:
@@ -156,11 +161,14 @@ def _damaged(e: BaseException) -> bool:
 
 
 class Catalog:
-    def __init__(self, path: Path, held: Optional[Callable[[Dict[str, Any], str], Dict[str, Any]]] = None):
+    def __init__(self, path: Path, held: Optional[Callable[[Dict[str, Any], str], Dict[str, Any]]] = None,
+                 conditions: Optional[Callable[[Dict[str, Any], Path, Any], Dict[str, Any]]] = None):
         """held(held, plan text): a run's held conditions as it ran, by the lab's cards (engine.held_as_ran, which
-        the runtime gives): the catalog has no lab of its own."""
+        the runtime gives): the catalog has no lab of its own. conditions(card, folder, record): its card's held by
+        the one rule (reports/conditions.card_held): query_runs listed a heater-off set point as held (W048)."""
         self.path = Path(path)
         self.held = held
+        self.conditions = conditions
         self.synced = 0.0     # time.monotonic() of the last sync
         self._runs: Any = None   # the run folders it was last brought up to date with (sync), to build it again
 
@@ -311,6 +319,13 @@ class Catalog:
                 card["held"] = self.held(card["held"], rec.plan_text)
             except Exception:   # as the run kept it
                 pass
+        if self.conditions is not None and card.get("held"):
+            try:
+                card = self.conditions(card, folder, rec)
+            except Exception:   # as the run kept it
+                pass
+        from .theory import on_card
+        card = on_card(card, meta)   # a theory curve's: 'theory: computed, not measured' (Elena, W070)
         info = rundata.column_info(rec.columns)
         swept = [a["key"] for a in rec.columns.get("axes") or []]
         measured = [m["key"] for m in rec.columns.get("measures") or []]

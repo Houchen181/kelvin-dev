@@ -121,7 +121,7 @@ def test_a_heat_maps_unit_converts_its_values_and_the_caption_says_its_labels_un
     assert plotting._heat_labels(np, drawn[-1].panels[0].heat)[2] == "nV" and "lockin.X (nV)" in text
     _, text = datatools.plot_runs(rt, heat_map={"run": run, "x": "magnet.B_actual", "y": "smu.V", "z": "lockin.X"})
     assert "lockin.X (µV) as color" in text and "(V) as color" not in text, text
-    with pytest.raises(datatools.ToolError, match="lockin.X: V can't be shown in K"):
+    with pytest.raises(datatools.ToolError, match="lockin.X is in V, which can't be shown in K"):
         datatools.plot_runs(rt, heat_map={"run": run, "x": "magnet.B_actual", "y": "smu.V", "z": "lockin.X",
                                           "unit": "K"})
 
@@ -290,7 +290,8 @@ def test_a_form_linear_in_db_keeps_its_parameters_db(rt):
     datatools.fit_run(rt, run, "c + A/(1 + ((x - x0)/w)**2)", y="vna.S21", row=0, name="own_lor",
                       start={"c": -15, "A": -25, "x0": 4e9, "w": 2e5})
     (table,) = [t for t in rt._collector().run(run, []).results if t.title.startswith("Kept fit")]
-    shown = dict((r[0], r[1]) for r in table.rows)
+    # by its parameter: a lead the run's recipe names reads "resonance frequency (x0)" (Reports III)
+    shown = dict((re.sub(r"^.* \((\w+)\)$", r"\1", r[0]), r[1]) for r in table.rows)
     assert shown["c"].endswith(" dB") and shown["A"].endswith(" dB") and shown["x0"].endswith("Hz"), table.rows
 
 

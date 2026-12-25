@@ -344,7 +344,8 @@ def test_the_tool_asks_a_person_every_time_and_never_itself(tmp_path, monkeypatc
     request = rt.approver.requests[0]
     assert request.title == "Send your card acme/sm-2000 (ACME SM-2000 source-measure unit) to Kelvin's public " \
                             "instrument collection?"
-    items = "\n".join(request.items)
+    items = "\n".join(request.items + request.details)   # the whole card: shown and its details (gate.brief_card)
+    assert "a public issue in github.com/%s" % contribute.REPO in "\n".join(request.items)   # shown
     assert "a public issue in github.com/%s" % contribute.REPO in items and "your own GitHub account" in items
     assert "Maker: ACME Instruments" in items and "Kind: source-meter" in items and "Credit: left empty" in items
     assert "The card, as it goes:\ncard: 1\nid: acme/sm-2000" in items.replace("# Drafted by Kelvin on 2026-11-14 "

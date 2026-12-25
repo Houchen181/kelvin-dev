@@ -139,7 +139,8 @@ def test_a_card_says_what_heating_the_sample_sets_off_and_auto_mode_leaves_it_to
     card = approver.requests[-1].items
     assert "at 25 K, laser.power's guard (|tc.T_sample| ≤ 20 K) fails while laser.power is 5 mW" in card
     assert "at 25 K, the lab watch on tc.T_sample (above 20 K) sets laser.emission off" in card
-    assert card[-1] == "Auto mode does not cover this: it sets off what is listed above"
+    assert "Auto mode does not cover this: it sets off a guard or watch this card lists" in card   # wherever it
+    # stands: the card shows its riskiest line first (gate.brief_card)
     assert cardlang.card(approver.requests[-1].title, card, None, "zh-Hans")["english"] == 0   # read in Chinese too
 
 
@@ -289,7 +290,8 @@ def test_hands_on_the_sample_holds_the_motion_stage(tmp_path):
     rt = runtime(tmp_path, [])
     rt.hands_on("human (portal)")
     r = rt.gate.set("stage", "position", 30)
-    assert r.action == "refused" and "nothing on stage moves until anyone unlocks it in the Lab panel" in r.message
+    assert r.action == "refused" and "nothing on stage moves until anyone unlocks it with Unlock… under the portal's top bar" \
+        in r.message
     assert rt.gate.raw("stage", "MOVE:ABSolute 30").action == "refused"
     assert rt.gate.raw("stage", "*RST").action == "refused"
     assert rt.gate.get("stage", "position_actual").ok                            # reading still works
@@ -304,7 +306,8 @@ def test_a_card_shows_a_guards_reading_now_and_a_drive_whose_output_is_off(lab, 
     its output off, which the card and the result never said."""
     gate, approver = make_gate([True])
     r = gate.set("smu", "V", 2)
-    assert approver.requests[-1].items[0].endswith("; smu.output is off, so smu.V won't reach the sample")
+    assert approver.requests[-1].items[0].startswith("smu.V 0 V → 2 V: smu.output is off, so smu.V won't reach the "
+                                                     "sample; ")   # its risk on the first line (gate.brief_card)
     assert r.message.endswith("; smu.output is off, so smu.V won't reach the sample")
     hold_temperature(lab, 25.0)
     r = gate.set("laser", "power", 5)                                            # it would trip at its first step
@@ -349,7 +352,7 @@ def test_undo_takes_back_only_this_chats_own_direct_changes(tmp_path):
     card = rt.gate.approver.requests[-1]
     assert card.title == "Undo: Approve drive change on tc?"
     assert any(i.startswith("Undo of this chat's change at ") and "tc.heater_range low → off" in i for i in card.items)
-    assert "it undoes an earlier change, which a person approves" in card.items[-1]
+    assert any("it undoes an earlier change, which a person approves" in i for i in card.items), card.items
     assert cardlang.card(card.title, card.items, None, "zh-Hans")["english"] == 0
     rt.gate.auto = False
     rt.gate.approver.answers += [True]

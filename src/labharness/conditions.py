@@ -58,6 +58,60 @@ def parse_condition(text: Any) -> Condition:
     return Condition(instr, param, op, _literal(raw), str(text).strip())
 
 
+_SIZE = re.compile(r"^\s*abs\(\s*([A-Za-z_][\w-]*)\.([A-Za-z_]\w*)\s*(?:([-+])\s*([^()]+?))?\s*\)\s*(<=|>=|<|>)\s*(.+?)\s*$",
+                   re.I)
+_RANGE = re.compile(r"^\s*([^<>=]+?)\s*(<=|<)\s*([A-Za-z_][\w-]*)\.([A-Za-z_]\w*)\s*(<=|<)\s*(.+?)\s*$")
+
+
+@dataclass
+class Precondition(Condition):
+    """A plan's precondition, read as until: and while: read a reading, with what they take beside a comparison:
+    its size (abs(smu.I) < 1e-9), its distance from a value (abs(tc.T_sample - 4) < 0.1) and a range
+    (3.9 < tc.T_sample < 4.1). Tomas (F075/Q053): "abs(tc.T_sample - 4) < 0.1" was refused as a precondition while the
+    docs showed until: "abs(smu.I) > 1e-6". check() as a Condition's: (holds, the reading)."""
+    absolute: bool = False
+    center: Optional[float] = None               # abs(key - center)
+    low: Optional[Tuple[str, float]] = None      # a range's lower end: (its op, its value), read "value op key"
+
+    def check(self, read: Callable[[str, str], Any]) -> Tuple[bool, Any]:
+        actual = read(self.instr, self.param)
+        if not (self.absolute or self.low is not None):
+            return Condition.check(self, lambda i, p: actual)
+        if isinstance(actual, bool) or not isinstance(actual, (int, float)) or not math.isfinite(actual):
+            return False, actual   # a size or a range of what isn't a number never holds: it fails closed
+        x = abs(actual - (self.center or 0.0)) if self.absolute else actual
+        held = bool(_OPS[self.op](x, self.value))
+        if self.low is not None:
+            held = held and bool(_OPS[self.low[0]](self.low[1], actual))
+        return held, actual
+
+
+def parse_precondition(text: Any) -> Condition:
+    """A plan's precondition: what parse_condition reads, and a reading's size, its distance from a value, or a
+    range of it (Precondition). ValueError says how to write one."""
+    raw = " ".join(str(text if text is not None else "").split())
+    m = _SIZE.match(raw)
+    try:
+        if m:
+            instr, param, sign, by, op, value = m.groups()
+            center = None if by is None else float(by) * (-1.0 if sign == "+" else 1.0)
+            return Precondition(instr, param, op, float(value), raw, absolute=True, center=center)
+        m = _RANGE.match(raw)
+        if m:
+            low, low_op, instr, param, op, high = m.groups()
+            return Precondition(instr, param, op, float(high), raw, low=(low_op, float(low)))
+    except ValueError:
+        pass   # a value that isn't a number: said below
+    if raw.lower().startswith("abs(") or _RANGE.match(raw):
+        raise ValueError("cannot parse condition %r (write e.g. 'tc.T_sample < 10', 'abs(smu.I) < 1e-9', "
+                         "'abs(tc.T_sample - 4) < 0.1' or '3.9 < tc.T_sample < 4.1', with numbers)" % text)
+    try:
+        return parse_condition(raw)
+    except ValueError:
+        raise ValueError("cannot parse condition %r (write e.g. 'tc.T_sample < 10', 'abs(smu.I) < 1e-9', "
+                         "'abs(tc.T_sample - 4) < 0.1' or '3.9 < tc.T_sample < 4.1')" % text) from None
+
+
 def typed(c: Any, spec: Any) -> None:
     """A condition's value (c: a Condition, or a rule's Term) as its reading gives it, once the lab is known (spec:
     the reading's ParamSpec): a switch's or a mode's word, compared with == or !=, becomes what the reading reads.

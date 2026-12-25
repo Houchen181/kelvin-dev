@@ -31,7 +31,10 @@ approved (_guard): a socket's own connection or datagram (_socket, sendto) and a
 to Kelvin first, and a lab instrument's is refused, as pyvisa's open_bare_resource and visalib.open of one are. A
 rehearsal, a kept experiment's real run and a run auto mode approved are fenced (_fence: no programs, native code, COM,
 registry changes, USB, network or device files; writing only in the run's folder, and for auto mode its kelvin_
-folder); what the fence refuses in a run auto mode approved ends the run (KELVIN_FENCE=auto).
+folder); what the fence refuses in a run auto mode approved ends the run (KELVIN_FENCE=auto). So does a run a person
+approved on a card that said its rehearsal's fence refused something: fenced as that rehearsal was (KELVIN_FENCE=yes,
+writing where its real run may). In a run a person approved unfenced, the guard tells Kelvin of each program it
+starts, native library it loads and file it writes outside its folders, for the run's record (_note).
 
 KELVIN_IPC (host:port) and KELVIN_IPC_TOKEN say where Kelvin listens. A Python the script starts loads this file too,
 through sitecustomize.py next to it on PYTHONPATH. Standard library only, Python 3.6 or later.
@@ -112,7 +115,9 @@ class _Link(object):
         reader = threading.Thread(target=self._read, name="kelvin-link")
         reader.daemon = True
         reader.start()
-        hello = self.request("hello", token=self.token, pid=os.getpid(), python=sys.version.split()[0])
+        # its command line too: a card a child process raises names it (Alex, Q179)
+        argv = [str(a)[:200] for a in (getattr(sys, "orig_argv", None) or sys.argv or [])[:12]]
+        hello = self.request("hello", token=self.token, pid=os.getpid(), python=sys.version.split()[0], argv=argv)
         self.opaque = tuple(hello.get("opaque") or ())
 
     def reborn(self):
@@ -259,6 +264,14 @@ class _Link(object):
         program: a program that won't load the stand-in, its command line, and why): Kelvin says, KelvinRefused when it
         may not (a lab instrument's, which also ends the run)."""
         return self.request("past", address=address, how=how, why=why)
+
+    def note(self, how, what):
+        """What a run a person approved unfenced did past the gate, for its record (how: program, native, wrote):
+        Kelvin keeps it and answers at once; nothing is asked, nothing is refused."""
+        try:
+            self.request("noted", how=how, what=what)
+        except KelvinRefused:   # the run is stopping: its record has what came before
+            pass
 
     def library(self, module):
         """May the script import this maker's library? Kelvin says once: yes with the run, unless it stops."""
@@ -1037,12 +1050,20 @@ def install():
         _fence(run_dir, sandbox, link, pairing, words=AUTO_WORDS, auto=True, record=record, ipc=address,
                writable=[w for w in os.environ.get("KELVIN_FENCE_WRITES", "").split(os.pathsep) if w],
                ours=[guard] if guard is not None else [])
+    elif fence == "yes":   # a person's yes to a card that said its rehearsal's fence refused something: fenced as the
+        guard = _guard(link, pairing, address)   # rehearsal was, writing where its real run may ("*": anywhere), and
+        sys.meta_path.insert(0, _Finder(_refused_imports(sandbox, link), YES_WORDS))   # what the fence refuses ends it
+        _no_overlapped(pairing)
+        writes = os.environ.get("KELVIN_FENCE_WRITES", "")
+        _fence(run_dir, sandbox, link, pairing, words=YES_WORDS, auto=True, record=record, ipc=address,
+               writable=["*"] if writes == "*" else [w for w in writes.split(os.pathsep) if w],
+               ours=[guard] if guard is not None else [])
     elif fence:   # one of the lab's kept experiments, in its real run: kelvin.lab only
         sys.meta_path.insert(0, _Finder(_refused_imports(sandbox, link), KEPT_WORDS))
         _no_overlapped(pairing)
         _fence(run_dir, sandbox, link, pairing, record=record, ipc=address)
-    else:         # a run a person approved: a lab instrument only through the stand-ins (a raw socket, a device file)
-        _guard(link, pairing, address)
+    else:         # a run a person approved: a lab instrument only through the stand-ins (a raw socket, a device file),
+        _guard(link, pairing, address, note=True)   # and what else it does past the gate said in its record
     _install_api()
     return link
 
@@ -1351,6 +1372,8 @@ _REFUSED = []   # what the fence refused, said to Kelvin as the script ends (als
 _RESTRICTED = []   # Windows' low integrity for a run auto mode approved: why it couldn't be, said as the script ends
 AUTO_WORDS = "auto mode's fence (a run auto mode approved reaches the lab only through Kelvin's stand-ins)"
 KEPT_WORDS = "one of the lab's experiments reaches the lab only through kelvin.lab"
+YES_WORDS = ("its fence, which its card kept on (its rehearsal's fence refused this too): it reaches the lab only "
+             "through Kelvin's stand-ins")
 
 
 class KelvinFenced(ImportError):
@@ -1612,8 +1635,10 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
             head, rest = (p[:2], p[2:]) if p[1:2] == ":" else ("", p)
             p = head + "\\".join(part.split(":")[0] for part in rest.split("\\"))   # x.py::$DATA is x.py
         return p.rstrip("\\/") if len(p) > 3 else p
-    roots = list(sandbox._roots([folder] + [w for w in writable if w], full, fold))
-    own = list(sandbox._roots([w for w in writable if w], full, fold))
+    anywhere = "*" in writable   # a person's yes kept the fence on a lab script, which writes where it always did
+    writable = [w for w in writable if w and w != "*"]
+    roots = list(sandbox._roots([folder] + writable, full, fold))
+    own = list(sandbox._roots(writable, full, fold))
     kept = tuple(folded(os.path.join(folder, n)) for n in (os.listdir(folder) if record is None else record))
     python = tuple(folded(d) for d in _python_dirs())
     null = fold(full(os.devnull))
@@ -1639,7 +1664,7 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
              _inside=inside, _roots=roots, _own=own, _kept=kept, _python=python, _code=_CODE, _reads=_REGISTRY_READS,
              _auto=auto, _telling=telling, _sep=sep, _link=link, _pairing=pairing, _isdir=os.path.isdir,
              _real=real, _sockets=_FENCE_SOCKETS, _kelvin=kelvin, _Fenced=KelvinFenced, _tuple=tuple, _mine=mine,
-             _getattr=getattr, _sqlite=sandbox.sqlite_file):
+             _getattr=getattr, _sqlite=sandbox.sqlite_file, _anywhere=anywhere):
         def refuse(what, imported=""):
             if _len(_refused) < 20:
                 _refused.append(what)
@@ -1696,10 +1721,10 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
                 if _sw(p, "\\\\.\\") or _sw(p, "\\\\?\\") or _sw(p, "//./") or _sw(p, "/dev/") or p == "/dev":
                     refuse("the device %s" % path)
                 if not writing:
-                    if event == "open" and mode is None and not _inside(p, _roots) and _isdir(p):
+                    if event == "open" and mode is None and not _anywhere and not _inside(p, _roots) and _isdir(p):
                         refuse("opening the folder %s, outside its own folders" % path)   # a dir_fd past them
                     continue
-                if not _inside(p, _roots) or (_real is not None and not _inside(_real(p), _roots)):
+                if not _anywhere and (not _inside(p, _roots) or (_real is not None and not _inside(_real(p), _roots))):
                     refuse("writing %s, outside its own folders" % path)
                 if _inside(p, _kept):
                     refuse("writing %s, Kelvin's own record of the run" % path)
@@ -1715,7 +1740,7 @@ def _fence(folder, sandbox, link, pairing, words=KEPT_WORDS, writable=(), auto=F
                 p = path_of(args[0]) if args else ""
             except (OSError, ValueError, TypeError):
                 p = ""
-            if not p or not _inside(p, _roots):
+            if not p or not (_anywhere or _inside(p, _roots)):
                 refuse("os.chdir to %s, outside its own folders" % (args[0] if args else "?"))
             return
         if event == "os.add_dll_directory":   # a package of its Python's adds its own DLL folder (delvewheel)
@@ -1898,7 +1923,7 @@ def _bare_python(program, argv):
     return None
 
 
-def _guard(link, pairing, ipc=None):
+def _guard(link, pairing, ipc=None, note=False):
     """Every run (a run a person approved; a fenced one too, first): a way to a lab instrument past the stand-ins that
     the script's own process takes is put to Kelvin first (an audit hook, PEP 578; op past): a socket's own connection
     or datagram (the stand-in patches socket.socket's methods; _socket's own, sendto and sendmsg went past them: a
@@ -1908,7 +1933,9 @@ def _guard(link, pairing, ipc=None):
     the script made that; a Python that won't load it (_bare_python), or a program whose environment was read before
     it could be put there (os.spawnve, os.execve), is put to Kelvin (op past, how: program), who asks a person. Its
     state is its own (a closure): a script can't switch it off by a module's name (the review: kelvin_shim._GUARD.on =
-    True did)."""
+    True did). note: a run a person approved unfenced, whose record says each program it starts, native library it
+    loads and file it writes outside its own folders (the script's, its run's, the temporary one), each once (Alex
+    F245/F253: cmd.exe, kernel32 and a file beside the lab's went unrecorded, and its summary said "no problems")."""
     if not hasattr(sys, "addaudithook"):
         return
     said = {}
@@ -1917,6 +1944,56 @@ def _guard(link, pairing, ipc=None):
     kelvin = (host, int(port)) if port.isdigit() else None
     write_flags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC | getattr(os, "O_TEMPORARY", 0)
     ours, here = dict(_OURS), _HERE
+    noted = {}   # what was told already: (how, what) -> None
+    if note:   # (not the temporary folder: Alex's probe wrote past its folders into a folder under it)
+        mine = [os.path.dirname(os.path.abspath(os.environ.get("KELVIN_SCRIPT") or os.getcwd())),
+                os.environ.get("KELVIN_RUN_DIR") or "", os.devnull] + _python_dirs()
+        mine = tuple(os.path.normcase(os.path.abspath(d)) for d in mine if d)
+    else:
+        mine = ()
+    try:   # Python's own ctypes package, found without importing it
+        import importlib.util
+        spec = importlib.util.find_spec("ctypes")
+        ctypes_dir = os.path.normcase(os.path.dirname(os.path.abspath(spec.origin))) if spec and spec.origin else None
+    except Exception:
+        ctypes_dir = None
+
+    def by_ctypes(_getframe=sys._getframe, _norm=os.path.normcase, _dir=os.path.dirname, _abs=os.path.abspath,
+                  _ctypes=ctypes_dir):
+        """Is a native library loaded by Python's ctypes package itself as it is imported (windll.kernel32 on
+        Windows), not by anything the script asked for? Importing numpy was recorded as loading kernel32 past the gate
+        (a review of w64's records). Only the module being imported when it loads counts, and only if it is ctypes'
+        own file: a script in a folder named ctypes loaded winmm unrecorded (a review of 0.3.64)."""
+        if _ctypes is None:
+            return False
+        f = _getframe(1)
+        while f is not None:
+            if f.f_code.co_name == "<module>":
+                return _norm(_dir(_abs(f.f_code.co_filename))) == _ctypes
+            f = f.f_back
+        return False
+
+    def tell(how, what, _link=link, _noted=noted, _busy=busy):
+        key = (how, what)
+        if key in _noted or len(_noted) >= 50:
+            return
+        _noted[key] = None
+        _busy.on = True
+        try:
+            _link.note(how, what)
+        finally:
+            _busy.on = False
+
+    def outside(path, _mine=mine, _sep=os.sep):
+        try:
+            full = os.path.abspath(os.fsdecode(os.fspath(path)))
+        except (TypeError, ValueError):
+            return None
+        p = os.path.normcase(full)
+        for d in _mine:
+            if p == d or p.startswith(d.rstrip("\\/") + _sep):
+                return None
+        return full
 
     def check(where, how, why="", _link=link, _said=said, _busy=busy):
         key = (where, how)
@@ -1935,8 +2012,13 @@ def _guard(link, pairing, ipc=None):
     def hook(event, args, _busy=busy, _check=check, _address=_socket_address, _device=_device, _pairing=pairing,
              _kelvin=kelvin, _flags=write_flags, _isinstance=isinstance, _len=len, _int=int, _str=str,
              _tuple=tuple, _any=any, _getattr=getattr, _starts=_STARTS, _argv=_argv, _carry=_carry,
-             _bare_python=_bare_python, _environ=os.environ, _ours=ours, _here=here, _OWN_ENV=_OWN_ENV):
+             _bare_python=_bare_python, _environ=os.environ, _ours=ours, _here=here, _OWN_ENV=_OWN_ENV,
+             _note=note, _tell=tell, _outside=outside, _by_ctypes=by_ctypes):
         if _getattr(_busy, "on", False):
+            return
+        if _note and event == "ctypes.dlopen":   # native code, by its library's name
+            if not _by_ctypes():
+                _tell("native", _str(args[0]) if args and args[0] is not None else "the process itself")
             return
         if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
             address = args[1] if _len(args) > 1 else None
@@ -1955,11 +2037,17 @@ def _guard(link, pairing, ipc=None):
             device = _device(args[0], writing)
             if device:
                 _check(device, "device")
+            elif _note and writing:
+                where = _outside(args[0])
+                if where:
+                    _tell("wrote", where)
         elif event in _starts:
             at = _starts[event]
             env = args[at] if at is not None and _len(args) > at else None
             program, argv = _argv(event, args)
             line = " ".join(argv)[:300] or program or event
+            if _note:
+                _tell("program", line)
             if env is None:   # the script's own: the stand-in put back, should the script have changed it there
                 _carry(_environ, _ours, _here)
             elif _getattr(env, "items", None) is None:

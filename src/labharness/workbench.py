@@ -305,7 +305,7 @@ def _curves(rt: Any, spec: Dict[str, Any], notes: List[str], most: int = MAX_CUR
             label = p.label if p.row is None else "row %d" % p.row   # a trace's point by its row, as the pane picks it
             out.append({"run": src.run_id, "label": src.run_id + (" · " + label if label else ""), "group": label,
                         "by": picked.group, "row": p.row, "x": p.x, "y": p.y, "xu": picked.xu, "yu": picked.yu,
-                        "xn": picked.xn, "yn": picked.yn})
+                        "xn": picked.xn, "yn": picked.yn, "kind": datatools._run_type(src)})
     if total > len(out):
         notes.append("%d curves; the first %d are drawn" % (total, len(out)))
     return out, total
@@ -346,7 +346,7 @@ def _model(f: Dict[str, Any]) -> Tuple[Any, str]:
 
 
 def _fitted(np: Any, x: Any, y: Any, xu: Optional[str], yu: Optional[str], f: Dict[str, Any],
-            deadline: Optional[float] = None) -> Tuple[Any, Dict[str, Any], List[str], bool]:
+            deadline: Optional[float] = None, kind: str = "") -> Tuple[Any, Dict[str, Any], List[str], bool]:
     """The fit asked for on these points, in its window: (the model, the result, notes, whether a resonance in dB
     was fitted on linear power, as fit_run fits it)."""
     for k in ("start", "fix"):
@@ -362,23 +362,23 @@ def _fitted(np: Any, x: Any, y: Any, xu: Optional[str], yu: Optional[str], f: Di
         notes.append("fitted on linear power, 10^(dB/10): its widths are linewidths")
     try:
         # a unit that can't be told goes as None: the model's own is never taken for it (fit_run alike)
+        said = str(f.get("model") or "").strip().lower()   # ramsey: its numbers are a detuning and T2*, no π time
         result = fitting.fit(m, x, y, None, f.get("start") or None, f.get("fix") or None, None, None, xu, yu,
-                             deadline=min(time.monotonic() + FIT_S, deadline or math.inf), power=db)
+                             deadline=min(time.monotonic() + FIT_S, deadline or math.inf), power=db,
+                             kind=said if said in ("rabi", "ramsey") else kind)   # else the run's type (W018)
     except (fitting.FitError, ValueError, TypeError, ArithmeticError) as e:   # ExprError is a ValueError
         raise AnalysisError(str(e) or e.__class__.__name__)
-    if not key:   # the person's own model: its parameters' units, where its form fixes them
-        found = units.model_units(m.formula, m.params, xu, yu)
-        for p in result["params"]:
-            p["unit"] = p["unit"] or found.get(p["name"], "")
+    # (the person's own model's units are fitting.fit's, from its whole form: filled in again here from x's alone,
+    # an Ea in a model whose kB is written short took °C, Ngozi's W050)
     return m, result, notes, db
 
 
 def _fit(np: Any, x: Any, y: Any, xu: Optional[str], yu: Optional[str], what: str, f: Dict[str, Any],
-         deadline: Optional[float] = None) -> Dict[str, Any]:
+         deadline: Optional[float] = None, kind: str = "") -> Dict[str, Any]:
     if deadline is not None and time.monotonic() > deadline:
         return {"error": "not fitted: the fits took %d s; fit fewer curves at once" % FITS_S}
     try:
-        m, result, notes, db = _fitted(np, x, y, xu, yu, f, deadline)
+        m, result, notes, db = _fitted(np, x, y, xu, yu, f, deadline, kind)
     except AnalysisError as e:
         return {"error": str(e)}
     cx, cy = fitting.curve(m, result)
@@ -449,7 +449,7 @@ def compute(rt: Any, spec: Dict[str, Any]) -> Dict[str, Any]:
         sx, sy = _shown(np, x, y)
         out = {"run": c["run"], "label": c["label"], "n": int(x.size), "x": sx, "y": sy}
         if fit_on:
-            out["fit"] = _fit(np, x, y, xu, yu, "%s vs %s" % (yn, xn), f, deadline)
+            out["fit"] = _fit(np, x, y, xu, yu, "%s vs %s" % (yn, xn), f, deadline, c.get("kind") or "")
         curves.append(out)
     result = {"curves": curves, "axes": axes, "notes": notes + unknown,
               "group": next((c["by"] for c in found if c["by"]), ""), "at_steps": trail}
@@ -533,7 +533,7 @@ def keep(rt: Any, spec: Dict[str, Any], curve: int = 0, name: str = "", by: str 
     if not isinstance(f, dict) or not str(f.get("model") or "").strip():
         raise AnalysisError("fit a model first")
     x, y, xu, yu, xn, yn = _worked(np, c, spec.get("steps") or [])
-    _, result, notes, _ = _fitted(np, x, y, xu, yu, f, time.monotonic() + FITS_S)
+    _, result, notes, _ = _fitted(np, x, y, xu, yu, f, time.monotonic() + FITS_S, c.get("kind") or "")
     folder = rt._run_dir(c["run"])
     if not (folder / rundata.RUN_FILE).exists() or not rundata.have_h5():
         raise AnalysisError("this run has no run.h5 yet")

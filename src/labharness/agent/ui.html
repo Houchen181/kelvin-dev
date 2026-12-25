@@ -73,7 +73,7 @@
   dialog.ask form { display: grid; gap: 10px; }
   dialog.ask h2 { margin: 0; font-size: 16px; font-weight: 650; }
   dialog.ask p { margin: 0; color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; }
-  dialog.ask input { width: 100%; font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+  dialog.ask :is(input, select) { width: 100%; font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
                      color: var(--text); padding: 7px 10px; }
   dialog.ask .actions { justify-content: flex-end; margin-top: 4px; }
 </style>
@@ -87,6 +87,11 @@
   <span id="busy" class="muted"></span>
   <span class="spacer"></span>
   <span id="said" class="said" role="status"></span>
+  <!-- who answers here, in a lab with roles: a person's own sign-in on this tab, their own role deciding (as in the
+       portal); nobody signed in is a trainee -->
+  <span id="who" class="muted" hidden></span>
+  <button id="signin" type="button" hidden>Sign in…</button>
+  <button id="signout" type="button" hidden>Sign out</button>
   <label id="mode-box" class="mode" title="Who approves drive changes">Approvals
     <select id="mode"><option value="ask">Ask me every time</option><option value="auto">Auto for low-risk changes</option></select>
   </label>
@@ -176,15 +181,57 @@ function ask(text, o) {
   });
 }
 
+// this tab's sign-in (the server's key for it), kept across a reload of the tab, never shared with another
+const PERSON = { key: (() => { try { return sessionStorage.getItem("kelvin-approvals-person") || ""; } catch (e) { return ""; } })() };
+function keepPerson(key) {
+  PERSON.key = key || "";
+  try { if (key) sessionStorage.setItem("kelvin-approvals-person", key); else sessionStorage.removeItem("kelvin-approvals-person"); } catch (e) { /* this page alone */ }
+}
+
+// A form asked in the page: its text as ask's, then each field ({label, type, options}); the values typed, or null
+// for Cancel. A trainee's yes asks who confirms it; the sign-in asks a name and a password
+function askFields(text, fields, okLabel) {
+  const lines = String(text).split("\n").map((s) => s.trim()).filter(Boolean), head = lines.shift();
+  const boxes = fields.map((f) => f.options
+    ? el("select", { "aria-label": f.label }, ...f.options.map(([v, t]) => el("option", { value: v }, t)))
+    : el("input", { type: f.type || "text", autocomplete: "off", "aria-label": f.label, placeholder: f.label }));
+  const no = el("button", { type: "button" }, "Cancel");
+  const yes = el("button", { type: "submit", class: "primary" }, okLabel || "OK");
+  const form = el("form", {}, el("h2", { id: "ask-head" }, head), ...lines.map((l) => el("p", {}, l)), ...boxes,
+    el("div", { class: "actions" }, no, yes));
+  const dlg = el("dialog", { class: "ask", "aria-labelledby": "ask-head" }, form);
+  return new Promise((resolve) => {
+    const finish = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
+    form.addEventListener("submit", (e) => { e.preventDefault(); finish(boxes.map((b) => b.value)); });
+    no.addEventListener("click", () => finish(null));
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); finish(null); });
+    document.body.append(dlg);
+    dlg.showModal();
+    (boxes.find((b) => b.tagName === "INPUT") || yes).focus();
+  });
+}
+
 async function api(path, body) {
   const res = await fetch(path, {
     method: body ? "POST" : "GET",
-    headers: { "X-Kelvin-Token": token, "Content-Type": "application/json" },
+    headers: Object.assign({ "X-Kelvin-Token": token, "Content-Type": "application/json" },
+                           PERSON.key ? { "X-Kelvin-Person": PERSON.key } : {}),
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
     let data = null;
     try { data = await res.json(); } catch (e) { /* not JSON */ }
+    if (res.status === 403 && data && data.approver && body) {   // a trainee's yes: an operator or the owner confirms
+      const who = (data.approvers || []).map((n) => [n, n]).concat(data.pin_set ? [["", "The lab owner's PIN"]] : []);
+      const said = String(data.error || "").replace(/^./, (c) => c.toUpperCase())
+        + (data.signin ? "\nAn operator or the owner may sign in here instead (Sign in…), and answer as themselves." : "");
+      const got = who.length ? await askFields(said, [{ label: "Who confirms", options: who },
+                                                       { label: "Their password, or the PIN", type: "password" }], "Approve") : null;
+      if (got && got[1]) return api(path, Object.assign({}, body, got[0] ? { approver: { name: got[0], password: got[1] } } : { pin: got[1].trim() }));
+      const no = new Error("not changed");
+      no.cancelled = true;
+      throw no;
+    }
     if (res.status === 403 && data && data.pin && body) {   // the lab owner's PIN: ask, try again
       // the server's reason is the question: its heading, and after a colon the line under it, each a sentence
       const why = String(data.error || "this needs the lab owner's PIN").split(/:\s+/)
@@ -235,6 +282,9 @@ function renderPending(list) {
       card = { left, node: el("div", { class: "request" },
         el("h3", {}, (r.where ? "[" + r.where + "] " : "") + saidOf(r).title),
         el("ul", {}, ...saidOf(r).items.map((i) => el("li", {}, i))),
+        // the rest of the card (gate.brief_card), collapsed: every fact kept
+        ...((r.details || []).length ? [el("details", {}, el("summary", {}, "More (" + r.details.length + ")"),
+          el("ul", {}, ...r.details.map((i) => el("li", {}, i))))] : []),
         // a pulse generator's timing: an SVG shown as an image, which can't run anything
         ...(r.figures || []).map((f) => el("img", { class: "figure", alt: f.caption || "",
           src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(String(f.svg || "")) })),
@@ -272,6 +322,14 @@ function render(s) {
     el("tr", {}, el("td", { class: "name" }, name),
       el("td", {}, ...params.map((p) => el("span", { class: "chip" + (p.away ? " away" : "") }, p.name + " " + p.value))))));
   fill("events", s.events, (events) => events.map((e) => el("li", {}, e)));
+  // who answers here: in a lab with roles, the person signed in on this tab with their role, or nobody (a trainee)
+  const p = s.person;
+  if (PERSON.key && !p) keepPerson("");   // the server started again, or the account is gone: signed out
+  $("who").hidden = !s.roles;
+  $("who").textContent = p ? "Signed in: " + p.name + (p.role ? " (" + p.role + ")" : "")
+    : "Nobody signed in: each yes needs an operator or the owner";
+  $("signin").hidden = !s.roles || !!p;
+  $("signout").hidden = !p;
   MODE.now = s.approval_mode || "ask";
   if (!MODE.busy && $("mode").value !== MODE.now) $("mode").value = MODE.now;
   $("mode-box").classList.toggle("auto", s.approval_mode === "auto");
@@ -315,6 +373,21 @@ $("mode").addEventListener("change", async (e) => {
     sel.value = MODE.now;   // what holds now, though the select kept the focus
     refresh();
   }
+});
+
+// a person's own sign-in on this tab: their answers are theirs, by their own role, as in the portal
+$("signin").addEventListener("click", async () => {
+  const got = await askFields("Sign in\nWith your Kelvin account on this computer: your answers here are then yours, "
+    + "by your own role in the lab. Auto mode goes back to asking.", [{ label: "Your name" }, { label: "Your password", type: "password" }], "Sign in");
+  if (!got) return;
+  try { const r = await api("/api/signin", { name: got[0], password: got[1] }); keepPerson(r.session); say(""); }
+  catch (e) { if (!e.cancelled) say("Not signed in: " + e.message); }
+  refresh();
+});
+$("signout").addEventListener("click", async () => {
+  try { await api("/api/signout", {}); } catch (e) { /* signed out here all the same */ }
+  keepPerson("");
+  refresh();
 });
 
 $("stop").addEventListener("click", async () => {   // at once: no dialog on the stop path

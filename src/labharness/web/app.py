@@ -279,7 +279,8 @@ class Guard:
                 scope["kelvin"] = {"role": device["role"] if device else None, "device": device}
             elif headers.get("x-kelvin-client") and self.client is not None and path.startswith("/api/"):
                 problem = self._client_problem(headers, path, method)   # a person's own Python (labharness.client)
-                scope["kelvin"] = {"role": "client", "device": None}
+                # an agent through it (kelvin-mcp beside the app: X-Kelvin-Agent) is no person: its work is the agent's
+                scope["kelvin"] = {"role": "client", "device": None, "agent": bool(headers.get("x-kelvin-agent"))}
             else:
                 if headers.get("host") not in self.hosts:
                     problem = (403, "bad host")
@@ -337,8 +338,8 @@ def person(request: Request) -> str:
     """Who a person's request is from, as the lab's record names them: the Kelvin computer, a phone, or their own
     Python through the client API."""
     device = (request.scope.get("kelvin") or {}).get("device")
-    if role_of(request) == "client":
-        return "human (python)"
+    if role_of(request) == "client":   # kelvin-mcp beside the app asks as the agent it is, its cards the person's
+        return "agent" if (request.scope.get("kelvin") or {}).get("agent") else "human (python)"
     return "human (phone %s)" % device.get("name") if device else "human (portal)"
 
 
@@ -784,7 +785,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             return JSONResponse({"error": str(e), "role": "trainee"}, status_code=403)
         if not owner:
             return None
-        why = runtime.owner.check(body.get("pin") if isinstance(body, dict) else None) if runtime.owner else None
+        with runtime.pin_for((what or "a change that needs the PIN").lower(), "human (portal)"):   # its record
+            why = runtime.owner.check(body.get("pin") if isinstance(body, dict) else None) if runtime.owner else None
         return pin_refused(runtime.owner_refusal(why)) if why else None
 
     def pin_refused(why: str) -> JSONResponse:
@@ -874,6 +876,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         return {"accounts_on": True, "accounts": listed,
                 "user": {"name": user.get("display") or user["name"], "password": bool(user.get("hash")),
                          "email": user.get("email"), "central": bool(user.get("email"))} if user else None,
+                # the person's role in the lab and what it lets them do (Settings → Account; Jordan F015, Q005)
+                "role": runtime.role_view() if user else None,
                 "suggest": "" if listed else suggested_name(),
                 "busy": busy, "busy_user": runtime.user if busy else None,
                 "legacy": not listed and has_legacy(home) and not accounts.legacy_taken(),
@@ -3011,7 +3015,10 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             days = sorted({str(nb.latest(e).get("day")) for e in entries.values()} |
                           {str(e.get("wall", ""))[:10] for e in events if e.get("type") in DAY_TYPES
                            or refused_command(e)}, reverse=True)
+            # who wrote it, by the one rule the notebook tool and every record name it by (notebook.written_by): the
+            # page once said "Kelvin", "Drafted by Kelvin with an agent over MCP", of "Kelvin's AI for Mei Chen"'s
             today = [{"id": k, "status": nb.status(e), "signs": e["signs"], "versions": len(e["versions"]),
+                      "written_by": nb.written_by(nb.latest(e)),
                       **{x: nb.latest(e).get(x) for x in ("title", "aim", "body", "day", "by", "account", "ai", "check",
                                                           "runs", "samples", "amends", "at", "version")}}
                      for k, e in entries.items() if nb.latest(e).get("day") == day]
@@ -4263,7 +4270,9 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             # one Stop, one record: what the chats' part of it ended and declined is counted there too (a Stop that
             # declined a chat's card was recorded "with nothing going to stop"); a chat's answer it ended counts as work
             # it stopped, so its card says what is still on (runtime.stop)
-            await own_thread(lambda: runtime.stop(by, ended=bool(stopped), declined_before=declined))
+            # reason: the person's why, when the page or a client sends one: kept with the Stop (Adeyemi, Q060)
+            await own_thread(lambda: runtime.stop(by, ended=bool(stopped), declined_before=declined,
+                                                  reason=str(body.get("reason") or "")))
             stopped = True
             tell_later(person_notices.stop_said(before, runtime.queue_started_by), before.get("items"))
             still = await own_thread(runtime.still_after_stop)
@@ -4322,9 +4331,32 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                                   person(request), *channel(request), body.get("approver"), body.get("pin"), "",
                                   str(body.get("reason") or ""))
         except PermissionError as e:   # a trainee's yes, not confirmed (accounts.LabRoles.vouch)
+            title = getattr(runtime.approver, "title_of", lambda _: None)(request.path_params["request_id"])
+            sop = runtime.sop_card(title) or {}
             return JSONResponse({"error": str(e), "approver": True, "approvers": runtime.roles.approvers(),
-                                 "pin_set": bool(runtime.owner and runtime.owner.is_set)}, status_code=403)
+                                 "pin_set": bool(runtime.owner and runtime.owner.is_set),
+                                 "owner": runtime.owner_said(),   # its Ask, as the PIN prompt's
+                                 # what the trainee changed of a procedure's step, first in the confirm (F076)
+                                 "changed": changed_said(sop), "request": request.path_params["request_id"]},
+                                status_code=403)
         return JSONResponse({"ok": ok}, status_code=200 if ok else 409)
+
+    def changed_said(sop: Dict[str, Any]) -> str:
+        """What a person changed of a procedure's step, first on its card and in the confirm: "The trainee changed:
+        setup.tc.setpoint: 18 → 20" ("" for none)."""
+        if not sop.get("changed"):
+            return ""
+        who = "The trainee" if sop.get("role") == "trainee" else (sop.get("by") or "The person")
+        return "%s changed: %s" % (who, "; ".join(sop["changed"]))
+
+    async def confirm_ask(request: Request) -> Response:
+        """POST: a trainee's Ask <owner> to confirm a waiting card: the owner is told, and the card stays open for
+        their name and password at it (runtime.confirm_ask). Changes nothing else."""
+        try:
+            said = await asyncio.to_thread(runtime.confirm_ask, request.path_params["request_id"], person(request))
+        except KeyError as e:
+            return error(409, str(e.args[0] if e.args else e))
+        return JSONResponse({"ok": True, "message": said})
 
     state_now: Dict[str, Any] = {"task": None, "loop": None, "last": None}
 
@@ -4367,6 +4399,18 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             pass
         return slot["last"]
 
+    def marked(card: Dict[str, Any]) -> Dict[str, Any]:
+        """A waiting card with what the trainee changed of a procedure's step (first on it), and who asked the owner
+        to confirm it (confirm_ask)."""
+        sop = runtime.sop_card(card.get("title")) or {}
+        changed = changed_said(sop)
+        asked = runtime.confirm_asks.get(str(card.get("id")))
+        if not changed and not asked:
+            return card
+        from ..accounts import closed
+        return dict(card, changed=changed or None, asked="%s said yes and asked %s to confirm (at %s)" % (
+            asked["by"], closed(runtime.owner_said()), asked["at"]) if asked else None)
+
     async def state(request: Request) -> Response:
         fresh = [n for n in str(request.query_params.get("fresh") or "").split(",") if n][:20]   # rows just opened
         data = await state_once(fresh)   # may read instruments and files: one at a time, never a pile of them
@@ -4375,7 +4419,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         data["wakes"], data["woke"] = agent.waker.view(), agent.waker.latest()
         data["ask_scripts"] = setup.first and settings.lab_scripts is None   # the first setup: the lab's scripts?
         from ..cardlang import shown   # each card also as this person reads it (Settings → Display), for the phone too
-        data["pending"] = [shown(p, settings.card_language) for p in data.get("pending") or []]
+        data["pending"] = [marked(shown(p, settings.card_language)) for p in data.get("pending") or []]
         # the Lab panel reloads the lab's memory when it changes: its file's stamp, read never on the portal's loop
         data["lab_memory"] = await stamp_once("lab_memory", runtime.lab_memory_stamp)
         data["team"] = team.last   # the team chat's newest message: the portal marks what you haven't read
@@ -4615,22 +4659,24 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
     async def stop_run(request: Request) -> Response:
         """Stop the run in progress. {queue: true}: the queue too, nothing else starts after this scan. With no run in
         progress while the queue runs (between its scans: a step's wait or settle), the queue's stop: a phone's Stop
-        there did nothing, and the queue went on to the next scan."""
+        there did nothing, and the queue went on to the next scan. {reason}: the person's why, kept with the Stop as
+        /api/stop keeps it (Adeyemi, Q060)."""
         try:
             body = await request.json()
         except ValueError:
             body = {}
-        with_queue, by = isinstance(body, dict) and body.get("queue"), person(request)
+        body = body if isinstance(body, dict) else {}
+        with_queue, by, reason = body.get("queue"), person(request), str(body.get("reason") or "")
         before = queue_now()   # what ran, for the chats the stop concerns
 
         def stopping() -> bool:
             if with_queue:
-                runtime.stop(by)
+                runtime.stop(by, reason=reason)
                 return True
-            if runtime.stop_run(by):
+            if runtime.stop_run(by, reason=reason):
                 return True
             if runtime.queue.state in ("running", "pausing"):   # between its scans
-                runtime.stop(by)
+                runtime.stop(by, reason=reason)
                 return True
             return False
         stopped = await own_thread(stopping)
@@ -5291,6 +5337,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         Route("/api/skills/export/{scope}/{name}", skill_export),
         Route("/api/stop", stop, methods=["POST"]),
         Route("/api/approvals/{request_id}", approval, methods=["POST"]),
+        Route("/api/approvals/{request_id}/ask", confirm_ask, methods=["POST"]),
         Route("/api/incident", incident, methods=["POST"]),
         Route("/api/safe", safe_view, methods=["POST"]),
         Route("/api/owner-pin", owner_pin, methods=["GET", "POST"]),

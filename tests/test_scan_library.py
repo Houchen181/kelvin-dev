@@ -280,7 +280,7 @@ def test_the_queues_card_says_its_script_asks_for_itself_and_where_it_pauses(tmp
     assert rt.queue_start().startswith("declined: the queue did not start")
     (card,) = rt.gate.approver.requests
     assert card.title.startswith("Run the queue: 1 scan and 1 script"), card.title
-    text = "\n".join(card.items)
+    text = "\n".join(card.items + card.details)   # the whole card: its lines shown and its details (gate.brief_card)
     assert "#2 sweep.py: as its file is now (sha256 " in text   # approved here, for this queue run (0.3.62)
     assert "The queue pauses after #2 sweep.py" in text and "up to there" in text
     assert "plan uses 0 … 200 mV" in text and "0 … 5 V" not in text   # the scan behind the pause isn't on it
@@ -335,8 +335,9 @@ def test_a_version_runs_the_script_as_it_ran_then(tmp_path, scripts):
     assert kept["version"] == then and kept["sha256"] == was["sha256"] and kept["params"] == {"VMAX": 0.6}
     card = rt.gate.approver.requests[1]   # the queue's, approving both for this queue run (0.3.62)
     assert card.title.startswith("Run the queue: 2 scripts"), card.title
-    assert "as it ran in run %s" % then in next(i for i in card.items if i.startswith("#1 ")), card.items
-    assert "as it ran in run" not in next(i for i in card.items if i.startswith("#2 ")), card.items
+    whole = card.items + card.details   # the whole card: its lines shown and its details (gate.brief_card)
+    said = {i[:2]: i for i in whole if i.startswith("#") and "sha256" in i}   # each item's line of what text runs
+    assert "as it ran in run %s" % then in said["#1"] and "as it ran in run" not in said["#2"], whole
     (entry,) = [e for e in rt.library_view()["scripts"] if e["name"] == "sweep.py"]
     assert entry["count"] == 3 and entry["changed"] is False     # its last run read the file as it is now
 

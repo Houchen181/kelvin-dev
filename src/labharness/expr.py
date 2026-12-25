@@ -86,6 +86,26 @@ def functions(np: Any) -> Dict[str, Callable[..., Any]]:
         order = np.argsort(x)
         return np.interp(x0, x[order], y[order])
 
+    def unwrap(y: Any, period: Any = None) -> Any:
+        """A wrapped phase made continuous (each step between neighbours the shortest way round), in its own unit: a
+        period of 360 where its values pass 2π (degrees), else 2π (radians), or the period given. Aisha's
+        plot_runs of unwrap(vna.S21_phase) was refused (round 5)."""
+        from .analysis import unwrapped
+        y = np.asarray(y, dtype=float)
+        if period is None:
+            big = float(np.nanmax(np.abs(y))) if y.size and np.isfinite(y).any() else 0.0
+            period = 360.0 if big > 2 * math.pi + 1e-9 else 2 * math.pi
+        try:
+            period = float(period)
+        except (TypeError, ValueError):
+            raise ExprError("unwrap(y, period) needs one number for the period")
+        if not period > 0:
+            raise ExprError("unwrap(y, period) needs a period above 0")
+        ok = np.isfinite(y)
+        out = np.full(y.shape, np.nan)
+        out[ok] = unwrapped(np, y[ok], period)   # a gap (NaN) is stepped over, never a jump
+        return out
+
     def at_min(y: Any, x: Any) -> Any:
         """x where y is smallest (e.g. the frequency of a dip)."""
         return np.asarray(x, dtype=float)[int(np.nanargmin(y))]
@@ -99,7 +119,8 @@ def functions(np: Any) -> Dict[str, Callable[..., Any]]:
             "arctan2": np.arctan2, "hypot": np.hypot, "sinh": np.sinh, "cosh": np.cosh, "tanh": np.tanh,
             "deg2rad": np.deg2rad, "rad2deg": np.rad2deg, "sign": np.sign, "floor": np.floor, "ceil": np.ceil,
             "round": round_, "clip": np.clip, "where": np.where, "deriv": deriv, "diff": diff,
-            "cumsum": np.nancumsum, "smooth": smooth, "interp": interp, "at_min": at_min, "at_max": at_max,
+            "cumsum": np.nancumsum, "smooth": smooth, "unwrap": unwrap, "interp": interp, "at_min": at_min,
+            "at_max": at_max,
             "mean": np.nanmean, "std": np.nanstd,
             "min": np.nanmin, "max": np.nanmax, "sum": np.nansum, "median": np.nanmedian,
             "count": lambda a: np.float64(np.count_nonzero(np.isfinite(a)))}
@@ -107,6 +128,7 @@ def functions(np: Any) -> Dict[str, Callable[..., Any]]:
 
 HELP = ("functions: abs sqrt log log10 exp sin cos tan arcsin arccos arctan arctan2 hypot sinh cosh tanh deg2rad "
         "rad2deg sign floor ceil round clip(a, lo, hi) where(cond, a, b) deriv(y, x) diff cumsum smooth(y, n) "
+        "unwrap(phase) (a wrapped phase made continuous, deg or rad; unwrap(y, period) for another period) "
         "interp(x0, x, y) at_min(y, x) at_max(y, x) (x where y is smallest or largest) mean std min max sum median "
         "count unit(x, 'uA') (a number with its unit); constants: " + " ".join(CONSTANTS))
 

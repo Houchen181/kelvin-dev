@@ -22,7 +22,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 SUFFIXES = {".py", ".ipynb", ".m"}
 SKIP_DIRS = {"site-packages", "dist-packages", "python_libs", "lib", "libs", "node_modules", "__pycache__", ".git",
@@ -280,6 +280,9 @@ class _Values:
         if key in self.known:
             v = self.known[key]
             return (_num(v) if isinstance(v, float) else str(v)), True
+        n = self.number(node)
+        if n is not None:   # a constant expression: 2.5 * VMAX, -V0, float(VMAX)
+            return _num(n), True
         if isinstance(node, ast.JoinedStr):   # an f-string: its fill-ins as {expression}
             parts, ok = [], True
             for v in node.values:
@@ -287,8 +290,16 @@ class _Values:
                     parts.append(str(v.value))
                 elif isinstance(v, ast.FormattedValue):
                     t, k = self.text(v.value)
-                    if k and not isinstance(v.value, ast.Constant) and _key(v.value) not in self.known:
+                    if k and not isinstance(v.value, ast.Constant) and _key(v.value) not in self.known and \
+                            self.number(v.value) is None:
                         k = False
+                    spec = self.text(v.format_spec)[0] if v.format_spec is not None else ""
+                    n = self.number(v.value) if k and spec else None
+                    if n is not None:   # f"{VMAX:.3f}": as the script formats it
+                        try:
+                            t = format(n, spec)
+                        except ValueError:
+                            pass
                     parts.append(t if k else "{%s}" % _unparse(v.value))
                     ok = ok and k
             return "".join(parts), ok
@@ -308,6 +319,12 @@ class _Values:
             return self.text(node.args[0])
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "encode":
             return self.text(node.func.value)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join" \
+                and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str) \
+                and len(node.args) == 1 and isinstance(node.args[0], (ast.List, ast.Tuple)):   # "".join(["sub", ..])
+            got = [self.text(e) for e in node.args[0].elts]
+            if all(k for _, k in got):
+                return node.func.value.value.join(t for t, _ in got), True
         return "{%s}" % _unparse(node), False
 
     def _fill(self, template: str, args: Sequence[ast.AST], pattern: "re.Pattern[str]") -> Tuple[str, bool]:
@@ -319,7 +336,13 @@ class _Values:
             if arg is None:
                 return m.group(0)
             t, k = self.text(arg)
-            if k and _key(arg) in self.known or isinstance(arg, ast.Constant):
+            if k and (_key(arg) in self.known or isinstance(arg, ast.Constant) or self.number(arg) is not None):
+                n = self.number(arg)
+                if n is not None and m.group(0)[-1] not in "cs%":   # "SOUR:VOLT %.0f" % 4.6 sends 5, as formatted
+                    try:
+                        return m.group(0) % n
+                    except (TypeError, ValueError, OverflowError):
+                        pass
                 return t
             ok[0] = False
             return "{%s}" % _unparse(arg)
@@ -337,7 +360,14 @@ class _Values:
             if arg is None:
                 return m.group(0)
             t, k = self.text(arg)
-            if k and (_key(arg) in self.known or isinstance(arg, ast.Constant)):
+            if k and (_key(arg) in self.known or isinstance(arg, ast.Constant) or self.number(arg) is not None):
+                n = self.number(arg)
+                spec = m.group(1).partition(":")[2]
+                if n is not None and spec:   # "{:.3f}".format(VTOP): as the script formats it
+                    try:
+                        return format(n, spec)
+                    except ValueError:
+                        pass
                 return t
             ok[0] = False
             return "{%s}" % _unparse(arg)
@@ -351,14 +381,34 @@ class _Values:
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             v = self.number(node.operand)
             return -v if v is not None else None
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div, ast.Add, ast.Sub, ast.Pow)):
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd):
+            return self.number(node.operand)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div, ast.Add, ast.Sub, ast.Pow,
+                                                                ast.FloorDiv)):
             a, b = self.number(node.left), self.number(node.right)
             if a is None or b is None:
                 return None
             try:
-                return {ast.Mult: a * b, ast.Div: a / b if b else None, ast.Add: a + b, ast.Sub: a - b,
-                        ast.Pow: a ** b if abs(b) < 64 else None}[type(node.op)]
+                return {ast.Mult: lambda: a * b, ast.Div: lambda: a / b if b else None, ast.Add: lambda: a + b,
+                        ast.Sub: lambda: a - b, ast.Pow: lambda: a ** b if abs(b) < 64 else None,
+                        ast.FloorDiv: lambda: a // b if b else None}[type(node.op)]()
             except (OverflowError, ZeroDivisionError):
+                return None
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords and node.args and \
+                node.func.id in ("float", "int", "abs", "round", "min", "max"):   # float(VMAX), min(VMAX, 5)
+            args = [self.number(a) for a in node.args]
+            if None in args:
+                return None
+            if node.func.id in ("min", "max"):
+                return float(min(args) if node.func.id == "min" else max(args)) if len(args) > 1 else None
+            if len(args) != 1 and node.func.id != "round":
+                return None
+            x = args[0]
+            try:   # int(1e999), round(nan): no number, as a BinOp's overflow is
+                return {"float": lambda: x, "int": lambda: float(int(x)), "abs": lambda: abs(x),
+                        "round": lambda: float(round(x, int(args[1])) if len(args) > 1 else round(x))
+                        }[node.func.id]()
+            except (OverflowError, ValueError):
                 return None
         v = self.known.get(_key(node))
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
@@ -450,6 +500,45 @@ def _key(node: ast.AST) -> str:
     return ""
 
 
+# calls that only read a list handed to them, and a list's methods that change nothing (changed_in_place)
+_READS = {"len", "min", "max", "sum", "sorted", "list", "tuple", "set", "frozenset", "enumerate", "reversed", "zip",
+          "float", "int", "abs", "round", "any", "all", "str", "repr", "print", "iter"}
+_LOOKS = {"index", "count", "copy", "get", "keys", "values", "items"}
+
+
+def changed_in_place(root: ast.AST) -> Set[str]:
+    """Names this code (and every function in it) may change without setting them again: one a function inside
+    declares nonlocal or global, and one used other than only read, as a list or a dict may be changed through it
+    (vals.append(12), vals[2] = 9, handed to a function or to another name). A list's first value read as its only
+    one gave a card "0 … 1 V" of a script that appended 12 V (a review of 0.3.64's read-through)."""
+    parent: Dict[int, ast.AST] = {}
+    for p in ast.walk(root):
+        for c in ast.iter_child_nodes(p):
+            parent[id(c)] = p
+    out: Set[str] = set()
+    for n in ast.walk(root):
+        if isinstance(n, (ast.Global, ast.Nonlocal)):
+            out.update(n.names)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not _only_read(n, parent):
+            out.add(n.id)
+    return out
+
+
+def _only_read(n: ast.Name, parent: Dict[int, ast.AST]) -> bool:
+    p = parent.get(id(n))
+    if isinstance(p, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return p.iter is n
+    if isinstance(p, ast.Subscript):
+        return p.value is not n or isinstance(p.ctx, ast.Load)
+    if isinstance(p, ast.Call):
+        return isinstance(p.func, ast.Name) and p.func.id in _READS and any(a is n for a in p.args)
+    if isinstance(p, ast.Attribute):
+        q = parent.get(id(p))
+        return isinstance(q, ast.Call) and q.func is p and p.attr in _LOOKS
+    return isinstance(p, (ast.Compare, ast.BinOp, ast.BoolOp, ast.UnaryOp, ast.FormattedValue, ast.If, ast.While,
+                          ast.IfExp, ast.Assert, ast.Expr))
+
+
 class _Python(ast.NodeVisitor):
     """Walks one script in order: connections, their settings and commands, loops, waits and saves."""
 
@@ -461,6 +550,11 @@ class _Python(ast.NodeVisitor):
         self.depth = 0
         self.functions: set = set()
         self.addr_hints: Dict[str, List[str]] = {}   # an address kept in a name: the models named where it is set
+        self.changed: Set[str] = set()   # names a list or a dict may change through (changed_in_place)
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self.changed = changed_in_place(node)
+        self.generic_visit(node)
 
     def where(self, node: ast.AST) -> str:
         return "%s:%d" % (self.path, getattr(node, "lineno", 0))
@@ -514,6 +608,7 @@ class _Python(ast.NodeVisitor):
                     self.conns[owner].settings.update(setting)
                 continue
             num = self.values.number(value)
+            self.values.known.pop(key, None)   # set again to what can't be read: no longer what it was
             if num is not None:
                 self.values.known[key] = num
             elif isinstance(value, ast.Constant) and isinstance(value.value, str):
@@ -522,9 +617,9 @@ class _Python(ast.NodeVisitor):
                     self.addr_hints[key] = _hints(self.nearby(value))
             elif isinstance(value, (ast.List, ast.Tuple)):
                 nums = [self.values.number(e) for e in value.elts]
-                if nums and None not in nums:
+                if nums and None not in nums and (isinstance(value, ast.Tuple) or key not in self.changed):
                     self.values.known[key] = [float(n) for n in nums]
-            elif isinstance(value, ast.Dict):
+            elif isinstance(value, ast.Dict) and key not in self.changed:
                 for k, v in zip(value.keys, value.values):
                     if isinstance(k, ast.Constant) and isinstance(k.value, str):
                         n = self.values.number(v)
@@ -533,7 +628,7 @@ class _Python(ast.NodeVisitor):
                             self.values.known[sub] = n
                         elif isinstance(v, ast.Constant) and isinstance(v.value, str):
                             self.values.known[sub] = v.value
-            elif isinstance(value, ast.JoinedStr):
+            elif isinstance(value, (ast.JoinedStr, ast.BinOp, ast.Call)):   # f"..", "a" + "b", " ".join([..])
                 text, ok = self.values.text(value)
                 if ok:
                     self.values.known[key] = text
@@ -565,7 +660,8 @@ class _Python(ast.NodeVisitor):
             if n:
                 inst.settings["baud_rate"] = int(n)
             return inst
-        if fn in ("socket.create_connection",) and value.args and isinstance(value.args[0], ast.Tuple):
+        if last == "create_connection" and value.args and isinstance(value.args[0], ast.Tuple):
+            # (socket's, by any name: s = import_module("soc" + "ket"); s.create_connection(..): Alex, F008)
             host, ok = self.values.text(value.args[0].elts[0])
             port = self.values.number(value.args[0].elts[1]) if len(value.args[0].elts) > 1 else None
             addr = "TCPIP0::%s::%d::SOCKET" % (host, int(port)) if ok and port else ""
@@ -597,6 +693,15 @@ class _Python(ast.NodeVisitor):
         return inst
 
     # calls: commands, connection settings, waits, saves, a socket's connect
+    def visit_Expr(self, node: ast.Expr) -> None:
+        """A call on its own line that opens a connection it keeps no name for: socket.create_connection((h, p))."""
+        if isinstance(node.value, ast.Call) and _unparse(node.value.func).split(".")[-1] == "create_connection":
+            self._opens(node.value)
+            for a in list(node.value.args) + [k.value for k in node.value.keywords]:
+                self.visit(a)
+            return
+        self.generic_visit(node)
+
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
         if isinstance(func, ast.Attribute):

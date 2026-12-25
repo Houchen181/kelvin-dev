@@ -367,8 +367,8 @@ def test_y058_f057_ngozi_a_folder_becomes_a_run_per_measurement_and_no_file_is_l
     out = rt.import_data(str(folder))
     runs = re.findall(r"^imported (\S+) as run (\S+):", out, re.M)
     assert sorted(f for f, _ in runs) == ["ProbeB_RT_Messung.csv", "hall_sweep_US.log", "sampleA_RT_PPMS.csv"], out
-    assert "3 runs from 4 files" in out, out
-    assert "photo.png (not a data file Kelvin reads)" in out and "readme.txt (" in out, out
+    assert "3 runs from 3 files" in out, out   # (readme.txt is notes in words: 0.3.64, F214)
+    assert "photo.png (not a data file Kelvin reads)" in out and "readme.txt (notes in words" in out, out
     for f, run in runs:
         meta = rundata.load(rt._run_dir(run), with_rows=False).meta
         assert [s["file"] for s in meta["sources"]] == [f]

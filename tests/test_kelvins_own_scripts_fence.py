@@ -293,7 +293,7 @@ def test_each_escape_the_review_found_asks_or_ends_at_the_fence(tcp_lab, folder,
     said = rt.run_script("kelvin_scripts/escape.py")
     if cards(rt):   # read ahead: its card asks a person, saying why
         [card] = cards(rt)
-        assert said.startswith("declined") and card.items[-1].startswith("Auto mode does not cover this run: "), said
+        assert said.startswith("declined") and card.items[0].startswith("Auto mode does not cover this run: "), said
     else:           # auto mode ran it, fenced: the fence (or the guard, for the lab's own instrument) refused it, and
         assert len(auto_approved(rt)) == 1   # the run ended there (asyncio's subprocess: the selector loop has none)
         assert ran(said).startswith("script escape.py stopped") and (
@@ -320,8 +320,8 @@ def test_the_fence_ends_the_run_its_drives_go_back_to_safe_and_the_next_run_asks
     # its next run would end there again: a person approves one unfenced
     assert rt.run_script("kelvin_scripts/halfway.py").startswith("declined")
     [card] = cards(rt)
-    assert card.items[-1].startswith("Auto mode does not cover this run: its last run in auto mode (") and \
-        "ended at auto mode's fence, which refused os.system" in card.items[-1], card.items[-1]
+    assert card.items[0].startswith("Auto mode does not cover this run: its last run in auto mode (") and \
+        "ended at auto mode's fence, which refused os.system" in card.items[0], card.items[0]
 
 
 @pytest.mark.skipif(not WINDOWS, reason="os.add_dll_directory is Windows'")
@@ -429,7 +429,7 @@ def test_a_queued_run_after_outside_text_asks(lab, folder, tmp_path):
         rt.gate.in_chat, rt.gate.outside_chat = True, "a web page"   # as web/agent.py _work sets them
         try:
             assert rt.run_script("kelvin_scripts/odmr_check.py").startswith("declined")
-            assert "this chat read a web page, text from outside the lab" in cards(rt)[0].items[-1]
+            assert "this chat read a web page, text from outside the lab" in cards(rt)[0].items[0]
             assert rt.queue_add("script: kelvin_scripts/odmr_check.py\n").startswith("added script")
         finally:
             rt.gate.in_chat, rt.gate.outside_chat = False, None
@@ -437,7 +437,7 @@ def test_a_queued_run_after_outside_text_asks(lab, folder, tmp_path):
     assert rt.queue_start(by="agent").startswith("queue started")
     rt._queue_thread.join(120)
     assert len(cards(rt)) == 2 and auto_approved(rt) == []
-    assert cards(rt)[1].items[-1] == ("Auto mode does not cover this run: a chat queued it after it read text from "
+    assert cards(rt)[1].items[0] == ("Auto mode does not cover this run: a chat queued it after it read text from "
                                       "outside the lab (a web page), which could steer a model, so a person approves")
 
 

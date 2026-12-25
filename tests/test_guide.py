@@ -22,15 +22,16 @@ def test_every_name_on_the_map_is_in_the_portal():
 
 
 def test_kelvin_help_finds_where_to_go():
-    found = guide.search("how do I review a draft card")
-    assert found.startswith("[the portal's map › Where things are in Kelvin's portal › A draft card]")
+    found = guide.search("how do I review a draft card")   # 0.3.64: the place first, then the passage's pointer line
+    assert found.startswith("In the portal: A draft card: **Lab** → **Cards…**")
+    assert "\n\n[the portal's map › Where things are in Kelvin's portal › A draft card]\n" in found
     assert "**Lab** → **Cards…**" in found and "**Mark reviewed**" in found
     found = guide.search("change the limits of an instrument Kelvin added")
     assert "**Limits reviewed…**" in found.split("\n\n")[0]
     # where limits change is one line after it, and whole when that line is asked back (r3: one passage, then pointers)
     pointer = "[the portal's map › Where things are in Kelvin's portal › To change an instrument's limits]"
     assert "\n- " + pointer in found and "Save and connect" in guide.search(pointer)
-    assert guide.search("what does auto mode allow").startswith("[safety.md › Safety › The rules › Auto mode]")
+    assert "\n\n[safety.md › Safety › The rules › Auto mode]\n" in guide.search("what does auto mode allow")
     assert guide.search("how").startswith("say what to look up")
     assert guide.search("zzzz qqqq").startswith("nothing in Kelvin's documentation")
 
@@ -38,8 +39,8 @@ def test_kelvin_help_finds_where_to_go():
 def test_long_passages_are_cut_where_a_sentence_ends_and_say_what_is_left(monkeypatch):
     """A passage longer than kelvin_help gives (MAX_PASSAGE) was cut at that many characters, mid-word; now at the end
     of a sentence (else a clause), and the reply says the rest is there."""
-    monkeypatch.setattr(guide, "MAX_PASSAGE", 600)
-    found = guide.search("review a draft card", 1)
+    monkeypatch.setattr(guide, "MAX_PASSAGE", 600)   # 0.3.64: a reply gives a few lines; asked back, the whole
+    found = guide.search("[the portal's map › Where things are in Kelvin's portal › A draft card]", 1)
     lead, note = found.split("\n\n")[:2]
     text = lead.split("\n", 1)[1]
     assert text.endswith(" …") and len(text) <= 602 and text[-3] in ".;,)", text

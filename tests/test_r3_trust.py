@@ -507,7 +507,8 @@ def test_meis_device_report_never_heads_with_a_dead_sweep(tmp_path):
     first = next(d for d in ds if d.plan == "gate_sweep_first")
     assert "pV" not in first.key_result() and "mean" not in first.key_result(), first.key_result()
     said_ = rt.digest("7d")
-    assert "gate_sweep_first, done: lockin.X shows no signal" in said_, said_
+    # who ran it, then what it found (provenance.people_said: nobody signed in, so what submitted it)
+    assert "gate_sweep_first, done, submitted by Kelvin's AI: lockin.X shows no signal" in said_, said_
     rt.flush_reports()
     device = pdf_text(rt.reports_dir / "Graphene" / "devices" / "D3.pdf")
     assert "mean, gate_sweep_first" not in device, device

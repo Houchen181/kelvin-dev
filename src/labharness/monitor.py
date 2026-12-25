@@ -80,6 +80,7 @@ class Approach:
         self.best: Optional[float] = None   # the closest it has been
         self.last: Any = None
         self.arrived = False
+        self.wrote = 0   # the set point's write count when it began (monitor: set again since, a new approach)
 
     def there(self, value: Any) -> bool:
         return _number(value) and abs(value - self.target) <= self.tol
@@ -140,14 +141,28 @@ def _day_at(t: Optional[float]) -> str:
     return time.strftime("%H:%M" if today else "%Y-%m-%d %H:%M", time.localtime(t))
 
 
-def switch_words(inst: Any, spec: Any) -> str:
+def switch_words(inst: Any, spec: Any, heat: Any = None) -> str:
     """The switch a set point reaches the sample through, when it may be why the reading doesn't get there: "tc.
     heater_range is off, so nothing drives T_sample there", or "tc.heater_range is only low: a higher range may be
     needed" (a range below its highest). "" otherwise, or when it can't be read. A heater left off was reported as
-    "the instrument may be stuck"."""
+    "the instrument may be stuck". Range advice only when heating toward a set point above the reading: for a
+    cooldown, what holds the reading above it (heat(reading, instrument): another heat source on, such as a laser), or
+    that the set point may be below the cryostat's base (Sam W043, Ngozi W055: "a higher range may be needed" for a
+    cooldown held up by 45 mW of laser, and for a 0 K set point)."""
     switch = inst.card.params.get(spec.applies_when) if spec.applies_when else None
     if switch is None:
         return ""
+    try:
+        target, reading = inst.read(spec.name), inst.read(spec.readback) if spec.readback else None
+        if _number(target) and _number(reading) and reading > target + max(float(spec.tol or 0.0), 1e-12):
+            src = heat("%s.%s" % (inst.name, spec.readback), inst.name) if heat else ""
+            if spec.unit in ("K", "mK") and target <= 0:   # below any cryostat's base: that first, the laser second
+                return "a heater can't cool: %s is below the cryostat's base%s" % (
+                    spec.show(target), "; %s's heat also warms %s" % (src, spec.readback) if src else "")
+            return "a heater can't cool: %s" % ("%s's heat holds %s above it" % (src, spec.readback) if src else
+                                                "the set point may be below the cryostat's base")
+    except Exception:
+        pass
     try:
         now = inst.read(switch.name)
         key = "%s.%s" % (inst.name, switch.name)
@@ -870,15 +885,21 @@ class Monitor:
 
     def _stopped_words(self) -> str:
         """What a watch's or an interlock's stop ends, in words, asked before it goes out: "stopped the running plan"
-        while work has the lab (a run, a queue item, a ramp) or Kelvin can't tell (no in_use), else that nothing was
-        running (an alarm with the lab at rest once said it had stopped the running plan)."""
+        while a plan, a queue item or a script runs under its approval (gate._asked) or Kelvin can't tell (no in_use);
+        a single change under way (a set, a raw command, its ramp) said as one, by its instruments; else that nothing
+        was running. An interlock fired as a raw laser change's ramp ended, and its alarm and the record said it had
+        stopped the running plan, with no plan running (Sam, W036)."""
         if self.in_use is None or getattr(self.gate, "_asked", None) is not None:
             return "stopped the running plan"
         try:
-            working = any(self.in_use(name) for name in list(self.lab.instruments))
+            held = [name for name in list(self.lab.instruments) if self.in_use(name)]
         except Exception:
-            working = True
-        return "stopped the running plan" if working else "nothing was running to stop"
+            return "stopped the work under way"
+        if not held:
+            return "nothing was running to stop"
+        if len(held) > 3 or len(held) == len(self.lab.instruments) > 1:   # work that holds the whole lab
+            return "stopped the work under way (no plan was running)"
+        return "stopped the change under way on %s (no plan was running)" % ", ".join(held)
 
     def _cut(self, instr: str, param: str) -> List[Tuple[bool, str]]:
         """A watch's action: the drive to safe, and its switch off too (gate.cut): V = 0 does nothing on a source in
@@ -1112,11 +1133,15 @@ class Monitor:
         key = "%s.%s" % (name, spec.name)
         seen.add(key)
         move = self._moves.get(key)
-        if move is None or move.target != float(target):
+        # set again since it last looked (a planned ramp -2 T, then 2 T again): a new approach, even to the same value
+        # (Tomás W011: "has not got closer to 2 T for 68 min" while a plan ramped the magnet between its set points)
+        wrote = getattr(inst, "writes", {}).get(spec.name, 0)
+        if move is None or move.target != float(target) or getattr(move, "wrote", wrote) != wrote:
             stalled = self._stalled.pop(key, None)
             if stalled is not None:
                 self._clear(stalled.id, "%s has a new set point (%s)" % (key, spec.show(target)))
             move = self._moves[key] = Approach(target, spec.tol, now, rate_per_s(inst, spec), self.stall_s)
+            move.wrote = wrote
         if move.arrived:
             return   # it got there; a reading that drifts off later is for a watch
         try:
@@ -1133,7 +1158,7 @@ class Monitor:
             self._clear(self._stalled.pop(key).id, "%s is getting closer to %s again (%s)" % (
                 reading, spec.show(target), self._show(reading, value)))
         elif key not in self._stalled and stuck >= self.stall_s:
-            switch = switch_words(inst, spec)   # a range too low for the set point, not a stuck instrument
+            switch = switch_words(inst, spec, self.gate._heat_on)   # a range too low, not a stuck instrument
             text = "%s has not got closer to %s for %s: it reads %s (set point %s%s)" % (
                 reading, spec.show(target), _minutes(stuck),
                 self._show(reading, value) if _number(value) else repr(value), key, "; " + switch if switch else "")

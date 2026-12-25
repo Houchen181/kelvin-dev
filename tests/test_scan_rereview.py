@@ -51,8 +51,9 @@ def test_the_code_beside_an_imported_script_is_the_persons(tmp_path, scripts):
     first = rt.library_view()["scripts"][0]["last_run"]
     assert "done" in rt.run_script(str(measure))
     card = rt.gate.approver.requests[-1]
-    assert card.items[1] == ("Beside it, changed since its last run (%s) (it may import them): helpers.py, "
-                             "units.py (new)" % first), card.items
+    # (units.py, new beside it, is none of its business: it doesn't import it, Alex F246)
+    assert card.items[1] == ("Beside it, changed since its last run (%s) (it imports them): helpers.py" % first), \
+        card.items
     assert "done" in rt.run_script(str(measure))                     # nothing changed since: nothing to say
     assert not any(line.startswith("Beside it") for line in rt.gate.approver.requests[-1].items)
     assert rundata.meta(rt._run_dir(rt.library_view()["scripts"][0]["last_run"]))["beside"]["helpers.py"]
@@ -144,7 +145,9 @@ def test_a_measurement_added_anywhere_runs_without_a_card(tmp_path):
     rt.queue_start()
     finish(rt)
     start, again = rt.gate.approver.requests
-    assert again.title.startswith("Run the queue: 1 scan") and "smu.V" in again.items[1]
+    assert again.title.startswith("Run the queue: 1 scan") and any(i.startswith("smu.V: now 0 V, plan uses 0 … 3 V")
+                                                                   for i in again.items), again.items
+    assert any(i.startswith("These were added to the queue") for i in again.items), again.items
     assert [i.status for i in rt.queue.items] == ["done", "done", "done"]
 
 

@@ -1,2 +1,5 @@
-lab_status says what is on and away from safe now, and each alarm nobody has said Got it to; sample_history says what the mounted device went through (its protection, trips and runs; none mounted: mount it and protect it in the Lab panel's Sample first). Kelvin's documentation, below, says what a trip or an alarm does.
+lab_status shows what is away from safe now, the alarms on, and the mounted device with its protection (its gate limits and leakage stop).
+- Not protected yet: in the Lab panel, under **Sample**, press **Protect this device…** before you sweep its gate.
+- sample_history shows the device's mounts and runs, oldest first; not its protection.
+- After a guard's trip nothing drives that gate until someone says **Device checked**.
 [safety.md › Safety › In short] After an alarm, a person looks first
