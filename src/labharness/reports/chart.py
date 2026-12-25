@@ -218,11 +218,26 @@ def clipped(text: str, width: float, measure: Callable[[str], float]) -> str:
     return text[:lo].rstrip() + "…"
 
 
+Drawn = List[Tuple[Series, List[Optional[Point]]]]
+
+
+def log_x(chart: Chart, data: Drawn) -> Drawn:
+    """A log-x chart's points at log10 x (x <= 0 left out), as every writer draws them (layout, the PDF's plot)."""
+    if not chart.x_log:
+        return data
+    return [(s, [(math.log10(p[0]), p[1]) if p and p[0] > 0 else None for p in pts]) for s, pts in data]
+
+
+def decades(x_lo: float, x_hi: float) -> Tuple[List[float], float, float, List[str]]:
+    """A log axis's ticks at the decades (in log10 x), its range widened to them, and their labels."""
+    xt = [float(k) for k in range(math.floor(x_lo), math.ceil(x_hi) + 1)]
+    return xt, min(x_lo, xt[0]), max(x_hi, xt[-1]), ["%g" % 10 ** k for k in xt]
+
+
 def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], float], font: float = 8.0) -> Geometry:
     """Place everything inside a w x h frame whose top-left corner is (0, 0)."""
-    data = [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)]) for s in chart.series]
-    if chart.x_log:   # drawn at log10 x, its ticks at the decades
-        data = [(s, [(math.log10(p[0]), p[1]) if p and p[0] > 0 else None for p in pts]) for s, pts in data]
+    data = log_x(chart, [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)])
+                          for s in chart.series])
     xs = [p[0] for _, pts in data for p in pts if p]
     ys = [p[1] for _, pts in data for p in pts if p]
     if not xs:
@@ -237,9 +252,7 @@ def layout(chart: Chart, w: float, h: float, measure: Callable[[str, float], flo
     y_labels = tick_labels(yt, y_factor)
     x_labels = tick_labels(xt, x_factor) if len(xt) > 1 else ["%g" % (v / x_factor) for v in xt]
     if chart.x_log:
-        xt = [float(k) for k in range(math.floor(x_lo), math.ceil(x_hi) + 1)]
-        x_lo, x_hi, x_factor = min(x_lo, xt[0]), max(x_hi, xt[-1]), 1.0
-        x_labels = ["%g" % 10 ** k for k in xt]
+        xt, x_lo, x_hi, x_labels = decades(x_lo, x_hi)
 
     multi = len([s for s in chart.series if not s.fit and not s.guide]) > 1
     colors = []

@@ -17,8 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from .chart import (FIT, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_names, clipped, flybacks, matching,
-                    plot_title, scale_of, tick_labels, ticks)
+from .chart import (FIT, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_names, clipped, decades, flybacks, log_x,
+                    matching, plot_title, scale_of, tick_labels, ticks)
 from .chart import questioned as _questioned
 from .model import Report, RunPart
 from .result import key_numbers as _key_numbers
@@ -481,7 +481,8 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     (orange, green, yellow...), hollow. A curve with a fit shows its points without a line, the fit dashed over them;
     a fit in the dark fit color is the run's one fit over all its curves (its repeats, its way up and down): dashed
     dark, every curve keeps its line."""
-    data = [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)]) for s in chart.series]
+    data = log_x(chart, [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)])
+                          for s in chart.series])   # a log-x chart at log10 x, its ticks at the decades (layout's)
     xs = [p[0] for _, pts in data for p in pts if p]
     ys = [p[1] for _, pts in data for p in pts if p]
     if not xs:
@@ -495,6 +496,8 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     x_factor, x_shown = scale_of(xt or [x_lo, x_hi], chart.x_unit)
     y_labels = tick_labels(yt, y_factor)
     x_labels = tick_labels(xt, x_factor) if len(xt) > 1 else ["%g" % (v / x_factor) for v in xt]
+    if chart.x_log:
+        xt, x_lo, x_hi, x_labels = decades(x_lo, x_hi)
 
     left = x0 + 16 + max(measure(t, TICK, SERIF) for t in y_labels) + 7
     right = x0 + w - max(8.7, measure(x_labels[-1], TICK, SERIF) / 2 + 1 if x_labels else 0.0)
