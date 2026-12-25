@@ -620,6 +620,12 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
         from .approval import who_text
         text = "%s said Got it to the alarm: %s" % (who_text({"account": e.get("account"), "channel": e.get("channel"),
                                                               "device": e.get("device")}), e.get("text"))
+    elif kind == "pin_wrong":   # never the PIN itself
+        left = e.get("left")
+        text = "%s%s%s" % ("lab owner's PIN locked after too many wrong tries" if e.get("locked") else
+                           "wrong lab owner's PIN", ", for %s" % e["what"] if e.get("what") else "",
+                           "" if e.get("locked") or left is None else " (%s tr%s left)" % (left, "y" if left == 1
+                                                                                          else "ies"))
     elif kind == "device_checked":   # after a guard's trip: auto mode may drive it again (auto_after_trip: checked)
         from .approval import who_text
         text = "%s said the device was checked after the trip of %s" % (
@@ -1159,6 +1165,8 @@ _VIEWER: "contextvars.ContextVar[Optional[Viewer]]" = contextvars.ContextVar("ke
 # the person acting on this thread where they signed in on a surface of its own (the MCP approval page:
 # LabRuntime.signed_in_as); None: the portal's signed-in person (LabRuntime.user)
 _PERSON: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("kelvin_person", default=None)
+# what a lab owner's PIN is given for on this thread, and from where (LabRuntime.pin_for): a wrong one's record says both
+_PIN_FOR: "contextvars.ContextVar[Tuple[str, str]]" = contextvars.ContextVar("kelvin_pin_for", default=("", ""))
 
 
 UNSHARED_ITEM = "an item of unshared work"   # a queue item a viewer may not see, in what is said of it
@@ -1466,7 +1474,7 @@ class LabRuntime:
         self.restore_offer: List[List[Any]] = []   # [key, before, at safe] the last Hands on set to safe, offered back
         self.restore_said: Dict[str, str] = {}     # why one of them is still offered after a Set them back
         self._restoring = threading.Lock()         # one Set them back at a time: its cards wait for their answers
-        self.owner: Any = None   # the lab owner's PIN when one is set (accounts.OwnerPin); set by the app
+        self.owner = None   # the lab owner's PIN when one is set (accounts.OwnerPin); set by the app
         # Kelvin's own folder, where the lab's memory is kept for everyone here (labmemory.py); set by the app and the
         # MCP server. None: the data folder (a script, a test)
         self.lab_memory_dir: Optional[Path] = None
@@ -3305,13 +3313,16 @@ class LabRuntime:
         whose = getattr(self.approver, "whose_of", lambda _: None)(request_id)   # unshared work's: its own record
         # a card that widens what Kelvin runs (OWNER_CARDS: a scripts folder) takes the lab owner's PIN where one is
         # set, from whoever answers, and says whose it is
+        asked = "a yes to %s" % str(title).split("\n", 1)[0] if title else "a yes to a card"
         if approve and title is not None and str(title).startswith(self.OWNER_CARDS) and self.pin_set():
-            why = self.owner.check(pin)
+            with self.pin_for(asked, by):
+                why = self.owner.check(pin)
             if why:
                 raise PermissionError("%s (%s): ask them, or decline" % (why, self._owner_named()))
         # a request no longer open asks nothing (no password tried for nothing); one that can't tell, asks
         if approve and (title is not None or not hasattr(self.approver, "title_of")):
-            vouched = self.vouched(approver, pin, title)
+            with self.pin_for(asked, by):
+                vouched = self.vouched(approver, pin, title)
             if vouched:
                 who["vouched"] = vouched
         try:
@@ -6709,6 +6720,40 @@ class LabRuntime:
             self.set_approval_mode("ask", by)
         return self.pin_set()
 
+    @property
+    def owner(self) -> Any:
+        return self.__dict__.get("_owner")
+
+    @owner.setter
+    def owner(self, pin: Any) -> None:
+        """The lab owner's PIN (accounts.OwnerPin): each wrong try at it is kept in the record (_pin_failed)."""
+        self.__dict__["_owner"] = pin
+        if pin is not None and hasattr(pin, "failed"):
+            pin.failed = self._pin_failed
+
+    @contextlib.contextmanager
+    def pin_for(self, what: str, by: str = "") -> Iterator[None]:
+        """What a lab owner's PIN given on this thread is for ("auto mode on") and who gives it from where ("human
+        (portal)"): a wrong one's record says both."""
+        token = _PIN_FOR.set((str(what or ""), str(by or "")))
+        try:
+            yield
+        finally:
+            _PIN_FOR.reset(token)
+
+    def _pin_failed(self, kind: str, left: int) -> None:
+        """A wrong lab owner's PIN, or a try while it is locked: kept in the record with who, from where and for what,
+        never the PIN (the digest and Activity say it). Sam's wrong PIN at auto mode left no trace (round 6, F315)."""
+        what, by = _PIN_FOR.get()
+        fields: Dict[str, Any] = {"by": by or "human", "what": what or None, "left": left,
+                                  "locked": True if kind == "locked" else None}
+        if self.person():
+            fields["account"] = self.person()
+        try:
+            self.gate.log.write("pin_wrong", **fields)
+        except Exception:   # the answer to the person stands whether or not the record took it
+            pass
+
     def owner_check(self, pin: Any) -> None:
         """PermissionError (why, in words, naming the owner: owner_refusal) unless no owner's PIN is set or this is
         it (accounts.OwnerPin)."""
@@ -6849,7 +6894,8 @@ class LabRuntime:
         0.3.63). page: the portal page asking (may_unlock)."""
         if self.may_unlock(by, page):
             return None
-        why = self.owner.check(pin) if self.owner is not None else None
+        with self.pin_for("unlocking Hands on the sample", by):
+            why = self.owner.check(pin) if self.owner is not None else None
         if not why:
             return None
         hands = self.hands or {}
@@ -17632,7 +17678,8 @@ class LabRuntime:
                 else None
             if handed is None:
                 try:
-                    self.owner_check(pin)
+                    with self.pin_for("auto mode on", by):
+                        self.owner_check(pin)
                 except PermissionError as e:   # what an operator has without it (Tomás, 2026-12-23)
                     raise PermissionError("%s. Without it, a plan or the queue asks once for all its steps" % e) \
                         from None

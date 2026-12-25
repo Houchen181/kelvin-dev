@@ -785,7 +785,8 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             return JSONResponse({"error": str(e), "role": "trainee"}, status_code=403)
         if not owner:
             return None
-        why = runtime.owner.check(body.get("pin") if isinstance(body, dict) else None) if runtime.owner else None
+        with runtime.pin_for((what or "a change that needs the PIN").lower(), "human (portal)"):   # a wrong one's record
+            why = runtime.owner.check(body.get("pin") if isinstance(body, dict) else None) if runtime.owner else None
         return pin_refused(runtime.owner_refusal(why)) if why else None
 
     def pin_refused(why: str) -> JSONResponse:
