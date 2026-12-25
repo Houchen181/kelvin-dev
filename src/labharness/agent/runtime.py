@@ -3491,8 +3491,11 @@ class LabRuntime:
                                                            driven=engine.driven(plan))
             problems += engine.interlock_problems(plan)
             asked = forecast.asked + forecast.action_lines()
-            # its first word is its verdict: "ok:" led a plan it then said would be refused (Wei, F237)
-            lines = ["%s: %s, %s%s, instruments %s" % ("would be refused (why below)" if problems else "ok", plan.name,
+            # its first word is its verdict: "ok:" led a plan it then said would be refused (Wei, F237), and one its
+            # guard and lab watch were sure to stop (Erik, F124)
+            lines = ["%s: %s, %s%s, instruments %s" % ("would be refused (why below)" if problems else
+                                                      "ok, but foreseen to stop early" if forecast.stops else "ok",
+                                                      plan.name,
                                                       self.engine.shape(plan), forecast.duration(),
                                                       ", ".join(plan.requires))]
             lines += ["will be refused: " + p for p in problems]
@@ -8405,6 +8408,22 @@ class LabRuntime:
             # what an open alarm takes from it (gate.alarm_open), said: a stall's took the night's set points from an
             # on_error: continue queue, its card saying only that a trip or an interlock pauses it (review of 0.3.61)
             alarms = [ALARM_UNCOVERED]
+            # one open now on an instrument it drives, said first and plainly: a restarted overnight queue would have
+            # stopped to ask at each tc step, its card naming the stall's alarm only in passing (Tomás, F076, Q054)
+            waiting: Dict[str, str] = {}
+            for key in forecast.drives():
+                try:
+                    inst, spec = self.lab.resolve(key)
+                    opened = self.gate.alarm_open(inst, spec)
+                except Exception:
+                    continue
+                if opened and inst.name not in waiting:
+                    waiting[inst.name] = opened
+            first = ["Say Got it first: %s %s an alarm nobody has said Got it to, so each change this queue makes on "
+                     "%s asks a person and the queue waits there until someone answers (Got it, or Device checked "
+                     "after a trip, in the portal's notice row)" % (
+                         ", ".join(waiting), "has" if len(waiting) == 1 else "have", "it" if len(waiting) == 1
+                         else "them")] + first if waiting else first
             request = ApprovalRequest(title, first + lines + forecast.action_lines(starting) + technique_lines
                                       + forecast.closing() + going_on + scripts + pause
                                       + self._dry_run_note("\n".join(item.text for item in items)) + alarms + [
@@ -8541,8 +8560,9 @@ class LabRuntime:
                   + list(prep.found.actions)}
         for name in sorted(drives):
             inst = self.lab.instruments.get(name)
-            opened = self.gate.alarm_open(inst) if inst is not None else None
-            if opened:
+            # a script that drives it: a trip elsewhere on the sample holds its yes too (gate.sample_trip, F201)
+            opened = self.gate.alarm_open(inst, acting=True) if inst is not None else None
+            if opened and opened not in why:
                 why.append(opened)
         if why:
             return [], "; ".join(why)
@@ -10264,6 +10284,8 @@ class LabRuntime:
         source = exc.get("source")
         if not source or canonical(self.lab, source) != key:
             return ""
+        if exc.get("form") == "power":   # a power: what reaches the sample past the attenuation on record (Priya, Q108)
+            return self._power_words(key, value, exc)
         current = excitation_current(found["chain"], lambda k: value if k == source else None)
         if current is None:
             return ""
@@ -10271,6 +10293,30 @@ class LabRuntime:
             _si(current[0], "A"), current[1])
         heat = self._heating_words(found["chain"], source, current[0])
         return said + ("; " + heat if heat else "")
+
+    def _power_words(self, key: str, value: Any, exc: Dict[str, Any]) -> str:
+        """A power excitation at the sample: the source's level less the attenuation the chain records before the
+        sample ("vna.power: now -90 dBm, plan uses -90 … 0 dBm" said nothing of -70 dBm at the sample, F153). "" with
+        no attenuation on record, or a level or unit Kelvin can't work it in."""
+        from ..cards import num
+        att = exc.get("attenuation_dB")
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not isinstance(att, (int, float)) or \
+                isinstance(att, bool):
+            return ""
+        try:
+            unit = self.lab.resolve(key)[1].unit
+        except KeyError:
+            return ""
+        if unit == "dBm":
+            at = "%s dBm" % num(value - att)
+        elif unit in ("W", "mW", "µW", "uW"):
+            from ..cards import si
+            scale = {"W": 1.0, "mW": 1e-3, "µW": 1e-6, "uW": 1e-6}[unit]
+            at = si(value * scale * 10 ** (-att / 10.0), "W")
+        else:
+            return ""
+        return "through the measurement chain on record, that is %s at the sample (%s less its %s dB of attenuation " \
+               "before the sample)" % (at, key, num(att))
 
     def _heating_words(self, chain: Dict[str, Any], source: str, amps: float) -> str:
         """What a current through the sample does to it, for an excitation's card: the voltage across it against kT/e

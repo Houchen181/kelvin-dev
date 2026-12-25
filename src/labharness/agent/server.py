@@ -575,9 +575,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
     def set_value(instrument: str, parameter: str, value: float | bool | str) -> str:
         """Set one parameter. Measurement settings apply at once. Drive increases wait for human
         approval (unless inside the project envelope), then ramp at a safe rate while guards are watched. A set point
-        the instrument ramps to by itself (temperature, field, a stage) returns only once its reading gets there,
-        which can take an hour, with nothing measured meanwhile: to measure on the way, run a plan with a ramp:
-        sweep."""
+        the instrument ramps to by itself (temperature, field, a stage) returns only once its reading gets there and
+        settles (within a quarter of its card's tolerance, or within it and no longer getting closer; the reply says
+        where it reads), which can take an hour, with nothing measured meanwhile: to measure on the way, run a plan
+        with a ramp: sweep."""
         return rt.set(instrument, parameter, value) + rt.lab_notes_at_use([instrument])
 
     @server.tool(annotations=ACT, structured_output=False)

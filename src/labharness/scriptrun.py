@@ -3392,7 +3392,9 @@ class ScriptRun:
             except Exception:   # a value the gate refuses: never inside
                 inside = False
         inst = self.lab.instruments.get(instr)
-        alarm = self.gate.alarm_open(inst) if inside and self.queued and inst is not None else None
+        spec = inst.card.params.get(key.partition(".")[2]) if key and inst is not None else None
+        alarm = self.gate.alarm_open(inst, spec, acting=approved_action) if inside and self.queued and \
+            inst is not None else None
         run = "" if self.rehearsal or not self.rec_id else " (run %s)" % self.rec_id
         said = ", ".join(approved) or "nothing for %s" % (key or instr)
         why = "which its run's card approved (%s), but %s" % (said, alarm) if alarm else \
@@ -3798,7 +3800,8 @@ class ScriptRun:
         # an action read ahead is approved with the run, but never while it stops, nor under a queue's approval while
         # its instrument has an alarm nobody has said Got it to (gate.alarm_open)
         read = key in self.prep.found.actions and not self.stopping
-        covered = read and not (self.queued and self.gate.alarm_open(inst))
+        covered = read and not (self.queued and self.gate.alarm_open(
+            inst, acting=bool(getattr(inst.card.actions.get(act), "drives", False))))
         with self._quiet(), self._asking(name, "does %s" % key, approved_action=read):
             r = self.gate.act(name, act, in_plan=covered)
         self._log(instrument=name, key=key, action=r.action, value=_plain(r.value), ok=r.ok, message=r.message)

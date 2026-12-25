@@ -653,5 +653,9 @@ def test_a_watchs_alarm_says_it_stopped_a_plan_only_when_one_ran(tmp_path):
         rt.monitor.tick()
     [alarm] = rt.monitor.active()
     assert alarm.actions[0] == "nothing was running to stop", alarm.actions
-    rt.monitor.in_use = lambda name: True                         # work has the lab: a run, a queue item, a ramp
+    rt.monitor.in_use = lambda name: True                         # work has the lab: a queue between items, a ramp
+    # with no plan's approval in force it names no plan (Sam, W036: a raw change's ramp was "the running plan")
+    assert rt.monitor._stopped_words() == "stopped the work under way (no plan was running)"
+    rt.gate._asked = {}                                           # a run, a queue item or a script under its approval
     assert rt.monitor._stopped_words() == "stopped the running plan"
+    rt.gate._asked = None

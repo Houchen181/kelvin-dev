@@ -97,7 +97,7 @@ The automatic analysis says only what the data support:
 
 ### Measuring while it ramps
 
-A set point the instrument ramps to by itself (a cryostat's temperature, a magnet's field, a stage's position) waits until its reading gets there: in `setup:`, at each value of a stepped sweep, and in `set_value`. Nothing is measured on the way, so a cool-down from 300 K holds the run for half an hour or more. To measure on the way, sweep it with `ramp:`:
+A set point the instrument ramps to by itself (a cryostat's temperature, a magnet's field, a stage's position) waits until its reading gets there and settles: in `setup:`, at each value of a stepped sweep, and in `set_value`. It is there once its reading is within a quarter of its card's tolerance (`tol`), or within the tolerance and no longer getting closer (over 10 s it came closer by less than a tenth of it: a steady offset, or noise); a reading at the tolerance's edge, still recovering, is not there yet. `set_value`'s reply says where the reading is when it isn't on the set point ("tc.T_sample reads 1.989 K, within a quarter of its 50 mK tolerance"). A tighter wait in a plan is `stabilize:`. Nothing is measured on the way, so a cool-down from 300 K holds the run for half an hour or more. To measure on the way, sweep it with `ramp:`:
 
 ```yaml
 plan: RT_cooldown
