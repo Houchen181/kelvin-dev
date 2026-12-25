@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from labharness.reports import result as R
-from labharness.reports.chart import Table, result_name
+from labharness.reports.chart import Table, result_name, result_names
 
 Q = ["Quantity", "Value"]
 
@@ -1071,13 +1071,14 @@ def test_an_automatic_accept_of_scan_1_then_the_averages_kept_fit_leaves_one_acc
     assert "kept as the run's fit" in rt.analyze(run, model="avg_exp", accept=True)
     res = R.of_run(rt._run_dir(run), rt.lab)
     assert res.headline.source == "accepted" and res.headline.reading.startswith("(longname_scan1"), res.headline
-    # one tau the run's own (scans 2 and 3 keep their automatic 1/e scales); scan 1's heads nothing
-    assert [f.reading for f in res.heads if result_name(f.name) == "tau" and f.source != "auto"] == \
+    # one tau the run's own (scans 2 and 3 keep their automatic 1/e scales); scan 1's heads nothing (a pump-probe
+    # run's, as the import reads delay_ps since 0.3.64, named by its recipe: "decay time (tau)")
+    assert [f.reading for f in res.heads if "tau" in result_names(f.name) and f.source != "auto"] == \
         [res.headline.reading] and not any(f.reading == "longname_scan1" for f in res.heads), res.heads
     titles = [t.title for t in rt._collector().run(run, []).results]
     assert any(t.startswith("longname_scan1") and t.endswith("superseded by a later accept") for t in titles), titles
-    rows = rt.query_runs("SELECT fitted, source FROM results WHERE name IN ('1/e over', 'tau') AND source != 'auto' "
-                         "ORDER BY source").splitlines()[1:]
+    rows = rt.query_runs("SELECT fitted, source FROM results WHERE name IN ('1/e over', 'tau', 'decay time (tau)') "
+                         "AND source != 'auto' ORDER BY source").splitlines()[1:]
     assert rows == [AVG + ",accepted", "longname_scan1,superseded"], rows
 
 
@@ -1167,7 +1168,8 @@ def test_f048_w016_the_catalogs_results_say_which_stands_and_name_a_chained_read
     time.sleep(1.1)
     datatools.fit_run(rt, run, "exponential", x="delay_ps", y=AVG, name="avg_exp", assume_unit=True)
     rt.analyze(run, model="avg_exp", accept=True)
-    taus = rt.query_runs("SELECT fitted, source, text FROM results WHERE name = 'tau' ORDER BY source")
+    taus = rt.query_runs("SELECT fitted, source, text FROM results WHERE name IN ('tau', 'decay time (tau)') "
+                         "ORDER BY source")   # a kept fit's tau by the pump-probe recipe's name
     # (the other scans' own taus are the automatic analysis', auto: since 0.3.64 delay_ps is in ps, read as a decay)
     rows = [r for r in taus.splitlines()[1:] if ",auto," not in r]
     assert len(rows) == 2 and rows[0].startswith(AVG + ",accepted,"), taus
