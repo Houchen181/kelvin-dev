@@ -134,8 +134,10 @@ _QUIET = re.compile(r"(#\d+ [^:]+: )?(\S+ runs with |(Its file|The text it ran t
 # "laser.power: stops if ...", a queued script's own "#2 sweep.py: smu.V: now 0 V, the script uses 0 … 3 V"), what a
 # value sets off ("at 25 K, the lab watch on tc.T_sample ... sets laser.emission off") and what a run leaves on (a
 # queue's card showed its script's sha256 and time and put the script's smu.V range in the details: review of 0.3.64)
+# and what a yes widens past the card's own subject: a keep card's LabVIEW mapping lets every later translation set
+# what it names ("your yes also adds to the lab's LabVIEW map ...: sets V, compliance_I, output", CI of 0.3.64)
 _SAFETY_FACT = re.compile(r"(#\d+ [^:]+: )?([A-Za-z_]\w*\.[\w.]+: (now |stops if )|at [^,]+, .*\b(guard|watch)\b)|"
-                          r"At the end it leaves ")
+                          r"At the end it leaves |your yes also adds to the lab's LabVIEW map")
 _CHAIN_PART = re.compile(r"'[^']*': ")   # a part of a raw chain, which goes in its order: listed in it
 
 

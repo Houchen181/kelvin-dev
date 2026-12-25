@@ -425,9 +425,9 @@ def test_home_says_locked_under_hands_on_the_sample(tmp_path):
     if not shutil.which("node"):
         pytest.skip("node runs the page's own functions")
     from pathlib import Path
-    from labharness.web import app as webapp
+    import labharness   # the page's file, read where it is: the web app (starlette) isn't needed to run its JS
     JS, _between, _node, _scope = node_helpers()
-    home = (Path(webapp.__file__).parent / "static" / "home.js").read_text(encoding="utf-8")
+    home = (Path(labharness.__file__).parent / "web" / "static" / "home.js").read_text(encoding="utf-8")
     code = _between(home, "  function stateLine(s) {", "  function renderState(s) {")
     out = _node(tmp_path, _scope(code, {"alarmsOn": "(s) => (s.alarms || []).filter((a) => !a.cleared)",
                                         "sequence": "() => ({ q: { state: 'idle' } })"}, ["stateLine"]) + """

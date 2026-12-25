@@ -1257,6 +1257,12 @@ class _SeenInstrument(_Data):
             return getattr(self._obj, name)
         return super().__getattr__(name)
 
+    def seen(self, param: str, within: float) -> Optional[Tuple[Any, float]]:
+        """The latest value anyone read of a reading, and when, if at most `within` s old (Instrument.seen): what
+        the instrument keeps, nothing sent. A run's card says a compliance far above its guard from it (gate.
+        _guard_text), and the check beside a run refused it as a method that could send."""
+        return self._obj.seen(param, within)
+
     def read(self, param: str) -> Any:
         self._obj.spec(param)   # KeyError for a parameter its card hasn't, as a reading says
         value = self._gate.seen(self._obj, param)

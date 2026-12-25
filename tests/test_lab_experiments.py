@@ -101,15 +101,26 @@ LAB_MAP = ('- {call: "Agilent U2722.lvlib:Configure Output.vi", becomes: card, c
            'sets: [V, output]}\n')
 
 
+class Asked(list):
+    """What each card asked: its title and the lines it shows; .whole, each card whole, its details too (the lines
+    gate.brief_card moved to the collapsed details)."""
+
+    def __init__(self):
+        super().__init__()
+        self.whole = []
+
+
 def person(rt, answer=True):
     """A person who answers every card, keeping what each asked (its title and lines), until the test ends."""
-    asked = []
+    asked = Asked()
 
     def run():
         while True:
             e = rt.approver.wait_for_pending(timeout=0.3)
             if e:
-                asked.append(e["title"] + "\n" + "\n".join(e["items"]))
+                shown = e["title"] + "\n" + "\n".join(e["items"])
+                asked.whole.append(shown + "\n" + "\n".join(e.get("details") or []))
+                asked.append(shown)
                 rt.approver.answer(e["id"], answer)
     threading.Thread(target=run, daemon=True).start()
     return asked
@@ -182,7 +193,8 @@ def test_an_agent_edit_is_a_new_version_and_its_first_run_asks_with_the_diff(rt_
     said = rt.save_experiment("iv-scan", GOOD.replace("0.5", "0.25"), note="finer")
     assert "version 2" in said and "not approved" in said, said
     assert "done" in rt.run_script("iv-scan")
-    assert "version 2 of the lab's experiment iv-scan is new" in rt.asked[-1] and "0.25" in rt.asked[-1]
+    assert "version 2 of the lab's experiment iv-scan is new" in rt.asked[-1]   # shown: the yes approves it
+    assert "0.25" in rt.asked.whole[-1], rt.asked.whole[-1]   # what changed: the diff, in the card's details
     assert rt.experiments.get("iv-scan", 2).approved
 
 
@@ -387,7 +399,7 @@ def test_the_keep_card_says_what_a_proposed_mapping_lets_the_lab_set(rt_keysight
     draft = re.search(r"draft (d[0-9]{8}-[0-9]{6}-[0-9a-f]{6})", said).group(1)
     asked = person(rt)
     rt.keep_experiment(draft, "iv-two")
-    assert "sets V, compliance_I, output" in asked[0], asked[0]
+    assert "sets V, compliance_I, output" in asked[0], asked[0]     # shown: it widens what later translations set
     assert "in place of Kelvin's own" in asked[0]                    # Write Delimited Spreadsheet.vi is in Kelvin's map
 
 
@@ -398,7 +410,7 @@ def test_the_keep_card_says_what_the_agent_itself_listed(rt_keysight):
     draft = re.search(r"draft (d[0-9]{8}-[0-9]{6}-[0-9a-f]{6})", said).group(1)
     asked = person(rt)
     rt.keep_experiment(draft, "iv-two")
-    assert "as the agent says" in asked[0], asked[0]
+    assert "as the agent says" in asked.whole[0], asked.whole[0]   # beside the translation's warnings: details
 
 
 def test_keeping_a_draft_under_a_kept_name_shows_what_changed(rt_kept):

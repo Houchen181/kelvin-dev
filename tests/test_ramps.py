@@ -293,8 +293,10 @@ measure: [tc.T_sample]
     assert [s["settled"] for s in rec.meta["stabilized"]] == [True, True] and rec.meta["stabilized"][1]["after_s"] >= 30
     # the automatic analysis took the two settled points only, though many more were logged: T_sample, the card's
     # read-back of the swept set point, is checked against it there (UX test 2026-12-22: the engine passes the cards'
-    # read-backs), within the 20 mK it settled to, never the kelvins it was off while it waited
-    (s,) = report.analysis["series"]
+    # read-backs), within the 20 mK it settled to, never the kelvins it was off while it waited; since 0.3.64 the step
+    # response at each set point leads (stepresponse.held_legs: its settle time, rms and drift per value, Tom)
+    step, s = report.analysis["series"]
+    assert step["kind"] == "step response" and "at 3 K: stable within 20 mK" in step["summary"], step
     assert s["kind"] == "tracking" and s["summary"].startswith("tc.T_sample is the read-back of tc.setpoint"), s
     assert abs(s["results"][0]["num"]) < 0.02, s["results"]
 

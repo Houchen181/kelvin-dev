@@ -72,9 +72,11 @@ def test_the_estimate_matches_the_real_runs_duration_for_every_plan_shape(shape,
     checked against the real run. W017/F116/F119/Y036 (Erik): a T1 card said ~40.2 min for 13.6 min, one 20 s
     acquisition counted for each of signal, reference and contrast. F315/F327/Q227 (Aisha): an ifbw sweep's card said
     ~26 s for 1.7 min, every point timed at its last ifbw."""
+    text = SHAPES[shape]
+    if "S21_phase" in text:   # its phase is worked out from the trace's (re, im) pairs by the card's y: with NumPy
+        pytest.importorskip("numpy")   # (Instrument.read), which CI's core job hasn't
     lab = build_virtual_lab(seed=1)
     engine = engine_on(lab, tmp_path)
-    text = SHAPES[shape]
     plan = load_plan(text, names=lab.config.names, units=engine.unit_of)
     estimate = Forecast(engine).plan(plan).seconds
     sim = engine.simulate(text)
