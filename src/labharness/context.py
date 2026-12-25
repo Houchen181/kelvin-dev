@@ -83,6 +83,9 @@ class RunContext:
     families: List[List[str]] = field(default_factory=list)            # readings sharing physics, the lead first
     guards: Set[str] = field(default_factory=set)
     held: Dict[str, str] = field(default_factory=dict)                 # {read-back: the setting the run held}
+    # {read-back: {setting, value, tol, applied, switch}}: each set point as the run measured (engine.setpoints),
+    # for the condition rule (reports/conditions.py): held only applied and within its tolerance
+    setpoints: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     protocol: Optional[str] = None
     sequence: str = ""                          # a written pulse sequence the run played
     period: bool = False                        # its swept time changes the sequence's period (its parts follow it)
@@ -426,6 +429,8 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
     ctx.ratios = _ratios(rows, measures) if rows else {}
     swept_keys = {a["key"] for a in real + ctx.planned} | {c["key"] for c in moved}
     ctx.held = {rb: s for s, rb in readbacks.items() if s not in swept_keys and rb not in swept_keys}
+    points = meta.get("setpoints") if isinstance(meta.get("setpoints"), dict) else {}
+    ctx.setpoints = {rb: dict(v) for rb, v in points.items() if rb in ctx.held and isinstance(v, dict)}
     columns = [m["key"] for m in measures] + [a["key"] for a in real]
     ctx.roles = _roles(measures, ctx.ratios, ctx.guards, readbacks, ctx.held, x["key"] if x else "", columns)
     if ctx.clock:

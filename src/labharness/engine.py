@@ -20,6 +20,7 @@ from .analysis import analyze_run, card_readbacks, dark, full_scales, guarding a
 from .cards import num
 from .chain import derived_readings
 from .conditions import typed
+from .reports.conditions import applied
 from .context import previous_run
 from .eventlog import EventLog, RunFolderError, RunStore, plan_text
 from .forecast import Forecast, action_of, floats, runs
@@ -425,11 +426,38 @@ class RunEngine:
                     continue
                 try:
                     spec = inst.spec(pname)
+                    if spec.is_drive and spec.applies_when and not applied(self.lab, key, values):
+                        continue   # a set point its switch keeps off the sample holds nothing (Sam's 20 K, heater off)
                     if (spec.is_drive and spec.distance(v) > 0) or (not spec.is_drive and spec.unit in ("K", "T")
                                                                     and key not in moved):
                         out[key] = spec.show_set(v) if key in setup else spec.show(v)
                 except Exception:
                     continue
+        return out
+
+    def setpoints(self, plan: Plan, snapshot: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        """Each set point with a read-back the run measured under and did not sweep, as it measured: {read-back:
+        {setting, value, shown, tol, applied, switch}}. For the analysis's condition rule (reports/conditions.py):
+        held only where applied and every reading within its tolerance, free where its switch is off."""
+        swept = {a.key for a in plan.axes} | {k for k, _ in plan.swept_settings()}
+        out: Dict[str, Dict[str, Any]] = {}
+        for name, values in (snapshot or {}).items():
+            inst = self.lab.instruments.get(name)
+            if inst is None or not isinstance(values, dict):
+                continue
+            for spec in inst.card.params.values():
+                key = "%s.%s" % (name, spec.name)
+                v = values.get(spec.name)
+                if not (spec.is_drive and spec.readback) or key in swept or not _num(v):
+                    continue
+                rb = inst.card.params.get(spec.readback)
+                tol = max([float(spec.tol or 0.0), float(getattr(rb, "tol", 0.0) or 0.0)] +
+                          [float(p.tol or 0.0) for p in inst.card.params.values() if p.readback == spec.readback])
+                on = applied(self.lab, key, values)
+                sw = inst.card.params.get(spec.applies_when) if spec.applies_when else None
+                out["%s.%s" % (name, spec.readback)] = {
+                    "setting": key, "value": float(v), "shown": spec.show(v), "tol": tol, "applied": on,
+                    "switch": "" if on or sw is None else "%s.%s %s" % (name, sw.name, sw.show(values.get(sw.name)))}
         return out
 
     def drifted(self, plan: Plan, held: Dict[str, Any], start: Dict[str, Any], end: Dict[str, Any],
@@ -1922,6 +1950,7 @@ class RunEngine:
         state: Dict[str, Any] = {"last": {}, "time0": None, "read_at": None, "late": 0, "late_s": 0.0}
         tvalues = {t.key: dict(t.values) for t in plan.techniques}   # each technique's values, as its sweep steps them
         gaps: List[Dict[str, Any]] = []      # points a plan's retry took again, and the time lost
+        shortfall: List[str] = []   # after: steps that fell short: what the run touched goes to safe still
         settled: List[Dict[str, Any]] = []   # when each stabilize settled (or didn't)
         legs: List[Dict[str, Any]] = []      # a ramp's legs: when each began, got there and ended
         ended: List[str] = []                # why loops ended before their last value (until: or while:)
@@ -2333,6 +2362,12 @@ class RunEngine:
                     played = {}
                 if played:
                     known["played"] = played
+                try:
+                    points = self.setpoints(plan, measuring)
+                except Exception:   # nor what tells a held set point from a free one
+                    points = {}
+                if points:
+                    known["setpoints"] = points
                 rec.note(held=self.held(plan, measuring, start),
                          setup={"%s.%s" % (s.instr, s.param): s.value for s in plan.setup}, **known)
                 fixed: Dict[str, Any] = {}   # what sets: works out from no loop: set once, kept on every point
@@ -2351,15 +2386,29 @@ class RunEngine:
                 if plan.after:
                     self._emit(event="phase", run_id=rec.run_id, phase="after", eta_s=time_left(n))
                 side: List[Tuple[str, str, Any]] = []   # gate-ramped drives written side by side: together
+
+                def ending(do: Any, *args: Any) -> None:
+                    """An after: step with every point taken: one whose set point isn't reached is said, the rest
+                    still done, and the run is complete (a 9/9 run was "aborted", "rerun the remaining range": W056).
+                    A trip or a stop still ends it."""
+                    try:
+                        do(*args)
+                    except _Tripped:
+                        raise
+                    except _Abort as e:
+                        if gate.stop_generation != gen:
+                            raise
+                        warnings.append("at the end, %s; the data are complete" % e)
+                        shortfall.append(str(e))
                 for step in plan.after + [None]:
                     if step is not None and ramped_by_gate(step):
                         side.append((step.instr, step.param, step.value))
                         continue
                     if side:
-                        together(side)
+                        ending(together, side)
                         side = []
                     if step is not None:
-                        apply(step.instr, step.param, step.value)
+                        ending(apply, step.instr, step.param, step.value)
         except _Abort as e:
             status, reason = "aborted", str(e)
             tripped = e.key if isinstance(e, _Tripped) else None
@@ -2380,9 +2429,9 @@ class RunEngine:
         cleanup: List[str] = []
         saved, told = True, False
         try:   # whatever happens on its way out, its end goes out (a record that couldn't be finished left it running)
-            if status == "aborted":
+            if status == "aborted" or shortfall:
                 self._emit(event="phase", run_id=rec.run_id, phase="stopping", eta_s=None)
-                cleanup = self._on_abort(plan, reason, stopped, None if stopped else tripped)
+                cleanup = self._on_abort(plan, reason or shortfall[0], stopped, None if stopped else tripped)
             duration = clock.now() - t0
             try:
                 # a run that stopped or failed only looks, its own instruments too: what ended it may hold one
@@ -2428,8 +2477,8 @@ class RunEngine:
                     # output off, the chain's excitation at 0, a lock-in's own output at 0) and the device's
                     # measurement chain (readings in ohms)
                     # (and what it played and said it is, and the run of the same readings before it: context.py)
-                    known = {k: rec.meta[k] for k in ("protocol", "guards", "guarding", "played", "analysis")
-                             if k in rec.meta}
+                    known = {k: rec.meta[k] for k in ("protocol", "guards", "guarding", "played", "analysis",
+                                                      "setpoints") if k in rec.meta}
                     unlit = dark(gate, cols["axes"] + cols.get("set", []), rec.meta.get("setup"), start,
                                  rec.meta.get("chain"), [m["key"] for m in cols["measures"]])
                     if unlit:

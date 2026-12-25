@@ -3036,6 +3036,40 @@ def _first_point(rows: List[Dict[str, Any]], measures: List[Dict[str, str]], axe
     return set(found), said
 
 
+def held_how(ctx: Any, key: str, ys: Sequence[Any]) -> str:
+    """How the run held a read-back's set point, by the condition rule (reports/conditions.py): "held" (applied and
+    every reading within its tolerance), "drifted" (applied, a reading past it) or "free" (not applied: a heater
+    off holds nothing). "" where the run kept no set point facts (an older record): as before. Sam's cooling sample,
+    its heater off, was "the read-back of tc.setpoint, which the run held" (W048)."""
+    point = ctx.setpoints.get(key) if isinstance(getattr(ctx, "setpoints", None), dict) else None
+    if not point:
+        return ""
+    if not point.get("applied"):
+        return "free"
+    value, tol = point.get("value"), point.get("tol") or 0.0
+    got = [float(y) for y in ys if _number(y)]
+    if not _number(value) or not got:
+        return ""
+    return "held" if all(abs(y - float(value)) <= max(float(tol), 1e-12) for y in got) else "drifted"
+
+
+def held_subject(ctx: Any, held: Dict[str, str], key: str, how: str) -> str:
+    """The subject of a held read-back's settling sentence: "the read-back of tc.setpoint, which the run held", or,
+    past its tolerance, "the read-back of tc.setpoint (set to 4.2 K) drifted: it"."""
+    if how != "drifted":
+        return "the read-back of %s, which the run held," % held[key]
+    point = ctx.setpoints.get(key) or {}
+    return "the read-back of %s (set to %s) drifted: it" % (held[key], point.get("shown") or point.get("value"))
+
+
+def free_words(ctx: Any, key: str, first: str, last: str, x_key: str) -> str:
+    """A read-back nothing held (its set point not applied): free, never "which the run held" nor "let it settle"."""
+    point = ctx.setpoints.get(key) or {}
+    why = point.get("switch") or "its set point was not applied"
+    return "nothing held it (%s): it went from %s at the first point to %s at the last in time, not with %s" % (
+        why, first, last, x_key)
+
+
 def _settles(ys: Sequence[Any], xs: Optional[Sequence[Any]] = None) -> Optional[Tuple[int, float, float]]:
     """A reading that was still settling as the run started, in the order it was read: it starts far from where it
     holds for the rest of the run (eight times its noise there), approaches that level from one side, and stays there
@@ -4440,7 +4474,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             # settling is the run's start, in time, never a feature along x; told from where it holds on, and it leads
             # nothing. In time, its settling is the curve (a time series' relaxation), said and never leading either
             timed_x = x_axis.get("unit") == "s" and x_axis.get("kind") == "time"
-            settled = _settles(ys, None if timed_x else xs) if k == 0 and force is None and \
+            # a held read-back settles toward its set point in time, whichever way the sweep went (a field swept
+            # one way under a thermometer still coming in: 0.3.64's settle rule left 15 mK to come, said nowhere)
+            how_held = held_how(ctx, m["key"], [r.get(m["key"]) for r in rows]) if m["key"] in held else ""
+            settled = _settles(ys, None if timed_x or how_held == "held" else xs) if k == 0 and force is None and \
                 ctx.roles.get(m["key"]) in ("monitor", "read-back", "guard") else None
             if settled is not None and not timed_x:
                 keep = [i for i, y in enumerate(ys) if _number(y)][settled[0]:]
@@ -4513,11 +4550,14 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                     ts[-1] > ts[0] else None
                 s["results"] = in_time["results"] if in_time is not None else []
                 s["params"], s["fit"], s["in_time"] = (in_time or {}).get("params") or {}, None, True
-                if m["key"] in held:
-                    s["flags"].insert(0, "the read-back of %s, which the run held, went from %s at the first point to "
-                                         "%s at the last: it had not settled (or the sweep moved it), so the points "
-                                         "were not all at one %s; let it settle (stabilize: on it) before the first "
-                                         "point" % (held[m["key"]], si(first, unit), si(last, unit), m["key"]))
+                if how_held == "free":
+                    s["flags"].insert(0, free_words(ctx, m["key"], si(first, unit), si(last, unit), x_axis["key"]))
+                elif m["key"] in held:
+                    s["flags"].insert(0, "%s went from %s at the first point to %s at the last: it had not settled "
+                                         "(or the sweep moved it), so the points were not all at one %s; let it "
+                                         "settle (stabilize: on it) before the first point" % (
+                                             held_subject(ctx, held, m["key"], how_held), si(first, unit),
+                                             si(last, unit), m["key"]))
                 else:
                     s["flags"].insert(0, "it went from %s at the first point to %s at the last in time, not with %s; "
                                          "let it settle before the first point" % (si(first, unit), si(last, unit),
@@ -4529,11 +4569,14 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
                 left = "" if timed_x else ": %s left out of what is said of it" % (
                     "its first point is" if settled[0] == 1 else "its first %d points are" % settled[0])
                 where = "as time went on%s" % ("" if timed_x else ", not with %s" % x_axis["key"])
-                if m["key"] in held:   # the read-back of a setting the run held: said as one
-                    s["flags"].insert(0, "the read-back of %s, which the run held, went from %s at the first point to "
-                                         "%s at the last: it had not settled as the run started (it holds from point "
-                                         "%d on, %s)%s; let it settle (stabilize: on it) before the first point" % (
-                                             held[m["key"]], si(settled[1], unit),
+                if how_held == "free":
+                    s["flags"].insert(0, free_words(ctx, m["key"], si(settled[1], unit),
+                                                    si([y for y in ys if _number(y)][-1], unit), x_axis["key"]))
+                elif m["key"] in held:   # the read-back of a setting the run held: said as one
+                    s["flags"].insert(0, "%s went from %s at the first point to %s at the last: it had not settled "
+                                         "as the run started (it holds from point %d on, %s)%s; let it settle "
+                                         "(stabilize: on it) before the first point" % (
+                                             held_subject(ctx, held, m["key"], how_held), si(settled[1], unit),
                                              si([y for y in ys if _number(y)][-1], unit), settled[0] + 1, where, left))
                 else:
                     s["flags"].insert(0, "still settling as the run started: %s at its first point, holding at %s "
