@@ -418,6 +418,7 @@ THEORY_CASES = [  # data grid, theory grid, sigma
 
 @pytest.mark.parametrize("dgrid,tgrid,sigma", THEORY_CASES)
 def test_corpus_theory_chi2_on_another_grid(dgrid, tgrid, sigma):
+    pytest.importorskip("numpy")   # theory.chi2 interpolates with NumPy
     x, tx = _axis(*dgrid), _axis(*tgrid)
     line = lambda v: 3.0 * v - 2.0   # noqa: E731  linear: interpolation is exact
     d = [0.3 * math.sin(3 * v) for v in x]
