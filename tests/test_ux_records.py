@@ -210,7 +210,7 @@ def test_the_activity_view_gives_a_ramps_steps_one_line(rt):
     assert "done" in rt.run("plan: field\nsweep: {magnet.B: {from: 0, to: 0.5, step: 0.1}}\nmeasure: [lockin.X]\n")
     said = rt.activity(since="today")
     steps = [line for line in said.splitlines() if "magnet.B" in line and "→" in line]
-    assert len(steps) == 1 and "magnet.B 0 T → 500 mT in 5 steps" in steps[0], said
+    assert len(steps) == 1 and "magnet.B 0 T → 500 mT, 5 values" in steps[0], said
     every = rt.activity(since="today", kinds="settings")
     assert len([line for line in every.splitlines() if "magnet.B" in line and "→" in line]) == 5, every
 

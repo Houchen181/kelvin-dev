@@ -555,7 +555,7 @@ def activity(events: Sequence[Dict[str, Any]], since: str = "", until: str = "",
     signed-in person, where they answered, or Kelvin's AI, a queue or a plan. who: only events whose actor matches
     (a name, agent, human, phone...); kinds: groups (approvals, stops, runs, settings, alarms, lab, people,
     computer) or event types, comma-separated. hidden(event): unshared work the reader may not see, left out and
-    counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T in 20 steps), unless
+    counted. A plan's steps of one ramp or sweep in a row are one line (magnet.B 0 T → 2 T, 20 values), unless
     kinds asks for settings alone: Adeyemi's day was 45 lines of 'magnet.B 1.3 T → 1.4 T, 30 s' (2026-12-22), and
     asking for approvals, stops, lab, people and settings gave her 118 events, most of them one sweep's steps."""
     from .agent.approval import event_actor
@@ -775,10 +775,10 @@ def _number(v: Any) -> bool:
 
 def _steps_line(group: Sequence[Dict[str, Any]], partial: bool = False) -> str:
     """A run's commands in one line: each drive from where it began, by each turn, to where it ended, in how many
-    steps; its readings counted; the reasons once: "magnet.B 0 T → 2 T in 20 steps (plan approval)", "smu.V 0 V → -1
-    V → 1 V in 21 steps; 42 readings (smu.I, lockin.X) (queue approval, toward safe)", "smu.output off → on → off".
+    values; its readings counted; the reasons once: "magnet.B 0 T → 2 T, 20 values (plan approval)", "smu.V 0 V → -1
+    V → 1 V, 21 values; 42 readings (smu.I, lockin.X) (queue approval, toward safe)", "smu.output off → on → off".
     partial: its first steps came before the events read, so each drive is said from "…" and its counts as its
-    latest ("smu.V … 667 mV → 2 V in its latest 200 steps")."""
+    latest ("smu.V … 667 mV → 2 V, its latest 200 values")."""
     sets: Dict[str, List[Tuple[Dict[str, Any], Any]]] = {}
     reads: Dict[str, int] = {}
     reasons: List[str] = []
@@ -819,7 +819,8 @@ def _steps_line(group: Sequence[Dict[str, Any]], partial: bool = False) -> str:
                 continue
             way.append((v, shown))
         text = "%s %s%s" % (first.group(1), "… " if partial else "", " → ".join(s for _, s in way))
-        parts.append(text + (" in %s%d steps" % ("its latest " if partial else "", len(steps))
+        # how many values it set: "in 25 steps" of a 25-point sweep read as 25 steps, which is 26 points (W007)
+        parts.append(text + (", %s%d values" % ("its latest " if partial else "", len(steps))
                              if numeric and len(steps) > 1 else ""))
     parts += other
     if not parts and not reads:
