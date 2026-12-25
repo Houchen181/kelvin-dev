@@ -417,10 +417,10 @@ CASES = {
     "a device file": (SWEEP + 'with open("/dev/usbtmc0", "w") as f:\n    f.write("OUTP ON")\n',
                       "it names the device /dev/usbtmc0, which a script can open past the gate: auto mode covers "
                       "only what the gate checks"),
-    "code it builds": (SWEEP + 'exec("import ct" + "ypes")\n', "it runs code it puts together as it goes "
-                                                              "(exec), which Kelvin can't read ahead"),
+    # (0.3.64: in the words of the card's past-the-gate line, scriptrun.reaches)
+    "code it builds": (SWEEP + 'exec("import ct" + "ypes")\n', "it runs code it puts together as it runs (exec)"),
     "a network client": ("import urllib.request\n" + SWEEP + 'urllib.request.urlopen("http://10.0.0.7/on")\n',
-                         "it uses urllib.request, which reaches the network past the gate"),
+                         "it imports urllib.request, which opens network connections"),
     # the modules it imports, followed all the way (a review of 2026-11-15), each Kelvin's own as it saved it
     "a module two levels down": ("import helper\n" + SWEEP, "it imports subprocess, which reaches past the gate"),
     "a module changed since": ("import changed\n" + SWEEP, "changed.py beside it changed after Kelvin saved it"),
