@@ -4227,6 +4227,8 @@ class LabRuntime:
         if new.get("assessment"):
             merged["accepted_said"] = {"assessment": new.get("assessment"), "next": new.get("next", ""),
                                        "at": stamp["at"]}
+        from .. import claims   # what the accepted fit contradicts ("no signal", "a possible peak") is said no more
+        merged = claims.accepted(merged)
         d = self._run_dir(run_id)
         if rundata.being_recorded(d):   # its record is the run's own until it ends, with the run's analysis last
             return "not kept: the run is still being measured; analyse it again with accept once it has finished"

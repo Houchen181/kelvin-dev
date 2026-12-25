@@ -171,8 +171,9 @@ def test_a_clear_odmr_dip_in_the_count_rate_is_never_steady(seed):
     text = " ".join([rate["summary"]] + rate["flags"] + a["issues"])
     assert "possible" not in text and "noise-limited" not in text and "Q" not in rate["params"], text
     # (the two lines under the dip are two dips where the points resolve them: CW ODMR always tries a doublet, 0.3.62)
-    assert a["assessment"].startswith(("counter.contrast has a dip", "counter.contrast has two dips")), \
-        a["assessment"]
+    # (0.3.64: or one flat-bottomed dip, where two overlapping lines beat one and neither is resolved)
+    assert a["assessment"].startswith(("counter.contrast has a dip", "counter.contrast has two dips",
+                                       "counter.contrast has a flat-bottomed dip")), a["assessment"]
 
 
 def test_a_physical_resonance_is_still_a_lorentzian_with_its_q():
