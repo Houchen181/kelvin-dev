@@ -2142,6 +2142,12 @@ dialog[open]::backdrop { animation: k-fade .15s ease; }
 .scan-idle[hidden] { display: none; }
 .scan-wait { color: var(--text); }   /* a run or the queue waiting for a yes in the Lab panel */
 .scan-fns { flex: 1 1 0; min-height: 120px; display: flex; flex-direction: column; }
+/* the runs before, under the scans: a few lines, scrolling inside, so the scans above never move */
+.scan-history { flex: none; max-height: 9.5em; overflow: auto; border-top: 1px solid var(--line);
+  padding: 4px var(--sp-3, 12px) 6px; font-size: 13px; }
+.scan-history h3 { margin: 2px 0 4px; font-size: 12px; color: var(--muted); display: flex; gap: 8px; align-items: baseline; }
+.scan-history ul { margin: 0; padding: 0; list-style: none; }
+.scan-history li button { text-align: left; padding: 2px 0; }
 .rv-head .rv-close { margin-left: -4px; }
 /* its head: Scan | Sequence at the left, the rest at the right; all of it on one line down to its least width (346,
    362 on a touch screen) */

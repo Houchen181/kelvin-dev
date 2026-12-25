@@ -364,6 +364,11 @@
           <p id="scan-idle" class="scan-idle">Nothing running</p>
         </section>
         <div id="scan-fns" class="scan-fns"></div>
+        <!-- the runs before, newest first, each opening as the Scan or Analysis shows a run (Jordan, F098) -->
+        <section id="scan-history" class="scan-history" aria-labelledby="scan-history-h" hidden>
+          <h3 id="scan-history-h">Past runs <button id="scan-history-all" class="link soft" type="button">All in Analysis</button></h3>
+          <ul id="scan-history-list"></ul>
+        </section>
       </div>
       <!-- the Sequence (seq.js): the blocks and Start; a step typed, or any item as written -->
       <div id="seq-view" class="seq-view" role="tabpanel" aria-labelledby="open-schedule" hidden>

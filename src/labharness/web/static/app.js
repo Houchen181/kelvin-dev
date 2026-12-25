@@ -1255,6 +1255,7 @@
     }
     return tab;
   }
+  const HIST = { busy: false, live: false };   // the Scan's past runs (scanHistory): asked for now, a run live
   function setTabStatus(tab, status) {
     tab.status = status;
     liveDots();
@@ -1263,6 +1264,8 @@
   // Scan while the Sequence is shown
   function liveDots() {
     const live = [...RUNS.tabs.values()].some((t) => t.status === "running");
+    if (HIST.live && !live) scanHistory();   // a run ended: it heads the Scan's past runs
+    HIST.live = live;
     $("runs-dot").hidden = !live;
     $("toggle-runs").classList.toggle("run-live", live);
     $("open-scan").classList.toggle("live", live);
@@ -1311,7 +1314,24 @@
     for (const t of RUNS.tabs.values()) t.body.hidden = t !== active;
     $("scan-idle").hidden = !!active;
     if (view === "schedule") loadQueue();
+    else scanHistory();
     seqSight();
+  }
+  // the Scan's past runs, newest first, beside the scan editor: each opens as the Scan or Analysis shows a run; all
+  // of them in Analysis. Finished runs were only in Analysis' dataset menu and the Sequence (Jordan, F095, F098)
+  async function scanHistory() {
+    if (!RUNS.open || RUNS.view !== "scan" || HIST.busy) return;
+    HIST.busy = true;
+    let runs = [];
+    try { runs = (await api("/api/runs?limit=6&chat=" + encodeURIComponent(S.chatId || ""))).runs || []; }
+    catch (e) { runs = []; }
+    finally { HIST.busy = false; }
+    $("scan-history").hidden = !runs.length;
+    $("scan-history-list").replaceChildren(...runs.map((r) => {
+      const b = h("button", { class: "link soft", type: "button" }, anRunLabel(r));
+      b.addEventListener("click", () => openRun(r.run_id, r.plan));
+      return h("li", {}, b);
+    }));
   }
   // seq.js told what of it is in sight (the pane open on the Sequence, or on the Scan and its functions), and what to
   // say there (message)
@@ -2087,6 +2107,7 @@
     $("open-scan").addEventListener("click", () => showView("scan"));
     $("open-schedule").addEventListener("click", () => showView("schedule"));
     $("scan-wait-lab").addEventListener("click", () => paneShow("labpanel"));
+    $("scan-history-all").addEventListener("click", openRunList);
     $("runs-seg").addEventListener("keydown", runsSegKeys);
     $("scans-filter").addEventListener("input", renderScans);
     $("scans-import").addEventListener("click", importScript);
@@ -5807,8 +5828,12 @@
       badge.textContent = String(s.pending.length);
       badge.hidden = !s.pending.length;
       scanWaits(s.pending.filter((p) => PANEL.loose.has(p.id)));
-      // a request no conversation shows: the Lab panel to the screen, even in full screen; there already, its head rings
-      if (fresh) Kelvin.paneShow("labpanel");
+      // a request no conversation shows: the Lab panel to the screen, even in full screen; there already, its head rings.
+      // Where it would put away a pane open beside it, a line says so instead: a card closed the Runs pane Jordan was
+      // working in (F095, F260). The Scan says it too (scanWaits), and the Lab button counts it
+      if (fresh && !FULL.length && openPanes().some((id) => id !== "labpanel") && !fitsBeside("labpanel")) {
+        toast("A card waits for your yes in the Lab panel ›", () => paneShow("labpanel"));
+      } else if (fresh) Kelvin.paneShow("labpanel");
     });
     part("the approval mode", () => { showMode(s.approval_mode, s.approval_rule); });
     part("the alarms", () => { renderAlerts(s.alarms, s.incident); });
@@ -11079,12 +11104,14 @@
   }
 
   // the start screen's starters: each a message for Kelvin, and where the portal answers it itself while no model is
-  // set ("Check the lab" with no model opened Settings → Models, not the Lab panel: Jordan, F269). A trainee's are a
+  // set ("Check the lab" with no model opened Settings → Models, not the Lab panel: Jordan, F269); each does something
+  // visible then (Plan an experiment did nothing: a new scan opens, and a toast says what the chat needs). A trainee's are a
   // trainee's: setting up the instruments is the owner's (the role comes with the checklist: labops.checklist)
   const SUGGESTIONS = [
     ["Check the lab", "What is on, and is anything away from safe?", () => paneShow("labpanel")],
     ["Set up my instruments", "Find the instruments connected to this computer and set them up.", () => openLabSetup()],
-    ["Plan an experiment", "Help me plan an experiment: ask me what I want to find out, then propose a plan."],
+    ["Plan an experiment", "Help me plan an experiment: ask me what I want to find out, then propose a plan.",
+      () => { openEditor(); toast("A new scan to fill in: Kelvin plans with you once a model is set (Settings → Models)."); }],
     ["Look at my data", "Plot my latest run and tell me what you see.", () => paneShow("runpane")],
   ];
   const TRAINEE_SUGGESTIONS = [SUGGESTIONS[0],
