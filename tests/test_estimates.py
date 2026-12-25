@@ -163,7 +163,8 @@ def test_a_sweeps_steps_are_added_up_at_once_to_what_each_takes(tmp_path, monkey
         by_step = [walked(text) for text in SWEEPS]
     for text, (s, said, changes, rates), (s0, said0, changes0, rates0) in zip(SWEEPS, at_once, by_step):
         assert s == pytest.approx(s0, rel=1e-12) and said == said0 and changes == changes0 and rates == rates0, text
-    assert [said for _, said, _, _ in at_once] == [", ~5 s", ", ~22 s", ", ~8 s", ", ~15 s", ", ~66 s", ", ~5.3 min",
+    # (the fourth's 2 V -> -1 V and -1 V -> 0.5 V go through safe: away from it, as the gate guards them)
+    assert [said for _, said, _, _ in at_once] == [", ~5 s", ", ~22 s", ", ~8 s", ", ~16 s", ", ~66 s", ", ~5.3 min",
                                                    ", ~3 s", ", ~2 s", ", ~5 s", ", ~2.3 min"]
     t0 = time.perf_counter()
     big = Forecast(rt.engine).plan(rt._plan("plan: big\nsweep: {smu.V: {from: 0, to: 1, points: 1000000}}\n"

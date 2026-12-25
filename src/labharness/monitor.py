@@ -155,6 +155,9 @@ def switch_words(inst: Any, spec: Any, heat: Any = None) -> str:
         target, reading = inst.read(spec.name), inst.read(spec.readback) if spec.readback else None
         if _number(target) and _number(reading) and reading > target + max(float(spec.tol or 0.0), 1e-12):
             src = heat("%s.%s" % (inst.name, spec.readback), inst.name) if heat else ""
+            if spec.unit in ("K", "mK") and target <= 0:   # below any cryostat's base: that first, the laser second
+                return "a heater can't cool: %s is below the cryostat's base%s" % (
+                    spec.show(target), "; %s's heat also warms %s" % (src, spec.readback) if src else "")
             return "a heater can't cool: %s" % ("%s's heat holds %s above it" % (src, spec.readback) if src else
                                                 "the set point may be below the cryostat's base")
     except Exception:

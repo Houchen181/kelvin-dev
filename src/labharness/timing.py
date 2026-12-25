@@ -49,9 +49,16 @@ def steps(inst: Any, spec: Any, a: Any, b: Any) -> Tuple[int, float]:
 
 
 def away(spec: Any, a: Any, b: Any) -> bool:
-    """A drive's change away from its safe value (its steps read its guards): they take longer than toward it."""
+    """A drive's change away from its safe value (its steps read its guards): they take longer than toward it. As the
+    gate judges it (gate._toward_safe): one through safe to the other side (+3 V to -3 V) is away too; counted as
+    toward, a leakage run's returns at 10 PLC were left out of its card's time (Ravi W069)."""
     try:
-        return bool(spec.is_drive and spec.distance(b) > spec.distance(a))
+        if not spec.is_drive:
+            return False
+        if spec.distance(b) > spec.distance(a):
+            return True
+        nums = all(_number(x) for x in (a, b, spec.safe))
+        return bool(nums and not _same(a, b) and (a - spec.safe) * (b - spec.safe) < 0)
     except Exception:
         return False
 

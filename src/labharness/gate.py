@@ -78,19 +78,23 @@ TOWARD_SAID = "toward its safe value"   # why a card's line needed nobody: it go
 DRIVE_CHANGE = "Approve drive change"
 
 
+_NOW_READ = re.compile(r"\(now [^()]*\)")   # a reading quoted as now: two reads a moment apart differ in it
+
+
 def once_each(items: List[str]) -> List[str]:
     """A card's lines with nothing said twice: a line, or a long clause of one ("; "), that an earlier line said is
-    left out (a chain's card said smu's open alarm in full on each of its parts: Sam). Every card goes through it
-    (SafetyGate.ask)."""
+    left out (a chain's card said smu's open alarm in full on each of its parts: Sam), compared with the readings
+    they quote as now masked (a heater range's card said the field's interlock line twice, "(now 1.602 K)" and
+    "(now 1.605 K)": review of 0.3.64). Every card goes through it (SafetyGate.ask)."""
     out: List[str] = []
     seen: set = set()
     for item in items:
-        if item in seen:
+        if _NOW_READ.sub("(now)", item) in seen:
             continue
         parts = item.split("; ")
-        kept = [p for p in parts if len(p) < 40 or p not in seen]
-        seen.update(p for p in parts if len(p) >= 40)
-        seen.add(item)
+        kept = [p for p in parts if len(p) < 40 or _NOW_READ.sub("(now)", p) not in seen]
+        seen.update(_NOW_READ.sub("(now)", p) for p in parts if len(p) >= 40)
+        seen.add(_NOW_READ.sub("(now)", item))
         if kept:
             out.append("; ".join(kept))
     return out
@@ -1620,6 +1624,9 @@ class SafetyGate:
         with the field at 500 mT under "tc.T_sample < 10", as 3% of the way to its limit (Sam, F190). None otherwise."""
         feeds = feeds_of(inst, spec)
         nums = [v for v in values if _number(v)]
+        armed = self._arms_near(inst, spec, values)
+        if armed:
+            return armed
         if spec.type in ("bool", "enum") and any(spec.distance(v) > 0 for v in values):
             # a switch that applies a set point (tc.heater_range applying tc.setpoint 9.99 K with the field up): its
             # set point's own margin (review of 0.3.64, F190's sibling)
@@ -1656,6 +1663,53 @@ class SafetyGate:
                         "a change within %s of an interlock's edge to a person" % (
                             lock.require.key, rspec.show(near), rspec.show(abs(room)), lock.drive, lock.require.text,
                             lock.drive, " and %s also heats it" % heat if heat else "", rspec.show(margin)))
+        return None
+
+    def _arms_near(self, inst: Instrument, spec: ParamSpec, values: List[Any]) -> Optional[str]:
+        """Why auto mode leaves raising an interlock's own drive to a person: the reading its interlock needs sits, or
+        is headed (a set point on it, applied), within the same margin of its edge as near_interlock's. Auto mode
+        approved magnet.B 0 -> 500 mT with tc.T_sample at 9.918 K under "< 10" (review of 0.3.64, probe P2). None
+        otherwise, or for a move no further from safe."""
+        key = "%s.%s" % (inst.name, spec.name)
+        try:
+            now = self._current(inst, spec)
+        except Exception:
+            now = None
+        base = spec.distance(now) if now is not None else 0.0
+        if not spec.is_drive or not any(v is not None and spec.distance(v) > base for v in values):
+            return None
+        for lock in self.lab.config.interlocks:
+            edge, op = lock.require.value, lock.require.op
+            if lock.drive != key or not _number(edge) or op not in ("<", "<=", ">", ">="):
+                continue
+            try:
+                rinst, rspec = self.lab.resolve(lock.require.key)
+                levels = [lock.require.check(self.lab.read)[1]]
+            except Exception:
+                continue
+            slack = 0.0
+            for p in rinst.card.drives:   # where the reading is headed: a set point on it, applied
+                if p.readback and "%s.%s" % (rinst.name, p.readback) == lock.require.key and \
+                        self._switched_off(rinst, p) is None:
+                    try:
+                        levels.append(self._current(rinst, p))
+                    except Exception:
+                        pass
+                    slack = max(slack, self._tracking(rinst, p))
+            nums = [v for v in levels if _number(v)]
+            if not nums:
+                continue
+            near = max(nums) if op in ("<", "<=") else min(nums)
+            room = (edge - near) if op in ("<", "<=") else (near - edge)
+            margin = max(INTERLOCK_MARGIN * abs(edge), slack)
+            heat = self._heat_on(lock.require.key, rinst.name)
+            if heat:
+                margin *= 2
+            if room <= margin:
+                return ("%s is at %s, %s from the edge of %s's interlock (%s)%s: auto mode leaves raising %s within %s "
+                        "of an interlock's edge to a person" % (
+                            lock.require.key, rspec.show(near), rspec.show(abs(room)), key, lock.require.text,
+                            " and %s also heats it" % heat if heat else "", key, rspec.show(margin)))
         return None
 
     def _heat_on(self, reading: str, besides: str) -> str:
@@ -2950,12 +3004,16 @@ class SafetyGate:
             if inst is None or inst.trust != "envelope" or names is not None and name not in names:
                 continue
             try:
-                ranges.append("%s %s" % (k, a.show(inst.spec(k.split(".", 1)[1]))))
+                spec = inst.spec(k.split(".", 1)[1])
+                ups = sorted(spec.show(v) for v in a.values or () if spec.distance(v) > 0)
+                # a switch by where it may go: "vna.rf on", not "vna.rf off, on go ahead" (review of 0.3.64)
+                ranges.append("%s %s" % (k, "/".join(ups) if ups and not spec.numeric else a.show(spec)))
             except Exception:
                 ranges.append(k)
         if not ranges:
             return ""
-        out = "project envelope %s%s: %s go ahead with no card" % (env.project, self.envelope_by(), ", ".join(ranges))
+        out = "project envelope %s%s: %s; these go ahead with no card" % (env.project, self.envelope_by(),
+                                                                         ", ".join(ranges))
         if env.not_for_trainees:
             out += "; not for trainees: %s" % ", ".join(sorted(env.not_for_trainees))
         return out

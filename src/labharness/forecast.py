@@ -322,10 +322,10 @@ class Forecast:
         if min(sizes) <= max(1e-9 * top, 1e-15) * (1 + 1e-9):   # _same: a step that changes nothing takes nothing
             steps = [self.travel(inst, spec, a, b) for a, b in zip(head, tail)]
             return sum(s for s, _ in steps), all(ok for _, ok in steps)
-        away = 0   # the steps away from safe (their guards read), the others toward it (timing.away)
+        away = 0   # the steps away from safe (their guards read), through it too, the others toward it (timing.away)
         if spec.is_drive and _number(spec.safe):
-            far = list(map(abs, map(operator.sub, values, itertools.repeat(spec.safe))))
-            away = sum(map(operator.gt, far[1:], far[:-1]))
+            off = list(map(operator.sub, values, itertools.repeat(spec.safe)))
+            away = sum(1 for x, y in zip(off[:-1], off[1:]) if abs(y) > abs(x) or x * y < 0)
         each = away * self._step_way(inst, spec, True) + (len(sizes) - away) * self._step_way(inst, spec, False)
         if spec.ramp == "instrument":   # followed while it moves at its own rate: |Δ|/rate, when Kelvin can tell it
             self.travel(inst, spec, values[0], values[1])   # the rate it moves at, for the card's line, as each step

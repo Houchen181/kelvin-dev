@@ -10501,8 +10501,8 @@ class LabRuntime:
         head = "at %s %s now, kT/e is %s" % (kelvin[0], _si(kelvin[1], "K"), _si(kt_e, "V"))
         if ohms:
             volts = amps * ohms
-            return "%s: across the %s the chain's reading gives %s, I·R is %s (%s kT/e) and I²R %s" % (
-                head, _si(ohms, "Ω"), "now" if age <= 5.0 else "as read %.0f s ago" % age, _si(volts, "V"),
+            return "%s: across the %s the chain's reading %s, I·R is %s (%s kT/e) and I²R %s" % (
+                head, _si(ohms, "Ω"), "gives now" if age <= 5.0 else "gave %.0f s ago" % age, _si(volts, "V"),
                 "%.2g ×" % (volts / kt_e), _si(amps * amps * ohms, "W"))
         return "%s: a sample above %s has more than that across it (I·R), which heats its electrons" % (
             head, _si(kt_e / amps, "Ω"))
