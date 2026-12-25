@@ -140,14 +140,25 @@ def _day_at(t: Optional[float]) -> str:
     return time.strftime("%H:%M" if today else "%Y-%m-%d %H:%M", time.localtime(t))
 
 
-def switch_words(inst: Any, spec: Any) -> str:
+def switch_words(inst: Any, spec: Any, heat: Any = None) -> str:
     """The switch a set point reaches the sample through, when it may be why the reading doesn't get there: "tc.
     heater_range is off, so nothing drives T_sample there", or "tc.heater_range is only low: a higher range may be
     needed" (a range below its highest). "" otherwise, or when it can't be read. A heater left off was reported as
-    "the instrument may be stuck"."""
+    "the instrument may be stuck". Range advice only when heating toward a set point above the reading: for a
+    cooldown, what holds the reading above it (heat(reading, instrument): another heat source on, such as a laser), or
+    that the set point may be below the cryostat's base (Sam W043, Ngozi W055: "a higher range may be needed" for a
+    cooldown held up by 45 mW of laser, and for a 0 K set point)."""
     switch = inst.card.params.get(spec.applies_when) if spec.applies_when else None
     if switch is None:
         return ""
+    try:
+        target, reading = inst.read(spec.name), inst.read(spec.readback) if spec.readback else None
+        if _number(target) and _number(reading) and reading > target + max(float(spec.tol or 0.0), 1e-12):
+            src = heat("%s.%s" % (inst.name, spec.readback), inst.name) if heat else ""
+            return "a heater can't cool: %s" % ("%s's heat holds %s above it" % (src, spec.readback) if src else
+                                                "the set point may be below the cryostat's base")
+    except Exception:
+        pass
     try:
         now = inst.read(switch.name)
         key = "%s.%s" % (inst.name, switch.name)
@@ -1139,7 +1150,7 @@ class Monitor:
             self._clear(self._stalled.pop(key).id, "%s is getting closer to %s again (%s)" % (
                 reading, spec.show(target), self._show(reading, value)))
         elif key not in self._stalled and stuck >= self.stall_s:
-            switch = switch_words(inst, spec)   # a range too low for the set point, not a stuck instrument
+            switch = switch_words(inst, spec, self.gate._heat_on)   # a range too low, not a stuck instrument
             text = "%s has not got closer to %s for %s: it reads %s (set point %s%s)" % (
                 reading, spec.show(target), _minutes(stuck),
                 self._show(reading, value) if _number(value) else repr(value), key, "; " + switch if switch else "")
