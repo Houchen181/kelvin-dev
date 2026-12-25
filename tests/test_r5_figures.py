@@ -407,8 +407,8 @@ PP = "stage_position (mm),x_scan_1 (V),x_scan_2 (V)\n" + "".join(
 
 @pytest.mark.parametrize("tool", ["plot_runs", "rebuild_figure"])
 @pytest.mark.parametrize("label, x_unit, assume, expect", [
-    ("Pump-probe delay (ps)", "", True, ("Pump-probe delay (ps)", "ps")),     # taken in the title's unit, said
-    ("Pump-probe delay (ps)", "", ["x"], ("Pump-probe delay (ps)", "ps")),    # assume_unit for x alone
+    ("Pump-probe delay (ps)", "", True, ("Pump-probe delay (ps, assumed)", "ps")),     # taken in its unit, said
+    ("Pump-probe delay (ps)", "", ["x"], ("Pump-probe delay (ps, assumed)", "ps")),    # assume_unit for x alone
     ("Pump-probe delay (ps)", "", False, None),                               # refused, never drawn in mm
     ("Stage (mm)", "", False, ("Stage (mm)", "mm")),                          # the values' own unit
     ("Stage (µm)", "", False, ("Stage (µm)", "µm")),                          # converted

@@ -423,7 +423,7 @@ def test_F136_a_hand_converted_expression_is_drawn_in_its_unit_with_assume_unit(
         datatools.plot_runs(rt, [{"run": run, "y": "lockin.X / 100 / 1e-8", "unit": "Ohm"}])
     _, text = datatools.plot_runs(rt, [{"run": run, "y": "lockin.X / 100 / 1e-8", "unit": "Ohm", "assume_unit": True}])
     values = datatools.Source(rt, run).quantity("lockin.X / 100 / 1e-8").values
-    assert np.allclose(drawn[-1].panels[0].curves[0].ys, values) and "(Ω)" in text.split("\n")[0], text
+    assert np.allclose(drawn[-1].panels[0].curves[0].ys, values) and "(Ω, assumed)" in text.split("\n")[0], text
     assert "is in µV by its columns; its values are taken to be in Ω as they are (assume_unit)" in text
     with pytest.raises(datatools.ToolError, match="run %s has no column 'R_xx'" % run):
         datatools.plot_runs(rt, [{"run": run, "y": "R_xx * 2"}])

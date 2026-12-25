@@ -121,7 +121,7 @@ def test_a_heat_maps_unit_converts_its_values_and_the_caption_says_its_labels_un
     assert plotting._heat_labels(np, drawn[-1].panels[0].heat)[2] == "nV" and "lockin.X (nV)" in text
     _, text = datatools.plot_runs(rt, heat_map={"run": run, "x": "magnet.B_actual", "y": "smu.V", "z": "lockin.X"})
     assert "lockin.X (µV) as color" in text and "(V) as color" not in text, text
-    with pytest.raises(datatools.ToolError, match="lockin.X: V can't be shown in K"):
+    with pytest.raises(datatools.ToolError, match="lockin.X is in V, which can't be shown in K"):
         datatools.plot_runs(rt, heat_map={"run": run, "x": "magnet.B_actual", "y": "smu.V", "z": "lockin.X",
                                           "unit": "K"})
 

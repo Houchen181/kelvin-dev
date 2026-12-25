@@ -325,12 +325,12 @@ def test_a_trace_without_its_phase_exports_as_before(rt):
 @pytest.mark.parametrize("header,name,unit", [
     ("delay_ps", "delay", "ps"), ("delay_fs", "delay", "fs"), ("power_nW", "power", "nW"), ("field_nT", "field", "nT"),
     ("f_THz", "f", "THz"), ("delay_ns", "delay", "ns"), ("temp_PT", "temp_PT", ""), ("Vg_min", "Vg_min", ""),
-    ("X_V", "X_V", ""), ("R_s", "R_s", ""), ("lockin_X_V", "lockin_X", "V"), ("V_pp", "V_pp", "")])
+    ("X_V", "X_V", "V"), ("R_s", "R_s", ""), ("lockin_X_V", "lockin_X", "V"), ("V_pp", "V_pp", "")])
 def test_a_headers_unit_after_an_underscore_is_read_with_its_si_prefix(header, name, unit):
     """Kenji (F157, F164, Y049, Q117, F181, Q130): delay_ps imported '(no unit)': the header table had ns but no ps,
     fs, nW or pW, so his pump-probe delay was no time and its decay went unseen. Any SI prefix a lab writes is read now;
-    a name's last word, or a symbol's index, stays the name's (X_V stays x_v: read as X in V it would be the column x,
-    an expression's x values)."""
+    a name's last word, or a symbol's index, stays the name's. A lock-in's X_V is in V and keeps its name, x_v (as X
+    it would be the column x, an expression's x values): it imported with no unit (Kenji, F014, 0.3.64)."""
     assert imports.split_unit(header) == (name, unit)
 
 
