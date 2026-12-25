@@ -3070,7 +3070,8 @@ def free_words(ctx: Any, key: str, first: str, last: str, x_key: str) -> str:
         why, first, last, x_key)
 
 
-def _settles(ys: Sequence[Any], xs: Optional[Sequence[Any]] = None) -> Optional[Tuple[int, float, float]]:
+def _settles(ys: Sequence[Any], xs: Optional[Sequence[Any]] = None,
+             far: float = 8.0) -> Optional[Tuple[int, float, float]]:
     """A reading that was still settling as the run started, in the order it was read: it starts far from where it
     holds for the rest of the run (eight times its noise there), approaches that level from one side, and stays there
     from some point in its first half on: (that point's index, its first value, the level). None for one that
@@ -3090,7 +3091,7 @@ def _settles(ys: Sequence[Any], xs: Optional[Sequence[Any]] = None) -> Optional[
     level = float(np.median(tail))
     noise = max(noise_estimate(tail.tolist()), _mad_sigma(tail.tolist()), 1e-300)
     dev = v - level
-    if abs(dev[0]) < 8 * noise:
+    if abs(dev[0]) < far * noise:   # far: 6 for a held set point's read-back, which settles toward it in time
         return None
     # it settles after the last point of its first half still off on the side it started (4 noise or more)
     off = np.flatnonzero((np.abs(dev[:n // 2]) > 4 * noise) & (np.sign(dev[:n // 2]) == np.sign(dev[0])))
@@ -4477,8 +4478,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
             # a held read-back settles toward its set point in time, whichever way the sweep went (a field swept
             # one way under a thermometer still coming in: 0.3.64's settle rule left 15 mK to come, said nowhere)
             how_held = held_how(ctx, m["key"], [r.get(m["key"]) for r in rows]) if m["key"] in held else ""
-            settled = _settles(ys, None if timed_x or how_held == "held" else xs) if k == 0 and force is None and \
-                ctx.roles.get(m["key"]) in ("monitor", "read-back", "guard") else None
+            settled = _settles(ys, None if timed_x or how_held == "held" else xs, 6.0 if how_held == "held" else 8.0) \
+                if k == 0 and force is None and ctx.roles.get(m["key"]) in ("monitor", "read-back", "guard") else None
             if settled is not None and not timed_x:
                 keep = [i for i, y in enumerate(ys) if _number(y)][settled[0]:]
                 xs, ys = [xs[i] for i in keep], [ys[i] for i in keep]
