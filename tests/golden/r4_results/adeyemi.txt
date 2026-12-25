@@ -6,22 +6,22 @@ mT, MR_at… First transport check of FA-hBN-# at # K : gate sweep and low-field
 charge-neutrality point. Runs # runs, <day> # Run Device Measured Points Key result # gate_sweep_FA# FA-hBN-#
 (graphene/hBN, # nm hBN gate) <day>, <time> # of # center # ± # V # MR_at_Dirac_FA# FA-hBN-# (graphene/hBN, #
 nm hBN gate) <day>, <time> # of # change at magnet.B = # mT # % #. gate_sweep_FA# FA-hBN-# (graphene/hBN, # nm
-hBN gate) · <day>, <time> (# s) · # of # points · held tc.T_sample # K, magnet.B_actual # T lockin.X has a
-peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #); its centre's ± is statistical only, far under
-the # mV step. All # points recorded; no problems found. lockin.X vs smu.V #… lockin.X (µV) -# -#… smu.V (V)
-lockin.X lorentzian fit center # ± # V FWHM # ± # V height # ± # µV background # ± # µV signal / noise #
-lockin.Y vs smu.V #… lockin.Y (µV) -# -#… smu.V (V) lockin.Y lorentzian fit lockin.Y has a peak at smu.V = # ±
-# V (FWHM # ± # V; lorentzian fit, R² #); its centre's ± is statistical only, far under the # mV step center #
-± # V FWHM # ± # V height # ± # µV background # ± # nV signal / noise # smu.I vs smu.V -# -# -#… smu.I (pA) -#
--#… smu.V (V) smu.I linear fit smu.I is linear in smu.V: slope # ± # fA/V (R² #); R = # ± # T W slope # ± #
-fA/V intercept # ± # fA resistance (#/slope) # ± # T W #. MR_at_Dirac_FA# FA-hBN-# (graphene/hBN, # nm hBN
-gate) · <day>, <time> (# min) · # of # points · held tc.T_sample # K, smu.V # V lockin.X rises as magnet.B²
-from # µV at magnet.B = #: +#% at magnet.B = # mT (quadratic fit, R² #). All # points recorded; no problems
-found. lockin.X vs magnet.B #… lockin.X (µV) #… magnet.B (mT) lockin.X quadratic fit minimum # ± # µV at
-magnet.B -# ± # µT curvature (half of d²y/dx²) # ± # µV/T² change at magnet.B = # mT # % What's next from the
-runs' suggestions gate_sweep_FA# The peak is well resolved; next, track how it moves with a second parameter
-(field, temperature). MR_at_Dirac_FA# The response is quadratic in magnet.B; next, see how its curvature
-changes with a second parameter.
+hBN gate) · <day>, <time> (# s) · # of # points · held tc.T_sample # K, magnet.B_actual # T, lockin.amplitude
+# mV lockin.X has a peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #); its centre's ± is
+statistical only, far under the # mV step. All # points recorded; no problems found. lockin.X vs smu.V #…
+lockin.X (µV) -# -#… smu.V (V) lockin.X lorentzian fit center # ± # V FWHM # ± # V height # ± # µV background
+# ± # µV signal / noise # lockin.Y vs smu.V #… lockin.Y (µV) -# -#… smu.V (V) lockin.Y lorentzian fit lockin.Y
+has a peak at smu.V = # ± # V (FWHM # ± # V; lorentzian fit, R² #); its centre's ± is statistical only, far
+under the # mV step center # ± # V FWHM # ± # V height # ± # µV background # ± # nV signal / noise # smu.I vs
+smu.V -# -# -#… smu.I (pA) -# -#… smu.V (V) smu.I linear fit smu.I is linear in smu.V: slope # ± # fA/V (R²
+#); R = # ± # T W slope # ± # fA/V intercept # ± # fA resistance (#/slope) # ± # T W #. MR_at_Dirac_FA# FA-
+hBN-# (graphene/hBN, # nm hBN gate) · <day>, <time> (# min) · # of # points · held tc.T_sample # K, smu.V # V,
+lockin.amplitude # mV lockin.X rises as magnet.B² from # µV at magnet.B = #: +#% at magnet.B = # mT (quadratic
+fit, R² #). All # points recorded; no problems found. lockin.X vs magnet.B #… lockin.X (µV) #… magnet.B (mT)
+lockin.X quadratic fit minimum # ± # µV at magnet.B -# ± # µT curvature (half of d²y/dx²) # ± # µV/T² change
+at magnet.B = # mT # % What's next from the runs' suggestions gate_sweep_FA# The peak is well resolved; next,
+track how it moves with a second parameter (field, temperature). MR_at_Dirac_FA# The response is quadratic in
+magnet.B; next, see how its curvature changes with a second parameter.
 === report.pptx, slide 1
 FA-hBN-#: gate and field sweeps (group meeting) # runs, <day> FA-hBN-#: gate and field sweeps (group meeting)
 # First transport check of FA-hBN-# at # K: gate sweep and low-field magnetoresistance at the charge-

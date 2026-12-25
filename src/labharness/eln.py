@@ -131,8 +131,9 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
         caveats = run_result(part).caveats   # as its reports carry them: never a ratio's raw parts' (Erik)
         if caveats:
             out += ["", "**Issues:**"] + ["- %s" % i for i in caveats]
-        if part.next:
-            out += ["", "**Next.** %s" % part.next]
+        from .reports.result import for_people   # for people, never the chat's tool calls (Okafor, round 5)
+        if for_people(part.next):
+            out += ["", "**Next.** %s" % for_people(part.next)]
     if part.events:
         out += ["", "%s# Approvals and events" % h, ""] + ["- %s %s" % (t, text) for t, text in part.events]
     if part.changes or part.unread:

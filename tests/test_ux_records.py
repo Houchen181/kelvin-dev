@@ -314,8 +314,9 @@ def test_a_grouped_table_fills_a_result_at_the_other_sign_and_says_the_rows_it_c
                             {"name": "change at magnet.B = %s2 T" % sign, "num": 80.0 + v, "unit": "%"}]}
     series = [group(v, "-" if v % 2 else "") for v in range(MAX_GROUPS + 2)]
     (table,) = Collector._results(None, {"series": series})
-    assert table.header == ["", "minimum", "change at magnet.B = 2 T"], table.header
-    assert table.rows[1][2] == "81.0 % (magnet.B = -2 T)" and all(r[2] for r in table.rows[:MAX_GROUPS])
+    # a parabola's change across the sweep first, as it heads (0.3.64: each row's own main result before the rest)
+    assert table.header == ["", "change at magnet.B = 2 T", "minimum"], table.header
+    assert table.rows[1][1] == "81.0 % (magnet.B = -2 T)" and all(r[1] for r in table.rows[:MAX_GROUPS])
     # the rows it leaves out named, the first and the last row kept (Tomás's last gate value, round 4)
     assert table.rows[-1][0] == "… 2 more: smu.V = 2 V, smu.V = 7 V (run.h5 has them)", table.rows[-1]
     assert len(table.rows) == MAX_GROUPS + 1 and table.rows[MAX_GROUPS - 1][0] == "smu.V = %d V" % (MAX_GROUPS + 1)

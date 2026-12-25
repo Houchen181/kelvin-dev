@@ -437,20 +437,23 @@ def test_f052_f111_f192_q193_a_kept_expression_fit_is_accepted_by_its_name_and_t
                       start={"Isat": 4e5, "Psat": 2, "k": 0})
     rt.write_scan_report(run, "pdf")
     result = pdf_text(rt._run_dir(run) / "report.pdf").split("\nResult\n", 1)[1]
-    assert result.startswith("Kept fit “saturation_poisson”: Isat") and "The automatic analysis said:" in result, \
-        result[:400]
+    # by the name the run's recipe gives the parameter it heads with (0.3.64: never a bare 'Isat')
+    assert result.startswith("Kept fit “saturation_poisson”: saturation count rate (Isat)") and \
+        "The automatic analysis said:" in result, result[:400]
     looked = rt.analyze(run, model="Isat*x/(x + Psat) + k*x")   # by its expression, spaces aside
     assert "“saturation_poisson”" in looked and "accept: true" in looked, looked
     assert "kept as the run's fit" in rt.analyze(run, model="saturation_poisson", accept=True)
     res = R.of_run(rt._run_dir(run), rt.lab)
-    assert res.headline.source == "accepted" and res.headline.name == "Isat", res.headline
+    # accepted, it heads with the number and the name its kept table led with (0.3.64's review)
+    assert res.headline.source == "accepted" and res.headline.name == "saturation count rate (Isat)", res.headline
     assert "“saturation_poisson” is the run's result" in res.next, res.next
     result = pdf_text(rt._run_dir(run) / "report.pdf").split("\nResult\n", 1)[1]
     # then the automatic analysis in its own words (since 0.3.63's analysis a saturation curve is told as one, not
     # "rises exponentially"), however the page wraps them
     auto = " ".join(R.of_run(rt._run_dir(run), rt.lab).assessment.split())
-    assert result.startswith("Accepted as the run's result: Isat") and auto[:40] in " ".join(result.split(
-        "Before it was accepted")[1].split()), result[:400]
+    after = " ".join(result.split("Before it was accepted")[1].split())
+    assert " ".join(result.split()).startswith("Accepted as the run's result: saturation count rate (Isat)") and \
+        auto[:40] in after, result[:400]
 
 
 CW = """plan: cw_odmr_fine

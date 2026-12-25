@@ -371,7 +371,10 @@ SPREAD_WHY = "an uncertainty or noise column"
 # the automatic analysis' names of a result fit_run names otherwise: a decay's 1/e scale is its tau, a peak's centre
 # its x0 (an automatic accept of scan 1's "1/e over" and a later accept of the average's tau were two results)
 SAME_RESULT = {"1/e over": "tau", "time constant τ": "tau", "time constant": "tau", "τ": "tau", "x0": "center",
-               "centre": "center"}
+               "centre": "center", "x1": "center 1", "x2": "center 2", "fr": "center", "f": "frequency",
+               "Isat": "I_sat", "Psat": "P_sat", "Ql": "Q loaded"}
+# a line's position, whichever fit names it: what a kept fit's line is set against the analysis' line centre by
+POSITIONS = ("center", "center 1", "center 2")
 
 
 def result_name(name: str) -> str:
@@ -380,6 +383,28 @@ def result_name(name: str) -> str:
     by the name fit_run gives it (SAME_RESULT)."""
     bare = re.sub(r"\s*\(.*\)$", "", str(name)).strip()
     return SAME_RESULT.get(bare, bare)
+
+
+def result_names(name: str) -> List[str]:
+    """What a result is (result_name), and where a recipe's name stands before a fit's parameter ("detuning (f)",
+    collect.kept_lead), what that parameter is too."""
+    inner = re.search(r"\((\w+)\)$", str(name).strip())
+    return list(dict.fromkeys([result_name(name)] + ([result_name(inner.group(1))] if inner else [])))
+
+
+def one_result(a: str, b: str) -> bool:
+    """Whether two results' names say one result, decided here for every reader that asks whether one result is
+    another's (an accept that replaces another: collect.standing; a fit kept beside the accepted result: result.build):
+    by any of their result_names, so a kept fit's lead named by its run's recipe ("decay time (tau)") is the tau an
+    accepted 1/e scale gives (Kenji's two taus came back once kept fits were so named: review)."""
+    return bool(set(result_names(a)) & set(result_names(b)))
+
+
+def same_result(a: str, b: str) -> bool:
+    """Whether two results' names say one result: by result_names, or one the other's more particular form ('π time
+    for Rabi' is a π time; 'Qi' no Q)."""
+    return one_result(a, b) or any(x.startswith(y + " ") or y.startswith(x + " ")
+                                   for x in result_names(a) for y in result_names(b))
 
 
 def warned(text: str) -> str:
@@ -418,18 +443,32 @@ def quantities(t: Table) -> List[str]:
     return list(dict.fromkeys(q for q in (table_key(t), shown) if q))
 
 
-def questioned(issues: Sequence[str], used: Sequence[str], quantity: Union[str, Sequence[str]]) -> bool:
+ABOUT = re.compile(r"([\w.]+)(?: \(([^()]*)\))?:")   # an issue's reading, and the row of a map it is of
+
+
+def row_of(t: Table) -> str:
+    """The row of a map a kept fit is of, by the name fit_run gives a row's fit ("pwr @ vna.power = -20 dBm"); ""
+    for a fit of the whole run."""
+    return t.kept.split(" @ ", 1)[1] if t.kept and " @ " in t.kept else ""
+
+
+def questioned(issues: Sequence[str], used: Sequence[str], quantity: Union[str, Sequence[str]],
+               row: str = "") -> bool:
     """Whether a run's own issues question a result of this quantity (or any of these names of it: quantities): one
     about it ("lockin.X: the peak reaches the edge of the sweep", "R_xx: ..."), or one about no reading in particular
     that names its instrument's settings ("settle 0 s is under 5 × lockin.tc": every reading lags). An issue about
-    another reading ("counter.rate: a possible dip") or an imported file ("scan1.csv: ...") questions nothing else.
-    used: the instruments the run's plan names."""
+    another reading ("counter.rate: a possible dip", "vna.S21_phase (vna.power = -40 dBm): ...") or an imported file
+    ("scan1.csv: ...") questions nothing else; one about a row of a map ("vna.S21 (P = -80): ...") nothing of another
+    row (row: the result's; a phase row's edge barred Priya's whole power sweep, round 5). used: the instruments the
+    run's plan names."""
     names = [quantity] if isinstance(quantity, str) else list(quantity)
     insts = {n.split(".")[0] for n in names if "." in n and n.split(".")[0] in used}
     mine = re.compile(r"(?<![\w.])(%s)\.\w" % "|".join(re.escape(i) for i in sorted(insts))) if insts else None
     for issue in issues:
-        about = re.match(r"([\w.]+):", issue)
+        about = ABOUT.match(issue)
         if about and about.group(1) in names:
+            if row and about.group(2) and about.group(2) != row:
+                continue
             return True
         if about and "." in about.group(1):
             continue
@@ -459,7 +498,8 @@ def headline_picks(tables: Sequence[Table], guards: Sequence[str] = (), settling
     '0 T' filled the master report's Devices compared)."""
     if status != "done" or flag in ("bad", "check"):
         return []
-    return [p for p in _weighed(tables, guards, settling) if not questioned(issues, used, quantities(p[4]))]
+    return [p for p in _weighed(tables, guards, settling)
+            if not questioned(issues, used, quantities(p[4]), row_of(p[4]))]
 
 
 def key_result(heads: Sequence[Tuple[str, str, str, float]], assessment: str, ended: str = "", flag: str = "") -> str:

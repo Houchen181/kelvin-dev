@@ -340,6 +340,10 @@ DIGEST_VITAL_TYPES = {"trip", "alarm", "alarm_again", "run_refused", "stop", "ha
                       "bring_to_safe", "incident", "incident_safe", "cut_short"}
 
 
+DIGEST_FIRST = {"trip", "alarm", "alarm_again", "incident", "incident_safe", "cut_short", "hands_on", "hands_off",
+                "bring_to_safe"}   # what the digest lists first, before every refusal and approval (Sam, round 5)
+
+
 def digest_vital(e: Dict[str, Any]) -> bool:
     """A safety event the digest lists every one of (DIGEST_VITAL_TYPES), a command the gate refused too, and what a
     Stop left on (a Stop that left nothing on is routine)."""
@@ -3832,7 +3836,7 @@ class LabRuntime:
         a person kept or accepted heads the run's own analysis, its assessment is the reports' Result (RunResult.told):
         the chat, the portal's Analysis pane and its Runs view say it as the reports do (review: the pane said the
         superseded doublet and 'fit them' beside the accepted line)."""
-        from ..reports.result import AUTO, next_of, of_run
+        from ..reports.result import next_of, of_run
         try:
             d = self._run_dir(run_id) if run_id else None
             res = of_run(d, self.lab, analysis=a if kept else None) if d is not None else None
@@ -3842,8 +3846,8 @@ class LabRuntime:
         if res is None:
             return a, kept, ""
         said = dict(a, next=step or a.get("next", ""))
-        if kept and res.headline is not None and res.headline.source != AUTO:
-            said["assessment"] = res.told
+        if kept and res.retold:
+            said["assessment"] = res.told   # an accept that stands is said first, a number of it heading or not
         return said, kept, res.key_result()
 
     def run_analysis(self, run_id: str, analysis: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -3994,7 +3998,8 @@ class LabRuntime:
             return "\n".join(lines + ["not kept as the run's result: analyze_run with accept: true makes it so"])
         if kept is None:
             return "\n".join(lines + ["nothing kept as the run's result: the fit failed or couldn't be kept"])
-        series = self._fit_as_series(kept, fitting)
+        from ..reports.collect import recipe_of
+        series = self._fit_as_series(kept, fitting, recipe_of(rec.analysis or {}))
         lines.append(self._accept_fit(run_id, rec.analysis or {}, {"series": [series]}, model, by,
                                       accepted_fit={"name": kept.get("name"), "model": model, "y": series["y"]}))
         return "\n".join(lines)
@@ -4060,30 +4065,33 @@ class LabRuntime:
             rec = rundata.load(self._run_dir(run_id), with_rows=False)
         except (KeyError, OSError, ValueError) as e:
             return "cannot analyse %s: %s" % (run_id, e)
-        series = self._fit_as_series(kept, fitting)
+        from ..reports.collect import recipe_of
+        series = self._fit_as_series(kept, fitting, recipe_of(rec.analysis or {}))   # its lead as its kept table's
         model = str(kept.get("model") or "fit")
         return "\n".join([head, self._accept_fit(run_id, rec.analysis or {}, {"series": [series]}, model, by,
                                                  accepted_fit={"name": kept.get("name"), "model": model,
                                                                "y": series["y"]})])
 
     @staticmethod
-    def _fit_as_series(f: Dict[str, Any], fitting: Any) -> Dict[str, Any]:
+    def _fit_as_series(f: Dict[str, Any], fitting: Any, recipe: str = "") -> Dict[str, Any]:
         """A kept fit as a series of the run's analysis, so every path that reads a run's results (reports, the catalog,
-        the digest, query_runs) has its parameters: the one it is for first (collect.kept_lead: tau), each with its
-        error and unit, what it warns of as its flags and its warnings, which go beside its numbers where they head a
-        report or the digest (collect.results_tables: an accepted exp_irf's tau headed without its warning)."""
+        the digest, query_runs) has its parameters: the one it is for first (collect.kept_lead: tau; recipe, the run's
+        experiment, decides it where the fit says nothing of its own or derives another experiment's: a Ramsey's
+        detuning, never a damped cosine's 'π time for Rabi'), named as its kept table names it, each with its error and
+        unit, what it warns of as its flags and its warnings, which go beside its numbers where they head a report or
+        the digest (collect.results_tables: an accepted exp_irf's tau headed without its warning)."""
         from ..analysis import _fmt_pm, _numeric
-        from ..reports.collect import kept_lead, kept_numbers
+        from ..reports.collect import kept_named
         spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
         found = []
-        for p, v, e, u, held in kept_numbers(f):   # as its kept table reads them: in µV, never 'uV'
+        lead, named = kept_named(f, recipe)
+        for p, v, e, u, held in named:   # as its kept table reads them: in µV, never 'uV'
             found.append({"name": p + (" (held)" if held else ""), "value": _fmt_pm(v, e, u), **_numeric(v, e, u)})
         for g in f.get("given") or []:   # what its results rest on, never fitted (a resonator's line_dB): as kept_table
             if isinstance(g, dict) and g.get("name"):
                 u = str(g.get("unit") or "")
                 found.append({"name": "%s (given)" % g["name"], "value": _fmt_pm(g.get("value"), None, u),
                               **_numeric(g.get("value"), None, u)})
-        lead = kept_lead(f)
         found.sort(key=lambda r: r["name"] != lead)   # stable: the parameter it is for first
         try:
             fx, fy = fitting.kept_curve(f)
@@ -4179,6 +4187,11 @@ class LabRuntime:
             merged.pop("accepted_fit", None)   # another fit of its column is the result now
         if "headline" in kept or "headline" in new:
             merged["headline"] = self._accepted_headline(kept, new, fresh)
+            old = kept.get("headline")
+            if isinstance(old, dict) and old.get("source") != "accepted" and merged["headline"] != old:
+                # what the run's own analysis headed with before an accept replaced it, to set the accepted result
+                # against (reports.result: an accepted doublet on one saturated dip headed as is: review)
+                merged["headline_before"] = old
         if not kept.get("series"):
             merged.update(assessment=new.get("assessment", ""), next=new.get("next", ""))
         # what the accepted analysis said of the fit, and its next step: the reports' Result and What's next once it
@@ -5125,10 +5138,36 @@ class LabRuntime:
                                         e.get("action") in DIGEST_COMMANDS or digest_vital(e))
                   and not (e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
         approvals = [e for e in events if digest_approval(e)]
+        # in the record's order, one line per decision (Hands on's own Stop is its: provenance.together)
+        # what tripped or alarmed, an incident and the runs it cut, hands on and off, Bring to safe: first, in a list
+        # of their own, never cut for refusals (Sam's 03:03 smu trip and its alarm were cut among 45 vital events
+        # while the 02:56 limit refusals stayed: round 5)
+        first = [e for e in safety if e.get("type") in DIGEST_FIRST]
+        # the stop Hands on or Bring to safe made as it began is its line's, as Activity reads the record (together):
+        # every other stop is listed, one a second before it or right after it too (review)
+        own: List[Dict[str, Any]] = []
+        provenance.together(events, steps=False, taken=own)
+        safety = [e for e in safety if e.get("type") not in DIGEST_FIRST and not any(e is o for o in own)]
+        if first or safety or approvals:
+            lines.append("- safety and approvals:")
+        if first:
+            lines.append("  first, what tripped, alarmed or took the lab to safe:")
+            shown_first = first if len(first) <= DIGEST_VITAL else first[:DIGEST_VITAL // 2] + first[-DIGEST_VITAL // 2:]
+            boundary = id(shown_first[DIGEST_VITAL // 2]) if len(first) > DIGEST_VITAL else None
+            for group in provenance.together(shown_first, steps=False):
+                if boundary is not None and any(id(g) == boundary for g in group):
+                    lines.append("  … %d safety events between these (activity lists them)" % (
+                        len(first) - DIGEST_VITAL))
+                    boundary = None
+                e = group[0]
+                lines.append("  %s %s" % (str(e.get("wall", ""))[5:10], at_word(self.sample_event_line(e) +
+                                                                                allowed_text(e), DIGEST_WIDTH)))
+            if safety or approvals:
+                lines.append("  then, in the record's order:")
         if safety or approvals:
-            # trips, alarms, refusals, stops, hands on, auto mode, Bring to safe: every one, the day's first too (the
-            # first trip was cut from the top of Sam's day: round 4); the routine (declines, mounts, protection) and
-            # the approvals fill what room is left, the latest of each, in windows of their own
+            # refusals, stops, auto mode: every one, the day's first too (the first trip was cut from the top of
+            # Sam's day: round 4); the routine (declines, mounts, protection) and the approvals fill what room is
+            # left, the latest of each, in windows of their own
             vital = [e for e in safety if digest_vital(e)]
             routine = [e for e in safety if not digest_vital(e)]
             half = DIGEST_VITAL // 2
@@ -5136,8 +5175,6 @@ class LabRuntime:
             room = max(DIGEST_LINES - len(kept), 4)
             shown = {id(e) for e in kept + routine[-room:] + approvals[-DIGEST_APPROVALS:]}
             between = id(vital[half]) if len(vital) > DIGEST_VITAL else None   # where the vital ones are cut
-            lines.append("- safety and approvals:")
-            # in the record's order, one line per decision (Hands on's own Stop is its: provenance.together)
             order = {id(e): k for k, e in enumerate(events)}
             cut = order[between] if between is not None else None
             for group in provenance.together([e for e in events if id(e) in shown], steps=False):
@@ -5200,7 +5237,8 @@ class LabRuntime:
             res = of_run(self._run_dir(r["run_id"]), self.lab)
         except Exception:   # a run that can't be read now: its assessment, as the catalog keeps it
             pass
-        said = (res.assessment if res is not None else "") or numbers.prose(str(r.get("assessment") or ""))
+        # what its analysis says now: an accept's words where one stands (RunResult.said: Hana, round 5)
+        said = (res.said if res is not None else "") or numbers.prose(str(r.get("assessment") or ""))
         said = said.split(". ")[0]
         top = res.heads if res is not None else []
         if top and (top[0].weight >= 0 or not said):
@@ -5365,11 +5403,18 @@ class LabRuntime:
 
     @staticmethod
     def _run_lines(r: Dict[str, Any]) -> List[str]:
+        from ..reports.collect import NOT_KNOWN, when_measured
         card = r.get("card") or {}
         g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
-        about = [(r.get("started") or "")[:16].replace("T", " ")] if not r.get("measured_at") else [
-            "measured %s, imported %s" % tuple((r.get(k) or "")[:16].replace("T", " ") for k in ("measured_at",
-                                                                                                 "started"))]
+        # when it was measured, by the rule every report says it by (collect.when_measured): an import whose file
+        # says no date was listed at its import's time, as if measured then (review)
+        imported = bool(r.get("measured_at")) or (bool(card.get("imported_at")) or r.get("lab") == "imported") and \
+            not str(r.get("lab") or "").startswith("computed by")   # never measured: its lab says so
+        measured = when_measured({"imported": imported, "started": r.get("started"),
+                                  "measured_at": r.get("measured_at")})
+        about = [(r.get("started") or "")[:16].replace("T", " ")] if not imported else [
+            "measured %s, imported %s" % (measured[:16].replace("T", " ") or NOT_KNOWN,
+                                          (r.get("started") or "")[:16].replace("T", " "))]
         about += ["device " + r["device_name"]] if r.get("device_name") else []
         about += ["project " + r["project_name"]] if r.get("project_name") else []
         about += ["simulated"] if r.get("simulated") else []
@@ -15587,6 +15632,11 @@ class LabRuntime:
         labs = sorted({m["lab"] for m in metas if m.get("lab") and not str(m["lab"]).startswith("computed by")}) or \
             sorted({m["lab"] for m in metas if m.get("lab")})
         lab_name = ", ".join(labs) if labs else self.lab.config.name
+        here = sorted({str(m["lab"]) for m in metas if m.get("lab") and not m.get("imported")
+                       and not str(m["lab"]).startswith("computed by")})
+        imported = sum(1 for m in metas if m.get("imported"))
+        if imported and here:   # the imports counted as such, never the whole selection called imported (Okafor's
+            lab_name = "%s; %d imported run%s" % (", ".join(here), imported, "" if imported == 1 else "s")   # round 5)
         simulated = all(m.get("simulated", True) for m in metas) if labs else \
             all(i.simulated for i in self.lab.instruments.values())
         report = Collector(self.runs, self.lab, columns, self._seen_log, event_line).report(
@@ -15932,6 +15982,21 @@ class LabRuntime:
                 files = [f for f in files if not f.startswith("devices/") and f != "index.csv"]
             lines = ["report: %s/%s" % (folder, f) for f in files]
             lines.append("rewritten in %s; it is kept up to date after every scan" % (self.reports_dir / folder))
+            if kind == "device" and (summary or pages or notes or title):
+                # a device report is written whole on its outline; the summary and length asked are a report of its
+                # runs, made beside it (Hana's two pages and summary for a visitor were dropped silently: round 5)
+                want = " ".join(device.split()).lower()
+                ids = [d.run_id for d in self._digests() if " ".join(d.device_name.split()).lower() == want]
+                try:   # never another project's or chat's unshared runs (picked)
+                    ids = self.picked(ids)[0] if ids else []
+                    made = self.report(ids, title or device, summary, fmt, notes, by, references,
+                                       pages=max(0, int(pages or 0))) if ids else []
+                except (KeyError, ValueError, OSError) as e:
+                    made, lines = [], lines + ["no report of its runs: %s" % e]
+                lines += ["report: %s (its %d run%s, %s; with the summary and length asked)" % (
+                    f["name"], len(ids), "" if len(ids) == 1 else "s", "%d page%s" % (f["pages"], "" if f["pages"] == 1
+                                                                                     else "s") if "pages" in f
+                    else "%d slides" % f["slides"]) for f in made]
             return "\n".join(lines)
         if kind == "scan":
             try:

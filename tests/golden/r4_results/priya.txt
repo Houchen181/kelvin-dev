@@ -11,9 +11,10 @@ power (half-power points) vna.powe r = -# dBm # ± # GHz # ± # dB # dB — vna.
 # dB — vna.powe r = -# dBm # ± # GHz # ± # dB # dB — vna.powe r = -# dBm # ± # GHz # ± # dB # dB # ± # kHz
 Conditions Swept vna.power: -# dBm to -# dBm, step # dBm Set vna.f_start # GHz; vna.f_stop # GHz; vna.points
 #; vna.ifbw # kHz; vna.averages #; vna.rf on Measured vna.S# vna as found: f_center # GHz, f_span # MHz
-Approvals and alarms <time> Run plan res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI) In the
-run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and the end,
-the plan and the fits in full (HDF#)).
+Approvals and alarms Approval mode ask (a person approves every drive increase; auto mode was off) <time> Run
+plan res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI) In the run's folder: run.h# (every
+point, trace and camera frame, every instrument setting at the start and the end, the plan and the fits in
+full (HDF#)).
 === scan.pptx, slide 1
 SCAN REPORT res#G_power_sweep General · <day>, <time> (# s) · # points · held T_sample # K, B_actual # T ·
 submitted by Kelvin's AI # ± # Q loaded, vna.S# vna.S# (vna.power = -# dBm) has a peak at frequency = # ± #
@@ -36,4 +37,5 @@ dB
 res#G_power_sweep Conditions; approvals and alarms Run <run>-res#G_power_sweep · Virtual Lab (simulated
 instruments) # Swept vna.power: -# dBm to -# dBm, step # dBm Set vna.f_start # GHz; vna.f_stop # GHz;
 vna.points #; vna.ifbw # kHz; vna.averages #; vna.rf on Measured vna.S# vna as found: f_center # GHz, f_span #
-MHz <time> Run plan res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI)
+MHz Approval mode ask (a person approves every drive increase; auto mode was off) <time> Run plan
+res#G_power_sweep: # points, ~# s: approved (asked by Kelvin's AI)

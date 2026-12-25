@@ -477,7 +477,7 @@ def _by_instrument(drives: List[str]) -> List[str]:
 def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[Slide]:
     """A run's slides: each plot with its result beside it (the run's first plot also says what to do next), more
     plots together, then its conditions. apart: what tells it from the deck's other runs of its plan."""
-    from .result import run_result
+    from .result import for_people, run_result
     res = run_result(run)
     slides: List[Slide] = []
     kicker = "  ·  ".join(b for b in (run.plan, apart, run.device, run.badge) if b)
@@ -487,7 +487,8 @@ def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[
                                    run.status if run.status != "done" else "") if b)
     src = "Run %s%s" % (run.run_id, "  ·  " + footer if footer else "")
     alert = "Stopped, preliminary: " + run.reason if run.reason and run.status != "done" else ""
-    next_step: List[Para] = [[("Next: ", {"bold": True}), (_clip(run.next, 200), {"color": MUTED})]] if run.next else []
+    step = for_people(run.next)   # for people: never the chat's tool calls (Okafor, round 5)
+    next_step: List[Para] = [[("Next: ", {"bold": True}), (_clip(step, 200), {"color": MUTED})]] if step else []
     tables = list(run.results)
     if not run.charts:
         s = Slide()
