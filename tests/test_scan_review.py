@@ -228,7 +228,7 @@ def test_the_queue_runs_only_what_a_person_approved(tmp_path):
     finish(rt)
     first, again = rt.gate.approver.requests
     assert "sneak" not in "\n".join(first.items)                       # approved: the scan alone
-    assert again.items[0].startswith("These were added to the queue, or changed, after it was approved")
+    assert any(i.startswith("These were added to the queue, or changed, after it was approved") for i in again.items)
     assert "3 V" in "\n".join(again.items) and "gate_sweep" not in again.title + "\n".join(again.items)
     assert [i.status for i in rt.queue.items] == ["waiting", "waiting"]   # asked again, declined: nothing ran
     assert rt.queue.state == "paused" and "after the queue was approved" in rt.queue.reason

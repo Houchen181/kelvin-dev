@@ -231,9 +231,10 @@ def test_an_edit_beyond_what_was_approved_is_asked_about_each_time(tmp_path):
     assert rt.queue_start().startswith("queue started")
     finish(rt)
     start, again, third = rt.gate.approver.requests
-    assert "0 … 2 V" in "\n".join(start.items) and "These were" not in start.items[0]
-    assert again.items[0].startswith("These were added to the queue, or changed, after it was approved")
+    # what was added after the approval: on the visible card, after its riskiest line (gate.brief_card)
+    assert "0 … 2 V" in "\n".join(start.items) and not any(i.startswith("These were") for i in start.items)
+    assert any(i.startswith("These were added to the queue, or changed, after it was approved") for i in again.items)
     assert "0 … 3 V" in "\n".join(again.items) and "0 … 3.5 V" in "\n".join(third.items)
-    assert third.items[0].startswith("These were added") and item.status == "done"
+    assert any(i.startswith("These were added") for i in third.items) and item.status == "done"
     plan = yaml.safe_load(rundata.load(rt._run_dir(item.run_id), with_rows=False).plan_text)
     assert plan["sweep"]["smu.V"]["to"] == 3.5

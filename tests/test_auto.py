@@ -4,6 +4,7 @@ import json
 import pytest
 
 from labharness import builtin_registry
+from labharness.gate import AUTO_MISSED
 from labharness.labconfig import ConfigError, load_lab_config
 
 PLAN = """
@@ -48,7 +49,8 @@ def test_riskier_changes_still_ask_and_say_why(make_gate):
     assert "(approved)" in gate.set("tc", "setpoint", 120, wait=False).message
     assert gate.set("laser", "power", 1).action == "declined"
     assert "(approved)" in gate.set("tc", "heater_range", "medium").message
-    why = [r.items[-1] for r in approver.requests]
+    # why auto mode left it to a person: on the card's visible lines, wherever the riskiest-first order puts it
+    why = [next(i for i in r.items if i.startswith(AUTO_MISSED)) for r in approver.requests]
     assert why[0] == "Auto mode does not cover this: smu.V leaves its auto range -5 … 5 V"
     assert why[1] == ("Auto mode does not cover this: tc.setpoint goes 40% of the way from safe to its limit "
                       "(auto mode covers 25%)")
@@ -94,7 +96,7 @@ def test_plan_beyond_auto_still_asks_once(make_engine):
     report = engine.run(PLAN.format(top=8))
     assert report.ok, report.message
     (request,) = approver.requests
-    assert request.items[-1] == "Auto mode does not cover this run: smu.V leaves its auto range -5 … 5 V"
+    assert request.items[0] == "Auto mode does not cover this run: smu.V leaves its auto range -5 … 5 V"   # first
 
 
 def test_auto_plan_needs_a_clean_dry_run(make_gate):

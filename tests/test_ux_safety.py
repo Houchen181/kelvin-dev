@@ -323,8 +323,8 @@ def test_a_raw_chain_whose_parts_each_ask_is_one_card_and_goes_whole_on_its_yes(
     assert lab.read("smu", "V") == 1 and lab.read("smu", "output") is True
     [card] = approver.requests
     assert card.title == "Send this chain to smu?", card.title
-    assert card.items[0] == "'OUTP ON;:SOUR:VOLT 1': its 2 parts go in order on this one yes; declined, nothing of " \
-                            "it is sent"
+    assert card.items[0] == "'OUTP ON;:SOUR:VOLT 1': smu.output off → on, then smu.V 0 V → 1 V, in order on one " \
+                            "yes: reaches the sample; declined, nothing of it is sent", card.items[0]
     assert card.items[1].startswith("'OUTP ON': smu.output off → on") and \
         card.items[2].startswith("'SOUR:VOLT 1': smu.V 0 V → 1 V"), card.items
     assert "(approved on its chain's card)" in r.message
@@ -621,7 +621,7 @@ def test_a_shutters_card_says_what_reaches_the_sample_through_it(lab, make_gate)
     lab.instruments["laser"].backend.state.update(emission=True, power=20.0, shutter=False)
     assert gate.set("laser", "shutter", True).action == "declined"
     assert approver.requests[-1].items[0] == \
-        "laser.shutter closed → open; laser.emission is on, so laser.power 20 mW reaches the sample"
+        "laser.shutter closed → open: laser.emission is on, so laser.power 20 mW reaches the sample"
 
 
 # ------------------------------------------------------------------- S16. describe_instrument says the lab's rules

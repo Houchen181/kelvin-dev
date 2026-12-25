@@ -291,9 +291,11 @@ def test_the_runs_card_draws_the_sequence_at_both_ends_of_its_sweep():
     card = approver.requests[0]
     assert [f["caption"].split(":")[0] for f in card.figures] == ["Timing of rabi at tau = 0",
                                                                   "Timing of rabi at tau = 400 ns"]
-    assert "pg plays rabi in a loop: period 4.02 µs, microwave on 0.0% of the time, laser 75% at tau = 0" in card.items
+    whole = card.items + card.details   # the whole card: its lines shown and its details (gate.brief_card)
+    assert "pg plays rabi in a loop: period 4.02 µs, microwave on 0.0% of the time, laser 75% at tau = 0" in whole
     assert "pg: tau swept; every value checked before the run (period 4.02 µs to 4.42 µs, microwave on up to 9.0% " \
-           "of the time)" in card.items
+           "of the time)" in whole
+    assert all(any(i.startswith(k + ": now ") for i in card.items) for k in ("laser.power", "mw.power", "pg.tau"))
 
 
 def test_a_written_sequence_plays_on_the_virtual_generator(library):

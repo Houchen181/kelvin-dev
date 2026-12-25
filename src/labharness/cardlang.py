@@ -132,6 +132,7 @@ _ZH_PARTS = _rules([
     (r"under an interlock", "受联锁约束"),
     (r"past the gate, where Kelvin can't check it", "绕过安全闸门，Kelvin 无法检查"),
     (r"beyond its limits", "超出其限值"), (r"outside the project envelope", "超出项目允许范围"),
+    (r"it will be refused", "它会被拒绝"),
     (r"a change to the procedure", "偏离规程"), (r"won't reach the sample", "不会作用到样品上"),
     (r"reaches the sample", "会作用到样品上"), (r"left away from safe", "停留在非安全值"),
     (r"held on a stop", "停止时保持原位"), (r"not approved by Kelvin", "未经 Kelvin 批准"),
@@ -221,6 +222,7 @@ _ZH_PARTS = _rules([
      "它是 Kelvin 自己加入实验室的，限值是厂家的：还没有人针对这套装置审核过"),
     (r"Auto mode does not cover this: (.+)", "自动模式不涵盖此项：{t1}"),
     (r"it sets off what is listed above", "它会触发上面列出的保护或监视"),
+    (r"it sets off a guard or watch this card lists", "它会触发此卡片列出的保护或监视"),
     (r"it undoes an earlier change, which a person approves", "它撤销之前的一次变更，须由人批准"),
     (r"Not approved by Kelvin itself: (.+)", "Kelvin 不会自行批准：{t1}"),
     # what the run leaves, and what its time doesn't count

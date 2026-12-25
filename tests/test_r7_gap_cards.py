@@ -9,8 +9,8 @@ import re
 import pytest
 
 from labharness import ScriptedApprover, gate as gate_mod, scriptrun
-from labharness.gate import CARD_LINES, LINE_CHARS, SAYS_ITSELF, ApprovalRequest, brief_card, clauses, \
-    flat_brackets, _risk_rank, _RISK
+from labharness.gate import CARD_LINES, LINE_CHARS, SAFETY_LINES, SAYS_ITSELF, ApprovalRequest, brief_card, \
+    clauses, flat_brackets, _risk_rank, _tier, _RISK
 from simlab import build_virtual_lab, demo_envelope
 
 
@@ -119,7 +119,9 @@ def test_every_card_kind_keeps_the_brevity_contract(tmp_path, kind, monkeypatch)
     made = {k: (t, items) for k, t, items in before}
     for card in shown:
         lines = [card.title] + card.items
-        assert len(card.items) <= CARD_LINES, str(card)                     # at most 6 lines shown
+        assert len(card.items) <= CARD_LINES + SAFETY_LINES, str(card)      # at most 6 lines shown, and up to 2
+        assert len(card.items) <= CARD_LINES or all(_tier(x) <= 1 for x in card.items[1:]), str(card)  # more
+        # only for what a hurried approver must see (gate._tier)
         for line in card.items:
             assert not LINE_CHARS or len(line) <= LINE_CHARS or len(clauses(line)) == 1, line
         everything = card.items + card.details
@@ -178,6 +180,73 @@ def test_a_card_shaped_twice_is_shaped_once(tmp_path, kind):
     for card in rt.approver.requests:
         again = brief_card(copy.deepcopy(card))
         assert (again.items, again.details) == (card.items, card.details), str(again)
+
+
+# ------------------------------------------------------------------ what a hurried approver must see stays shown
+# (review of 0.3.64: a queue's card showed its script's sha256 and time and moved the script's smu.V range to its
+# details; a generator's card moved "pg will refuse it" there; a chain's card listed its parts out of order)
+
+def test_a_queues_card_shows_each_scripts_drive_ranges_and_moves_which_file_and_how_long_to_details():
+    items = ["smu.output: now off, plan uses on; it applies smu.V at 0 V (its safe value, set first)",
+             "At the end it leaves smu.output on",
+             "Not in the ~30 s: #1 iv_gate.py, a script, whose time is its own",
+             "The lab's own scripts below: your yes runs each in this queue run without asking again",
+             "#1 iv_gate.py: as its file is now (sha256 e400f46e)",
+             "#1 iv_gate.py: It uses smu through kelvin.lab",
+             "#1 iv_gate.py: smu.output: now off, the script uses on for the run, off at the end",
+             "#1 iv_gate.py: smu.V: now 0 V, the script uses 0 … 2 V, as asked (drives); ramp 10 V/s",
+             "#1 iv_gate.py: How long: its rehearsal on the simulated lab at 06:40: it ended by itself after 0.5 s",
+             "#3 visa.py: as its file is now (sha256 1613e3e1)",
+             "#3 visa.py: smu.V: now 0 V, the script uses 0 … 100 mV; ramp 10 V/s",
+             "#4 heat: tc.setpoint: now 1.6 K, plan uses 1.6 … 4 K; at its own rate",
+             "#4 heat: tc.heater_range: now off, plan uses low",
+             "This approval covers every item now waiting; anything outside these ranges asks again."]
+    r = brief_card(ApprovalRequest("Run the queue: 2 scripts and 2 steps, at least ~30 s", list(items)))
+    drives = [i for i in items if ": now " in i or i.startswith("At the end it leaves")]
+    assert len(r.items) == CARD_LINES + SAFETY_LINES and set(r.items) == set(drives), str(r)   # each drive shown
+    assert [i for i in items if i in r.items] == r.items                                        # in the card's order
+    assert all(i in r.details for i in items if i not in drives), str(r)                        # the rest kept
+    assert not any("sha256" in i or "How long" in i for i in r.items), str(r)
+
+
+def test_past_the_safety_lines_the_card_stays_short_and_keeps_the_rest_in_details():
+    items = ["x%d.V: now 0 V, plan uses 0 … %d V; ramp 1 V/s" % (k, k) for k in range(1, 12)]
+    r = brief_card(ApprovalRequest("Run plan wide: 11 drives, ~1 min", list(items)))
+    assert r.items == items[:CARD_LINES + SAFETY_LINES] and r.details == items[CARD_LINES + SAFETY_LINES:], str(r)
+
+
+def test_what_heating_sets_off_and_why_auto_mode_asks_stay_shown_beside_other_lines():
+    items = ["tc.setpoint 1.6 K → 25 K; at its own rate; tc.heater_range is off, so tc.setpoint won't reach the "
+             "sample",
+             "Settings it sets: tc.ramp on", "A note on the plan", "Another note", "Yet another note",
+             "at 25 K, laser.power's guard (|tc.T_sample| ≤ 20 K) fails while laser.power is 5 mW",
+             "at 25 K, the lab watch on tc.T_sample (above 20 K) sets laser.emission off",
+             "Auto mode does not cover this: it sets off a guard or watch this card lists"]
+    r = brief_card(ApprovalRequest("Approve drive change on tc?", list(items)))
+    assert r.items[0].startswith("tc.setpoint 1.6 K → 25 K: auto mode doesn't cover it; "), str(r)
+    for line in items[5:]:
+        assert line in r.items, str(r)
+    assert len(r.items) <= CARD_LINES + SAFETY_LINES and "Yet another note" in r.details, str(r)
+
+
+def test_a_generators_refusal_is_on_the_card_and_named_on_its_first_line():
+    items = ["pg.running off → on", "pg plays rabi in a loop: period 9.00402 ms, microwave on 100.0% of the time",
+             "pg laser: 9.00002 ms → 9.00302 ms", "pg mw: 0 → 9 ms", "pg gate: signal 9.00002 ms → 9.00032 ms",
+             "pg will refuse it: the microwave is on 100% of the time, above the lab's 50% limit (heating)"]
+    r = brief_card(ApprovalRequest("Approve drive change on pg?", list(items)))
+    assert r.items[0] == "pg.running off → on: it will be refused" and r.items[1] == items[-1], str(r)
+    from labharness import cardlang
+    assert cardlang.card(r.title, r.items[:1], None, "zh-Hans")["items"][0].endswith("它会被拒绝"), r.items[0]
+
+
+def test_a_chains_parts_stay_in_the_order_they_are_sent():
+    items = ["'OUTP ON;:SOUR:VOLT 1': smu.output off → on, then smu.V 0 V → 1 V, in order on one yes; declined, "
+             "nothing of it is sent",
+             "'OUTP ON': smu.output off → on; it applies smu.V at 0 V (its safe value, set first)",
+             "'SOUR:VOLT 1': smu.V 0 V → 1 V; ramp 0.5 V/s (~2 s); reaches the sample, as smu.output is on"]
+    r = brief_card(ApprovalRequest("Send this chain to smu?", list(items)))
+    assert "in order on one yes: reaches the sample;" in r.items[0], str(r)
+    assert r.items[1:] == items[1:], str(r)
 
 
 def test_a_card_that_fits_is_left_as_it_was():

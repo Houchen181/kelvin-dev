@@ -145,7 +145,9 @@ def test_a_measurement_added_anywhere_runs_without_a_card(tmp_path):
     rt.queue_start()
     finish(rt)
     start, again = rt.gate.approver.requests
-    assert again.title.startswith("Run the queue: 1 scan") and "smu.V" in again.items[1]
+    assert again.title.startswith("Run the queue: 1 scan") and any(i.startswith("smu.V: now 0 V, plan uses 0 … 3 V")
+                                                                   for i in again.items), again.items
+    assert any(i.startswith("These were added to the queue") for i in again.items), again.items
     assert [i.status for i in rt.queue.items] == ["done", "done", "done"]
 
 

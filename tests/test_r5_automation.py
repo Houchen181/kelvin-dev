@@ -295,13 +295,14 @@ def test_a_queue_card_timed_by_its_dry_run_says_one_time(tmp_path, folder):
     rt.queue_add("step: settle\nwait: 120")
     rt.queue_add("script: simple.py")
     assert rt.queue_start().startswith("declined")
-    assert any(i.startswith("Not in the ~") and "simple.py" in i for i in asked[-1].items), asked[-1].items
+    whole = asked[-1].items + asked[-1].details   # the whole card: its lines shown and its details (gate.brief_card)
+    assert any(i.startswith("Not in the ~") and "simple.py" in i for i in whole), whole
     dry = rt.queue_start(dry_run=True)
     took = dry.split("would take ")[1].split(" of lab time")[0]
     assert rt.queue_start().startswith("declined")
     card = asked[-1]
     assert ", %s by its dry run at " % took in card.title, (card.title, took)
-    assert not any(i.startswith("Not in ") for i in card.items), card.items
+    assert not any(i.startswith("Not in ") for i in card.items + card.details), str(card)
 
 
 def test_a_queue_card_says_what_a_script_cant_read_now(scripted):

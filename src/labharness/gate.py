@@ -103,6 +103,7 @@ def once_each(items: List[str]) -> List[str]:
 
 
 CARD_LINES = 5        # a card shows its title and at most this many lines; the rest is in its details
+SAFETY_LINES = 2      # and up to this many more, each a fact a hurried approver must see (_SAFETY_FACT, a risk)
 LINE_CHARS = 0        # >0: a shown line longer than this keeps its first clauses, the rest going to details (off:
 # whole lines are what tests, the record and card_said read; cutting them is left for a later pass)
 # what makes a change risky, as cards say it, most serious first: the first found leads the card
@@ -114,6 +115,8 @@ RISKS = ((r"^Foreseen to stop early", "foreseen to stop early"),   # its title s
          # point), a value the gate will refuse as it is sent (W062), a trainee's change to a procedure (F076)
          (r"Past the gate|Kelvin can't check", "past the gate, where Kelvin can't check it"),
          (r"beyond its limits", "beyond its limits"),
+         # a generator that will refuse the sequence the card shows (pulses.describe: the microwave on too long)
+         (r"^\S+ will refuse it: ", "it will be refused"),
          (r"outside the project envelope", "outside the project envelope"),
          (r"Deviations from procedure", "a change to the procedure"),
          (r"won't reach the sample", "won't reach the sample"),
@@ -124,8 +127,16 @@ RISKS = ((r"^Foreseen to stop early", "foreseen to stop early"),   # its title s
 _RISK = [re.compile(r) for r, _ in RISKS]
 # what only says which file runs, how and how long, never what it does: shown after the lines that say a drive
 # (a script's card showed its Python, sha256 and instruments, and its smu.V line went to the details: W062)
-_QUIET = re.compile(r"\S+ runs with |(Its file|The text it ran then)'s sha256: |It uses [^;]* through kelvin\.lab$|"
-                    r"How long: ")
+_QUIET = re.compile(r"(#\d+ [^:]+: )?(\S+ runs with |(Its file|The text it ran then)'s sha256: |"
+                    r"It uses [^;]* through kelvin\.lab$|How long: )")   # a queue's line on its item #N, or a card's
+# what a hurried approver must see, shown after the risks and before every other line, up to SAFETY_LINES past
+# CARD_LINES: a drive's range or its guard with the guard's reading now ("smu.V: now 0 V, plan uses 0 … 8 V; ...",
+# "laser.power: stops if ...", a queued script's own "#2 sweep.py: smu.V: now 0 V, the script uses 0 … 3 V"), what a
+# value sets off ("at 25 K, the lab watch on tc.T_sample ... sets laser.emission off") and what a run leaves on (a
+# queue's card showed its script's sha256 and time and put the script's smu.V range in the details: review of 0.3.64)
+_SAFETY_FACT = re.compile(r"(#\d+ [^:]+: )?([A-Za-z_]\w*\.[\w.]+: (now |stops if )|at [^,]+, .*\b(guard|watch)\b)|"
+                          r"At the end it leaves ")
+_CHAIN_PART = re.compile(r"'[^']*': ")   # a part of a raw chain, which goes in its order: listed in it
 
 
 # a rule of what a yes covers, never a risk now: a queue's card led with "While an instrument has an alarm nobody has
@@ -137,6 +148,16 @@ def _risk_rank(text: str) -> int:
     if text.startswith(_NOT_A_RISK):
         return len(_RISK)
     return next((i for i, r in enumerate(_RISK) if r.search(text)), len(_RISK))
+
+
+def _tier(text: str) -> int:
+    """Which lines a card shows first: 0 a risk (RISKS), 1 a fact a hurried approver must see (_SAFETY_FACT), 2 any
+    other line, 3 one that only says which file runs, how and how long (_QUIET)."""
+    if _risk_rank(text) < len(_RISK):
+        return 0
+    if _SAFETY_FACT.match(text):
+        return 1
+    return 3 if _QUIET.match(text) else 2
 
 
 def flat_brackets(text: str) -> str:
@@ -191,9 +212,10 @@ def _cut(line: str) -> Tuple[str, str]:
 def brief_card(request: Any) -> Any:
     """A card short, the risk first (personas, round 6: "half as long", "the most important line first"): nothing
     said twice (once_each), at most two levels of brackets, the line with the most serious risk first (a drive
-    change's first line its move, with that risk after it), at most CARD_LINES lines shown and each short; the rest
-    moves to its details, which the portal and the approval page show collapsed and the record keeps (str). Nothing
-    a card says is left out. Every card goes through it (SafetyGate.ask, auto_approve, WebApprover)."""
+    change's first line its move, with that risk after it), at most CARD_LINES lines shown (and up to SAFETY_LINES
+    more, each a fact a hurried approver must see: _tier) and each short; the rest moves to its details, which the
+    portal and the approval page show collapsed and the record keeps (str). Nothing a card says is left out. Every
+    card goes through it (SafetyGate.ask, auto_approve, WebApprover)."""
     items = once_each([flat_brackets(i) for i in list(request.items) if i])
     details = list(getattr(request, "details", None) or [])
     request.title = flat_brackets(request.title)
@@ -217,15 +239,16 @@ def brief_card(request: Any) -> Any:
         elif best <= ranks[worst] and best < len(_RISK):   # said in its own line: that clause moves up
             risk = parts.pop(next(k for k, p in enumerate(parts) if k and _risk_rank(p) == best))
             items[0] = "; ".join([parts[0] + ": " + risk] + parts[1:])
-        else:   # said in another line: named on the first, that line next
+        else:   # said in another line: named on the first, that line next (a chain's parts stay in the order they
+            # are sent: its card listed 'SOUR:VOLT 1' before 'OUTP ON', review of 0.3.64)
             items[0] = "; ".join([parts[0] + ": " + RISKS[ranks[worst]][1]] + parts[1:])
-            if worst > 1:
+            if worst > 1 and not _CHAIN_PART.match(items[worst]):
                 items.insert(1, items.pop(worst))
     shown: List[str] = []
     more: List[str] = []
-    order = sorted(range(len(items)), key=lambda k: (k > 0, _risk_rank(items[k]) >= len(_RISK),
-                                                     bool(_QUIET.match(items[k])), k))
-    keep = set(order[:CARD_LINES])
+    tiers = [_tier(i) for i in items]
+    order = sorted(range(len(items)), key=lambda k: (k > 0, tiers[k], k))
+    keep = set(order[:CARD_LINES]) | set([k for k in order[CARD_LINES:] if tiers[k] <= 1][:SAFETY_LINES])
     for k in range(len(items) - 1, 1, -1):   # a line that asks for what follows ("Kelvin wrote this script (...):",
         # then its code) stays beside it: both shown or both in the details, never one without the other (a first
         # line that asks for the steps after it stays first, as above)
@@ -1786,7 +1809,7 @@ class SafetyGate:
             return False, "%s has an alarm nobody has said Got it to yet (said above)" % inst.name
         acts = self.trips(key, [target])[1] if acts is _UNSET else acts
         if acts:
-            return False, "it sets off what is listed above"
+            return False, "it sets off a guard or watch this card lists"
         again = self._past_trip(spec, key, [target]) if again is _UNSET else again
         if again:
             return False, "it goes back to where %s tripped its guard, which a person approves" % key
