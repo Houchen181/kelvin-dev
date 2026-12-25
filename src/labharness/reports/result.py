@@ -41,6 +41,10 @@ STATISTICAL = "; its ± is statistical only"   # a warned fit's ±: the covarian
 # where no parabola followed her R(T))
 MODEL_ONLY = re.compile(r"doesn't follow its shape|deviates from a straight line|fitted on dB values|"
                         r"before trying every model|one excursion to .*the typical spread")
+# an issue that names which of a reading's numbers it questions questions those alone: a line's background extrapolated
+# past every point ("so its depth and contrast rest on the shape assumed past the window": analysis) leaves its centre,
+# which the run's own analysis still heads with (Erik's saturated dip headed nothing once 0.3.64 said so)
+ONLY_THESE = re.compile(r"so its ([\w ,]+?) rest on the shape assumed past the window")
 CONTRADICTS = 3.0   # combined errors apart: a kept fit's number the run's own analysis contradicts (_disputed)
 CONDITIONS = ("K", "T")   # a temperature, a field: where the sample was, whatever instrument the plan drove
 STOPPED = "run stopped after"   # the analysis' issue of a stopped run (analysis.py): the result says it, as preliminary
@@ -351,6 +355,18 @@ def _first(text: str) -> str:
     return re.sub(r"[\d.]+", "#", (text or "").split(". ")[0]).strip()
 
 
+def _questions(issue: str, name: str) -> bool:
+    """Whether an issue may question a result of this name: one that names the numbers it questions (ONLY_THESE),
+    those alone (a width is its FWHM too); any other, every one."""
+    m = ONLY_THESE.search(issue)
+    if not m:
+        return True
+    words = {w for w in re.split(r",\s*|\s+and\s+", m.group(1).strip()) if w}
+    if "width" in words:
+        words.add("FWHM")
+    return any(name == w or name.startswith(w + " ") for w in words)
+
+
 def _why(f: Finding, t: Table, status: str, flag: str, issues: Sequence[str], used: Sequence[str],
          parts: Iterable[str], lit: str, named: bool = False) -> str:
     """Why a number may not head a report: decided here for every writer. named: the analysis' headline (its
@@ -360,8 +376,8 @@ def _why(f: Finding, t: Table, status: str, flag: str, issues: Sequence[str], us
     if flag in ("bad", "check"):
         return "flagged %s" % flag
     # a fit kept or accepted in place of the automatic model answers what that model's own fit got wrong
-    if questioned([i for i in issues if not (f.source != AUTO and MODEL_ONLY.search(i))], used, quantities(t),
-                  row_of(t)):
+    if questioned([i for i in issues if not (f.source != AUTO and MODEL_ONLY.search(i)) and _questions(i, f.name)],
+                  used, quantities(t), row_of(t)):
         return WHY_QUESTIONED
     if f.reading in parts and not t.kept:
         return "a part of %s, which shows the signal" % lit
@@ -549,7 +565,8 @@ def _hinted(found: List[Finding], hint: Any, named: Optional[Finding], roles: Di
         g.why = "flagged %s" % flag
     elif reading in guards or reading in settling or (g.role in NOT_RESULTS + ("part",) and g.role != "monitor"):
         g.why = "a %s's reading" % g.role   # a monitor's level the recipe names heads (a pump-down's pressure)
-    elif questioned(issues, used, [reading], str(hint.get("group") or "")):
+    elif questioned([i for i in issues if _questions(i, str(hint.get("result") or "")) or _questions(i, name)], used,
+                    [reading], str(hint.get("group") or "")):
         g.why = WHY_QUESTIONED
     # by its weight: a fit the fit itself warns of never heads over it (Priya's warned Qi over her line's centre)
     found.insert(first(g.weight), g)
