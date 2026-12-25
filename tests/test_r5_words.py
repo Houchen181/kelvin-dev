@@ -105,7 +105,8 @@ EVERYDAY = [
     ("how do I email a report to my PI?", "hub.md › The Kelvin hub › Accounts and labs › Email"),
     ("how do I push my data to the hub?", "hub.md"),
     ("how do I edit a plan in the scan editor?", None),
-    ("who changed the lab config yesterday?", "safety.md › Safety › The rules › The lab config's history"),
+    ("who changed the lab config yesterday?", ("safety.md › Safety › The rules › The lab config's history",
+                                                "governance.md › For the PI: who may do what › Reading the record")),
 ]
 WHO_MAY = GOVERNED + ("the portal's map › Where things are in Kelvin's portal › The lab's owner and roles",
                       "portal.md › Using Kelvin › Signing in › Lab roles", "safety.md › Safety › Watches and notif")
@@ -124,8 +125,8 @@ def test_an_everyday_question_in_peoples_words_is_not_read_as_who_may(question, 
     for people in (False, True):
         got = guide.answer(question, 4, VIRTUAL, people=people)["where"]
         assert not got.startswith(WHO_MAY), (people, got)
-        if where:
-            assert got.startswith(where), (people, got)
+        if where:   # 0.3.64: the PI's page has the record too
+            assert got.startswith(where if isinstance(where, str) else tuple(where)), (people, got)
 
 
 def test_peoples_words_are_the_documentations_in_a_question_about_that():
@@ -207,7 +208,7 @@ def test_a_long_passage_comes_with_its_line_that_answers():
                        VIRTUAL)
     assert "`graphene`" in got["line"] and "C_g" in got["line"] and "F/m²" in got["line"]
     said = guide.search("what does the graphene model need for the mobility", kit=VIRTUAL)
-    assert (guide.LINE % "") in said and said.startswith("[")                   # a reply still opens with its pointer
+    assert "`graphene`" in said.split("\n")[0] and "\n\n[" in said        # 0.3.64: the line first, then its pointer
     short = guide.answer("what does Bring to safe do", 4, VIRTUAL)
     assert short["line"] == ""                                                  # a short passage is its own line
     js = _between(JS, "  async function helpShow(query, where) {", "  function helpSearch() {")
@@ -220,9 +221,9 @@ def test_the_docs_say_where_the_line_and_unlock_are_as_kelvin_has_them():
     puts the line after the passage (guide._said; only the portal shows it first); the trainee quick start said
     "Unlock in the Lab panel", where the Lab panel only says Locked and the one Unlock… is in the notice row."""
     said = guide.search("what does the graphene model need for the mobility", kit=VIRTUAL)
-    assert said.index("`graphene`") < said.index(guide.LINE % "")             # the passage, then its line
+    assert said.index("`graphene`") < said.index("\n\n[")                     # 0.3.64: its line, then its pointer
     agents = (DOCS / "agents.md").read_text(encoding="utf-8")
-    assert "A long passage is followed by its line that answers the question" in agents
+    assert "It answers with the one line to act on first" in agents
     assert "comes after its line" not in agents
     week = (DOCS / "quickstart.md").read_text(encoding="utf-8").split("## Your first week as a trainee\n", 1)[1]
     assert "**Unlock…**, in the notice row under the top bar, ends it" in week and "in the Lab panel ends it" not in week
@@ -255,7 +256,7 @@ def test_a_question_about_my_sample_now_goes_to_lab_status_and_its_history():
     mounting and protecting it first) and leads with what a trip or an alarm does."""
     said = guide.search("is my sample okay? the gate tripped earlier", instruments=NAMES, kit=VIRTUAL)
     parts = reply(said)
-    assert parts["before"] == [guide.SAMPLE]
+    assert parts["before"][0].startswith(guide.SAMPLE[0])   # 0.3.64: lab_status shows the protection (W008)
     assert parts["ref"].startswith("[safety.md › Safety › In short] After an alarm, a person looks first")
 
 
@@ -336,7 +337,8 @@ def test_round_4_help_questions_lead_with_the_passage_that_answers(who):
     said = guide.search(question, instruments=NAMES, kit=VIRTUAL)
     got = guide.answer(question, 4, VIRTUAL)
     assert any(got["where"].startswith(w) for w in wheres), (who, got["where"])
-    assert all(s in said for s in shown), (who, said[:600])
+    whole = guide.search(reply(said)["ref"])   # 0.3.64: a few lines, and the pointer that gives the passage whole
+    assert all(s in said or s in whole for s in shown), (who, said[:600])
     for name in ("LightField", "M Squared", "Spin experiments (NV centers)"):
         assert name not in reply(said)["ref"], (who, name)
 

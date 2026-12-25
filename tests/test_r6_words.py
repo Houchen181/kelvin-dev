@@ -34,7 +34,7 @@ NAMES = [line.split()[0] for line in VIRTUAL]   # the simulated lab's instrument
 PIN = "safety.md › Safety › The rules › The lab owner's PIN"
 ROLES = "safety.md › Safety › The rules › Lab roles"
 WIDEN = "safety.md › Safety › In short › Who may widen the lab"
-WHO_MAY = (PIN, ROLES, WIDEN)
+WHO_MAY = (PIN, ROLES, WIDEN, "governance.md › For the PI: who may do what")   # 0.3.64: the PI's page
 SCAN = "quickstart.md › Quick starts › A scan from the page"
 API = "data.md › Plans, data and reports › Your own scripts › The script API"
 MCP = "agents.md › Other AI agents (MCP) › Running the server | Approve or decline"
@@ -228,9 +228,9 @@ def test_kelvin_help_names_this_labs_owner_and_operators_for_a_who_may_question(
     finally:
         rt.close_instruments(5)
     assert here == "In this lab the owner is Haines; the operators are Ben."
-    assert here in reply(asked)["before"], asked[:400]
+    assert "\n- " + here in reply(asked)["before"][0], asked[:400]   # 0.3.64: a note under the line that acts
     said = guide.search("who may loosen the lab watch on tc?", instruments=NAMES, kit=VIRTUAL, here=here)
-    assert here in reply(said)["before"], said[:400]
+    assert "\n- " + here in reply(said)["before"][0], said[:400]
     plain = guide.search("how do I export my run to CSV?", instruments=NAMES, kit=VIRTUAL, here=here)
     assert here not in plain
     src = (Path(labharness.__file__).parent / "agent" / "server.py").read_text(encoding="utf-8")

@@ -1,4 +1,4 @@
+A lab with an owner's PIN can give people roles: **owner**, **operator** and **trainee** (Settings → **Instruments** → **Lab roles**, by an owner signed in, with the PIN).
 [safety.md › Safety › The rules › Lab roles]
 - [safety.md › Safety › The rules › Lab roles › What a trainee can't do at all, PIN or not] — an operator or the owner signs in to do it, and the refusal names them.
 - [quickstart.md › Quick starts › Your first week as a trainee] — In a lab with roles, an account the owner made a trainee, or gave no role yet, is a…
-- [safety.md › Safety › The rules › Lab roles › Whoever has no role is a trainee] — an account made after the roles were given, until the owner gives it one.

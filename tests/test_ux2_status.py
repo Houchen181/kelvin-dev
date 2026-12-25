@@ -251,9 +251,9 @@ def test_kelvin_help_sends_a_question_about_this_labs_laser_to_its_own_rules(tmp
     rt = runtime(tmp_path)
     said = ask_help(rt, "How is the laser protected? Who approves laser changes and what does the lab watch on "
                         "T_sample do?")
-    first = said.split("\n\n")[0]
-    assert first.startswith("describe_instrument laser gives this lab's own rules for laser")
-    assert "auto: never" in first and "lab watches" in first
+    first = said.split("\n\n")[0]   # 0.3.64: a note under the line that acts, in fewer words
+    assert "\n- describe_instrument laser has this lab's own rules for laser" in first
+    assert "auto range" in first and "lab watches" in first
     assert "describe_instrument" not in ask_help(rt, "review a draft card").split("\n\n")[0]   # no instrument named
     rules = rt.describe("laser")
     assert "auto: never" in rules and "a lab watch sets it off when tc.T_sample is above 20 K" in rules
@@ -264,8 +264,8 @@ def test_kelvin_helps_pointer_never_says_auto_never_of_an_instrument_auto_mode_m
     lab's own rules for smu: ... and auto: never", while smu.V has an auto range of -5 to 5 V."""
     rt = runtime(tmp_path)
     first = ask_help(rt, "Can auto mode change the smu gate voltage?").split("\n\n")[0]
-    assert first.startswith("describe_instrument smu gives this lab's own rules for smu")
-    assert "and auto: never" not in first and "each drive's auto range or auto: never" in first
+    assert "\n- describe_instrument smu has this lab's own rules for smu" in first   # 0.3.64: a note, shorter
+    assert "auto: never" not in first and "its auto range" in first
     assert "auto: -5 … 5 V" in rt.describe("smu")
 
 
@@ -285,7 +285,8 @@ def test_safety_md_opens_with_the_rules_in_short_and_says_guards_are_read_while_
     assert "A guard is read while the sample is driven, not only while its own drive ramps" in short
     assert "Between runs and changes no guard is read: a lab watch or an interlock watches continuously" in short
     found = guide.search("Is a guard checked continuously, or only while its own drive ramps?")
-    assert found.startswith("[safety.md › Safety › In short"), found[:200]
+    assert found.startswith("Between runs and changes no guard is read"), found[:200]
+    assert "\n\n[safety.md › Safety › In short" in found
 
 
 def test_safety_mds_short_rules_are_whole_where_kelvin_help_gives_them_in_place_of_the_detailed_ones():

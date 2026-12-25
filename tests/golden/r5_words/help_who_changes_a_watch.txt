@@ -1,5 +1,5 @@
-describe_instrument (for each of tc, laser) gives this lab's own rules for them: its limits, guards and interlocks, the lab watches that act on them, and each drive's auto range or auto: never (lab_config has them as written); Kelvin's documentation, below, says how such rules work.
+Change limits, the lab config, a card's limits or review; roll them back; lift or change a device's protection — Trainee: no; operator and owner: with the PIN.
+- describe_instrument (each of tc, laser) has this lab's own rules for them: limits, guards, interlocks, the lab watches on them and its auto range.
 [safety.md › Safety › Watches and notifications] What a lab watch stops
 - [safety.md › Safety › The rules › Lab roles] — A lab with an owner's PIN can give people roles: owner, operator and trainee (Settings →…
 - [safety.md › Safety › The rules › The lab owner's PIN] — Everyone at the computer is equal, unless the lab sets an owner's PIN (Settings →…
-- [safety.md › Safety › Watches and notifications] The set-point watchdog

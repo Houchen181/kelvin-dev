@@ -160,7 +160,8 @@ def test_new_chats_can_skip_the_picker_and_the_data_folder_counts_runs_elsewhere
 def test_kelvin_help_says_where_a_chats_runs_go():
     from labharness import guide
     found = guide.search("where are this chat's runs saved, how do I change the folder")
-    assert "**Choose folder…**" in found and "under the message box" in found
+    ref = "[the portal's map › Where things are in Kelvin's portal › The chat's folder, where its runs are saved]"
+    assert "\n\n" + ref in found and "under the message box" in found   # 0.3.64: the place first, the passage's lines after
 
 
 def test_the_folder_menu_offers_recent_folders_and_the_data_folder(parts, tmp_path):

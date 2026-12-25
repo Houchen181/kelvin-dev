@@ -30,7 +30,8 @@ from typing import Any, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, S
 
 HERE = Path(__file__).resolve().parent
 MAP = HERE / "data" / "portal.md"
-DOCS = ("quickstart.md", "portal.md", "safety.md", "data.md", "instruments.md", "agents.md", "hub.md")   # people's
+DOCS = ("quickstart.md", "portal.md", "safety.md", "data.md", "instruments.md", "agents.md", "hub.md",
+        "governance.md", "students.md")   # people's
 MAX_PASSAGE = 6000   # the passage an answer leads with is given whole up to this (4 of the docs' ~800 are longer)
 SECTION_MAX = 4000   # a list with its introduction, or a section, answers as one up to this
 SEE_ALSO = 3         # pointers after it, at most
@@ -864,6 +865,8 @@ def answer(question: str, limit: int = 4, kit: Optional[Iterable[str]] = None,
     if not found:
         return None
     top, lead, idf = found[0]
+    if _IMPORT.search(str(question or "")):   # an import question: the import section, whatever else its words find
+        lead = next((u for u in units if u.where == IMPORTS and not u.section), lead)   # (Ngozi, F113)
     got = _lead(parts, lead, idf)
     got["line"] = _line(got["text"], idf)
     given = [got.pop("span")]   # the passages the lead gives: its list's too
@@ -1085,26 +1088,242 @@ def _said(got: Dict[str, Any]) -> str:
     return "\n\n".join(out)
 
 
+# ------------------------------------------------------------------ the reply: the one line a person acts on, first
+
+# kelvin_help opens with the one sentence a person acts on: which tool, where to click, or who may (the roles table),
+# then at most REPLY_LINES lines of the passage, then where the whole of it is. Round 6 read a 600-word PIN passage for
+# "who can change the interlock" with its one clause in the middle, a rule about reports for "why is there no signal?",
+# the PIN rule for "can a student widen the limits?" while the roles table says no, PIN or not, and a "where do I
+# narrow the limits" answered with who may (Tomás, Mei, Elena, Prof. Adeyemi, Dr. Larsen, Ngozi).
+REPLY_LINES = 5     # lines after the first, at most
+LINE_CHARS = 260    # a line, at most: cut at a sentence's end, else a clause's
+
+# What a tool shows, said one way wherever help names it, with words its reply has (tests/test_r7_words.py finds them
+# in what the tool returns in the simulated lab): help said sample_history shows a device's protection, which only
+# lab_status does (Mei, W008).
+SHOWS = {
+    "lab_status": ("what is away from safe now, the alarms on, and the mounted device with its protection (its gate "
+                   "limits and leakage stop)", ("away from safe", "mounted device", "is protected")),
+    "sample_history": ("the device's mounts and runs, oldest first; not its protection", ("mounted", "runs")),
+    "health_check": ("each instrument's identity, errors and sanity readings: ok, or what is wrong", ("ok",)),
+}
+
+
+def shows(tool: str) -> str:
+    """"<tool> shows <what it shows>" (SHOWS), the one way help says it."""
+    return "%s shows %s" % (tool, SHOWS[tool][0])
+
+
+# "is my sample okay?", "how do I know my graphene device is protected?": the sample as it is now, which no passage
+# knows (Mei, F289, F296, W008)
+_SAMPLE_NOW = re.compile(r"\b(?:is|are)\s+(?:my|the|our|this)\s+(?:[\w-]+\s+)?(?:sample|device|chip|flake|gate)s?\s+"
+                         r"(?:still\s+)?(?:ok|okay|fine|alright|all right|safe|damaged|broken|dead|alive|protected)\b",
+                         re.I)
+SAMPLE = [shows("lab_status") + ".",
+          "Not protected yet: in the Lab panel, under **Sample**, press **Protect this device…** before you sweep "
+          "its gate.",
+          shows("sample_history") + ".",
+          "After a guard's trip nothing drives that gate until someone says **Device checked**."]
+# "why is there no signal on my lock-in?": a checklist that starts where the answer is, lab_status (Mei, F109)
+_SIGNAL = re.compile(r"\b(?:no|zero|flat|weak|lost|missing|tiny)\s+(?:signal|data|response|counts?|peak|readings?)\b|"
+                     r"\b(?:signal|reading|lock-?in)\b[^.?!]{0,40}\b(?:is|stays|reads?|shows?)\s+(?:zero|0|nothing|"
+                     r"only noise|noise|flat)\b|\bonly (?:measures? |reads? )?noise\b|\bnothing above the noise\b",
+                     re.I)
+SIGNAL = ["No signal: lab_status first. Is the excitation above 0 and the output on? A level marked (not applied) "
+          "never reaches the sample.",
+          "The lock-in's sensitivity and time constant are in lab_status too: a range far above the signal reads "
+          "only noise.",
+          "measurement_chain says how the sample is wired: which reading is its signal and what excites it; a card "
+          "warns when a plan reads it with the excitation at 0.",
+          "health_check <instrument> says whether the instrument answers as it should (" + SHOWS["health_check"][0]
+          + ")."]
 # a question about the lab as it is now: lab_status has the answer, the documentation only how it works
 _NOW = re.compile(r"\b(right now|currently|at the moment|at present)\b", re.I)
 _IS_ON = re.compile(r"^\s*(is|are)\b[^?]*\b(on|off|running|locked|mounted|set)( now| yet)?\s*(\?|$)", re.I)
 # "Is there a way to keep the gate on?", "is it possible to leave the laser on": how it works, not how it is
 _HOW_TO = re.compile(r"\b(a way|any way|possible|how (do|does|can|could|would|should|to)|can (i|we|you|kelvin)|"
                      r"could (i|we|you|kelvin)|(ok|okay|safe|allowed) to)\b", re.I)
-NOW = ("lab_status says how the lab is now (auto mode, Hands on the sample, alarms, what is on); Kelvin's "
-       "documentation, below, says how it works.")
-# "is my sample okay? the gate tripped earlier": the sample as it is now, which no passage knows (Mei, F289, F296)
-_SAMPLE_NOW = re.compile(r"\b(?:is|are)\s+(?:my|the|our|this)\s+(?:sample|device|chip|flake|gate)s?\s+(?:still\s+)?"
-                         r"(?:ok|okay|fine|alright|all right|safe|damaged|broken|dead|alive)\b", re.I)
-SAMPLE = ("lab_status says what is on and away from safe now, and each alarm nobody has said Got it to; sample_history "
-          "says what the mounted device went through (its protection, trips and runs; none mounted: mount it and "
-          "protect it in the Lab panel's Sample first). Kelvin's documentation, below, says what a trip or an alarm "
-          "does.")
+NOW = "lab_status says how the lab is now: auto mode, Hands on the sample, alarms, what is on."
+# "How do I bring in data files from another lab (CSV with dates, European decimal commas)?": the import section
+# (Ngozi, F113)
+_IMPORT = re.compile(r"\b(?:import|bring in|bring over|read in|load)\b[^.?!]{0,80}\b(?:files?|data|csv|tsv|xlsx|excel|"
+                     r"exports?|logs?)\b|\bdata from (?:another|other)\b|\bfiles? from (?:another|other)\b", re.I)
+IMPORTS = "data.md › Plans, data and reports › Your data › Data from other programs"
+IMPORT = ('In a chat say "import these files" (or attach them with the paperclip): import_data makes each a run you '
+          'fit and plot like your own.')
+# "Where do I narrow the lab's limits?", "which button ...": the place, in the portal's words (Dr. Larsen, F077)
+_WHERE = re.compile(r"\bwhere\b|\bwhich (?:button|menu|tab|pane|panel|page|setting)\b|\bclick\b", re.I)
+_HOW = re.compile(r"\bhow (?:do|can|could|should|would) (?:i|we|you)\b|\bhow to\b", re.I)
+# a sentence that says where in the portal: a path (Settings → Instruments) or a place's bold name with where it is
+_PATH = re.compile(r"→|\b(?:in|under|beside|on|from|at the (?:top|bottom|foot) of) the \*\*|\(in the \w+|"
+                   r"\bin the portal \(|\b(?:under the message box|next to the model picker)\b", re.I)
+ROLES = "safety.md › Safety › The rules › Lab roles"
+# a question's words for a row of the roles table: an interlock or a watch is the lab config's, a yes is a request's
+ROW_WORDS = {"interlock": "config", "interlocks": "config", "watch": "config", "watches": "config", "guard": "config",
+             "envelope": "config", "rate": "config", "approve": "request", "approval": "request",
+             "confirm": "request", "confirming": "request", "card": "request", "cards": "request", "widen": "limits",
+             "raise": "limits",
+             "narrow": "limits", "protect": "protection", "lift": "protection", "auto": "auto", "unlock": "unlock",
+             "terminal": "terminal", "role": "roles", "roles": "roles", "notification": "hears", "pin": ""}
+# a question of who may: a modal beside who, a role or I ("Can I raise my device's gate limit above 9 V?"); "who set
+# it?" asks who did, which the record has, and "I need to measure up to 40 K" is what they want, not who may
+_MAY = re.compile(r"\b(?:who|students?|trainees?|operators?|owners?|postdocs?|phd)\b[^.?!]{0,30}?\b"
+                  r"(?:can|may|could|must|has to|have to|needs? to|is allowed|are allowed)\b|"
+                  r"\b(?:i|we)\b[^.?!]{0,30}?\b(?:can|may|could|am allowed|are allowed)\b|"
+                  r"\b(?:can|may|could)\s+(?:a |an |my |our |the )?(?:i|we|students?|trainees?|operators?|owners?|"
+                  r"postdocs?)\b|\bwho (?:approves|confirms|unlocks|decides)\b", re.I)
 
 
-def _about_now(question: str) -> bool:
-    """A question about the lab as it is now: "Is auto mode on right now?", "are the outputs on?"."""
-    return bool(_NOW.search(question) or _IS_ON.search(question) and not _HOW_TO.search(question))
+def _role_rows() -> List[Tuple[str, Tuple[str, str, str]]]:
+    """The roles table of safety.md (Lab roles): each row's what, and who may: (trainee, operator, owner)."""
+    if "roles" not in _READ:
+        rows = []
+        for p in _parsed():
+            if p.path != ROLES:
+                continue
+            for line in p.text.splitlines():
+                cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                if len(cells) == 4 and cells[0] and not set(cells[0]) <= set("-: "):
+                    rows.append((cells[0].replace("**", ""), (cells[1], cells[2], cells[3])))
+        _READ["roles"] = rows
+    return list(_READ["roles"])
+
+
+_ROW_STOP = {"trainee", "operator", "owner", "student", "pin", "lab", "person", "kelvin", "need", "say", "want", "way",
+             "own", "one", "without", "sure", "sample"}
+
+
+def _row_words(text: str, asked: bool = True) -> Set[str]:
+    """A text's words as a row of the roles table is matched by: an instrument's key (tc.T_sample) left out; asked: a
+    question's, with the table's word for each of ROW_WORDS."""
+    text = re.sub(r"\b\w+[._]\w+\b|\bno yes\b", " ", str(text).lower())
+    words = {w for w in _WORD.findall(text) if len(w) > 1 and w not in _STOP}
+    rows = {ROW_WORDS[w] for w in words if ROW_WORDS.get(w)} if asked else set()
+    # "who has to approve it" of a limit raised asks who may raise it, not who says yes to a card
+    words |= rows - {"request"} if rows - {"request"} else rows
+    words -= {w for w in ("approve", "approval", "confirm") if rows - {"request"}}
+    return {_stem(w) for w in words} - {_stem(w) for w in _ROW_STOP}
+
+
+def _roles_said(question: str) -> List[str]:
+    """For a question of who may, or of what a trainee may: the roles table's rows it asks about, a line each, as the
+    table says them ("Turn on auto mode — trainee: no; operator and owner: with the PIN."). The table is the one
+    Kelvin goes by (accounts.MAY); a trainee who learnt the PIN still can't widen the lab, which the PIN rule alone
+    never said (Prof. Adeyemi, F304)."""
+    q = str(question or "")
+    if not _MAY.search(q):
+        return []
+    rows = _role_rows()
+    picked: List[int] = []
+    said = [s for s in re.split(r"[?;!]\s*|\.\s+", q) if s.strip()]
+    # what isn't asked is context, but for what "it" stands for: "How do I raise the laser power limit? Who has to
+    # approve it?" asks who may raise it (the limits' row), never who says yes to a card
+    asking = [(said[k - 1] + " " + s if k and re.search(r"\b(?:it|that|this|them)\W*$", s, re.I) else s)
+              for k, s in enumerate(said) if _MAY.search(s)]
+    parts = [p for s in asking for p in re.split(r",?\s+(?:or|and)\s+", s)]   # each thing asked, its row:
+    for part in sorted(parts, key=lambda p: not _MAY.search(p)):   # what is asked of whom first
+        asked = _row_words(part)
+        scored = sorted(((len(asked & _row_words(what, False)), -k) for k, (what, _) in enumerate(rows)),
+                        reverse=True)
+        if scored and scored[0][0] and -scored[0][1] not in picked:
+            picked.append(-scored[0][1])
+    out = []
+    for what, cells in [rows[k] for k in picked[:2]]:
+        names = ("trainee", "operator", "owner")
+        groups: List[Tuple[List[str], str]] = []
+        for name, cell in zip(names, cells):
+            if groups and groups[-1][1] == cell:
+                groups[-1][0].append(name)
+            else:
+                groups.append(([name], cell))
+        said = "; ".join("%s: %s" % (" and ".join(g), cell) for g, cell in groups)
+        out.append("%s — %s." % (what[0].upper() + what[1:], said[0].upper() + said[1:]))
+    return out
+
+
+def _sentences(text: str) -> List[str]:
+    """A passage's statements, in order: each list item's and paragraph's sentences, each table row as its cells
+    ("What — Read as"), code left out."""
+    prose = re.sub(r"```.*?```", " ", str(text), flags=re.S)
+    out: List[str] = []
+    for block in re.split(r"\n\s*\n|\n(?=\s*(?:- |\d+\. |\|))", prose):
+        block = block.strip()
+        if not block or re.match(r"^\|?[\s|:-]+\|?$", block):
+            continue
+        if block.startswith("|"):
+            cells = [c.strip() for c in block.strip("|").split("|") if c.strip()]
+            if cells and not set("".join(cells)) <= set("-: "):
+                rest = [s for c in cells[1:] for s in _sentences(c)] or [""]
+                out += [(cells[0] + " — " + s).rstrip(" —") for s in rest]
+            continue
+        body = re.sub(r"^\s*(?:- |\d+\. )", "", block).replace("\n", " ")
+        start = 0
+        for m in list(_END.finditer(body)) + [None]:
+            end = m.end() if m else len(body)
+            said = body[start:end].strip()
+            start = end
+            if len(said) >= 3:
+                out.append(said)
+            if m is None:
+                break
+    return out
+
+
+def _short(line: str) -> str:
+    """A line within LINE_CHARS, cut at a sentence's or a clause's end."""
+    line = re.sub(r"\s+", " ", str(line)).strip()
+    return line if len(line) <= LINE_CHARS else _cut_sentence(line, LINE_CHARS)
+
+
+def _bearing(sentence: str, idf: Dict[str, float]) -> float:
+    words = _words(sentence)
+    return sum(weight for w, weight in idf.items() if any(t == w or len(w) >= 5 and t.startswith(w) for t in words))
+
+
+def _paths() -> List[Tuple[str, str]]:
+    """Every sentence of the documentation and the map that says where in the portal (_PATH), with its where."""
+    if "paths" not in _READ:
+        _READ["paths"] = [(s, p.where) for p in _parsed() for s in _sentences(p.text) if _PATH.search(s)]
+    return list(_READ["paths"])
+
+
+# what a question of where or how asks to do: "where do I narrow the lab's limits so no student can ...", its task alone
+# (its details, a setpoint above 25 K, are what the place is for, not where it is)
+_TASK = re.compile(r"\b(?:where|how) (?:do|can|could|should|would) (?:i|we|you) (.+?)"
+                   r"(?:\s+(?:so|so that|to make|for|because|when|if|while|without)\b|[,?;:]|$)", re.I)
+
+
+def _place(question: str, idf: Dict[str, float], text: str = "", share: float = 0.2, title: str = "") -> str:
+    """The sentence that says where in the portal what the question asks is: in text (the passage that answers), else
+    anywhere (a question of where), scored by the question's task (_TASK). title: text is the portal map's point of
+    that place, so a line naming a button there counts, said with the place ("The Lab panel: ... **Approve**"); "where
+    do I approve a request" got the phone's line from elsewhere (test_ux_page). "" where none says it."""
+    m = _TASK.search(str(question or ""))
+    vague = m is None or re.search(r"\b(?:it|them|that|this|one|those)(?:\s+(?:up|in|out|on|off|back))?$",
+                                   m.group(1).strip(), re.I)
+    if vague and not text and not re.search(r"\bwhere\b", str(question or ""), re.I):
+        return ""   # "how do I set it up": no task to find a place for anywhere
+    task = set() if vague else set(_weights(m.group(1)))
+    idf = {w: v for w, v in idf.items() if w in task} or idf
+    pool = [(s, "") for s in _sentences(text) if _PATH.search(s) or title and "**" in s] if text else _paths()
+    best, said = 0.0, ""
+    for s, where in pool:   # a long sentence names more words for being long: counted for less
+        got = (_bearing(s, idf) + 0.5 * _bearing(where, idf)) / (1 + len(s) / 600)
+        if got > best + 1e-9 or abs(got - best) <= 1e-9 and said and len(s) < len(said):
+            best, said = got, s
+    total = sum(idf.values()) or 1.0
+    if best < share * total:
+        return ""
+    return said if not title or _PATH.search(said) or title.lower() in said.lower() else "%s: %s" % (title, said)
+
+
+def _anchor(where: str) -> str:
+    """A passage's section as a link of the documentation ("safety.md#lab-roles"); "" for the models' map."""
+    segs = str(where).split(" › ")
+    if not segs[0].endswith(".md"):
+        return ""
+    heads = segs[1:]
+    return segs[0] + ("#" + slug(heads[-1]) if len(heads) > 1 else "")
 
 
 def _rules_of(question: str, instruments: Iterable[str]) -> List[str]:
@@ -1115,22 +1334,94 @@ def _rules_of(question: str, instruments: Iterable[str]) -> List[str]:
     named = [n for n in instruments if str(n).lower() in said]
     if not named:
         return []
-    one = len(named) == 1
     # what auto mode may do is a range on most drives, auto: never on some (a laser's): never "auto: never" for all
-    return ["describe_instrument %s gives this lab's own rules for %s: its limits, guards and interlocks, the lab "
-            "watches that act on %s, and each drive's auto range or auto: never (lab_config has them as written); "
-            "Kelvin's documentation, below, says how such rules work." % (
-                named[0] if one else "(for each of %s)" % ", ".join(named), named[0] if one else "them",
-                "it" if one else "them")]
+    return ["describe_instrument %s has this lab's own rules for %s: limits, guards, interlocks, the lab watches on "
+            "%s and its auto range." % (named[0] if len(named) == 1 else "(each of %s)" % ", ".join(named),
+                                        named[0] if len(named) == 1 else "them",
+                                        "it" if len(named) == 1 else "them")]
+
+
+def reply(question: str, limit: int = 4, instruments: Iterable[str] = (), kit: Optional[Iterable[str]] = None,
+          here: str = "") -> Dict[str, Any]:
+    """kelvin_help's answer in its parts, decided in one place: first, the one line a person acts on (a tool, a place in
+    the portal, who may: the roles table); notes, a line each (a checklist, this lab's people, an instrument's own
+    rules); the passage that answers (answer()) cut to at most REPLY_LINES lines all told (lines); its link in the
+    documentation (anchor); see_also. {} where nothing in the documentation bears on it."""
+    q = str(question or "")
+    lab = list(kit) if kit is not None else None
+    got = answer(q, limit, lab)
+    if got is None:
+        return {}
+    found = _found(q, lab, False)
+    idf = found[0][2] if found else {w: 1.0 for w in _weights(q)}
+    forced = got["where"] == IMPORTS and _IMPORT.search(q)
+    notes: List[str] = []
+    roles = _roles_said(q)
+    where = bool(_WHERE.search(q)) and not _about_now(q)
+    how = bool(_HOW.search(q))
+    # where in the portal: anywhere for a question of where, else in the passage that answers or, said plainly, anywhere
+    mapped = got["title"] if got["where"].startswith("the portal's map") else ""   # a place's own point first
+    place = (_place(q, idf, got["text"], 0.45, mapped) or _place(q, idf)) if where else (
+        _place(q, idf, got["text"]) or _place(q, idf, share=0.45)) if how else ""
+    if place and (where or how):   # the place first, who may after it
+        first, notes = "In the portal: " + re.sub(r"^\s*(?:- |\d+\. )", "", place), roles[:2]
+    elif _SAMPLE_NOW.search(q) or re.search(r"\bhow do i know\b[^?]*\b(?:protected|safe|okay|ok)\b", q, re.I):
+        first, notes = SAMPLE[0], SAMPLE[1:]
+    elif _SIGNAL.search(q):
+        first, notes = SIGNAL[0], SIGNAL[1:]
+    elif roles:
+        first, notes = roles[0], roles[1:]
+    elif _about_now(q):
+        first = NOW
+    elif forced:
+        first = IMPORT
+    else:   # the passage's line that bears most on the question: never an example quoted for the chat
+        said = [s for s in _sentences(got["text"]) if not s.startswith(('"', "“", "*"))]
+        best = max(said, key=lambda s: _bearing(s, idf), default="")
+        first = best if best and _bearing(best, idf) > 0 else (_sentences(got["text"]) or [got["title"]])[0]
+    notes += ([here] if here and "who" in _kinds(q) else []) + _rules_of(q, instruments)
+    # the other half of a two-part question, by its line that bears most on it (none beside a checklist)
+    also = [a for a in got.get("also") or [] if a["ref"] != got["ref"]][:0 if first in (SAMPLE[0], SIGNAL[0]) else 1]
+    room = max(1, REPLY_LINES - len(notes) - len(also))
+    said = [s for s in _sentences(got["text"]) if s.strip() != first.strip() and s not in first]
+    if len(said) > room:   # the lines that bear most on the question, in the passage's order
+        keep = sorted(sorted(range(len(said)), key=lambda k: (-_bearing(said[k], idf), k))[:room])
+        said = [said[k] for k in keep]
+    lines_of = lambda a: [s for s in _sentences(a["text"]) if s.strip("*. :") != a["title"]]   # noqa: E731
+    return {"first": _short(first), "notes": [_short(n) for n in notes], "ref": got["ref"],
+            "lines": [_short(s) for s in said], "anchor": _anchor(got["where"]),
+            "also": [{"ref": a["ref"], "line": _short(max(lines_of(a), key=lambda s: _bearing(s, idf)))}
+                     for a in also if lines_of(a)],
+            "see_also": list(got.get("see_also") or [])[:2]}
+
+
+WHOLE = "(%skelvin_help with the [line] above gives the whole passage.)"
+
+
+def said_reply(got: Dict[str, Any]) -> str:
+    """reply() as kelvin_help says it: the line that acts, its notes, the passage's pointer line and its lines, where
+    the whole is, and at most two pointers."""
+    head = "\n".join([got["first"]] + ["- " + n for n in got["notes"]])
+    out = [head, "\n".join([got["ref"]] + ["- " + s for s in got["lines"]])]
+    out += ["%s\n%s" % (ALSO, "\n".join("%s %s" % (a["ref"], a["line"]) for a in got["also"]))] if got["also"] else []
+    out.append(WHOLE % ("Docs: %s. " % got["anchor"] if got["anchor"] else ""))
+    if got["see_also"]:
+        out.append(MORE + "\n" + "\n".join("- " + _pointer(p) for p in got["see_also"]))
+    return "\n\n".join(out)
+
+
+def _about_now(question: str) -> bool:
+    """A question about the lab as it is now: "Is auto mode on right now?", "are the outputs on?"."""
+    return bool(_NOW.search(question) or _IS_ON.search(question) and not _HOW_TO.search(question))
 
 
 def search(question: str, limit: int = 4, instruments: Iterable[str] = (),
            kit: Optional[Iterable[str]] = None, here: str = "") -> str:
-    """kelvin_help: the passage of Kelvin's documentation that answers the question, whole, then a few pointers to
-    more (answer); a pointer's line asked back gives that passage whole. instruments: the lab's names, so a question
-    that names one is pointed to its own rules (describe_instrument) first; kit: what they are (kit()). here: who is
-    who in this lab, by name (LabRuntime.who_here), said first to a question of who may (KINDS): the documentation's
-    names are examples, never this lab's people (Prof. Haines, Q236)."""
+    """kelvin_help: the one line a person acts on, a few lines of the passage that answers, and where the whole is
+    (reply); a pointer's line asked back gives that passage whole. instruments: the lab's names, so a question that
+    names one is pointed to its own rules (describe_instrument); kit: what they are (kit()). here: who is who in this
+    lab, by name (LabRuntime.who_here), said to a question of who may (KINDS): the documentation's names are examples,
+    never this lab's people (Prof. Haines, Q236)."""
     if not any(w not in _STOP and len(w) > 1 for w in _WORD.findall(str(question or "").lower())):
         return "say what to look up, e.g. 'review a draft card' or 'change an instrument's limits'"
     if not _parsed():
@@ -1138,12 +1429,11 @@ def search(question: str, limit: int = 4, instruments: Iterable[str] = (),
     back = whole(question)
     if back is not None:
         return _said(back)
-    now = ([SAMPLE] if _SAMPLE_NOW.search(str(question)) else [NOW] if _about_now(str(question)) else []) + \
-        _rules_of(str(question), instruments) + ([here] if here and "who" in _kinds(str(question)) else [])
-    got = answer(question, limit, kit)
-    if got is None:
+    got = reply(question, limit, instruments, kit, here)
+    if not got:
+        now = [NOW] if _about_now(str(question)) else []
         return "\n\n".join(now + ["nothing in Kelvin's documentation about %r" % question])
-    return "\n\n".join(now + [_said(got)])
+    return said_reply(got)
 
 
 # ------------------------------------------------------------------ Help in the portal: the same pages, for people

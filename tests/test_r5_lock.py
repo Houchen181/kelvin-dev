@@ -670,7 +670,7 @@ def test_help_on_unlocking_says_who_may_and_the_pin(tmp_path):
     refused the unlock without the owner's PIN."""
     from labharness import guide
     said = guide.search("how do I unlock hands on the sample")
-    assert "whoever locked it" in said and "owner's PIN" in said, said
+    assert "the person who locked it unlocks it without the PIN" in said and "owner's PIN" in said, said
     text = (Path(guide.__file__).resolve().parents[2] / "docs" / "safety.md").read_text(encoding="utf-8")
     assert "hands_unlock: owner" in text and "terminal: everyone" in text and "stop_run: drives" in text
 
