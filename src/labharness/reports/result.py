@@ -1247,6 +1247,8 @@ def across(parts: Sequence[Any], most: int = 4) -> List[Story]:
     questioned run's number), the condition ascending. Decided here for the runs report's 'Across runs', its slides and
     its key numbers."""
     out: List[Story] = []
+    # a theory curve is never a point of a trend across measured runs (Elena, W070)
+    parts = [p for p in parts if not str(getattr(p, "badge", "") or "").startswith("theory")]
     for group in measurements(parts):
         if len(group) < 2:
             continue

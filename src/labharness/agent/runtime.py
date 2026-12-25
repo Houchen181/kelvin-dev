@@ -5499,7 +5499,9 @@ class LabRuntime:
             not str(r.get("lab") or "").startswith("computed by")   # never measured: its lab says so
         measured = when_measured({"imported": imported, "started": r.get("started"),
                                   "measured_at": r.get("measured_at")})
-        about = [(r.get("started") or "")[:16].replace("T", " ")] if not imported else [
+        theory = bool(card.get("theory"))   # computed, never measured: no date it was measured (Elena, W070)
+        about = ["theory: computed, not measured"] if theory else [
+            (r.get("started") or "")[:16].replace("T", " ")] if not imported else [
             "measured %s, imported %s" % (measured[:16].replace("T", " ") or NOT_KNOWN,
                                           (r.get("started") or "")[:16].replace("T", " "))]
         about += ["device " + r["device_name"]] if r.get("device_name") else []
@@ -5513,10 +5515,11 @@ class LabRuntime:
         swept = ["%s %s %s" % (a["key"], LabRuntime._path(a, g, "→"), a.get("unit", ""))
                  for a in card.get("swept") or []]
         measured = ["%s [%s%s]" % (m["key"], m.get("unit") or "-", ", trace" if m.get("kind") == "trace" else
-                                   ", image" if m.get("kind") == "image" else "") for m in card.get("measured") or []]
+                                   ", image" if m.get("kind") == "image" else "") for m in
+                    card.get("computed" if theory else "measured") or []]
         if swept or measured:
-            lines.append("  swept %s; measured %s" % (", ".join(swept) or "nothing (a time series)",
-                                                     ", ".join(measured) or "-"))
+            lines.append("  %s %s; %s %s" % ("x" if theory else "swept", ", ".join(swept) or "nothing (a time series)",
+                                            "computed" if theory else "measured", ", ".join(measured) or "-"))
         held = card.get("held") or {}
         if held:
             lines.append("  held: " + ", ".join("%s %s" % kv for kv in list(held.items())[:6]))

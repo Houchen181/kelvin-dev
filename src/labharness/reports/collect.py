@@ -102,8 +102,8 @@ def when_measured(meta: Dict[str, Any], x: str = "") -> str:
 def when_said(meta: Dict[str, Any], x: str = "") -> str:
     """when_measured as records say it ("Dec 17 2026, 14:02-14:40"); an import whose file says no date, "not known
     (imported Dec 24 2026, 02:56)"."""
-    if meta.get("kind") == "theory":   # a theory curve (theory.py): computed, never measured, whenever imported
-        return "computed (theory), not measured"
+    if meta.get("kind") == "theory":   # a theory curve (theory.py): never measured, so no time in a Measured column;
+        return ""                       # its badge says theory (Elena, W070)
     dated = when_measured(meta, x)
     if dated:
         return _when(dated, None if meta.get("imported") else meta.get("finished"))
@@ -413,7 +413,10 @@ class Collector:
         # nor the read-back of a setting it held that was still settling (the analysis' unsettled): a gate test's key
         # result was its cooling thermometer's "1/e over 1.44 V"
         part.settling = list(dict.fromkeys(str(s["y"]) for s in analysis.get("series") or [] if s.get("unsettled")))
-        if isinstance(meta.get("computed"), dict):   # on the run, never the whole report (Priya)
+        if meta.get("kind") == "theory":   # every table and heading names it theory (Elena, W070)
+            from ..theory import THEORY
+            part.badge = THEORY
+        elif isinstance(meta.get("computed"), dict):   # on the run, never the whole report (Priya)
             part.badge = "computed by %s, not measured" % (meta["computed"].get("by") or "code")
         if plan_text.strip():   # a report shows these instruments' states; run.h5 keeps every one's (Tomás)
             part.used = [name for name, _ in part.conditions if re.search(r"(?<![\w.])%s\." % re.escape(name),

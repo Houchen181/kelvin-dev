@@ -1297,7 +1297,8 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
     apart = tell_apart(report.runs)   # runs of one plan told apart by what differs: Alex's 1.6 K and 4 K gate_leak.py
     if len(report.runs) > 1 and detail != 4 or detail >= 5:
         # the conditions each held, where the runs' own sections (which state them) are left out
-        rows = [[str(i), r.plan + (" (%s)" % apart[r.run_id] if r.run_id in apart else "") + (
+        rows = [[str(i), r.plan + (" (theory)" if r.badge.startswith("theory") else "") + (
+            " (%s)" % apart[r.run_id] if r.run_id in apart else "") + (
             "; %s" % run_result(r).conditions if run_result(r).conditions and detail >= 5 else ""),
                  r.device or "-", r.when, r.points, _key_cell(r)] for i, r in enumerate(report.runs, 1)]
         if detail == DETAILS - 1 and len(rows) > 30:
