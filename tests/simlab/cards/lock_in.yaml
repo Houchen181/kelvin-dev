@@ -47,7 +47,7 @@ parameters:
     set: "SENSe:SENSitivity {value}"
     get: "SENSe:SENSitivity?"
     limits: [2.0e-9, 1]
-    default: 1
+    default: 2.0e-3
   X:
     label: X
     kind: measure

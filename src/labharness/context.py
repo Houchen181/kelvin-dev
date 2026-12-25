@@ -367,10 +367,11 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
     measured = readbacks.get(x["key"]) if x is not None and not told.get("x") and not meta.get("imported") else None
     if measured and quantity(x.get("unit")) == "temperature" and ctx.outer is None and \
             any(m["key"] == measured and m.get("kind", "scalar") == "scalar" for m in measures) and \
-            _follows(rows, x["key"], measured):
+            any(m["key"] != measured for m in measures) and _follows(rows, x["key"], measured):
         # a temperature set point's sweep is told against the temperature the sample reached, which the run measured
         # (R(T) is R against T, never against what was asked for: Wei's "R_xx is linear in tc.setpoint"), as a plan's
-        # analysis: {x: tc.T_sample} says
+        # analysis: {x: tc.T_sample} says; a run that measured only that temperature is a step response, told against
+        # time (analysis.step_legs: Tom's steps were "nothing was measured")
         want = measured
         notes.append("told against %s, the temperature %s reached" % (measured, x["key"]))
     if ctx.imported and ctx.outer is None and x is not None and clock(x["key"], x.get("unit")):
