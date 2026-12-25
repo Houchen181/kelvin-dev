@@ -544,12 +544,13 @@ def test_the_watch_form_takes_a_unit_and_says_when_a_threshold_can_never_be_cros
     the toast said only "Watching lockin.R."."""
     rt = runtime(tmp_path)
     rt.lab_status()
-    view = rt.add_watch("lockin.R", "10 mV", None, 0, source="person", lab_wide=True)
+    # the simulated lock-in starts at 2 mV full scale, as a real one measuring nV does (0.3.64): 1 mV is in range
+    view = rt.add_watch("lockin.R", "1 mV", None, 0, source="person", lab_wide=True)
     # its rule in the threshold's own prefix, as every watch's rule is written since 0.3.63's figures (units.si)
-    assert view["above"] == pytest.approx(0.01) and view["rule"] == "lockin.R above 10 mV", view["rule"]
-    assert view["said"].startswith("Watching lockin.R above 10 mV (it reads ") and not view["warnings"], view["said"]
+    assert view["above"] == pytest.approx(0.001) and view["rule"] == "lockin.R above 1 mV", view["rule"]
+    assert view["said"].startswith("Watching lockin.R above 1 mV (it reads ") and not view["warnings"], view["said"]
     view = rt.add_watch("lockin.R", "1", None, 0, source="person", lab_wide=True)
-    assert view["warnings"] == ["lockin.sensitivity is 1 V, its full scale: a reading there overloads, so this may "
+    assert view["warnings"] == ["lockin.sensitivity is 2 mV, its full scale: a reading there overloads, so this may "
                                 "never fire."]
     view = rt.add_watch("tc.T_sample", None, "0.005", 0, source="person", lab_wide=True)
     assert "It can never go below 5 mK: tc.T_sample reads at least 10 mK." in view["warnings"]

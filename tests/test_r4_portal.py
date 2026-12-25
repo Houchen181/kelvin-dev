@@ -554,11 +554,13 @@ def test_an_output_going_on_says_what_it_applies_in_whole_sentences(tmp_path):
 
 
 def test_the_project_envelope_is_said_in_words_where_it_lets_a_change_go_ahead(lab, make_gate):
-    """Mei (F113): 'lockin.amplitude 0 V -> 100 mV (inside the project envelope)': jargon with nothing to say what."""
+    """Mei (F113): 'lockin.amplitude 0 V -> 100 mV (inside the project envelope)': jargon with nothing to say what.
+    Since 0.3.64 it names who set the envelope too (gate.envelope_by: Alex, Mei and Dr. Larsen met one nobody named)."""
     gate, approver = make_gate([])
     r = gate.set("vna", "rf", True)
     assert r.ok and not approver.requests, r.message
-    assert r.message.endswith("(inside the project envelope: the ranges this project lets go ahead without asking)")
+    assert re.search(r"\(inside the project envelope: the ranges this project lets go ahead without asking, (set by "
+                     r"[^()]+|who set it isn't recorded[^()]*)\)$", r.message), r.message
 
 
 def test_a_plan_cards_line_says_what_the_project_envelope_is_too(make_engine):
@@ -569,10 +571,14 @@ def test_a_plan_cards_line_says_what_the_project_envelope_is_too(make_engine):
     engine, gate, approver = make_engine([False])
     engine.run({"plan": "env", "setup": {"lockin.amplitude": 0.05, "smu.output": True},
                 "sweep": {"smu.V": {"from": 0, "to": 1, "step": 0.5}}, "measure": ["lockin.X"]})
-    [line] = [i for i in approver.requests[0].items if i.startswith("lockin.amplitude:")]
-    assert line.startswith("lockin.amplitude: now 0 V, plan uses 50 mV, " + ENVELOPE_SAID + "; ramp "), line
-    assert cardlang.line(line, "zh-Hans").startswith(
-        "lockin.amplitude：现为 0 V，计划用到 50 mV，在项目允许范围内（该项目无需询问即可进行的范围）；斜坡速率 "), cardlang.line(line, "zh-Hans")
+    [line] = [i for i in approver.requests[0].items + approver.requests[0].details
+              if i.startswith("lockin.amplitude:")]
+    # and who set it, since 0.3.64 (gate.envelope_by), in her language too
+    assert re.match(re.escape("lockin.amplitude: now 0 V, plan uses 50 mV, " + ENVELOPE_SAID) +
+                    r"(, set by [^;]+|, who set it isn't recorded[^;]*)?; ramp ", line), line
+    shown = cardlang.line(line, "zh-Hans")
+    assert re.match(r"lockin\.amplitude：现为 0 V，计划用到 50 mV，在项目允许范围内（该项目无需询问即可进行的范围(，[^）]+)?）"
+                    r"；斜坡速率 ", shown), shown
 
 
 # ================================================================== F058, F098, F108, F112: refusals

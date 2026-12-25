@@ -79,6 +79,15 @@ _ZH_PARTS = _rules([
      "{1}：{2} → {3}。它的仪器卡是没人审核过的草稿，所以 Kelvin 无法确定这只是在配置仪器"),
     (_K + r" (.+?) → (.+)", "{1}：{2} → {3}"),
     (_K + r": now (.+?), plan uses (.+?), toward its safe value", "{1}：现为 {2}，计划用到 {3}，朝向其安全值"),
+    # the envelope named with who set it and when (gate.envelope_by): its own words were left in English
+    (_K + r": now (.+?), plan uses (.+?), inside the project envelope: the ranges this project lets go ahead without "
+     r"asking, set by (.+?) on (\d{1,2} \w{3} \d{4})",
+     "{1}：现为 {2}，计划用到 {3}，在项目允许范围内（该项目无需询问即可进行的范围，由 {4} 于 {5} 设定）"),
+    (_K + r": now (.+?), plan uses (.+?), inside the project envelope: the ranges this project lets go ahead without "
+     r"asking, set by (.+)", "{1}：现为 {2}，计划用到 {3}，在项目允许范围内（该项目无需询问即可进行的范围，由 {4} 设定）"),
+    (_K + r": now (.+?), plan uses (.+?), inside the project envelope: the ranges this project lets go ahead without "
+     r"asking, who set it isn't recorded( on (.+))?",
+     "{1}：现为 {2}，计划用到 {3}，在项目允许范围内（该项目无需询问即可进行的范围，设定者未记录）"),
     (_K + r": now (.+?), plan uses (.+?), inside the project envelope: the ranges this project lets go ahead without "
      r"asking", "{1}：现为 {2}，计划用到 {3}，在项目允许范围内（该项目无需询问即可进行的范围）"),
     (_K + r": now (.+?), plan uses (.+?), inside the project envelope", "{1}：现为 {2}，计划用到 {3}，在项目允许范围内"),

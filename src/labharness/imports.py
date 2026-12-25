@@ -1554,20 +1554,23 @@ def new_files(read: List[Tuple[str, Any, Dict[str, Any]]], known: Dict[str, List
               ) -> Tuple[List[Tuple[str, Any, Dict[str, Any]]], List[str]]:
     """A folder's files read (path, table, source) less those a run already holds, by their SHA-256 (known: its first
     16 characters to (run, when)), and those named with their run: a folder imported after its files made a second
-    run of each (Ngozi, c24)."""
+    run of each (Ngozi, c24). In the folder itself only one file saved twice under one name (warmup.txt and its
+    byte-identical warmup.xls) is one: two files of their own that happen to hold the same bytes (a logger's ch1.csv
+    and ch2.csv) are both imported, side by side when they started together."""
     fresh, again = [], []
-    seen: Dict[str, str] = {}   # this folder's own copies: one file saved twice (.txt and .xls) is one run
+    seen: Dict[Tuple[str, str], str] = {}   # this folder's own copies, by (SHA-256, name without its extension)
     for item in read:
         sha = str(item[2].get("sha256") or "")[:16]
         runs = known.get(sha) or [] if sha else []
+        twice = (sha, Path(item[0]).stem.lower())
         if runs:
             again.append("%s is run %s" % (Path(item[0]).name, runs[-1][0]))
-        elif sha and sha in seen:
-            again.append("%s is the same file as %s" % (Path(item[0]).name, seen[sha]))
+        elif sha and twice in seen:
+            again.append("%s is the same file as %s" % (Path(item[0]).name, seen[twice]))
         else:
             fresh.append(item)
             if sha:
-                seen[sha] = Path(item[0]).name
+                seen[twice] = Path(item[0]).name
     return fresh, again
 
 

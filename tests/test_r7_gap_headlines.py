@@ -141,8 +141,10 @@ def test_recent_peak_is_found_from_the_devices_runs(tmp_path):
     from simlab import build_virtual_lab
     rt = LabRuntime(build_virtual_lab(seed=1), ScriptedApprover([True] * 50), tmp_path / "data")
     rt.auto_report = "off"
-    full = rt.run("plan: peak_full\nsetup: {smu.output: on, lockin.amplitude: 0.01}\nsweep: {smu.V: {from: 0, to: 3, points: 61, settle: 0.5}}\nmeasure: [lockin.X]\n")
-    part = rt.run("plan: flank\nsetup: {smu.output: on, lockin.amplitude: 0.01}\nsweep: {smu.V: {from: 1.0, to: 1.45, points: 25, settle: 0.5}}\nmeasure: [lockin.X]\n")
+    full = rt.run("plan: peak_full\nsetup: {smu.output: on, lockin.amplitude: 0.01}\n"
+                  "sweep: {smu.V: {from: 0, to: 3, points: 61, settle: 0.5}}\nmeasure: [lockin.X]\n")
+    part = rt.run("plan: flank\nsetup: {smu.output: on, lockin.amplitude: 0.01}\n"
+                  "sweep: {smu.V: {from: 1.0, to: 1.45, points: 25, settle: 0.5}}\nmeasure: [lockin.X]\n")
     if "peak" not in full.split("assessment:")[1].split("\n")[0]:
         pytest.skip("the virtual lab's lock-in shows no peak along smu.V here")
     assert "flank of the peak" in part and "extend the range" not in part, part

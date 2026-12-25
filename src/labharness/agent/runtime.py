@@ -470,6 +470,8 @@ EVENT_WORDS: Dict[str, Callable[[Dict[str, Any]], str]] = {
         e.get("card"), " for %s" % e["instrument"] if e.get("instrument") else "", e.get("where") or "a browser"),
     "card_try": lambda e: "tried the card %s at %s" % (e.get("card"), e.get("address")),
     "config_history": lambda e: "the lab config's history could not be kept: %s" % e.get("problem"),
+    "conversion": lambda e: "declared how %s converts%s" % (e.get("column") or "a column", (lambda c: " to %s in %s" % (
+        c["to"], c.get("unit") or "its unit") if isinstance(c, dict) and c.get("to") else "")(e.get("spec"))),
     # a folder by its name, never its path: the lines go to phones through the Kelvin hub too
     "data_folder": lambda e: "moved the data to the folder %s" % Path(str(e["moved_to"])).name if e.get("moved_to")
     else "changed the data folder (it was %s)" % Path(str(e.get("previous") or "another")).name,

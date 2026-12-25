@@ -352,16 +352,19 @@ def test_w015_f107_f110_y033_q085_a_doublet_kept_on_one_saturated_dip_heads_no_w
     runs report as '2.8633 ± 0.0005 GHz x1, cw_odmr_hipower', while the same report's section said the run's dip was at
     2.8703 GHz. The writer matrix (the scan report, a runs report whole and in two pages, its slides, the ELN, the
     device report's index, the digest, the chat's key result): the line centre heads, the doublet's x1 never does, and
-    each writer that carries a run's caveats says the kept fit disagrees."""
+    each writer that carries a run's caveats says the kept fit disagrees. Since 0.3.64's claims the run's own analysis
+    gives the saturated dip no single centre ("two unresolved lines, or one power-broadened"), so there is no centre
+    for the doublet to contradict: no number heads, the doublet's x1 still never does, and every writer leads with the
+    analysis' words."""
     from labharness import datatools, eln
     rt = lab(tmp_path)
     rt.mount(None, {"id": "NV1", "name": "NV-1", "material": "diamond"})
     run = ran(rt, HI)
     datatools.fit_run(rt, run, "double_lorentzian", x="mw.frequency", y="counter.contrast", name="dbl")
     res = R.of_run(rt._run_dir(run), rt.lab)
-    assert res.disputed and res.headline.name == "center" and res.headline.source == "auto", (res.headline,
-                                                                                               res.disputed)
-    centre = res.headline.text
+    assert res.headline is None and not res.disputed, (res.headline, res.disputed)
+    centre, key = "two unresolved lines, or one power-broadened", res.key_result()
+    assert centre in key, key
     rt.write_scan_report(run, "both")
     writers = {"scan.pdf": pdf_text(rt._run_dir(run) / "report.pdf"),
                "scan.pptx": pptx_text(rt._run_dir(run) / "report.pptx"),
@@ -372,13 +375,12 @@ def test_w015_f107_f110_y033_q085_a_doublet_kept_on_one_saturated_dip_heads_no_w
     for name, text in writers.items():
         text = flat(text)
         assert centre in text, (name, text[:1500])
-        assert "disagrees with the run's own analysis" in text, (name, text[:3000])
         assert not re.search(r"x1,|x1 2\.86\d+ ± [\d.]+ GHz,", text.split("Issue")[0]), (name, text[:1500])
     index = flat(pdf_text(report_of(rt, rt.make_report(kind="device", device="NV-1"))))
-    assert "center %s" % centre in index and "x1 2.86" not in index.split("Scan index")[-1], index[-1500:]
-    assert rt._cited_result({"run_id": run}).startswith(centre), rt._cited_result({"run_id": run})
+    assert key[:60] in index and "x1 2.86" not in index.split("Scan index")[-1], index[-1500:]   # its cell: 70 chars
+    assert centre in rt._cited_result({"run_id": run}), rt._cited_result({"run_id": run})
     said = rt.analyze(run)
-    assert "key result: center %s" % centre in said, said
+    assert re.search(r"key result: [^\n]*%s" % centre, said), said
 
 
 def test_w050_f265_hanas_accept_of_a_curve_the_automatic_analysis_called_flat(tmp_path):
@@ -826,15 +828,18 @@ def test_review_an_accepted_result_the_runs_analysis_contradicted_is_flagged_bes
         assert res.headline.source == "accepted", res.headline
         said = [c for c in res.caveats if "found before it was accepted" in c]
         assert bool(said) == flagged, (before, res.caveats)
+    # the run itself: since 0.3.64's claims its analysis gives the saturated dip no single centre (two lines fit
+    # better than one), so nothing it found contradicts the accepted doublet and nothing is claimed found before it;
+    # the accept is the run's result, said with its recipe's name, the analysis' two lines beside it, no centre heads
     rt = lab(tmp_path)
     run = ran(rt, HI)
     datatools.fit_run(rt, run, "double_lorentzian", x="mw.frequency", y="counter.contrast", name="dbl")
     assert "kept as the run's fit" in rt.analyze(run, model="dbl", accept=True)
     res = R.of_run(rt._run_dir(run), rt.lab)
-    assert res.headline.source == "accepted" and res.key_result().startswith("lower line centre (x1) "), \
-        res.key_result()
-    assert any(c.startswith("accepted fit “dbl”: lower line centre (x1)") and "before it was accepted (line centre"
-               in c for c in res.caveats), res.caveats
+    assert res.headline is None or res.headline.source == "accepted", res.headline
+    assert res.key_result().startswith("Accepted as the run's result: lower line centre (x1) "), res.key_result()
+    assert not any("before it was accepted" in c for c in res.caveats), res.caveats
+    assert any("two lines" in c and "fit better than one" in c for c in res.caveats), res.caveats
 
 
 def test_review_the_newest_clean_kept_fit_heads_never_an_older_tighter_one():
