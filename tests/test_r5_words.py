@@ -779,7 +779,9 @@ def test_a_card_in_the_readers_language_keeps_the_style_a_person_reads(matrix):
         shown = "\n".join([said["title"]] + said["items"])
         assert words.lint(shown, names, card=True) == [], (name, shown)
         assert "project demo" not in shown and "（safe_actions）" not in "\n".join(got["items"]), (name, shown)
-    [line] = [i for i in matrix["card: outside the envelope"][0].split("\n") if "project envelope" in i]
+    # the card's first line names its risk now ("…: outside the project envelope", gate.brief_card): the envelope's own
+    [line] = [i for i in matrix["card: outside the envelope"][0].split("\n")
+              if i.startswith("outside the project envelope")]
     envelope = cardlang.line(line, "zh-Hans")
     assert envelope.startswith("超出项目“demo”") and "so a person approves it" not in envelope, envelope
     for use in ("      parts.title.textContent = approvalTitle(c.title, seen);\n"

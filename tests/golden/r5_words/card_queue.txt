@@ -1,9 +1,6 @@
 Run the queue: # scan and # step, at least ~# s
+tc Heater range (tc.heater_range) is off, and the queue doesn't switch it on: tc Setpoint (tc.setpoint) won't reach the sample
 smu Output (smu.output): now off, plan uses on for the run, off at the end; switched on, it applies smu Voltage (smu.V) (first # V, its safe value, then the values on its own line) and smu Compliance (smu.compliance_I) at # nA (as it is now)
 smu Voltage: now # V, plan uses # … # V; ramp # V/s; stops if |smu Current (smu.I)| > # nA (the lab's guard, now # fA); smu Compliance at # nA, no higher than the guard's # nA, holds smu Current there: a reading at # nA trips the guard too
-tc Setpoint (tc.setpoint): now # K, plan uses # K; at its own rate (its instrument definition gives no rate Kelvin can read)
-tc Heater range (tc.heater_range) is off, and the queue doesn't switch it on: tc Setpoint won't reach the sample
+tc Setpoint: now # K, plan uses # K; at its own rate (its instrument definition gives no rate Kelvin can read)
 At the end it leaves tc Setpoint # K; back at safe: smu Output off, smu Voltage # V
-Not counted in the ~# s: tc Setpoint's ramp (its instrument definition gives no rate Kelvin can read)
-While an instrument has an alarm nobody has acknowledged (a guard's trip, an interlock, a wait that gave up, a watch that acted), this approval doesn't cover its changes: each asks a person first
-This approval covers every item now waiting; anything outside these ranges asks again.

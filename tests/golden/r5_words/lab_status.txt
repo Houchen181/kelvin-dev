@@ -2,7 +2,7 @@ Virtual Lab (simulated)
 nothing is away from safe now: no output reaches the sample, and no set point, field or position that acts on it is away from its safe value
 no lab owner's PIN is set: auto mode can't be turned on, and anyone at this computer can widen limits or unlock Hands on the sample (Settings → Instruments → Lab owner's PIN sets one)
 smu: V # V, V_range # V, V_autorange on, compliance_I # nA, output off, I # fA, nplc # PLC
-lockin: amplitude # V, frequency # Hz, tc # ms, sensitivity # V, X # nV, Y # nV, R # nV
+lockin: amplitude # V, frequency # Hz, tc # ms, sensitivity # mV, X # nV, Y # nV, R # nV
 tc: heater_range off, setpoint # K, T_sample # K
 magnet: B # T, rate # T/min, B_actual # T
 vna: f_start # GHz, f_stop # GHz, f_center # GHz, f_span # MHz, points #, ifbw # kHz, averages #, power # dBm, rf off

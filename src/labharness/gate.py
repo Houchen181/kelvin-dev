@@ -109,16 +109,32 @@ LINE_CHARS = 0        # >0: a shown line longer than this keeps its first clause
 RISKS = ((r"alarm nobody has said Got it|tripped its guard|Say Got it first", "an alarm is open"),
          (r"hands are on the sample", "hands are on the sample"),
          (r"Auto mode does not cover", "auto mode doesn't cover it"), (r"interlock", "under an interlock"),
+         # what a script does where the gate can't see (Alex, F008: its imports built as it runs were the card's
+         # point), a value the gate will refuse as it is sent (W062), a trainee's change to a procedure (F076)
+         (r"Past the gate|Kelvin can't check", "past the gate, where Kelvin can't check it"),
+         (r"beyond its limits", "beyond its limits"),
          (r"outside the project envelope", "outside the project envelope"),
+         (r"Deviations from procedure", "a change to the procedure"),
          (r"won't reach the sample", "won't reach the sample"),
          (r"reach(?:es)? the sample|excites the sample|on the sample", "reaches the sample"),
          (r"away from safe", "left away from safe"), (r"held where it is on a stop", "held on a stop"),
          (r"Not approved by Kelvin", "not approved by Kelvin"), (r"isn't sure", "Kelvin isn't sure of it"),
          (r"guard keeps the current down", "only a guard limits the current"))
 _RISK = [re.compile(r) for r, _ in RISKS]
+# what only says which file runs, how and how long, never what it does: shown after the lines that say a drive
+# (a script's card showed its Python, sha256 and instruments, and its smu.V line went to the details: W062)
+_QUIET = re.compile(r"\S+ runs with |(Its file|The text it ran then)'s sha256: |It uses [^;]* through kelvin\.lab$|"
+                    r"How long: ")
+
+
+# a rule of what a yes covers, never a risk now: a queue's card led with "While an instrument has an alarm nobody has
+# said Got it to ..." (runtime.ALARM_UNCOVERED) with no alarm open
+_NOT_A_RISK = ("While an instrument has an alarm",)
 
 
 def _risk_rank(text: str) -> int:
+    if text.startswith(_NOT_A_RISK):
+        return len(_RISK)
     return next((i for i, r in enumerate(_RISK) if r.search(text)), len(_RISK))
 
 
@@ -203,7 +219,8 @@ def brief_card(request: Any) -> Any:
                 items.insert(1, items.pop(worst))
     shown: List[str] = []
     more: List[str] = []
-    order = sorted(range(len(items)), key=lambda k: (k > 0, _risk_rank(items[k]) >= len(_RISK), k))
+    order = sorted(range(len(items)), key=lambda k: (k > 0, _risk_rank(items[k]) >= len(_RISK),
+                                                     bool(_QUIET.match(items[k])), k))
     keep = set(order[:CARD_LINES])
     for k, item in enumerate(items):
         if k not in keep:
