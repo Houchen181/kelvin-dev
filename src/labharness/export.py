@@ -512,9 +512,10 @@ def write_npz(folder: Path, table: Optional[Table] = None, path: Optional[Path] 
     return _write(Path(path) if path else Path(folder) / "data.npz", buf.getvalue())
 
 
-def export(folder: Path, fmt: str, bom: bool = True) -> Tuple[List[Path], List[str]]:
-    """Write the run's data as fmt (csv, xlsx, npz or touchstone) into its folder: (the files, what was left out).
-    bom: a CSV's UTF-8 mark (for Excel)."""
+def export(folder: Path, fmt: str, bom: bool = True, lab: Any = None) -> Tuple[List[Path], List[str]]:
+    """Write the run's data as fmt (csv, xlsx, npz, touchstone, or netcdf/grid for a 2-D sweep) into its folder: (the
+    files, what was left out). bom: a CSV's UTF-8 mark (for Excel). lab: whose cards tell a map's settings from its
+    readings (maps.export_grid)."""
     fmt = (fmt or "csv").lower().lstrip(".")
     if fmt in ("excel", "xls"):
         fmt = "xlsx"
@@ -525,12 +526,11 @@ def export(folder: Path, fmt: str, bom: bool = True) -> Tuple[List[Path], List[s
     if fmt in ("netcdf", "nc", "xarray", "cdf", "grid"):   # a 2-D sweep on its grid, with its settings after setup
         from .maps import export_grid
         try:
-            return export_grid(folder, fmt)
+            return export_grid(folder, fmt, lab)
         except ValueError as e:
             raise ExportError(str(e))
     if fmt not in ("csv", "xlsx", "npz", "touchstone"):
-        raise ExportError("format must be csv, xlsx, npz or touchstone (.s1p/.s2p), or netcdf for a 2-D sweep, not %r"
-                          % fmt)
+        raise ExportError("format: csv, xlsx, npz, touchstone or netcdf/grid (a 2-D sweep), not %r" % fmt)
     t = Table(folder)
     if not t.rows:
         raise ExportError("the run has no points to export")

@@ -81,6 +81,38 @@ def peak(xs: Sequence[float], ys: Sequence[float], z: Sequence[Sequence[Optional
     return best
 
 
+def noise(z: Sequence[Sequence[Optional[float]]]) -> float:
+    """The map's point-to-point noise (rms), from the second differences along its inner axis (a smooth signal's
+    are small): their median absolute value / 0.6745 / sqrt(6)."""
+    d2 = sorted(abs(a - 2 * b + c) for row in z for a, b, c in zip(row, row[1:], row[2:])
+                if a is not None and b is not None and c is not None)
+    return d2[len(d2) // 2] / 0.6745 / math.sqrt(6.0) if d2 else 0.0
+
+
+def clear_peak(xs: Sequence[float], ys: Sequence[float],
+               z: Sequence[Sequence[Optional[float]]]) -> Optional[Tuple[float, float, float, float]]:
+    """peak, where it stands clear of the noise: more than 5 x the noise from the median, and a neighbouring cell
+    more than 3 x the noise the same way (more than one cell: a lone spike is no peak); else None."""
+    p = peak(xs, ys, z)
+    if p is None:
+        return None
+    vals = sorted(v for row in z for v in row if v is not None)
+    med, sd = vals[len(vals) // 2], noise(z)
+    x, y, v, sign = p
+    if sign * (v - med) <= 5 * sd or sign * (v - med) <= 0:
+        return None
+    i, j = list(xs).index(x), list(ys).index(y)
+    near = [z[jj][ii] for jj, ii in ((j, i - 1), (j, i + 1), (j - 1, i), (j + 1, i))
+            if 0 <= jj < len(ys) and 0 <= ii < len(xs)]
+    return p if any(n is not None and sign * (n - med) > 3 * sd for n in near) else None
+
+
+def step_of(v: Sequence[float]) -> Optional[float]:
+    """A grid's step (its values' median spacing)."""
+    d = sorted(b - a for a, b in zip(v, v[1:]) if b > a)
+    return d[len(d) // 2] if d else None
+
+
 def extreme_word(xs: Sequence[float], x: float, sign: float) -> str:
     """'peak' (a dip: 'dip') where the extreme is inside the inner axis's range; 'largest' ('lowest') at its edge,
     where it is no peak."""
@@ -96,30 +128,35 @@ def zero_of(ys: Sequence[float]) -> Optional[float]:
 
 def peak_results(outs: Sequence[float], ins: Sequence[float], z: Any, x_axis: Dict[str, str],
                  y_axis: Dict[str, str], measure: Dict[str, str]) -> List[Dict[str, Any]]:
-    """The physics of a map, to head its results (before its median): its peak's place along each axis and its value,
-    and, where the outer axis is a field through zero, the change from zero field at the peak's column (MR)."""
+    """The physics of a map, to head its results (before its median): its peak's place along each axis (on its grid,
+    whose step it says) and its value, and, where the outer axis is a field through zero, the change from zero field
+    at the peak's column, in the peak's own row (MR). [] where no peak stands clear of the noise (clear_peak)."""
     from .analysis import _fmt_pm, _numeric
     xs, ys = [float(v) for v in ins], [float(v) for v in outs]
     rows = [[float(v) if _num(float(v)) else None for v in row] for row in z]
-    p = peak(xs, ys, rows)
+    p = clear_peak(xs, ys, rows)
     if p is None:
         return []
     x, y, value, sign = p
     word = extreme_word(xs, x, sign)
     xu, yu, zu = x_axis.get("unit", ""), y_axis.get("unit", ""), measure.get("unit", "")
 
-    def res(name: str, v: float, unit: str) -> Dict[str, Any]:
-        return {"name": name, "value": _fmt_pm(v, None, unit), **_numeric(v, None, unit)}
-    out = [res(word, value, zu), res("%s at %s" % (word, x_axis["key"]), x, xu),
-           res("%s at %s" % (word, y_axis["key"]), y, yu)]
+    def res(name: str, v: float, unit: str, axis: Sequence[float] = ()) -> Dict[str, Any]:
+        step = step_of(axis) if axis else None
+        on = " (on the %s grid)" % _fmt_pm(step, None, unit) if step else ""
+        return {"name": name, "value": _fmt_pm(v, None, unit) + on, **_numeric(v, None, unit)}
+    out = [res(word, value, zu), res("%s at %s" % (word, x_axis["key"]), x, xu, xs),
+           res("%s at %s" % (word, y_axis["key"]), y, yu, ys)]
     zero = zero_of(ys)
-    if zero is not None and yu == "T" and word in ("peak", "dip"):   # its MR at the peak's column, to the largest |B|
+    if zero is not None and yu == "T" and word in ("peak", "dip"):   # its MR at the peak's column
         col = xs.index(x)
         at0 = rows[ys.index(zero)][col]
-        far = max((yy for yy in ys if rows[ys.index(yy)][col] is not None), key=abs, default=None)
-        if at0 and far is not None and far != zero:
-            out.append(res("change from zero field at %s = %s" % (y_axis["key"], _fmt_pm(far, None, yu)),
-                           100.0 * (rows[ys.index(far)][col] / at0 - 1.0), "%"))
+        ends = [yy for yy in (ys[0], ys[-1]) if yy != zero and rows[ys.index(yy)][col] is not None]
+        # the peak's own row; a peak at zero field: the end of the field range that changes it most
+        row = y if y != zero else max(ends, key=lambda yy: abs(rows[ys.index(yy)][col] - (at0 or 0.0)), default=None)
+        if at0 and row is not None and row != zero and rows[ys.index(row)][col] is not None:
+            out.append(res("change from zero field at %s = %s" % (y_axis["key"], _fmt_pm(row, None, yu)),
+                           100.0 * (rows[ys.index(row)][col] / at0 - 1.0), "%"))
     return out
 
 
@@ -184,7 +221,7 @@ def map_charts(rows: Sequence[Dict[str, Any]], inner: Dict[str, Any], outer: Dic
     xs, ys, z = grid(rows, inner["key"], outer["key"], m["key"])
     if not is_grid(xs, ys, z):
         return []
-    p = peak(xs, ys, z)
+    p = clear_peak(xs, ys, z)
     unit_x, unit_y, unit_z = inner.get("unit", ""), outer.get("unit", ""), m.get("unit", "")
     said = ""
     if p is not None:
@@ -368,11 +405,38 @@ def draw_pptx(s: Any, chart: MapChart, x: float, y: float, w: float, h: float, f
 
 # ------------------------------------------------------------------ export
 
-def export_grid(folder: Path, fmt: str = "netcdf") -> Tuple[List[Path], List[str]]:
+def settings_after_setup(rec: Any, plan: Dict[str, Any], given: Sequence[str] = (),
+                         lab: Any = None) -> Dict[str, Dict[str, Any]]:
+    """The settings a run measured with, by instrument: its start's snapshot with each 'inst.setting' of its setup put
+    in snapshot[inst][setting] (as the run recorded it set them, else as its plan says), without its readings
+    (lab: their cards say which; else the readings it measured) and without what it swept or measured (given: the
+    grid holds those). A value not read is left out."""
+    setup = rec.meta.get("setup") if isinstance(rec.meta.get("setup"), dict) else plan.get("setup") or {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for inst, values in (rec.snapshots.get("start") or {}).items():
+        if isinstance(values, dict):
+            out[str(inst)] = {str(k): v for k, v in values.items()
+                              if not (isinstance(v, str) and v.startswith("ERROR"))}   # not read: left out
+    for key, v in setup.items():
+        inst, _, name = str(key).partition(".")
+        if name:
+            out.setdefault(inst, {})[name] = v
+    skip = set(given)
+    for inst, values in out.items():
+        card = getattr(getattr(lab, "instruments", {}).get(inst), "card", None)
+        for name in list(values):
+            spec = getattr(card, "params", {}).get(name) if card is not None else None
+            if "%s.%s" % (inst, name) in skip or (spec is not None and spec.set_cmd is None):
+                del values[name]
+    return {k: _jsonable(v) for k, v in out.items() if v}
+
+
+def export_grid(folder: Path, fmt: str = "netcdf", lab: Any = None) -> Tuple[List[Path], List[str]]:
     """A 2-D sweep's data on its grid, every reading a 2-D array over (outer, inner): fmt netcdf writes map.nc (by
     xarray where installed, else scipy's NetCDF 3 writer); grid, or netcdf with neither, writes map_<reading>.csv
-    (rows the outer axis, columns the inner) and map.json (the coordinates, units and the settings after setup: the
-    start's snapshot with the plan's setup applied). Returns (the files, notes). ValueError: the run is no map."""
+    (rows the outer axis, columns the inner) and map.json (the coordinates, units and settings_after_setup). Points
+    that share a cell (a there-and-back sweep's two legs, repeats) are averaged, and said. Returns (the files,
+    notes). ValueError: the run is no map."""
     from . import rundata
     import yaml
     rec = rundata.load(Path(folder))
@@ -392,16 +456,30 @@ def export_grid(folder: Path, fmt: str = "netcdf") -> Tuple[List[Path], List[str
         plan = yaml.safe_load(rec.plan_text or "") or {}
     except yaml.YAMLError:
         plan = {}
-    settings = dict(rec.snapshots.get("start") or {})
-    settings.update({str(k): v for k, v in (plan.get("setup") or {}).items()})
+    plan = plan if isinstance(plan, dict) else {}
+    given = [a["key"] for a in cols.get("axes") or []] + [m["key"] for m in cols.get("measures") or []]
     units = {m["key"]: m.get("unit", "") for m in scalars}
+    cells: Dict[Tuple[float, float], int] = {}
+    for r in rec.rows:
+        if _num(r.get(inner["key"])) and _num(r.get(outer["key"])):
+            at = (float(r[outer["key"]]), float(r[inner["key"]]))
+            cells[at] = cells.get(at, 0) + 1
+    shared = sum(n - 1 for n in cells.values())
+    notes: List[str] = []
+    averaged = ""
+    if shared:   # never a hidden hysteresis: the cells that hold several points are said
+        averaged = "%d points share a cell with another (a there-and-back sweep's two legs, or repeats): each " \
+                   "cell holds their mean" % shared
+        notes.append(averaged)
     meta = {"run": Path(folder).name, "dims": [outer["key"], inner["key"]],
             "coords": {outer["key"]: {"values": ys, "unit": outer.get("unit", "")},
                        inner["key"]: {"values": xs, "unit": inner.get("unit", "")}},
             "variables": {k: {"unit": units.get(k, ""), "file": "map_%s.csv" % _safe(k)} for k in grids},
-            "settings_after_setup": _plain(settings),
-            "settings_note": "the start's snapshot with the plan's setup applied"}
-    notes: List[str] = []
+            "settings_after_setup": settings_after_setup(rec, plan, given, lab),
+            "settings_note": "the start's settings with the plan's setup applied, by instrument; readings and what "
+                             "was swept or measured are in the grid, not here"}
+    if averaged:
+        meta["averaged"] = averaged
     if (fmt or "").lower() in ("netcdf", "nc", "xarray", "cdf"):
         try:
             return [_netcdf(Path(folder), outer, inner, xs, ys, grids, units, meta)], notes
@@ -426,8 +504,15 @@ def _safe(key: str) -> str:
     return re.sub(r"[^\w.-]+", "_", key)
 
 
-def _plain(d: Dict[str, Any]) -> Dict[str, Any]:
-    return {str(k): (v if isinstance(v, (int, float, str, bool)) or v is None else str(v)) for k, v in d.items()}
+def _jsonable(v: Any) -> Any:
+    """A value as JSON holds it: nested dicts and lists kept as such, anything else as text."""
+    if isinstance(v, dict):
+        return {str(k): _jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_jsonable(x) for x in v]
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
+    return v if isinstance(v, (int, float, str, bool)) or v is None else str(v)
 
 
 def _netcdf(folder: Path, outer: Dict[str, Any], inner: Dict[str, Any], xs: List[float], ys: List[float],
@@ -439,6 +524,8 @@ def _netcdf(folder: Path, outer: Dict[str, Any], inner: Dict[str, Any], xs: List
     attrs = {"kelvin_run": meta["run"], "settings_after_setup": json.dumps(meta["settings_after_setup"],
                                                                            ensure_ascii=False),
              "settings_note": meta["settings_note"]}
+    if meta.get("averaged"):
+        attrs["averaged"] = meta["averaged"]
     try:
         import xarray as xr
     except ImportError:
