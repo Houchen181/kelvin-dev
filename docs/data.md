@@ -211,7 +211,7 @@ A script Kelvin runs (one of your lab's, one of Kelvin's own, or one of the lab'
 | `lab.do(key)` | One of the card's named actions: `lab.do("stage.home")`. The instrument's reply, or `None`. |
 | `lab.raw(instrument, command)` | A command no setting of the card covers, by the instrument's lab name: `lab.raw("smu", "SYST:BEEP")`. A query's reply, or `None`. |
 | `record(**columns)` | One row of the run's data, its columns in the order given: `record(V=v, I=lab.get("smu.I"))`. A column is a number, text, a list of numbers (a trace) or a list of lists (an image). The first column is the run's x, unless `columns` names the axes. `i` and `t` are Kelvin's own. |
-| `trace(values, x=None)` | A trace with its x values, for `record`: `record(power=p, S21=trace(s21, x=freqs))`. |
+| `trace(values, x=None, unit=None, x_unit=None)` | A trace with its x values, for `record`: `record(power=p, S21=trace(s21, x=freqs))`. A trace `lab.get` gave takes its reading's unit, and its x the unit of the reading's axis (`vna.S21`: dB, against Hz), unless `unit` or `x_unit` says otherwise. |
 | `columns(axes=(), units=None, analysis=None)` | The run's axes, units and what it is, for its automatic analysis: `columns(axes=("V",), units={"I": "A"})`; `analysis={"type": "cw_odmr", "x": "f", "signal": "contrast"}`. |
 | `live(name, default=None)` | A live input's value now, one a person or the chat changes while the script runs (`set_live`): `live("Break", False)` in each pass of a loop. |
 | `stopped()` | Whether Kelvin has stopped the run, for the script's own threads. |
