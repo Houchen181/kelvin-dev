@@ -1352,6 +1352,7 @@ class LabRuntime:
                              lambda: self.lab.config.name)
         lab.timing = self.timing
         self.gate = SafetyGate(lab, approver, self._new_log(lab.clock), envelope, operator="agent")
+        self.gate.conversions = self._conversions   # a stage's mm with its declared delay in ps on cards
         self.gate.excitation_words = self._excitation_words   # the chain on record, said on an excitation's card
         self.gate.unlock_said, self.gate.widen_said = self.unlock_said, self.widen_said   # who lifts them, named
         self.gate.protect_said, self.gate.role_now = self.protect_said, self.role
@@ -5579,6 +5580,11 @@ class LabRuntime:
         head = "kept fits (fit_run keeps one; analyze_run with its model and accept: true makes it the run's result):"
         return [head] + out if out else []
 
+    def _conversions(self) -> List[Any]:
+        """The lab's declared conversions (datatools.declared): cards show a stage's delay in ps beside its mm."""
+        from ..datatools import declared
+        return declared(self)
+
     def import_data(self, paths: Any, name: str = "", x: str = "", rename: Any = None, analysis: Any = None,
                     pair_on: str = "", keep_copy: bool = True, date_order: str = "") -> str:
         """Files Kelvin didn't measure, as a run (imports.py): another program's tables (CSV, TSV, text, Excel),
@@ -5633,6 +5639,8 @@ class LabRuntime:
                 table, sources = self._assembled([(p, Path(p).name) for p in files], x, rename, pair_on, series,
                                                  analysis_x=(stated or {}).get("x") or "", lenient=lenient, left=left,
                                                  analysis_type=(stated or {}).get("type") or "")
+            from ..datatools import declared
+            table = imports.converted(table, declared(self))   # a stage's mm as the declared delay (ps)
         except imports.DataError as e:
             return "not imported: %s%s%s" % (e, held, "; the folders in it: %s" % ", ".join(inner[:20])
                                               if inner else "")
@@ -17493,6 +17501,7 @@ class LabRuntime:
                 self._renamed_here(was, new)
             was_gate = self.gate
             self.gate = SafetyGate(lab, self.approver, self._new_log(lab.clock), envelope, operator="agent")
+            self.gate.conversions = self._conversions
             self.gate.take_over(was_gate)   # its stops, the latest stop's reason, its trips, the queue's actions
             self.gate.said_stop = getattr(was_gate, "said_stop", None)   # and who made it, in words (stop_said)
             self.engine = RunEngine(self.gate, self._store())

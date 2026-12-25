@@ -847,6 +847,21 @@ def _day_clock(when: float) -> str:
     return time.strftime("%H:%M" if t[:3] == time.localtime()[:3] else "%Y-%m-%d %H:%M", t)
 
 
+def _converted(key: str, unit: str, values: Sequence[Any], conversions: Any) -> str:
+    """' (delay -5 … 100 ps)': a drive's range as the lab declared it reads (units.Conversion), else ''."""
+    from .cards import si
+    from .units import conversion_for, range_text
+    try:
+        c = conversion_for(key, unit, conversions())
+    except Exception:
+        return ""
+    nums = [c.apply(float(v)) for v in values if _number(v)] if c is not None else []
+    if not nums:
+        return ""
+    lo, hi = min(nums), max(nums)
+    return " (%s %s)" % (c.name, range_text(lo, hi, c.unit) if hi > lo else si(lo, c.unit))
+
+
 def _number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
@@ -2024,6 +2039,8 @@ class SafetyGate:
             derived = (getattr(forecast, "derived", None) or {}).get(key) if forecast is not None else None
             if derived:   # what the plan's own variable says it is (Kenji, F168: the delay in ps beside its mm)
                 uses += " (%s)" % derived
+            elif spec.numeric and getattr(self, "conversions", None) is not None:
+                uses += _converted(key, spec.unit, values, self.conversions)   # a declared one: delay in ps
             nums = [v for v in values if _number(v)]
             if spec.ramp == "instrument" and spec.numeric and _number(current) and nums and _number(spec.safe) and \
                     (current - spec.safe) * (nums[0] - spec.safe) < 0:   # its path through safe to the other side
