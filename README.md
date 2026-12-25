@@ -41,7 +41,7 @@ Every command goes through one gate, from Kelvin, another AI agent or you.
 
 Only people change the limits, the lab config and the approval mode. **Hands on the sample** holds everything at safe while you rewire.
 
-One page each: for a PI, [setting up a lab as its PI](docs/quickstart.md#setting-up-a-lab-as-its-pi) (the owner's PIN, limits, roles, auto mode) and [safety in short](docs/safety.md#in-short); for a new student, [your first week as a trainee](docs/quickstart.md#your-first-week-as-a-trainee).
+For a PI: [who may do what](docs/governance.md), [setting up a lab](docs/quickstart.md#setting-up-a-lab-as-its-pi) and [safety in short](docs/safety.md#in-short). For a student: [working safely](docs/students.md), [safety in 10 lines](docs/safety.md#safety-in-10-lines) and [your first week](docs/quickstart.md#your-first-week-as-a-trainee).
 
 ## Get started
 
@@ -52,7 +52,7 @@ Then **Lab → Set up…** finds your instruments, and your Kelvin account gives
 
 ## Documentation
 
-[Quick starts](docs/quickstart.md) · [Using Kelvin](docs/portal.md) · [Instruments](docs/instruments.md) · [Plans, data and reports](docs/data.md) · [Safety](docs/safety.md) · [Other AI agents](docs/agents.md) · [Development](docs/development.md) · [iPhone](docs/ios.md) · [Vision](VISION.md)
+[Quick starts](docs/quickstart.md) · [Using Kelvin](docs/portal.md) · [Instruments](docs/instruments.md) · [Plans, data and reports](docs/data.md) · [Your own scripts](docs/scripts.md) · [Safety](docs/safety.md) · [Safety in detail](docs/safety-details.md) · [Other AI agents](docs/agents.md) · [Development](docs/development.md) · [iPhone](docs/ios.md) · [Vision](VISION.md)
 
 From source (Python 3.10 or later):
 
