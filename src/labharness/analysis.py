@@ -4487,7 +4487,8 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
         out["cut"] = dict(cut, said=first)
     if decided["trip"] is not None:
         out["trip"] = decided["trip"]
-    return out
+    from .stepresponse import into   # a stepped set point's response, leg by leg, leads (Tom, F148)
+    return into(out, rows, axes, measures, meta)
 
 
 def real_clock(times: Sequence[Any], ts: Sequence[Any], apart: Optional[Sequence[Any]] = None
