@@ -38,7 +38,7 @@ def test_a_plan_card_shows_every_drive_it_changes_the_duration_and_what_it_leave
     text = card(approver)
     title = approver.requests[0].title
     # how long, without a dry run: at least, since tc.setpoint's ramp has no rate to read
-    assert title == "Run plan cool_and_sweep: 5 points, at least ~13 s", title
+    assert title == "Run plan cool_and_sweep: 5 points, at least ~14 s", title
     assert "tc.setpoint: now 20 K, plan uses 4 K, toward its safe value" in text     # cooling is on the card too
     assert "smu.compliance_I: now 100 µA, plan uses 1 µA, toward its safe value" in text
     assert "smu.output: now off, plan uses on; it applies smu.V (0 V, its safe value, as smu.output goes on, then as its " \
@@ -47,7 +47,7 @@ def test_a_plan_card_shows_every_drive_it_changes_the_duration_and_what_it_leave
     assert "At the end it leaves tc.setpoint 4 K, smu.output on and smu.compliance_I 1 µA; back at safe: smu.V 0 V; " \
            "as before the plan, still on: tc.heater_range low" in text
     # its card gives no rate: its time isn't in the estimate, and the card says so
-    assert "Not in the ~13 s: tc.setpoint's ramp (its card gives no rate Kelvin can read)" in text
+    assert "Not in the ~14 s: tc.setpoint's ramp (its card gives no rate Kelvin can read)" in text
 
 
 def test_the_duration_counts_ramps_settles_and_waits(lab, make_engine):
@@ -57,8 +57,9 @@ def test_the_duration_counts_ramps_settles_and_waits(lab, make_engine):
     engine.validate(plan)
     f = Forecast(engine).plan(plan)
     # smu.V ramps 0 → 2 V and back at 0.5 V/s (8 s), 5 settles of 1 s; the output and compliance switch at once; and
-    # each point's readings: smu.I integrates for 1 NPLC (1/60 s on its twin)
-    assert abs(f.seconds - (13.0 + 5 / 60)) < 0.01, f.seconds
+    # each point's readings: smu.I integrates for 1 NPLC (1/60 s on its twin); and each of the 40 ramp steps away
+    # from safe reads smu.V's guard smu.I once more (1/60 s each: Ravi W069)
+    assert abs(f.seconds - (13.0 + 5 / 60 + 40 / 60)) < 0.01, f.seconds
     f = Forecast(engine).plan(load_plan("plan: t\ntime: {every: 2, points: 31}\nmeasure: [smu.I]\nrepeat: 2\n"))
     # a time series keeps to its clock, in every repeat: a point every 2 s, its reading inside that period, and the last
     # point's reading after it (0.3.63's data: engine and forecast alike, as its dry run takes it)
@@ -146,7 +147,8 @@ def test_a_draft_cards_settings_in_a_queue_ask_once_on_the_queues_card(tmp_path)
     rt._queue_thread.join(60)
     assert [i.status for i in rt.queue.items] == ["done"] * 3, [(i.name, i.message) for i in rt.queue.items]
     assert len(rt.approver.requests) == 1, [str(r) for r in rt.approver.requests]
-    assert "smu.nplc: now 1 PLC, plan uses 1 … 5 PLC; Kelvin isn't sure about smu" in str(rt.approver.requests[0])
+    said = str(rt.approver.requests[0])   # "Kelvin isn't sure about smu" said once, not on every line (once_each)
+    assert "smu.nplc: now 1 PLC, plan uses 1 … 5 PLC" in said and "Kelvin isn't sure about smu" in said, said
 
 
 def test_what_a_queue_sets_a_draft_card_to_as_it_is_now_is_covered_too(tmp_path):
@@ -174,7 +176,7 @@ def test_what_a_queue_sets_a_draft_card_to_as_it_is_now_is_covered_too(tmp_path)
     assert rt.approver.requests[0].title.startswith("Run the queue: 2 scans")   # asked at the start, not at night
     text = str(rt.approver.requests[0])
     assert "smu.output: now off, plan uses off; Kelvin isn't sure about smu" in text, text
-    assert "smu.nplc: now 1 PLC, plan uses 1 PLC; Kelvin isn't sure about smu" in text, text
+    assert "smu.nplc: now 1 PLC, plan uses 1 PLC" in text, text   # its "isn't sure" said once, above (once_each)
 
 
 def test_a_draft_setting_a_queue_item_sets_after_a_stop_is_covered_too(tmp_path):
@@ -188,7 +190,8 @@ def test_a_draft_setting_a_queue_item_sets_after_a_stop_is_covered_too(tmp_path)
     assert item.status == "failed" and "tripped" in item.message, item.message
     assert "then smu.nplc 1 PLC → 2 PLC (queue approval)" in item.message and smu.read("nplc") == 2, item.message
     assert len(rt.approver.requests) == 1 and smu.read("output") is False and smu.read("V") == 0
-    assert "smu.nplc: now 1 PLC, plan uses 2 PLC; Kelvin isn't sure about smu" in str(rt.approver.requests[0])
+    said = str(rt.approver.requests[0])   # "Kelvin isn't sure about smu" said once (once_each)
+    assert "smu.nplc: now 1 PLC, plan uses 2 PLC" in said and "Kelvin isn't sure about smu" in said, said
 
 
 def test_a_setup_action_runs_once_on_the_runs_own_card(lab, make_engine):
@@ -293,9 +296,9 @@ def test_a_part_of_a_plan_the_forecast_does_not_know_is_shown_with_its_time_unkn
     plan.source["pulses"] = "a newer key"
     assert engine.run(plan).status == "declined"
     text, title = card(approver), approver.requests[0].title
-    assert title.endswith(", at least ~13 s"), title
+    assert title.endswith(", at least ~14 s"), title
     assert "tc.setpoint: now 1.6 K, plan uses 2 K" in text, text
-    assert "Not in the ~13 s: tc.setpoint's spiral sweep; cool_and_sweep's pulses" in text, text
+    assert "Not in the ~14 s: tc.setpoint's spiral sweep; cool_and_sweep's pulses" in text, text
 
 
 def test_a_forecast_that_fails_never_loses_the_card(lab, make_engine, monkeypatch):
@@ -467,7 +470,7 @@ def test_until_and_while_make_the_time_the_most_it_takes(lab, make_engine):
     engine.run("plan: iv\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 0, to: 2, step: 0.5, "
                "until: \"abs(smu.I) > 1e-7\"}}\nwhile: \"tc.T_sample < 5\"\nmeasure: [smu.I]\nafter: {smu.V: 0}\n")
     title, text = approver.requests[1].title, card(approver, 1)
-    assert title == "Run plan iv: 5 points, at most ~8 s", title
+    assert title == "Run plan iv: 5 points, at most ~9 s", title
     assert "It may end sooner: smu.V skips its other values once abs(smu.I) > 1e-7; the sweep ends once " \
            "tc.T_sample < 5 no longer holds" in text, text
 
@@ -478,9 +481,9 @@ def test_a_hold_per_step_is_counted_step_by_step(lab, make_engine):
     plan = "plan: staircase\nsetup: {smu.output: on}\nsweep: {smu.V: {values: [0, 1, 2], settle: [0, 5, 60]}}\n" \
            "settle: 1\nmeasure: [smu.I]\nafter: {smu.V: 0}\n"
     engine.run(plan)   # holds of 0, 5 and 60 s, and 2 V up and back down at 0.5 V/s (8 s)
-    assert approver.requests[0].title == "Run plan staircase: 3 points, ~73 s", approver.requests[0].title
+    assert approver.requests[0].title == "Run plan staircase: 3 points, ~74 s", approver.requests[0].title
     engine.run(plan.replace("[0, 5, 60]", "{2: 60}"))   # the others hold for the plan's settle: (1 s)
-    assert approver.requests[1].title == "Run plan staircase: 3 points, ~70 s", approver.requests[1].title
+    assert approver.requests[1].title == "Run plan staircase: 3 points, ~71 s", approver.requests[1].title
 
 
 def test_stabilize_near_may_wait_out_its_timeout(lab, make_engine):
@@ -499,8 +502,8 @@ def test_retry_adds_time_nobody_can_count(lab, make_engine):
     engine.run("plan: gate_retry\nsetup: {smu.output: on}\nsweep: {smu.V: {from: 0, to: 2, step: 0.5}}\nsettle: 1\n"
                "measure: [lockin.X, smu.I]\nretry: {times: 3, wait: 5}\n")
     title, text = approver.requests[0].title, card(approver)
-    assert title == "Run plan gate_retry: 5 points, at least ~9 s", title
-    assert "Not in the ~9 s: readings taken again after a fault (retry: up to 3 times, 5 s apart)" in text, text
+    assert title == "Run plan gate_retry: 5 points, at least ~10 s", title
+    assert "Not in the ~10 s: readings taken again after a fault (retry: up to 3 times, 5 s apart)" in text, text
 
 
 def test_a_queues_card_counts_its_ramps_and_says_what_may_end_them(tmp_path):

@@ -301,11 +301,13 @@ class Forecast:
         return self._step_way(inst, spec, away_from_safe(spec, a, b))
 
     def _step_way(self, inst: Any, spec: Any, away: bool) -> float:
-        if self.timing is None:
-            return 0.0
         key = ("%s.%s" % (inst.name, spec.name), away)
         if key not in self._step_times:
-            self._step_times[key] = self.timing.step_s(*key)
+            took = self.timing.step_s(*key) if self.timing is not None else 0.0
+            if not took and away:   # no run measured it yet: its guard readings at the run's settings (10 PLC on a
+                # leakage guard made each ramp step away from safe ~1 s: a card said ~2.4 min for 5.0 min, Ravi W069)
+                took = sum(self.read_s(g.key) or 0.0 for g in inst.guards(spec.name))
+            self._step_times[key] = took
         return self._step_times[key]
 
     def _travels(self, inst: Any, spec: Any, values: List[Any]) -> Tuple[float, bool]:
@@ -320,10 +322,10 @@ class Forecast:
         if min(sizes) <= max(1e-9 * top, 1e-15) * (1 + 1e-9):   # _same: a step that changes nothing takes nothing
             steps = [self.travel(inst, spec, a, b) for a, b in zip(head, tail)]
             return sum(s for s, _ in steps), all(ok for _, ok in steps)
-        away = 0   # the steps away from safe (their guards read), the others toward it (timing.away)
+        away = 0   # the steps away from safe (their guards read), through it too, the others toward it (timing.away)
         if spec.is_drive and _number(spec.safe):
-            far = list(map(abs, map(operator.sub, values, itertools.repeat(spec.safe))))
-            away = sum(map(operator.gt, far[1:], far[:-1]))
+            off = list(map(operator.sub, values, itertools.repeat(spec.safe)))
+            away = sum(1 for x, y in zip(off[:-1], off[1:]) if abs(y) > abs(x) or x * y < 0)
         each = away * self._step_way(inst, spec, True) + (len(sizes) - away) * self._step_way(inst, spec, False)
         if spec.ramp == "instrument":   # followed while it moves at its own rate: |Δ|/rate, when Kelvin can tell it
             self.travel(inst, spec, values[0], values[1])   # the rate it moves at, for the card's line, as each step

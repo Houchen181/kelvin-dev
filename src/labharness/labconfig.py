@@ -519,6 +519,10 @@ class Envelope:
     instruments whose trust level is `envelope`."""
     project: str
     ranges: Dict[str, Allowed]
+    set_by: str = ""     # who signed it (set_by:), and when (set_on:): every view that says it names them
+    set_on: str = ""
+    # drives the owner keeps out of it for trainees (not_for_trainees:): a trainee's change of one asks a person
+    not_for_trainees: frozenset = frozenset()
 
     def covers(self, key: str, value: Any) -> bool:
         a = self.ranges.get(key)
@@ -553,4 +557,6 @@ def load_envelope(source: Any, config: LabConfig, registry: CardRegistry) -> Env
                 errors.append("%s: %s" % (key, e))
     if errors:
         raise ConfigError(src, errors)
-    return Envelope(str((data or {}).get("project", "project")), ranges)
+    data = data or {}
+    return Envelope(str(data.get("project", "project")), ranges, str(data.get("set_by") or ""),
+                    str(data.get("set_on") or ""), frozenset(str(k) for k in data.get("not_for_trainees") or []))

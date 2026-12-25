@@ -233,7 +233,9 @@ def test_instrument_kelvin_added_asks_even_inside_the_envelope_and_in_auto_mode(
     with gate.preapproved(grants):                                          # the person approved the plan
         assert "plan approval" in gate.set("lockin", "amplitude", 0.01).message
     lockin.config.added_by = ""                                             # a person reviewed the limits
-    assert gate.set("lockin", "amplitude", 0.02).message.endswith("(inside the project envelope: the ranges this project lets go ahead without asking)")
+    assert gate.set("lockin", "amplitude", 0.02).message.endswith(
+        "(inside the project envelope: the ranges this project lets go ahead without asking, set by Prof. Adeyemi on "
+        "24 Dec 2026)")
     assert len(approver.requests) == 2
 
 
