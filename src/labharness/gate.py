@@ -64,9 +64,11 @@ class ApprovalRequest:
     # its run doesn't switch on (forecast.Forecast.fixes). A fix declines the card first and is then the person's own
     # set, through the gate like any other (LabRuntime.answer_with_fix); never part of what the card approves
     fixes: List[Dict[str, Any]] = field(default_factory=list)
+    # what the card says below its short part, shown collapsed (brief_card): every fact it said, none left out
+    details: List[str] = field(default_factory=list)
 
-    def __str__(self) -> str:
-        return "\n".join([self.title] + ["  - " + i for i in self.items])
+    def __str__(self) -> str:   # the record keeps the whole card: its short part, then its details
+        return "\n".join([self.title] + ["  - " + i for i in self.items + self.details])
 
 
 # cards whose title says what they ask ("Run plan x: 41 points, ~20.8 min", "Let leak_check.py start python.exe -I
@@ -98,6 +100,122 @@ def once_each(items: List[str]) -> List[str]:
         if kept:
             out.append("; ".join(kept))
     return out
+
+
+CARD_LINES = 5        # a card shows its title and at most this many lines; the rest is in its details
+LINE_CHARS = 0        # >0: a shown line longer than this keeps its first clauses, the rest going to details (off:
+# whole lines are what tests, the record and card_said read; cutting them is left for a later pass)
+# what makes a change risky, as cards say it, most serious first: the first found leads the card
+RISKS = ((r"alarm nobody has said Got it|tripped its guard|Say Got it first", "an alarm is open"),
+         (r"hands are on the sample", "hands are on the sample"),
+         (r"Auto mode does not cover", "auto mode doesn't cover it"), (r"interlock", "under an interlock"),
+         (r"outside the project envelope", "outside the project envelope"),
+         (r"won't reach the sample", "won't reach the sample"),
+         (r"reach(?:es)? the sample|excites the sample|on the sample", "reaches the sample"),
+         (r"away from safe", "left away from safe"), (r"held where it is on a stop", "held on a stop"),
+         (r"Not approved by Kelvin", "not approved by Kelvin"), (r"isn't sure", "Kelvin isn't sure of it"),
+         (r"guard keeps the current down", "only a guard limits the current"))
+_RISK = [re.compile(r) for r, _ in RISKS]
+
+
+def _risk_rank(text: str) -> int:
+    return next((i for i, r in enumerate(_RISK) if r.search(text)), len(_RISK))
+
+
+def flat_brackets(text: str) -> str:
+    """At most two levels of brackets: a third level's brackets become commas ("(a (b (c)))" -> "(a (b, c))")."""
+    out, depth = [], 0
+    for ch in text:
+        if ch == "(":
+            depth += 1
+            out.append(", " if depth > 2 else ch)
+        elif ch == ")" and depth > 0:
+            depth -= 1
+            if depth < 2:
+                out.append(ch)
+        else:
+            out.append(ch)
+    return re.sub(r"\s+,", ",", "".join(out))
+
+
+def clauses(line: str) -> List[str]:
+    """A line's clauses: split at "; " outside brackets."""
+    out, depth, start = [], 0, 0
+    for k, ch in enumerate(line):
+        depth += (ch == "(") - (ch == ")")
+        if ch == ";" and depth <= 0 and line[k + 1:k + 2] == " ":
+            out.append(line[start:k])
+            start = k + 2
+    return out + [line[start:]]
+
+
+_SUBJECT = re.compile(r"^('[^']*'|[A-Za-z_][\w]*\.[\w.]+|\d+\.)")   # a part's command, or the drive a line is about
+
+
+def _cut(line: str) -> Tuple[str, str]:
+    """A long line's first clause and those that say a risk, then the rest in order, up to LINE_CHARS; and what is
+    left ("" when it fits), named by its subject."""
+    if not LINE_CHARS or len(line) <= LINE_CHARS:
+        return line, ""
+    colon = line.endswith(":")   # a line that asks for what follows keeps saying so
+    parts = clauses(line[:-1] if colon else line)
+    if len(parts) < 2:
+        return line, ""
+    keep = {0}
+    for k in sorted(range(1, len(parts)), key=lambda k: (_risk_rank(parts[k]), k)):
+        if len("; ".join(parts[x] for x in sorted(keep | {k}))) <= LINE_CHARS:
+            keep.add(k)
+    rest = "; ".join(p for k, p in enumerate(parts) if k not in keep)
+    subject = _SUBJECT.match(line)
+    said = (subject.group(1) + (" … " if subject.group(1).endswith(".") else ": ")) if subject else "… "
+    return "; ".join(parts[k] for k in sorted(keep)) + (":" if colon else ""), (said + rest if rest else "")
+
+
+def brief_card(request: Any) -> Any:
+    """A card short, the risk first (personas, round 6: "half as long", "the most important line first"): nothing
+    said twice (once_each), at most two levels of brackets, the line with the most serious risk first (a drive
+    change's first line its move, with that risk after it), at most CARD_LINES lines shown and each short; the rest
+    moves to its details, which the portal and the approval page show collapsed and the record keeps (str). Nothing
+    a card says is left out. Every card goes through it (SafetyGate.ask, auto_approve, WebApprover)."""
+    items = once_each([flat_brackets(i) for i in list(request.items) if i])
+    details = list(getattr(request, "details", None) or [])
+    request.title = flat_brackets(request.title)
+    if not items:
+        request.items, request.details = items, once_each(details)
+        return request
+    ranks = [_risk_rank(i) for i in items]
+    worst = min(range(len(items)), key=lambda k: (ranks[k], k))
+    if items[0].endswith(":"):   # its first line asks for the steps after it: they stay in order
+        pass
+    elif request.title.startswith(SAYS_ITSELF):   # the title says the change: the riskiest line comes first
+        if ranks[worst] < len(_RISK) and worst:
+            items.insert(0, items.pop(worst))
+    elif ranks[worst] < len(_RISK) and _risk_rank(clauses(items[0])[0]) > ranks[worst]:   # its first line is its
+        # move: the risk follows it there (once: a card shaped again, with the approver's notes, is left as it is)
+        parts = clauses(items[0])
+        best = min([_risk_rank(p) for p in parts[1:]] or [len(_RISK)])
+        if best <= ranks[worst] and best < len(_RISK):   # said in its own line: that clause moves up
+            risk = parts.pop(next(k for k, p in enumerate(parts) if k and _risk_rank(p) == best))
+            items[0] = "; ".join([parts[0] + ": " + risk] + parts[1:])
+        else:   # said in another line: named on the first, that line next
+            items[0] = "; ".join([parts[0] + ": " + RISKS[ranks[worst]][1]] + parts[1:])
+            if worst > 1:
+                items.insert(1, items.pop(worst))
+    shown: List[str] = []
+    more: List[str] = []
+    order = sorted(range(len(items)), key=lambda k: (k > 0, _risk_rank(items[k]) >= len(_RISK), k))
+    keep = set(order[:CARD_LINES])
+    for k, item in enumerate(items):
+        if k not in keep:
+            more.append(item)
+            continue
+        line, rest = _cut(item)
+        shown.append(line)
+        if rest:
+            more.append(rest)
+    request.items = shown
+    request.details = once_each([d for d in more + details if d not in shown])
+    return request
 
 
 def card_said(request: Any) -> Tuple[str, str]:
@@ -1118,8 +1236,10 @@ class SafetyGate:
             # 'OUTP ON;SOUR:VOLT 3' asked twice, the first card saying nothing of 3 V, and a yes then a no left the
             # output on, "declined"; in auto mode its 4.9 V went out auto-approved and its 12 V asked alone, a decline
             # leaving the chain half done (Sam, F203): a part auto mode covers goes on the chain's card with the rest
+            moves = [a[0].split("; ")[0] for a in asks if a is not None]
             request = ApprovalRequest("Send this chain to %s?" % inst.name, self._why_first() + [
-                "%r: its %d parts go in order on this one yes; declined, nothing of it is sent" % (command, len(parts))]
+                "%r: %s, in order on one yes; declined, nothing of it is sent" % (
+                    command, ", then ".join(moves) if moves else "its %d parts" % len(parts))]
                 + ["%r: %s" % (part, (a[0] + ("; auto mode would approve it alone, so it goes with the chain"
                                                if AUTO_PART in a[2:] else "")) if a is not None
                                else "needs no yes of its own")
@@ -1868,6 +1988,7 @@ class SafetyGate:
     def auto_approve(self, request: ApprovalRequest, reasons: List[str], why: str = "auto mode") -> None:
         """Approve without asking, and say so: in the event log and to the human's screen."""
         request.note = "%s: %s" % (why, "; ".join(reasons))
+        brief_card(request)
         self.log.write("ask", by=self._who(), request=str(request), answer="auto-approved", note=request.note,
                        **self._logged(self._auto_kept()))
         try:
@@ -1904,7 +2025,7 @@ class SafetyGate:
         return self.declined_by() if since is not None and self.stop_generation != since else None
 
     def ask(self, request: ApprovalRequest) -> bool:
-        request.items = once_each(request.items)
+        brief_card(request)
         since = getattr(self._work, "since", None)
         if since is not None and self.stop_generation != since:   # a Stop came while it was prepared: never shown,
             # and said as the approver's veto says it: whose (a watch's or an interlock's stop is never a person's)
@@ -3155,6 +3276,7 @@ class SafetyGate:
         guard and a watch a set point sets off: review of 0.3.63)."""
         key = "%s.%s" % (inst.name, spec.name)
         dark, applies, tripped, _, again = off
+        dark = dark or self._reaches(inst, spec, current, target)
         move = "; ".join([self._describe_move(inst, spec, current, target)] + ([dark] if dark else [])
                          + ([applies] if applies and not spec.enables else []))   # an output's own line says it
         paced = self._paces_words(inst, spec, current, target)   # a rate: what it paces now (F338)
@@ -3508,6 +3630,20 @@ class SafetyGate:
                 return ("%s.%s: its guard needs |%s| ≤ %s, and it reads %s now, so it would trip at once"
                         % (inst.name, spec.name, g.key, gspec.show(g.max_abs), gspec.show(abs(val))))
         return None
+
+    def _reaches(self, inst: Instrument, spec: ParamSpec, current: Any, target: Any) -> str:
+        """A level raised with the switch that applies it on: "reaches the sample, as smu.output is on" (a card's first
+        line says its risk: personas, round 6). "" for anything else, or a move toward safe."""
+        switch = self._switch_of(inst, spec)
+        if switch is None or not spec.numeric or self._dark(inst, spec, target):
+            return ""
+        try:
+            state = self._current(inst, switch)
+            if state is None or switch.distance(state) == 0 or _toward_safe(spec, current, target):
+                return ""
+        except Exception:
+            return ""
+        return "reaches the sample, as %s.%s is %s" % (inst.name, switch.name, switch.show(state))
 
     def _dark(self, inst: Instrument, spec: ParamSpec, target: Any, wait: bool = False) -> str:
         """A level set away from safe while the switch that applies it is off: it doesn't reach the sample (a gate set

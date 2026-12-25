@@ -282,6 +282,9 @@ function renderPending(list) {
       card = { left, node: el("div", { class: "request" },
         el("h3", {}, (r.where ? "[" + r.where + "] " : "") + saidOf(r).title),
         el("ul", {}, ...saidOf(r).items.map((i) => el("li", {}, i))),
+        // the rest of the card (gate.brief_card), collapsed: every fact kept
+        ...((r.details || []).length ? [el("details", {}, el("summary", {}, "More (" + r.details.length + ")"),
+          el("ul", {}, ...r.details.map((i) => el("li", {}, i))))] : []),
         // a pulse generator's timing: an SVG shown as an image, which can't run anything
         ...(r.figures || []).map((f) => el("img", { class: "figure", alt: f.caption || "",
           src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(String(f.svg || "")) })),
