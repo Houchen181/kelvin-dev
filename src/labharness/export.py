@@ -529,8 +529,8 @@ def export(folder: Path, fmt: str, bom: bool = True) -> Tuple[List[Path], List[s
         except ValueError as e:
             raise ExportError(str(e))
     if fmt not in ("csv", "xlsx", "npz", "touchstone"):
-        raise ExportError("format must be csv, xlsx, npz, touchstone (.s1p/.s2p) or netcdf (a 2-D sweep's grid), not "
-                          "%r" % fmt)
+        raise ExportError("format must be csv, xlsx, npz or touchstone (.s1p/.s2p), or netcdf for a 2-D sweep, not %r"
+                          % fmt)
     t = Table(folder)
     if not t.rows:
         raise ExportError("the run has no points to export")
