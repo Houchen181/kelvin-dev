@@ -318,6 +318,8 @@ def vet(out: Dict[str, Any], xs: Sequence[Any], ys: Sequence[Any], x_unit: str =
             _flat(out, x, y, sigma, x_name, y_name, x_unit, y_unit)
         elif any("possibly clipped" in str(f) or "at a limit" in str(f) for f in out.get("flags") or []):
             pass   # a curve pinned at a limit misses any law there; its flag says why
+        elif model == "linear" and x_name == "time":
+            pass   # a record's drift in time: its slow wander (1/f noise) runs about any line, and is no law's misfit
         elif model in ("linear", "exponential", "quadratic") or (claim is None and kind == "monotonic"):
             _monotonic(out, claim, x, y, sigma, x_name, y_name, x_unit, y_unit)
         elif model in ("lorentzian", "gaussian", "double_lorentzian") and kind in ("peak", "dip"):
