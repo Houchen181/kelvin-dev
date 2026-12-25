@@ -6,8 +6,11 @@ Tom's controller steps needed hand-written run_python for each of these; Kelvin'
 tolerance, the true 10 mK settle coming 27 s later (round 6, F148, F145).
 
 tau is the time from the step to 63.2 % of it (1 - 1/e), read off the data without a model: a first-order response's
-time constant exactly, and for any other shape the rise time it is defined by. The band is +-max(3 x the rms of the
-leg's last quarter, 0.2 % of the step) unless one is given; settled means inside it from then to the leg's end."""
+time constant exactly, and for any other shape the rise time it is defined by. A leg that stalls short of its set
+point (flat, outside the band, at its end) has none: 63 % of a step it never made is no time constant. The band is
++-max(3 x the rms of the leg's last quarter, 0.2 % of the step) unless one is given; settled means inside it from then
+to the leg's end. Overshoot is the peak past the set point of the trace smoothed over 7 points (Savitzky-Golay), where
+that peak stands more than 4 x the smoothed noise clear of it; else 0 (no overshoot beyond the noise)."""
 from __future__ import annotations
 
 import math
@@ -15,6 +18,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 E63 = 1.0 - math.exp(-1.0)
+SG7 = [c / 21.0 for c in (-2, 3, 6, 7, 6, 3, -2)]   # Savitzky-Golay, 7 points, quadratic: a peak kept, noise cut
+SG7_NOISE = math.sqrt(sum(c * c for c in SG7))   # what is left of white noise's rms (0.58)
 
 
 def _num(v: Any) -> bool:
@@ -25,13 +30,14 @@ def leg(ts: Sequence[float], ys: Sequence[float], target: float, start: Optional
         band: Optional[float] = None) -> Dict[str, Any]:
     """One leg's response: ts from the step (s), ys the read-back, target the new set point, start the value before
     the step (else the first reading). Returns {target, start, step, tau, overshoot, overshoot_pct, band, settle,
-    rms, drift, offset, n}: settle None where it never stays in the band; tau None where it never reaches 63 %."""
+    rms, drift, offset, stalled, n}: settle None where it never stays in the band; tau None where it never reaches
+    63 %, or stalls short of the target (stalled: where it ended, flat outside the band)."""
     pts = [(float(t), float(y)) for t, y in zip(ts, ys) if _num(t) and _num(y)]
     pts.sort()
     out: Dict[str, Any] = {"target": target, "n": len(pts)}
     if len(pts) < 4:
         return dict(out, start=start, step=None, tau=None, overshoot=None, overshoot_pct=None, band=band,
-                    settle=None, rms=None, drift=None, offset=None)
+                    settle=None, rms=None, drift=None, offset=None, stalled=None)
     t0 = pts[0][0]
     pts = [(t - t0, y) for t, y in pts]
     y0 = float(start) if _num(start) else pts[0][1]
@@ -45,11 +51,17 @@ def leg(ts: Sequence[float], ys: Sequence[float], target: float, start: Optional
             break
     if tau is None and step and sign * (pts[0][1] - level) >= 0:
         tau = 0.0
-    past = max(sign * (y - target) for _, y in pts)
-    over = past if past > 0 else 0.0
-    tail = [y for t, y in pts if t >= 0.75 * pts[-1][0]]
+    tail_pts = [(t, y) for t, y in pts if t >= 0.75 * pts[-1][0]]
+    tail = [y for _, y in tail_pts]
     mean_tail = sum(tail) / len(tail)
     rms_tail = math.sqrt(sum((y - mean_tail) ** 2 for y in tail) / len(tail))
+    # the noise, point to point (a slow approach's own change between neighbours is far smaller)
+    sd = math.sqrt(sum((b - a) ** 2 for a, b in zip(tail, tail[1:])) / (2.0 * max(len(tail) - 1, 1)))
+    ys_ = [y for _, y in pts]
+    smooth = [sum(c * ys_[i + d - 3] for d, c in enumerate(SG7)) if 3 <= i < len(ys_) - 3 else
+              sum(ys_[max(0, i - 3):i + 4]) / len(ys_[max(0, i - 3):i + 4]) for i in range(len(ys_))]
+    past = max(sign * (y - target) for y in smooth)
+    over = past if past > 4.0 * SG7_NOISE * sd and past > 0 else 0.0
     if band is None:
         band = max(3.0 * rms_tail, 0.002 * abs(step))
     outside = [i for i, (_, y) in enumerate(pts) if abs(y - target) > band]
@@ -60,6 +72,15 @@ def leg(ts: Sequence[float], ys: Sequence[float], target: float, start: Optional
         settle = pts[outside[-1] + 1][0]
     else:
         settle = None
+    stalled = None
+    if settle is None and len(tail_pts) >= 3:   # flat at its end outside the band: it stalled short, never got there
+        n_t = len(tail_pts)
+        mt = sum(t for t, _ in tail_pts) / n_t
+        stt = sum((t - mt) ** 2 for t, _ in tail_pts)
+        slope = sum((t - mt) * (y - mean_tail) for t, y in tail_pts) / stt if stt else 0.0
+        moving = sign * slope * (tail_pts[-1][0] - tail_pts[0][0]) > max(3.0 * sd, 0.05 * abs(target - mean_tail))
+        if not moving and abs(mean_tail - target) > band:
+            stalled, tau = mean_tail, None
     rms = drift = offset = None
     if settle is not None:
         calm = [(t, y) for t, y in pts if t >= settle]
@@ -72,7 +93,7 @@ def leg(ts: Sequence[float], ys: Sequence[float], target: float, start: Optional
             drift = sum((t - mt) * (y - my) for t, y in calm) / stt * 60.0 if stt else 0.0   # per minute
             offset = my - target
     return dict(out, start=y0, step=step, tau=tau, overshoot=over, overshoot_pct=100.0 * over / abs(step)
-                if step else None, band=band, settle=settle, rms=rms, drift=drift, offset=offset)
+                if step else None, band=band, settle=settle, rms=rms, drift=drift, offset=offset, stalled=stalled)
 
 
 def legs_of(rows: Sequence[Dict[str, Any]], meta: Dict[str, Any], read: str,
@@ -124,7 +145,8 @@ def results(legs: Sequence[Dict[str, Any]], unit: str) -> List[Dict[str, Any]]:
                 out.append({"name": name + to, "value": _si(v, u), "num": float(v), "err": None, "unit": u})
         res("tau", g.get("tau"), "s")
         res("settle into ±%s" % _si(g.get("band"), unit), g.get("settle"), "s")
-        res("overshoot", g.get("overshoot"), unit)
+        if g.get("stalled") is None:
+            res("overshoot", g.get("overshoot"), unit)
         res("rms settled", g.get("rms"), unit)
         res("drift settled", g.get("drift"), unit + "/min")
     return out
@@ -135,12 +157,18 @@ def sentence(legs: Sequence[Dict[str, Any]], key: str, unit: str) -> str:
     rms 1.2 mK and drift 0.1 mK/min once settled'."""
     parts = []
     for g in legs:
+        if _num(g.get("stalled")):   # a step it never made: no tau, no settling
+            parts.append("to %s: stalled at %s, never inside ±%s, so no tau" % (
+                _si(g["target"], unit), _si(g["stalled"], unit), _si(g.get("band"), unit)))
+            continue
         settle = ("settles into ±%s after %s" % (_si(g["band"], unit), _si(g["settle"], "s"))
                   if g.get("settle") is not None else "not inside ±%s by the leg's end" % _si(g.get("band"), unit))
         calm = ", rms %s and drift %s once settled" % (_si(g["rms"], unit), _si(g["drift"], unit + "/min")) \
             if g.get("rms") is not None else ""
-        parts.append("to %s: tau %s, %s, overshoot %s%s" % (_si(g["target"], unit), _si(g.get("tau"), "s"), settle,
-                                                            _si(g.get("overshoot"), unit), calm))
+        over = ("overshoot %s" % _si(g["overshoot"], unit) if _num(g.get("overshoot")) and g["overshoot"] > 0
+                else "no overshoot beyond the noise")
+        parts.append("to %s: tau %s, %s, %s%s" % (_si(g["target"], unit), _si(g.get("tau"), "s"), settle, over,
+                                                  calm))
     return "Step response of %s: %s." % (key, "; ".join(parts)) if parts else ""
 
 
@@ -187,7 +215,7 @@ def report_charts(rows: Sequence[Dict[str, Any]], analysis: Dict[str, Any], char
         sx += [float(g["began_t"]) - t0, end - t0, None]
         sy += [float(g["target"]), float(g["target"]), None]
     chart = Chart(key, "t", "s", unit, [Series(key, [t - t0 for t, _ in pts], [y for _, y in pts]),
-                                        Series("set point", sx, sy, fit=True)],
+                                        Series("set point", sx, sy, fit=True, guide=True)],
                   "The set point dashed; tau, settling, overshoot, rms and drift per leg in the table.",
                   s.get("summary", ""), reading=key)
     return [clocked(chart)] + [c for c in charts if not (c.reading == key and c.x_key == "t")]
@@ -223,7 +251,8 @@ def measured_tau(runs_dir: Path, setting: str, near: Optional[float] = None) -> 
         for s in (rec.analysis or {}).get("series") or []:
             if s.get("kind") != "step response":
                 continue
-            taus = [(g.get("target"), g["tau"]) for g in s.get("legs") or [] if _num(g.get("tau"))]
+            taus = [(g.get("target"), g["tau"]) for g in s.get("legs") or [] if _num(g.get("tau"))
+                    and g.get("stalled") is None and g.get("settle") is not None]   # only steps it made
             if not taus:
                 continue
             if near is not None:
