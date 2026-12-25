@@ -172,9 +172,38 @@ class _Reader(ast.NodeVisitor):
         if isinstance(node.ctx, ast.Load) and node.id in self.functions and node.id not in self.refs:
             self.refs.append(node.id)
 
+    def _series(self, node: ast.AST) -> List[float]:
+        """A loop's values, read ahead: those values.series reads, and a list comprehension over them ([VMAX * i / 4
+        for i in range(5)]); [] when they are worked out as it runs."""
+        node = self._through(node)
+        if isinstance(node, ast.ListComp) and len(node.generators) == 1 and not node.generators[0].ifs and \
+                isinstance(node.generators[0].target, ast.Name):
+            var = node.generators[0].target.id
+            names = {n.id for n in ast.walk(node.elt) if isinstance(n, ast.Name)} - {var}
+            xs = self.values.series(node.generators[0].iter)[1]
+            if not xs or any(n in self.local and self._bound(n) is None for n in names):
+                return []
+            missing = object()
+            before = self.values.known.get(var, missing)
+            out: List[float] = []
+            try:
+                for x in xs:
+                    self.values.known[var] = x
+                    v = self.values.number(node.elt)
+                    if v is None:
+                        return []
+                    out.append(v)
+            finally:
+                if before is missing:
+                    self.values.known.pop(var, None)
+                else:
+                    self.values.known[var] = before
+            return out
+        return self.values.series(node)[1]
+
     def visit_For(self, node: ast.For) -> None:
         self.visit(node.iter)
-        _, vals = self.values.series(self._through(node.iter))
+        vals = self._series(node.iter)
         bound = {node.target.id: vals} if vals and isinstance(node.target, ast.Name) else {}
         self.loops.append(bound)
         for stmt in node.body:

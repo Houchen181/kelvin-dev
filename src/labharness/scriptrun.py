@@ -2508,11 +2508,10 @@ def _given_words(lab: Any, prep: Prepared, key: str) -> str:
     _, spec = lab.resolve(key)
     given = Allowed.of(spec, prep.declared[key])
     out = [v for v in prep.found.drives.get(key, []) if not given.covers(v)]
-    if out:
+    if out:   # each named; a sweep's many, by their span
         nums = sorted({v for v in out if _number(v)})
-        shown_ = [spec.show(v) for v in (nums or out)[:4]] + (["…"] if len(nums or out) > 4 else [])
-        return "as asked (drives); its code also sets %s, outside it: each asks again as it is sent" % (
-            ", ".join(shown_))
+        said = Allowed.of(spec, nums).show(spec) if len(nums) > 4 else ", ".join(spec.show(v) for v in nums or out)
+        return "as asked (drives); its code also sets %s, outside it: each asks again as it is sent" % said
     if key in prep.found.open:
         return "as asked (drives); what its code works out as it runs asks again beyond it"
     return "as asked (drives)"
