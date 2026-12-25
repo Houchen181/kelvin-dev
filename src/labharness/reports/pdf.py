@@ -1196,7 +1196,7 @@ def _run(flow: Flow, run: RunPart, number: int, detail: int, more: Sequence[int]
     # the conditions it held under its title, on every page that shows it (Prof. Adeyemi, round 4)
     sub = "  ·  ".join(b for b in (run.device, run.badge, run.when + (" (%s)" % run.duration if run.duration
                                                                       else ""), "%s points" % run.points,
-                                   "held " + res.conditions if res.conditions else "") if b)
+                                   res.conditions) if b)
     flow.h2("%d. %s%s" % (number, run.plan, ", " + apart if apart else ""), sub, keep=160)
     if run.reason and run.status != "done":   # what it shows is part of what was planned (its assessment says where)
         flow.callout("Stopped: preliminary.", [run.reason])
@@ -1292,7 +1292,7 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
     if len(report.runs) > 1 and detail != 4 or detail >= 5:
         # the conditions each held, where the runs' own sections (which state them) are left out
         rows = [[str(i), r.plan + (" (%s)" % apart[r.run_id] if r.run_id in apart else "") + (
-            "; held %s" % run_result(r).conditions if run_result(r).conditions and detail >= 5 else ""),
+            "; %s" % run_result(r).conditions if run_result(r).conditions and detail >= 5 else ""),
                  r.device or "-", r.when, r.points, _key_cell(r)] for i, r in enumerate(report.runs, 1)]
         if detail == DETAILS - 1 and len(rows) > 30:
             rows = rows[:30] + [["", "... and %d more runs" % (len(rows) - 30), "", "", "", ""]]
@@ -1302,8 +1302,8 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
         _across(flow, across(report.runs), detail)
     if detail == 4:   # the brief: the plots there is room for, each with its result and numbers
         flow.cards([card_for(r.charts[k], list(r.results), "", sub=", ".join(b for b in (
-            r.plan, apart.get(r.run_id), r.device, "held " + run_result(r).conditions if run_result(r).conditions
-            else "") if b)) for r, k in ((report.runs[i], k) for i, k in sorted(more))])
+            r.plan, apart.get(r.run_id), r.device, run_result(r).conditions) if b))
+            for r, k in ((report.runs[i], k) for i, k in sorted(more))])
         caveats = ["%s: %s" % (r.plan + (" (%s)" % apart[r.run_id] if r.run_id in apart else ""),
                                _clip_words(run_result(r).caveats[0], 140))
                    for r in report.runs if run_result(r).caveats]

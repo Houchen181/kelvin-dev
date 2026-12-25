@@ -1,5 +1,5 @@
 === scan.pdf
-SCAN REPORT MR_gate_map_#K General · # points · held T_sample # K, lockin.amplitude # mV · submitted by
+SCAN REPORT MR_gate_map_#K General · # points · T_sample free at # K, lockin.amplitude # mV · submitted by
 Kelvin's AI Virtual Lab <day>, <time> (# min) SIMULATED DATA # % magnetoresistance at smu.V = # V (# % at
 smu.V = -# V to # % at smu.V = # V, across its # rows), lockin.X Result lockin.X (smu.V = # V ) rises as
 magnet.B² from # µV at magnet.B = #: +#% at magnet.B = # T (quadratic fit, R² #). Across smu.V, its
@@ -21,29 +21,29 @@ approves every drive increase; auto mode was off) <time> Run plan MR_gate_map_#K
 (asked by Kelvin's AI) In the run's folder: run.h# (every point, trace and camera frame, every instrument
 setting at the start and the end, the plan and the fits in full (HDF#)).
 === scan.pptx, slide 1
-SCAN REPORT MR_gate_map_#K General · <day>, <time> (# min) · # points · held T_sample # K, lockin.amplitude #
-mV · submitted by Kelvin's AI # % magnetoresistance at smu.V = # V (# % at smu.V = -# V to # % at smu.V = # V,
-across its # rows), lockin.X lockin.X (smu.V = # V) rises as magnet.B² from # µV at magnet.B = #: +#% at
+SCAN REPORT MR_gate_map_#K General · <day>, <time> (# min) · # points · T_sample free at # K, lockin.amplitude
+# mV · submitted by Kelvin's AI # % magnetoresistance at smu.V = # V (# % at smu.V = -# V to # % at smu.V = #
+V, across its # rows), lockin.X lockin.X (smu.V = # V) rises as magnet.B² from # µV at magnet.B = #: +#% at
 magnet.B = # T (quadratic fit, R² #). Across smu.V, its magnetoresistance goes from # % (smu.V = -# V) to # %
 (smu.V = # V). From smu.V = -# V to # V, the lockin.X quadratic curvature rises by # ± # µV/T² (+#%) and
 minimum rises by # ± # µV (+#%). All # points recorded; no problems found. Virtual Lab (simulated instruments)
 In the run's folder: run.h# (every point, trace and camera frame, every instrument setting at the start and
 the end, the plan and the fits in full (HDF#)).
 === scan.pptx, slide 2
-MR_gate_map_#K lockin.X vs magnet.B Measured <day>, <time> (# min) · held T_sample # K, lockin.amplitude # mV
-Run <run>-MR_gate_map_#K · Virtual Lab (simulated instruments) # lockin.X (µV) smu.V = -# V smu.V = # V smu.V
-= # V fits #… -# -#… magnet.B (T) Result lockin.X (smu.V = # V) rises as magnet.B² from # µV at magnet.B = #:
-+#% at magnet.B = # T (quadratic fit, R² #). Across smu.V, its magnetoresistance goes from # % (smu.V = -# V)
-to # % (smu.V = # V). From smu.V = -# V to # V, the lockin.X quadratic curvature rises by # ± # µV/T² (…
+MR_gate_map_#K lockin.X vs magnet.B Measured <day>, <time> (# min) · T_sample free at # K, lockin.amplitude #
+mV Run <run>-MR_gate_map_#K · Virtual Lab (simulated instruments) # lockin.X (µV) smu.V = -# V smu.V = # V
+smu.V = # V fits #… -# -#… magnet.B (T) Result lockin.X (smu.V = # V) rises as magnet.B² from # µV at magnet.B
+= #: +#% at magnet.B = # T (quadratic fit, R² #). Across smu.V, its magnetoresistance goes from # % (smu.V =
+-# V) to # % (smu.V = # V). From smu.V = -# V to # V, the lockin.X quadratic curvature rises by # ± # µV/T² (…
 change at magnet.B = -# T minimum smu.V = -# V # % # ± # µV smu.V = # V # % # ± # µV smu.V = # V # % (magnet.B
 = # T) # ± # µV Dashed: quadratic fits to lockin.X.
 === scan.pptx, slide 3
-MR_gate_map_#K smu.I vs magnet.B Measured <day>, <time> (# min) · held T_sample # K, lockin.amplitude # mV Run
-<run>-MR_gate_map_#K · Virtual Lab (simulated instruments) # smu.I (pA) smu.V = -# V smu.V = # V smu.V = # V
--# -#… -# -#… magnet.B (T) Result drift in time mean smu.V = -# V # ± # fA/s -# ± # pA smu.V = # V # ± # fA/s
--# ± # fA smu.V = # V -# ± # fA/s # ± # pA
+MR_gate_map_#K smu.I vs magnet.B Measured <day>, <time> (# min) · T_sample free at # K, lockin.amplitude # mV
+Run <run>-MR_gate_map_#K · Virtual Lab (simulated instruments) # smu.I (pA) smu.V = -# V smu.V = # V smu.V = #
+V -# -#… -# -#… magnet.B (T) Result drift in time mean smu.V = -# V # ± # fA/s -# ± # pA smu.V = # V # ± #
+fA/s -# ± # fA smu.V = # V -# ± # fA/s # ± # pA
 === scan.pptx, slide 4
-MR_gate_map_#K magnet.B_actual vs magnet.B Measured <day>, <time> (# min) · held T_sample # K,
+MR_gate_map_#K magnet.B_actual vs magnet.B Measured <day>, <time> (# min) · T_sample free at # K,
 lockin.amplitude # mV Run <run>-MR_gate_map_#K · Virtual Lab (simulated instruments) # magnet.B_actual (T)
 smu.V = -# V smu.V = # V smu.V = # V -# -#… -# -#… magnet.B (T) Result magnet.B_actual is the read-back of
 magnet.B and follows it exactly (their differences are below a billionth of its range: rounding) largest

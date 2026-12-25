@@ -725,6 +725,8 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     else:   # a kind from a later Kelvin, with no words here: its name as words, never as a key
         text = str(kind or "event").replace("_", " ")
     by = e.get("by")
+    if kind == "trip":   # the lab's guard tripped, whoever's command it stopped: never "Kelvin's AI: ..." (Sam, W045)
+        return "%s the lab's guard: %s" % (t, text)
     return "%s %s%s" % (t, event_actor(e) + ": " if by and kind != "command" else "", text)
 
 
@@ -5503,6 +5505,8 @@ class LabRuntime:
             card["assessment"] = self.run_analysis(run_id, rec.analysis).get("assessment") or card["assessment"]
         if card.get("held"):   # its ramps' rates as their legs set them, a run kept before 0.3.63's too
             card["held"] = held_as_ran(self.lab, card["held"], plan_text)
+            from ..reports.conditions import card_held   # held only where it held, by the one rule (W026, W047)
+            card = card_held(card, d, rec, self.lab)
         g = lambda v: "%g" % v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)  # noqa: E731
         for a in card.get("swept") or []:   # there and back: 0 → 3 → 0 V, never "from 0 to 0" alone
             path = self._path(a, g)

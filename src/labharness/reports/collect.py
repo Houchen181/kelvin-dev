@@ -383,7 +383,12 @@ class Collector:
         part.results = res.shown(part.results + kept_tables)   # a ratio's raw parts without their caveats, as res's
         part.preliminary = res.preliminary
         part.flag = res.flag
-        part.state = self._state(start, plan)
+        from .conditions import fixed_state, of_record, predates_setup, stepped
+        # only what it held fixed tells it apart from other runs and is compared across them (conditions.condition)
+        stale = predates_setup(start, rec.snapshots.get("end") or {}, meta.get("setup") or plan.get("setup") or {})
+        part.state = fixed_state(self._state(start, plan), of_record(rec, self.lab), plan, self.lab, stale) \
+            if self.lab is not None and not meta.get("imported") else self._state(start, plan)
+        part.swept_keys = sorted(set(stepped(plan)))
         end = rec.snapshots.get("end") or {}
         part.conditions = self._conditions(start)
         part.away = self._away(start)
@@ -793,6 +798,9 @@ class Collector:
             spec = self._spec(str(key))
             if _numbers(v) and spec is not None and getattr(spec, "unit", ""):
                 out[str(key)] = (float(v), self._show(str(key), v, True), str(spec.unit), True, 0.0)
+            elif isinstance(v, str) and spec is not None and not re.search(
+                    r"range|output|shutter|enable|running|auto|^rf$|trigger", str(key).split(".")[-1]):
+                out[str(key)] = (v, v, "", True, 0.0)   # a protocol it set (cw, pulsed_odmr): runs differ by it (Erik)
         # a script's own settings as its queue item gave them (VMAX 2): what a person set it to differ by (Alex's
         # queue told two iv_quick.py runs apart by the compliance an earlier script had left: round 5)
         for key, v in (plan.get("params") or {}).items() if isinstance(plan.get("params"), dict) else ():

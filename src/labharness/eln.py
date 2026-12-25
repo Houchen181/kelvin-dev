@@ -97,9 +97,9 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
         out += ["", "%s# Where it came from" % h, ""] + ["- %s" % line.strip() for line in meta["came_from"]]
     if part.notes:   # how people judged it afterwards: flags, tags, comments (annotate)
         out += ["", "%s# Notes on the run" % h, ""] + ["- %s" % n for n in part.notes]
-    from .reports.result import run_result   # the conditions it held, as its reports and slides state them
+    from .reports.result import run_result   # its conditions, each held, free or drifted, as its reports state them
     held = run_result(part).held
-    did = [("Held", [", ".join(held)] if held else []), ("Set first", part.setup),
+    did = [("Conditions", [", ".join(held)] if held else []), ("Set first", part.setup),
            ("Swept (planned)" if part.reached else "Swept", part.sweep), ("Reached", part.reached),
            ("Measured", part.measured)]
     if any(v for _, v in did):

@@ -519,7 +519,9 @@ def test_every_slide_and_run_page_states_the_conditions_held_and_carries_the_cav
     run = ran(rt, MR8)
     gate = ran(rt, GOOD)
     res = R.of_run(rt._run_dir(run), rt.lab)
-    assert "smu.V 1.5 V" in res.held and any("setpoint 8 K" in h for h in res.held), res.held
+    # held at its read-back's mean where the heater held it there (0.3.64, records IV: never the set point alone)
+    assert "smu.V 1.5 V" in res.held and any(re.match(r"tc\.T_sample (held at (7\.9\d*|8(\.0+)?) K$|drifted )", h)
+                                             for h in res.held), res.held
     assert res.caveats and "had not settled" in res.caveats[0], res.caveats
     rt.write_scan_report(run, "both")
     outputs = {"scan.pdf": pdf_text(rt._run_dir(run) / "report.pdf"),
@@ -531,7 +533,7 @@ def test_every_slide_and_run_page_states_the_conditions_held_and_carries_the_cav
         outputs["pptx, %d slides" % pages] = "\n".join(pptx_slides(report_of(rt, rt.make_report(
             runs=[run, gate], title="GM", fmt="pptx", pages=pages), "pptx")))
     for name, text in outputs.items():
-        assert "smu.V 1.5 V" in flat(text) and "8 K" in flat(text), (name, text[:1500])
+        assert "smu.V 1.5 V" in flat(text) and re.search(r"T_sample (held at|drifted)", flat(text)), (name, text[:1500])
         assert re.search(r"[Cc]aveat|Issue", text) and "the read-back" in flat(text), (name, text[:3000])
 
 
@@ -543,7 +545,9 @@ def test_f134_f210_y021_q058_the_mr_slide_keeps_its_unsettled_temperature_and_st
     slides = pptx_slides(report_of(rt, rt.make_report(runs=[run], title="Group meeting", fmt="pptx", pages=3),
                                    "pptx"))
     mine = [s for s in slides if s.startswith("MR_AT_8K")]
-    assert mine and "held tc.setpoint 8 K, smu.V 1.5 V" in mine[0] and "Caveat: tc.T_sample" in mine[0], mine
+    # the temperature by the conditions rule (0.3.64, records IV): held at its mean, or drifted while it settled
+    assert mine and re.search(r"T_sample (held at [\d.]+ K|drifted [^,]+), smu\.V 1\.5 V", mine[0]) and \
+        "Caveat: tc.T_sample" in mine[0], mine
 
 
 def test_f326_a_deck_without_a_title_slide_opens_on_its_title(tmp_path):
@@ -565,7 +569,8 @@ def test_f297_q035_the_scan_report_states_the_sample_temperature_and_field_it_he
     held = " ".join(res.held)
     assert "K" in held and "magnet.B" in held and "smu.V 1.5 V" in held, res.held
     head = flat(pdf_text(rt._run_dir(run) / "report.pdf").split("\nResult\n", 1)[0])   # under its title
-    assert re.search(r"held T_sample [\d.]+ m?K, B_actual -?[\d.]+ m?T, smu\.V 1\.5 V", head), head
+    assert re.search(r"T_sample (held at|free at|free \(|drifted) [^,]+, B_actual (held at|free|drifted) [^,]+, "
+                     r"smu\.V 1\.5 V", head), head
 
 
 def test_w065_y008_an_under_resolved_lines_caveat_sits_beside_its_q_in_every_table(tmp_path):

@@ -483,7 +483,7 @@ def _run_slides(run: RunPart, footer: str, start: int, apart: str = "") -> List[
     kicker = "  ·  ".join(b for b in (run.plan, apart, run.device, run.badge) if b)
     # the conditions it held on every one of its slides (T, field, gate): a slide was known only by its plan's name
     sub = "  ·  ".join(b for b in (measured(run.when, run.duration), "%s points" % run.points,
-                                   "held " + res.conditions if res.conditions else "",
+                                   res.conditions,
                                    run.status if run.status != "done" else "") if b)
     src = "Run %s%s" % (run.run_id, "  ·  " + footer if footer else "")
     alert = "Stopped, preliminary: " + run.reason if run.reason and run.status != "done" else ""
