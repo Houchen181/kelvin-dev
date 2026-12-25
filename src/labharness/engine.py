@@ -2705,7 +2705,8 @@ class RunEngine:
         alarmed = set()
         end: Dict[str, Any] = {}
         sets_off: List[str] = []   # a step that sets something off or goes back past a trip: a person's, as alone
-        with gate.preapproved({}):   # each step as the sequence leaves the one before (an output puts its level back)
+        # each step as the sequence leaves the one before (an output puts its level back; its level then reaches)
+        with gate.preapproved({}), gate.as_left(end):
             for k, s in enumerate(away, 1):
                 inst, spec = self.lab.resolve(s.key)
                 target = spec.coerce(s.value)

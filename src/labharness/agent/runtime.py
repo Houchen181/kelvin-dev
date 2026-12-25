@@ -1347,7 +1347,7 @@ class LabRuntime:
         self.gate = SafetyGate(lab, approver, self._new_log(lab.clock), envelope, operator="agent")
         self.gate.excitation_words = self._excitation_words   # the chain on record, said on an excitation's card
         self.gate.unlock_said, self.gate.widen_said = self.unlock_said, self.widen_said   # who lifts them, named
-        self.gate.protect_said = self.protect_said
+        self.gate.protect_said, self.gate.role_now = self.protect_said, self.role
         self.session = hashlib.sha1(("%s %s" % (time.time(), id(self))).encode()).hexdigest()[:12]   # this run's
         self.engine = RunEngine(self.gate, self._store())
         self.engine.progress = self._on_progress
@@ -2588,7 +2588,11 @@ class LabRuntime:
                                      "operator role in Settings → Instruments → Lab roles)" % self.owner_said())
             except Exception:   # never a reason the look at the lab fails
                 pass
+            said = self.gate.envelope_said()   # what goes ahead with no card, and who set it (Adeyemi, Dr. Larsen)
+            if said:
+                lines.append(said)
             lines += self.monitor.lines()   # alarms on, and those that cleared before anyone said Got it
+            lines += self.gate.checks_pending()   # a trip stays in view until Device checked (Sam)
             stop = (self.incident or {}).get("kind") == "stop"
             after = "AFTER THE STOP" if stop else "AFTER KELVIN RESTARTED"
             at = _when((self.incident or {}).get("at"))
@@ -8682,7 +8686,9 @@ class LabRuntime:
                 why.append(opened)
         if why:
             return [], "; ".join(why)
-        shown = "; ".join("%s %s" % (k, a.show(self._spec(k))) for k, a in given.items()) or "no drive away from safe"
+        # what it may raise with no card is said, not "no drive away from safe" (Alex, W061)
+        shown = "; ".join("%s %s" % (k, a.show(self._spec(k))) for k, a in given.items()) or \
+            self.gate.envelope_said(sorted(drives | set(prep.found.named))) or "no drive away from safe"
         return ["approved for this queue run by %s: %s sha256 %s, %s" % (
             approved.get("by") or "a person", prep.name, str(now.get(""))[:8], shown)], ""
 
@@ -10462,7 +10468,7 @@ class LabRuntime:
         if kelvin is None or not amps:
             return ""
         kt_e = 8.617333262e-5 * kelvin[1]   # k_B T / e, in volts
-        ohms = None
+        ohms, age = None, 0.0
         try:   # the resistance the chain's reading gives: its voltage over gain, over the current, both as the reading
             # was last taken at the settings the instrument has now (read after its last change), never asked again.
             # Only a reading in volts, as the run's own resistance is worked out (chain.derived), and not a Hall
@@ -10481,7 +10487,12 @@ class LabRuntime:
                 got = inst.seen(param, 600.0) if d is not None else None
                 if got is None or got[1] < (getattr(inst, "changed_at", None) or 0.0):
                     continue
-                v = got[0]
+                v, age = got[0], time.time() - got[1]
+                if age > 5.0:   # "now" is read now: a lock-in value cached from the end of a -2 T sweep was quoted
+                    try:        # as now at 0 T (Tomás, W012); unreadable, it is said with its age
+                        v, age = self.lab.read(name, param), 0.0
+                    except Exception:
+                        pass
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v:
                     ohms = abs(v) * d[0]
                     break
@@ -10490,8 +10501,9 @@ class LabRuntime:
         head = "at %s %s now, kT/e is %s" % (kelvin[0], _si(kelvin[1], "K"), _si(kt_e, "V"))
         if ohms:
             volts = amps * ohms
-            return "%s: across the %s the chain's reading gives now, I·R is %s (%s kT/e) and I²R %s" % (
-                head, _si(ohms, "Ω"), _si(volts, "V"), "%.2g ×" % (volts / kt_e), _si(amps * amps * ohms, "W"))
+            return "%s: across the %s the chain's reading gives %s, I·R is %s (%s kT/e) and I²R %s" % (
+                head, _si(ohms, "Ω"), "now" if age <= 5.0 else "as read %.0f s ago" % age, _si(volts, "V"),
+                "%.2g ×" % (volts / kt_e), _si(amps * amps * ohms, "W"))
         return "%s: a sample above %s has more than that across it (I·R), which heats its electrons" % (
             head, _si(kt_e / amps, "Ω"))
 

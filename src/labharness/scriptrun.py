@@ -2666,6 +2666,7 @@ def approval(gate: SafetyGate, prep: Prepared, whole_path: bool = False
         lines.append("It opens %s" % ", ".join("%s (%s)" % (n, a) for n, a in opened.items()))
     if found.named:
         lines.append("It uses %s through kelvin.lab" % ", ".join(n for n in found.instruments if n in found.named))
+        lines += [x for x in [gate.envelope_said(found.named)] if x]   # what it may raise with no card (Alex, F009)
     for key in found.actions:
         name, _, act = key.partition(".")
         lines.append("It does %s (%s), which drives the sample: this approval covers it"
@@ -4889,7 +4890,7 @@ def auto_cover(gate: Any, prep: Prepared, grants: Dict[str, Allowed], now: bool 
     # what reading it found, said as that: code put together to hide an import reads as nothing, and its fence then
     # refuses what it reaches (check_script said "nothing in it reaches past the gate" of a script whose rehearsal's
     # fence refused four things: Alex, W046)
-    return True, (why or ["it sets no drive away from safe"]) + [
+    return True, (why or [gate.envelope_said(found.named) or "it sets no drive away from safe"]) + [
         "it is Kelvin's own, as it saved it, and runs fenced: Kelvin's read of it found nothing that reaches past the "
         "gate, and its fence ends the run at anything that does"]
 
