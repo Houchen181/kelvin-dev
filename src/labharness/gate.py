@@ -765,14 +765,16 @@ SETTINGS_SET = "Settings it sets: "   # a plan card's line of the settings its s
 FAR_ABOVE = 100.0   # a source's current limit this many times its guard is said on a card: the source holds nothing
 
 
-def settled(tol: float, target: float, recent: Sequence[Tuple[float, float]]) -> Optional[str]:
+def settled(tol: float, target: float, recent: Sequence[Tuple[float, float]],
+            window: float = ARRIVE_WINDOW_S) -> Optional[str]:
     """The one rule for when a set point the instrument ramps to by itself is there (gate._wait, and so set_value, a
     plan's setup and a queue's step): its reading within a quarter of its card's tolerance, or within the tolerance and
-    no longer getting closer (over the last ARRIVE_WINDOW_S it came closer by less than a tenth of the tolerance: a
-    steady offset, or noise). A cryostat on its way in was called there at 1.951 K for 2 K, the edge of its 50 mK, still
-    recovering, and the run after it read the transient (Tomás, W009). A magnet's field lands on its set point: there at
-    once. recent: (lab time, reading), oldest first, the last the newest. In words how it is there ("within a quarter
-    of its tolerance"), or None while it isn't."""
+    no longer getting closer: over the last `window` (at least ARRIVE_WINDOW_S, and four polls: arrive_window) the
+    line through its distance from the target falls by less than its noise explains (twice its slope's error), or by
+    under a hundredth of the tolerance. A steady offset or noise is there; a slow approach still closing is not. A
+    cryostat on its way in was called there at 1.951 K for 2 K, the edge of its 50 mK, still recovering (Tomás,
+    W009); a PPMS settling 30 mK off with 5 s polls was never there and timed out (review of w64/runs). recent: (lab
+    time, reading), oldest first. In words how it is there ("within a quarter of its tolerance"), or None."""
     if not recent or not _number(recent[-1][1]):
         return None
     now, last = recent[-1]
@@ -781,14 +783,30 @@ def settled(tol: float, target: float, recent: Sequence[Tuple[float, float]]) ->
         return None
     if d <= tol / 4:
         return "within a quarter of its %s tolerance"
-    if now - recent[0][0] < ARRIVE_WINDOW_S - 1e-9:
+    if now - recent[0][0] < window - 1e-9:
         return None   # not watched long enough to tell it has stopped getting closer
-    window = [abs(v - target) for t, v in recent if now - t <= ARRIVE_WINDOW_S and _number(v)]
-    half = len(window) // 2
-    if half < 2:
+    pts = [(t, abs(v - target)) for t, v in recent if now - t <= window + 1e-9 and _number(v)]
+    if len(pts) < 4:
         return None
-    early, late = sum(window[:half]) / half, sum(window[-half:]) / half
-    return "within its %s tolerance and no longer getting closer" if early - late < tol / 10 else None
+    n = len(pts)
+    tm, dm = sum(t for t, _ in pts) / n, sum(e for _, e in pts) / n
+    sxx = sum((t - tm) ** 2 for t, _ in pts)
+    if sxx <= 0:
+        return None
+    slope = sum((t - tm) * (e - dm) for t, e in pts) / sxx   # its distance's change per second (< 0: closing)
+    resid = sum((e - dm - slope * (t - tm)) ** 2 for t, e in pts) / max(n - 2, 1)
+    err = math.sqrt(resid / sxx)
+    closing = -slope
+    if closing > 2 * err and closing * window > tol / 100:
+        return None   # still getting closer, beyond its noise
+    return "within its %s tolerance and no longer getting closer"
+
+
+def arrive_window(poll: float) -> float:
+    """How far back settled() looks: ARRIVE_WINDOW_S, or four polls where they are slower (a 5 s poll)."""
+    return max(ARRIVE_WINDOW_S, 4 * poll)
+
+
 # a guard's reading this close to the source's current limit, where that limit is this close to the guard's (and no
 # higher), is held there by the source (in compliance): it trips the guard, which could never see past it (_clip_limit)
 CLIPPED = 0.99
@@ -3641,7 +3659,11 @@ class SafetyGate:
             elif moving:
                 notes.append("moving")
             if spec.ramp == "instrument" and spec.readback:
-                if wait:
+                if wait and not away and _unreachable(spec) and _number(target) and target <= 0:
+                    # toward 0 K, which no cryostat reaches: never waited for (a run with all its points hung ten
+                    # minutes on its after:'s 0 K, then was called aborted with a stall alarm: Ngozi F018, W056)
+                    notes.append("not waited for: no cryostat reaches %s" % spec.show(target))
+                elif wait:
                     stop = self._wait(inst, spec, current, target, watch=away, gen=gen, arrived=moving, since=since,
                                       said=notes)
                     if stop is not None:
@@ -3779,6 +3801,7 @@ class SafetyGate:
         eta = self._eta(inst, spec, current, target)
         timeout = ARRIVED_SETTLE if arrived else 1.5 * eta + 60 if eta else spec.timeout
         poll = max(0.1, min(5.0, (eta or 10.0) / 50))
+        window = arrive_window(poll)
         t0 = clock.now()
         way = None if arrived else Approach(target, spec.tol, t0, rate_per_s(inst, spec), WAIT_STALL_S)
         last = None   # the reading's latest value
@@ -3817,10 +3840,10 @@ class SafetyGate:
                 return unread(e)
             last = val
             recent.append((clock.now(), val))
-            while len(recent) > 2 and recent[-1][0] - recent[1][0] >= ARRIVE_WINDOW_S:
+            while len(recent) > 2 and recent[-1][0] - recent[1][0] >= window:
                 recent.popleft()
             how = (("within its %s tolerance" if abs(val - target) <= spec.tol else None) if arrived
-                   else settled(spec.tol, target, list(recent)))
+                   else settled(spec.tol, target, list(recent), window))
             if how:   # a stage whose status says it is there only settles within its tolerance (ARRIVED_SETTLE)
                 if said is not None and spec.ramp == "instrument" and spec.show_reading(val) != spec.show(target):
                     said.append("%s.%s reads %s, %s" % (inst.name, spec.readback, spec.show_reading(val),
