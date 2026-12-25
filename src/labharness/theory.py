@@ -15,18 +15,20 @@ THEORY = "theory: computed, not measured"
 def chi2(x: Sequence[float], y: Sequence[float], tx: Sequence[float], ty: Sequence[float],
          sigma: Optional[Sequence[float]] = None) -> Dict[str, Any]:
     """The data (x, y, sigma) against the theory (tx, ty) interpolated onto the data's x (linear; only inside the
-    theory's range): {n, left_out, residuals, rms, chi2, chi2_n, worst_x, worst}. No free parameters: chi2_n is chi^2
-    over the points compared. chi2 None without sigma."""
+    theory's range): {n, outside, unread, no_sigma, left_out, residuals, rms, chi2, chi2_n, worst_x, worst}; the points
+    left out counted by why (outside the theory's x range, no number, a sigma not above 0). No free parameters: chi2_n
+    is chi^2 over the points compared. chi2 None without sigma."""
     import numpy as np
     order = np.argsort(np.asarray(tx, dtype=float))
     txa, tya = np.asarray(tx, dtype=float)[order], np.asarray(ty, dtype=float)[order]
     xa, ya = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
     sa = np.asarray(sigma, dtype=float) if sigma is not None else None
-    ok = np.isfinite(xa) & np.isfinite(ya) & (xa >= txa[0]) & (xa <= txa[-1])
-    if sa is not None:
-        ok &= np.isfinite(sa) & (sa > 0)
+    read = np.isfinite(xa) & np.isfinite(ya)
+    inside = read & (xa >= txa[0]) & (xa <= txa[-1])
+    ok = inside & (np.isfinite(sa) & (sa > 0) if sa is not None else True)
     n = int(ok.sum())
-    out: Dict[str, Any] = {"n": n, "left_out": int(xa.size - n), "x": xa[ok].tolist()}
+    out: Dict[str, Any] = {"n": n, "left_out": int(xa.size - n), "x": xa[ok].tolist(), "unread": int((~read).sum()),
+                           "outside": int((read & ~inside).sum()), "no_sigma": int((inside & ~ok).sum())}
     if n == 0:
         return dict(out, residuals=[], rms=None, chi2=None, chi2_n=None, worst_x=None, worst=None)
     r = ya[ok] - np.interp(xa[ok], txa, tya)
@@ -61,8 +63,9 @@ def import_file(rt: Any, paths: Any, name: str = "", x: str = "") -> Dict[str, A
     table.fits = False   # computed: never fitted nor assessed as if measured
     source = Path(files[0]).name
     meta = {"kind": "theory", "computed": {"by": "theory", "source": source, "code": [], "from_runs": []}}
+    made = rt._made_by_python(files)   # run_python's own table: its code, its runs, simulated where they were
     done = rt._do("importing data", lambda: rt._imported(table, files, name or Path(files[0]).stem,
-                                                        rt.gate.operator, meta=meta, sources=sources))
+                                                        rt.gate.operator, meta=meta, sources=sources, made=made))
     if isinstance(done, str):   # the lab's lock or an error, in words
         raise ValueError(done)
     lines = [ln for ln in done["text"].splitlines() if not ln.startswith("fits: none made by themselves")]
@@ -82,23 +85,101 @@ def _in(q: Any, unit: str) -> List[float]:
     return [float(v) * scale + offset for v in q.values]
 
 
+def is_theory(meta: Any) -> bool:
+    """Whether a run's record is a theory curve's (import_file's)."""
+    return isinstance(meta, dict) and meta.get("kind") == "theory"
+
+
+def on_card(card: Dict[str, Any], meta: Any) -> Dict[str, Any]:
+    """A run's card (describe_run, the catalog) as a theory's says it: 'theory: computed, not measured' after its
+    status, and its values under computed:, never measured:. Any other run's card as it was."""
+    if not is_theory(meta) or not isinstance(card, dict):
+        return card
+    out: Dict[str, Any] = {}
+    for k, v in card.items():
+        out["computed" if k == "measured" else k] = v
+        if k == "status":
+            out["theory"] = "computed, not measured"
+    out.setdefault("theory", "computed, not measured")
+    return out
+
+
+def named_theory(paths: Any) -> bool:
+    """Whether a file given to import_data says it is theory by its name (theory_cnp.dat, cnp-theoretical.csv): one
+    file, the word theory or theoretical in its name."""
+    import re
+    files = [p for p in (paths if isinstance(paths, (list, tuple)) else str(paths or "").split(";")) if str(p).strip()]
+    return len(files) == 1 and bool(re.search(r"(?<![a-z])theor(y|etical)(?![a-z])",
+                                              Path(str(files[0]).strip().strip('"')).stem.lower()))
+
+
+def _sigma(src: Any, sigma: Any, yq: Any) -> Optional[List[float]]:
+    """The data's sigma in the data's y unit: one number above 0, or a column (or expression) whose unit converts to
+    y's. ValueError otherwise."""
+    from . import units
+    if sigma in (None, ""):
+        return None
+    n = len(list(yq.values))
+    try:
+        one = float(sigma)
+    except (TypeError, ValueError):
+        one = None
+    if one is not None:
+        if not one > 0:
+            raise ValueError("sigma must be above 0 (it was %s)" % sigma)
+        return [one] * n
+    sq = src.quantity(str(sigma))
+    if sq is None:
+        raise ValueError("sigma %r is no column or expression of the run" % sigma)
+    scale = 1.0
+    if sq.unit and yq.unit and not units.same(sq.unit, yq.unit):
+        try:
+            scale, offset = units.converter(sq.unit, yq.unit)
+        except units.UnitError:
+            raise ValueError("sigma %s is in %s and the data's %s in %s: a sigma is in the data's unit" % (
+                sigma, sq.unit, "y", yq.unit))
+        if offset:
+            raise ValueError("sigma in %s can't be put in %s by a factor" % (sq.unit, yq.unit))
+    return [float(v) * scale for v in sq.values]
+
+
+def figure(x: Sequence[float], y: Sequence[float], sigma: Optional[Sequence[float]], tx: Sequence[float],
+           ty: Sequence[float], res: Dict[str, Any], x_label: str, x_unit: str, y_label: str, y_unit: str,
+           title: str) -> bytes:
+    """The data over the theory, both in the data's units, with the residuals (data - theory) under them, as PNG."""
+    from . import plotting
+    from .reports.chart import FIT, PALETTE
+    import numpy as np
+    xa, ya = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    keep = np.isfinite(xa) & np.isfinite(ya)
+    err = np.asarray(sigma, dtype=float)[keep] if sigma is not None else None
+    data = plotting.Curve(xa[keep], ya[keep], "data", PALETTE[0], "points", yerr=err)
+    order = np.argsort(np.asarray(tx, dtype=float))
+    model = plotting.Curve(np.asarray(tx, dtype=float)[order], np.asarray(ty, dtype=float)[order], "theory", FIT,
+                           "line")
+    top = plotting.Panel([data, model], x_label, x_unit, y_label, y_unit, weight=2.6,
+                         x_range=(float(np.nanmin(xa[keep])), float(np.nanmax(xa[keep]))) if keep.any() else None)
+    bottom = plotting.Panel([plotting.Curve(np.asarray(res["x"]), np.asarray(res["residuals"]), "", PALETTE[1],
+                                            "points")], x_label, x_unit, "data - theory", y_unit, weight=1.0,
+                            zero_line=True, x_range=top.x_range)
+    return plotting.to_png(plotting.Figure([top, bottom], title))
+
+
 def compare(rt: Any, run_id: str, theory: str, x: str = "", y: str = "", sigma: Any = None, theory_x: str = "",
             theory_y: str = "", name: str = "") -> Tuple[Optional[bytes], str]:
-    """The compare_theory tool: data (run_id's x, y and sigma: a column, an expression or one number) against a
-    theory (a file of two columns, kept as a theory run first, or a run already kept), on the data's x. Returns (the
-    overlay and residuals as PNG, the words)."""
+    """The compare_theory tool: data (run_id's x, y and sigma: a column or expression in y's unit, or one number)
+    against a theory (a file of two columns, kept as a theory run first, or a run already kept), on the data's x.
+    Returns (the overlay with the residuals under it as PNG, saved with the figures; the words)."""
     from . import datatools
     src = datatools.Source(rt, run_id)
     xq = src.quantity(x) if x else None
     if xq is None:
         raise datatools.ToolError("give x and y: the data's columns (smu.V, R_xx)")
     yq = src.quantity(y)
-    sig: Optional[List[float]] = None
-    if sigma not in (None, ""):
-        try:
-            sig = [float(sigma)] * len(list(yq.values))
-        except (TypeError, ValueError):
-            sig = [float(v) for v in src.quantity(str(sigma)).values]
+    try:
+        sig = _sigma(src, sigma, yq)
+    except ValueError as e:
+        raise datatools.ToolError(str(e))
     path = Path(str(theory).strip().strip('"'))
     kept = ""
     if path.suffix and (path.is_file() or path.is_absolute()):   # a file: kept as theory first (import_file)
@@ -116,29 +197,36 @@ def compare(rt: Any, run_id: str, theory: str, x: str = "", y: str = "", sigma: 
     tsrc = datatools.Source(rt, tid)
     txq, tyq = tsrc.quantity(tx_name), tsrc.quantity(ty_name)
     tx, ty = _in(txq, xq.unit or ""), _in(tyq, yq.unit or "")
-    res = chi2([float(v) for v in xq.values], [float(v) for v in yq.values], tx, ty, sig)
+    xs, ys = [float(v) for v in xq.values], [float(v) for v in yq.values]
+    res = chi2(xs, ys, tx, ty, sig)
     from .cards import si
-    yu = yq.unit or ""
+    yu, xu = yq.unit or "", xq.unit or ""
     lines = ([kept] if kept else []) + [
         "%s against theory %s on the data's %s (the theory interpolated there; no free parameters):" % (
             src.run_id, tid, x)]
+    left = [w for w in ("%d outside the theory's %s range (%s to %s)" % (res["outside"], x, si(min(tx), xu),
+                                                                         si(max(tx), xu)) if res["outside"] else "",
+                        "%d with no number" % res["unread"] if res["unread"] else "",
+                        "%d whose sigma is not above 0" % res["no_sigma"] if res["no_sigma"] else "") if w]
     if not res["n"]:
-        lines.append("no data point lies inside the theory's %s range" % x)
+        lines.append("no point compared: %s" % "; ".join(left or ["the run has no points"]))
         return None, "\n".join(lines)
-    lines.append("  %d points compared%s" % (res["n"], "; %d outside the theory's range left out" % res["left_out"]
-                                              if res["left_out"] else ""))
+    lines.append("  %d points compared%s" % (res["n"], "; left out: %s" % "; ".join(left) if left else ""))
     if res["chi2"] is not None:
         lines.append("  chi² = %.4g over %d points (chi²/N = %.4g)" % (res["chi2"], res["n"], res["chi2_n"]))
     else:
         lines.append("  chi²: give sigma (a column or one number) to weigh the residuals")
     lines.append("  residual rms %s; largest %s at %s = %s" % (si(res["rms"], yu), si(res["worst"], yu), x,
-                                                              si(res["worst_x"], xq.unit or "")))
+                                                              si(res["worst_x"], xu)))
     png = None
     try:
-        both = {"unit": yu} if yu else {}
-        png, _ = datatools.plot_runs(rt, curves=[dict(both, run=src.run_id, x=x, y=y, label="data", style="points"),
-                                                 dict(both, run=tid, x=tx_name, y=ty_name, label="theory",
-                                                      style="line")], title="%s: data and theory" % y)
+        png = figure(xs, ys, sig, tx, ty, res, x, xu, y, yu, "%s: data and theory %s" % (y, tid))
+        folder = Path(rt.data_dir) / "figures"
+        folder.mkdir(parents=True, exist_ok=True)
+        from datetime import datetime
+        saved = folder / ("%s-compare_theory-%s.png" % (datetime.now().strftime("%Y%m%d-%H%M%S"), tid))
+        saved.write_bytes(png)
+        lines.append("  the figure (data over theory, residuals under): %s" % saved)
     except Exception:   # the numbers stand without the figure
-        png = None
+        pass
     return png, "\n".join(lines)

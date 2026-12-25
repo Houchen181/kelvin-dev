@@ -102,6 +102,8 @@ def when_measured(meta: Dict[str, Any], x: str = "") -> str:
 def when_said(meta: Dict[str, Any], x: str = "") -> str:
     """when_measured as records say it ("Dec 17 2026, 14:02-14:40"); an import whose file says no date, "not known
     (imported Dec 24 2026, 02:56)"."""
+    if meta.get("kind") == "theory":   # a theory curve (theory.py): computed, never measured, whenever imported
+        return "computed (theory), not measured"
     dated = when_measured(meta, x)
     if dated:
         return _when(dated, None if meta.get("imported") else meta.get("finished"))

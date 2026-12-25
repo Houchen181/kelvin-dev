@@ -1604,9 +1604,9 @@ def build_server(rt: LabRuntime) -> MCPServer:
         point, and one CSV per trace; bom: false leaves out the UTF-8 mark Excel needs for µ and Ω, for readers that
         trip on it), xlsx (Excel: the points, each trace and the run on sheets), npz (NumPy: every column, trace and
         camera frame as arrays) or touchstone (.s1p/.s2p for scikit-rf and resonator fitters: each S-parameter trace
-        with its phase, a file per point; parameters not measured written 0 and said) or netcdf (a 2-D sweep on its
-        grid as map.nc, or map_<reading>.csv with map.json where NetCDF can't be written; its settings after setup
-        kept with it). They go in the run's folder;
+        with its phase, a file per point; parameters not measured written 0 and said), netcdf (a 2-D sweep on its
+        grid as map.nc) or grid (map_<reading>.csv with map.json); a map keeps its settings after setup. They go in
+        the run's folder;
         the person can also download them from the run's tab in the Runs pane. Say where they went; never copy data
         out through the chat."""
         try:
@@ -1713,13 +1713,16 @@ def build_server(rt: LabRuntime) -> MCPServer:
         dates say it was measured are kept, with a copy of it beside the run (keep_copy: false for none); a file
         imported before is said, with its run. Only numbers are read. Data files a person attaches in the chat are
         imported as they attach them. kind: theory keeps a computed curve as theory, never measured nor analysed
-        (compare_theory compares it with data)."""
-        if kind.strip().lower() == "theory":   # theory.py
-            from .. import theory as th
+        (compare_theory compares it with data), as is one file whose name says theory unless kind is data."""
+        from .. import theory as th
+        if kind.strip().lower() == "theory" or (not kind.strip() and th.named_theory(paths)):   # its name says theory
+            if kind.strip().lower() != "theory":   # (kind data: imported as measured)
+                kind = "named"
             try:
-                return th.import_file(rt, paths, name, x)["text"]
+                said = th.import_file(rt, paths, name, x)["text"]
             except ValueError as e:
                 return "not imported: %s" % e
+            return said + ("\n(its name says theory; kind: data imports it as measured)" if kind == "named" else "")
         return rt.import_data(paths, name, x, rename, analysis, pair_on, keep_copy, date_order)
 
     @server.tool(annotations=ACT, structured_output=False)
