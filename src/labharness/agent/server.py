@@ -1615,6 +1615,34 @@ def build_server(rt: LabRuntime) -> MCPServer:
             return "not exported: %s" % e
 
     @server.tool(annotations=ACT, structured_output=False)
+    def step_response(run_id: str = "last", band: Optional[float] = None) -> str:
+        """A run that stepped a set point (a temperature controller's ramp legs), leg by leg: tau (time to 63 % of
+        the step), when it settles into a band (band: ± in the read-back's unit; else stated), overshoot, and the
+        rms and drift once settled. Runs that step a set point get this in their assessment and report already."""
+        from .. import stepresponse
+        try:
+            legs, key, unit = stepresponse.of_run(rt._run_dir(datatools.run_id_of(rt, run_id)), band)
+        except KeyError as e:
+            return "no step response: %s" % (e.args[0] if e.args else e)
+        if not legs:
+            return "no step response: the run stepped no set point it read back"
+        return stepresponse.sentence(legs, key, unit)
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def compare_theory(run_id: str, theory: str, x: str, y: str, sigma: Optional[str] = None,
+                       theory_x: str = "", theory_y: str = "", name: str = "") -> List[Any]:
+        """Data against a theory curve in one call: theory is a file of two columns (x, value), kept as a theory
+        run (computed, not measured; never analysed as data), or a run already kept (then theory_x, theory_y name its
+        columns). The theory is interpolated onto the data's x; returns the overlay, the residuals' rms and chi²
+        with sigma (the data's: a column or one number)."""
+        from .. import theory as th
+        try:
+            png, text = th.compare(rt, run_id, theory, x, y, sigma, theory_x, theory_y, name)
+        except (datatools.ToolError, ValueError, KeyError) as e:
+            return ["not compared: %s" % (e.args[0] if e.args else e)]
+        return [Image(data=png, format="png"), text] if png else [text]
+
+    @server.tool(annotations=ACT, structured_output=False)
     @cancellable
     def run_python(code: str, runs: Optional[List[str]] = None, timeout_s: float = 60) -> List[Any]:
         """Run Python on runs' data when compute, fit_run and plot_runs can't do it. It runs in a process of its own
