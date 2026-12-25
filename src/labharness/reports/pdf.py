@@ -1302,7 +1302,8 @@ def _layout(report: Report, detail: int, pages: int, more: Sequence[Tuple[int, i
         _across(flow, across(report.runs), detail)
     if detail == 4:   # the brief: the plots there is room for, each with its result and numbers
         flow.cards([card_for(r.charts[k], list(r.results), "", sub=", ".join(b for b in (
-            r.plan, apart.get(r.run_id), r.device, run_result(r).conditions) if b)) for r, k in ((report.runs[i], k) for i, k in sorted(more))])
+            r.plan, apart.get(r.run_id), r.device, run_result(r).conditions) if b))
+            for r, k in ((report.runs[i], k) for i, k in sorted(more))])
         caveats = ["%s: %s" % (r.plan + (" (%s)" % apart[r.run_id] if r.run_id in apart else ""),
                                _clip_words(run_result(r).caveats[0], 140))
                    for r in report.runs if run_result(r).caveats]
