@@ -3623,6 +3623,12 @@ class LabRuntime:
         a script's, and each item of a queue dry-run whole, never found theirs (review of 0.3.64)."""
         out: Dict[str, Any] = {"approval_mode": {"mode": "auto", "on": self.gate.auto_said or None}
                                if self.gate.auto else {"mode": "ask"}}
+        try:   # the project envelope in effect: what it let go ahead with no card, who set it (Adeyemi, Sam, round 6)
+            env = self.gate.envelope_said()
+        except Exception:
+            env = ""
+        if env:
+            out["envelope"] = env
         dry = self._dry_runs.get(" ".join(text.split())) if text else None
         if dry is not None:
             out["dry_run"] = {"at": dry[0], "ok": not dry[1], "said": "; ".join(dry[1][:2]) or None}
