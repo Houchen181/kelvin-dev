@@ -10577,11 +10577,11 @@
     const me = NB.data.me, mine = e.signs.filter((s) => s.account === me);
     const status = { draft: ["Draft", "line"], signed: ["Signed", "ok"], witnessed: ["Witnessed", "ok"],
                      amended: ["Amended", "warn"], altered: ["Changed since it was kept", "bad"] }[e.status] || [e.status, "line"];
-    const by = e.ai ? "Kelvin" : (e.account || "a person");   // its model in the tooltip, as answers say Kelvin
+    // who wrote it, as the notebook tool and every record name it (notebook.written_by): "Kelvin's AI for Mei Chen"
+    const by = e.written_by || e.account || "a person";
     const signers = e.signs.filter((s) => s.version >= (e.amends || 0)).map((s) => (s.role === "witness" ? "witness " : "") + s.account);
     const meta = h("div", { class: "nb-meta" }, h("span", { class: "chip " + status[1] }, status[0]),
-      h("span", { title: e.ai ? "Drafted by Kelvin with " + e.ai.model : null },
-        by + " · " + nbWhen(e.at) + (e.version > 1 ? " · v" + e.version : "")),
+      h("span", null, by + " · " + nbWhen(e.at) + (e.version > 1 ? " · v" + e.version : "")),
       signers.length ? h("span", null, "✓ " + signers.join(", ")) : null);
     const check = e.check && e.check.checked ? (e.check.missing.length
       ? h("span", { class: "chip warn", title: "Not in the records it cites: " + e.check.missing.join(", ") },

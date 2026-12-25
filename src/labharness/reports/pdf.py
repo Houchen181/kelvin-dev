@@ -1238,6 +1238,7 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
         rows += [("Timing", run.timing[0])] + [("", line) for line in run.timing[1:]]
     # the person responsible; Kelvin's AI only as what submitted it (one row: a page's length stays as it was)
     rows.append(("Operator", run.operator + ("; submitted by %s" % run.submitted if getattr(run, "submitted", "")
+                                             else "; imported by %s" % run.importer if getattr(run, "importer", "")
                                              else "")))
     flow.kv(rows)
     if run.drawing and detail < 2:
@@ -1248,9 +1249,10 @@ def _record(flow: Flow, run: RunPart, number: int, detail: int) -> None:
         if others:
             mine.append(["%d other%s" % (others, "" if others == 1 else "s"), "in run.h5 (/conditions/start)"])
         flow.table(Table(["Instrument", "At the start (* = drive away from safe)"], mine), title=False)
-    if run.events:
+    approvals = run.approvals()   # its approval mode first, as every report lists them
+    if approvals:
         flow.label("Approvals and alarms")
-        flow.kv(run.events if detail < 2 else run.events[:6], 8.5, 64)
+        flow.kv(approvals if detail < 2 else approvals[:6], 8.5, 64)
     if run.plan_text and detail < 1:
         flow.label("Plan")
         flow.code(run.plan_text)

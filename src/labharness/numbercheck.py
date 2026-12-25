@@ -5,10 +5,14 @@ A number matches a record's value when it rounds to it as written ("1.5 K" match
 ("50 mV" matches 0.05 V), and in the same unit when the record says its own ("50 mV" never matches 50 V; a record's
 value without a unit matches any, in SI; as written only a number of an expression on named columns: "10 mm" matches a
 fit's "(stage_position_mm - 10) * 6.6713", never a count of 10 points). Both ends of a range ("1.5-9.9 kOhm", "2 mm-4
-mm", "from 3.998 to 4.002 GHz") and an uncertainty ("4.2 ± 0.1 K") are checked; a span ("over 4 MHz") against the
+mm", "from 3.998 to 4.002 GHz"), numbers listed with one unit ("0.5, 1 and 1.5 T", "0.5→2 T"), each in it, and an
+uncertainty ("4.2 ± 0.1 K") are checked; a span ("over 4 MHz") against the
 ends of a sweep the records hold. Units are read as units.py reads them, so Kelvin's own spellings pass ("1.008 TΩ",
 "cm^2/(V s)"); compound units are read whole ("59100 cm²/(V·s)" is
-5.91 m²/(V·s), never 59100 cm), a fit's "units" beside its "values" and "errors", and femto too ("513 fs"). A value
+5.91 m²/(V·s), never 59100 cm), a fit's "units" beside its "values" and "errors", and femto too ("513 fs"); Kelvin's own
+"(3.411 ± 0.048)e11 cm⁻²" is one value at its power of ten, in its unit. A number written without a unit matches only a
+record's value without one, and a run's settings and set points are held in their units (with_units): "exponent
+2.000" never passes on a 2 T field. A value
 matches by its rounding alone, with no floor: 0.004 ps once matched any 0 the records held (Kenji and Mei, 2026-12-22).
 A whole number's trailing zeros are its rounding after three figures (59100 is 591 hundreds) and in an uncertainty
 (± 900), and a value written with an uncertainty rounds where it does (1500 ± 300 K matches 1523 K), as reports write
@@ -39,17 +43,32 @@ _FACTOR = _SYM + _POW + "?"
 _UNIT_BODY = r"%s(?:[·⋅*]%s)*(?:/(?:\(%s(?:(?:[·⋅*]|\s+)%s)*\)|%s(?:[·⋅*]%s)*))?" % ((_FACTOR,) * 6)
 _UNIT = r"((?:%s)?)" % _UNIT_BODY
 _SUP = str.maketrans("⁻¹²³⁴⁰−", "-12340-")
+_SUPERS = str.maketrans("⁻¹²³⁴⁵⁶⁷⁸⁹⁰−", "-1234567890-")
 # an uncertainty after ±, +/- or the plain-keyboard +- (Lucas's "401300 +- 1700 counts/s" read 1700 as a value of its
 # own, not found: 2026-12-23)
 NUMBER = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")(?:\s*[×x]\s*10\^?([-+−]?\d+))?"
                     r"(?:\s*(±|\+/-|\+-)\s*(" + _NUM + r"))?\s*" + _UNIT)   # ASCII "+-" too (Lucas, Mei: round 4)
+# Kelvin's own way of writing a value far from 1 with its uncertainty: "(3.411 ± 0.048)e11 cm⁻²", "(1.57 ± 0.24)e5",
+# "(9.95 +- 0.38) × 10^-13 A/V": its power of ten and its unit after the bracket, read with both numbers. Mei's n0,
+# copied from fit_run's own line, read as 3.411 and ± 0.048 alone, not found (round 5, F034)
+_SUPER_POW = "⁻¹²³⁴⁵⁶⁷⁸⁹⁰"
+BRACKETED = re.compile(r"(?<![\w.:/\-\[])\(\s*([-+−]?" + _NUM + r")\s*(±|\+/-|\+-)\s*(" + _NUM + r")\s*\)"
+                       r"(?:[eE]([-+−]?\d+)|\s*[×x·]\s*10(?:\^\s*([-+−]?\d+)|([" + _SUPER_POW + r"]+)))?\s*" + _UNIT)
 # words a sentence goes on with after a number, never its unit: "5376.7 and 5564.9 from" (Priya, round 4)
 NOT_UNITS = {"and", "or", "from", "to", "at", "of", "on", "for", "with", "the", "an", "is", "was", "are", "were",
              "by", "vs", "than", "as", "when", "where", "which", "after", "before", "while", "but", "so"}
 # a range, its unit after its second end: the number after the hyphen was never looked at, and the first was checked
 # without its unit; in words too: "from 3.998 to 4.002 GHz" (Priya's "not found: 3.998 to")
-RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|\.\.|\s+to\s+)\s*([-+−]?" + _NUM + r")\s*" +
+# Kelvin's own cards write theirs "0 … 1 V" (the first end read alone, in no unit, matched any number written so)
+RANGE = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")\s*(?:-|–|—|…|\.\.|\s+to\s+)\s*([-+−]?" + _NUM + r")\s*" +
                    _UNIT)
+# numbers listed with one unit after the last, each in it: "0.5, 1 and 1.5 T", "between 0.5 and 2 T", and Kelvin's own
+# "0.5→2 T" (find_runs' swept line). Read one by one, the first were in no unit, and matched none of the run's set
+# points once a number in no unit matched only a value in none (review of 0.3.64); a comma only with a space after it
+# ("1,500 K" is one number)
+_LISTED_SEP = r"(?:\s*,\s+(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*→\s*)"
+LISTED = re.compile(r"(?<![\w.:/\-\[])([-+−]?" + _NUM + r")((?:" + _LISTED_SEP + r"[-+−]?" + _NUM + r")+)\s*" + _UNIT)
+_LISTED_ONE = re.compile(_LISTED_SEP + r"([-+−]?" + _NUM + r")")
 # a span: "over 4 MHz", "across 2 V", "a span of 4 MHz": the difference of a sweep's ends, not either end
 SPAN_WORDS = re.compile(r"\b(?:over|across|spanning|span of|width of|range of)\s+(" + _NUM + r")\s*" + _UNIT, re.I)
 _ENDS = (("from", "to"), ("start", "stop"), ("lo", "hi"), ("min", "max"), ("first", "last"), ("low", "high"))
@@ -67,7 +86,15 @@ SKIP = re.compile(r"\[[^\]]*\]|\b\d{8}-\d{6}[\w.-]*|\b\d{4}-\d{2}-\d{2}(?:[T ]\d
                   r"\b\d{1,2}:\d{2}(?::\d{2})?\b|^\s*\d+[.)]\s|"
                   r"\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b|\b(?=\d*[a-fA-F])[0-9a-fA-F]{16,}\b", re.M)
 # a record's own bookkeeping, never a measurement: an event's line numbers, times, links and whose it is
-BOOKKEEPING = ("seq", "own_seq", "prev", "t", "wall", "user", "whose", "ai", "sha256", "uuid")
+BOOKKEEPING = ("seq", "own_seq", "prev", "t", "wall", "user", "whose", "ai", "sha256", "uuid",
+               "version", "position",   # an entry's or a procedure's version, a queue item's place (Haines's "2.000")
+               "labharness")            # the Kelvin a run was measured with: its 0.3.62 is no 0.3
+# a value a record holds as a whole number and in no unit, as values_in gives its unit: a count (a run's points, its
+# queue's done, "all 2 points recorded", "2 of 2"), or a value said no finer than that. Only a number written to a
+# whole matches it: "exponent 2.000" passed on a run of 2 points (review of 0.3.64, Y086). No unit is spelled so
+WHOLE = "(a whole number)"
+# a record's field named so holds seconds (duration_s, eta_s, per_point_s): its 2.0 is no bare 2
+SECONDS_KEY = "_s"
 
 Found = Tuple[str, float, float, float, Optional[str]]   # as written, value, its SI scale, its rounding, its unit
 
@@ -179,6 +206,17 @@ def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = No
             return
         out.append((written, v, scale, step, base))
 
+    def bracketed(m: "re.Match[str]") -> str:   # (a ± b)eN unit: both numbers at that power, in that unit
+        raw, err, unit = m.group(1), m.group(3), m.group(7) or ""
+        exp = m.group(4) or m.group(5) or (m.group(6) or "").translate(_SUPERS) or None
+        written = m.group(0).strip()
+        if unit.lower() in NOT_UNITS:   # the sentence's next word: the number as written, in no unit
+            written, unit = written[:len(written) - len(unit)].strip(), ""
+        add(written, raw, exp, unit, err)
+        add(("± %s%s %s" % (err, "e%s" % exp if exp else "", unit)).strip(), err, exp, unit)
+        return " " * len(m.group(0))
+    clean = BRACKETED.sub(bracketed, clean)
+
     def ranges(m: "re.Match[str]") -> str:
         a, b, unit = m.group(1), m.group(2), m.group(3) or ""
         add(("%s %s" % (a, unit)).strip(), a, None, unit)
@@ -193,7 +231,16 @@ def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = No
         add("%s %s" % (a, first), a, None, first)
         add(("%s %s" % (b, unit)).strip(), b, None, unit)
         return " " * len(m.group(0))
+
+    def listed(m: "re.Match[str]") -> str:   # each in the unit after the last, where that is a unit Kelvin reads
+        unit = m.group(3) or ""
+        if not unit or unit.lower() in NOT_UNITS or not unit_of(unit)[0]:   # "1, 2 and 3 points": one by one
+            return m.group(0)
+        for raw in [m.group(1)] + _LISTED_ONE.findall(m.group(2)):
+            add("%s %s" % (raw, unit), raw, None, unit)
+        return " " * len(m.group(0))
     clean = SPAN.sub(spans, clean)
+    clean = LISTED.sub(listed, clean)
     clean = RANGE.sub(ranges, clean)
     for m in NUMBER.finditer(clean):
         raw, exp, pm, err, unit = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5) or ""
@@ -208,27 +255,83 @@ def numbers_in(text: str, counts: bool = True, spans: Optional[List[Found]] = No
     return out
 
 
+# a set point's own fields, in its key's unit: a sweep's ends and step, its values, a ramp's legs' ends ("to"); a
+# ramp's rate, a wait's within, every and points keep theirs (none said)
+IN_KEYS_UNIT = ("from", "to", "step", "values", "value", "start", "stop", "center", "span", "ramp", "before")
+
+
+def with_units(record: Any, unit_for: Any) -> Any:
+    """A record with its instruments' numbers in their units, as {"value": x, "unit": u}: a snapshot's {instrument:
+    {parameter: value}}, a plan's set points under their keys (tc.setpoint: 2, magnet.B: {values: [0, 2]}), a command's
+    value and before beside its target, a {key, value} (a run's stabilized set points) without a unit of its own.
+    unit_for(key): the unit of instrument.parameter, or None (unknown, or none). A 2 K set point held as a bare 2
+    matched any number written without a unit (Prof. Haines, round 5, F344)."""
+    def wrap(x: Any, unit: str) -> Any:
+        if isinstance(x, (int, float)) and not isinstance(x, bool):
+            return {"value": x, "unit": unit}
+        if isinstance(x, list):
+            return [wrap(i, unit) for i in x]
+        if isinstance(x, dict):
+            return {k: wrap(v, unit) if str(k) in IN_KEYS_UNIT else walk(v, None) for k, v in x.items()}
+        return x
+
+    def unit_of_key(key: str) -> Optional[str]:
+        try:
+            u = unit_for(key)
+        except Exception:   # a key no instrument of this lab has: its numbers as they are
+            return None
+        return str(u) if u else None
+
+    def walk(v: Any, inst: Optional[str]) -> Any:
+        if isinstance(v, dict):
+            out: Dict[Any, Any] = {}
+            named = v.get("target") if isinstance(v.get("target"), str) else v.get("key") if not v.get("unit") else None
+            target = unit_of_key(named) if isinstance(named, str) and "." in named else None
+            for k, x in v.items():
+                key = str(k)
+                unit = target if target and key in ("value", "before") else \
+                    unit_of_key(key) if "." in key else unit_of_key("%s.%s" % (inst, key)) if inst else None
+                out[k] = wrap(x, unit) if unit else walk(x, key if "." not in key else None)
+            return out
+        if isinstance(v, list):
+            return [walk(x, inst) for x in v]
+        return v
+    if isinstance(record, str):   # a plan's text: read as the plan it is, else left as text
+        import yaml
+        try:
+            parsed = yaml.safe_load(record)
+        except yaml.YAMLError:
+            return record
+        return walk(parsed, None) if isinstance(parsed, dict) else record
+    return walk(record, None)
+
+
 def without_bookkeeping(record: Any) -> Any:
-    """A record (an event) without its own bookkeeping fields (BOOKKEEPING)."""
-    return {k: v for k, v in record.items() if k not in BOOKKEEPING} if isinstance(record, dict) else record
+    """A record (an event, a run's meta) without its own bookkeeping fields (BOOKKEEPING), its queue's too (a run's
+    place in its queue)."""
+    if not isinstance(record, dict):
+        return record
+    return {k: without_bookkeeping(v) if k == "queue" else v for k, v in record.items() if k not in BOOKKEEPING}
 
 
 def values_in(record: Any) -> List[Tuple[float, Optional[str]]]:
     """Every number a record holds, with its unit when the record says it (a dict's "unit" for the numbers beside
     it, a fit's "units" for its "values" and "errors", a unit written after a number in text; None: not said): in its
     fields, and written in its text (a plan's, a step's). A number in a prefixed unit is held in SI ({"value": 50,
-    "unit": "mV"} holds 0.05 V; a fit's tau 12.449 in "ps" holds 1.2449e-11 s)."""
+    "unit": "mV"} holds 0.05 V; a fit's tau 12.449 in "ps" holds 1.2449e-11 s). One held as a whole number in no unit
+    (an int, or written so in its text: "all 2 points recorded") is held as WHOLE; a field named *_s, in seconds."""
     out: List[Tuple[float, Optional[str]]] = []
+    seconds = unit_of("s")
 
     def walk(v: Any, unit: Tuple[bool, float, Optional[str]] = (False, 1.0, None)) -> None:
         if isinstance(v, bool):
             return
         if isinstance(v, (int, float)):
             if math.isfinite(float(v)):
-                out.append((float(v) * unit[1], unit[2]))
+                out.append((float(v) * unit[1], unit[2] if unit[0] or isinstance(v, float) else WHOLE))
         elif isinstance(v, str):
-            for _, x, scale, _, base in numbers_in(v, counts=False):
-                out.append((x * scale, base))
+            for _, x, scale, step, base in numbers_in(v, counts=False):
+                out.append((x * scale, base if base is not None else WHOLE if step >= 0.5 else None))
         elif isinstance(v, dict):
             said = v.get("unit")
             here = unit_of(said) if isinstance(said, str) and said else (False, 1.0, None)
@@ -244,7 +347,7 @@ def values_in(record: Any) -> List[Tuple[float, Optional[str]]]:
             shown(v.get("num"), v.get("err"), here)   # a result as reports show it: 952 ± 82 GΩ as 950
             for k, x in v.items():
                 if k not in paired:
-                    walk(x, here if here[0] else (False, 1.0, None))
+                    walk(x, here if here[0] else seconds if str(k).endswith(SECONDS_KEY) else (False, 1.0, None))
         elif isinstance(v, (list, tuple)):
             for x in v:
                 walk(x)
@@ -349,11 +452,19 @@ def span_values(record: Any) -> List[Tuple[float, Optional[str]]]:
     return out
 
 
-def _fits(base: Optional[str], held: Set[Optional[str]]) -> bool:
+def _fits(base: Optional[str], held: Set[Optional[str]], whole: bool = False) -> bool:
     """Whether a number written in `base` (None: no unit) matches a record's value said in these units (None: no unit
     said): one in no unit, or in this one; a percentage only one the record says in %, on every path a number is
-    checked by (Wei's "5 %, 20 % and 80 %" passed on a step of 5 and 20 points; "over 20 %" still did as a span)."""
-    return base in held if base == "%" else base is None or None in held or base in held
+    checked by (Wei's "5 %, 20 % and 80 %" passed on a step of 5 and 20 points; "over 20 %" still did as a span). A
+    number written without a unit only one the record holds without one: Prof. Haines's "exponent 2.000" passed on
+    his 2 T field (round 5, F344), so "every number is in the records" was said of one that was in none (Wei, Y086).
+    whole: the number is written to a whole (its rounding a unit or more), as a count is: only such a number matches a
+    value held as a whole number in no unit (WHOLE), never one written finer: "exponent 2.000" passed on a run's 2
+    points, its queue place and its "2 of 2" (review of 0.3.64)."""
+    if base == "%":
+        return base in held
+    bare = None in held or whole and WHOLE in held
+    return bare if base is None else bare or base in held
 
 
 def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
@@ -371,17 +482,19 @@ def check(text: str, records: Iterable[Any]) -> Dict[str, Any]:
     widths = span_values(records)
     for written, v, scale, step, base in spans:   # "over 4 MHz": a sweep's span, or a value the records hold
         target, tol = v * scale, abs(step * scale) * (1 + 1e-9)
-        ok = any(abs(w - target) <= tol and _fits(base, {u}) for w, u in widths) or any(
-            abs(abs(x) - target) <= tol and _fits(base, units[x])
+        whole = abs(step * scale) >= 0.5   # written to a whole, as a count is
+        ok = any(abs(w - target) <= tol and _fits(base, {u}, whole) for w, u in widths) or any(
+            abs(abs(x) - target) <= tol and _fits(base, units[x], whole)
             for x in _near(values, target, tol) + _near(values, -target, tol))
         (found if ok else missing).append(written)
     for written, v, scale, step, base in numbers:
         target = v * scale
         tol = abs(step * scale) * (1 + 1e-9)   # its rounding alone: a floor let 0.004 ps match any 0
+        whole = abs(step * scale) >= 0.5
 
         def near(xs: List[float], at: float, within: float) -> bool:   # a sign in words too
-            return any(abs(abs(x) - abs(at)) <= within and _fits(base, units[x]) for x in _near(xs, at, within) +
-                       _near(xs, -at, within))
+            return any(abs(abs(x) - abs(at)) <= within and _fits(base, units[x], whole)
+                       for x in _near(xs, at, within) + _near(xs, -at, within))
         within = abs(step) * (1 + 1e-9)   # as written: an expression's number, in its columns' unsaid units
         ok = near(values, target, tol) or (scale != 1.0 and any(
             abs(abs(x) - abs(v)) <= within for x in _near(written_as, v, within) + _near(written_as, -v, within)))

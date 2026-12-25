@@ -16,6 +16,7 @@ unless a person sends it (to Zenodo, an institutional repository, another ELN)."
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import zipfile
 from datetime import datetime
@@ -118,10 +119,11 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
     KeyError/ValueError: a run, entry or figure that isn't here."""
     from .derivations import find_figure
     from .procedures import ProcedureBook
-    from .provenance import operator_account, run_cards
+    from .provenance import card_events, importer_of, operator_account, run_cards
     from .samples import SampleBook
-    # the record, as the chat may see it (the ELN's), for each run's card: who approved it is its operator
-    events = getattr(rt, "seen_events", lambda es: es)(rt.gate.log.events())
+    # the record, as the chat may see it (the ELN's), for each run's card: who approved it is its operator; only what
+    # its cards and people are read by (card_events), taken once for every run it packages
+    events = card_events(getattr(rt, "seen_events", lambda es: es)(rt.gate.log.events()))
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     exports = Path(rt.data_dir) / "exports"
     crate = exports / ("crate-%s" % stamp)   # made once what it packages is known and may be seen
@@ -141,11 +143,17 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
         return {"@id": pid}
 
     def ai_of(ai: Any) -> Optional[Dict[str, str]]:
+        """The AI that wrote it, named as every record names it (approval.ai_text: "Kelvin's AI", with its model where
+        Kelvin knows it), its id without spaces: the crate's "#ai-an agent over MCP" beside provenance's "Kelvin's AI"
+        (Hana, round 5, F270)."""
+        from .agent.approval import MCP_AGENT, ai_text
         if not isinstance(ai, dict) or not ai.get("model"):
             return None
-        aid = "#ai-" + str(ai["model"])
-        ais.setdefault(aid, {"@id": aid, "@type": "SoftwareApplication", "name": str(ai["model"]),
-                             "description": "the AI model that wrote it, through Kelvin"})
+        model = str(ai["model"])
+        aid = "#ai-" + (re.sub(r"[^\w.-]+", "-", model).strip("-") if model != MCP_AGENT else "kelvins-ai")
+        ais.setdefault(aid, {"@id": aid, "@type": "SoftwareApplication", "name": ai_text(ai), "description": (
+            "the AI that wrote it, through Kelvin's tools: %s" % ("an agent over MCP, whose model Kelvin doesn't know"
+                                                                   if model == MCP_AGENT else "the model %s" % model))})
         return {"@id": aid}
 
     wanted = list(dict.fromkeys(str(r) for r in runs if str(r).strip()))
@@ -218,9 +226,12 @@ def build(rt: Any, runs: Iterable[str] = (), entries: Iterable[str] = (), figure
                 "the values given to fit_run" if computed.get("by") == "fit_run" else "run_python's code",
                 ", ".join(computed.get("from_runs") or []) or "none", " (SIMULATED DATA)" if meta.get("simulated")
                 else "")
-        elif meta.get("imported"):
-            action["description"] = "imported from another program's files%s" % (
+        elif meta.get("imported"):   # measured by someone Kelvin never saw: no Person measured it here (W042)
+            action["description"] = "imported from another program's files%s; who measured it: not recorded" % (
                 "; measured %s" % meta["measured_at"] if meta.get("measured_at") else "")
+        if meta.get("imported"):   # who brought it in, and when, as the ELN says it (provenance.importer_of)
+            action["description"] += "; %s by %s" % ("kept" if computed is not None else "imported",
+                                                     importer_of(meta, events))
         # the person responsible, as the ELN's Operator names them (provenance.operator_of): never Kelvin's AI, which
         # is the participant (its model), nor a Person named by the record's internal "agent" or "human (portal)"
         who = person(operator_account(meta, *run_cards(meta, str(meta.get("plan") or ""), events)))

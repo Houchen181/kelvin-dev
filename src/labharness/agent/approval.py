@@ -74,14 +74,28 @@ def names_account(e: Dict[str, Any]) -> bool:
     return bool(e.get("account")) and by_person(e.get("by"))
 
 
-def done_by(by: Any, account: Any = None) -> str:
+def done_by(by: Any, account: Any = None, ai: Any = None) -> str:
     """Who did something, in words, with the signed-in person it was done for: "Ada" (a person's own), "Kelvin's AI
-    for Ada", "Kelvin's AI", "a person (portal)". A sample's page read "mounted by agent", a fit's stamp "kept by
-    agent for ada" (2026-12-23)."""
+    for Ada", "Kelvin's AI", "a person (portal)"; ai: the AI the record kept with it (its model: ai_text). A sample's
+    page read "mounted by agent", a fit's stamp "kept by agent for ada" (2026-12-23)."""
     said = actor_text(by)
+    if said == AI and ai:
+        said = ai_text(ai)
     if not account:
         return said
     return str(account) if said == "?" or said.startswith("a person") else "%s for %s" % (said, account)
+
+
+MCP_AGENT = "an agent over MCP"   # the AI kelvin-mcp's other clients are, as the record keeps it (its model unknown)
+
+
+def ai_text(ai: Any) -> str:
+    """The AI a record kept (its {model, chat}), in words: "Kelvin's AI", with its model where Kelvin knows it
+    ("Kelvin's AI (claude-sonnet-4)"); an agent over MCP is Kelvin's AI too, whose model Kelvin doesn't know. The one
+    name every record gives it: the notebook said "by Kelvin (an agent over MCP)" above versions "by Kelvin's AI for Mei
+    Chen", and the crate named it "#ai-an agent over MCP" beside provenance's "Kelvin's AI" (round 5, F035, F270)."""
+    model = str(ai.get("model") or "") if isinstance(ai, dict) else ""
+    return AI if not model or model == MCP_AGENT else "%s (%s)" % (AI, model)
 
 
 def stop_said(gate: Any) -> str:
@@ -698,8 +712,9 @@ class ApprovalServer:
                         except ValueError as e:
                             return self._json(400, {"error": str(e)})
                 if self.path == "/api/stop":   # anyone's, signed in or not; the record names the one who is
-                    with self._signed_in():
-                        declined = server.runtime.stop(by="human (approval page)")
+                    with self._signed_in():   # with the person's reason, when the page sends one (Q060)
+                        declined = server.runtime.stop(by="human (approval page)",
+                                                       reason=str(body.get("reason") or ""))
                     return self._json(200, {"ok": True, "declined": declined})
                 self._json(404, {"error": "not found"})
 

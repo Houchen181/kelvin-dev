@@ -60,13 +60,13 @@ from ..reports import Collector, pick_runs, write_pdf, write_pptx
 from ..reports.pdf import unshown
 from ..reports.pptx import every_run
 from ..reports.result import across
-from ..reports.collect import LOG_TYPES, RUN_EVENT_TYPES, refused_command
+from ..reports.collect import LOG_TYPES, RUN_READS, refused_command
 from ..reports import kinds as report_kinds
 from ..reports.document import write_document_pdf, write_document_pptx
 from ..timing import Timing
 from ..yamlio import load_yaml
-from .approval import (AI, AI_STOP, actor_text, allowed_text, asked_by, card_drives, done_by, event_actor, note_parts,
-                       reason_text, stop_said)
+from .approval import (AI, AI_STOP, MCP_AGENT, actor_text, allowed_text, asked_by, card_drives, done_by, event_actor,
+                       note_parts, reason_text, stop_said)
 
 if TYPE_CHECKING:
     from ..catalog import Catalog
@@ -576,7 +576,8 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     elif kind == "stop":   # one with nothing going stopped nothing (Sam's stop_run, 2026-12-23)
         text = ("Stop, with nothing going to stop" if e.get("idle") else "stopped the current ramp or plan") + (
             "; declined %d open request(s)" % e["declined"] if e.get("declined") else "") + (
-            " (asked: %s)" % e["note"] if e.get("note") else "")
+            " (asked: %s)" % e["note"] if e.get("note") else "") + (
+            "; reason: “%s”" % e["reason"] if e.get("reason") else "")   # a person's why, as a decline keeps it
     elif kind == "incident":
         text = "after a restart: %s" % "; ".join(
             "%s %s" % (k, ", ".join(map(str, v)) if isinstance(v, list) else v) for k, v in e.items()
@@ -1479,6 +1480,8 @@ class LabRuntime:
         # the latest dry runs that went wrong, by the plan's text (a queue's: its items'), as (when, what they said):
         # the real run's card says so (a queue was approved minutes after its rehearsal said two items would fail)
         self._failed_dry_runs: Dict[str, Tuple[str, List[str]]] = {}
+        # every latest dry run, gone right or not, by the same key: the real run's record keeps it (_mode_meta)
+        self._dry_runs: Dict[str, Tuple[str, List[str]]] = {}
         self.monitor = self._new_monitor()
         self.alarms_before = self._restore_alarms()   # the alarms still on when Kelvin last stopped
         self.restored: Dict[str, List[str]] = {"back": [], "dropped": []}
@@ -1575,7 +1578,7 @@ class LabRuntime:
         with self._viewers_lock:
             self._viewers.pop(token, None)
 
-    MCP_AGENT = "an agent over MCP"   # the AI kelvin-mcp's other clients are, as the lab's record names it
+    MCP_AGENT = MCP_AGENT   # the AI kelvin-mcp's other clients are, as the lab's record names it (approval.ai_text)
 
     def viewer_of(self, token: Any) -> Viewer:
         """The viewer a token names; any other caller is an agent over MCP: no chat, so it sees shared work only, and
@@ -2536,11 +2539,8 @@ class LabRuntime:
                              % (self.held_by(), "every instrument" if scope is None else ", ".join(sorted(scope))
                                 or "no instrument"))
             if self.gate.auto:   # who turned it on, by name (Adeyemi read "a person turned it on", 2026-12-23)
-                by, account, at = self.auto_by or ("human", None, None)
-                lines.append("approvals: auto mode (%s turned it on%s): low-risk drive changes and runs go ahead "
-                             "without asking; the rest still wait for a human" % (
-                                 actor_text(by, account), " at %s, with the lab owner's PIN" % at.strftime("%H:%M")
-                                 if at else ""))
+                lines.append("approvals: auto mode (%s): low-risk drive changes and runs go ahead without asking; the "
+                             "rest still wait for a human" % self.auto_words())
             try:   # who may widen the lab: a PI asked lab_status, and nothing said that nothing guards it (also where
                 # the runtime has no PIN store at all: a lab_status once said nothing, Sam 2026-12-23)
                 if not self.pin_set():
@@ -3164,7 +3164,7 @@ class LabRuntime:
             if decline_all:
                 decline_all("signed out")
             if self.gate.auto:
-                self.gate.auto = False
+                self.gate.auto, self.gate.auto_said = False, ""
                 self.gate.log.write("approval_mode", by="sign-in", mode="ask")
             if self.user:
                 self.gate.log.write("signed_out", user=self.user)
@@ -3284,14 +3284,17 @@ class LabRuntime:
         return ok
 
     def stop(self, by: str = "human", note: str = "", report: bool = True, ended: bool = False,
-             declined_before: int = 0) -> int:
+             declined_before: int = 0, reason: str = "") -> int:
         """A person's stop: decline open requests and stop the current ramp or plan. Drives stay where they are
         (a stopped plan still runs its own on_abort steps). The queue stops after the scan it ends, and a call still
         waiting for the lab is not run (_do). Takes no lock, so it never waits. Returns how many requests were
         declined. report: once the stopped work has finished its safe-stop steps, say what is left on (_after_stop).
         ended, declined_before: what the same Stop ended a moment before (the portal's: the chats answering, and the
         cards it declined then: ChatAgent.stop_counted), which its record counts as stopped and declined, and its card
-        as work it stopped (an AI between two of its calls holds no lab, yet it may have switched an output on)."""
+        as work it stopped (an AI between two of its calls holds no lab, yet it may have switched an output on).
+        reason: the person's why, when they give one (reason_text): kept with the stop, said wherever it is and to the
+        work it stopped, as a decline's is (Prof. Adeyemi, round 5, Q060)."""
+        reason = reason_text(reason)
         # the stop count first, then the cards open now: work asking one meanwhile sees the count (the approver's veto,
         # under the lock decline_all takes), so no card shows after a Stop. The other way round, a card added between
         # the two (behind the queue's lock, a moment on a slow share) stayed open after the Stop, holding the lab.
@@ -3301,7 +3304,7 @@ class LabRuntime:
         # at 5 V, no card)
         going = ended or (self.live or {}).get("status") == "running" or self.lock.owner()[0] is not None or \
             self.queue.state in ("running", "pausing") or self.running_now() is not None or self.gate.going_to_safe()
-        self._press_stop(by)
+        self._press_stop(by, reason)
         decline_all = getattr(self.approver, "decline_all", None)
         # a card it declines says whose Stop, by name: "declined by stop button" named nobody (Sam, 2026-12-23)
         declined = (decline_all(self.stop_by(by)) if decline_all else 0) + max(0, int(declined_before or 0))
@@ -3320,7 +3323,7 @@ class LabRuntime:
             threading.Thread(target=self._save_queue, name="kelvin-queue-save", daemon=True).start()
         try:   # one with nothing going stopped nothing: never "stopped the current ramp or plan" (Sam, 2026-12-23)
             self.gate.log.write("stop", by=by, account=self.person(), declined=declined, note=note or None,
-                                idle=True if not (going or declined) else None)
+                                idle=True if not (going or declined) else None, reason=reason or None)
         except Exception:   # the stop went out all the same; a record that can't be written has its own alarm
             pass
         if report:
@@ -3531,13 +3534,38 @@ class LabRuntime:
         return self._do("dry run", run)
 
     def _dry_ran(self, text: str, failed: List[str]) -> None:
-        """A dry run of this plan (or queue) just ran: what went wrong in it, if anything, for the real run's card."""
+        """A dry run of this plan (or queue, or script: _dry_key) just ran: what went wrong in it, if anything, for the
+        real run's card and its record (_mode_meta)."""
         key = " ".join(text.split())
         self._failed_dry_runs.pop(key, None)
         if failed:
             self._failed_dry_runs[key] = (time.strftime("%H:%M"), failed)
             while len(self._failed_dry_runs) > 20:
                 self._failed_dry_runs.pop(next(iter(self._failed_dry_runs)))
+        self._dry_runs.pop(key, None)
+        self._dry_runs[key] = (datetime.now().isoformat(timespec="seconds"), list(failed))
+        while len(self._dry_runs) > 20:
+            self._dry_runs.pop(next(iter(self._dry_runs)))
+
+    def _dry_key(self, work: Any) -> str:
+        """What a dry run and the real run of the same work are both found by in _dry_runs: a plan's (or a queue
+        item's) text; a script's run as it would run (_text_key: its file, the text that runs, its action and
+        arguments). run_plan's, queue_start's and run_script's dry runs, and every run's record, read it here."""
+        return " ".join((work if isinstance(work, str) else "script " + "\n".join(
+            str(x) for x in self._text_key(work))).split())
+
+    def _mode_meta(self, text: str = "") -> Dict[str, Any]:
+        """What a run's record keeps of how it was approved, as it began: the approval mode (auto mode with who turned
+        it on, as every card's record keeps it: gate.auto_said) and the latest dry run of the same work in this
+        session (_dry_key: a plan's, a queue item's, a script's), gone right or not (provenance.mode_lines says them).
+        Prof. Adeyemi's auto-mode run's provenance said neither, nor that a dry run came first (round 5, F090, Q061);
+        a script's, and each item of a queue dry-run whole, never found theirs (review of 0.3.64)."""
+        out: Dict[str, Any] = {"approval_mode": {"mode": "auto", "on": self.gate.auto_said or None}
+                               if self.gate.auto else {"mode": "ask"}}
+        dry = self._dry_runs.get(" ".join(text.split())) if text else None
+        if dry is not None:
+            out["dry_run"] = {"at": dry[0], "ok": not dry[1], "said": "; ".join(dry[1][:2]) or None}
+        return out
 
     def _ramping_elsewhere(self, plan: Plan) -> List[str]:
         """For a run's card and validate_plan: set points on instruments the run doesn't use that are still on their way
@@ -3608,6 +3636,7 @@ class LabRuntime:
         except PlanError as e:
             return "invalid plan: %s" % e, None
         meta = self._attribute(plan)
+        meta.update(self._mode_meta(plan_text))   # its approval mode, and its dry run, as it began
         if getattr(self, "_procedure_step", None):   # a procedure's step (run_procedure_step): kept with the run
             meta["procedure"] = dict(self._procedure_step)
         apart = meta.pop("_apart", "")
@@ -4756,9 +4785,13 @@ class LabRuntime:
         """What an entry's numbers are checked against: its runs (meta, card, analysis, settings, plan, kept fits),
         its samples and the day's record; and the runs it names that can't be read here."""
         from .. import fitting
-        from ..samples import SampleBook
+        from ..numbercheck import with_units, without_bookkeeping   # an event's line number, a run's queue place and
+        from ..samples import SampleBook                            # Kelvin's version are no measurements (Y086)
         recs: List[Any] = []
         missing: List[str] = []
+
+        def unit_for(key: str) -> Optional[str]:   # a setting's unit in this lab (none for one it doesn't have)
+            return getattr(self.lab.resolve(key)[1], "unit", None)
         for r in runs:
             try:
                 d = self._run_dir(r)
@@ -4766,7 +4799,11 @@ class LabRuntime:
             except (KeyError, OSError, ValueError):
                 missing.append(r)
                 continue
-            recs += [rec.meta, rec.analysis, rec.snapshots, rec.plan_text, rundata.card(d), runnotes.read(d)]
+            # its settings and set points in their units: a 2 T field is no bare 2 (Prof. Haines, F344); its counts
+            # held as whole numbers (numbercheck.WHOLE), its queue place and Kelvin's version left out (Y086)
+            recs += [with_units(without_bookkeeping(rec.meta), unit_for), rec.analysis,
+                     with_units(rec.snapshots, unit_for), with_units(rec.plan_text, unit_for), rundata.card(d),
+                     runnotes.read(d)]
             points = rec.meta.get("points")
             # a small run's own numbers, row by row: a computed table's Q_L 5376.7 (Priya, round 4); its columns'
             # alone (no repeat count, no clock), each in its column's unit: an smu.I reading of -3.47 pA is no
@@ -4775,6 +4812,11 @@ class LabRuntime:
                 units = {str(c.get("key")): str(c.get("unit") or "") for part in ("axes", "measures")
                          for c in (rec.columns or {}).get(part) or []
                          if isinstance(c, dict) and c.get("kind") not in ("repeat", "time") and c.get("key") != "time"}
+                for k in [k for k, u in units.items() if not u]:   # a setting's column kept without its unit
+                    try:
+                        units[k] = str(unit_for(k) or "")
+                    except (KeyError, ValueError, AttributeError):
+                        pass
                 try:
                     recs.append([{k: {"value": v, "unit": units[k]} for k, v in r.items()
                                   if k in units and not isinstance(v, (list, dict))} for r in rundata.load(d).rows])
@@ -4790,8 +4832,7 @@ class LabRuntime:
             found = book.find(None, s)[1]
             if found:
                 recs.append(found)
-        from ..numbercheck import without_bookkeeping   # an event's line number is no measurement (audit 0.3.52, D5)
-        recs += [without_bookkeeping(e) for e in self.seen_events(self.gate.log.events())
+        recs += [with_units(without_bookkeeping(e), unit_for) for e in self.seen_events(self.gate.log.events())
                  if str(e.get("wall", "")).startswith(day) or str(e.get("at", "")).startswith(day)]
         return recs, missing
 
@@ -4859,7 +4900,7 @@ class LabRuntime:
                 from ..numbercheck import said
                 out.append("numbers: " + said(v["check"]))
             out.append("versions: " + "; ".join("v%d %s by %s" % (x["version"], x["at"][:16].replace("T", " "),
-                                                                  done_by(x.get("by"), x.get("account")))
+                                                                  notebook.written_by(x))
                                                 for x in e["versions"]))
             return "\n".join(out)
         day = str(day or "").strip()[:10]
@@ -5044,6 +5085,9 @@ class LabRuntime:
         except Exception as e:
             return "the catalog can't be read now: %s" % e
         lines = ["since %s:" % start[:16].replace("T", " ")]
+        seen = self.seen_events(self.gate.log.events())
+        from .. import provenance
+        cards = provenance.card_events(seen)   # what each cited run's people are read by, taken once
         by_sample: Dict[str, Dict[str, int]] = {}
         for sample, status, n in counts:
             ended = by_sample.setdefault(sample or "no sample", {})
@@ -5053,10 +5097,12 @@ class LabRuntime:
             lines.append("- %s: %d run%s (%s)" % (sample, total, "" if total == 1 else "s",
                                                    ", ".join("%d %s" % (n, s) for s, n in sorted(ended.items()))))
             mine = [r for r in newest if (r.get("device_name") or "no sample") == sample][:DIGEST_RUNS]
-            for r in reversed(mine):   # oldest first, each with what it found
+            for r in reversed(mine):   # oldest first, each with who ran it and what it found
                 found = self._cited_result(r)
-                lines.append("  [run:%s] %s, %s%s" % (r["run_id"], r.get("plan"), r.get("status"),
-                                                      ": " + at_word(found, 120) if found else ""))
+                who = self._run_people(r["run_id"], cards)
+                lines.append("  [run:%s] %s, %s%s%s" % (r["run_id"], r.get("plan"), r.get("status"),
+                                                        ", " + who if who else "",
+                                                        ": " + at_word(found, 120) if found else ""))
             if total > len(mine):
                 lines.append("  … %d more (find_runs since %s lists them)" % (total - len(mine), since or "7d"))
         if flagged:
@@ -5071,7 +5117,7 @@ class LabRuntime:
         if crossed:   # a run whose own readings crossed a lab watch or an interlock, flagged by name (Sam, round 4)
             lines.append("- crossed a lab watch or an interlock: " + "; ".join(crossed[:12]) + (
                 "; %d more" % (len(crossed) - 12) if len(crossed) > 12 else ""))
-        events = [e for e in self.seen_events(self.gate.log.events()) if str(e.get("wall", "")) >= start]
+        events = [e for e in seen if str(e.get("wall", "")) >= start]
         safety = [e for e in events if (e.get("type") in DIGEST_SAFETY or e.get("type") == "command" and
                                         e.get("action") in DIGEST_COMMANDS or digest_vital(e))
                   and not (e.get("type") == "approval_mode" and e.get("by") == "sign-in")]
@@ -5088,7 +5134,7 @@ class LabRuntime:
             shown = {id(e) for e in kept + routine[-room:] + approvals[-DIGEST_APPROVALS:]}
             between = id(vital[half]) if len(vital) > DIGEST_VITAL else None   # where the vital ones are cut
             lines.append("- safety and approvals:")
-            from .. import provenance   # in the record's order, one line per decision (Hands on's own Stop is its)
+            # in the record's order, one line per decision (Hands on's own Stop is its: provenance.together)
             order = {id(e): k for k, e in enumerate(events)}
             cut = order[between] if between is not None else None
             for group in provenance.together([e for e in events if id(e) in shown], steps=False):
@@ -5127,6 +5173,14 @@ class LabRuntime:
         if len(lines) == 1:
             lines.append("- nothing recorded")
         return "\n".join(lines)
+
+    def _run_people(self, run_id: str, events: Sequence[Dict[str, Any]]) -> str:
+        """Who a run's line names (provenance.people_said), "" where its record can't be read now."""
+        from .. import provenance
+        try:
+            return provenance.people_said(rundata.meta(self._run_dir(run_id)), events)
+        except Exception:   # a line without who, never a digest that fails
+            return ""
 
     def _cited_result(self, r: Dict[str, Any]) -> str:
         """A run's key result as its reports pick it (chart.run_headlines, the one rule every report chooses by: a kept
@@ -5384,9 +5438,36 @@ class LabRuntime:
         if kept:
             lines.append("notes (annotate adds one; a correction names the note it corrects):")
             lines += ["  %s %s" % (n.get("id"), runnotes.line(n)) for n in kept[-12:]]
+        lines += self._kept_fits_said(d)
         lines.append("files: %s, in %s" % (", ".join(f["name"] for f in self.run_files(run_id)) or "none yet", d))
         lines.append("numbers: get_run_data (columns, where), compute (expressions), get_trace (one trace)")
         return "\n".join(lines)
+
+    @staticmethod
+    def _kept_fits_said(d: Path) -> List[str]:
+        """The fits kept with a run (derived.h5), newest last, each its parameters with their uncertainties as fit_run
+        printed them, what follows from them, how good it is, and who kept it when. describe_run's results were the
+        automatic analysis' alone: none of Priya's seven kept Qi/Qc fits showed (round 5, F142)."""
+        from .. import fitting
+        try:
+            fits = fitting.stored(d)
+        except Exception:   # derived.h5 can't be read now: the run's own card stands
+            return []
+        out = []
+        for f in fits[-12:]:
+            values = [(p, v, e, u) for p, v, e, u in zip(f.get("params") or [], f.get("values") or [],
+                                                         f.get("errors") or [], f.get("units") or [])]
+            said = ", ".join("%s = %s" % (p, fitting.fmt(v, e, u)) for p, v, e, u in values)
+            said += "".join("; %s = %s" % (x.get("name"), fitting.fmt(x.get("value"), x.get("error"), x.get("unit")
+                                                                       or "")) for x in f.get("derived") or []
+                            if isinstance(x, dict))
+            when = str(f.get("stored") or "?")[:16].replace("T", " ")
+            out.append("  %s: %s fit%s: %s; R² %s (kept by %s, %s)" % (
+                f.get("name"), f.get("model"), ", FAILED: %s" % f["failed"] if f.get("failed") else "", said or "-",
+                "%.4f" % f["r2"] if isinstance(f.get("r2"), (int, float)) else "?",
+                done_by(f.get("by"), f.get("account"), f.get("ai")), when))
+        head = "kept fits (fit_run keeps one; analyze_run with its model and accept: true makes it the run's result):"
+        return [head] + out if out else []
 
     def import_data(self, paths: Any, name: str = "", x: str = "", rename: Any = None, analysis: Any = None,
                     pair_on: str = "", keep_copy: bool = True, date_order: str = "") -> str:
@@ -5650,8 +5731,10 @@ class LabRuntime:
             others.append(r["run_id"])
 
         def make() -> str:
+            by = "agent" if self._actor_now() else "human"
             rec = self.engine.store.create(plan_name, {"plan": plan_name, "values": "given to fit_run"}, "import",
                                            self.attribution.get("folder"))
+            rec.meta["imported_by"] = by   # who kept them (provenance.importer_of)
             whose = self._attribute(types.SimpleNamespace(device=None))
             whose.pop("_apart", None)
             rec.meta.update(whose)
@@ -5673,7 +5756,7 @@ class LabRuntime:
                 rec.add(row)
             rec.finish(status="done", reason=None, points=len(xs), planned_points=len(xs), duration_s=None,
                        warnings=[said], imported_at=rec.meta.get("started"), imported=["values given to fit_run"])
-            self.gate.log.write("run_imported", by="agent" if self._actor_now() else "human", run=rec.run_id,
+            self.gate.log.write("run_imported", by=by, run=rec.run_id,
                                 files=0, uuid=rec.meta.get("uuid"), sha256=getattr(rec, "sha256", None),
                                 computed=runs or None)
             try:
@@ -5896,7 +5979,8 @@ class LabRuntime:
         whose = self._attribute(SimpleNamespace(device=None))
         whose.pop("_apart", None)
         rec.meta.update(whose)
-        rec.meta.update(lab="imported", simulated=False, imported=files)
+        # who imported it (provenance.importer_of): never its operator, whom its file doesn't name (W042)
+        rec.meta.update(lab="imported", simulated=False, imported=files, imported_by=by)
         sources = [dict(s) for s in sources or []]
         if sources:
             why = imports.keep_copies(sources, rec.path, paths=read_from) if keep_copy else "not asked for"
@@ -6007,18 +6091,20 @@ class LabRuntime:
         return {"text": "\n".join(lines), "run": rec.run_id, "points": len(rows), "frames": bool(framed),
                 "before": before}
 
-    def stop_run(self, by: str = "human") -> bool:
+    def stop_run(self, by: str = "human", reason: str = "") -> bool:
         """Stop the plan that is running (its on_abort steps then run); a queue it is part of stops after it.
-        False if none is running."""
+        False if none is running. reason: the person's why, kept and said as stop's is (the Runs pane's and a phone's
+        Stop once dropped it where the Stop for everything kept it: review of 0.3.64)."""
         live = self.live_view(10 ** 9)
         if not live or live["status"] != "running":
             return False
-        self._press_stop(by)
+        reason = reason_text(reason)
+        self._press_stop(by, reason)
         decline = getattr(self.approver, "decline_from", None)
         if decline is not None:   # its own card (a script's, asked from the run's thread), as Skip does: one left
             for thread in {self.lock.owner()[0], getattr(self._queue_thread, "ident", None)} - {None}:   # open
                 decline(thread, self.stop_by(by))   # held the stopped run (and the lab) its timeout
-        self.gate.log.write("stop", by=by, account=self.user, run=live["run_id"])
+        self.gate.log.write("stop", by=by, account=self.user, run=live["run_id"], reason=reason or None)
         threading.Thread(target=self._after_stop, args=(by, self.gate.stop_generation), daemon=True,
                          name="kelvin-after-stop").start()
         return True
@@ -6035,13 +6121,15 @@ class LabRuntime:
             self.gate.stopped_by = (self.gate.stop_generation + 1, declined_by)
             self.gate.request_abort(why)
 
-    def _press_stop(self, by: str) -> None:
-        """A Stop (stop, stop_run): a person's, by their account when signed in; Kelvin's AI's (stop_run's tool) is at
-        a person's request, and the stopped run, change or card says so (the gate's stop_words)."""
+    def _press_stop(self, by: str, reason: str = "") -> None:
+        """A Stop (stop, stop_run): a person's, by their account when signed in, with their reason when they gave one;
+        Kelvin's AI's (stop_run's tool) is at a person's request, and the stopped run, change or card says so (the
+        gate's stop_words)."""
         if actor_text(by).startswith(AI):
             self.abort("%s stopped the lab at a person's request" % AI, AI_STOP, self.stop_by(by))
         else:
-            self.abort("%s pressed Stop" % (self.user or "a person"), declined_by=self.stop_by(by))
+            self.abort("%s pressed Stop%s" % (self.user or "a person", ", saying “%s”" % reason if reason else ""),
+                       declined_by=self.stop_by(by))
 
     def stop_by(self, by: str) -> str:
         """Whose Stop declined a card, as its note says after "declined by": "the Stop Ada (portal) pressed", "the Stop
@@ -7985,7 +8073,8 @@ class LabRuntime:
             if self.gate.stop_generation != since:
                 problems.append("%s, so the rehearsal ended before %s" % (self.stop_said(), self._item_line(n, item)))
                 break
-            began, why, warnings, whole = twin.clock.now(), "", [], True
+            began, why, warnings, whole, mine = twin.clock.now(), "", [], True, len(problems)
+            dry: Any = item.text   # what its own run finds this dry run by (_dry_key): a script's, as prepared
             if item.kind == "plan":
                 r = engine.run(self._plan(item.text), dry_run=False)
                 if r.status != "done":
@@ -8002,6 +8091,7 @@ class LabRuntime:
                     except (scriptrun.ScriptError, PlanError, KeyError, OSError, ValueError) as e:
                         why = str(e.args[0] if e.args else e)
                 if prep is not None:
+                    dry = prep
                     try:
                         r = scriptrun.rehearse(self.lab, prep, envelope=self.gate.envelope, twin=twin,
                                                real=self.gate, since=since)
@@ -8031,6 +8121,8 @@ class LabRuntime:
                     "when its rehearsal was stopped" % _dur(twin.clock.now() - began)
                 each.append((self._item_line(n, item, "not rehearsed: %s" % why if why else "; ".join(
                     [took] + warnings)), not why, whole))
+                if not why and item.kind in ("plan", "script"):   # its own run's record finds it (_mode_meta), with
+                    self._dry_ran(self._dry_key(dry), problems[mine:])   # what went wrong in it alone
         return twin.clock.now() - t0, problems
 
     @staticmethod
@@ -8781,6 +8873,7 @@ class LabRuntime:
                     if item.kind == "plan":
                         plan = self._plan(item.text)
                         meta = self._attribute(plan, legacy=item.legacy)
+                        meta.update(self._mode_meta(item.text))   # its approval mode, and its dry run, as it began
                         apart = meta.pop("_apart", "")   # kept with the item, said where its chat sees the queue
                         if item.library:   # a scan run again, its settings restored: noted under its own entry
                             meta["library"] = item.library
@@ -9935,8 +10028,11 @@ class LabRuntime:
         return data, "%s. %s" % (head, caption)
 
     def events(self, n: int = 20, about: str = "") -> str:
-        """The last n entries of the event log; about: only those that mention it (an instrument, a run, a word).
-        Never what the viewer of this thread may not see of unshared work (seen_events)."""
+        """The last n entries of the event log, one line per decision, a run's steps in a row one line (its drives
+        from where they began to where they ended, its readings counted: provenance.window_lines); about: only those
+        that mention it (an instrument, a run, a word), each command its own line. Never what the viewer of this
+        thread may not see of unshared work (seen_events). Mei's n=25 was 13 lines of one sweep's 'smu.V -700 mV ->
+        -725 mV (plan approval)' (round 5, F044)."""
         from .. import provenance
         n = max(1, min(int(n), 200))
         restricted = _VIEWER.get() is not None
@@ -9945,11 +10041,14 @@ class LabRuntime:
             # approval read twice, as the person's answer and the card's record (Tomás, 2026-12-23)
             return [provenance.group_line(g) for g in provenance.together(events, steps=False)]
         if not about.strip():
-            tail = tail_events(self.events_path, 5000 if restricted else n + 8)
+            tail = tail_events(self.events_path, 5000 if restricted else max(400, 40 * n))
             seen = self.seen_events(tail)
-            lines = said(seen)[-n:]
-            shown = seen[-n:] if seen else []
-            left = len(tail) - (tail.index(shown[0]) if shown else 0) - len(shown)   # left out among them
+            groups = provenance.window_lines(seen)[-n:]
+            lines = [text for _, text in groups]
+            first = groups[0][0][0] if groups else None
+            span = tail[next((k for k, e in enumerate(tail) if e is first), len(tail)):]
+            visible = {id(e) for e in seen}
+            left = sum(1 for e in span if id(e) not in visible)   # unshared work left out among them
             if left and restricted:
                 lines.append("(%d entr%s of unshared work (another project's or chat's) not shown here)"
                              % (left, "y" if left == 1 else "ies"))
@@ -9998,7 +10097,7 @@ class LabRuntime:
         from .. import provenance
         try:
             d = self._run_dir(run_id)
-            events = self.seen_events(e for e in self.gate.log.events() if e.get("type") in provenance.RUN_EVENTS)
+            events = self.seen_events(e for e in self.gate.log.events() if e.get("type") in provenance.READS)
             return provenance.run_provenance(d, self.lab, events, [f["name"] for f in self.run_files(run_id)])
         except (KeyError, OSError, ValueError) as e:
             return "cannot read %s: %s" % (run_id, e.args[0] if e.args else e)
@@ -13007,6 +13106,7 @@ class LabRuntime:
         except scriptrun.ScriptError as e:
             return "not rehearsed: %s" % e
         self._rehearsed(prep, r)
+        self._dry_ran(self._dry_key(prep), [] if r.ok else list(r.problems) or [r.message])   # for its run's record
         return "\n".join([r.message] + ["problem: %s" % p for p in r.problems] +
                          ["a person would be asked: %s" % a for a in r.asked])
 
@@ -13285,6 +13385,7 @@ class LabRuntime:
         meta = self._attribute(None)
         apart = meta.pop("_apart", "")
         meta.update(extra or {})
+        meta.update(self._mode_meta(self._dry_key(prep)))   # its approval mode, and its dry run, as it began
         if prep.fenced == "yes":
             meta["fenced"] = "as its rehearsal was, its card having said what that fence refused"
         if kept is not None:
@@ -15505,14 +15606,18 @@ class LabRuntime:
 
     def _seen_log(self) -> List[Dict[str, Any]]:
         """The lab record's events a report or record made in this thread may hold (the kinds reports read): only
-        those the viewer of this thread may see (seen_events), as recent_events shows them."""
-        return self.seen_events(e for e in self.gate.log.events() if e.get("type") in LOG_TYPES or refused_command(e))
+        those the viewer of this thread may see (seen_events), as recent_events shows them; and what a run's part reads
+        (RUN_READS: where its cards end, who imported it)."""
+        return self.seen_events(e for e in self.gate.log.events() if e.get("type") in LOG_TYPES or
+                                e.get("type") in RUN_READS or refused_command(e))
 
     def _own_events(self, d: Path, events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The lab record's events a run's own report may hold (its scan report, its part of its device's and its
         project's reports), whoever's thread writes it: what everyone who may see the run may see. Shared work's and
         the run's own (whose: the same chat, project and marks as the run), never another chat's or project's
-        unshared work, nor what the runs of unshared work the run's viewers may not see did."""
+        unshared work, nor what the runs of unshared work the run's viewers may not see did. What its part reads
+        (RUN_READS), as every report's: with its lines alone, its scan report credited it the card an earlier run
+        started with (review of 0.3.64)."""
         marks = self._run_marks(d)
         cache: Dict[Any, Any] = {}
         unshared = self.unshared_work(marks, cache)
@@ -15520,7 +15625,7 @@ class LabRuntime:
         viewer = Viewer(chat=own["chat"], project=None if own["incognito"] else own["project"],
                         allows=lambda _: True) if unshared else Viewer()   # shared work: what everyone sees
         with self.viewing(viewer):
-            seen = self.seen_events(e for e in events if e.get("type") in RUN_EVENT_TYPES)
+            seen = self.seen_events(e for e in events if e.get("type") in RUN_READS)
 
         def kept(whose: Any) -> bool:   # marks that can't be read are kept apart
             return not whose or isinstance(whose, dict) and (not self.unshared_work(whose, cache) or unshared and
@@ -17218,11 +17323,20 @@ class LabRuntime:
             e = self.gate.log.write("approval_mode", by=by, mode=mode, pin=True if mode == "auto" else None)
             self.auto_by = (by, e.get("account") if isinstance(e, dict) else None, datetime.now()) \
                 if mode == "auto" else None
+            # and every card's record keeps it while it is on: its provenance says who (Adeyemi, round 5, F105)
+            self.gate.auto_said = self.auto_words() if mode == "auto" else ""
             if mode == "auto":
                 self.audit_event("auto mode on", by)
         return self.approval_mode()
 
     auto_by: Optional[Tuple[str, Optional[str], datetime]] = None   # who turned auto mode on, their account, when
+
+    def auto_words(self) -> str:
+        """Who turned auto mode on, when and how, in words: lab_status says it, and each card's record keeps it while
+        auto mode is on (gate.auto_said): "Ada (portal) turned it on at 10:01, with the lab owner's PIN"."""
+        by, account, at = self.auto_by or ("human", None, None)
+        return "%s turned it on%s" % (actor_text(by, account), " at %s, with the lab owner's PIN" % at.strftime("%H:%M")
+                                      if at else "")
 
     def ui_state(self, fresh: Iterable[str] = ()) -> Dict[str, Any]:
         """fresh: instruments a person just opened in the Lab panel: read now, whenever they were last."""

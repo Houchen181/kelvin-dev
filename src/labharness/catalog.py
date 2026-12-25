@@ -50,7 +50,9 @@ SCHEMA_TEXT = """runs: one row per finished run. run_id, plan (its name), status
   like with like: datetime(started) >= datetime('now', 'localtime', '-1 hour'), or started >= date('now',
   'localtime') for whole days; never a bare 'now', which is UTC), duration_s, points, planned_points,
   project and project_name, device and device_name (the sample), lab, simulated (1 for a lab of simulated instruments),
-  operator, user, swept and measured (comma-separated column keys), assessment (the run's result in words: the
+  operator (what started it, as the record keeps it: agent is Kelvin's AI, human (...) a person, import an imported
+  run, whose operator is not recorded; run_provenance names the people), user (who was signed in), swept and measured
+  (comma-separated column keys), assessment (the run's result in words: the
   automatic analysis' verdict, after the fit a person kept or accepted where one heads the run, as its reports say it),
   reason (why it stopped early), card (the run's card as JSON: json_extract(card, '$.held') and so on), marks
   (whose work it is, as JSON: the chat that started it, and incognito, unshared, rules, confidential), uuid (the

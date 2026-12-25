@@ -86,9 +86,15 @@ def run_markdown(part: Any, figures: Sequence[Tuple[str, str, str]], meta: Dict[
     out += _table(["", ""], [r for r in (
         ("When", part.when), ("Duration", part.duration), ("Points", part.points), ("Status", part.status),
         ("Why it stopped", part.reason if part.status != "done" else ""), ("Operator", part.operator),
-        ("Submitted by", getattr(part, "submitted", "")), ("Project", part.project), ("Device", part.device), ("Device protection", "; ".join(part.protection)),
+        ("Submitted by", getattr(part, "submitted", "")),
+        # an import's importer, never its operator (provenance.importer_of: Ngozi's read "Operator | import", W042)
+        ("Kept by" if part.operator.startswith("none") else "Imported by", getattr(part, "importer", "")),
+        ("Approval mode", "; ".join(part.mode)),   # auto mode or asking, and a dry run (mode_lines), as its reports
+        ("Project", part.project), ("Device", part.device), ("Device protection", "; ".join(part.protection)),
         ("Lab", meta.get("lab") or ""), ("Instruments", "simulated" if meta.get("simulated") else ""),
         ("Run folder", meta.get("folder") or "")) if r[1]])
+    if meta.get("came_from"):   # where an import's data came from: its file, SHA-256 and copy (imported_lines)
+        out += ["", "%s# Where it came from" % h, ""] + ["- %s" % line.strip() for line in meta["came_from"]]
     if part.notes:   # how people judged it afterwards: flags, tags, comments (annotate)
         out += ["", "%s# Notes on the run" % h, ""] + ["- %s" % n for n in part.notes]
     from .reports.result import run_result   # the conditions it held, as its reports and slides state them
@@ -288,8 +294,9 @@ def export(rt: Any, runs: Optional[List[str]] = None, day: str = "", last: int =
             folder = str(rt._run_dir(r))
         except KeyError:
             folder = ""
+        from .provenance import imported_lines   # as run_provenance says it
         metas[r] = {"lab": meta.get("lab") or "", "simulated": meta.get("simulated"), "folder": folder,
-                    "started": meta.get("started") or ""}
+                    "started": meta.get("started") or "", "came_from": imported_lines(meta, full=True)}
     report.simulated = bool(ids) and all(m.get("simulated") for m in metas.values())
     when = datetime.date.fromisoformat(day).strftime("%b %d %Y").replace(" 0", " ") if day else ""
     if day:

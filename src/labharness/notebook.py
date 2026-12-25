@@ -220,7 +220,12 @@ def summary(eid: str, e: Dict[str, Any]) -> str:
     else:
         who = ", ".join("%s %s" % ("witnessed by" if s["role"] == "witness" else "signed by", s["account"])
                         for s in e["signs"] if s.get("version") == signed_version(e))
-    from .agent.approval import actor_text   # never the internal "agent"
-    by = "Kelvin (%s)" % v["ai"]["model"] if v.get("ai") else (v.get("account") or actor_text(v.get("by")))
     return "%s %s v%d (%s%s): %s, by %s" % (v.get("day"), eid, v.get("version", 0), st, "; " + who if who else "",
-                                            v.get("title"), by)
+                                            v.get("title"), written_by(v))
+
+
+def written_by(v: Dict[str, Any]) -> str:
+    """Who wrote a version, in words, by the one rule (approval.done_by with its AI's name: ai_text): "Kelvin's AI for
+    Mei Chen", "Mei Chen". The entry's line and its versions line once named it two ways (Mei, round 5, F035)."""
+    from .agent.approval import done_by   # never the internal "agent"
+    return done_by(v.get("by"), v.get("account"), v.get("ai"))

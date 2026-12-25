@@ -12,6 +12,7 @@ import yaml
 from ..agent.approval import actor_text, asked_by, done_by   # who did it, in words: never the internal "agent"
 from ..cards import ParamSpec, num, si, trace_x
 from ..gate import answer_said, card_said, follows_reading, place_in, seconds_text
+from ..provenance import READS as CARD_READS
 from ..rundata import planned_of, readings   # a run's planned points as its card and list_runs read them too
 from .. import words
 from ..units import range_ends, range_text
@@ -25,6 +26,10 @@ MAX_KEPT = 4    # kept fits a run's report draws, the newest first; the rest are
 LOG_TYPES = {"ask", "run_start", "run_end", "run_refused", "run_declined", "trip", "alarm", "alarm_cleared", "stop",
              "lab_changed", "approval_mode", "preflight"}
 RUN_EVENT_TYPES = {"ask", "trip", "alarm", "alarm_cleared", "stop"}
+# what a run's part (Collector.run) reads of the lab record: its lines, and where its cards end and who imported it
+# (provenance.READS: another run's start, a queue's end). Every path that hands it the record keeps these: its own
+# scan report and its device's once kept the lines alone, and credited it the card an earlier run started with
+RUN_READS = RUN_EVENT_TYPES | CARD_READS
 
 
 def refused_command(e: Dict[str, Any]) -> bool:
@@ -375,7 +380,7 @@ class Collector:
                                                                          plan_text)
                          or any(c.startswith(name + ".") for c in part.changes)]
         t0, t1 = meta.get("started"), meta.get("finished")
-        from ..provenance import operator_of, run_cards   # its own card and its queue's, as its provenance credits them
+        from ..provenance import importer_of, mode_lines, operator_of, run_cards   # as its provenance says them
         own, queue = run_cards(meta, part.plan, events)
         if t0:
             part.events = [self._line(e) for e in events if e.get("type") in RUN_EVENT_TYPES
@@ -386,7 +391,9 @@ class Collector:
                 part.events.insert(0, self._line(queue))
         # the person responsible, and what submitted it (Kelvin's AI): as the ELN and run_provenance name them
         part.operator, part.submitted = operator_of(meta, own, queue)
-        return part
+        part.importer = importer_of(meta, events)   # an import's: who brought it in, never its operator
+        part.mode = mode_lines(meta)   # auto mode or asking as it began, and a dry run first: a run that asked no card
+        return part                    # said neither in any report (review of 0.3.64)
 
     def _sweep_lines(self, plan: Dict[str, Any]) -> List[str]:
         """What the plan stepped: each loop's own values, then the settings that moved with it (with:) and those

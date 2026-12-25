@@ -487,9 +487,12 @@ def test_the_digest_cites_a_runs_key_result_as_reports_pick_it_and_lists_a_refus
     assert rt.set("smu", "V", 1000).startswith("refused")
     said = rt.digest("7d")
     field, gate = rt.pick_runs(last=2)
-    assert "[run:%s] field, done: 20.0 %% change at magnet.B = 1 T, lockin.X" % field in said, said
+    # who ran it too (provenance.people_said: nobody signed in, so what submitted it), then its key result
+    assert "[run:%s] field, done, submitted by Kelvin's AI: 20.0 %% change at magnet.B = 1 T, lockin.X" % field \
+        in said, said
     # the centre with the ± and the digits its uncertainty sets (the owner, 2026-12-23), as reports write it
-    assert re.search(r"\[run:%s\] gate, done: 1\.\d{4,6} ± 0\.0000\d+ V center, lockin\.X" % gate, said), said
+    assert re.search(r"\[run:%s\] gate, done, submitted by Kelvin's AI: 1\.\d{4,6} ± 0\.0000\d+ V center, lockin\.X"
+                     % gate, said), said
     safety = said.split("- safety and approvals:")[1]
     assert "refused: smu.V 1 kV (1000 V) is outside" in safety, said
 
