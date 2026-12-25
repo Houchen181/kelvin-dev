@@ -245,7 +245,7 @@ def test_f079_theory_imported_as_theory_is_never_analysed_as_data(tmp_path):
     assert rec.meta["kind"] == "theory" and rec.meta["computed"]["by"] == "theory"
     assert rec.meta["source_sha256"] and not (rec.analysis or {}).get("assessment")
     part = rt._collector().run(tid, [])
-    assert part.badge == "computed by theory, not measured"
+    assert part.badge == "theory: computed, not measured"   # theory.THEORY, its badge in every table (W070)
 
 
 def test_f080_data_against_theory_on_another_grid_in_one_call(tmp_path):
@@ -590,7 +590,8 @@ def test_theory_run_reads_computed_on_its_card_and_in_the_runs_table(tmp_path):
     assert "theory: computed, not measured" in card and "\ncomputed:" in card and "\nmeasured:" not in card
     from labharness import rundata
     from labharness.reports.collect import when_said
-    assert when_said(rundata.load(rt._run_dir(tid), with_rows=False).meta) == "computed (theory), not measured"
+    # nothing in a Measured column: its badge says theory (W070)
+    assert when_said(rundata.load(rt._run_dir(tid), with_rows=False).meta) == ""
 
 
 def test_import_of_a_file_named_theory_keeps_it_as_theory_unless_kind_data(tmp_path):
