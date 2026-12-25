@@ -907,6 +907,7 @@ class _Ask:
     y_unit: str
     assume: bool
     average: bool
+    seeds: Tuple[Dict[str, Any], ...] = ()   # more starts: each_row's cleanest row's fit
 
 
 @dataclass
@@ -1328,7 +1329,8 @@ def _fit_points(rt: Any, ask: _Ask, src: Optional[Source], picked: Optional[Pick
     try:
         # a unit that can't be told goes as None: no parameter takes the model's own (the hall model's Ω: Ngozi)
         result = fitting.fit(m, xv, yv, sig, ask.start, fix, ask.bounds, extra, xu, yu,
-                             deadline=time.monotonic() + FIT_S, power=power, kind=kind, extra_units=told)
+                             deadline=time.monotonic() + FIT_S, power=power, kind=kind, extra_units=told,
+                             seeds=ask.seeds)
     except fitting.FitError as e:
         raise ToolError(str(e))
     if key in ("lorentzian", "gaussian") and not ask.start and np.size(xv) >= 12:
@@ -1375,8 +1377,9 @@ def _kind(ask: _Ask, src: Optional[Source]) -> str:
     said = str(ask.model or "").strip().lower()
     if said in ("rabi", "ramsey"):
         return said
-    kind = _run_type(src) if src is not None else ""
-    return kind if kind in KINDS else ""
+    # any type the run is known to be (a time series, a pump-probe), not only KINDS: a 3 Hz pick-up in a lock-in log
+    # got "π time for Rabi" (0.3.64 review); a written sequence, whose experiment isn't known, keeps them
+    return _run_type(src) if src is not None else ""
 
 
 def _rows_of(piece: Piece) -> List[int]:
@@ -1492,14 +1495,21 @@ def _each_row(rt: Any, ask: _Ask, picked: Picked, name: str, keep: Optional[bool
         tls_known["T"] = fix.pop("T")
         ask = replace(ask, fix=fix)
     done: List[Tuple[Piece, _Points, Any, Dict[str, Any]]] = []
+    fitted: List[Any] = []   # each row's (label, piece, points, model, fit, notes), or (label, why not fitted)
     for piece in picked.pieces:
         label = piece.label or ("row %d" % piece.row if piece.row is not None else src.run_id)
         try:
             pts = _points(src, picked, piece, ask)
-            m, result, notes = _fit_points(rt, ask, src, picked, piece, pts, picked.xn, picked.yn)
+            fitted.append((label, piece, pts) + _fit_points(rt, ask, src, picked, piece, pts, picked.xn, picked.yn))
         except ToolError as e:
-            lines.append("  %s: not fitted (%s)" % (label, e))
+            fitted.append((label, str(e)))
+    if ask.key in fitting.S21_MODELS:
+        _seed_rows(rt, ask, src, picked, fitted, said)
+    for row in fitted:
+        if len(row) == 2:
+            lines.append("  %s: not fitted (%s)" % row)
             continue
+        label, piece, pts, m, result, notes = row
         # the fit's own notes (what it lacks, what n assumes) and the curve's, each once for every row
         said += [n for n in (result.get("notes") or []) + notes if n not in said]
         done.append((piece, pts, m, result))
@@ -1679,6 +1689,40 @@ def _keep_rows(rt: Any, src: Source, picked: Picked, done: List[Tuple[Piece, _Po
                ", ".join(k for k in names if not k.endswith("_err")), axis, run)
 
 
+def _seed_rows(rt: Any, ask: _Ask, src: Source, picked: Picked, fitted: List[Any], said: List[str]) -> None:
+    """A resonator's rows that failed, fell back to |S21| alone or found no line, fitted again with the cleanest
+    row's fit (the highest R²) as one more start, the better fit kept: a power sweep's noisy rows started from their
+    own noisy guess alone (Priya, F019)."""
+    from dataclasses import replace
+    from . import fitting
+    good = [r for r in fitted if len(r) == 6 and not r[4].get("failed") and not r[4].get("fallback") and
+            (r[4].get("p_flat") or 0.0) <= fitting.SIGNIFICANT]
+    if not good:
+        return
+    best = max(good, key=lambda r: r[4]["r2"])
+    seed = {p["name"]: p["value"] for p in best[4]["params"] if not p.get("held")}
+    for k, row in enumerate(fitted):
+        if len(row) != 6 or row is best:
+            continue
+        label, piece, pts, m, result, notes = row
+        if not (result.get("failed") or result.get("fallback") or
+                (result.get("p_flat") or 0.0) > fitting.SIGNIFICANT):
+            continue
+        try:
+            m2, again, notes2 = _fit_points(rt, replace(ask, seeds=(seed,)), src, picked, piece, pts, picked.xn,
+                                            picked.yn)
+        except ToolError:
+            continue
+        if again.get("failed") or (again.get("p_flat") or 0.0) > fitting.SIGNIFICANT:
+            continue
+        if result.get("failed") or (again.get("fallback") is None) > (result.get("fallback") is None) or \
+                (result.get("p_flat") or 0.0) > fitting.SIGNIFICANT or again["chi2"] < 0.999 * result["chi2"]:
+            fitted[k] = (label, piece, pts, m2, again, notes2)
+            note = "rows that didn't fit from their own start were fitted again from the cleanest row's (%s)" % best[0]
+            if note not in said:
+                said.append(note)
+
+
 def _row_line(m: Any, result: Dict[str, Any]) -> str:
     """One row's fit in a line: what it is for (the model's must) and what follows from it."""
     from . import fitting
@@ -1688,8 +1732,9 @@ def _row_line(m: Any, result: Dict[str, Any]) -> str:
     parts += ["%s = %s" % (d["name"], fitting.fmt(d["value"], d["error"], d["unit"])) for d in result["derived"]]
     if result.get("failed"):
         return "FAILED (%s): %s" % (result["failed"], "; ".join(parts))
-    if (result.get("p_flat") or 0.0) > fitting.SIGNIFICANT:
-        return "not significant (p = %.2g): %s" % (result["p_flat"], "; ".join(parts))
+    if (result.get("p_flat") or 0.0) > fitting.SIGNIFICANT:   # a misfit is no noise (its warning says so)
+        return "%s (p = %.2g): %s" % ("the model misses these points" if result.get("misfit") else "not significant",
+                                      result["p_flat"], "; ".join(parts))
     return "; ".join(parts)
 
 

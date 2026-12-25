@@ -1065,13 +1065,14 @@ def test_f022_the_rocrate_of_a_run_python_run_holds_made_by_py(rt):
         assert "made_by.py" in z.read("ro-crate-metadata.json").decode("utf-8")
 
 
-def test_a_models_bare_name_that_is_a_column_too_is_refused_and_col_names_the_column():
-    """Review of 0.3.62: with bare names, 'a*x + b' read an import's field column b as the parameter b."""
+def test_a_models_bare_name_that_is_a_column_too_is_a_parameter_and_col_names_the_column():
+    """Review of 0.3.62: with bare names, 'a*x + b' read an import's field column b as the parameter b. Since 0.3.64
+    (Elena, F002) a bare name is always a parameter, said in one line, never refused."""
     pytest.importorskip("numpy")
     from labharness import fitting
-    with pytest.raises(fitting.FitError, match=r'b is a column of this run too, so the model could mean either.*'
-                                               r'name it otherwise \(b0\); to use the column, write col\("b"\)'):
-        fitting.expression_model("a*x + b", ["time", "r", "b"], "temperature")
+    m = fitting.expression_model("a*x + b", ["time", "r", "b"], "temperature")
+    assert (m.params, m.columns) == (("a", "b"), ())
+    assert m.said == ('b is fitted as a parameter, not read as the run\'s column (write col("b") for the column)',)
     assert fitting.expression_model("a*x + b0", ["time", "r", "b"], "temperature").params == ("a", "b0")
     m = fitting.expression_model('a*x + c*col("b")', ["time", "r", "b"], "temperature")
     assert (m.params, m.columns) == (("a", "c"), ("b",))
@@ -1090,8 +1091,9 @@ def test_a_fit_never_holds_a_parameter_at_a_bare_columns_values(rt, tmp_path):
     path.write_text(dated({"T (K)": temps, "R (Ohm)": [5 + 0.25 * t for t in temps],
                            "B (T)": [0.5 + wobble(k, 1e-4) for k in range(60)]}), encoding="utf-8")
     run = run_of(rt.import_data(str(path)))
-    with pytest.raises(datatools.ToolError, match="b is a column of this run too"):
-        datatools.fit_run(rt, run, "a*x + b", y="r")
+    out = datatools.fit_run(rt, run, "a*x + b", y="r")[1]   # b the parameter, said (0.3.64: no refusal)
+    assert abs(float(re.search(r"\bb = ([\d.]+)", out).group(1)) - 5) < 1e-3, out
+    assert 'b is fitted as a parameter, not read as the run\'s column (write col("b") for the column)' in out, out
     out = datatools.fit_run(rt, run, "a*x + b0", y="r")[1]
     a = float(re.search(r"\ba = ([\d.]+)", out).group(1))
     b0 = float(re.search(r"\bb0 = ([\d.]+)", out).group(1))
