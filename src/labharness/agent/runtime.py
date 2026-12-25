@@ -328,7 +328,8 @@ NUMBERS_ROWS = 2000   # a cited run's points a notebook entry's numbers are chec
 # protection; and a command refused (an interlock, a limit) or declined, which is a "command" like any other
 DIGEST_SAFETY = {"approval_mode", "run_refused", "run_declined", "stop", "hands_on", "hands_off", "bring_to_safe",
                  "alarm", "alarm_again", "trip", "protection", "mount", "unmount", "incident", "incident_safe",
-                 "cut_short", "idle_off", "queue_declined", "queue_refused"}
+                 "cut_short", "idle_off", "queue_declined", "queue_refused", "alarm_ack", "device_checked",
+                 "pin_wrong"}
 DIGEST_COMMANDS = ("refused", "declined")
 DIGEST_LINES = 12      # the safety events the digest shows, the latest; the rest counted
 DIGEST_VITAL = 40      # trips, alarms, refusals, stops: the digest shows every one up to this, then the first and last
@@ -337,11 +338,14 @@ DIGEST_VITAL = 40      # trips, alarms, refusals, stops: the digest shows every 
 # mode switched, Bring to safe (after a restart too), an incident and the runs it cut short (Sam's first trip of the
 # day was cut: round 4)
 DIGEST_VITAL_TYPES = {"trip", "alarm", "alarm_again", "run_refused", "stop", "hands_on", "hands_off", "approval_mode",
-                      "bring_to_safe", "incident", "incident_safe", "cut_short"}
+                      "bring_to_safe", "incident", "incident_safe", "cut_short", "pin_wrong", "run_declined",
+                      "queue_declined", "queue_refused"}
 
 
 DIGEST_FIRST = {"trip", "alarm", "alarm_again", "incident", "incident_safe", "cut_short", "hands_on", "hands_off",
-                "bring_to_safe"}   # what the digest lists first, before every refusal and approval (Sam, round 5)
+                "bring_to_safe", "alarm_ack", "device_checked"}   # listed first, before every refusal and approval
+# (Sam, round 5), with each Got it and Device checked: who signed a trip off and when (Sam, round 6, F141)
+DIGEST_ENDED = ("aborted", "stopped", "failed", "tripped")   # how a run ended that the digest never hides
 
 
 def digest_vital(e: Dict[str, Any]) -> bool:
@@ -620,6 +624,12 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
         from .approval import who_text
         text = "%s said Got it to the alarm: %s" % (who_text({"account": e.get("account"), "channel": e.get("channel"),
                                                               "device": e.get("device")}), e.get("text"))
+    elif kind == "pin_wrong":   # never the PIN itself
+        left = e.get("left")
+        text = "%s%s%s" % ("lab owner's PIN locked after too many wrong tries" if e.get("locked") else
+                           "wrong lab owner's PIN", ", for %s" % e["what"] if e.get("what") else "",
+                           "" if e.get("locked") or left is None else " (%s tr%s left)" % (left, "y" if left == 1
+                                                                                          else "ies"))
     elif kind == "device_checked":   # after a guard's trip: auto mode may drive it again (auto_after_trip: checked)
         from .approval import who_text
         text = "%s said the device was checked after the trip of %s" % (
@@ -732,6 +742,8 @@ def event_line(e: Dict[str, Any], sample: bool = False) -> str:
     by = e.get("by")
     if kind == "trip":   # the lab's guard tripped, whoever's command it stopped: never "Kelvin's AI: ..." (Sam, W045)
         return "%s the lab's guard: %s" % (t, text)
+    if kind in ("alarm_ack", "device_checked"):   # their words name who: once ("Sam (portal): Sam (portal) said …")
+        return "%s %s" % (t, text)
     return "%s %s%s" % (t, event_actor(e) + ": " if by and kind != "command" else "", text)
 
 
@@ -1159,6 +1171,8 @@ _VIEWER: "contextvars.ContextVar[Optional[Viewer]]" = contextvars.ContextVar("ke
 # the person acting on this thread where they signed in on a surface of its own (the MCP approval page:
 # LabRuntime.signed_in_as); None: the portal's signed-in person (LabRuntime.user)
 _PERSON: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("kelvin_person", default=None)
+# what a lab owner's PIN is given for on this thread, and from where (LabRuntime.pin_for): a wrong one's record says it
+_PIN_FOR: "contextvars.ContextVar[Tuple[str, str]]" = contextvars.ContextVar("kelvin_pin_for", default=("", ""))
 
 
 UNSHARED_ITEM = "an item of unshared work"   # a queue item a viewer may not see, in what is said of it
@@ -1466,7 +1480,7 @@ class LabRuntime:
         self.restore_offer: List[List[Any]] = []   # [key, before, at safe] the last Hands on set to safe, offered back
         self.restore_said: Dict[str, str] = {}     # why one of them is still offered after a Set them back
         self._restoring = threading.Lock()         # one Set them back at a time: its cards wait for their answers
-        self.owner: Any = None   # the lab owner's PIN when one is set (accounts.OwnerPin); set by the app
+        self.owner = None   # the lab owner's PIN when one is set (accounts.OwnerPin); set by the app
         # Kelvin's own folder, where the lab's memory is kept for everyone here (labmemory.py); set by the app and the
         # MCP server. None: the data folder (a script, a test)
         self.lab_memory_dir: Optional[Path] = None
@@ -3305,13 +3319,16 @@ class LabRuntime:
         whose = getattr(self.approver, "whose_of", lambda _: None)(request_id)   # unshared work's: its own record
         # a card that widens what Kelvin runs (OWNER_CARDS: a scripts folder) takes the lab owner's PIN where one is
         # set, from whoever answers, and says whose it is
+        asked = "a yes to %s" % str(title).split("\n", 1)[0] if title else "a yes to a card"
         if approve and title is not None and str(title).startswith(self.OWNER_CARDS) and self.pin_set():
-            why = self.owner.check(pin)
+            with self.pin_for(asked, by):
+                why = self.owner.check(pin)
             if why:
                 raise PermissionError("%s (%s): ask them, or decline" % (why, self._owner_named()))
         # a request no longer open asks nothing (no password tried for nothing); one that can't tell, asks
         if approve and (title is not None or not hasattr(self.approver, "title_of")):
-            vouched = self.vouched(approver, pin, title)
+            with self.pin_for(asked, by):
+                vouched = self.vouched(approver, pin, title)
             if vouched:
                 who["vouched"] = vouched
         try:
@@ -3606,6 +3623,12 @@ class LabRuntime:
         a script's, and each item of a queue dry-run whole, never found theirs (review of 0.3.64)."""
         out: Dict[str, Any] = {"approval_mode": {"mode": "auto", "on": self.gate.auto_said or None}
                                if self.gate.auto else {"mode": "ask"}}
+        try:   # the project envelope in effect: what it let go ahead with no card, who set it (Adeyemi, Sam, round 6)
+            env = self.gate.envelope_said()
+        except Exception:
+            env = ""
+        if env:
+            out["envelope"] = env
         dry = self._dry_runs.get(" ".join(text.split())) if text else None
         if dry is not None:
             out["dry_run"] = {"at": dry[0], "ok": not dry[1], "said": "; ".join(dry[1][:2]) or None}
@@ -5177,7 +5200,12 @@ class LabRuntime:
             total = sum(ended.values())
             lines.append("- %s: %d run%s (%s)" % (sample, total, "" if total == 1 else "s",
                                                    ", ".join("%d %s" % (n, s) for s, n in sorted(ended.items()))))
-            mine = [r for r in newest if (r.get("device_name") or "no sample") == sample][:DIGEST_RUNS]
+            ran = [r for r in newest if (r.get("device_name") or "no sample") == sample]
+            # every run that tripped or stopped, then the latest of the rest: the tripped one was behind '… 1 more'
+            # (Sam, round 6, F141)
+            ended_badly = [r for r in ran if str(r.get("status")) in DIGEST_ENDED]
+            rest = [r for r in ran if str(r.get("status")) not in DIGEST_ENDED][:max(0, DIGEST_RUNS - len(ended_badly))]
+            mine = [r for r in ran if any(r is m for m in ended_badly + rest)]
             for r in reversed(mine):   # oldest first, each with who ran it and what it found
                 found = self._cited_result(r)
                 who = self._run_people(r["run_id"], cards)
@@ -5477,7 +5505,9 @@ class LabRuntime:
             not str(r.get("lab") or "").startswith("computed by")   # never measured: its lab says so
         measured = when_measured({"imported": imported, "started": r.get("started"),
                                   "measured_at": r.get("measured_at")})
-        about = [(r.get("started") or "")[:16].replace("T", " ")] if not imported else [
+        theory = bool(card.get("theory"))   # computed, never measured: no date it was measured (Elena, W070)
+        about = ["theory: computed, not measured"] if theory else [
+            (r.get("started") or "")[:16].replace("T", " ")] if not imported else [
             "measured %s, imported %s" % (measured[:16].replace("T", " ") or NOT_KNOWN,
                                           (r.get("started") or "")[:16].replace("T", " "))]
         about += ["device " + r["device_name"]] if r.get("device_name") else []
@@ -5491,10 +5521,11 @@ class LabRuntime:
         swept = ["%s %s %s" % (a["key"], LabRuntime._path(a, g, "→"), a.get("unit", ""))
                  for a in card.get("swept") or []]
         measured = ["%s [%s%s]" % (m["key"], m.get("unit") or "-", ", trace" if m.get("kind") == "trace" else
-                                   ", image" if m.get("kind") == "image" else "") for m in card.get("measured") or []]
+                                   ", image" if m.get("kind") == "image" else "") for m in
+                    card.get("computed" if theory else "measured") or []]
         if swept or measured:
-            lines.append("  swept %s; measured %s" % (", ".join(swept) or "nothing (a time series)",
-                                                     ", ".join(measured) or "-"))
+            lines.append("  %s %s; %s %s" % ("x" if theory else "swept", ", ".join(swept) or "nothing (a time series)",
+                                            "computed" if theory else "measured", ", ".join(measured) or "-"))
         held = card.get("held") or {}
         if held:
             lines.append("  held: " + ", ".join("%s %s" % kv for kv in list(held.items())[:6]))
@@ -6715,6 +6746,40 @@ class LabRuntime:
             self.set_approval_mode("ask", by)
         return self.pin_set()
 
+    @property
+    def owner(self) -> Any:
+        return self.__dict__.get("_owner")
+
+    @owner.setter
+    def owner(self, pin: Any) -> None:
+        """The lab owner's PIN (accounts.OwnerPin): each wrong try at it is kept in the record (_pin_failed)."""
+        self.__dict__["_owner"] = pin
+        if pin is not None and hasattr(pin, "failed"):
+            pin.failed = self._pin_failed
+
+    @contextlib.contextmanager
+    def pin_for(self, what: str, by: str = "") -> Iterator[None]:
+        """What a lab owner's PIN given on this thread is for ("auto mode on") and who gives it from where ("human
+        (portal)"): a wrong one's record says both."""
+        token = _PIN_FOR.set((str(what or ""), str(by or "")))
+        try:
+            yield
+        finally:
+            _PIN_FOR.reset(token)
+
+    def _pin_failed(self, kind: str, left: int) -> None:
+        """A wrong lab owner's PIN, or a try while it is locked: kept in the record with who, from where and for what,
+        never the PIN (the digest and Activity say it). Sam's wrong PIN at auto mode left no trace (round 6, F315)."""
+        what, by = _PIN_FOR.get()
+        fields: Dict[str, Any] = {"by": by or "human", "what": what or None, "left": left,
+                                  "locked": True if kind == "locked" else None}
+        if self.person():
+            fields["account"] = self.person()
+        try:
+            self.gate.log.write("pin_wrong", **fields)
+        except Exception:   # the answer to the person stands whether or not the record took it
+            pass
+
     def owner_check(self, pin: Any) -> None:
         """PermissionError (why, in words, naming the owner: owner_refusal) unless no owner's PIN is set or this is
         it (accounts.OwnerPin)."""
@@ -6855,7 +6920,8 @@ class LabRuntime:
         0.3.63). page: the portal page asking (may_unlock)."""
         if self.may_unlock(by, page):
             return None
-        why = self.owner.check(pin) if self.owner is not None else None
+        with self.pin_for("unlocking Hands on the sample", by):
+            why = self.owner.check(pin) if self.owner is not None else None
         if not why:
             return None
         hands = self.hands or {}
@@ -15991,6 +16057,35 @@ class LabRuntime:
             self.gate.log.write("report_failed", by="kelvin (automatic)", runs=len(runs), error=str(e)[:300])
             return {}
 
+    def _device_named(self, device: str, project: Optional[str] = None) -> Union[str, Tuple[str, Optional[str]]]:
+        """The device a name means, and the project its runs are in: its full name, case and spaces aside, else the one
+        device whose name has it as a word or a part ("D1": "graphene/hBN D1"). A refusal in words when none or several
+        fit, naming them. Prof. Adeyemi's "D1" read "no device here (devices: none yet)" beside its 2 runs (W019)."""
+        def norm(text: Any) -> str:
+            return " ".join(str(text or "").split()).lower()
+        hidden = self._hidden_runs()
+        digests = [d for d in self._digests() if d.device_name and d.run_id not in hidden]
+        owners = self._run_owners(digests)
+        found: Dict[str, Set[Optional[str]]] = {}
+        for d in digests:
+            found.setdefault(d.device_name, set()).add(owners.get(d.run_id))
+        mounted = self.mounted if isinstance(self.mounted, dict) else {}
+        if mounted.get("device_name"):   # the sample in the setup, runs or none yet
+            found.setdefault(str(mounted["device_name"]), set()).add(mounted.get("project"))
+        want = norm(device)
+        if not want:
+            return "no report: name the device (devices: %s)" % (", ".join(sorted(found)) or "none yet")
+        fits = [n for n in found if norm(n) == want] or \
+            [n for n in found if want in re.split(r"[\s/,_()\-]+", norm(n))] or [n for n in found if want in norm(n)]
+        if not fits:
+            return "no report: no device %r (devices: %s)" % (device, ", ".join(sorted(found)) or "none yet")
+        if len(fits) > 1:
+            return "no report: %r fits %d devices: %s; give its full name" % (device, len(fits),
+                                                                              ", ".join(sorted(fits)))
+        projects = found[fits[0]]
+        where = project if project in projects or len(projects) != 1 else next(iter(projects))
+        return fits[0], where
+
     def _digests(self) -> List[report_kinds.Digest]:
         out = []
         for d in self.runs.iterdir():
@@ -16175,6 +16270,11 @@ class LabRuntime:
         if kind in ("project", "device"):
             if fmt not in ("pdf", "pptx", "both"):
                 return "no report: format must be pdf, pptx or both"
+            if kind == "device":   # "D1" is "graphene/hBN D1", in whichever project it was measured (W019)
+                named = self._device_named(device, project)
+                if isinstance(named, str):
+                    return named
+                device, project = named
             try:
                 written = self.refresh_reports([project], fmt)
             except Exception as e:
@@ -17638,7 +17738,8 @@ class LabRuntime:
                 else None
             if handed is None:
                 try:
-                    self.owner_check(pin)
+                    with self.pin_for("auto mode on", by):
+                        self.owner_check(pin)
                 except PermissionError as e:   # what an operator has without it (Tomás, 2026-12-23)
                     raise PermissionError("%s. Without it, a plan or the queue asks once for all its steps" % e) \
                         from None

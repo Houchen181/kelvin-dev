@@ -472,7 +472,10 @@ def build_server(rt: LabRuntime) -> MCPServer:
                 with rt.client_call(token):
                     if token.cancelled:
                         return "not run: the client cancelled this call"
-                    return fn(*args, **kwargs)
+                    rt.gate.heard()   # an earlier call's on this thread are not this one's
+                    out = fn(*args, **kwargs)
+                    said = rt.gate.heard()   # a person's reason with their yes, said back as a decline's is
+                    return out + "".join("\n" + n for n in said) if said and isinstance(out, str) else out
             try:
                 return await anyio.to_thread.run_sync(work, abandon_on_cancel=True)
             except anyio.get_cancelled_exc_class():

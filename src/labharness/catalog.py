@@ -84,7 +84,7 @@ MARKS = ("chat", "incognito", "unshared", "unpublished", "confidential", "rules"
 # under them too, held at a ramp's legs' rate (held): runs kept before still said "lockin.X: height ... kΩ" and
 # "magnet.rate 0.2 T/min" for a 0.5 T/min ramp in query_runs, and a query of R_xx missed results indexed under
 # lockin.X (review of 0.3.63)
-CARDS = 1
+CARDS = 2   # 2: a theory curve's card says theory, its values computed, never measured (Elena, W070)
 _lock = threading.Lock()
 
 
@@ -315,6 +315,8 @@ class Catalog:
                 card["held"] = self.held(card["held"], rec.plan_text)
             except Exception:   # as the run kept it
                 pass
+        from .theory import on_card
+        card = on_card(card, meta)   # a theory curve's: 'theory: computed, not measured' (Elena, W070)
         info = rundata.column_info(rec.columns)
         swept = [a["key"] for a in rec.columns.get("axes") or []]
         measured = [m["key"] for m in rec.columns.get("measures") or []]

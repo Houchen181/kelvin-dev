@@ -1917,7 +1917,17 @@ class SafetyGate:
         self.log.write("ask", by=self._who(), request=str(request), answer="approved" if answer else "declined",
                        note=request.note or None,
                        **self._logged(dict(self._auto_kept(), **({"unshown": True} if unshown else {}))))
+        if answer and "; reason: “" in str(request.note or ""):   # a person's why with their yes: said back (heard)
+            self.heard(take=False).append(str(request.note))
         return answer
+
+    def heard(self, take: bool = True) -> List[str]:
+        """The notes of this thread's cards a person approved with a reason, since it last took them: the call's reply
+        says them, as a decline's says its reason (Prof. Adeyemi, Kenji, round 6). take: and forget them."""
+        said = getattr(self._work, "heard", None)
+        if said is None or take:
+            self._work.heard = []
+        return said if said is not None else self._work.heard
 
     def _auto_kept(self) -> Dict[str, Any]:
         """What a card's record keeps of auto mode as it was decided: while auto mode is on, who turned it on

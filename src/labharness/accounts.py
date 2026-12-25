@@ -31,7 +31,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 ITERATIONS = 200_000
 NAME = re.compile(r"^[^\x00-\x1f/\\:*?\"<>|]{1,40}$")
@@ -303,6 +303,9 @@ class OwnerPin:
         self.path = Path(home) / "owner.json"
         self._wrong: List[float] = []
         self._lock = threading.Lock()
+        # told of each wrong or locked-out try, never the PIN: (wrong or locked, tries left). The record keeps it
+        # (LabRuntime._pin_failed); Sam's wrong PIN at auto mode left no trace (round 6, F315)
+        self.failed: Optional[Callable[[str, int], None]] = None
 
     def _data(self) -> Dict[str, Any]:
         try:
@@ -324,16 +327,25 @@ class OwnerPin:
             now = time.monotonic()
             self._wrong = [t for t in self._wrong if now - t < self.LOCKED_S]
             if len(self._wrong) >= self.TRIES:
-                return "too many wrong PINs: try again in %d minutes" % max(1, round((self.LOCKED_S - (now - self._wrong[0])) / 60))
-            if not pin:
+                why, kind = "too many wrong PINs: try again in %d minutes" % max(1, round(
+                    (self.LOCKED_S - (now - self._wrong[0])) / 60)), "locked"
+            elif not pin:
                 return NEEDS_PIN
-            given = _hash(str(pin), bytes.fromhex(data["salt"]), int(data.get("iterations") or ITERATIONS))
-            if hmac.compare_digest(given, data["hash"]):
-                self._wrong.clear()
-                return None
-            self._wrong.append(now)
-            # how many tries are left before the lock, said before it comes (Adeyemi, Q066)
-            return "%s (%s)" % (WRONG_PIN, tries_left(self.TRIES - len(self._wrong), self.LOCKED_S))
+            else:
+                given = _hash(str(pin), bytes.fromhex(data["salt"]), int(data.get("iterations") or ITERATIONS))
+                if hmac.compare_digest(given, data["hash"]):
+                    self._wrong.clear()
+                    return None
+                self._wrong.append(now)
+                # how many tries are left before the lock, said before it comes (Adeyemi, Q066)
+                why, kind = "%s (%s)" % (WRONG_PIN, tries_left(self.TRIES - len(self._wrong), self.LOCKED_S)), "wrong"
+            left = max(0, self.TRIES - len(self._wrong))
+        if pin and self.failed is not None:   # outside the lock: the record may take a moment
+            try:
+                self.failed(kind, left)
+            except Exception:   # a record that can't be written never changes the answer
+                pass
+        return why
 
     def set(self, new: Any, old: Any = None) -> None:
         """Set, change or (new empty) remove the PIN; once one is set, only with it. ValueError says why not."""

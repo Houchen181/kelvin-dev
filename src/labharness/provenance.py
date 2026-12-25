@@ -427,6 +427,8 @@ def mode_lines(meta: Dict[str, Any]) -> List[str]:
         out.append("auto mode%s" % (" (%s)" % mode["on"] if mode.get("on") else ""))
     elif mode.get("mode") == "ask":
         out.append("ask (a person approves every drive increase; auto mode was off)")
+    if meta.get("envelope"):   # what went ahead with no card, and who set it (Adeyemi, Sam, round 6)
+        out.append(str(meta["envelope"]))
     dry = meta.get("dry_run") if isinstance(meta.get("dry_run"), dict) else {}
     if dry:
         out.append("a dry run of this %s at %s %s" % ("script" if meta.get("script") else "plan", _when(dry.get("at")),
