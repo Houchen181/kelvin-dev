@@ -17,6 +17,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -96,7 +97,9 @@ class RunContext:
     partial: bool = False
     cut: Optional[Dict[str, Any]] = None        # analysis.cut_short's, decided once
     previous: Optional[Dict[str, Any]] = None   # the run of the same readings before it: {run_id, per_point_s, noise}
+    peak: Optional[Dict[str, Any]] = None       # a peak a recent run of the device found (recent_peak)
     material: str = ""                          # the sample's material, where its record says (sample_material)
+    key: str = ""                               # the result its plan declares its key (analysis: {key: R at base})
 
     @property
     def recipe(self) -> recipes.Recipe:
@@ -110,17 +113,17 @@ class RunContext:
                 "ratios": {k: list(v) for k, v in self.ratios.items()}, "families": [list(f) for f in self.families],
                 "protocol": self.protocol, "sequence": self.sequence or None, "period": self.period,
                 "repeat": self.repeat, "sampled": self.sampled, "imported": self.imported, "partial": self.partial,
-                "signal": self.signal or None,
+                "signal": self.signal or None, "material": self.material or None, "key": self.key or None,
                 "previous": dict(self.previous) if isinstance(self.previous, dict) else None}
 
 
 def stated(meta: Optional[Dict[str, Any]]) -> Dict[str, str]:
-    """The run's own word on its analysis ({type, x, signal}), as a plan's `analysis:`, a script's
+    """The run's own word on its analysis ({type, x, signal, key}), as a plan's `analysis:`, a script's
     columns(analysis=...) or an import states it; {} for none (a stored analysis' result is no statement)."""
     a = (meta or {}).get("analysis")
     if not isinstance(a, dict) or "series" in a:
         return {}
-    return {k: str(a[k]) for k in ("type", "x", "signal") if isinstance(a.get(k), str) and a[k].strip()}
+    return {k: str(a[k]) for k in ("type", "x", "signal", "key") if isinstance(a.get(k), str) and a[k].strip()}
 
 
 def _match(name: str, keys: Sequence[str]) -> Optional[str]:
@@ -353,7 +356,8 @@ def build_context(rows: List[Dict[str, Any]], axes: List[Dict[str, Any]], measur
                      protocol=meta.get("protocol") if isinstance(meta.get("protocol"), str) else None,
                      guards=set(meta.get("guards") or []), signal=told.get("signal", ""),
                      previous=meta.get("previous") if isinstance(meta.get("previous"), dict) else None,
-                     material=str(meta.get("material") or ""))
+                     material=str(meta.get("material") or ""), key=told.get("key", ""),
+                     peak=meta.get("recent_peak") if isinstance(meta.get("recent_peak"), dict) else None)
     ctx.repeat = any(a.get("key") == "repeat" or a.get("kind") == "repeat" for a in axes)
     real = [dict(a) for a in axes if a.get("key") != "repeat" and a.get("kind") != "repeat"]
     ctx.planned = [dict(a) for a in real]
@@ -556,4 +560,50 @@ def previous_run(runs_dir: Any, run_id: str, axes: Sequence[Dict[str, Any]], mea
         if not noise or not isinstance(points, (int, float)) or not points or not isinstance(took, (int, float)):
             return None
         return {"run_id": name, "per_point_s": float(took) / float(points), "noise": noise}
+    return None
+
+
+RECENT_S = 3 * 3600   # how far back a peak of the device's still tells what a sweep near it shows
+
+
+def recent_peak(runs_dir: Any, run_id: str, axes: Sequence[Dict[str, Any]], meta: Optional[Dict[str, Any]] = None,
+                sees: Optional[Callable[[Dict[str, Any]], bool]] = None) -> Optional[Dict[str, Any]]:
+    """The peak (or dip) a run of the same device found along the same x in the last hours: {run_id, at (HH:MM), x,
+    y, center, width, unit}; None for none. A sweep over part of it is judged against it (analysis._peak_flank): Prof.
+    Adeyemi's flank, measured minutes after the full peak, was "linear; extend the range"."""
+    from . import rundata
+    meta = meta or {}
+    x = next((a.get("key") for a in reversed(list(axes)) if a.get("key") != "repeat"), None)
+    device = str(meta.get("device") or meta.get("device_name") or "")
+    try:
+        mine = datetime.strptime(run_id[:15], "%Y%m%d-%H%M%S")
+        folder = Path(runs_dir)
+        names = sorted((d.name for d in folder.iterdir() if d.is_dir() and d.name != run_id and
+                        d.name[:15] <= run_id[:15]), reverse=True)
+    except (OSError, TypeError, ValueError):
+        return None
+    for name in names[:PREVIOUS_LOOKED * 2]:
+        try:
+            then = datetime.strptime(name[:15], "%Y%m%d-%H%M%S")
+            if (mine - then).total_seconds() > RECENT_S:
+                return None
+            rec = rundata.load(folder / name, with_rows=False)
+        except Exception:   # a folder that is no run, or one that can't be read now
+            continue
+        his = str(rec.meta.get("device") or rec.meta.get("device_name") or "")
+        if (device or his) and his != device or rec.meta.get("status") != "done":
+            continue
+        if not _shown_beside(rec.meta, meta) or (sees is not None and not sees(rec.meta)):
+            continue
+        for s in (rec.analysis or {}).get("series") or []:
+            if s.get("x") != x or s.get("kind") not in ("peak", "dip") or s.get("group"):
+                continue
+            got = {str(r.get("name")): r for r in s.get("results") or [] if isinstance(r.get("num"), (int, float))}
+            centre = got.get("center")
+            width = next((got[k] for k in got if k.startswith(("FWHM", "width", "HWHM"))), None)
+            if centre is None or width is None or not width["num"]:
+                continue
+            return {"run_id": name, "at": then.strftime("%H:%M"), "x": x, "y": s.get("name") or s.get("y"),
+                    "readings": [s.get("y"), s.get("name")], "kind": s["kind"], "center": float(centre["num"]),
+                    "width": abs(float(width["num"])), "unit": str(centre.get("unit") or "")}
     return None

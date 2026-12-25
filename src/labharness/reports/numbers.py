@@ -19,9 +19,11 @@ from ..cards import si, si_parts
 FIGURES = 12    # most significant figures of a value shown with its uncertainty: about a float's; past it, none
 BARE = 3        # significant figures of a value shown without one
 KEPT = FIGURES  # a kept fit's parameter: as any value with its uncertainty
-# results a report lists but does not lead with (its key numbers are centres, widths, slopes, a steady level)
+# results a report lists but does not lead with (its key numbers are centres, widths, slopes, a steady level): a
+# steady table's drift in time never leads its mean
 SECONDARY = {"background", "signal / noise", "noise (rms)", "noise (rms, point to point)",   # bare: older runs'
-             "noise (rms, about the mean)", "noise (rms, about the median)", "intercept", "drift (slope)", "mean"}
+             "noise (rms, about the mean)", "noise (rms, about the median)", "intercept", "drift (slope)", "mean",
+             "drift in time"}
 
 
 def prefixed(x: float, unit: str) -> Tuple[float, str]:

@@ -980,17 +980,18 @@ def _axes(data: Dict[Any, Any], errors: List[str], make: bool = True) -> Tuple[L
 
 def _analysis(spec: Any, errors: List[str]) -> Dict[str, str]:
     """A plan's word on what its run is, for the automatic analysis (context.build_context): {type: one of
-    analysis_recipes' types, x: the column its curves are told against, signal: the reading that leads}."""
+    analysis_recipes' types, x: the column its curves are told against, signal: the reading that leads, key: the
+    result that heads its reports (R at base, V0)}."""
     if spec in (None, ""):
         return {}
     if not isinstance(spec, dict):
         errors.append("analysis: a mapping such as {type: cw_odmr, signal: counter.contrast}")
         return {}
     from .analysis_recipes import RECIPES
-    unknown = sorted(str(k) for k in spec if k not in ("type", "x", "signal"))
+    unknown = sorted(str(k) for k in spec if k not in ("type", "x", "signal", "key"))
     if unknown:
-        errors.append("analysis: unknown key %s (it takes type, x and signal)" % ", ".join(unknown))
-    out = {k: str(spec[k]).strip() for k in ("type", "x", "signal") if spec.get(k) not in (None, "")}
+        errors.append("analysis: unknown key %s (it takes type, x, signal and key)" % ", ".join(unknown))
+    out = {k: str(spec[k]).strip() for k in ("type", "x", "signal", "key") if spec.get(k) not in (None, "")}
     if out.get("type") and out["type"] not in RECIPES:
         errors.append("analysis.type: %s is no type Kelvin knows (%s)" % (out["type"], ", ".join(sorted(RECIPES))))
     return out

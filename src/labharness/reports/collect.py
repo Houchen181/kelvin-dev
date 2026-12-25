@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -153,7 +154,28 @@ def _goodness(f: Dict[str, Any]) -> Optional[Tuple[str, str]]:
         if _numbers(total) and _numbers(n) and n > 0 and total >= 0:
             return "residual rms", numbers.shown((total / n) ** 0.5, None, _spelled(str(f.get("y_unit") or "")))
         return None
-    return ("reduced chi-squared", num(chi2)) if _numbers(chi2) else None
+    if not _numbers(chi2):
+        return None
+    sigma = _sigma(f)
+    return "reduced chi-squared", num(chi2) + (" (σ %s)" % sigma if sigma else "")
+
+
+def _sigma(f: Dict[str, Any]) -> str:
+    """The σ a weighted fit's chi-squared was taken with, in words: "4 Ω per point", "from the column R_err", "0.5 to
+    2 Ω per point"; "" where none is known. Elena's report gave 'reduced chi-squared 0.6795' with no σ behind it."""
+    unit = _spelled(str(f.get("y_unit") or ""))
+    given = (f.get("spec") if isinstance(f.get("spec"), dict) else {}).get("sigma")
+    if _numbers(given) and not isinstance(given, bool):
+        return si(float(given), unit) + " per point"
+    if isinstance(given, str) and given.strip():
+        return "from " + given.strip()
+    values = [float(v) for v in f.get("sigma") or [] if _numbers(v)]
+    if not values:
+        return ""
+    lo, hi = min(values), max(values)
+    if math.isclose(lo, hi, rel_tol=1e-9):
+        return si(lo, unit) + " per point"
+    return "%s to %s per point" % (si(lo, unit), si(hi, unit))
 
 
 def _param_units(f: Dict[str, Any]) -> List[str]:
@@ -760,14 +782,14 @@ class Collector:
             return [], []
         accepted = ((analysis or {}).get("accepted_fit") or {}).get("name") \
             if isinstance((analysis or {}).get("accepted_fit"), dict) else None
-        recipe = recipe_of(analysis or {})
+        recipe, material = recipe_of(analysis or {}), material_of(analysis or {})
         kept = kept_order(kept, accepted, recipe)   # the run's result first, then the clean and the precise
         gone = set(superseded_fits(analysis or {}))
         charts: List[Chart] = []
         tables: List[Table] = []
         for f in kept[:MAX_KEPT]:
             try:
-                chart, table = kept_chart(f, fitting), kept_table(f, recipe)
+                chart, table = kept_chart(f, fitting), kept_table(f, recipe, material)
             except Exception:   # a fit that can't be drawn never loses the report
                 continue
             if accepted and f.get("name") == accepted:   # its numbers head as the run's own result, not twice
@@ -1114,6 +1136,13 @@ class Collector:
 GENERAL = ("", "generic", "imported")   # recipes that say nothing of their own (analysis_recipes)
 
 
+def material_of(analysis: Dict[str, Any]) -> str:
+    """The material of the run's sample as its analysis recorded it ("" where none): a graphene gate sweep's kept fit
+    names its x0 the Dirac point, as its automatic headline does (analysis_recipes.headline_name)."""
+    ctx = analysis.get("context") if isinstance(analysis, dict) else None
+    return str((ctx or {}).get("material") or "") if isinstance(ctx, dict) else ""
+
+
 def recipe_of(analysis: Dict[str, Any]) -> str:
     """The run's experiment as its analysis told it (its recipe's name: cw_odmr, ramsey); "" where it says none."""
     got = analysis.get("recipe") if isinstance(analysis, dict) else None
@@ -1122,17 +1151,17 @@ def recipe_of(analysis: Dict[str, Any]) -> str:
     return str(got or "")
 
 
-def kept_lead(f: Dict[str, Any], recipe: str = "") -> str:
+def kept_lead(f: Dict[str, Any], recipe: str = "", material: str = "") -> str:
     """The parameter a kept fit is for, which heads a report: its first derived value (a graphene fit's mobility, a
     resonator's Q), else what its model is for (an exp_irf's tau: fitting.Model.must), else its first fitted one.
     recipe: the run's experiment (the analysis' recipe), whose headline decides where the fit says nothing of its own
     (an expression's numbers: Prof. Haines's '999.6 ± 0.4 bg' headed a gate sweep whose Dirac point is its x0), and
     where what it derives is another experiment's (a damped cosine's 'π time for Rabi' headed Erik's Ramsey, whose
     result is its frequency: round 5)."""
-    return _lead(f, recipe)[0]
+    return _lead(f, recipe, material)[0]
 
 
-def _lead(f: Dict[str, Any], recipe: str = "") -> Tuple[str, str]:
+def _lead(f: Dict[str, Any], recipe: str = "", material: str = "") -> Tuple[str, str]:
     """kept_lead, and the name the run's recipe gives it where the recipe chose it ("detuning" for a Ramsey's f): a
     report heads with words, never a bare parameter's name (Erik: 'x1', round 5)."""
     from .. import fitting
@@ -1149,7 +1178,8 @@ def _lead(f: Dict[str, Any], recipe: str = "") -> Tuple[str, str]:
     derived.sort(key=lambda d: not str(d["name"]).startswith("π time"))
     maker = fitting.MODELS.get(str(f.get("model") or ""))
     must = list(maker().must) if maker is not None else []
-    heads = RECIPES[recipe].headline if title else ()
+    from ..analysis_recipes import headline_name
+    heads = tuple((p, headline_name(recipe, n, material)) for p, n in RECIPES[recipe].headline) if title else ()
 
     def named(hit: str) -> Tuple[str, str]:   # a parameter's symbol by the name the recipe gives it (x0: Dirac point)
         for prefix, said in heads if re.fullmatch(r"\w+", hit) else ():
@@ -1228,13 +1258,14 @@ def kept_numbers(f: Dict[str, Any]) -> List[Tuple[str, Any, Any, str, bool]]:
     return out
 
 
-def kept_named(f: Dict[str, Any], recipe: str = "") -> Tuple[str, List[Tuple[str, Any, Any, str, bool]]]:
+def kept_named(f: Dict[str, Any], recipe: str = "", material: str = ""
+               ) -> Tuple[str, List[Tuple[str, Any, Any, str, bool]]]:
     """A kept fit's numbers (kept_numbers) as every reader names them, and the name of its lead (kept_lead): that one by
     the name the run's recipe gives it beside its symbol ("detuning (f)", "Dirac point (x0)"). Its table (kept_table)
     and, once a person accepts it, the run's analysis (runtime._fit_as_series), which the accepted headline takes its
     number from, read them here alike: an accepted Ramsey fit headed 'π time for Rabi', its kept table 'detuning (f)'
     (review)."""
-    lead, said = _lead(f, recipe)
+    lead, said = _lead(f, recipe, material)
     named = "%s (%s)" % (said, lead) if said else lead
     return named, [(named if p == lead else p, v, e, u, held) for p, v, e, u, held in kept_numbers(f)]
 
@@ -1247,7 +1278,7 @@ def given_rows(f: Dict[str, Any]) -> List[List[str]]:
             for g in f.get("given") or [] if isinstance(g, dict) and g.get("name")]
 
 
-def kept_table(f: Dict[str, Any], recipe: str = "") -> Table:
+def kept_table(f: Dict[str, Any], recipe: str = "", material: str = "") -> Table:
     """A kept fit's values with their errors, what it warns of right under them, how good it is and its points (the
     headline's choosers read its lead and warnings: chart.weighed). recipe: the run's experiment (kept_lead)."""
     spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
@@ -1259,7 +1290,7 @@ def kept_table(f: Dict[str, Any], recipe: str = "") -> Table:
     title = "Kept fit “%s”%s" % (name, " (failed)" if failed else "")
     rows = [["failed", failed]] if failed else []
     kept: List[Optional[Tuple[float, Optional[float], str]]] = [None] * len(rows)
-    lead, named = kept_named(f, recipe)   # its lead by the recipe's name: "detuning (f)", "Dirac point (x0)"
+    lead, named = kept_named(f, recipe, material)   # by the recipe's name: "detuning (f)", "Dirac point (x0)"
     for p, v, e, u, held in named:   # its parameters, then what it derived
         rows.append([p, _fit_value(v, e, u) + (" (held)" if held else "")])
         kept.append(_kept_number(v, e, u))

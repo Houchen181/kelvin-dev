@@ -4062,8 +4062,8 @@ class LabRuntime:
             return "\n".join(lines + ["not kept as the run's result: analyze_run with accept: true makes it so"])
         if kept is None:
             return "\n".join(lines + ["nothing kept as the run's result: the fit failed or couldn't be kept"])
-        from ..reports.collect import recipe_of
-        series = self._fit_as_series(kept, fitting, recipe_of(rec.analysis or {}))
+        from ..reports.collect import material_of, recipe_of
+        series = self._fit_as_series(kept, fitting, recipe_of(rec.analysis or {}), material_of(rec.analysis or {}))
         lines.append(self._accept_fit(run_id, rec.analysis or {}, {"series": [series]}, model, by,
                                       accepted_fit={"name": kept.get("name"), "model": model, "y": series["y"]}))
         return "\n".join(lines)
@@ -4129,15 +4129,16 @@ class LabRuntime:
             rec = rundata.load(self._run_dir(run_id), with_rows=False)
         except (KeyError, OSError, ValueError) as e:
             return "cannot analyse %s: %s" % (run_id, e)
-        from ..reports.collect import recipe_of
-        series = self._fit_as_series(kept, fitting, recipe_of(rec.analysis or {}))   # its lead as its kept table's
+        from ..reports.collect import material_of, recipe_of
+        series = self._fit_as_series(kept, fitting, recipe_of(rec.analysis or {}),   # its lead as its kept table's
+                                     material_of(rec.analysis or {}))
         model = str(kept.get("model") or "fit")
         return "\n".join([head, self._accept_fit(run_id, rec.analysis or {}, {"series": [series]}, model, by,
                                                  accepted_fit={"name": kept.get("name"), "model": model,
                                                                "y": series["y"]})])
 
     @staticmethod
-    def _fit_as_series(f: Dict[str, Any], fitting: Any, recipe: str = "") -> Dict[str, Any]:
+    def _fit_as_series(f: Dict[str, Any], fitting: Any, recipe: str = "", material: str = "") -> Dict[str, Any]:
         """A kept fit as a series of the run's analysis, so every path that reads a run's results (reports, the catalog,
         the digest, query_runs) has its parameters: the one it is for first (collect.kept_lead: tau; recipe, the run's
         experiment, decides it where the fit says nothing of its own or derives another experiment's: a Ramsey's
@@ -4148,7 +4149,7 @@ class LabRuntime:
         from ..reports.collect import kept_named
         spec = f.get("spec") if isinstance(f.get("spec"), dict) else {}
         found = []
-        lead, named = kept_named(f, recipe)
+        lead, named = kept_named(f, recipe, material)
         for p, v, e, u, held in named:   # as its kept table reads them: in µV, never 'uV'
             found.append({"name": p + (" (held)" if held else ""), "value": _fmt_pm(v, e, u), **_numeric(v, e, u)})
         for g in f.get("given") or []:   # what its results rest on, never fitted (a resonator's line_dB): as kept_table

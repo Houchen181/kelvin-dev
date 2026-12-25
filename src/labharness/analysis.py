@@ -2605,23 +2605,24 @@ def _bend(out: Dict[str, Any], res: Callable[..., None], q: Dict[str, Any], xs: 
     if rough:
         out["flags"].append("a parabola doesn't follow its shape closely (what it leaves runs in long stretches, %.0f "
                             "times the noise): its curvature is no result" % (q["rms"] / noise))
-        if curving:   # the levels it was measured at, in place of a curvature
-            res("at %s = %s" % (x_name, si(lo, x_unit)), float(ys[0]), None, y_unit)
-            res("at %s = %s" % (x_name, si(hi, x_unit)), float(ys[-1]), None, y_unit)
-    else:
-        # the coefficient a of a·(x - x0)², half of d²y/dx², said as such ("curvature 666 mΩ/K²" read as d²R/dT²: Wei)
-        res("curvature (half of d²y/dx²)", k, ek, "")
-        out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + curvature).strip()
-        out["results"][-1]["unit"] = curvature
-    if curving and hi > lo:   # a curving rise or fall told by its ends: their mean slope, and their ratio (an R(T)'s
-        # residual resistance ratio), never its curvature alone (Hana's R(T) headed "curvature 706 mΩ/K²", Q194)
+    if curving and hi > lo:   # a curving rise or fall told first by its ends as measured, then their ratio (an R(T)'s
+        # residual resistance ratio) and mean slope; its curvature last (Larsen's teaching R(T) headed "curvature 76
+        # mΩ/K²", Hana's "706 mΩ/K²": a student needs R at base, R at the top and their ratio)
         y0, y1 = float(ys[0]), float(ys[-1])
+        for end, at, level in (("low", lo, y0), ("high", hi, y1)):
+            res("at %s = %s" % (x_name, si(at, x_unit)), level, noise if noise > 0 else None, y_unit)
+            out["results"][-1]["end"] = end
+        if y0 > 0 and y1 > 0 and not _db(y_unit):
+            res("ratio of its ends (at %s / at %s)" % (si(hi, x_unit), si(lo, x_unit)), y1 / y0, None, "")
         res("mean slope (its ends)", (y1 - y0) / (hi - lo), math.sqrt(2) * noise / (hi - lo) if noise > 0 else None,
             "")
         out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + _per(y_unit, x_unit)).strip()
         out["results"][-1]["unit"] = _per(y_unit, x_unit)
-        if y0 > 0 and y1 > 0 and not _db(y_unit):
-            res("ratio of its ends (at %s / at %s)" % (si(hi, x_unit), si(lo, x_unit)), y1 / y0, None, "")
+    if not rough:
+        # the coefficient a of a·(x - x0)², half of d²y/dx², said as such ("curvature 666 mΩ/K²" read as d²R/dT²: Wei)
+        res("curvature (half of d²y/dx²)", k, ek, "")
+        out["results"][-1]["value"] = (out["results"][-1]["value"] + " " + curvature).strip()
+        out["results"][-1]["unit"] = curvature
     if relative:
         res("change at %s = %s" % (x_name, si(far, x_unit)), 100 * (at_far - yv) / yv, None, "%")
     # a turn outside the sweep (or at its end) is the parabola's extrapolation, no place nor level the points measured:
@@ -4755,12 +4756,17 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     issues += said([s for s in series if s is not primary and s["y"] in parts])   # sequence lengthens) come last
 
     head_line = _headline(primary, ctx, series)
+    flank = _peak_flank(primary, ctx, rows) if not first else ""
+    if flank:   # a flank's slope is no result of its own: the peak it is part of is (Prof. Adeyemi, F131)
+        head_line = None
     sentences = [first + "."] if first else []
     if primary:
         head, name = primary["summary"], primary.get("name") or primary["y"]
         if primary.get("group") and head.startswith((name + " ", name + ":")):   # which row, as its issues name it
             head = "%s (%s)%s" % (name, primary["group"], head[len(name):])
         sentences.append(_cap(head, columns) + ("" if head.endswith(".") else "."))
+    if flank:
+        sentences.append("These points are %s." % flank)
     varies = (head_line or {}).get("varies")
     if varies:   # the map's headline is no one row's: how far its rows differ (Tomás's gate map, W012)
         sentences.append("Across %s, its %s goes from %s (%s) to %s (%s)." % (
@@ -4778,6 +4784,10 @@ def analyze_run(rows: List[Dict[str, Any]], axes: List[Dict[str, str]], measures
     better = _no_better(primary, ctx, meta) if primary is not None else ""
     if better and re.search(r"\b[Aa]verag(e|ing) (longer|more)\b", nxt):   # it was tried, and didn't help
         nxt = better + "."
+    if flank:   # never "linear; extend the range" on part of a peak just measured whole
+        peak = ctx.peak
+        nxt = "Compare with run %s, whose peak this is; sweep across the whole peak to see whether it moved." % \
+            peak["run_id"]
     nxt = _within_lab(nxt, decided)
     if meta.get("hands_on") and primary is not None:
         # with hands on the sample nothing is driven: no step goes ahead before it is unlocked (Jordan's log, "Stable:
@@ -5048,7 +5058,11 @@ def _headline(primary: Optional[Dict[str, Any]], ctx: Any, series: Optional[Sequ
         return None
     if recipe.ratio_only and primary["y"] not in ctx.ratios:
         return None
-    if recipe.headline:
+    key = getattr(ctx, "key", "") or ""
+    hit = recipes.declared(key, primary.get("results") or []) if key else None
+    if hit is not None:   # the plan's own key result (analysis: {key: R at base}): Larsen's teaching R(T)
+        found: Optional[Tuple[str, Dict[str, Any]]] = (str(hit["name"]), hit)
+    elif recipe.headline:
         found = recipes.headline_of(recipe, primary.get("results") or [],
                                     transverse(primary["y"]) or transverse(primary.get("name")))
     else:   # no recipe of its own: the leading curve's first result with an error (a centre, a slope, a time)
@@ -5057,8 +5071,7 @@ def _headline(primary: Optional[Dict[str, Any]], ctx: Any, series: Optional[Sequ
     if found is None:
         return None
     name, r = found
-    if recipe.name == "gate_sweep" and name == "peak centre" and _DIRAC.search(getattr(ctx, "material", "") or ""):
-        name = "Dirac point"   # only for a sample recorded as a Dirac material (Prof. Haines, W066)
+    name = recipes.headline_name(recipe, name, getattr(ctx, "material", "") or "")   # a Dirac point on graphene only
     out = {"name": name, "value": r["num"], "error": r.get("err"), "unit": r.get("unit") or "", "source": "auto",
            "reading": primary.get("name") or primary["y"], "result": r["name"], "text": r["value"]}
     if primary.get("group"):
@@ -5091,7 +5104,28 @@ def _headline(primary: Optional[Dict[str, Any]], ctx: Any, series: Optional[Sequ
     return out
 
 
-_DIRAC = re.compile(r"graphen|dirac|weyl|topological insulator|\bTI\b|Bi2Se3|Bi2Te3|HgTe", re.I)
+
+
+def _peak_flank(primary: Optional[Dict[str, Any]], ctx: Any, rows: Sequence[Dict[str, Any]]) -> str:
+    """Where this sweep covers one side of a peak a recent run of the device found along the same x (context.
+    recent_peak), what it is: "the rising flank of the peak at 1.500 V measured at 13:01 (run ...)"; "" otherwise.
+    Prof. Adeyemi's flank, minutes after the full peak, was "linear; extend the range" (F131)."""
+    peak = getattr(ctx, "peak", None)
+    if not isinstance(peak, dict) or primary is None or primary.get("group") or \
+            primary["kind"] not in ("linear", "quadratic", "monotonic", "step", "relaxation"):
+        return ""
+    if primary.get("x") != peak.get("x") or not ({primary.get("y"), primary.get("name")} & set(peak["readings"])):
+        return ""
+    xs = [float(r[primary["x"]]) for r in rows if _number(r.get(primary["x"]))]
+    if len(xs) < 2:
+        return ""
+    lo, hi, c, w = min(xs), max(xs), peak["center"], peak["width"]
+    if lo < c - 3 * w or hi > c + 3 * w or (lo < c - w / 4 and hi > c + w / 4):   # past its reach, or across it
+        return ""
+    below = hi <= c + w / 4
+    side = ("rising" if below else "falling") if peak["kind"] == "peak" else ("falling" if below else "rising")
+    return "the %s flank of the %s at %s measured at %s (run %s)" % (side, peak["kind"], si(c, peak["unit"]),
+                                                                     peak["at"], peak["run_id"])
 
 
 def _no_better(primary: Dict[str, Any], ctx: Any, meta: Dict[str, Any]) -> str:
