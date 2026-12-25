@@ -2195,7 +2195,8 @@ class RunEngine:
                     log = (lambda: take({**at, axis.key: v, **extra}, waiting=True)) if st.every else None
                     info = self._stabilize(st, gen, warnings, v if self._same_unit(axis.key, st.key) else None, log,
                                            guard)
-                    settled.append(dict(info, axis=axis.key, value=v, t=round(clock.now() - t0, 3)))
+                    settled.append(dict(info, axis=axis.key, value=v, t=round(clock.now() - t0, 3), within=st.within,
+                                        hold_s=st.duration))   # the band it was asked to settle in (stepresponse)
                 hold = axis.settle_first(k)
                 if not rest(hold if hold is not None else plan.settle):
                     raise _Abort(gate.stop_words())   # a stop ends a settle at once

@@ -580,6 +580,7 @@ OFF_LAB |= {"export_eln"}   # reads kept runs and the record, writes its own fol
 ANALYSIS = {"fit_run", "plot_runs", "export_run", "run_python", "resonator_power_sweep", "magnetoresistance",
             "carrier_density", "leakage_table"}
 ANALYSIS |= {"step_response", "compare_theory"}   # stepresponse.py, theory.py
+OFF_LAB |= {"set_conversion"}   # a column's declared conversion (datatools.py): writes the lab's conversions.json
 LOOKUPS |= ANALYSIS
 OFF_LAB |= ANALYSIS
 # the portal's own readers: the team chat, and the Analysis pane's work on kept runs

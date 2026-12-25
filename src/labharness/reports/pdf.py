@@ -9,16 +9,17 @@ WinAnsi lacks (m⁻²) are drawn smaller and raised; plots are vector lines.
 No third-party package is needed, so reports work in every Kelvin install."""
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 import zlib
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from .chart import (FIT, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_names, clipped, decades, flybacks, log_x,
-                    matching, plot_title, scale_of, tick_labels, ticks)
+from .chart import (FIT, GUIDE, PALETTE, Chart, Table, _finite, _thin, axis_names, clipped, decades, flybacks,
+                    log_axes, log_x, matching, plot_title, scale_of, tick_labels, ticks, y_quantity)
 from .chart import questioned as _questioned
 from .model import Report, RunPart
 from .result import key_numbers as _key_numbers
@@ -68,6 +69,56 @@ GREEK = dict(zip("ΑΒΧΔΕΦΓΗΙΚΛΜΝΟΠΘΡΣΤΥΩΞΨΖαβχδεφγ
                      [722, 667, 722, 612, 611, 763, 603, 722, 333, 722, 686, 889, 722, 722, 768, 741, 556, 592, 611,
                       690, 768, 645, 795, 611, 631, 549, 549, 494, 439, 521, 411, 603, 329, 549, 549, 521, 549, 549,
                       521, 549, 603, 439, 576, 686, 493, 686, 494, 439, 631, 603, 713, 768])))
+# Math in the Symbol font: its code and width (Adobe's metrics), as Greek is (a label's ⊗ printed '?': Kenji, F177);
+# → ≈ ≤ ≥ √ ∞ stay spelled (->, ~, <=), as reports have always written them
+MATH = {"⊗": (0xC4, 768), "⊕": (0xC5, 768), "∝": (0xB5, 713), "∂": (0xB6, 494), "∇": (0xD1, 713), "∑": (0xE5, 713),
+        "∏": (0xD5, 823), "∫": (0xF2, 274), "≠": (0xB9, 549), "≡": (0xBA, 549), "∈": (0xCE, 713), "∉": (0xCF, 713),
+        "⊥": (0x5E, 658), "∠": (0xD0, 768), "∅": (0xC6, 823), "∀": (0x22, 713), "∃": (0x24, 549), "⇒": (0xDE, 987),
+        "⇔": (0xDB, 1042), "↑": (0xAD, 603), "↓": (0xAF, 603), "∩": (0xC7, 768), "∪": (0xC8, 768), "⋅": (0xD7, 250),
+        "∼": (0x7E, 549), "≅": (0x40, 549), "⊂": (0xCC, 713), "⊃": (0xC9, 713), "⊆": (0xCD, 713), "⊇": (0xCA, 713),
+        "∧": (0xD9, 603), "∨": (0xDA, 603), "ℵ": (0xC0, 823), "∴": (0x5C, 863), "∗": (0x2A, 500),
+        "∆": (0x44, 612), "⁄": (0xA4, 167), "⟨": (0xE1, 329), "⟩": (0xF1, 329), "〈": (0xE1, 329),
+        "〉": (0xF1, 329)}
+DRAWN_FONT = "F7"   # a Type 3 font of glyphs no standard font has, drawn as filled outlines in the text's colour
+
+
+def _ring(cx: float, cy: float, r: float) -> str:
+    k = 0.5523 * r
+    return ("%g %g m %g %g %g %g %g %g c %g %g %g %g %g %g c %g %g %g %g %g %g c %g %g %g %g %g %g c h"
+            % (cx + r, cy, cx + r, cy + k, cx + k, cy + r, cx, cy + r, cx - k, cy + r, cx - r, cy + k, cx - r, cy,
+               cx - r, cy - k, cx - k, cy - r, cx, cy - r, cx + k, cy - r, cx + r, cy - k, cx + r, cy))
+
+
+# each drawn glyph: its code in F7, its name, its width (1/1000 em), its outline (glyph space, 1000 to the em)
+_HBAR = ("1 0 m 70 0 l 70 720 l 140 720 l 140 0 l h 140 420 m 180 500 240 530 305 530 c 400 530 470 470 470 380 c "
+         "470 0 l 400 0 l 400 370 l 400 430 360 462 300 462 c 240 462 180 430 140 360 c h 20 565 m 310 565 l "
+         "310 620 l 20 620 l h f")
+DRAWN = {"ħ": (1, "hbar", 556, "0 -10 480 730", _HBAR), "ℏ": (1, "hbar", 556, "0 -10 480 730", _HBAR),
+         "⊙": (2, "odot", 768, "40 -40 730 640", " ".join((_ring(384, 300, 330), _ring(384, 300, 280),
+                                                            _ring(384, 300, 70))) + " f*")}
+SHOWN = {**{ch: (SYMBOL, bytes([c]), w) for ch, (c, w) in MATH.items()},
+         **{ch: (DRAWN_FONT, bytes([c]), w) for ch, (c, _, w, _, _) in DRAWN.items()}}
+
+
+def drawn_font(add: Callable[[bytes], int]) -> bytes:
+    """The Type 3 font of DRAWN's glyphs, its glyphs added with add (a PDF writer's): the font's own object, for the
+    writer to put in the place it kept for it after its pages. Every PDF Kelvin writes (reports, figures) carries it,
+    so ħ and ⊙ are drawn, never '?'."""
+    glyphs: Dict[int, Tuple[str, int, int]] = {}
+    for code, name, width, box, outline in DRAWN.values():
+        if code not in glyphs:
+            body = zlib.compress(("%d 0 %s d1 %s" % (width, box, outline)).encode())
+            glyphs[code] = (name, width, add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(body) + body
+                                             + b"\nendstream"))
+    codes = sorted(glyphs)
+    procs = b" ".join(b"/%s %d 0 R" % (glyphs[c][0].encode(), glyphs[c][2]) for c in codes)
+    return (b"<< /Type /Font /Subtype /Type3 /FontBBox [0 -50 1000 800] /FontMatrix [0.001 0 0 0.001 0 0] "
+               b"/CharProcs << %s >> /Encoding << /Type /Encoding /Differences [%d %s] >> /FirstChar %d /LastChar %d "
+               b"/Widths [%s] /Resources << >> >>" % (
+                   procs, codes[0], b" ".join(b"/" + glyphs[c][0].encode() for c in codes), codes[0], codes[-1],
+                   b" ".join(b"%d" % glyphs[c][1] for c in codes)))
+
+
 RAISED = "\u2070\u2074\u2075\u2076\u2077\u2078\u2079\u207b\u207a"   # superscripts WinAnsi lacks (it has ¹²³)
 SMALL, RISE = 0.65, 0.28   # drawn as their digit or sign, this much smaller and raised this far (ems)
 _PLAIN = dict(zip("\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207b\u207a", "0123456789-+"))
@@ -88,6 +139,12 @@ def _named(ch: str) -> str:
 
 
 _SPELL.update({ch: _named(ch) for ch in GREEK if ch not in _SPELL})   # every Greek letter, in Courier: never '?'
+_SPELL.update({"ħ": "hbar", "ℏ": "hbar", "⊙": "(.)", "⊗": "(x)", "⊕": "(+)", "∝": " prop. to ", "≠": "!=",
+               "∂": "d", "∇": "nabla ", "∑": "sum ", "∫": "int ", "⟨": "<", "⟩": ">", "〈": "<", "〉": ">", "∆": "Delta ",
+               "≡": "==", "∼": "~", "⋅": "\u00b7", "∗": "*", "⁄": "/", "∈": " in ", "∉": " not in ", "⊥": " perp ",
+               "∠": "angle ", "∅": "{}", "∀": "for all ", "∃": "exists ", "⇒": "=>", "⇔": "<=>", "↑": "^", "↓": "v",
+               "∩": " cap ", "∪": " cup ", "≅": "~=", "⊂": " subset ", "⊃": " superset ", "⊆": " subseteq ",
+               "⊇": " supseteq ", "∧": " and ", "∨": " or ", "ℵ": "aleph", "∴": " so ", "∏": "prod "})
 
 # Kami's colours (references/tokens.json): parchment paper, warm greys, one ink-blue accent.
 PAPER, IVORY, CODE_BG = "f5f4ed", "faf9f5", "f0eee6"
@@ -113,11 +170,29 @@ def _caret(m: "re.Match[str]") -> str:
     return "^" + "".join(_PLAIN[c] for c in run) if any(c in RAISED for c in run) else run   # m² stays: WinAnsi's
 
 
+@functools.lru_cache(maxsize=4096)
+def _nearest(c: str) -> str:
+    """A character WinAnsi lacks as its compatibility form where that is WinAnsi (ℕ: N, ﬁ: fi, ½ stays), else itself."""
+    if c in _SPELL or ord(c) < 128:
+        return _SPELL.get(c, c)
+    try:
+        c.encode("cp1252")
+        return c
+    except UnicodeEncodeError:
+        pass
+    k = unicodedata.normalize("NFKC", c)
+    try:
+        k.encode("cp1252")
+        return k
+    except UnicodeEncodeError:
+        return c
+
+
 def encode(text: str) -> bytes:
     """The text in WinAnsi, what it lacks spelled out, as Courier and a PDF's metadata show it (no other font there,
     nothing raised): a Greek letter by name, a power WinAnsi has no superscript for after a caret (10^4, m^-2;
     never 104). Times' and Helvetica's text goes through _parts, which draws both as they are."""
-    return "".join(_SPELL.get(c, c) for c in _POWER.sub(_caret, str(text))).encode("cp1252", "replace")
+    return "".join(_nearest(c) for c in _POWER.sub(_caret, str(text))).encode("cp1252", "replace")
 
 
 def unshown(report: Report) -> str:
@@ -128,7 +203,8 @@ def unshown(report: Report) -> str:
     def walk(v: object) -> None:
         if isinstance(v, str):
             for c in v:
-                if ord(c) > 126 and c not in lost and c not in _SPELL and c not in GREEK and c not in RAISED:
+                if ord(c) > 126 and c not in lost and c not in _SPELL and c not in GREEK and c not in RAISED \
+                        and c not in SHOWN and _nearest(c) == c:
                     try:
                         c.encode("cp1252")
                     except UnicodeEncodeError:
@@ -145,9 +221,10 @@ def unshown(report: Report) -> str:
 
 def _units(text: str, font: str) -> float:
     """The text's advance width in 1/1000 em."""
-    if font != "mono" and any(ch in GREEK or ch in RAISED for ch in text):   # Symbol's Greek; small superscripts
-        rest = "".join(ch for ch in text if ch not in GREEK and ch not in RAISED)
+    if font != "mono" and any(ch in GREEK or ch in RAISED or ch in SHOWN for ch in text):   # Symbol's; raised
+        rest = "".join(ch for ch in text if ch not in GREEK and ch not in RAISED and ch not in SHOWN)
         return (sum(GREEK[ch][1] for ch in text if ch in GREEK) + _units(rest, font)
+                + sum(SHOWN[ch][2] for ch in text if ch in SHOWN and ch not in GREEK)
                 + SMALL * sum(_units(_PLAIN[ch], font) for ch in text if ch in RAISED))
     widths = FONTS[font][2]
     if widths is None:
@@ -164,7 +241,8 @@ def measure(text: str, size: float, font: str = "regular", spacing: float = 0.0)
     text = str(text)
     width = _units(text, font) * size / 1000
     if spacing:
-        width += spacing * sum(1 if font != "mono" and (ch in GREEK or ch in RAISED) else len(encode(ch))
+        width += spacing * sum(1 if font != "mono" and (ch in GREEK or ch in RAISED or ch in SHOWN)
+                               else len(encode(ch))
                                for ch in text)
     return width
 
@@ -187,12 +265,13 @@ def _parts(text: str, font: str) -> List[Tuple[str, bytes, bool]]:
     """The text as runs of (font resource, bytes, raised): each Greek letter Symbol's, the superscripts WinAnsi lacks
     raised (m⁻², 10⁻⁶); in Courier both spelled out."""
     code = FONTS[font][0]
-    if font == "mono" or not any(ch in GREEK or ch in RAISED for ch in text):
+    if font == "mono" or not any(ch in GREEK or ch in RAISED or ch in SHOWN for ch in text):
         return [(code, encode(text), False)]
     return [(SYMBOL, GREEK[piece][0].encode(), False) if piece in GREEK else
+            SHOWN[piece][:2] + (False,) if piece in SHOWN else
             (code, "".join(_PLAIN[c] for c in piece).encode(), True) if piece[0] in RAISED else
             (code, encode(piece), False)
-            for piece in re.split("([%s]|[%s]+)" % ("".join(GREEK), RAISED), text) if piece]
+            for piece in re.split("([%s]|[%s]+)" % ("".join(GREEK) + "".join(SHOWN), RAISED), text) if piece]
 
 
 def _show(code: str, data: bytes, raised: bool, size: float) -> bytes:
@@ -300,6 +379,9 @@ def write_pdf_pages(pages: List[Canvas], path: Path, title: str, subject: str = 
     fonts = {key: add(b"<< /Type /Font /Subtype /Type1 /BaseFont /%s /Encoding /WinAnsiEncoding >>" % name.encode())
              for key, name, _ in FONTS.values()}
     fonts[SYMBOL] = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>")   # its own encoding: W is Omega
+    drawn = b"/%s " % DRAWN_FONT.encode()
+    if any(drawn in op for page in pages for op in page.ops):   # ħ, ⊙: drawn (drawn_font), its glyphs after the pages
+        fonts[DRAWN_FONT] = add(b"")
     font_dict = b"<< " + b" ".join(b"/%s %d 0 R" % (k.encode(), n) for k, n in fonts.items()) + b" >>"
     kids = []
     for page in pages:
@@ -307,6 +389,8 @@ def write_pdf_pages(pages: List[Canvas], path: Path, title: str, subject: str = 
         content = add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(data) + data + b"\nendstream")
         kids.append(add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources << /Font %s >> /Contents %d 0 R >>"
                         % (tree, _n(PAGE_W).encode(), _n(PAGE_H).encode(), font_dict, content)))
+    if DRAWN_FONT in fonts:
+        objects[fonts[DRAWN_FONT] - 1] = drawn_font(add)
     objects[catalog - 1] = b"<< /Type /Catalog /Pages %d 0 R >>" % tree
     objects[tree - 1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % k for k in kids), len(kids))
     stamp = datetime.now().strftime("D:%Y%m%d%H%M%S")
@@ -484,8 +568,9 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     if getattr(chart, "z", None):   # a heat map (maps.MapChart)
         from ..maps import draw_pdf
         return draw_pdf(c, chart, x0, y0, w, ph)
+    chart = log_axes(chart)   # the one rule (chart.py): log x, log y or log |I| where the data span decades
     data = log_x(chart, [(s, [(x, y) if _finite(x) and _finite(y) else None for x, y in zip(s.xs, s.ys)])
-                          for s in chart.series])   # a log-x chart at log10 x, its ticks at the decades (layout's)
+                          for s in chart.series])   # a log chart at log10 x and y, its ticks at the decades (layout's)
     xs = [p[0] for _, pts in data for p in pts if p]
     ys = [p[1] for _, pts in data for p in pts if p]
     if not xs:
@@ -501,6 +586,9 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
     x_labels = tick_labels(xt, x_factor) if len(xt) > 1 else ["%g" % (v / x_factor) for v in xt]
     if chart.x_log:
         xt, x_lo, x_hi, x_labels = decades(x_lo, x_hi)
+    if chart.y_log:
+        yt, _, _, y_labels = decades(min(ys), max(ys))
+        y_shown = chart.y_unit
 
     left = x0 + 16 + max(measure(t, TICK, SERIF) for t in y_labels) + 7
     right = x0 + w - max(8.7, measure(x_labels[-1], TICK, SERIF) / 2 + 1 if x_labels else 0.0)
@@ -518,7 +606,8 @@ def plot(c: Canvas, chart: Chart, x0: float, y0: float, w: float, ph: float = PL
         c.text(left - 5.8, sy(v) + 2.9, label, TICK, SERIF, STONE, "right")
     # up the y axis its quantity (a kept fit's R_xx), smaller to fit; one too long even then reads "y (unit)", and
     # the plot's caption says it in full (said)
-    x_caption, caption, note = axis_names((chart.x_key, x_shown), (chart.y_key or chart.title, y_shown),
+    x_caption, caption, note = axis_names((chart.x_key, x_shown), (y_quantity(chart, chart.y_key or chart.title),
+                                                                    y_shown),
                                           right - left + 20, (ph + 20) * TICK / 6.5,
                                           lambda t: measure(t, TICK, SERIF))
     if note and said is not None:

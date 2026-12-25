@@ -1183,3 +1183,104 @@ def _solve(rows: List[Tuple[Dict[str, Fraction], Dict[str, Fraction]]], names: S
         return None
     return {names[col]: m[i][1] for i, col in enumerate(pivots)
             if all(not m[i][0][j] for j in range(len(names)) if j != col)}
+
+
+# ------------------------------------------------------------------ a column's conversion, declared once
+
+LIGHT_PS_PER_MM = 1e9 / 299792458.0   # light's time over 1 mm of path: 3.33564 ps
+_AMOUNT = re.compile(r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(.*?)\s*$")
+
+
+class Conversion(NamedTuple):
+    """A column's values as another quantity, declared once (an instrument card's convert:, or set_conversion):
+    to = (source - t0) * per. A delay stage's position in mm as a delay in ps: t0 the position at zero delay, per the
+    ps per mm (light's 3.336 ps/mm a pass, twice that double pass: Kenji's 6.671)."""
+    source: str           # the column it converts: stage.position
+    name: str             # the quantity it gives: delay
+    unit: str             # in: ps
+    source_unit: str      # the column's unit: mm
+    t0: float             # the column's value at zero, in source_unit
+    per: float            # unit per source_unit, every pass counted
+
+    @property
+    def key(self) -> str:
+        """The converted column's key: stage.delay beside stage.position, delay beside an import's position."""
+        head = self.source.rsplit(".", 1)
+        return "%s.%s" % (head[0], self.name) if len(head) == 2 else self.name
+
+    def apply(self, value: Any) -> Any:
+        if isinstance(value, (list, tuple)):
+            return [self.apply(v) for v in value]
+        if value is None or isinstance(value, bool):
+            return value
+        try:
+            return (value - self.t0) * self.per
+        except TypeError:
+            return value
+
+    def words(self) -> str:
+        """'delay (ps) = (stage.position - 12.3 mm) × 6.671 ps/mm'."""
+        return "%s (%s) = (%s - %g %s) × %.4g %s/%s" % (self.name, self.unit, self.source, self.t0, self.source_unit,
+                                                        self.per, self.unit, self.source_unit)
+
+    def spec(self) -> Dict[str, Any]:
+        return {"to": self.name, "unit": self.unit, "from_unit": self.source_unit, "t0": self.t0, "per": self.per}
+
+
+def _amount(v: Any, unit: str, what: str) -> float:
+    """A number, or a number and its unit ('12.3 mm', '6.6713 ps/mm'), in unit."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    m = _AMOUNT.match(str(v or ""))
+    if not m:
+        raise UnitError("%s: %r is not a number" % (what, v))
+    said = m.group(2)
+    return float(m.group(1)) * (factor(said, unit) if said and unit and not same(said, unit) else 1.0)
+
+
+def conversion(source: str, spec: Any, source_unit: str = "") -> Conversion:
+    """A Conversion from what a card or set_conversion says: {to: delay, unit: ps, t0: 12.3 mm, per: 6.6713 ps/mm}
+    or {..., passes: 2} (per then light's 3.336 ps/mm a pass, for a length to a time)."""
+    if not isinstance(spec, dict):
+        raise UnitError("a conversion is {to, unit, t0, per or passes}")
+    name = str(spec.get("to") or "").strip()
+    unit = spelled(str(spec.get("unit") or "").strip())
+    src_unit = spelled(str(spec.get("from_unit") or source_unit or "").strip())
+    if not name or not re.fullmatch(r"[A-Za-z_]\w*", name):
+        raise UnitError("a conversion needs its quantity's name in to: (delay)")
+    if not unit or not known(unit):
+        raise UnitError("a conversion needs a unit it gives (unit: ps)")
+    t0 = _amount(spec.get("t0", 0.0), src_unit, "t0")
+    if spec.get("per") not in (None, ""):
+        per_text = spec["per"]
+        per = _amount(per_text, "", "per")
+        said = _AMOUNT.match(str(per_text)).group(2) if isinstance(per_text, str) else ""
+        if said:   # ps/mm: in the unit asked per the column's
+            per *= factor(said, "%s/%s" % (unit, src_unit)) if src_unit else 1.0
+    else:
+        passes = float(spec.get("passes") or 1)
+        try:
+            per = LIGHT_PS_PER_MM * factor("ps/mm", "%s/%s" % (unit, src_unit)) * passes
+        except (UnitError, ValueError):
+            raise UnitError("say per: (ps/mm); passes alone works for a length to a time")
+    if not per or not math.isfinite(per):
+        raise UnitError("per must be a number other than 0")
+    return Conversion(source, name, unit, src_unit, t0, per)
+
+
+def conversion_for(key: str, unit: str, declared: Sequence[Conversion]) -> Optional[Conversion]:
+    """The declared conversion of a column: its own key's (stage.position), else the one whose last part names it
+    (an import's position, in a length), its t0 taken into the column's unit."""
+    if not key:
+        return None
+    tail = key.rsplit(".", 1)[-1]
+    for c in list(declared):
+        if c.source == key or (c.source.rsplit(".", 1)[-1] == tail and "." not in key):
+            if unit and c.source_unit and not same(unit, c.source_unit):
+                try:
+                    k = factor(unit, c.source_unit)
+                except (UnitError, ValueError):
+                    continue
+                return Conversion(key, c.name, c.unit, unit, c.t0 / k, c.per * k)
+            return Conversion(key, c.name, c.unit, unit or c.source_unit, c.t0, c.per) if c.source != key else c
+    return None

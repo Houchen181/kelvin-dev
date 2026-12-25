@@ -1653,6 +1653,18 @@ def build_server(rt: LabRuntime) -> MCPServer:
         return [Image(data=png, format="png"), text] if png else [text]
 
     @server.tool(annotations=ACT, structured_output=False)
+    def set_conversion(column: str, to: str = "", unit: str = "", t0: str = "0", per: str = "", passes: float = 0,
+                       remove: bool = False) -> str:
+        """Declare once how a column reads as another quantity, then every fit, plot, import, report, export and
+        approval card shows it beside the column: a delay stage's position as a delay, column stage.position, to
+        delay, unit ps, t0 '12.3 mm' (the position at zero delay), per '6.6713 ps/mm' or passes 2 (light's 3.336
+        ps/mm a pass). An import's column of the same name (position, in mm) takes it too. remove: true drops it."""
+        try:
+            return datatools.set_conversion(rt, column, to, unit, t0, per or None, passes or None, remove)
+        except datatools.ToolError as e:
+            return "not set: %s" % e
+
+    @server.tool(annotations=ACT, structured_output=False)
     def export_run(run_id: str = "last", format: str = "csv",   # noqa: A002 - the tool's own word
                    bom: bool = True) -> str:
         """Write a run's data as files other programs open, by code (every digit kept): csv (data.csv with every

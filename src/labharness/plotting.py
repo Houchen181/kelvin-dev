@@ -263,7 +263,8 @@ _NEAREST_OF = str.maketrans(_NEAREST)
 _TEX = {"langle": "⟨", "rangle": "⟩", "cdot": "·", "times": "×", "pm": "±", "circ": "°", "infty": "∞", "sqrt": "√",
         "approx": "≈", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "propto": "∝", "partial": "∂",
         "nabla": "∇", "sum": "∑", "int": "∫", "mu": "µ", "AA": "Å", "degree": "°", "prime": "'", "%": "%",
-        "rightarrow": "→", "to": "→", "leftarrow": "←", "uparrow": "↑", "downarrow": "↓", "hbar": "ħ"}
+        "rightarrow": "→", "to": "→", "leftarrow": "←", "uparrow": "↑", "downarrow": "↓", "hbar": "ħ",
+        "odot": "⊙", "otimes": "⊗", "oplus": "⊕", "equiv": "≡", "sim": "∼", "in": "∈"}
 _GREEK_NAMES = dict(zip(["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
                          "lambda", "nu", "xi", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega",
                          "Gamma", "Delta", "Theta", "Lambda", "Xi", "Pi", "Sigma", "Phi", "Psi", "Omega"],
@@ -1166,7 +1167,8 @@ PDF_PLAIN = {ord("∥"): "||", ord("ℓ"): "l", ord("∓"): "-/+"}
 def to_pdf(fig: Figure) -> bytes:
     """One page the figure's size (scaled to PDF_SCALE): vector lines and Helvetica text (Greek letters Symbol's); a
     heat map as an image."""
-    from .reports.pdf import SYMBOL, _esc as pdf_esc, _parts, _show, encode, measure as helvetica
+    from .reports.pdf import (DRAWN_FONT, SYMBOL, _esc as pdf_esc, _parts, _show, drawn_font, encode,
+                              measure as helvetica)
     ops, caption = layout(fig)
     s = 1.0 if fig.style.inches else PDF_SCALE   # a print style is laid out in points already
     pw, ph = fig.width * s, fig.height * s
@@ -1259,6 +1261,7 @@ def to_pdf(fig: Figure) -> bytes:
     f1 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     f2 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
     greek = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>")   # its own encoding: D is Delta
+    drawn = add(b"") if any(b"/%s " % DRAWN_FONT.encode() in op for op in body) else 0   # ħ, ⊙ drawn: pdf.py
     xobjects = []
     for i, pix in enumerate(images, 1):
         a = _np().ascontiguousarray(pix, dtype=_np().uint8)
@@ -1271,8 +1274,11 @@ def to_pdf(fig: Figure) -> bytes:
     content = zlib.compress(b"\n".join(body))
     stream = add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(content) + content + b"\nendstream")
     page = add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources << /Font << /F1 %d 0 R /F2 %d 0 R "
-               b"/%s %d 0 R >> /XObject << %s >> >> /Contents %d 0 R >>" % (
-                   pages, n(pw).encode(), n(ph).encode(), f1, f2, SYMBOL.encode(), greek, b" ".join(xobjects), stream))
+               b"/%s %d 0 R%s >> /XObject << %s >> >> /Contents %d 0 R >>" % (
+                   pages, n(pw).encode(), n(ph).encode(), f1, f2, SYMBOL.encode(), greek,
+                   b" /%s %d 0 R" % (DRAWN_FONT.encode(), drawn) if drawn else b"", b" ".join(xobjects), stream))
+    if drawn:
+        objects[drawn - 1] = drawn_font(add)
     objects[catalog - 1] = b"<< /Type /Catalog /Pages %d 0 R >>" % pages
     objects[pages - 1] = b"<< /Type /Pages /Kids [%d 0 R] /Count 1 >>" % page
     info = add(b"<< /Title (" + pdf_esc(encode(fig.title or "Kelvin figure")) + b") /Creator (Kelvin) /CreationDate (D:"

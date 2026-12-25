@@ -7,6 +7,7 @@ run_python's files into its scratch folder."""
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import re
 import threading
@@ -67,6 +68,95 @@ def chain_columns(rec: Any, measures: Any, table: Any) -> Dict[str, str]:
     return out
 
 
+CONVERSIONS = "conversions.json"   # the lab's declared conversions (set_conversion), in its data folder
+
+
+def declared(rt: Any) -> List[units.Conversion]:
+    """The conversions this lab declared once: each instrument card's convert: under a parameter (stage's position:
+    {to: delay, unit: ps, t0: 12.3 mm, passes: 2}), then set_conversion's (they win). Every surface reads them here:
+    fit_run, plot_runs, compute, imports, reports, approval cards (Kenji: ps by hand in every call)."""
+    out: Dict[str, units.Conversion] = {}
+    lab = getattr(rt, "lab", None)
+    for name, inst in list((getattr(lab, "instruments", None) or {}).items()):
+        card = getattr(inst, "card", None)
+        params = ((getattr(card, "data", None) or {}).get("parameters") or {}) if card is not None else {}
+        for param, p in params.items() if isinstance(params, dict) else ():
+            if isinstance(p, dict) and isinstance(p.get("convert"), dict):
+                try:
+                    c = units.conversion("%s.%s" % (name, param), p["convert"], str(p.get("unit") or ""))
+                except (units.UnitError, ValueError):
+                    continue
+                out[c.source] = c
+    path = Path(getattr(rt, "data_dir", "") or ".") / CONVERSIONS
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except (OSError, ValueError):
+        saved = {}
+    for source, spec in (saved.items() if isinstance(saved, dict) else ()):
+        try:
+            out[source] = units.conversion(source, spec)
+        except (units.UnitError, ValueError, TypeError):
+            continue
+    return list(out.values())
+
+
+def set_conversion(rt: Any, column: str, to: str = "", unit: str = "", t0: Any = 0.0, per: Any = None,
+                   passes: Any = None, remove: bool = False) -> str:
+    """Declare once how a column reads as another quantity (stage.position -> delay in ps): every run's fits, plots,
+    imports, reports and approval cards then show it beside the column. Kept in the lab's data folder."""
+    column = str(column or "").strip()
+    if not column:
+        raise ToolError("set_conversion needs the column it converts (stage.position)")
+    path = Path(rt.data_dir) / CONVERSIONS
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except (OSError, ValueError):
+        saved = {}
+    if remove:
+        saved.pop(column, None)
+        path.write_text(json.dumps(saved, indent=1, ensure_ascii=False), encoding="utf-8")
+        return "%s: no conversion now" % column
+    own = ""
+    if "." in column:
+        try:
+            own = rt.lab.resolve(column)[1].unit or ""
+        except Exception:
+            own = ""
+    spec = {"to": to, "unit": unit, "t0": t0, "from_unit": own}
+    if per not in (None, ""):
+        spec["per"] = per
+    if passes not in (None, ""):
+        spec["passes"] = passes
+    try:
+        c = units.conversion(column, spec, own)
+    except units.UnitError as e:
+        raise ToolError("set_conversion: %s" % e)
+    if not c.source_unit:
+        raise ToolError("set_conversion: say the column's unit in t0 (t0: 12.3 mm)")
+    saved[column] = c.spec()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(saved, indent=1, ensure_ascii=False), encoding="utf-8")
+    if getattr(rt, "gate", None) is not None:
+        rt.gate.log.write("conversion", by="agent", column=column, spec=c.spec())
+    return "%s. Fits, plots, imports, reports and approval cards now show %s beside %s." % (c.words(), c.key, column)
+
+
+def conversion_columns(src: "Source", conversions: Sequence[units.Conversion]) -> Dict[str, str]:
+    """The declared conversions of a run's columns, put among them ({key: unit}): stage.delay in ps beside
+    stage.position in mm. A run that has the converted column already (an import made it its x) keeps its own."""
+    out: Dict[str, str] = {}
+    for key in list(src.table.numbers):
+        c = units.conversion_for(key, src.units.get(key, ""), conversions)
+        if c is None or c.key in src.table.numbers or c.key in src.table.texts or c.key in src.table.sizes:
+            continue
+        src.table.numbers[c.key] = (src.table.number(key) - c.t0) * c.per
+        src.table.order.append(c.key)
+        src.units[c.key] = c.unit
+        src.converted[key] = c
+        out[c.key] = c.unit
+    return out
+
+
 class Source:
     """One run's data for these tools: its scalar columns as arrays (an expression of them too), its traces, units;
     with the readings its measurement chain names (R_xx), as columns of their own (chain_columns)."""
@@ -87,6 +177,8 @@ class Source:
         for c in (self.cols.get("axes") or []) + (self.cols.get("measures") or []):
             self.units[c["key"]] = c.get("unit") or ""
         self.units.update(chain_columns(self.rec, self.cols.get("measures"), self.table))
+        self.converted: Dict[str, units.Conversion] = {}   # a column's declared conversion: stage.delay (ps)
+        conversion_columns(self, declared(rt))
         self.kinds = {m["key"]: m.get("kind", "scalar") for m in self.cols.get("measures") or []}
         self.x_units = {m["key"]: m.get("x_unit", "") for m in self.cols.get("measures") or []}
         self._rows: Optional[List[Dict[str, Any]]] = None
@@ -469,8 +561,9 @@ def _default_x(src: Source, y: str) -> str:
         x = (_context(src).get("x") or {}).get("key")
         for c in (told, x):
             if c and c in src.table.numbers and c != y:
-                return c
-    return src.axes[-1] if src.axes else "t"
+                return src.converted[c].key if c in src.converted else c
+    x = src.axes[-1] if src.axes else "t"
+    return src.converted[x].key if x in src.converted else x   # a stage's delay in ps, as declared (Kenji)
 
 
 def _default_y(src: Source) -> str:

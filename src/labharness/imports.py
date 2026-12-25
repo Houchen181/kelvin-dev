@@ -86,6 +86,27 @@ class Table:
     day: Optional[str] = None            # the day it was measured, where its file gives that alone (EC-Lab's .mpr)
 
 
+def converted(table: Table, conversions: Sequence[Any]) -> Table:
+    """An import's x as this lab declared it (units.conversion_for: a stage's position in mm as a delay in ps): the
+    converted values its x, so its automatic fit, plots, reports and exports are in ps; the file's column kept beside
+    it, never a reading. Any other table as it was (Kenji: tau 1.78 mm, an expression in every call)."""
+    from . import units
+    c = units.conversion_for(table.x_key, table.x_unit, conversions)
+    if c is None or table.frames or c.key in table.columns or not table.x:
+        return table
+    old, unit = table.x_key, table.x_unit
+    table.columns = dict([(old, (unit, list(table.x)))] + list(table.columns.items()))
+    table.clocks = list(table.clocks) + [old]   # kept as a column, never a reading to fit or plot
+    table.x, table.x_key, table.x_unit = c.apply(list(table.x)), c.key, c.unit
+    said = "x: %s, as this lab declared it; %s (%s) kept as a column" % (c.words(), old, unit)
+    lead = [i for i, line in enumerate(table.lead) if str(line).startswith("x: ")]
+    if lead:   # the reply's x line says the delay, never the position it was asked by
+        table.lead[lead[0]] = said
+    else:
+        table.lead = [said] + list(table.lead)
+    return table
+
+
 def key_of(text: Any, fallback: str) -> str:
     """A column's name as compute takes it: letters, digits and _, starting with a letter, at most 40 long."""
     key = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", str(text or "").strip())).strip("_").lower()[:40]
