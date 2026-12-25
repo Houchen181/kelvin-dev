@@ -4330,10 +4330,32 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
                                   person(request), *channel(request), body.get("approver"), body.get("pin"), "",
                                   str(body.get("reason") or ""))
         except PermissionError as e:   # a trainee's yes, not confirmed (accounts.LabRoles.vouch)
+            title = getattr(runtime.approver, "title_of", lambda _: None)(request.path_params["request_id"])
+            sop = runtime.sop_card(title) or {}
             return JSONResponse({"error": str(e), "approver": True, "approvers": runtime.roles.approvers(),
                                  "pin_set": bool(runtime.owner and runtime.owner.is_set),
-                                 "owner": runtime.owner_said()}, status_code=403)   # its Ask, as the PIN prompt's
+                                 "owner": runtime.owner_said(),   # its Ask, as the PIN prompt's
+                                 # what the trainee changed of a procedure's step, first in the confirm (F076)
+                                 "changed": changed_said(sop), "request": request.path_params["request_id"]},
+                                status_code=403)
         return JSONResponse({"ok": ok}, status_code=200 if ok else 409)
+
+    def changed_said(sop: Dict[str, Any]) -> str:
+        """What a person changed of a procedure's step, first on its card and in the confirm: "The trainee changed:
+        setup.tc.setpoint: 18 → 20" ("" for none)."""
+        if not sop.get("changed"):
+            return ""
+        who = "The trainee" if sop.get("role") == "trainee" else (sop.get("by") or "The person")
+        return "%s changed: %s" % (who, "; ".join(sop["changed"]))
+
+    async def confirm_ask(request: Request) -> Response:
+        """POST: a trainee's Ask <owner> to confirm a waiting card: it stays open for the owner, who approves it from
+        their own signed-in portal (runtime.confirm_ask). Changes nothing else."""
+        try:
+            said = await asyncio.to_thread(runtime.confirm_ask, request.path_params["request_id"], person(request))
+        except KeyError as e:
+            return error(409, str(e.args[0] if e.args else e))
+        return JSONResponse({"ok": True, "message": said})
 
     state_now: Dict[str, Any] = {"task": None, "loop": None, "last": None}
 
@@ -4376,6 +4398,18 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
             pass
         return slot["last"]
 
+    def marked(card: Dict[str, Any]) -> Dict[str, Any]:
+        """A waiting card with what the trainee changed of a procedure's step (first on it), and who asked the owner
+        to confirm it (confirm_ask)."""
+        sop = runtime.sop_card(card.get("title")) or {}
+        changed = changed_said(sop)
+        asked = runtime.confirm_asks.get(str(card.get("id")))
+        if not changed and not asked:
+            return card
+        from ..accounts import closed
+        return dict(card, changed=changed or None, asked="%s said yes and asked %s to confirm (at %s)" % (
+            asked["by"], closed(runtime.owner_said()), asked["at"]) if asked else None)
+
     async def state(request: Request) -> Response:
         fresh = [n for n in str(request.query_params.get("fresh") or "").split(",") if n][:20]   # rows just opened
         data = await state_once(fresh)   # may read instruments and files: one at a time, never a pile of them
@@ -4384,7 +4418,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         data["wakes"], data["woke"] = agent.waker.view(), agent.waker.latest()
         data["ask_scripts"] = setup.first and settings.lab_scripts is None   # the first setup: the lab's scripts?
         from ..cardlang import shown   # each card also as this person reads it (Settings → Display), for the phone too
-        data["pending"] = [shown(p, settings.card_language) for p in data.get("pending") or []]
+        data["pending"] = [marked(shown(p, settings.card_language)) for p in data.get("pending") or []]
         # the Lab panel reloads the lab's memory when it changes: its file's stamp, read never on the portal's loop
         data["lab_memory"] = await stamp_once("lab_memory", runtime.lab_memory_stamp)
         data["team"] = team.last   # the team chat's newest message: the portal marks what you haven't read
@@ -5302,6 +5336,7 @@ def create_app(runtime: LabRuntime, settings: Settings, store: ChatStore, *,
         Route("/api/skills/export/{scope}/{name}", skill_export),
         Route("/api/stop", stop, methods=["POST"]),
         Route("/api/approvals/{request_id}", approval, methods=["POST"]),
+        Route("/api/approvals/{request_id}/ask", confirm_ask, methods=["POST"]),
         Route("/api/incident", incident, methods=["POST"]),
         Route("/api/safe", safe_view, methods=["POST"]),
         Route("/api/owner-pin", owner_pin, methods=["GET", "POST"]),

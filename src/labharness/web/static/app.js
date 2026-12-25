@@ -130,7 +130,7 @@
           if (pin) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, { pin }) }));
         }
         if (res.status === 403 && data && data.approver && opts.body) {   // a trainee's yes: an operator confirms it
-          const given = await askApprover(msg, data.approvers || [], data.pin_set, data.owner);
+          const given = await askApprover(msg, data.approvers || [], data.pin_set, data.owner, data.changed, data.request);
           if (given) return api(path, Object.assign({}, opts, { body: Object.assign({}, opts.body, given) }));
         }
         const err = new Error(msg);
@@ -201,7 +201,9 @@
   }
   // With the lab's roles (accounts.py LabRoles), a trainee's yes on a request needs an operator or the owner to
   // confirm it here: their name and their account's password, or the owner's PIN. {approver} or {pin}; "" cancels.
-  function askApprover(why, names, pinSet, owner) {
+  // changed: what the trainee changed of a procedure's step, said first (Dr. Larsen, F076); request: the card, whose
+  // Ask <owner> to confirm leaves it waiting for them to approve from their own signed-in portal, no PIN typed here
+  function askApprover(why, names, pinSet, owner, changed, request) {
     return new Promise((resolve) => {
       const who = h("select", { "aria-label": "Who confirms" },
         ...names.map((n) => h("option", { value: n }, n)),
@@ -211,8 +213,10 @@
       who.addEventListener("change", label);
       label();
       const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
-      const form = h("form", { class: "pin-form" }, h("p", {}, sentence(why)), who, secret,
-        h("div", { class: "pin-actions" }, askOwnerButton(owner, why), cancel,
+      const confirm = request && owner ? h("button", { class: "btn", type: "button" }, "Ask " + String(owner).split(",")[0] + " to confirm") : null;
+      const form = h("form", { class: "pin-form" }, changed ? h("p", { class: "changed" }, h("b", {}, changed)) : null,
+        h("p", {}, sentence(why)), who, secret,
+        h("div", { class: "pin-actions" }, confirm || askOwnerButton(owner, why), cancel,
           h("button", { class: "btn primary", type: "submit" }, "Approve")));
       const dlg = h("dialog", { class: "pin-dialog" }, form);
       document.body.append(dlg);
@@ -222,6 +226,11 @@
         const value = secret.value;
         if (!value) return;
         done(who.value ? { approver: { name: who.value, password: value } } : { pin: value.trim() });
+      });
+      if (confirm) confirm.addEventListener("click", async () => {   // the card waits for them; this dialog goes
+        confirm.disabled = true;
+        try { const r = await api("/api/approvals/" + encodeURIComponent(request) + "/ask", { body: {} }); toast(sentence(r.message) + "."); done(""); }
+        catch (e) { toast(e.message); confirm.disabled = false; }
       });
       cancel.addEventListener("click", () => done(""));
       dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(""); });
@@ -267,6 +276,7 @@
     if (!$("roles-list").children.length) rolesFill();
     $("roles-list").disabled = !r.pin;   // greyed without a PIN, the reason its tip
     $("roles-list").title = r.pin ? "" : "Roles need the lab owner's PIN";
+    rolesHand(r);
     $("owner-notify-state").textContent = r.owner_notify.length
       ? "To " + r.owner_notify.join(" and ") + ", and the list in the app."
       : "Only to the list in the app.";
@@ -284,6 +294,30 @@
     }));
     $("roles-list").hidden = !people.length;
     settingsFilled(["roles"]);   // as saved: nothing waits until a pick changes
+  }
+  // what the owner hands on, once, with the PIN: auto mode to operators, a saved procedure to trainees (governance.py
+  // delegate, preapprove). Each takes effect at once; the gate still refuses what it refuses (Alex, Tomás, Dr. Larsen)
+  function rolesHand(r) {
+    $("roles-hand").hidden = !r.on;
+    if (!r.on) return;
+    const owner = r.my_role === "owner";
+    const auto = !!(r.delegated || {}).auto;
+    $("roles-auto").dataset.on = auto ? "1" : "";
+    $("roles-auto").textContent = auto ? "Take back" : "Allow without the PIN";
+    $("roles-auto-state").textContent = auto ? "Operators turn it on without the PIN, within the gate." : "Operators need the PIN.";
+    $("roles-auto").disabled = !owner;
+    // each saved procedure, with its button: Pre-approve (its latest version), or Take back once it is
+    const sops = r.sops || {}, names = [...new Set([...(r.procedures || []), ...Object.keys(sops)])];
+    $("roles-sops").replaceChildren(...(names.length ? names.map((n) => {
+      const v = sops[n], b = h("button", { class: "link soft", type: "button", disabled: !owner }, v ? "Take back" : "Pre-approve");
+      b.addEventListener("click", () => rolesSend("/api/roles/sop", { procedure: n, on: !v },
+        n + (v ? " is no longer pre-approved." : " is pre-approved for trainees.")));
+      return h("li", {}, n + (v ? " v" + v.version + ", pre-approved" + (v.by ? " by " + v.by : "") : "") + " ", b);
+    }) : [h("li", { class: "hint" }, "No saved procedures yet.")]));
+  }
+  async function rolesSend(path, body, done) {
+    try { await api(path, { body }); toast(done); } catch (e) { toast(e.message); }
+    rolesState();
   }
   // the roles picked, as Save sends them ({name: role}, a person with no role left out); none without people to pick for
   function rolesPicked() {
@@ -2951,7 +2985,10 @@
     const seen = new Set(), text = h("span", {}, approvalTitle(ev.title, seen)), where = whereTag(ev.where);
     const list = h("ul", {}, ...approvalItems(ev.items, seen));
     const title = h("div", { class: "approval-title" }, icon("hand"), text, where);
-    const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, list,
+    // first under its title: what the trainee changed of a procedure's step, and who asked the owner to confirm it
+    // (runtime.sop_card, confirm_ask): the TA confirming a student's yes wasn't told the SOP changed (Dr. Larsen, F076)
+    const marks = [ev.changed, ev.asked].filter(Boolean).map((t) => h("p", { class: "approval-changed" }, h("b", {}, t)));
+    const el = h("div", { class: "approval", role: "group", "aria-label": ev.title }, title, ...marks, list,
       ...approvalFigures(ev.figures), lessonsOf(ev), fixRow, actions);
     localizeCard(ev, { title: text, list, where });
     // when it declines itself, by the clock: its seconds left as the server said them, from when the card was drawn.
@@ -11390,6 +11427,10 @@
     $("owner-pin-set").addEventListener("click", () => ownerPinChange(false));
     $("owner-pin-remove").addEventListener("click", () => ownerPinChange(true));
     $("owner-notify-mine").addEventListener("click", () => ownerNotify("mine"));
+    $("roles-auto").addEventListener("click", (e) => {
+      const on = !e.currentTarget.dataset.on;
+      rolesSend("/api/roles/delegate", { what: "auto", on }, on ? "Operators may turn on auto mode without the PIN." : "Auto mode takes the PIN again.");
+    });
     $("owner-notify-off").addEventListener("click", () => ownerNotify("off"));
     for (const id of ["history-open", "lab-history"]) $(id).addEventListener("click", openHistory);
     for (const id of ["history-subject", "history-who", "history-safety"]) $(id).addEventListener("change", loadHistory);

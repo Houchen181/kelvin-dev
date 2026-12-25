@@ -2583,9 +2583,9 @@ class LabRuntime:
                     given = self.roles.all()
                     lines.append("lab roles: %s; anyone else is a trainee, whose yes an operator or the owner confirms"
                                  % (", ".join("%s %s" % kv for kv in sorted(given.items())) or "none given now"))
-                    if "operator" not in given.values():   # said to the owner before students work unsupervised
-                        lines.append("no one is an operator: every trainee's yes waits for %s (give someone the "
-                                     "operator role in Settings → Instruments → Lab roles)" % self.owner_said())
+                    if self.trainee_wait_said():   # said to the owner before students work unsupervised
+                        lines.append(self.trainee_wait_said() + (" (give someone the operator role in Settings → "
+                                     "Instruments → Lab roles)" if "operator" not in given.values() else ""))
             except Exception:   # never a reason the look at the lab fails
                 pass
             lines += self.monitor.lines()   # alarms on, and those that cleared before anyone said Got it
@@ -3300,7 +3300,7 @@ class LabRuntime:
                 raise PermissionError("%s (%s): ask them, or decline" % (why, self._owner_named()))
         # a request no longer open asks nothing (no password tried for nothing); one that can't tell, asks
         if approve and (title is not None or not hasattr(self.approver, "title_of")):
-            vouched = self.vouched(approver, pin)
+            vouched = self.vouched(approver, pin, title)
             if vouched:
                 who["vouched"] = vouched
         try:
@@ -4574,13 +4574,28 @@ class LabRuntime:
         except (ProcedureError, ValueError) as e:
             return "not run: %s" % e
         info = {"name": doc["procedure"], "version": n, "step": s["name"], "deviations": deviations or None}
+        # its card, by the title the engine gives it: pre-approved for trainees as written (vouched), and what the
+        # person changed of it said first on the card (the confirming operator wasn't told: Dr. Larsen, F076)
+        pre = self.roles.sop_preapproved(doc["procedure"], n, text) if self.roles is not None and \
+            getattr(self.roles, "on", False) else None
+        try:   # as plans.py names it: "" for none
+            name = str((yaml.safe_load(plan_text) or {}).get("plan") or "")
+        except (yaml.YAMLError, AttributeError):
+            name = ""
+        prefix = "Run plan %s (step %s of procedure %s v%s):" % (name, s["name"], doc["procedure"], n)
+        # any change asked for counts as one, even one the procedure's text already had (never pre-approved)
+        sop = {"name": doc["procedure"], "version": n, "step": s["name"], "pre": pre,
+               "changed": list(deviations) or ["%s: %s" % kv for kv in sorted((changes or {}).items())],
+               "by": self.person(), "role": self.role()}
 
         def go() -> Any:
             self._procedure_step = info
+            self._sop_open[prefix] = sop
             try:
                 return self._run_once(plan_text)
             finally:
                 self._procedure_step = None
+                self._sop_open.pop(prefix, None)
         out = self._do("running %s, step %s" % (doc["procedure"], s["name"]), go, stoppable=True)
         if not isinstance(out, tuple):
             return out
@@ -6700,10 +6715,10 @@ class LabRuntime:
             given = {}
         owners = sorted(n for n, r in given.items() if r == "owner")
         operators = sorted(n for n, r in given.items() if r == "operator")
+        wait = self.trainee_wait_said()
         return "In this lab %s; %s." % (
             "the owner is %s" % " and ".join(owners) if owners else "the roles name no owner (whoever has the PIN)",
-            "the operators are %s" % ", ".join(operators) if operators
-            else "there is no operator yet, so every trainee's yes waits for the owner")
+            "the operators are %s%s" % (", ".join(operators), "; " + wait if wait else "") if operators else wait)
 
     session = ""   # this Kelvin run's own (set as it starts): without accounts, who locked Hands on is this session
 
@@ -6942,8 +6957,32 @@ class LabRuntime:
         """What the acting person may do of what, by their role (accounts.MAY): yes, pin, confirm, own or no. "pin"
         with no PIN set is "yes": nothing guards it then."""
         from ..accounts import may
-        said = may(what, self.role())
+        said = may(what, self.role(), self.delegated())
         return "yes" if said == "pin" and not self.pin_set() else said
+
+    def delegated(self) -> Dict[str, Any]:
+        """What the owner handed to operators, once, with the PIN (accounts.LabRoles.delegated): {} without roles."""
+        try:
+            return self.roles.delegated() if self.roles is not None else {}
+        except Exception:   # roles that can't be read hand nothing on
+            return {}
+
+    def trainee_wait_said(self) -> str:
+        """Whose yes a trainee's waits for, in one line, for lab_status, kelvin_help, Lab roles and the getting-started
+        list: "every trainee's yes waits for the owner" was said while a procedure the owner pre-approved needed
+        nobody (Dr. Larsen, F010). "" while the lab has operators and nothing is pre-approved."""
+        if self.roles is None or not getattr(self.roles, "on", False):
+            return ""
+        try:
+            given, sops = self.roles.all(), self.roles.sops()
+        except Exception:
+            given, sops = {}, {}
+        pre = "trainees run %s alone, as written" % ", ".join(
+            "%s v%s" % (n, v.get("version")) for n, v in sorted(sops.items())) if sops else ""
+        if "operator" in given.values():
+            return pre
+        return "no one is an operator: %s trainee's yes waits for %s%s" % (
+            "a" if sops else "every", self.owner_said(), "; " + pre if pre else "")
 
     def access_said(self, what: str, verb: str = "changes them") -> str:
         """Who does what (accounts.MAY), named, where (accounts.WHERE) and with what, in one clause for a refusal,
@@ -6960,6 +6999,9 @@ class LabRuntime:
             return "a person %s %s, with the lab owner's PIN (ask %s)" % (verb, where, owner)
         who = closed(operators_named(self.roles) if MAY[what]["operator"] != "no" else owner)
         said = "%s %s %s, with the lab owner's PIN (ask %s)" % (who, verb, where, owner)
+        if what in self.delegated():   # handed to operators by the owner, once (accounts.DELEGABLE)
+            said = "%s %s %s; operators need no PIN for it (the owner allowed it), the owner's PIN otherwise" % (
+                who, verb, where)
         if self.may(what) == "no" and self.person():   # the reader's own part: never "ask for the PIN" to a trainee
             said += "; %s, a trainee here, can't, PIN or not" % self.person()
         return said
@@ -7051,14 +7093,49 @@ class LabRuntime:
                 "the lab roles. %s%s opens it (the lab config's terminal: everyone lets trainees too)"
                 % (who[0].upper(), who[1:]))
 
-    def vouched(self, approver: Any = None, pin: Any = None) -> Optional[Dict[str, Any]]:
+    def vouched(self, approver: Any = None, pin: Any = None, title: Any = None) -> Optional[Dict[str, Any]]:
         """None when the person's own yes counts (no roles, an operator or the owner). For a trainee: who confirms
         it, checked (accounts.LabRoles.vouch: an operator's or the owner's password, or the owner's PIN), or
-        PermissionError saying why not."""
+        PermissionError saying why not. A card running a step of a procedure the owner pre-approved, unchanged
+        (title: the card's, sop_card), counts on the trainee's own yes."""
         if self.role() != "trainee":
             return None
+        sop = self.sop_card(title)
+        if sop and sop.get("pre") and not sop.get("changed"):   # the owner's pre-approval stands in for the operator
+            return {"sop": "%s v%s" % (sop["name"], sop["version"]), "by": sop["pre"].get("by")}
         given = approver if isinstance(approver, dict) else {}
         return self.roles.vouch(self.accounts, self.owner, given.get("name"), given.get("password"), pin)
+
+    @property
+    def _sop_open(self) -> Dict[str, Dict[str, Any]]:
+        """A procedure step's card prefix, while it runs: what it runs (run_procedure_step). This runtime's own."""
+        return self.__dict__.setdefault("_sop_open_d", {})
+
+    def sop_card(self, title: Any) -> Optional[Dict[str, Any]]:
+        """The procedure step an open card runs ({name, version, step, pre: the owner's pre-approval or None,
+        changed: what the person changed of it}), by its title as the engine writes it (engine.py: "Run plan x (step
+        s of procedure p vN): …"), only while that step runs under the lab's lock; None for any other card."""
+        text = str(title or "")
+        return next((dict(v) for k, v in list(self._sop_open.items()) if text.startswith(k)), None)
+
+    def confirm_ask(self, request_id: str, by: str) -> str:
+        """A trainee's Ask <owner> to confirm on a waiting card: the card stays open for the owner (or an operator),
+        who confirms it from their own signed-in portal; nobody types a PIN at the trainee's computer. Says how the
+        ask reached them."""
+        title = getattr(self.approver, "title_of", lambda _: None)(request_id)
+        if title is None:
+            raise KeyError("that card is no longer open")
+        asker = self.person() or words.who(by)
+        self.confirm_asks[request_id] = {"by": asker, "at": datetime.now().strftime("%H:%M")}
+        sop = self.sop_card(title) or {}
+        changed = "; they changed: %s" % "; ".join(sop["changed"]) if sop.get("changed") else ""
+        return self.ask_owner("confirm %s's yes on the waiting card \"%s\"%s. Open Kelvin signed in as yourself "
+                              "and approve it there" % (asker, str(title)[:160], changed), by)
+
+    @property
+    def confirm_asks(self) -> Dict[str, Dict[str, Any]]:
+        """Cards a trainee asked the owner to confirm, by id (confirm_ask). This runtime's own."""
+        return self.__dict__.setdefault("_confirm_asks_d", {})
 
     def config_changed(self, by: str, why: str = "", kind: str = "",
                        rollback: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -17500,36 +17577,45 @@ class LabRuntime:
         when it goes on."""
         if mode not in ("ask", "auto"):
             raise ValueError("mode must be ask or auto")
+        handed = None
         if mode == "auto" and not self.gate.auto:
             self.not_for_trainees("Auto mode")
             if not self.pin_set():
                 from ..accounts import NO_PIN_AUTO, NoOwnerPin
                 raise NoOwnerPin(NO_PIN_AUTO)
-            try:
-                self.owner_check(pin)
-            except PermissionError as e:   # what an operator has without it (Tomás, 2026-12-23)
-                raise PermissionError("%s. Without it, a plan or the queue asks once for all its steps" % e) from None
+            # an operator the owner handed auto mode to (once, with the PIN): no PIN each time; the gate bounds it
+            handed = self.delegated().get("auto") if self.role() == "operator" and self.may("auto") == "yes" \
+                else None
+            if handed is None:
+                try:
+                    self.owner_check(pin)
+                except PermissionError as e:   # what an operator has without it (Tomás, 2026-12-23)
+                    raise PermissionError("%s. Without it, a plan or the queue asks once for all its steps" % e) \
+                        from None
         if (mode == "auto") != self.gate.auto:
             self.gate.auto = mode == "auto"
             # who, by name, and that it took the owner's PIN: Activity, the digest and lab_status say it (Adeyemi,
             # Sam: "a person (portal): auto mode on" while the owner was signed in, 2026-12-23)
-            e = self.gate.log.write("approval_mode", by=by, mode=mode, pin=True if mode == "auto" else None)
-            self.auto_by = (by, e.get("account") if isinstance(e, dict) else None, datetime.now()) \
-                if mode == "auto" else None
+            e = self.gate.log.write("approval_mode", by=by, mode=mode, pin=True if mode == "auto" and not handed
+                                    else None, handed_by=(handed or {}).get("by") if handed else None)
+            self.auto_by = (by, e.get("account") if isinstance(e, dict) else None, datetime.now(),
+                            (handed or {}).get("by") or "the owner" if handed else None) if mode == "auto" else None
             # and every card's record keeps it while it is on: its provenance says who (Adeyemi, round 5, F105)
             self.gate.auto_said = self.auto_words() if mode == "auto" else ""
             if mode == "auto":
                 self.audit_event("auto mode on", by)
         return self.approval_mode()
 
-    auto_by: Optional[Tuple[str, Optional[str], datetime]] = None   # who turned auto mode on, their account, when
+    # who turned auto mode on, their account, when, and the owner who handed it to operators (None: with the PIN)
+    auto_by: Optional[Tuple[str, Optional[str], datetime, Optional[str]]] = None
 
     def auto_words(self) -> str:
         """Who turned auto mode on, when and how, in words: lab_status says it, and each card's record keeps it while
-        auto mode is on (gate.auto_said): "Ada (portal) turned it on at 10:01, with the lab owner's PIN"."""
-        by, account, at = self.auto_by or ("human", None, None)
-        return "%s turned it on%s" % (actor_text(by, account), " at %s, with the lab owner's PIN" % at.strftime("%H:%M")
-                                      if at else "")
+        auto mode is on (gate.auto_said): "Ada (portal) turned it on at 10:01, with the lab owner's PIN", or "…, as
+        Prof. Adeyemi lets operators" where the owner handed it to them."""
+        by, account, at, handed = (tuple(self.auto_by) + (None,))[:4] if self.auto_by else ("human", None, None, None)
+        how = ", as %s lets operators" % handed if handed else ", with the lab owner's PIN"
+        return "%s turned it on%s" % (actor_text(by, account), " at %s%s" % (at.strftime("%H:%M"), how) if at else "")
 
     def ui_state(self, fresh: Iterable[str] = ()) -> Dict[str, Any]:
         """fresh: instruments a person just opened in the Lab panel: read now, whenever they were last."""

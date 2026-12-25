@@ -857,6 +857,16 @@
             <fieldset id="roles-list" name="roles" class="roles-list" aria-label="Lab roles" hidden></fieldset>
             <span id="roles-msg" class="hint bad" role="status"></span>
             <span class="hint">No role: trainee. An operator or the owner confirms a trainee's yes. Only the owner changes roles (with the PIN).</span>
+            <!-- what the owner hands on, once, with the PIN (accounts.DELEGABLE, LabRoles.preapprove): buttons, each
+                 taking effect at once (Lab roles' Save does not wait for them) -->
+            <div id="roles-hand" class="roles-hand" hidden>
+              <div class="field-row"><span class="field-label">Auto mode for operators</span>
+                <span class="field-actions"><span id="roles-auto-state" class="hint"></span>
+                <button id="roles-auto" class="btn small" type="button">Allow without the PIN</button></span></div>
+              <div class="field-row"><span class="field-label">Procedures trainees may run alone</span></div>
+              <ul id="roles-sops" class="roles-sops" aria-label="Saved procedures"></ul>
+              <span class="hint">A pre-approved procedure runs on a trainee's own yes, as written. Any change to it needs an operator, and the card says what changed.</span>
+            </div>
           </div>
           <div class="field">
             <div class="field-row"><span class="field-label">Safety changes go to the owner</span>
