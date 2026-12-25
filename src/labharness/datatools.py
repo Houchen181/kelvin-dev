@@ -2811,7 +2811,7 @@ def export_run(rt: Any, run_id: str = "last", format: str = "csv",   # noqa: A00
     except KeyError as e:
         raise ToolError(e.args[0] if e.args else "no run %r" % run_id)
     try:
-        paths, notes = export.export(folder, format, bom)
+        paths, notes = export.export(folder, format, bom, getattr(rt, "lab", None))
     except export.ExportError as e:
         raise ToolError(str(e))
     except ImportError:
@@ -2821,7 +2821,8 @@ def export_run(rt: Any, run_id: str = "last", format: str = "csv",   # noqa: A00
     said = "note: " if paths and paths[0].suffix in (".s1p", ".s2p") else "left out: "   # Touchstone says what it did
     return "\n".join(["%s exported%s:" % (rid, live)] + ["  %s (%s)" % (p, _size(p.stat().st_size)) for p in paths] +
                      [said + n for n in notes] +
-                     ["The person can also download it from the run's tab in the Runs pane (CSV, Excel, NumPy)."])
+                     ["The person can also download it from the run's tab in the Runs pane (CSV, Excel, NumPy)."]
+                     [:0 if paths and paths[0].name.startswith("map") else 1])   # a map's grid: not offered there
 
 
 def _size(n: int) -> str:

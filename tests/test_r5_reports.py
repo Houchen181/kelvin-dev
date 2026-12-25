@@ -203,7 +203,12 @@ def test_f073_a_maps_line_plots_say_the_rows_they_leave_out_and_keep_the_last(tm
                   "sweep: {smu.V: {from: -8, to: 8, step: 2}, magnet.B: {from: -0.2, to: 0.2, step: 0.1}}\n"
                   "settle: 0.1\nmeasure: [lockin.X, smu.I]\nafter: {smu.V: 0, smu.output: off, magnet.B: 0}\n")
     part = rt._collector().run(run, [])
-    chart = next(c for c in part.charts if c.reading == "lockin.X")
+    # 0.3.64 (fields-2): the main reading's 9 rows lead as a heat map, every row in it, cut at both ends
+    from labharness.maps import MapChart
+    heat = part.charts[0]
+    assert isinstance(heat, MapChart) and heat.reading == "lockin.X" and len(heat.ys) == 9
+    assert any(n.startswith("smu.V = 8 V") for n in [s.name for s in heat.series]), heat.series
+    chart = next(c for c in part.charts if c.reading == "smu.I")   # another reading's rows as lines, as before
     names = [s.name for s in chart.series if not s.fit]
     assert any(n.endswith("= 8 V") for n in names) and any(n.endswith("= -8 V") for n in names), names
     assert "not drawn:" in chart.caption and "of its 9 smu.V values" in chart.caption, chart.caption

@@ -1656,13 +1656,43 @@ def build_server(rt: LabRuntime) -> MCPServer:
         point, and one CSV per trace; bom: false leaves out the UTF-8 mark Excel needs for µ and Ω, for readers that
         trip on it), xlsx (Excel: the points, each trace and the run on sheets), npz (NumPy: every column, trace and
         camera frame as arrays) or touchstone (.s1p/.s2p for scikit-rf and resonator fitters: each S-parameter trace
-        with its phase, a file per point; parameters not measured written 0 and said). They go in the run's folder;
+        with its phase, a file per point; parameters not measured written 0 and said), netcdf (a 2-D sweep on its
+        grid as map.nc) or grid (map_<reading>.csv with map.json); a map keeps its settings after setup. They go in
+        the run's folder;
         the person can also download them from the run's tab in the Runs pane. Say where they went; never copy data
         out through the chat."""
         try:
             return datatools.export_run(rt, run_id, format, bom)
         except datatools.ToolError as e:
             return "not exported: %s" % e
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def step_response(run_id: str = "last", band: Optional[float] = None) -> str:
+        """A run that stepped a set point (a temperature controller's ramp legs), leg by leg: tau (time to 63 % of
+        the step), when it settles into a band (band: ± in the read-back's unit; else stated), overshoot, and the
+        rms and drift once settled. Runs that step a set point get this in their assessment and report already."""
+        from .. import stepresponse
+        try:
+            legs, key, unit = stepresponse.of_run(rt._run_dir(datatools.run_id_of(rt, run_id)), band)
+        except KeyError as e:
+            return "no step response: %s" % (e.args[0] if e.args else e)
+        if not legs:
+            return "no step response: the run stepped no set point it read back"
+        return stepresponse.sentence(legs, key, unit)
+
+    @server.tool(annotations=ACT, structured_output=False)
+    def compare_theory(run_id: str, theory: str, x: str, y: str, sigma: Optional[str] = None,
+                       theory_x: str = "", theory_y: str = "", name: str = "") -> List[Any]:
+        """Data against a theory curve in one call: theory is a file of two columns (x, value), kept as a theory
+        run (computed, not measured; never analysed as data), or a theory run already kept (theory_x, theory_y: its
+        columns, else its own). The theory is interpolated onto the data's x in the data's unit; returns the overlay,
+        the residuals' rms and chi² with sigma (the data's: a column or one number)."""
+        from .. import theory as th
+        try:
+            png, text = th.compare(rt, run_id, theory, x, y, sigma, theory_x, theory_y, name)
+        except (datatools.ToolError, ValueError, KeyError) as e:
+            return ["not compared: %s" % (e.args[0] if e.args else e)]
+        return [Image(data=png, format="png"), text] if png else [text]
 
     @server.tool(annotations=ACT, structured_output=False)
     @cancellable
@@ -1713,7 +1743,7 @@ def build_server(rt: LabRuntime) -> MCPServer:
     @cancellable
     def import_data(paths: str, name: str = "", x: str = "", rename: Optional[Dict[str, str]] = None,
                     analysis: Optional[Dict[str, str]] = None, pair_on: str = "", keep_copy: bool = True,
-                    date_order: str = "") -> str:
+                    date_order: str = "", kind: str = "") -> str:
         """Make data Kelvin didn't measure into a run, so the run tools work on it (describe_run, get_run_data,
         compute, look_at, plot_runs, fit_run, run_python, reports, the automatic fits): another program's tables
         (CSV, TSV, text, Excel .xlsx; dates become seconds, text columns are left out; a long x, y, value table of a
@@ -1734,7 +1764,17 @@ def build_server(rt: LabRuntime) -> MCPServer:
         written (the reply says how they were read, and when it had to guess). Each file's SHA-256 and the times its
         dates say it was measured are kept, with a copy of it beside the run (keep_copy: false for none); a file
         imported before is said, with its run. Only numbers are read. Data files a person attaches in the chat are
-        imported as they attach them."""
+        imported as they attach them. kind: theory keeps a computed curve as theory, never measured nor analysed
+        (compare_theory compares it with data), as is one file whose name says theory unless kind is data."""
+        from .. import theory as th
+        if kind.strip().lower() == "theory" or (not kind.strip() and th.named_theory(paths)):   # its name says theory
+            if kind.strip().lower() != "theory":   # (kind data: imported as measured)
+                kind = "named"
+            try:
+                said = th.import_file(rt, paths, name, x)["text"]
+            except ValueError as e:
+                return "not imported: %s" % e
+            return said + ("\n(its name says theory; kind: data imports it as measured)" if kind == "named" else "")
         return rt.import_data(paths, name, x, rename, analysis, pair_on, keep_copy, date_order)
 
     @server.tool(annotations=ACT, structured_output=False)

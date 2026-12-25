@@ -102,6 +102,8 @@ def when_measured(meta: Dict[str, Any], x: str = "") -> str:
 def when_said(meta: Dict[str, Any], x: str = "") -> str:
     """when_measured as records say it ("Dec 17 2026, 14:02-14:40"); an import whose file says no date, "not known
     (imported Dec 24 2026, 02:56)"."""
+    if meta.get("kind") == "theory":   # a theory curve (theory.py): computed, never measured, whenever imported
+        return "computed (theory), not measured"
     dated = when_measured(meta, x)
     if dated:
         return _when(dated, None if meta.get("imported") else meta.get("finished"))
@@ -383,6 +385,10 @@ class Collector:
         kept_charts, kept_tables = field_charts + kept_charts, field_tables + kept_tables
         # hours of a cooldown in h, never ks
         part.charts = [clocked(c) for c in chart_order(own_charts[:MAX_CHARTS] + kept_charts, res)]
+        from ..maps import report_charts   # a 2-D sweep leads with its heat map and cuts (Sofia, F023)
+        part.charts = report_charts(rows, cols, analysis, part.charts, d, getattr(res.headline, "reading", ""))
+        from ..stepresponse import report_charts as step_charts   # a stepped set point against time (Tom, F148)
+        part.charts = step_charts(rows, analysis, part.charts)
         part.results = res.shown(part.results + kept_tables)   # a ratio's raw parts without their caveats, as res's
         part.preliminary = res.preliminary
         part.flag = res.flag

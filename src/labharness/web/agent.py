@@ -578,6 +578,7 @@ OFF_LAB |= {"export_eln"}   # reads kept runs and the record, writes its own fol
 # the analysis tools read kept runs and write only their own results (datatools.py): side by side, never the lab
 ANALYSIS = {"fit_run", "plot_runs", "export_run", "run_python", "resonator_power_sweep", "magnetoresistance",
             "carrier_density", "leakage_table"}
+ANALYSIS |= {"step_response", "compare_theory"}   # stepresponse.py, theory.py
 LOOKUPS |= ANALYSIS
 OFF_LAB |= ANALYSIS
 # the portal's own readers: the team chat, and the Analysis pane's work on kept runs

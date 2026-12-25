@@ -85,8 +85,7 @@ def _plot_card(chart: Chart) -> "P.Card":
     """A plot of a device or master report: named "gate_sweep, Nov 15 2026 08:06: lockin.X", its card says what
     was measured and, under it, which scan."""
     where, _, what = chart.title.rpartition(": ")
-    short = Chart(what or chart.title, chart.x_key, chart.x_unit, chart.y_unit, chart.series, chart.caption,
-                  chart.summary, chart.y_key)
+    short = replace(chart, title=what or chart.title, reading="")   # a heat map stays one (maps.MapChart)
     title = plot_title(short)
     return P.Card(short, title if len(title) <= 34 else short.title, where)
 

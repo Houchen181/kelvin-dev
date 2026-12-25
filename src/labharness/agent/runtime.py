@@ -5520,7 +5520,8 @@ class LabRuntime:
             path = self._path(a, g)
             if path.count("→") == 2:
                 a["path"] = ("%s %s" % (path, a.get("unit", ""))).strip()
-        lines = [yaml.safe_dump(card, sort_keys=False, allow_unicode=True, width=110).rstrip()]
+        from ..theory import on_card   # a theory curve's card: computed, never measured (Elena, F079)
+        lines = [yaml.safe_dump(on_card(card, rec.meta), sort_keys=False, allow_unicode=True, width=110).rstrip()]
         if plan_text.strip():
             lines += ["plan as run:", "  " + plan_text.strip().replace("\n", "\n  ")]
         kept = runnotes.standing(runnotes.read(d))

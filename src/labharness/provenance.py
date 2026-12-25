@@ -69,6 +69,8 @@ def imported_lines(meta: Dict[str, Any], full: bool = False) -> List[str]:
         out.append("not measured: the values given to fit_run (x_values, y_values), kept with their fit, from %s%s" % (
             "run%s %s" % ("" if len(runs) == 1 else "s", ", ".join(runs)) if runs else "no run named",
             "; SIMULATED DATA: %s %s simulated" % (", ".join(sim), "was" if len(sim) == 1 else "were") if sim else ""))
+    elif computed is not None and computed.get("by") == "theory":   # a theory curve (theory.py), never run_python's
+        out.append("not measured: a theory curve, computed (%s)" % (computed.get("source") or "its file"))
     elif computed is not None:
         code = [c for c in computed.get("code") or [] if isinstance(c, dict)]
         runs = computed.get("from_runs") or []
