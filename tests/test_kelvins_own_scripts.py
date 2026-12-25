@@ -294,7 +294,8 @@ def test_a_change_shows_what_changed_since_a_run_a_person_approved(lab, folder, 
     assert items[at].endswith("; what changed since run %s:" % first) and "-gain = 1.0\n+gain = 0.5" in items[at + 1]
     second, _ = last_run(rt, path)
     assert "done" in rt.run_script("kelvin_scripts/uses.py")              # nothing changed since
-    assert any(x.endswith("; the same code as run %s, which a person approved" % second) for x in cards(rt)[2].items + cards(rt)[2].details)
+    assert any(x.endswith("; the same code as run %s, which a person approved" % second)
+               for x in cards(rt)[2].items + cards(rt)[2].details)
     third, _ = last_run(rt, path)
     # a run auto mode approved is no person's yes: the next card still shows what changed since the person's last
     # (the drives a module of its sets are anywhere within their limits, so auto mode runs this one written out)
