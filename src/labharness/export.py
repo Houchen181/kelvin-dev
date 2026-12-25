@@ -4,7 +4,9 @@ for 164 rows, rounded to 6 digits): CSV, Excel and NumPy.
     data.csv        one row per point: i, t, each swept axis and each reading, units in the header ("smu.V (V)"),
                     then the readings the run's measurement chain names (R_xx, in Ω); a trace column gives each
                     point's number of samples, a camera column where its frame is
-    <trace>.csv     each trace column, one line per sample: i, the swept axes, x and y (vna.S21.csv)
+    <trace>.csv     each trace column, one line per sample: i, the swept axes, x and y (vna.S21.csv); a trace with
+                    its phase (vna.S21_phase) is one complex quantity: the phase and the real and imaginary parts
+                    beside y in the magnitude's file, none of its own
     data.xlsx       the same as sheets (data, one per trace, and run: what was swept and measured, units, the
                     assessment)
     data.npz        every column as an array (a trace 2-D, NaN-padded, with <key>.length when lengths differ and
@@ -139,22 +141,59 @@ class Table:
                 out.append(len(v) if isinstance(v, list) else v)
             yield out
 
+    def phase_of(self, key: str) -> Optional[str]:
+        """The trace that holds a trace's phase (vna.S21_phase beside vna.S21), or None: the two are one complex
+        quantity, written together (trace_cells), never as two files a person joins by hand (Aisha, F323)."""
+        if key.lower().endswith("_phase"):
+            return None
+        return next((k for k in self.traces if k.lower() == (key + "_phase").lower()), None)
+
+    def phase_partner(self, key: str) -> bool:
+        """Whether a trace is another's phase, written with it (phase_of)."""
+        return key.lower().endswith("_phase") and any(self.phase_of(k) == key for k in self.traces)
+
+    def _complex(self, key: str, phase: str) -> Tuple[bool, bool]:
+        """How a magnitude and its phase make one complex value: (the magnitude in dB, the phase in radians)."""
+        db = str((self.info.get(key) or {}).get("unit") or "").startswith("dB")
+        rad = str((self.info.get(phase) or {}).get("unit") or "").lower() in ("rad", "radian", "radians")
+        return db, rad
+
     def trace_cells(self, key: str) -> Iterator[List[Any]]:
-        """A trace column one sample per line: i, the swept axes, x and y."""
+        """A trace column one sample per line: i, the swept axes, x and y; with its phase (phase_of), the phase and
+        the complex value's real and imaginary parts (the magnitude linear: 10^(dB/20) for one in dB) beside y."""
+        phase = self.phase_of(key)
+        db, rad = self._complex(key, phase) if phase else (False, False)
         for n, r in enumerate(self.rows):
             ys = r.get(key)
             if not isinstance(ys, list):
                 continue
             xs = trace_x(r, key, len(ys))
             head = [r.get("i", n)] + [r.get(a) for a in self.axes]
-            for x, y in zip(xs, ys):
-                yield head + [x, y]
+            ph = r.get(phase) if phase else None
+            if phase and not (isinstance(ph, list) and len(ph) == len(ys)):
+                ph = [None] * len(ys)   # a point without its phase: its cells empty
+            for k, (x, y) in enumerate(zip(xs, ys)):
+                if not phase:
+                    yield head + [x, y]
+                    continue
+                a = ph[k]
+                if y is None or a is None:
+                    yield head + [x, y, a, None, None]
+                    continue
+                amp = 10 ** (float(y) / 20.0) if db else float(y)
+                turn = float(a) if rad else math.radians(float(a))
+                yield head + [x, y, a, amp * math.cos(turn), amp * math.sin(turn)]
 
     def trace_head(self, key: str) -> List[str]:
         m = self.info.get(key) or {}
         x_unit, unit = m.get("x_unit", ""), m.get("unit", "")
-        return ["i"] + [self.head(a) for a in self.axes] + ["x (%s)" % x_unit if x_unit else "x",
-                                                             "%s (%s)" % (key, unit) if unit else key]
+        head = ["i"] + [self.head(a) for a in self.axes] + ["x (%s)" % x_unit if x_unit else "x",
+                                                            "%s (%s)" % (key, unit) if unit else key]
+        phase = self.phase_of(key)
+        if phase:
+            pu = (self.info.get(phase) or {}).get("unit", "")
+            head += ["%s (%s)" % (phase, pu) if pu else phase, "Re %s" % key, "Im %s" % key]
+        return head
 
     def meta_lines(self) -> List[Tuple[str, Any]]:
         """What the run sheet holds: the run, then each column with its unit, role and quantity."""
@@ -208,10 +247,13 @@ def trace_file(key: str) -> str:
 
 
 def write_csv(folder: Path, table: Optional[Table] = None, bom: bool = True) -> List[Path]:
-    """data.csv and one CSV per trace column, in the run's folder."""
+    """data.csv and one CSV per trace column, in the run's folder; a trace's phase in its magnitude's CSV
+    (Table.phase_of), not one of its own."""
     t = table or Table(folder)
     out = [_write(Path(folder) / "data.csv", _csv([t.head(k) for k in t.scalars], t.cells(), bom))]
     for key in t.traces:
+        if t.phase_partner(key):
+            continue
         out.append(_write(Path(folder) / trace_file(key), _csv(t.trace_head(key), t.trace_cells(key), bom)))
     return out
 
@@ -241,7 +283,7 @@ def write_touchstone(folder: Path, table: Optional[Table] = None) -> Tuple[List[
     for instr, mags in sorted(by_instr.items()):
         with_phase: Dict[str, Tuple[str, str]] = {}
         for name, key in sorted(mags.items()):
-            phase = next((k for k in t.traces if k.lower() == (key + "_phase").lower()), None)
+            phase = t.phase_of(key)
             if phase is None:
                 notes.append("%s: no phase measured beside it (%s_phase): Touchstone holds complex values" % (key, key))
                 continue
@@ -366,6 +408,8 @@ def write_xlsx(folder: Path, table: Optional[Table] = None, limit: int = XLSX_RO
     if cut:
         notes.append("data: only the first %d points (Excel's limit)" % (limit - 1))
     for key in t.traces:
+        if t.phase_partner(key):   # on its magnitude's sheet
+            continue
         xml, n, cut = _sheet(t.trace_head(key), t.trace_cells(key), limit)
         sheets.append((_sheet_name(key, used), xml))
         if cut:

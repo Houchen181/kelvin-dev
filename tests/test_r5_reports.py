@@ -1168,7 +1168,8 @@ def test_f048_w016_the_catalogs_results_say_which_stands_and_name_a_chained_read
     datatools.fit_run(rt, run, "exponential", x="delay_ps", y=AVG, name="avg_exp", assume_unit=True)
     rt.analyze(run, model="avg_exp", accept=True)
     taus = rt.query_runs("SELECT fitted, source, text FROM results WHERE name = 'tau' ORDER BY source")
-    rows = taus.splitlines()[1:]
+    # (the other scans' own taus are the automatic analysis', auto: since 0.3.64 delay_ps is in ps, read as a decay)
+    rows = [r for r in taus.splitlines()[1:] if ",auto," not in r]
     assert len(rows) == 2 and rows[0].startswith(AVG + ",accepted,"), taus
     assert rows[1].startswith("longname_scan1,superseded,"), taus
     res = R.of_run(rt._run_dir(run), rt.lab)
